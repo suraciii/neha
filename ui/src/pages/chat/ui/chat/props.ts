@@ -558,6 +558,7 @@ export interface ChatChromePort {
   digest: Accessor<DigestCardView | null | undefined>;
   onDigestToggle?: () => void;
   onDigestDismiss?: () => void;
+  onDigestShown?: (fingerprint: string) => void;
   onDigestOpenWaiting?: (target?: AttentionSheetTarget) => void;
   onDigestOpenOutcome?: (outcome: BoardTaskOutcome) => void;
   // Whether the reader has the Bot's screen open beside the Messages.

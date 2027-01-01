@@ -355,9 +355,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // the record feed reach it through this holder.
   let digestRuntime: DigestRuntime | null = null;
   let digestSignature = "";
-  // Whether the current card has actually been rendered while attention was
-  // loaded; keep-last only preserves a card the User has already seen.
-  let digestShown = false;
+  // The fingerprint of the current card the view reported in the ready main
+  // Chat stream; keep-last only preserves a batch the User has already seen.
+  let digestShownFingerprint: string | null = null;
 
   // The Space's authoritative identity for one request: calibration writes the
   // whole table, a record event adds the one request the Space just sent, and
@@ -2424,6 +2424,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     activeConversation,
     refreshAttention: () => scheduler.queueAttentionRefresh(),
   });
+  // The view reports the card it actually mounted in the ready main Chat
+  // stream. A report for a withdrawn or replaced batch is ignored.
+  function digestReportShown(fingerprint: string): void {
+    const current = chatState.digest;
+    if (current === null || current.fingerprint !== fingerprint || !chatState.attentionLoaded) {
+      return;
+    }
+    digestShownFingerprint = fingerprint;
+  }
   // One card refreshes in place when the backlog it describes moves; an open
   // card keeps only its last actionable waiting request or retryable failure
   // below two, and leaves the view once only non-actionable results remain.
@@ -2444,6 +2453,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const keep = waiting > 0 || retryable > 0;
       return {
         current,
+        fingerprint: current.fingerprint,
         backlog,
         shown: current.waiting + current.unreadOutcomes,
         keepLast: keep,
@@ -2470,27 +2480,28 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     (value) => {
       if (value === null) {
         digestSignature = "";
-        digestShown = false;
+        digestShownFingerprint = null;
         return;
       }
-      const wasShown = digestShown;
+      if (digestShownFingerprint !== null && digestShownFingerprint !== value.fingerprint) {
+        digestShownFingerprint = null;
+      }
+      const wasShown = digestShownFingerprint === value.fingerprint;
       const first = digestSignature === "";
       if (value.backlog < 2) {
         digestSignature = value.signature;
         if (wasShown && value.keepLast) {
-          digestShown = true;
           return;
         }
-        digestShown = false;
+        digestShownFingerprint = null;
+        digestRuntime?.retire();
         updateChat({ digest: null });
         return;
       }
       if (!first && value.signature === digestSignature) {
-        digestShown = true;
         return;
       }
       digestSignature = value.signature;
-      digestShown = true;
       // A freshly opened card already describes the snapshot its own counts
       // came from; only a disagreement with the page asks for a re-read.
       if (first && value.backlog === value.shown) return;
@@ -2531,9 +2542,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     groupStreamVisible = true;
     setOpenReadSeq(null);
     presence.stop();
+    digestRuntime?.retire();
     digestRuntime?.stop();
     digestSignature = "";
-    digestShown = false;
+    digestShownFingerprint = null;
     updateChat({
       digest: null,
       recentOutcomes: [],
@@ -2759,6 +2771,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     computerUpdates,
     digestWaiting,
     digestWaitingPreviews,
+    digestReportShown,
     digestAck: () => digestRuntime?.ack() ?? Promise.resolve(),
     digestDismiss: () => digestRuntime?.dismiss(),
     digestRefresh: (trigger: DigestTrigger | "refresh" = "refresh") =>

@@ -4,6 +4,7 @@ import type {
   Account,
   Approval,
   AttentionEntry,
+  AttentionItem,
   Author,
   Bot,
   Chat,
@@ -701,6 +702,119 @@ describe("chat selectors", () => {
         expect(selectors.digestWaiting()).toBe(3);
         expect(selectors.digestWaitingPreviews()).toEqual(["Shell command", "Bot has a question"]);
         setMuted(new Set(["group:g1", "bot:b1"]));
+        flush();
+        expect(selectors.digestWaiting()).toBe(0);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+      },
+    );
+  });
+
+  it("uses the raw attention item scope for digest previews when the Group list is cold", () => {
+    const [muted] = createSignal<ReadonlySet<string>>(new Set(["group:g1"]));
+    inRoot(
+      () =>
+        setup(
+          {
+            chats: [chat("h1")],
+            questions: {
+              q1: question("q1", { chat: "g1", bot: "b1", input: { text: "Muted question" } }),
+              q2: question("q2", { chat: "h1", bot: "b1", input: { text: "Live question" } }),
+            },
+            attention: {
+              questions: { q1: "g1", q2: "h1" },
+              approvals: {},
+              requests: {},
+              takeovers: {},
+            },
+            attentionItems: [
+              {
+                id: "q1",
+                kind: "question",
+                conversation: "g1",
+                conversation_kind: "group",
+                bot: "b1",
+                run: "r1",
+                created_at: at,
+                waiting_on: "u1",
+                summary: "Muted question",
+              } as AttentionItem,
+              {
+                id: "q2",
+                kind: "question",
+                conversation: "h1",
+                conversation_kind: "chat",
+                bot: "b1",
+                run: "r2",
+                created_at: at,
+                waiting_on: "u1",
+                summary: "Live question",
+              } as AttentionItem,
+            ],
+            attentionWaitingRequests: 1,
+          },
+          {},
+          {},
+          (scope) => {
+            const current = muted();
+            if (scope.kind === "space") return current.has("space");
+            if (scope.kind === "group") return current.has(`group:${scope.group}`);
+            if (scope.kind === "board") return current.has(`board:${scope.board}`);
+            return current.has(`bot:${scope.bot}`);
+          },
+        ),
+      ({ selectors, setChatState }) => {
+        // The Group list has not answered (or its read failed): the raw item
+        // still names the Group, so the muted Group's preview stays hidden and
+        // the unmuted Chat's preview remains.
+        expect(selectors.digestWaiting()).toBe(1);
+        expect(selectors.digestWaitingPreviews()).toEqual(["Live question"]);
+
+        // Once the Group list recovers, the same preview and count remain.
+        flush(() =>
+          setChatState((draft) => {
+            draft.groups = [group("g1")];
+          }),
+        );
+        expect(selectors.digestWaiting()).toBe(1);
+        expect(selectors.digestWaitingPreviews()).toEqual(["Live question"]);
+      },
+    );
+  });
+
+  it("falls back to the local count on an older Space without guessing an unconfirmed scope", () => {
+    const [muted, setMuted] = createSignal<ReadonlySet<string>>(new Set(["board:unknown"]));
+    inRoot(
+      () =>
+        setup(
+          {
+            questions: {
+              q1: question("q1", { chat: "unknown", input: { text: "Unknown scope" } }),
+            },
+            attention: {
+              questions: { q1: "unknown" },
+              approvals: {},
+              requests: {},
+              takeovers: {},
+            },
+          },
+          {},
+          {},
+          (scope) => {
+            const current = muted();
+            if (scope.kind === "space") return current.has("space");
+            if (scope.kind === "group") return current.has(`group:${scope.group}`);
+            if (scope.kind === "board") return current.has(`board:${scope.board}`);
+            return current.has(`bot:${scope.bot}`);
+          },
+        ),
+      ({ selectors }) => {
+        // No raw item and no local list confirm the container kind: the
+        // authoritative waiting count is absent, so the local count still
+        // falls back, but the preview is omitted rather than guessing that the
+        // unknown container is a muted Board.
+        expect(selectors.digestWaiting()).toBe(1);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+        setMuted(new Set(["bot:b1"]));
         flush();
         expect(selectors.digestWaiting()).toBe(0);
         expect(selectors.digestWaitingPreviews()).toEqual([]);

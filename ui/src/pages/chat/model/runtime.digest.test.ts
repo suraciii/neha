@@ -31,6 +31,8 @@ afterEach(() => {
 
 async function settle(check: () => void): Promise<void> {
   for (let step = 0; step < 40; step += 1) {
+    await Promise.resolve();
+    flush();
     try {
       check();
       return;
@@ -186,6 +188,7 @@ describe("digest runtime effect", () => {
     });
     await world.value.digestRefresh("asked");
     await settle(() => expect(world.chatState.digest?.fingerprint).toBe("fp-open"));
+    world.value.digestReportShown("fp-open");
     expect(command).toHaveBeenCalledWith(
       "digest_snapshot",
       expect.anything(),
@@ -269,6 +272,7 @@ describe("digest runtime effect", () => {
       draft.digest = openCard({ waiting: 2, unreadOutcomes: 0, backlog: 2 });
     });
     await settle(() => expect(world.chatState.digest).not.toBeNull());
+    world.value.digestReportShown("fp-open");
 
     world.setChatState((draft) => {
       draft.attentionWaitingRequests = 1;
@@ -289,14 +293,214 @@ describe("digest runtime effect", () => {
     await world.value.digestRefresh("away");
     await settle(() => expect(world.chatState.digest?.fingerprint).toBe("fp-open"));
     expect(world.chatState.attentionLoaded).toBe(false);
+    // A view report before hydration cannot mark the card shown.
+    world.value.digestReportShown("fp-open");
 
-    // Hydration arrives with an empty local unmuted backlog: the card was
-    // never shown and must clear instead of keeping a stale snapshot.
+    // Hydration arrives with one unmuted wait (backlog 1, keepLast true): the
+    // card was never shown, so it must clear instead of first-opening.
     world.setChatState((draft) => {
       draft.attentionLoaded = true;
-      draft.attentionWaitingRequests = 0;
+      draft.attentionWaitingRequests = 1;
       draft.recentOutcomes = [];
     });
+    await settle(() => expect(world.chatState.digest).toBeNull());
+  });
+
+  it("keeps the last waiting item only after the view reports the card shown", async () => {
+    const unshown = runtimeWith(vi.fn(async (name: string) => baseCommands(name)));
+    unshown.setChatState((draft) => {
+      draft.attentionLoaded = true;
+      draft.attentionWaitingRequests = 2;
+      draft.digest = openCard({ waiting: 2, unreadOutcomes: 0, backlog: 2 });
+    });
+    await settle(() => expect(unshown.chatState.digest).not.toBeNull());
+    unshown.setChatState((draft) => {
+      draft.attentionWaitingRequests = 1;
+    });
+    await settle(() => expect(unshown.chatState.digest).toBeNull());
+
+    const shown = runtimeWith(vi.fn(async (name: string) => baseCommands(name)));
+    shown.setChatState((draft) => {
+      draft.attentionLoaded = true;
+      draft.attentionWaitingRequests = 2;
+      draft.digest = openCard({ waiting: 2, unreadOutcomes: 0, backlog: 2 });
+    });
+    await settle(() => expect(shown.chatState.digest).not.toBeNull());
+    shown.value.digestReportShown("fp-open");
+    shown.setChatState((draft) => {
+      draft.attentionWaitingRequests = 1;
+    });
+    await settle(() => expect(shown.chatState.digest?.fingerprint).toBe("fp-open"));
+  });
+
+  it("retires an in-flight background refresh when the card auto-withdraws", async () => {
+    let release!: (value: DigestSnapshotResult) => void;
+    let started!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let calls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "digest_snapshot") {
+        calls += 1;
+        if (calls === 1) {
+          const delayed = new Promise<DigestSnapshotResult>((resolve) => {
+            release = resolve;
+          });
+          started();
+          return delayed;
+        }
+        return snapshot({
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          fingerprint: "fp-new",
+        });
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      throw new Error(`unexpected command ${name}`);
+    });
+    const world = runtimeWith(command);
+    world.setChatState((draft) => {
+      draft.attentionLoaded = true;
+      draft.attentionWaitingRequests = 2;
+      draft.digest = openCard({ waiting: 2, unreadOutcomes: 0, backlog: 2 });
+    });
+    await settle(() => expect(world.chatState.digest).not.toBeNull());
+    world.value.digestReportShown("fp-open");
+
+    // 2→3 starts the background refresh and holds its answer.
+    world.setChatState((draft) => {
+      draft.attentionWaitingRequests = 3;
+    });
+    await waiting;
+    await settle(() => expect(calls).toBe(1));
+
+    // 3→0 auto-withdraws the card and retires the in-flight batch read.
+    world.setChatState((draft) => {
+      draft.attentionWaitingRequests = 0;
+    });
+    await settle(() => expect(world.chatState.digest).toBeNull());
+    release(
+      snapshot({
+        waiting: 3,
+        unread_outcomes: 0,
+        backlog: 3,
+        fingerprint: "fp-stale",
+      }),
+    );
+    await settle(() => expect(world.chatState.digest).toBeNull());
+    expect(command).not.toHaveBeenCalledWith(
+      "digest_ack",
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+    );
+
+    // A later independent trigger still opens a fresh card.
+    world.setChatState((draft) => {
+      draft.attentionWaitingRequests = 2;
+    });
+    await world.value.digestRefresh("asked");
+    await settle(() => expect(world.chatState.digest?.fingerprint).toBe("fp-new"));
+  });
+
+  it("ignores a late failed background refresh after auto-withdraw", async () => {
+    let reject!: (reason: Error) => void;
+    let started!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let calls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "digest_snapshot") {
+        calls += 1;
+        if (calls === 1) {
+          const delayed = new Promise<DigestSnapshotResult>((_resolve, fail) => {
+            reject = fail;
+          });
+          started();
+          return delayed;
+        }
+        return snapshot({
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          fingerprint: "fp-new",
+        });
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      throw new Error(`unexpected command ${name}`);
+    });
+    const world = runtimeWith(command);
+    world.setChatState((draft) => {
+      draft.attentionLoaded = true;
+      draft.attentionWaitingRequests = 2;
+      draft.digest = openCard({ waiting: 2, unreadOutcomes: 0, backlog: 2 });
+    });
+    await settle(() => expect(world.chatState.digest).not.toBeNull());
+    world.value.digestReportShown("fp-open");
+    world.setChatState((draft) => {
+      draft.attentionWaitingRequests = 3;
+    });
+    await waiting;
+    world.setChatState((draft) => {
+      draft.attentionWaitingRequests = 0;
+    });
+    await settle(() => expect(world.chatState.digest).toBeNull());
+    reject(new Error("offline"));
+    await settle(() => expect(world.chatState.digest).toBeNull());
+
+    world.setChatState((draft) => {
+      draft.attentionWaitingRequests = 2;
+    });
+    await world.value.digestRefresh("asked");
+    await settle(() => expect(world.chatState.digest?.fingerprint).toBe("fp-new"));
+  });
+
+  it("retires an in-flight read when the session resets", async () => {
+    let release!: (value: DigestSnapshotResult) => void;
+    let started!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const command = vi.fn(async (name: string) => {
+      if (name === "digest_snapshot") {
+        const delayed = new Promise<DigestSnapshotResult>((resolve) => {
+          release = resolve;
+        });
+        started();
+        return delayed;
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      return undefined;
+    });
+    const world = runtimeWith(command);
+    world.setChatState((draft) => {
+      draft.attentionLoaded = true;
+      draft.attentionWaitingRequests = 2;
+      draft.digest = openCard({ waiting: 2, unreadOutcomes: 0, backlog: 2 });
+    });
+    await settle(() => expect(world.chatState.digest).not.toBeNull());
+    world.value.digestReportShown("fp-open");
+    world.setChatState((draft) => {
+      draft.attentionWaitingRequests = 3;
+    });
+    await waiting;
+    world.value.resetSession();
+    await settle(() => expect(world.chatState.digest).toBeNull());
+    release(
+      snapshot({
+        waiting: 3,
+        unread_outcomes: 0,
+        backlog: 3,
+        fingerprint: "fp-stale",
+      }),
+    );
     await settle(() => expect(world.chatState.digest).toBeNull());
   });
 });

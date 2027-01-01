@@ -301,6 +301,74 @@ describe("calibration", () => {
     expect(value.waitingBots()).toBe(2);
     expect(value.attentionEntries().map((entry) => entry.bot)).toEqual(["b2", "b1"]);
   });
+  it("keeps a muted Group's wait out of digest previews when the Group list read fails", async () => {
+    let groupReadFails = true;
+    const mutedGroupQuestion = {
+      kind: "question",
+      conversation: "g1",
+      conversation_kind: "group",
+      bot: "b2",
+      run: "r-g1",
+      id: "q1",
+      created_at: "2026-01-01T00:00:01.000Z",
+      waiting_on: "u1",
+      summary: "Muted question",
+      question: {
+        ...question,
+        question: "q1",
+        message: "m-g1",
+        run: "r-g1",
+        chat: "g1",
+        bot: "b2",
+        input: { text: "Muted question" },
+      },
+    } as AttentionItem;
+    const liveChatQuestion = {
+      ...chatQuestionItemFor("q2", "r2", "m2"),
+      summary: "Live question",
+      question: {
+        ...chatQuestionItemFor("q2", "r2", "m2").question!,
+        input: { text: "Live question" },
+      },
+    } as AttentionItem;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        return { mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }] };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") {
+        if (groupReadFails) throw new Error("group_list unavailable");
+        return [group];
+      }
+      if (name === "attention_list") {
+        return {
+          items: [mutedGroupQuestion, liveChatQuestion],
+          waiting_requests: 1,
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    await value.loadMutes();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+
+    // The Group list failed, but the authoritative attention item names the
+    // muted Group; only the unmuted Chat question is previewed.
+    expect(chatState.groups).toEqual([]);
+    expect(value.digestWaiting()).toBe(1);
+    expect(value.digestWaitingPreviews()).toEqual(["Live question"]);
+
+    // The recovered Group list gives the same body text and accessible count.
+    groupReadFails = false;
+    await value.recordHooks.calibrate();
+    await settle(() => expect(chatState.groups.map((known) => known.id)).toEqual(["g1"]));
+    expect(value.digestWaiting()).toBe(1);
+    expect(value.digestWaitingPreviews()).toEqual(["Live question"]);
+  });
   it("re-reads attention when another member's Group Question arrives", async () => {
     let include = false;
     let seen = 0;

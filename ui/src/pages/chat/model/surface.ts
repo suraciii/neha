@@ -299,6 +299,7 @@ export interface ChatPageSurface {
     outcomes: Accessor<BoardTaskOutcome[]>;
     toggle: () => void;
     dismiss: () => void;
+    reportShown: (fingerprint: string) => void;
   };
 
   actions: {
@@ -515,6 +516,7 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       outcomes: () => deps.chat.recentOutcomes,
       toggle: () => runtime.digestToggleCollapsed(),
       dismiss: () => runtime.digestDismiss(),
+      reportShown: (fingerprint) => runtime.digestReportShown(fingerprint),
     },
     actions: {
       send: runtime.sendMessage,

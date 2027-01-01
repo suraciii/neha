@@ -298,7 +298,9 @@ export default function ChatView(props: ChatViewProps) {
   const phoneLayout = createMediaQuery("(max-width: 560px)");
   const [conversationEl, setConversationEl] = createSignal<HTMLDivElement>();
   const [dockEl, setDockEl] = createSignal<HTMLDivElement>();
-  const [digestCardEl, setDigestCardEl] = createSignal<HTMLElement | null>(null);
+  const [digestCardEl, setDigestCardEl] = createSignal<HTMLElement | null>(null, {
+    ownedWrite: true,
+  });
   const dmInteraction = createDmInteraction();
   let receiptEl: HTMLDivElement | undefined;
   let copyFailureEl: HTMLDivElement | undefined;
@@ -2230,6 +2232,7 @@ export default function ChatView(props: ChatViewProps) {
                 digest={digest()}
                 onToggle={() => ports.chrome.onDigestToggle?.()}
                 onDismiss={() => ports.chrome.onDigestDismiss?.()}
+                onShown={(fingerprint) => ports.chrome.onDigestShown?.(fingerprint)}
                 onOpenWaiting={(target) => ports.chrome.onDigestOpenWaiting?.(target)}
                 onOpenOutcome={(outcome) => ports.chrome.onDigestOpenOutcome?.(outcome)}
                 onCardElement={(element) => setDigestCardEl(element)}

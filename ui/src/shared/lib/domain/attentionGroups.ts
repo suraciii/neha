@@ -1,9 +1,11 @@
 import type {
   Account,
+  AttentionConversationKind,
   AttentionEntry,
   BoardTaskOutcome,
   BoardView,
   Group,
+  NotificationScope,
   SummonAttentionItem,
   TaskRequestAttentionItem,
 } from "@/shared/api";
@@ -44,6 +46,38 @@ export interface AttentionGroupCounts {
 // The group one digest entry asks the waiting sheet to bring forward for this
 // opening only. The sheet clears the target when that opening ends.
 export type AttentionSheetTarget = "waiting" | "retryable" | "progress" | "computers";
+
+// The notification-mute decision shared by the triage queue and the digest
+// previews. The authoritative container kind chooses its own scope; a scope
+// the page cannot confirm never borrows another container's mute key.
+export interface AttentionMuteScope {
+  conversationId: string | null;
+  conversationKind: AttentionConversationKind | null;
+  botId: string | null;
+}
+
+export function attentionScopeMuted(
+  muted: ((scope: NotificationScope) => boolean) | undefined,
+  scope: AttentionMuteScope,
+): boolean {
+  if (muted === undefined) return false;
+  if (muted({ kind: "space" })) return true;
+  if (scope.conversationId !== null) {
+    if (
+      scope.conversationKind === "group" &&
+      muted({ kind: "group", group: scope.conversationId })
+    ) {
+      return true;
+    }
+    if (
+      scope.conversationKind === "board" &&
+      muted({ kind: "board", board: scope.conversationId })
+    ) {
+      return true;
+    }
+  }
+  return scope.botId !== null && muted({ kind: "bot", bot: scope.botId });
+}
 
 export interface AttentionGroups {
   // Waiting requests are kept exactly as the Space ordered and filtered them.

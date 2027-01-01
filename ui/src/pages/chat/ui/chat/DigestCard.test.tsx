@@ -100,6 +100,7 @@ function renderCard(
     onDismiss: () => void;
     onOpenWaiting: (target: AttentionSheetTarget) => void;
     onOpenOutcome: (outcome: BoardTaskOutcome) => void;
+    onShown: (fingerprint: string) => void;
   }> = {},
 ) {
   return render(() => (
@@ -109,6 +110,7 @@ function renderCard(
       onDismiss={handlers.onDismiss ?? (() => {})}
       onOpenWaiting={handlers.onOpenWaiting ?? (() => {})}
       onOpenOutcome={handlers.onOpenOutcome ?? (() => {})}
+      onShown={handlers.onShown}
     />
   ));
 }
@@ -207,6 +209,22 @@ describe("DigestCard blocking update notices", () => {
     const empty = renderCard(makeDigest({ attention: groups() }));
     flush();
     expect(empty.container.querySelector("[data-digest-card]")).toBeNull();
+  });
+
+  it("reports the rendered batch to the view only while a card has attention", () => {
+    const onShown = vi.fn();
+    const view = renderCard(makeDigest({ attention: groups({ done: [outcome()] }) }), {
+      onShown,
+    });
+    flush();
+    expect(onShown).toHaveBeenCalledWith("fp-1");
+    cleanup();
+
+    const emptyOnShown = vi.fn();
+    const empty = renderCard(makeDigest({ attention: groups() }), { onShown: emptyOnShown });
+    flush();
+    expect(empty.container.querySelector("[data-digest-card]")).toBeNull();
+    expect(emptyOnShown).not.toHaveBeenCalled();
   });
 });
 
@@ -528,5 +546,79 @@ describe("DigestCard actions and completed rows", () => {
     );
     expect(view.container.querySelector('[data-digest-group="done"]')).toBeNull();
     expect(view.container.querySelector("[data-digest-rows]")).toBeNull();
+  });
+
+  it("makes the collapsing body inert at once and returns focus to the fold button", () => {
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const originalAnimate = HTMLElement.prototype.animate;
+    let rectCalls = 0;
+    const animation = {
+      onfinish: null as (() => void) | null,
+      oncancel: null as (() => void) | null,
+      cancel() {
+        this.oncancel?.();
+      },
+    };
+    HTMLElement.prototype.getBoundingClientRect = () =>
+      ({
+        x: 0,
+        y: 0,
+        width: 358,
+        height: rectCalls++ === 0 ? 200 : 52,
+        top: 0,
+        right: 358,
+        bottom: 0,
+        left: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    HTMLElement.prototype.animate = (() =>
+      animation) as unknown as typeof HTMLElement.prototype.animate;
+    try {
+      const [current, setCurrent] = createSignal(
+        makeDigest({
+          attention: groups({ waiting: [questionEntry("Which environment?")] }),
+          waitingRequests: 1,
+          waitingPreviews: ["Which environment?"],
+        }),
+      );
+      const view = render(() => (
+        <DigestCard
+          digest={current()}
+          onToggle={() => setCurrent({ ...current(), collapsed: !current().collapsed })}
+          onDismiss={() => {}}
+          onOpenWaiting={() => {}}
+          onOpenOutcome={() => {}}
+        />
+      ));
+      flush();
+      const waiting = view.container.querySelector<HTMLButtonElement>("[data-digest-waiting]");
+      const fold = view.getByRole<HTMLButtonElement>("button", {
+        name: "Collapse digest · While you were away",
+      });
+      const body = document.getElementById(fold.getAttribute("aria-controls") ?? "");
+      if (!waiting || !body) throw new Error("missing card body");
+      waiting.focus();
+      flush(() => fold.click());
+
+      // While the collapse animation still paints the body, it is already
+      // inert and focus has moved back to the header button.
+      expect(body.hidden).toBe(false);
+      expect(body.hasAttribute("inert")).toBe(true);
+      expect(document.activeElement).toBe(fold);
+
+      // Expanding restores the body synchronously.
+      flush(() => fold.click());
+      expect(body.hasAttribute("inert")).toBe(false);
+      expect(body.hidden).toBe(false);
+
+      // A collapse driven from outside the button still returns focus.
+      waiting.focus();
+      flush(() => setCurrent({ ...current(), collapsed: true }));
+      expect(body.hasAttribute("inert")).toBe(true);
+      expect(document.activeElement).toBe(fold);
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      HTMLElement.prototype.animate = originalAnimate;
+    }
   });
 });

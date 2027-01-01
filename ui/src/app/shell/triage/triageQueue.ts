@@ -17,7 +17,12 @@ import type {
   TaskView,
 } from "@/shared/api";
 import { isGroup } from "@/shared/api";
-import { attentionId, isSoloOwnerBoard, isSoloOwnerContainer } from "@/shared/lib/domain";
+import {
+  attentionId,
+  attentionScopeMuted,
+  isSoloOwnerBoard,
+  isSoloOwnerContainer,
+} from "@/shared/lib/domain";
 import { readQuestionInput } from "@/widgets/answer-cards";
 
 // An expiring item moves ahead of everything else inside this window.
@@ -197,13 +202,11 @@ function mutedByScope(
   conversationKind: AttentionConversationKind,
   botId: string | null,
 ): boolean {
-  const muted = input.notificationMuted;
-  if (muted === undefined) return false;
-  if (muted({ kind: "space" })) return true;
-  if (conversationKind === "group" && muted({ kind: "group", group: conversationId })) return true;
-  if (conversationKind === "board" && muted({ kind: "board", board: conversationId })) return true;
-  if (botId !== null && muted({ kind: "bot", bot: botId })) return true;
-  return false;
+  return attentionScopeMuted(input.notificationMuted, {
+    conversationId,
+    conversationKind,
+    botId,
+  });
 }
 
 function suppressionKey(

@@ -23,8 +23,10 @@ interface DigestCardProps {
   onDismiss: () => void;
   onOpenWaiting: (target: AttentionSheetTarget) => void;
   onOpenOutcome: (outcome: BoardTaskOutcome) => void;
+  // Reports the batch this card actually rendered in the ready main stream.
+  onShown?: (fingerprint: string) => void;
   // Reports the mounted card element so the timeline can watch its height.
-  onCardElement?: (element: HTMLElement) => void;
+  onCardElement?: (element: HTMLElement | null) => void;
 }
 
 const OUTCOME_PREVIEW_LIMIT = 3;
@@ -48,6 +50,8 @@ export default function DigestCard(props: DigestCardProps) {
   // True only while a collapse animation still paints the body it clips.
   const [folding, setFolding] = createSignal(false);
   let cardEl: HTMLElement | undefined;
+  let foldEl: HTMLButtonElement | undefined;
+  let bodyEl: HTMLDivElement | undefined;
   let pendingFoldHeight: number | null = null;
   let previousCollapsed = untrack(() => props.digest.collapsed);
   let foldAnimation: Animation | null = null;
@@ -91,6 +95,20 @@ export default function DigestCard(props: DigestCardProps) {
   // the context. With anything more urgent, the count stays in the folded
   // header or on its own group row.
   const headerShowsGroup = () => props.digest.collapsed || quiet();
+
+  // The view confirms a batch as shown only once its card is painted in the
+  // ready main stream; the model keeps keep-last for that batch alone.
+  createTrackedEffect(() => {
+    if (!hasAttention()) return;
+    props.onShown?.(props.digest.fingerprint);
+  });
+
+  const restoreFocusFromBody = () => {
+    const active = document.activeElement;
+    if (bodyEl !== undefined && active instanceof Node && bodyEl.contains(active)) {
+      foldEl?.focus();
+    }
+  };
 
   // What a folded header names: the most important real group and its own
   // count, in the same order as the expanded card. Never a mixed backlog total
@@ -177,6 +195,7 @@ export default function DigestCard(props: DigestCardProps) {
     const collapsed = props.digest.collapsed;
     if (collapsed === previousCollapsed) return;
     previousCollapsed = collapsed;
+    if (collapsed) restoreFocusFromBody();
     const oldHeight = pendingFoldHeight;
     pendingFoldHeight = null;
     if (
@@ -198,7 +217,10 @@ export default function DigestCard(props: DigestCardProps) {
       setFolding(false);
       return;
     }
-    foldAnimation?.cancel();
+    const previousAnimation = foldAnimation;
+    foldAnimation = null;
+    previousAnimation?.cancel();
+    if (collapsed) setFolding(true);
     const animation = cardEl.animate(
       [
         { height: `${oldHeight}px`, overflow: "hidden" },
@@ -220,7 +242,12 @@ export default function DigestCard(props: DigestCardProps) {
     animation.onfinish = finish;
     animation.oncancel = finish;
   });
-  onCleanup(() => foldAnimation?.cancel());
+  onCleanup(() => {
+    const animation = foldAnimation;
+    foldAnimation = null;
+    animation?.cancel();
+    props.onCardElement?.(null);
+  });
 
   const toggleDone = () => {
     if (showDone()) setShowAll(false);
@@ -228,7 +255,10 @@ export default function DigestCard(props: DigestCardProps) {
   };
 
   const toggleCollapsed = () => {
-    if (!props.digest.collapsed) setShowAll(false);
+    if (!props.digest.collapsed) {
+      restoreFocusFromBody();
+      setShowAll(false);
+    }
     pendingFoldHeight = cardEl?.getBoundingClientRect().height ?? null;
     props.onToggle();
   };
@@ -286,6 +316,9 @@ export default function DigestCard(props: DigestCardProps) {
           <button
             type="button"
             class="digest-card__fold"
+            ref={(element) => {
+              foldEl = element;
+            }}
             aria-expanded={!props.digest.collapsed ? "true" : "false"}
             aria-controls={bodyId}
             aria-label={foldName()}
@@ -318,7 +351,15 @@ export default function DigestCard(props: DigestCardProps) {
             onClick={props.onDismiss}
           />
         </header>
-        <div class="digest-card__body" id={bodyId} hidden={props.digest.collapsed && !folding()}>
+        <div
+          class="digest-card__body"
+          id={bodyId}
+          ref={(element) => {
+            bodyEl = element;
+          }}
+          hidden={props.digest.collapsed && !folding()}
+          inert={props.digest.collapsed}
+        >
           <Show
             when={quiet()}
             fallback={

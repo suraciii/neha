@@ -391,7 +391,12 @@ export function createMessageTimeline(
   }
 
   function onGroupResize() {
-    followFootGrowth();
+    // The Group's end-mark keeps its original rule: a held return point does
+    // not suppress following a Group reply-count resize, while the digest
+    // card's own growth still leaves a return point untouched.
+    if (!landed || !followFoot || !stream?.clientHeight || anchored() !== null) return;
+    if (props.focus || focusMessage() || props.retiring) return;
+    if (footGap() > 1) stream.scrollTop = stream.scrollHeight;
   }
 
   function onScroll() {

@@ -16,6 +16,7 @@ import type {
 } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { pageOf, space } from "@/test/fakeSpace";
+import { goBack, groupOf } from "@/test/threadNavigation";
 import {
   drain,
   element,
@@ -281,6 +282,15 @@ describe("App triage coordination", () => {
     flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: "Close" })));
     await waitFor(() => expect(queryDeckDialog()).toBeNull());
 
+    // A normal entry after closing the targeted deck does not inherit the
+    // previous target: it opens on the waiting card, not the failed section.
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    expect(document.querySelector("[data-triage-finish]")).toBeNull();
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(queryDeckDialog()).toBeNull());
+
     flush(() => fireEvent.click(waiting));
     await waitFor(() => expect(deckDialog()).toBeTruthy());
     await waitFor(() =>
@@ -288,6 +298,149 @@ describe("App triage coordination", () => {
     );
     expect(document.querySelector("[data-triage-finish]")).toBeNull();
     expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy();
+    expect(framesNamed("digest_ack")).toHaveLength(0);
+  });
+
+  it("keeps a muted Group's wait out of previews and the deck when group_list fails", async () => {
+    space.boards = [boardFixture()];
+    const view = await openChat();
+    const attentionReads = () => space.asked.filter((name) => name === "attention_list").length;
+    const groupReads = () => space.asked.filter((name) => name === "group_list").length;
+    const initialAttention = attentionReads();
+    const initialGroups = groupReads();
+
+    // The Group list is cold while the attention list still names the muted
+    // Group question and the unmuted Chat question.
+    space.groups = [groupOf("g1", "Launch")];
+    space.questions = [
+      question("q-muted", "g1", "Muted question"),
+      question("q-live", "h1", "Live question"),
+    ];
+    space.storedNotificationMutes = [{ scope: { kind: "group", group: "g1" }, muted: true }];
+    space.refuse.group_list = new Error("group_list unavailable");
+    space.recentOutcomes = [outcome()];
+    space.handlers?.onSnapshot?.([], "2", true);
+    await waitFor(() => expect(attentionReads()).toBeGreaterThan(initialAttention));
+    await drain();
+    const textarea = element<HTMLTextAreaElement>(view, "textarea");
+    flush(() => fireEvent.input(textarea, { target: { value: "show me progress" } }));
+    const form = textarea.closest("form");
+    if (!form) throw new Error("missing composer form");
+    flush(() => fireEvent.submit(form));
+    await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
+    const waiting = element<HTMLButtonElement>(view, "[data-digest-waiting]");
+    expect(waiting.textContent).toContain("1 waiting for you");
+    expect(waiting.textContent).toContain("Live question");
+    expect(waiting.textContent).not.toContain("Muted question");
+
+    // The folded accessible name carries the same authoritative count.
+    flush(() =>
+      fireEvent.click(
+        within(element(view, "[data-digest-card]")).getByRole("button", {
+          name: "Collapse digest · Latest updates",
+        }),
+      ),
+    );
+    expect(
+      within(element(view, "[data-digest-card]")).getByRole("button", {
+        name: "Expand digest · Latest updates · 1 waiting for you",
+      }),
+    ).toBeTruthy();
+    flush(() =>
+      fireEvent.click(
+        within(element(view, "[data-digest-card]")).getByRole("button", {
+          name: "Expand digest · Latest updates · 1 waiting for you",
+        }),
+      ),
+    );
+
+    // Recovering the Group list leaves the same body and accessible name.
+    delete space.refuse.group_list;
+    space.handlers?.onSnapshot?.([], "3", true);
+    await waitFor(() => expect(groupReads()).toBeGreaterThan(initialGroups));
+    await drain();
+    expect(waiting.textContent).toContain("1 waiting for you");
+    expect(waiting.textContent).toContain("Live question");
+    expect(waiting.textContent).not.toContain("Muted question");
+    expect(
+      within(element(view, "[data-digest-card]")).getByRole("button", {
+        name: "Collapse digest · Latest updates",
+      }),
+    ).toBeTruthy();
+
+    // The waiting sheet reads the same raw item metadata and mute rule.
+    flush(() => fireEvent.click(waiting));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q-live"]')).toBeTruthy());
+    expect(document.querySelector('[data-triage-card="q-muted"]')).toBeNull();
+  });
+
+  it("does not first-open the digest for a retryable left after handling in the phone inbox", async () => {
+    space.boards = [boardFixture()];
+    space.questions = [question("q1", "h1")];
+    space.recentOutcomes = [
+      outcome({ task: "t-fail", title: "Deploy failed", state: "failed", seq: "11" }),
+    ];
+    away();
+    mobile();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    // No main Chat is open yet, so the card has never been shown.
+    expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull();
+
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: /Staging/ })));
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy(), {
+      timeout: 2_000,
+    });
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(queryDeckDialog()).toBeNull());
+
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(view.container.querySelector("form")).toBeTruthy());
+    await drain();
+    // The card was never shown before the backlog fell to one retryable item;
+    // entering the Chat for the first time must not open it as "last item".
+    expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull();
+  });
+
+  it("keeps the last retryable item after the card was really shown in the phone Chat", async () => {
+    space.boards = [boardFixture()];
+    space.questions = [question("q1", "h1")];
+    space.recentOutcomes = [
+      outcome({ task: "t-fail", title: "Deploy failed", state: "failed", seq: "11" }),
+    ];
+    away();
+    mobile();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(view.container.querySelector("form")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
+    expect(element(view, '[data-digest-group="retryable"]').textContent).toContain("1 to retry");
+
+    await goBack();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: /Staging/ })));
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy(), {
+      timeout: 2_000,
+    });
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(queryDeckDialog()).toBeNull());
+
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(view.container.querySelector("form")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
+    expect(view.baseElement.querySelector("[data-digest-waiting]")).toBeNull();
+    expect(element(view, '[data-digest-group="retryable"]').textContent).toContain("1 to retry");
     expect(framesNamed("digest_ack")).toHaveLength(0);
   });
 

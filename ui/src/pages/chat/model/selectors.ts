@@ -6,6 +6,7 @@ import type { Accessor } from "solid-js";
 import { createMemo } from "solid-js";
 import {
   type Account,
+  type AttentionConversationKind,
   type AttentionEntry,
   type Chat,
   type ChatStatus,
@@ -25,6 +26,7 @@ import {
 import { t } from "@/shared/i18n";
 import { approvalConversation, isAudienceApproval, isWaitingApproval } from "@/shared/lib/chat";
 import {
+  attentionScopeMuted,
   type GroupWaiting,
   summonKindLabel,
   groupWaitingForMe as waitingForGroup,
@@ -526,28 +528,49 @@ export function createChatSelectors({
   const unmutedWaiting = createMemo<{
     count: number;
     entries: AttentionEntry[];
+    previewableEntries: AttentionEntry[];
     summons: SummonAttentionItem[];
     taskRequests: TaskRequestAttentionItem[];
   }>(() => {
     const isMuted = (scope: NotificationScope) => muted?.(scope) === true;
     if (isMuted({ kind: "space" })) {
-      return { count: 0, entries: [], summons: [], taskRequests: [] };
+      return {
+        count: 0,
+        entries: [],
+        previewableEntries: [],
+        summons: [],
+        taskRequests: [],
+      };
     }
+    // The raw attention_list item is the authority for a hard wait's
+    // container kind, container id, and Bot. The local lists are only a
+    // fallback for an older Space whose items carry no kind; a scope neither
+    // source confirms stays out of previews instead of guessing another mute
+    // key.
+    const rawItems = new Map(chatState.attentionItems.map((item) => [item.id, item]));
     const seen = new Set<string>();
     const entries: AttentionEntry[] = [];
+    const previewableEntries: AttentionEntry[] = [];
     for (const entry of attentionEntries()) {
       const id = attentionId(entry);
       if (seen.has(id)) continue;
       seen.add(id);
-      const conversationId = entry.conversationId ?? entry.conversation?.id ?? null;
-      if (conversationId !== null) {
-        const isGroup = chatState.groups.some((group) => group.id === conversationId);
-        const isChat = chatState.chats.some((chat) => chat.id === conversationId);
-        if (isGroup && isMuted({ kind: "group", group: conversationId })) continue;
-        if (!isGroup && !isChat && isMuted({ kind: "board", board: conversationId })) continue;
-      }
-      if (entry.bot !== null && isMuted({ kind: "bot", bot: entry.bot })) continue;
+      const raw = rawItems.get(id);
+      const conversationId =
+        raw?.conversation ?? entry.conversationId ?? entry.conversation?.id ?? null;
+      const localKind: AttentionConversationKind | null =
+        conversationId === null
+          ? null
+          : chatState.groups.some((group) => group.id === conversationId)
+            ? "group"
+            : chatState.chats.some((chat) => chat.id === conversationId)
+              ? "chat"
+              : null;
+      const conversationKind = raw?.conversation_kind ?? localKind;
+      const botId = raw?.bot ?? entry.bot ?? null;
+      if (attentionScopeMuted(muted, { conversationId, conversationKind, botId })) continue;
       entries.push(entry);
+      if (conversationKind !== null) previewableEntries.push(entry);
     }
     const summons: SummonAttentionItem[] = [];
     for (const item of chatState.attentionSummons) {
@@ -555,18 +578,14 @@ export function createChatSelectors({
       if (seen.has(id)) continue;
       seen.add(id);
       if (
-        item.conversation_kind === "group" &&
-        isMuted({ kind: "group", group: item.conversation })
+        attentionScopeMuted(muted, {
+          conversationId: item.conversation,
+          conversationKind: item.conversation_kind,
+          botId: item.bot,
+        })
       ) {
         continue;
       }
-      if (
-        item.conversation_kind === "board" &&
-        isMuted({ kind: "board", board: item.conversation })
-      ) {
-        continue;
-      }
-      if (isMuted({ kind: "bot", bot: item.bot })) continue;
       summons.push(item);
     }
     const taskRequests: TaskRequestAttentionItem[] = [];
@@ -574,18 +593,21 @@ export function createChatSelectors({
       const id = `task:${item.task}`;
       if (seen.has(id)) continue;
       seen.add(id);
-      if (item.conversation_kind === "group" && isMuted({ kind: "group", group: item.board })) {
+      if (
+        attentionScopeMuted(muted, {
+          conversationId: item.board,
+          conversationKind: item.conversation_kind,
+          botId: item.bot ?? null,
+        })
+      ) {
         continue;
       }
-      if (item.conversation_kind === "board" && isMuted({ kind: "board", board: item.board })) {
-        continue;
-      }
-      if (item.bot != null && isMuted({ kind: "bot", bot: item.bot })) continue;
       taskRequests.push(item);
     }
     return {
       count: entries.length + summons.length + taskRequests.length,
       entries,
+      previewableEntries,
       summons,
       taskRequests,
     };
@@ -622,7 +644,7 @@ export function createChatSelectors({
       const trimmed = text?.trim() ?? "";
       if (trimmed !== "" && previews.length < limit) previews.push(trimmed);
     };
-    for (const entry of items.entries) {
+    for (const entry of items.previewableEntries) {
       if (previews.length >= limit) break;
       if (entry.kind === "question") {
         push(entry.question.input.text || entry.detail);

@@ -1181,9 +1181,17 @@ export default function ChatPage(props: ChatPageProps) {
             },
             chrome: {
               mobile: isMobile,
-              digest: () => (!group() && pane.id === primaryChat() ? digest.card() : null),
+              digest: () =>
+                !group() &&
+                pane.id === primaryChat() &&
+                !retiring() &&
+                !fullDetail() &&
+                !overlayDetail()
+                  ? digest.card()
+                  : null,
               onDigestToggle: digest.toggle,
               onDigestDismiss: digest.dismiss,
+              onDigestShown: digest.reportShown,
               onDigestOpenWaiting: (target) => props.shell.navigate.onOpenAttentionSheet(target),
               onDigestOpenOutcome: (outcome) => props.shell.navigate.onOpenOutcome?.(outcome),
               screenOpen: () => !leavingChat() && screenOpen(),

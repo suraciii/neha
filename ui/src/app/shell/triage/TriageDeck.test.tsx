@@ -785,6 +785,66 @@ describe("the triage deck", () => {
     ).toBe(false);
   });
 
+  it("uses a neutral target heading and no cleared receipt while waits remain", async () => {
+    const cases = [
+      ["retryable", "Failed tasks", "失败的任务"],
+      ["progress", "Failed tasks", "失败的任务"],
+      ["computers", "Computers", "电脑"],
+    ] as const;
+    for (const [target, english, chinese] of cases) {
+      for (const locale of ["en-US", "zh-CN"] as const) {
+        flush(() => setLocale(locale));
+        renderDeck({
+          entries: [questionEntry("q1", "h1")],
+          outcomes:
+            target === "computers"
+              ? []
+              : [
+                  outcome({
+                    task: target === "retryable" ? "t-retry" : "t-progress",
+                    title: "Deploy failed",
+                    state: "failed",
+                    seq: "11",
+                    board: target === "progress" ? "bd-missing" : "bd1",
+                    board_name: target === "progress" ? "Archive Board" : "Launch Board",
+                  }),
+                ],
+          computerUpdates:
+            target === "computers"
+              ? [
+                  {
+                    computer_id: "p1",
+                    name: "Workstation",
+                    status: "update_required",
+                    target_version: "2099.12.99",
+                    target_build_id: "build-1",
+                    missing_capabilities: ["computer_mcp"],
+                  } as ComputerUpdateNotice,
+                ]
+              : [],
+          targetSection: target,
+        });
+        await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+        const finish = document.querySelector<HTMLElement>("[data-triage-finish]");
+        if (!finish) throw new Error("missing finish card");
+        expect(finish.getAttribute("data-triage-finish-state")).toBe("preview");
+        expect(within(finish).getByRole("heading", { level: 2 }).textContent).toBe(
+          locale === "en-US" ? english : chinese,
+        );
+        expect(finish.querySelector("[data-triage-finish-mark]")).toBeNull();
+        expect(finish.textContent).not.toContain(
+          locale === "en-US" ? t("triage.finish.allDone") : "全部处理完了",
+        );
+        expect(finish.textContent).not.toContain(
+          locale === "en-US" ? "items cleared" : "项待处理已全部清空",
+        );
+        cleanup();
+        document.body.replaceChildren();
+        forgetShortcutLayers();
+      }
+    }
+  });
+
   it("focuses the progress and computer update sections named by the digest", async () => {
     renderDeck({
       entries: [questionEntry("q1", "h1")],

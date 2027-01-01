@@ -107,6 +107,9 @@ export interface DigestRuntime {
   start(): void;
   stop(): void;
   dispose(): void;
+  // Retires the current batch's in-flight reads and queued triggers without
+  // acknowledging anything; a later independent trigger opens fresh.
+  retire(): void;
 }
 
 // The Primary Bot's own Chat for this account, when the page knows it. A card
@@ -162,6 +165,12 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   let pendingAwayRefresh = false;
   let cleanup: (() => void) | null = null;
 
+  function retireBatch(): void {
+    epoch += 1;
+    nextTrigger = null;
+    pendingAwayRefresh = false;
+  }
+
   // An open card may keep its last actionable item after the backlog falls
   // below the opening threshold; the local projection supplies the item and
   // the card never asks the Space for a below-threshold summary.
@@ -192,6 +201,8 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       return;
     }
     const requestEpoch = epoch;
+    const requestBatch = trigger === "refresh" ? (deps.chat.digest?.fingerprint ?? null) : null;
+    if (trigger === "refresh" && requestBatch === null) return;
     let snapshot: DigestSnapshotResult;
     try {
       snapshot = await deps.commands.command(
@@ -209,6 +220,12 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       return;
     }
     if (requestEpoch !== epoch) return;
+    // A background refresh may update only the same batch that started it; a
+    // card withdrawn or replaced while the read was in flight stays gone.
+    if (trigger === "refresh") {
+      const current = deps.chat.digest;
+      if (current === null || current.fingerprint !== requestBatch) return;
+    }
     if (trigger === "away") pendingAwayRefresh = false;
     if (
       (deps.chat.attentionLoaded && localBacklog() < 2) ||
@@ -222,7 +239,10 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
         keepCard(trigger);
         return;
       }
-      if (deps.chat.digest !== null) deps.updateChat({ digest: null });
+      if (deps.chat.digest !== null) {
+        retireBatch();
+        deps.updateChat({ digest: null });
+      }
       return;
     }
     const current = deps.chat.digest;
@@ -252,7 +272,10 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
           keepCard(trigger);
           return;
         }
-        if (deps.chat.digest !== null) deps.updateChat({ digest: null });
+        if (deps.chat.digest !== null) {
+          retireBatch();
+          deps.updateChat({ digest: null });
+        }
         return;
       }
     }
@@ -265,6 +288,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
           keepCard(trigger);
           return;
         }
+        retireBatch();
         deps.updateChat({ digest: null });
         return;
       }
@@ -290,9 +314,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     // Mark only what the page actually showed. A Task that finished after the
     // snapshot keeps its newer seq and stays unread; with no shown outcome the
     // call advances nothing instead of swallowing new work.
-    epoch += 1;
-    nextTrigger = null;
-    pendingAwayRefresh = false;
+    retireBatch();
     let upToSeq: string | null = null;
     for (const outcome of deps.chat.recentOutcomes) {
       if (upToSeq === null || compareSeq(outcome.seq, upToSeq) > 0) upToSeq = outcome.seq;
@@ -445,7 +467,12 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   }
 
   function dispose(): void {
+    retireBatch();
     stop();
+  }
+
+  function retire(): void {
+    retireBatch();
   }
 
   return {
@@ -458,5 +485,6 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     start,
     stop,
     dispose,
+    retire,
   };
 }

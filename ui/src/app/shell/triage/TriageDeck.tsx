@@ -261,6 +261,9 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   const [directoryOpen, setDirectoryOpen] = createSignal(false);
   const [helpOpen, setHelpOpen] = createSignal(false);
   const [finishPreview, setFinishPreview] = createSignal(false);
+  // Which non-waiting section the current preview was opened for, so its
+  // neutral title names the group without retaining the one-shot target prop.
+  const [previewSection, setPreviewSection] = createSignal<AttentionSheetTarget | null>(null);
   const [previewPage, setPreviewPage] = createSignal<string | null>(null);
   const [replyFocusToken, setReplyFocusToken] = createSignal(0);
   const [replyBusy, setReplyBusy] = createSignal(false, { ownedWrite: true });
@@ -391,6 +394,24 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     done().length > 0 && projection().retryable.length === 0 && projection().progress.length === 0;
   const hasResults = () =>
     done().length > 0 || failedOutcomes().length > 0 || (props.computerUpdates?.length ?? 0) > 0;
+  // The finish card is a results preview while the queue still waits or a
+  // failure/update remains unresolved; only a genuinely cleared round shows
+  // the success title, check mark, and receipt.
+  const finishCleared = () =>
+    order().length === 0 &&
+    failedOutcomes().length === 0 &&
+    (props.computerUpdates?.length ?? 0) === 0;
+  const finishNeutralTitle = () => {
+    const section = previewSection();
+    if (section === "computers") return t("attention.section.computers");
+    if (section === "retryable" || section === "progress") {
+      return t("triage.finish.failedHeading");
+    }
+    if (failedOutcomes().length > 0) return t("triage.finish.failedHeading");
+    if ((props.computerUpdates?.length ?? 0) > 0) return t("attention.section.computers");
+    if (done().length > 0) return t("attention.section.done");
+    return t("attention.sheet.title");
+  };
   const handledSummary = () => summarizeHandled(handledKeys(), itemSnapshots());
 
   function clearAdvanceTimer() {
@@ -494,6 +515,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       if (wasInitialized && result.added.length > 0) {
         setPlusFlash(result.added.length);
         setFinishPreview(false);
+        setPreviewSection(null);
         if (flashTimer !== undefined) window.clearTimeout(flashTimer);
         flashTimer = window.setTimeout(() => {
           flashTimer = undefined;
@@ -584,10 +606,12 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   function applyTargetSection(target: AttentionSheetTarget): void {
     if (target === "waiting") {
       setFinishPreview(false);
+      setPreviewSection(null);
       flush();
       focusTarget(panel?.querySelector<HTMLElement>("[data-triage-card]") ?? panel);
       return;
     }
+    setPreviewSection(target);
     setFinishPreview(true);
     flush();
     const finish = panel?.querySelector<HTMLElement>("[data-triage-finish]");
@@ -969,6 +993,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     setCurrentKey(key);
     setError(null);
     setFinishPreview(false);
+    setPreviewSection(null);
     setDirectoryOpen(false);
   }
 
@@ -1336,6 +1361,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
 
   function jumpToQueue(key: string): void {
     setFinishPreview(false);
+    setPreviewSection(null);
     selectKey(key);
     setDirectoryOpen(false);
   }
@@ -1506,6 +1532,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
           class="triage__qwrap"
           data-triage-wrap-up
           onClick={() => {
+            setPreviewSection(null);
             setFinishPreview(true);
             setDirectoryOpen(false);
           }}
@@ -1519,16 +1546,24 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   );
 
   const finishCard = (): JSX.Element => (
-    <section class="triage__finish" data-triage-finish>
-      <div class="triage__finish-mark" aria-hidden="true">
-        <Icon name="check" size="md" />
-      </div>
+    <section
+      class="triage__finish"
+      data-triage-finish
+      data-triage-finish-state={finishCleared() ? "cleared" : "preview"}
+    >
+      <Show when={finishCleared()}>
+        <div class="triage__finish-mark" data-triage-finish-mark aria-hidden="true">
+          <Icon name="check" size="md" />
+        </div>
+      </Show>
       <h2 class="triage__finish-title">
-        {handledCount() > 0 && hasResults()
-          ? t("triage.finish.cleared", { count: handledCount() })
-          : t("triage.finish.allDone")}
+        {finishCleared()
+          ? handledCount() > 0 && hasResults()
+            ? t("triage.finish.cleared", { count: handledCount() })
+            : t("triage.finish.allDone")
+          : finishNeutralTitle()}
       </h2>
-      <Show when={!hasResults() && handledCount() > 0}>
+      <Show when={finishCleared() && !hasResults() && handledCount() > 0}>
         <p class="triage__finish-receipt">
           {t("triage.finish.receipt", {
             count: handledSummary().handled,

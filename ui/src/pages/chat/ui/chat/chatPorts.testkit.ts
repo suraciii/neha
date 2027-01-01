@@ -314,6 +314,7 @@ export interface ChatFlatProps {
   digest?: DigestCardView | null;
   onDigestToggle?: () => void;
   onDigestDismiss?: () => void;
+  onDigestShown?: (fingerprint: string) => void;
   onDigestOpenWaiting?: (target?: AttentionSheetTarget) => void;
   onDigestOpenOutcome?: (outcome: BoardTaskOutcome) => void;
   // Whether the reader has the Bot's screen open beside the Messages.
@@ -753,6 +754,7 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       digest: read("digest"),
       onDigestToggle: fn("onDigestToggle"),
       onDigestDismiss: fn("onDigestDismiss"),
+      onDigestShown: fn("onDigestShown"),
       onDigestOpenWaiting: fn("onDigestOpenWaiting"),
       onDigestOpenOutcome: fn("onDigestOpenOutcome"),
       screenOpen: read("screenOpen"),

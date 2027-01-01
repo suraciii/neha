@@ -577,4 +577,108 @@ describe("keeping the last actionable item", () => {
     expect(command).toHaveBeenCalledTimes(1);
     expect(current.digest).toBeNull();
   });
+
+  it("retires an in-flight read and queued refresh without acknowledging, then opens fresh", async () => {
+    let release!: (value: DigestSnapshotResult) => void;
+    const delayed = new Promise<DigestSnapshotResult>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    const chat = state({
+      digest: { ...openCard },
+      attentionLoaded: true,
+    });
+    const {
+      runtime,
+      chat: current,
+      command,
+    } = setup({
+      chat,
+      waitingCount: () => 2,
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        calls += 1;
+        return calls === 1
+          ? delayed
+          : snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-new" });
+      },
+    });
+    const first = runtime.refresh("refresh");
+    await Promise.resolve();
+    void runtime.refresh("asked");
+    runtime.retire();
+    release(
+      snapshot({
+        waiting: 2,
+        unread_outcomes: 0,
+        backlog: 2,
+        fingerprint: "fp-stale",
+      }),
+    );
+    await first;
+    await Promise.resolve();
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(command).not.toHaveBeenCalledWith(
+      "digest_ack",
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(current.digest?.fingerprint).toBe("fp-open");
+
+    await runtime.refresh("asked");
+    expect(command).toHaveBeenCalledTimes(2);
+    expect(current.digest?.fingerprint).toBe("fp-new");
+  });
+
+  it("clears a card on a below-threshold background answer and drops the queued trigger", async () => {
+    let release!: (value: DigestSnapshotResult) => void;
+    const delayed = new Promise<DigestSnapshotResult>((resolve) => {
+      release = resolve;
+    });
+    let waiting = 2;
+    let calls = 0;
+    const chat = state({
+      digest: { ...openCard },
+      attentionLoaded: true,
+    });
+    const {
+      runtime,
+      chat: current,
+      command,
+    } = setup({
+      chat,
+      waitingCount: () => waiting,
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        calls += 1;
+        return calls === 1
+          ? delayed
+          : snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-new" });
+      },
+    });
+    const first = runtime.refresh("refresh");
+    await Promise.resolve();
+    void runtime.refresh("asked");
+    waiting = 0;
+    release(
+      snapshot({
+        waiting: 0,
+        unread_outcomes: 1,
+        backlog: 1,
+        summary: "Below threshold.",
+        fingerprint: "fp-low",
+      }),
+    );
+    await first;
+    await Promise.resolve();
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(current.digest).toBeNull();
+
+    waiting = 2;
+    await runtime.refresh("asked");
+    expect(command).toHaveBeenCalledTimes(2);
+    expect(current.digest?.fingerprint).toBe("fp-new");
+  });
 });

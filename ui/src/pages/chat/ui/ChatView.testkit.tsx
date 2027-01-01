@@ -373,6 +373,7 @@ export interface Overrides {
   digest?: ChatFlatProps["digest"] | Accessor<ChatFlatProps["digest"]>;
   onDigestToggle?: () => void;
   onDigestDismiss?: () => void;
+  onDigestShown?: (fingerprint: string) => void;
   onDigestOpenWaiting?: (target?: AttentionSheetTarget) => void;
   onDigestOpenOutcome?: (outcome: BoardTaskOutcome) => void;
 }
@@ -516,6 +517,7 @@ export function view(overrides: Overrides = {}) {
     },
     onDigestToggle: overrides.onDigestToggle,
     onDigestDismiss: overrides.onDigestDismiss,
+    onDigestShown: overrides.onDigestShown,
     onDigestOpenWaiting: overrides.onDigestOpenWaiting,
     onDigestOpenOutcome: overrides.onDigestOpenOutcome,
     get bot() {
