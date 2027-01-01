@@ -3,8 +3,8 @@
 
 import { type Accessor, createEffect, createSignal, onCleanup } from "solid-js";
 import type { BotActiveRunsResult, Commands, RunListItem } from "@/shared/api";
-import { t } from "@/shared/i18n";
-import { cleanWorkTitle } from "@/shared/lib/format";
+import { type Locale, locale, t } from "@/shared/i18n";
+import { cleanWorkTitle, effectiveTimeZone, timeOfDay, zonedDayNumber } from "@/shared/lib/format";
 import type { IconName } from "@/shared/ui/Icon";
 
 export type ActiveGroup = "waiting" | "running" | "queued";
@@ -224,6 +224,105 @@ export function shortDuration(milliseconds: number | undefined): string {
   if (seconds < 60) return `${seconds}s`;
   if (seconds < 3_600) return `${Math.floor(seconds / 60)}m`;
   return `${Math.floor(seconds / 3_600)}h`;
+}
+
+// A past Run's duration in the history list: `16s`, `2m 17s`, `56m 21s`,
+// `1h 5m`. A missing duration stays empty instead of becoming zero.
+export function historyDuration(milliseconds: number | undefined): string {
+  if (milliseconds === undefined || !Number.isFinite(milliseconds)) return "";
+  const seconds = Math.max(0, Math.round(milliseconds / 1000));
+  if (seconds < 60) return t("bot.activity.shortSeconds", { count: seconds });
+  if (seconds < 3_600) {
+    const minutes = Math.floor(seconds / 60);
+    const rest = seconds % 60;
+    const minutesText = t("bot.activity.shortMinutes", { count: minutes });
+    return rest === 0
+      ? minutesText
+      : `${minutesText} ${t("bot.activity.shortSeconds", { count: rest })}`;
+  }
+  const hours = Math.floor(seconds / 3_600);
+  const minutes = Math.floor((seconds % 3_600) / 60);
+  return minutes === 0
+    ? `${hours}h`
+    : `${hours}h ${t("bot.activity.shortMinutes", { count: minutes })}`;
+}
+
+const datePartFormatters = new Map<string, Intl.DateTimeFormat>();
+const monthDayFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function datePartsFormatter(tz: string): Intl.DateTimeFormat {
+  let formatter = datePartFormatters.get(tz);
+  if (formatter === undefined) {
+    formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+    });
+    datePartFormatters.set(tz, formatter);
+  }
+  return formatter;
+}
+
+function zonedDateParts(date: Date, tz: string): { year: number; month: number; day: number } {
+  const parts = datePartsFormatter(tz).formatToParts(date);
+  const field = (type: string): number =>
+    Number(parts.find((part) => part.type === type)?.value ?? Number.NaN);
+  return { year: field("year"), month: field("month"), day: field("day") };
+}
+
+function monthDayFormatter(tz: string, withYear: boolean): Intl.DateTimeFormat {
+  const key = `${tz}|${withYear ? "year" : "day"}`;
+  let formatter = monthDayFormatters.get(key);
+  if (formatter === undefined) {
+    formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      month: "short",
+      day: "numeric",
+      ...(withYear ? { year: "numeric" } : {}),
+    });
+    monthDayFormatters.set(key, formatter);
+  }
+  return formatter;
+}
+
+// The time one history row shows: just the clock today, `Yesterday 23:37`
+// yesterday, and a calendar date before that, with a year once the date is
+// from another year. Calendar days come from the shared zone-aware day number.
+export function historyTimeLabel(
+  value: string | null | undefined,
+  now: Date = new Date(),
+  tz: string = effectiveTimeZone(),
+  language: Locale = locale(),
+): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const time = timeOfDay(value, tz);
+  if (time === "") return "";
+  const day = zonedDayNumber(date, tz);
+  const today = zonedDayNumber(now, tz);
+  if (!Number.isFinite(day) || !Number.isFinite(today)) return "";
+  const elapsedDays = today - day;
+  if (elapsedDays === 0) return time;
+  if (elapsedDays === 1) return `${t("search.yesterday", undefined, language)} ${time}`;
+  const parts = zonedDateParts(date, tz);
+  if (
+    !Number.isFinite(parts.year) ||
+    !Number.isFinite(parts.month) ||
+    !Number.isFinite(parts.day)
+  ) {
+    return "";
+  }
+  const currentYear = zonedDateParts(now, tz).year;
+  const crossYear = parts.year !== currentYear;
+  if (language === "zh-CN") {
+    const dateText = crossYear
+      ? `${parts.year} 年 ${parts.month} 月 ${parts.day} 日`
+      : `${parts.month} 月 ${parts.day} 日`;
+    return `${dateText} ${time}`;
+  }
+  return `${monthDayFormatter(tz, crossYear).format(date)} ${time}`;
 }
 
 export function runDurationMs(run: RunListItem, now: number): number | undefined {

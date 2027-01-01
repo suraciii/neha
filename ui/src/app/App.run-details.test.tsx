@@ -455,7 +455,8 @@ describe("App Run details", () => {
     await waitFor(() =>
       expect(element(view, "#bot-recent-runs-title").textContent).toBe("最近运行"),
     );
-    expect(element(view, ".bot-recent-runs .rows__empty").textContent).toBe("还没有工作记录。");
+    expect(view.getByText("还没有工作记录。")).toBeTruthy();
+    expect(view.getByText("Bot 工作时会在它的聊天里显示进度。")).toBeTruthy();
   });
 
   it("opens the current work from the activity panel and returns with its position and draft", async () => {
