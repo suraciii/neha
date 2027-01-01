@@ -103,18 +103,24 @@ export default function SpacesMenu() {
   let cancelWaitButton: HTMLButtonElement | undefined;
   let backdropElement: HTMLDivElement | undefined;
 
-  let closing = false;
+  let lastCloseAt = Number.NEGATIVE_INFINITY;
   function close() {
-    if (closing) return;
-    closing = true;
+    if (!api) return;
+    const now = performance.now();
+    // One press can deliver pointerdown, mousedown, and touchstart in separate
+    // tasks; coalesce that burst without latching the picker closed forever.
+    if (now - lastCloseAt < 50) return;
+    lastCloseAt = now;
     addGeneration += 1;
     if (waiting() !== null) void cancelWaiting();
-    api?.close();
+    api.close();
   }
 
   // The transparent backdrop is the only outside target; listen to every
-  // gesture family so touch stacks that do not deliver pointerdown still
-  // dismiss the picker.
+  // press-start gesture so touch input that delivers only touchstart or
+  // mousedown still dismisses the picker. A click is deliberately not a
+  // dismissal trigger: a drag-select from a field inside the panel can release
+  // on the backdrop.
   function dismissBackdrop(event: Event) {
     if (event.target === backdropElement) close();
   }
@@ -214,13 +220,13 @@ export default function SpacesMenu() {
       close();
     };
     document.addEventListener("keydown", onKeyDown);
-    for (const gesture of ["pointerdown", "touchstart", "mousedown", "click"] as const) {
+    for (const gesture of ["pointerdown", "touchstart", "mousedown"] as const) {
       document.addEventListener(gesture, dismissBackdrop);
     }
     return () => {
       stopTheme();
       document.removeEventListener("keydown", onKeyDown);
-      for (const gesture of ["pointerdown", "touchstart", "mousedown", "click"] as const) {
+      for (const gesture of ["pointerdown", "touchstart", "mousedown"] as const) {
         document.removeEventListener(gesture, dismissBackdrop);
       }
     };

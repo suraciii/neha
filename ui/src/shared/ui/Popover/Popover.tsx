@@ -21,6 +21,12 @@ export interface PopoverProps {
    * geometry so no inline coordinates or `!important` overrides are needed.
    */
   sheet?: boolean;
+  /**
+   * Catch outside presses behind an anchored panel with a full-viewport
+   * transparent scrim. The scrim absorbs the pointer/click sequence so a tap
+   * outside closes the panel without activating the page underneath.
+   */
+  backdrop?: "transparent";
   align?: "start" | "end";
   /**
    * The side the panel prefers to open on. Below is the menu default; the
@@ -250,12 +256,16 @@ export default function Popover(props: PopoverProps) {
         if (children.length === 1 && children[0]) observer.observe(children[0]);
       }
       // A press outside dismisses the panel. Pointer events cover mouse, pen,
-      // and modern touch, while touchstart/mousedown/click keep older WebViews
-      // and touch stacks that drop or delay pointerdown working. The first
-      // event of one gesture closes the surface; the rest see `closed`.
-      let closed = false;
+      // and modern touch; touchstart is the press-start fallback for embedded
+      // touch stacks where pointerdown is unavailable. A sheet already owns
+      // outside dismissal through its scrim, so it never registers document
+      // listeners: a long press's trailing mousedown/click must reach the row
+      // that opened the sheet, not close it.
+      let pairedTouchStart = false;
       const dismiss = (event: Event) => {
-        if (closed) return;
+        const touchStart = event.type === "touchstart";
+        const paired = touchStart && pairedTouchStart;
+        if (touchStart) pairedTouchStart = false;
         const target = event.target as Node | null;
         if (target && currentPanel.contains(target)) return;
         // Let the sheet scrim own its pointerdown + click sequence so the
@@ -276,7 +286,17 @@ export default function Popover(props: PopoverProps) {
           anchor?.contains(target)
         )
           return;
-        closed = true;
+        if (paired) return;
+        // pointerdown and touchstart both fire for one touch press. Let the
+        // pointer press close the surface and ignore its paired touchstart;
+        // a touchstart without a pointerdown still dismisses.
+        if (
+          !touchStart &&
+          "pointerType" in event &&
+          (event as PointerEvent).pointerType === "touch"
+        ) {
+          pairedTouchStart = true;
+        }
         props.onClose("outside");
       };
       const dismissFromIframe = () => {
@@ -296,10 +316,10 @@ export default function Popover(props: PopoverProps) {
         props.onClose("outside");
       };
       const vv = window.visualViewport;
-      document.addEventListener("pointerdown", dismiss, true);
-      document.addEventListener("touchstart", dismiss, true);
-      document.addEventListener("mousedown", dismiss, true);
-      document.addEventListener("click", dismiss, true);
+      if (sheet !== true) {
+        document.addEventListener("pointerdown", dismiss, true);
+        document.addEventListener("touchstart", dismiss, true);
+      }
       window.addEventListener("blur", dismissFromIframe);
       window.addEventListener("resize", place);
       window.addEventListener("scroll", onScroll, { capture: true, passive: true });
@@ -311,10 +331,10 @@ export default function Popover(props: PopoverProps) {
           : openShortcutLayer({ id: "popover", close: () => props.onClose("escape") });
       return () => {
         observer?.disconnect();
-        document.removeEventListener("pointerdown", dismiss, true);
-        document.removeEventListener("touchstart", dismiss, true);
-        document.removeEventListener("mousedown", dismiss, true);
-        document.removeEventListener("click", dismiss, true);
+        if (sheet !== true) {
+          document.removeEventListener("pointerdown", dismiss, true);
+          document.removeEventListener("touchstart", dismiss, true);
+        }
         window.removeEventListener("blur", dismissFromIframe);
         window.removeEventListener("resize", place);
         window.removeEventListener("scroll", onScroll, { capture: true });
@@ -329,7 +349,10 @@ export default function Popover(props: PopoverProps) {
   // JSX handlers so iOS Safari treats the backdrop as clickable and
   // stopPropagation runs at the scrim before bubbling to document.body.
   createEffect(
-    () => (props.open && props.sheet === true ? scrim() : undefined),
+    () =>
+      props.open && (props.sheet === true || props.backdrop === "transparent")
+        ? scrim()
+        : undefined,
     (currentScrim) => {
       if (!currentScrim) return;
       const onPointerDown = (event: PointerEvent) => {
@@ -352,8 +375,19 @@ export default function Popover(props: PopoverProps) {
   return (
     <Show when={props.open}>
       <Portal>
-        <Show when={props.sheet}>
-          <div ref={setScrim} class="popover-scrim" aria-hidden="true" />
+        <Show when={props.sheet === true || props.backdrop === "transparent"}>
+          <div
+            ref={setScrim}
+            class={[
+              "popover-scrim",
+              props.backdrop === "transparent" && props.sheet !== true
+                ? "popover-scrim--transparent"
+                : "",
+            ]
+              .filter(Boolean)
+              .join(" ")}
+            aria-hidden="true"
+          />
         </Show>
         {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the caller always supplies a role that supports aria-label (dialog, menu, or listbox). */}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: keyboard navigation belongs to the role="menu" / role="dialog" / role="listbox" container supplied by the caller. */}

@@ -241,7 +241,7 @@ describe("the Spaces picker", () => {
     expect(api.close).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["pointerDown", "touchStart", "mouseDown", "click"] as const)(
+  it.each(["pointerDown", "touchStart", "mouseDown"] as const)(
     "closes when %s lands on the transparent backdrop outside the panel, not inside it",
     async (eventName) => {
       const api = picker();
@@ -256,10 +256,38 @@ describe("the Spaces picker", () => {
       expect(api.close).not.toHaveBeenCalled();
 
       flush(() => fireEvent[eventName](backdrop));
+      expect(api.close).toHaveBeenCalledTimes(1);
       flush(() => fireEvent.click(backdrop));
       expect(api.close).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("keeps the picker open when a drag from the add input releases on the backdrop", async () => {
+    const api = picker();
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+    flush(() => fireEvent.click(button(view, "Add a Space…")));
+    const field = view.container.querySelector<HTMLInputElement>('input[name="space_url"]');
+    const backdrop = view.container.firstElementChild as HTMLElement | null;
+    if (!field || !backdrop) throw new Error("missing add input or spaces backdrop");
+    flush(() => fireEvent.pointerDown(field));
+    flush(() => fireEvent.mouseDown(field));
+    flush(() => fireEvent.click(backdrop));
+    expect(api.close).not.toHaveBeenCalled();
+  });
+
+  it("still closes with Escape after a backdrop dismissal when the page stays mounted", async () => {
+    const api = picker();
+    const view = render(() => <SpacesMenu />);
+    await waitFor(() => expect(rows(view)).toHaveLength(3));
+    const backdrop = view.container.firstElementChild as HTMLElement | null;
+    if (!backdrop) throw new Error("missing spaces backdrop");
+    flush(() => fireEvent.pointerDown(backdrop));
+    expect(api.close).toHaveBeenCalledTimes(1);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    expect(api.close).toHaveBeenCalledTimes(2);
+  });
 
   it("tracks panel position updates pushed from the desktop shell", async () => {
     let pushLayout:

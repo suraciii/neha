@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubResizeObserver } from "@/test/browserEnv";
@@ -300,25 +300,7 @@ describe("Popover", () => {
     expect(anchorClosed).not.toHaveBeenCalled();
   });
 
-  it.each(["touchStart", "mouseDown", "click"] as const)(
-    "closes on an outside %s even when pointerdown is not delivered",
-    async (eventName) => {
-      const closed = vi.fn();
-      const anchor = document.createElement("button");
-      const outside = document.createElement("button");
-      document.body.append(anchor, outside);
-      render(() => (
-        <Popover anchor={anchor} open={true} onClose={closed} role="dialog">
-          <div>Menu</div>
-        </Popover>
-      ));
-      await screen.findByRole("dialog");
-      fireEvent[eventName](outside);
-      expect(closed).toHaveBeenCalledWith("outside");
-    },
-  );
-
-  it("closes an outside gesture once across pointer, touch, mouse, and click events", async () => {
+  it("closes on an outside touchstart when pointerdown is not delivered", async () => {
     const closed = vi.fn();
     const anchor = document.createElement("button");
     const outside = document.createElement("button");
@@ -329,11 +311,82 @@ describe("Popover", () => {
       </Popover>
     ));
     await screen.findByRole("dialog");
-    fireEvent.pointerDown(outside);
     fireEvent.touchStart(outside);
-    fireEvent.mouseDown(outside);
-    fireEvent.click(outside);
+    expect(closed).toHaveBeenCalledWith("outside");
+  });
+
+  it("closes once for one touch press and still dismisses a later gesture", async () => {
+    const closed = vi.fn();
+    const anchor = document.createElement("button");
+    const outside = document.createElement("button");
+    document.body.append(anchor, outside);
+    render(() => (
+      <Popover anchor={anchor} open={true} onClose={closed} role="dialog">
+        <div>Menu</div>
+      </Popover>
+    ));
+    await screen.findByRole("dialog");
+    const touchPress = () => {
+      const press = new MouseEvent("pointerdown", { bubbles: true });
+      Object.defineProperty(press, "pointerType", { value: "touch" });
+      fireEvent(outside, press);
+    };
+    touchPress();
+    fireEvent.touchStart(outside);
     expect(closed).toHaveBeenCalledTimes(1);
+    touchPress();
+    expect(closed).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps an anchored panel open when a drag starts inside its input and releases outside", async () => {
+    const closed = vi.fn();
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    render(() => (
+      <Popover anchor={anchor} open={true} onClose={closed} role="dialog">
+        <input aria-label="Draft" />
+      </Popover>
+    ));
+    const panel = await screen.findByRole("dialog");
+    const field = within(panel).getByRole("textbox", { name: "Draft" });
+    fireEvent.pointerDown(field);
+    fireEvent.mouseDown(field);
+    fireEvent.click(document.body);
+    expect(closed).not.toHaveBeenCalled();
+  });
+
+  it("keeps a long-press sheet open when its release delivers mousedown and click to the row", async () => {
+    const closed = vi.fn();
+    const row = document.createElement("button");
+    document.body.append(row);
+    render(() => (
+      <Popover anchor={row} open={true} sheet={true} role="dialog" onClose={closed}>
+        <div>Sheet</div>
+      </Popover>
+    ));
+    await screen.findByRole("dialog");
+    fireEvent.mouseDown(row);
+    fireEvent.click(row);
+    expect(closed).not.toHaveBeenCalled();
+  });
+
+  it("catches outside taps on a transparent scrim for an anchored panel", async () => {
+    const closed = vi.fn();
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    render(() => (
+      <Popover anchor={anchor} open={true} backdrop="transparent" role="dialog" onClose={closed}>
+        <div>Menu</div>
+      </Popover>
+    ));
+    const panel = await screen.findByRole("dialog");
+    const scrim = panel.previousElementSibling as HTMLElement | null;
+    if (!scrim) throw new Error("no transparent backdrop");
+    expect(scrim.classList.contains("popover-scrim")).toBe(true);
+    expect(scrim.classList.contains("popover-scrim--transparent")).toBe(true);
+    expect(scrim.getAttribute("aria-hidden")).toBe("true");
+    fireEvent.click(scrim);
+    expect(closed).toHaveBeenCalledWith("outside");
   });
 
   it("clamps inside window.visualViewport when a mobile keyboard shrinks the visible height", async () => {
