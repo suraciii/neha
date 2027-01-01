@@ -36,6 +36,33 @@ pub enum LocalTrustTier {
     Shared,
 }
 
+/// Returns whether `run` derives from the owner's own clean Schedule
+/// Automation.
+///
+/// A clean owner Schedule is a Schedule trigger (never a Watcher, quiet
+/// check, or Webhook), for the same Bot and Conversation, created and
+/// prompted by the acting User. The Local trust tier and startup restart
+/// recovery share this one rule.
+#[must_use]
+pub fn clean_owner_schedule(state: &State, run: &RunView) -> bool {
+    let work_id = run.origin_automation.or_else(|| {
+        (run.origin == RunOrigin::Automation)
+            .then_some(run.automation)
+            .flatten()
+    });
+    work_id
+        .and_then(|id| state.automation.get(&id))
+        .is_some_and(|work| {
+            matches!(work.trigger, AutomationTrigger::Schedule(_))
+                && !run.quiet
+                && !crate::state::taint::watcher_trigger(run)
+                && work.bot == run.bot
+                && work.conversation == run.chat
+                && work.creator == run.acting
+                && work.prompt_author == Some(run.acting)
+        })
+}
+
 /// Returns the Local Computers one Approval's action touches, as
 /// `(computer, owner)` pairs: its target and, for a `transfer_file` card, the
 /// resolved source. Another User's Local machine always needs its owner's
@@ -1217,24 +1244,10 @@ impl State {
                 if run.external_taint == Some(true) {
                     return LocalTrustTier::UnattendedExternal;
                 }
-                let work_id = run.origin_automation.or_else(|| {
-                    (run.origin == RunOrigin::Automation)
-                        .then_some(run.automation)
-                        .flatten()
-                });
-                match work_id.and_then(|id| self.automation.get(&id)) {
-                    Some(work)
-                        if matches!(work.trigger, AutomationTrigger::Schedule(_))
-                            && !run.quiet
-                            && !crate::state::taint::watcher_trigger(run)
-                            && work.bot == run.bot
-                            && work.conversation == run.chat
-                            && work.creator == run.acting
-                            && work.prompt_author == Some(run.acting) =>
-                    {
-                        LocalTrustTier::OwnerSchedule
-                    }
-                    _ => LocalTrustTier::UnattendedExternal,
+                if clean_owner_schedule(self, run) {
+                    LocalTrustTier::OwnerSchedule
+                } else {
+                    LocalTrustTier::UnattendedExternal
                 }
             }
             RunOrigin::User => LocalTrustTier::UnattendedExternal,

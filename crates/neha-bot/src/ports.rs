@@ -226,6 +226,16 @@ pub enum RunOriginMessage {
 pub trait BotLinksPort: Send + Sync {
     /// Returns whether a Computer currently has a live channel.
     fn online(&self, computer: Id) -> bool;
+    /// Subscribes to Computer online/offline changes, when this port
+    /// publishes them.
+    ///
+    /// A pump waiting for a Local Computer to reconnect wakes as soon as the
+    /// channel comes online. Ports that do not publish a change stream return
+    /// `None`; the waiter then skips the reconnect wait instead of sleeping
+    /// until the deadline.
+    fn online_changes(&self) -> Option<broadcast::Receiver<Id>> {
+        None
+    }
     /// Returns the path style a Computer's workspace uses.
     fn path_style(&self, computer: Id) -> PathStyle;
     /// Returns the path style a Computer's handshake declared, when this Space

@@ -1814,12 +1814,16 @@ fn message_file_views<'a>(
         .collect()
 }
 
-/// Renders one Message with its `view` Card and every attachment, not only the legacy first File.
+/// Renders one Message with its `view` Card and every attachment for history
+/// search and read tool results, not only the legacy first File.
 fn message_text(
     files: &std::collections::HashMap<Id, neha_record::state::FileView>,
     message: &MessageView,
 ) -> String {
-    neha_record::state::chats::format_message_for_model(message, message_file_views(files, message))
+    neha_record::state::chats::format_message_for_tool_read(
+        message,
+        message_file_views(files, message),
+    )
 }
 
 /// Formats one search hit, keeping the legacy first File beside the full list.
@@ -2526,6 +2530,51 @@ mod tests {
         assert_eq!(value["files"][0]["id"], json!(first));
         assert_eq!(value["files"][1]["id"], json!(second));
         assert_eq!(value["snippet"], json!(found));
+    }
+
+    #[test]
+    fn a_view_card_body_stays_readable_through_search_and_history_tools() {
+        let files = HashMap::new();
+        let mut entry = message(1, "");
+        entry.card = Some(neha::record::CardData {
+            kind: neha::record::VIEW_CARD_KIND.to_owned(),
+            file: None,
+            input: Some(json!({
+                "title": "Release Checklist",
+                "subtitle": "v2.4",
+                "body": [{"kind": "detail", "label": "Tests", "value": "Green"}]
+            })),
+            result: None,
+            csp: None,
+            server: None,
+            permissions: None,
+            question: None,
+        });
+        let terms = ["green".to_owned()];
+
+        let text = message_text(&files, &entry);
+        assert!(text.contains("- Tests: Green"), "{text}");
+        let found = snippet(&files, &entry, &terms);
+        assert!(
+            found.contains("- Tests: Green"),
+            "search snippets find Card body text instead of only the title: {found}"
+        );
+        let state = State::default();
+        let history = history_message(&state, &files, &entry);
+        assert!(
+            history.text.contains("- Tests: Green"),
+            "read_history returns the full Card text: {}",
+            history.text
+        );
+        let matched = search_match(&state, &files, &entry, &terms);
+        let value = serde_json::to_value(matched).unwrap();
+        assert_eq!(value["snippet"], json!(found));
+        assert!(
+            value["snippet"]
+                .as_str()
+                .unwrap()
+                .contains("- Tests: Green")
+        );
     }
 
     #[test]

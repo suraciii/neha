@@ -1772,6 +1772,121 @@ describe("ActivityCard USER_ACTIVE cooperative yield", () => {
   });
 });
 
+describe("ActivityCard restart resume", () => {
+  const tier2Marker = "[Service restarted — action result unknown]";
+  const tier1Marker = "[Service restarted — read-only action did not return]";
+
+  it("shows the calm resumed phrase and yields as soon as the next action starts", () => {
+    const closed = toolAction({
+      action: "a1",
+      tool: "shell",
+      status: "unknown",
+      error: tier2Marker,
+    });
+    const [value, setValue] = createSignal(activity({ actions: [closed] }));
+    const view = render(() => (
+      <ActivityCard
+        activity={value()}
+        expanded
+        onExpandChange={() => {}}
+        botName="Scout"
+        files={{}}
+        failed={false}
+        stopped={false}
+      />
+    ));
+    flush();
+    expect(titleOf(view)).toBe(t("chat.activity.resumedAfterRestart"));
+    expect(view.container.firstElementChild?.classList).toContain("activity--resumed");
+
+    setValue(
+      activity({
+        actions: [
+          closed,
+          toolAction({
+            action: "a2",
+            tool: "read_file",
+            summary: "notes.md",
+            status: "running",
+          }),
+        ],
+      }),
+    );
+    flush();
+    expect(titleOf(view)).toBe(
+      t("chat.activity.workingToolTarget", {
+        tool: toolDisplayName("read_file"),
+        target: "notes.md",
+      }),
+    );
+    expect(titleOf(view)).not.toBe(t("chat.activity.resumedAfterRestart"));
+    expect(view.container.firstElementChild?.classList).not.toContain("activity--resumed");
+  });
+
+  it("shows the calm phrase for a Tier 1 closure while the Run works", () => {
+    const { view } = renderCard(
+      activity({
+        actions: [
+          toolAction({
+            action: "a1",
+            tool: "read_file",
+            status: "unknown",
+            error: tier1Marker,
+          }),
+        ],
+      }),
+    );
+    expect(titleOf(view)).toBe(t("chat.activity.resumedAfterRestart"));
+  });
+
+  it("keeps other unknown actions and finished Runs off the resumed phrase", () => {
+    const lost = renderCard(
+      activity({
+        actions: [
+          toolAction({
+            action: "a1",
+            tool: "shell",
+            status: "unknown",
+            error: "the Computer went offline",
+          }),
+        ],
+      }),
+    );
+    expect(titleOf(lost.view)).not.toBe(t("chat.activity.resumedAfterRestart"));
+    const completed = renderCard(
+      activity({
+        completed: true,
+        actions: [
+          toolAction({
+            action: "a1",
+            tool: "shell",
+            status: "unknown",
+            error: tier2Marker,
+          }),
+        ],
+      }),
+    );
+    expect(titleOf(completed.view)).not.toBe(t("chat.activity.resumedAfterRestart"));
+  });
+
+  it("keeps the resumed class off a Group observer and a voice jobline", () => {
+    const closed = toolAction({
+      action: "a1",
+      tool: "shell",
+      status: "unknown",
+      error: tier2Marker,
+    });
+    const observer = renderCard(activity({ actions: [closed] }), { showBot: true });
+    expect(titleOf(observer.view)).toBe(t("chat.activity.thinking"));
+    expect(observer.view.container.firstElementChild?.classList).not.toContain("activity--resumed");
+    const voice = renderCard(activity({ actions: [closed] }), {
+      jobline: true,
+      voiceJobline: true,
+    });
+    expect(voice.view.container.firstElementChild?.classList).not.toContain("activity--resumed");
+  });
+});
+
 describe("ActivityCard desktop app aggregation", () => {
   it("merges consecutive desktop-app actions with the same intent and opens at the first action", () => {
     const onOpenRun = vi.fn();

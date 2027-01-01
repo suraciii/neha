@@ -25,6 +25,7 @@ import {
   DEFAULT_WIDGET_HEIGHT,
   MAX_PROPOSED_MESSAGE_CHARS,
   MAX_WIDGET_COPY_CHARS,
+  MAX_WIDGET_DISPLAY_HEIGHT,
   MAX_WIDGET_DOWNLOAD_BYTES,
   safeWidgetDownloadMeta,
   widgetCardReference,
@@ -317,7 +318,7 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
       case "resize": {
         if (isExpandedSnapshot) break;
         if (typeof payload.height === "number" && Number.isFinite(payload.height)) {
-          setHeight(clampWidgetHeight(payload.height));
+          setHeight(clampWidgetHeight(payload.height, MAX_WIDGET_DISPLAY_HEIGHT));
         }
         break;
       }
