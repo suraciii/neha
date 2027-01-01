@@ -7,9 +7,14 @@
 const { createHash, randomBytes } = require("node:crypto");
 const { renameWithRetry } = require("./rename-file");
 const { spaceEndpoints } = require("./generated/endpoints");
+const { messages: desktopMessages } = require("./i18n");
 const FIRST_CHECK_MS = 20_000;
 const CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
 const NIGHTLY_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const AUTO_INSTALL_POLL_MS = 60_000;
+const AUTO_INSTALL_STARTUP_GRACE_MS = 10 * 60 * 1000;
+const AUTO_INSTALL_IDLE_SECONDS = 600;
+const RESUME_CHECK_DELAY_MS = 30_000;
 const CLEANUP_TIMEOUT_MS = 15_000;
 const INSTALL_WATCHDOG_MS = 15_000;
 const ACK_TIMEOUT_MS = 1_500;
@@ -34,12 +39,12 @@ const BACKUP_META_FILE = "backup-meta.json";
 const SPACE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 /** @typedef {number[]} VersionParts */
-/** @typedef {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null, track: "nightly" | "release", nightlyRun: number | null }} UpdaterState */
+/** @typedef {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, autoInstall: boolean, autoInstallFailedVersion: string | null, autoInstallBlockedReason: "permission" | "failed" | null, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null, track: "nightly" | "release", nightlyRun: number | null }} UpdaterState */
 /** @typedef {{ manual: boolean, superseded: boolean, keepReady: boolean, candidate: any, downloadedFile: string | null, previousStatus: string, previousAvailableVersion: string | null, previousProgress: number, previousReleaseUrl: string, promise: Promise<any> }} CheckTask */
 /** @typedef {{ stage: "queued" | "waiting_for_idle" | "downloading" | "verifying" | "installing" | "restarting" | "succeeded" | "rolled_back" | "failed", progress_pct: number | null, message: string | null }} UpdateProgress */
 /** @typedef {{ progress?: (update: UpdateProgress) => void, waitForDesktopUpdateAck?: (requestId: string, timeoutMs?: number) => Promise<unknown> | unknown }} UpdaterHooks */
 /** @typedef {{ failure: Promise<unknown>, fail: (error: unknown) => void, installStarted: boolean, watchdogTimer: any, exitController: AbortController | null, source: string | null, promise: Promise<any> }} InstallTask */
-/** @typedef {{ fs?: any, path?: any, electron?: any, loadElectron?: () => any, app?: any, env?: NodeJS.ProcessEnv, userDataDir?: () => string, spaceHome?: () => string, quiesce?: () => Promise<any>, cleanup?: () => Promise<any>, getQuitState?: () => any, setQuitState?: (next: any) => void, onInstallAborted?: (error: unknown) => void, waitForInstallExit?: (signal: AbortSignal) => Promise<any>, localState?: () => any, shouldBackupDatabase?: () => boolean, log?: (message: string, detail?: unknown) => void, openExternal?: (url: string) => Promise<any>, timers?: any, backupRenameAttempts?: number, sleep?: (ms: number) => Promise<any>, support?: any, currentVersion?: string, autoUpdater?: any, electronAutoUpdater?: any, logger?: any, [key: string]: any }} UpdaterOptions */
+/** @typedef {{ fs?: any, path?: any, electron?: any, loadElectron?: () => any, app?: any, env?: NodeJS.ProcessEnv, userDataDir?: () => string, spaceHome?: () => string, quiesce?: () => Promise<any>, cleanup?: () => Promise<any>, getQuitState?: () => any, setQuitState?: (next: any) => void, onInstallAborted?: (error: unknown) => void, waitForInstallExit?: (signal: AbortSignal) => Promise<any>, localState?: () => any, shouldBackupDatabase?: () => boolean, log?: (message: string, detail?: unknown) => void, openExternal?: (url: string) => Promise<any>, timers?: any, backupRenameAttempts?: number, sleep?: (ms: number) => Promise<any>, support?: any, currentVersion?: string, autoUpdater?: any, electronAutoUpdater?: any, logger?: any, now?: () => number, powerMonitor?: any, notifyAutoInstall?: (kind: "permission" | "failed", version: string | null) => void, initialPending?: unknown, locale?: unknown, appName?: string, [key: string]: any }} UpdaterOptions */
 
 const STATUS = Object.freeze({
   IDLE: "idle",
@@ -465,6 +470,11 @@ function createUpdater(options) {
   );
   const openExternal = /** @type {(url: string) => Promise<any>} */ (options.openExternal);
   const timers = options.timers;
+  const now = typeof options.now === "function" ? options.now : () => Date.now();
+  const startedAt = now();
+  const powerMonitor = options.powerMonitor ?? null;
+  const notifyAutoInstall =
+    typeof options.notifyAutoInstall === "function" ? options.notifyAutoInstall : () => {};
   // Windows scanners can lock a freshly written directory for a moment. Retry
   // a directory rename a few times before failing the backup.
   const configuredAttempts = options.backupRenameAttempts;
@@ -561,6 +571,15 @@ function createUpdater(options) {
   /** Whether a Space-triggered update owns the update transaction across its
    * check, idle wait, acknowledgement, and install. */
   let spaceUpdateInFlight = false;
+  /** @type {ReturnType<typeof setInterval> | null} */
+  let autoInstallTimer = null;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let resumeTimer = null;
+  let resumeListenerAttached = false;
+  /** @type {number | null} */
+  let lastCheckAt = null;
+  /** @type {string | null} */
+  let notifiedBlockedKey = null;
   /** The last rounded download percentage forwarded to the Space.
    * @type {number | null} */
   let lastSpaceDownloadPct = null;
@@ -597,7 +616,16 @@ function createUpdater(options) {
     autoUpdater.allowDowngrade = false;
   };
 
-  /** @type {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null, track: "nightly" | "release", nightlyRun: number | null }} */
+  const initialAutoInstall = readAutoInstall();
+  const savedFailedVersion = readAutoInstallFailedVersion();
+  // Keep the persisted breaker only while the failed version is still newer
+  // than the running build. A version that cannot be parsed or compared on
+  // this track is stale data and must not block automatic updates forever.
+  const initialFailedVersion =
+    savedFailedVersion !== null && versionIsNewerForTrack(savedFailedVersion, currentVersion)
+      ? savedFailedVersion
+      : null;
+  /** @type {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, autoInstall: boolean, autoInstallFailedVersion: string | null, autoInstallBlockedReason: "permission" | "failed" | null, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null, track: "nightly" | "release", nightlyRun: number | null }} */
   const state = {
     status: STATUS.IDLE,
     currentVersion,
@@ -605,6 +633,9 @@ function createUpdater(options) {
     progress: 0,
     dismissedVersion: readDismissedVersion(),
     receiveBeta: readReceiveBeta(),
+    autoInstall: initialAutoInstall,
+    autoInstallFailedVersion: initialFailedVersion,
+    autoInstallBlockedReason: initialAutoInstall && initialFailedVersion !== null ? "failed" : null,
     manual: false,
     error: null,
     releaseUrl: defaultReleaseUrl(),
@@ -613,6 +644,9 @@ function createUpdater(options) {
     track: nightlyTrack ? "nightly" : "release",
     nightlyRun: nightlyRunFor(null),
   };
+  if (savedFailedVersion !== null && initialFailedVersion === null) {
+    persistUpdatePreference();
+  }
 
   function snapshot() {
     return { ...state };
@@ -681,6 +715,29 @@ function createUpdater(options) {
     }
   }
 
+  function readAutoInstall() {
+    try {
+      if (!fs.existsSync(updateFile)) return false;
+      const body = JSON.parse(fs.readFileSync(updateFile, "utf8"));
+      return body?.autoInstall === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function readAutoInstallFailedVersion() {
+    try {
+      if (!fs.existsSync(updateFile)) return null;
+      const body = JSON.parse(fs.readFileSync(updateFile, "utf8"));
+      return typeof body?.autoInstallFailedVersion === "string" &&
+        body.autoInstallFailedVersion !== ""
+        ? body.autoInstallFailedVersion
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
   function persistUpdatePreference() {
     try {
       fs.mkdirSync(userDataDir(), { recursive: true });
@@ -691,6 +748,8 @@ function createUpdater(options) {
             version: 1,
             dismissedVersion: state.dismissedVersion,
             receiveBeta: state.receiveBeta,
+            autoInstall: state.autoInstall === true,
+            autoInstallFailedVersion: state.autoInstallFailedVersion ?? null,
           },
           null,
           2,
@@ -705,6 +764,81 @@ function createUpdater(options) {
       // cannot be written. The update itself remains usable.
       log("could not save the update preference:", errorMessage(error));
     }
+  }
+
+  /**
+   * Sends one low-distraction OS notification per version when an automatic
+   * install is blocked by permissions or fails.
+   * @param {"permission" | "failed"} kind
+   * @param {string | null} version
+   */
+  function notifyAutoInstallBlocked(kind, version) {
+    if (typeof version === "string" && version !== "") {
+      const key = `${kind}:${version}`;
+      if (notifiedBlockedKey === key) return;
+      notifiedBlockedKey = key;
+    }
+    try {
+      notifyAutoInstall(kind, version);
+    } catch (error) {
+      log("the automatic update notification failed:", errorMessage(error));
+    }
+  }
+
+  /** @param {string | null} version */
+  function recordAutoInstallFailure(version) {
+    const failed =
+      typeof version === "string" && version !== "" ? version : (state.availableVersion ?? null);
+    if (failed === null) return;
+    if (state.autoInstallFailedVersion === failed && state.autoInstallBlockedReason === "failed") {
+      return;
+    }
+    state.autoInstallFailedVersion = failed;
+    persistUpdatePreference();
+    update({ autoInstallBlockedReason: "failed" });
+    notifyAutoInstallBlocked("failed", failed);
+  }
+
+  function startAutoInstallPolling() {
+    if (!state.supported || !state.autoInstall || autoInstallTimer !== null) return;
+    autoInstallTimer = timers.setInterval(() => {
+      void evaluateAutoInstall().catch((error) => {
+        log("the automatic update check failed:", errorMessage(error));
+      });
+    }, AUTO_INSTALL_POLL_MS);
+    autoInstallTimer?.unref?.();
+  }
+
+  function stopAutoInstallPolling() {
+    if (autoInstallTimer !== null) timers.clearInterval(autoInstallTimer);
+    autoInstallTimer = null;
+  }
+
+  function onPowerResume() {
+    if (resumeTimer !== null) return;
+    resumeTimer = timers.setTimeout(() => {
+      resumeTimer = null;
+      if (!state.supported) return;
+      const period = nightlyTrack ? NIGHTLY_CHECK_INTERVAL_MS : CHECK_INTERVAL_MS;
+      if (lastCheckAt === null || now() - lastCheckAt >= period) {
+        void check({ manual: false });
+      }
+    }, RESUME_CHECK_DELAY_MS);
+    resumeTimer?.unref?.();
+  }
+
+  function attachResumeListener() {
+    if (resumeListenerAttached || typeof powerMonitor?.on !== "function") return;
+    powerMonitor.on("resume", onPowerResume);
+    resumeListenerAttached = true;
+  }
+
+  function detachResumeListener() {
+    if (!resumeListenerAttached) return;
+    try {
+      powerMonitor?.removeListener?.("resume", onPowerResume);
+    } catch {}
+    resumeListenerAttached = false;
   }
 
   /**
@@ -738,6 +872,8 @@ function createUpdater(options) {
   function start() {
     if (!state.supported || scheduled) return;
     scheduled = true;
+    attachResumeListener();
+    if (state.autoInstall) startAutoInstallPolling();
     firstTimer = timers.setTimeout(() => {
       firstTimer = null;
       void check({ manual: false });
@@ -748,6 +884,8 @@ function createUpdater(options) {
   function scheduleInterval() {
     if (!state.supported || intervalTimer !== null) return;
     scheduled = true;
+    attachResumeListener();
+    if (state.autoInstall) startAutoInstallPolling();
     intervalTimer = timers.setInterval(
       () => {
         void check({ manual: false });
@@ -762,6 +900,10 @@ function createUpdater(options) {
     if (intervalTimer !== null) timers.clearInterval(intervalTimer);
     firstTimer = null;
     intervalTimer = null;
+    stopAutoInstallPolling();
+    if (resumeTimer !== null) timers.clearTimeout(resumeTimer);
+    resumeTimer = null;
+    detachResumeListener();
   }
 
   /** Whether a started install now owns the update state. */
@@ -844,10 +986,27 @@ function createUpdater(options) {
   /** @param {string} version @param {{ file: string, sha256: string } | null} [artifact] */
   function markReady(version, artifact = null) {
     readyArtifact = artifact;
+    let changed = false;
     if (state.dismissedVersion !== version) {
       state.dismissedVersion = null;
-      persistUpdatePreference();
+      changed = true;
     }
+    if (state.autoInstallFailedVersion !== null && version !== state.autoInstallFailedVersion) {
+      state.autoInstallFailedVersion = null;
+      state.autoInstallBlockedReason = null;
+      changed = true;
+    } else if (state.autoInstallBlockedReason === "permission") {
+      state.autoInstallBlockedReason = null;
+      changed = true;
+    }
+    if (
+      state.autoInstall &&
+      state.autoInstallFailedVersion !== null &&
+      version === state.autoInstallFailedVersion
+    ) {
+      state.autoInstallBlockedReason = "failed";
+    }
+    if (changed) persistUpdatePreference();
     update({
       status: STATUS.READY,
       availableVersion: version,
@@ -856,6 +1015,7 @@ function createUpdater(options) {
       reason: null,
       releaseUrl: releaseUrlForTrack(version),
     });
+    if (state.autoInstall && state.supported) startAutoInstallPolling();
   }
 
   /** @param {string} message */
@@ -1004,6 +1164,7 @@ function createUpdater(options) {
    */
   async function runCheck(task) {
     pendingSpaceFeed = null;
+    lastCheckAt = now();
     if (!task.keepReady) {
       update({
         status: STATUS.CHECKING,
@@ -1500,6 +1661,150 @@ function createUpdater(options) {
     }
   }
 
+  /** Whether the OS reports the machine idle for ten minutes or locked. */
+  function systemIdleForAutoInstall() {
+    if (!powerMonitor) return false;
+    try {
+      if (
+        typeof powerMonitor.getSystemIdleTime === "function" &&
+        powerMonitor.getSystemIdleTime() >= AUTO_INSTALL_IDLE_SECONDS
+      ) {
+        return true;
+      }
+      if (
+        typeof powerMonitor.getSystemIdleState === "function" &&
+        powerMonitor.getSystemIdleState(AUTO_INSTALL_IDLE_SECONDS) === "locked"
+      ) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  /** Whether the shell is already quitting, so no automatic install may start. */
+  function isQuitting() {
+    try {
+      const quit = getQuitState() ?? {};
+      return quit.quitting === true || quit.userQuitting === true;
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * Installs a ready update automatically only when every idle guardrail
+   * holds. The actual install always reuses the single safe transaction.
+   */
+  async function evaluateAutoInstall() {
+    if (
+      !state.supported ||
+      !state.autoInstall ||
+      state.status !== STATUS.READY ||
+      !state.availableVersion ||
+      activeInstall !== null ||
+      activeTask !== null ||
+      spaceUpdateInFlight ||
+      isQuitting()
+    ) {
+      return;
+    }
+    const version = state.availableVersion;
+    if (now() - startedAt < AUTO_INSTALL_STARTUP_GRACE_MS) return;
+    if (version === state.dismissedVersion) return;
+    if (version === state.autoInstallFailedVersion) return;
+    const recoveringPermission = state.autoInstallBlockedReason === "permission";
+    let local;
+    try {
+      local = localState() ?? {};
+    } catch (error) {
+      log("could not read the local computer state:", errorMessage(error));
+      return;
+    }
+    const busy = Boolean(local.activeActions || local.remoteSession || local.voiceCallActive);
+    const idle = systemIdleForAutoInstall();
+    if ((busy || !idle) && !recoveringPermission) return;
+    const writable = checkInstallDirWritable();
+    if (!writable.writable) {
+      if (!recoveringPermission) {
+        log("the Desktop update install directory is not writable:", writable.reason ?? "");
+        update({ autoInstallBlockedReason: "permission" });
+      }
+      notifyAutoInstallBlocked("permission", version);
+      return;
+    }
+    if (recoveringPermission) {
+      update({ autoInstallBlockedReason: null });
+    }
+    if (busy || !idle) return;
+    if (
+      state.status !== STATUS.READY ||
+      state.availableVersion !== version ||
+      activeInstall !== null ||
+      activeTask !== null ||
+      spaceUpdateInFlight ||
+      !state.autoInstall ||
+      isQuitting()
+    ) {
+      return;
+    }
+    let visible = true;
+    try {
+      visible = Boolean(isMainWindowVisible());
+    } catch {
+      visible = true;
+    }
+    const pending = {
+      fromVersion: currentVersion,
+      toVersion: version,
+      restoreHidden: !visible,
+      source: "auto",
+      ts: now(),
+    };
+    /** @type {string | null} */
+    let pendingFile = null;
+    try {
+      const directory = userDataDir();
+      fs.mkdirSync(directory, { recursive: true });
+      pendingFile = path.join(directory, PENDING_UPDATE_FILE);
+      fs.writeFileSync(pendingFile, JSON.stringify(pending, null, 2), { mode: 0o600 });
+      try {
+        fs.chmodSync(pendingFile, 0o600);
+      } catch {}
+    } catch (error) {
+      log("could not write the pending update marker:", errorMessage(error));
+      if (pendingFile !== null) {
+        try {
+          fs.unlinkSync(pendingFile);
+        } catch {}
+      }
+      return;
+    }
+    let installed;
+    try {
+      installed = await install({ confirmed: true, source: "auto" });
+    } catch (error) {
+      log("the automatic update could not run:", errorMessage(error));
+      if (pendingFile !== null) {
+        try {
+          fs.unlinkSync(pendingFile);
+        } catch {}
+      }
+      recordAutoInstallFailure(version);
+      return;
+    }
+    if (!installed?.ok) {
+      if (pendingFile !== null) {
+        try {
+          fs.unlinkSync(pendingFile);
+        } catch {}
+      }
+      if (installed?.reason === "user-quitting" || isQuitting()) return;
+      recordAutoInstallFailure(version);
+    }
+  }
+
   /** The staged installer file, preferring the digest-bound artifact. */
   function stagedInstallerPath() {
     if (typeof readyArtifact?.file === "string" && readyArtifact.file !== "") {
@@ -1534,9 +1839,9 @@ function createUpdater(options) {
    * @param {InstallTask} task
    */
   async function runInstall(task) {
-    // task.source names who asked for this install ("remote" here; the tray
-    // and footer omit it); it stays unread until PR 2's failure circuit
-    // breaker distinguishes remote installs from local ones.
+    // task.source names who asked for this install ("remote" for a Space
+    // request, "auto" for the idle auto-installer; the tray and footer omit
+    // it). The failure breaker only trips for automatic installs.
     supersedeActiveCheck();
     const quitState = getQuitState();
     const resumeChecks = firstTimer !== null ? "first" : intervalTimer !== null ? "interval" : null;
@@ -1588,7 +1893,7 @@ function createUpdater(options) {
         "CLEANUP_TIMEOUT",
       );
       if (getQuitState().userQuitting) {
-        return { ok: false, message: "Neha is quitting." };
+        return { ok: false, reason: "user-quitting", message: "Neha is quitting." };
       }
       if (shouldBackupDatabase()) {
         try {
@@ -1652,6 +1957,10 @@ function createUpdater(options) {
         }
         if (resumeChecks === "first") start();
         else if (resumeChecks === "interval") scheduleInterval();
+        else if (state.supported && state.autoInstall) {
+          attachResumeListener();
+          startAutoInstallPolling();
+        }
       }
       const failure = /** @type {{ code?: string }} */ (error);
       const reason =
@@ -1663,6 +1972,9 @@ function createUpdater(options) {
               ? "install-timeout"
               : "install-failed";
       update({ status: STATUS.READY, error: errorMessage(error), reason });
+      if (task.source === "auto" && !currentQuit.userQuitting) {
+        recordAutoInstallFailure(state.availableVersion);
+      }
       log("the desktop update was not installed:", errorMessage(error));
       return { ok: false, error: errorMessage(error), reason };
     } finally {
@@ -2128,7 +2440,7 @@ function createUpdater(options) {
         toVersion: state.availableVersion ?? parsed.target_version,
         restoreHidden: !visible,
         source: "remote",
-        ts: Date.now(),
+        ts: now(),
       };
       /** @type {string | null} */
       let pendingFile = null;
@@ -2228,6 +2540,55 @@ function createUpdater(options) {
     return { ok: true, receiveBeta: next };
   }
 
+  /**
+   * Persists the local automatic-install choice. It cannot change while a
+   * Space-triggered update or an install owns the update transaction.
+   *
+   * @param {unknown} enabled
+   */
+  function setAutoInstall(enabled) {
+    const next = enabled === true;
+    if (state.autoInstall === next) return { ok: true, autoInstall: next };
+    if (spaceUpdateInFlight) {
+      return {
+        ok: false,
+        reason: "update-in-progress",
+        message: "The automatic update setting cannot change while an update is in progress.",
+        autoInstall: state.autoInstall,
+      };
+    }
+    if (
+      state.status === STATUS.DOWNLOADING ||
+      state.status === STATUS.INSTALLING ||
+      activeInstall !== null
+    ) {
+      return {
+        ok: false,
+        reason: "auto-install-busy",
+        message:
+          "The automatic update setting cannot change while an update is downloading or installing.",
+        autoInstall: state.autoInstall,
+      };
+    }
+    state.autoInstall = next;
+    if (next) {
+      if (
+        state.autoInstallFailedVersion !== null &&
+        (state.availableVersion === null ||
+          state.availableVersion === state.autoInstallFailedVersion)
+      ) {
+        state.autoInstallBlockedReason = "failed";
+      }
+      if (state.status === STATUS.READY) startAutoInstallPolling();
+    } else {
+      stopAutoInstallPolling();
+      state.autoInstallBlockedReason = null;
+    }
+    persistUpdatePreference();
+    emit();
+    return { ok: true, autoInstall: next };
+  }
+
   function dismiss() {
     if (
       (state.status !== STATUS.READY && state.status !== STATUS.AVAILABLE) ||
@@ -2302,6 +2663,32 @@ function createUpdater(options) {
     applyChannelConfig(state.receiveBeta);
   }
 
+  const initialPending = isPlainRecord(options.initialPending)
+    ? /** @type {Record<string, any>} */ (options.initialPending)
+    : null;
+  if (initialPending !== null && initialPending.source === "auto") {
+    const fromVersion =
+      typeof initialPending.fromVersion === "string" && initialPending.fromVersion !== ""
+        ? initialPending.fromVersion
+        : null;
+    const toVersion =
+      typeof initialPending.toVersion === "string" && initialPending.toVersion !== ""
+        ? initialPending.toVersion
+        : null;
+    if (fromVersion !== null && toVersion !== null) {
+      if (currentVersion === fromVersion) {
+        state.autoInstallFailedVersion = toVersion;
+        state.autoInstallBlockedReason = "failed";
+        persistUpdatePreference();
+        notifyAutoInstallBlocked("failed", toVersion);
+      } else {
+        state.autoInstallFailedVersion = null;
+        state.autoInstallBlockedReason = null;
+        persistUpdatePreference();
+      }
+    }
+  }
+
   return {
     getState: snapshot,
     subscribe,
@@ -2310,6 +2697,8 @@ function createUpdater(options) {
     check,
     download,
     setReceiveBeta,
+    setAutoInstall,
+    evaluateAutoInstall,
     applySpaceUpdate,
     checkInstallDirWritable,
     install,
@@ -2377,6 +2766,33 @@ function createDesktopUpdater(options = {}) {
     setInterval,
     clearInterval,
   };
+  const powerMonitor =
+    options.powerMonitor !== undefined
+      ? options.powerMonitor
+      : support.supported
+        ? (electronApi().powerMonitor ?? null)
+        : null;
+  const notifyAutoInstall =
+    options.notifyAutoInstall ??
+    ((kind, version) => {
+      if (!support.supported) return;
+      const electron = electronApi();
+      const Notification = electron?.Notification;
+      if (typeof Notification !== "function") return;
+      if (typeof Notification.isSupported === "function" && !Notification.isSupported()) return;
+      const locale = typeof options.locale === "function" ? options.locale() : options.locale;
+      const copy = desktopMessages(locale, options.appName ?? "Neha");
+      const body =
+        kind === "permission"
+          ? copy.autoInstallNotificationPermission(version ?? "")
+          : copy.autoInstallNotificationFailed(version ?? "");
+      const notification = new Notification({
+        title: copy.autoInstallNotificationTitle,
+        body,
+        silent: true,
+      });
+      notification?.show?.();
+    });
   return createUpdater({
     ...options,
     fs,
@@ -2387,6 +2803,8 @@ function createDesktopUpdater(options = {}) {
     autoUpdater,
     electronAutoUpdater,
     timers,
+    powerMonitor,
+    notifyAutoInstall,
     fetch:
       options.fetch ??
       (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null),
@@ -2418,6 +2836,9 @@ function createDesktopUpdater(options = {}) {
 
 module.exports = {
   ACK_TIMEOUT_MS,
+  AUTO_INSTALL_IDLE_SECONDS,
+  AUTO_INSTALL_POLL_MS,
+  AUTO_INSTALL_STARTUP_GRACE_MS,
   BACKUP_META_FILE,
   CHECK_INTERVAL_MS,
   CLEANUP_TIMEOUT_MS,
@@ -2432,6 +2853,7 @@ module.exports = {
   PENDING_UPDATE_FILE,
   PENDING_UPDATE_TTL_MS,
   PERMISSION_REQUIRED_MESSAGE,
+  RESUME_CHECK_DELAY_MS,
   SPACE_ID_PATTERN,
   STATUS,
   buildSupport,

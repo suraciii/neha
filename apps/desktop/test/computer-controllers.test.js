@@ -299,6 +299,7 @@ test("cold start keeps every paired Space online and switching stops none", asyn
   );
   assert.equal(bySpace.get(ACME).options.env.NEHA_COMPUTER_HOME, path.join(main.home, "computer"));
   assert.equal(bySpace.get(ACME).options.env.NEHA_DESKTOP_MANAGED, "1");
+  assert.equal(bySpace.get(ACME).options.env.NEHA_DESKTOP_AUTO_INSTALL, "0");
   assert.equal(bySpace.get(ACME).options.env.NEHA_DESKTOP_SPACE_URL, ACME);
   assert.equal(bySpace.get(STUDIO).options.env.NEHA_DESKTOP_SPACE_URL, STUDIO);
   assert.equal(
@@ -2908,4 +2909,74 @@ test("a released daemon cancels pending update acknowledgements and rejects new 
   const secondStarted = Date.now();
   assert.equal(await hooks.waitForDesktopUpdateAck("after-close", 5000), false);
   assert.ok(Date.now() - secondStarted < 1000, "a replaced daemon short-circuits new waits");
+});
+
+test("managed daemons receive the automatic-update preference from the updater", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  main.ctx.desktopUpdater = { getState: () => ({ autoInstall: true }) };
+  run(main, ACME);
+  await waitSpawned(spawned, 1, "the daemon starts with automatic updates on");
+  assert.equal(spawned.calls[0].options.env.NEHA_DESKTOP_AUTO_INSTALL, "1");
+});
+
+test("a window hidden or destroyed during a Space update failure never pops a dialog", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  run(main, ACME);
+  await waitSpawned(spawned, 1, "the daemon started");
+  const child = spawned.children[0];
+  await publish(child, "connected");
+
+  const dialogs = [];
+  main.ctx.showMessageDialog = (options) => {
+    dialogs.push(options);
+    return Promise.resolve({ response: 0 });
+  };
+  main.ctx.showMainWindow = () => {};
+  main.ctx.mainWindow = { isDestroyed: () => false, isVisible: () => true };
+  let resolveUpdate;
+  main.ctx.desktopUpdater = {
+    getState: () => ({ status: "idle", currentVersion: "0.0.0", progress: 0 }),
+    subscribe: () => () => {},
+    applySpaceUpdate: () =>
+      new Promise((resolve) => {
+        resolveUpdate = resolve;
+      }),
+  };
+  child.stdout.write(
+    `${JSON.stringify({
+      event: "desktop_update",
+      space_key: ACME,
+      computer_id: computerId("p-acme"),
+      space_url: ACME,
+      request_id: "u-hidden-late",
+      target_version: "2027.1.1",
+      target_build_id: null,
+      manifest_path: "/api/computer/update/manifest",
+      expected_sha256: "ab".repeat(32),
+      desktop_feed_ticket: "ticket-hidden-late",
+      auto_install: true,
+    })}\n`,
+  );
+  await until(() => resolveUpdate !== undefined, "the updater receives the request");
+  main.ctx.mainWindow = {
+    isDestroyed: () => true,
+    isVisible: () => {
+      throw new Error("a destroyed window has no visibility");
+    },
+  };
+  resolveUpdate({ ok: false, reason: "install-failed", error: "installer failed" });
+  await until(
+    () => main.logLines.some((line) => line.includes("the Space-triggered update did not finish:")),
+    "the late failure is logged",
+  );
+  await flush();
+  assert.equal(dialogs.length, 0, "a destroyed window never steals focus for a modal error");
 });

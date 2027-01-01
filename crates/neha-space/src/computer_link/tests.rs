@@ -1618,6 +1618,7 @@ fn computer_view(id: Id, owner: Id, kind: &str) -> neha_record::state::ComputerV
         update_progress: None,
         max_background_processes: None,
         max_background_processes_pinned: None,
+        desktop_auto_install: None,
     }
 }
 
@@ -2104,6 +2105,7 @@ fn metadata(
         capabilities,
         max_background_processes: None,
         max_background_processes_pinned: None,
+        desktop_auto_install: None,
     }
 }
 
@@ -2144,6 +2146,45 @@ fn connect_full(
         metadata,
     );
     (link, outgoing)
+}
+
+#[test]
+fn desktop_auto_install_follows_greetings_and_clears_with_the_computer() {
+    let links = ComputerLinks::new();
+    let computer = Id::new();
+
+    let mut enabled = desktop_metadata(None, None, true);
+    enabled.desktop_auto_install = Some(true);
+    let (enabled_link, _outgoing) = connect_full(&links, computer, CHANNEL_VERSION, enabled);
+    assert_eq!(links.desktop_auto_install(computer), Some(true));
+    assert!(links.disconnect(&enabled_link));
+    assert_eq!(
+        links.desktop_auto_install(computer),
+        Some(true),
+        "a transient disconnect preserves the last declared automatic-update setting"
+    );
+
+    // A CLI Local Computer or an older Desktop omits the field and clears it.
+    let (link, _outgoing) = connect_full(
+        &links,
+        computer,
+        CHANNEL_VERSION,
+        metadata(None, None, Some(ComputerUpdateCapability::DesktopApp)),
+    );
+    assert_eq!(links.desktop_auto_install(computer), None);
+    links.disconnect(&link);
+
+    // The maintenance channel reports and clears it as well.
+    let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+    let mut maintenance = metadata(None, None, Some(ComputerUpdateCapability::DesktopApp));
+    maintenance.desktop_auto_install = Some(false);
+    links
+        .register_maintenance(computer, CHANNEL_VERSION, maintenance, frames)
+        .expect("maintenance registers while offline");
+    assert_eq!(links.desktop_auto_install(computer), Some(false));
+
+    links.clear_metadata(computer);
+    assert_eq!(links.desktop_auto_install(computer), None);
 }
 
 #[test]
@@ -2230,6 +2271,7 @@ fn a_current_link_is_up_to_date_and_a_different_app_version_is_available() {
             ],
             max_background_processes: None,
             max_background_processes_pinned: None,
+            desktop_auto_install: None,
         },
     );
     assert!(newer_link.has_capability(neha::computer::CODING_CONVERSATION_CAPABILITY));

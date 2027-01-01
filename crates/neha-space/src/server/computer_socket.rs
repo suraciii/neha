@@ -756,6 +756,7 @@ struct Greeting {
     capabilities: Vec<String>,
     max_background_processes: Option<usize>,
     max_background_processes_pinned: Option<bool>,
+    desktop_auto_install: Option<bool>,
 }
 
 /// Verifies under the revocation gate that a token still authorizes one
@@ -980,6 +981,7 @@ async fn handle_computer_socket(
                             capabilities,
                             max_background_processes,
                             max_background_processes_pinned,
+                            desktop_auto_install,
                         }) => Some(Greeting {
                             version,
                             min_version,
@@ -1018,6 +1020,7 @@ async fn handle_computer_socket(
                             capabilities,
                             max_background_processes,
                             max_background_processes_pinned,
+                            desktop_auto_install,
                         }),
                         _ => None,
                     }
@@ -1053,6 +1056,7 @@ async fn handle_computer_socket(
         capabilities,
         max_background_processes,
         max_background_processes_pinned,
+        desktop_auto_install,
     } = hello;
     // A Hosted Computer must still declare its container fence: it is what
     // keeps an untrusted repository away from the machine. A Local Computer
@@ -1103,6 +1107,7 @@ async fn handle_computer_socket(
                 .contains(limit)
         }),
         max_background_processes_pinned,
+        desktop_auto_install: local.then_some(desktop_auto_install).flatten(),
     };
     let mut route = handshake_route_for(client_min, version, MIN_CHANNEL_VERSION, hosted);
     if !local && matches!(route, HandshakeRoute::UpdateOnly { .. }) {
@@ -2392,6 +2397,7 @@ mod tests {
                     capabilities: Vec::new(),
                     max_background_processes: None,
                     max_background_processes_pinned: None,
+                    desktop_auto_install: None,
                 },
                 frames.clone(),
             ) else {

@@ -64,6 +64,44 @@
     line-height: 1.45;
   }
 
+  .desktop-update__auto {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    margin-top: var(--sp-2);
+  }
+
+  .desktop-update__auto-copy {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .desktop-update__auto .switch {
+    flex: none;
+  }
+
+  .desktop-update__auto-title {
+    color: var(--ink-2);
+    font-weight: 500;
+  }
+
+  .desktop-update__auto-hint {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    text-wrap: pretty;
+  }
+
+  .desktop-update__blocked {
+    margin: var(--sp-1) 0 0;
+    color: var(--warning);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
   /* The Nightly info disclosure belongs to this shell, not to a Space's
      Settings: only the two trusted pages receive updater IPC. Its trigger sits
      inline with the row actions and opens this hint below the row. */

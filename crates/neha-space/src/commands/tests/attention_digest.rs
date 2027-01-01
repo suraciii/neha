@@ -1798,8 +1798,22 @@ fn connect_computer(
     computer: Id,
     version: u32,
 ) -> tokio::sync::mpsc::Receiver<neha_computer::channel::HostFrame> {
+    connect_computer_with_hello(
+        space,
+        computer,
+        version,
+        crate::computer_link::HelloMetadata::default(),
+    )
+}
+
+fn connect_computer_with_hello(
+    space: &TestSpace,
+    computer: Id,
+    version: u32,
+    metadata: crate::computer_link::HelloMetadata,
+) -> tokio::sync::mpsc::Receiver<neha_computer::channel::HostFrame> {
     let (frames, incoming) = tokio::sync::mpsc::channel(8);
-    let _link = space.plane.links.connect_with_version(
+    let _link = space.plane.links.connect_with_hello(
         computer,
         frames,
         crate::computer_link::AccessCapabilities::SUPPORTED,
@@ -1808,6 +1822,7 @@ fn connect_computer(
         crate::computer_link::ScreenDeclaration::default(),
         version,
         None,
+        metadata,
     );
     incoming
 }
@@ -1821,7 +1836,15 @@ async fn computer_updates_reach_attention_digest_and_summary_for_their_owner_onl
 
     // Owner's Local Computers in each visible update state.
     let available = seed_computer(&space, owner.id, "local", "Alpha").await;
-    let _available_incoming = connect_computer(&space, available, 27);
+    let _available_incoming = connect_computer_with_hello(
+        &space,
+        available,
+        27,
+        crate::computer_link::HelloMetadata {
+            desktop_auto_install: Some(true),
+            ..Default::default()
+        },
+    );
     let required = seed_computer(&space, owner.id, "local", "Blocked").await;
     let (frames, _incoming) = tokio::sync::mpsc::channel(8);
     let _maintenance = space
@@ -1979,6 +2002,21 @@ async fn computer_updates_reach_attention_digest_and_summary_for_their_owner_onl
             state.computers[&required].clone(),
         )
     };
+    let owner_view = crate::commands::viewed_computer_for(
+        &views.0,
+        &space.plane.runtime,
+        &space.plane.links,
+        &space.plane.ssh,
+        None,
+        None,
+        owner.id,
+        owner.id,
+    );
+    assert_eq!(
+        owner_view.desktop_auto_install,
+        Some(true),
+        "the owner sees the Desktop's declared automatic-update setting"
+    );
     let visible = crate::commands::viewed_computer_for(
         &views.0,
         &space.plane.runtime,
@@ -1997,6 +2035,7 @@ async fn computer_updates_reach_attention_digest_and_summary_for_their_owner_onl
     assert!(visible.update_target_version.is_none());
     assert!(visible.update_target_build_id.is_none());
     assert!(visible.missing_capabilities.is_none());
+    assert!(visible.desktop_auto_install.is_none());
     let blocked = crate::commands::viewed_computer_for(
         &views.1,
         &space.plane.runtime,

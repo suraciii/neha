@@ -897,3 +897,106 @@ test("tray shell wires Hang up voice to the existing companion stopVoice action"
   captured.onHangUpVoice();
   assert.deepEqual(handled, [{ type: "stopVoice" }]);
 });
+
+test("the tray shows the automatic-update checkbox only on supported builds and reports clicks", () => {
+  const toggles = [];
+  const { options, instances } = fixture({
+    updaterState: { status: "idle", supported: true, autoInstall: false },
+    onToggleAutoInstall: (checked) => toggles.push(checked),
+  });
+  const tray = createTray(options);
+  const native = instances[0];
+  const item = native.menu.find((entry) => entry.label === "Install updates automatically");
+  assert.ok(item);
+  assert.equal(item.type, "checkbox");
+  assert.equal(item.checked, false);
+  item.click({ checked: true });
+  assert.deepEqual(toggles, [true]);
+
+  tray.update({ updaterState: { status: "idle", supported: true, autoInstall: true } });
+  assert.equal(
+    native.menu.find((entry) => entry.label === "Install updates automatically").checked,
+    true,
+  );
+
+  tray.update({ updaterState: { status: "idle", supported: false, autoInstall: true } });
+  assert.equal(
+    native.menu.some((entry) => entry.label === "Install updates automatically"),
+    false,
+    "unsupported builds hide the automatic-update switch",
+  );
+});
+
+test("the application menu places the automatic-update checkbox beside the update item", () => {
+  const { buildMenuTemplate } = require("../src/menu");
+  const clicks = [];
+  const autoInstallItem = {
+    label: "Install updates automatically",
+    type: "checkbox",
+    checked: true,
+    click: (item) => clicks.push(item.checked === true),
+  };
+  for (const platform of ["darwin", "win32"]) {
+    const template = buildMenuTemplate({
+      platform,
+      autoInstallItem,
+      updateItems: [{ label: "Check for Updates…", click: () => {} }],
+    });
+    const submenu = template[0].submenu;
+    const updateIndex = submenu.findIndex((entry) => entry.label === "Check for Updates…");
+    const autoIndex = submenu.findIndex((entry) => entry.label === "Install updates automatically");
+    assert.ok(updateIndex >= 0, platform);
+    assert.equal(autoIndex, updateIndex + 1, platform);
+    assert.equal(submenu[autoIndex].type, "checkbox");
+    assert.equal(submenu[autoIndex].checked, true);
+    submenu[autoIndex].click({ checked: false });
+  }
+  assert.deepEqual(clicks, [false, false]);
+
+  const without = buildMenuTemplate({ platform: "win32" });
+  assert.equal(
+    without[0].submenu.some((entry) => entry.label === "Install updates automatically"),
+    false,
+  );
+});
+
+test("the tray shell writes automatic-update toggles back to the updater and resyncs on refusal", () => {
+  const calls = [];
+  const menus = [];
+  let refuse = false;
+  const ctx = {
+    REPO_ROOT: "/tmp",
+    appIdentity: { productName: "Neha", iconDir: "build" },
+    effectiveLocale: () => "en-US",
+    quitting: false,
+    model: selection.emptyModel(),
+    aggregateComputerStatus: () => "Online",
+    remoteAccessStatus: () => ({ enabled: false, port: 7337, hasLocalSpace: true }),
+    companionSettingsView: () => ({ supported: false, enabled: false, orbVisible: false }),
+    installMenu: () => menus.push("install"),
+    desktopUpdater: {
+      getState: () => ({ status: "idle", supported: true, autoInstall: false }),
+      setAutoInstall: (checked) => {
+        calls.push(checked);
+        if (refuse) {
+          return { ok: false, reason: "auto-install-busy", message: "busy", autoInstall: false };
+        }
+        return { ok: true, autoInstall: checked };
+      },
+    },
+    log() {},
+  };
+  const shell = createTrayShell({
+    ctx,
+    electron: { app: { isPackaged: false }, dialog: {}, Menu: {}, shell: {}, Tray: () => {} },
+    lib: { path: require("node:path"), process, selection, logs: {}, createTray: () => null },
+  });
+  shell.setAutoInstall(true);
+  shell.setAutoInstall(false);
+  assert.deepEqual(calls, [true, false]);
+  assert.deepEqual(menus, []);
+  refuse = true;
+  shell.setAutoInstall(true);
+  assert.deepEqual(calls, [true, false, true]);
+  assert.deepEqual(menus, ["install"]);
+});
