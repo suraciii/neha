@@ -12,61 +12,77 @@ public class UpdateDialogSpecTest {
         return UpdateDialogSpec.forUpdate(state, failure, "2026.12.1", 8812544, 42, false, true, false);
     }
 
-    @Test
-    public void everyVisibleStateCarriesATitleAndTheRightDefaultActions() {
-        UpdateDialogSpec checking = spec(UpdateState.CHECKING, null);
-        assertTrue(checking.visible);
-        assertEquals("Neha", checking.title);
-        assertEquals(UpdateDialogSpec.Action.CLOSE, checking.negativeAction);
-        assertTrue(checking.indeterminate);
-
-        UpdateDialogSpec ready = spec(UpdateState.READY_TO_INSTALL, null);
-        assertEquals(UpdateDialogSpec.Action.INSTALL, ready.positiveAction);
-        assertEquals(UpdateDialogSpec.Action.CLOSE, ready.negativeAction);
-        assertEquals("Neha v2026.12.1 is downloaded", ready.message);
-
-        UpdateDialogSpec available = spec(UpdateState.AVAILABLE, null);
-        assertEquals(UpdateDialogSpec.Action.START_DOWNLOAD, available.positiveAction);
-        assertEquals("Update", available.positive);
-        assertEquals("Neha v2026.12.1 is available (8.4 MB)", available.message);
+    private static UpdateDialogSpec spec(
+        UpdateState state,
+        UpdateFailure failure,
+        String version,
+        boolean chinese
+    ) {
+        return UpdateDialogSpec.forUpdate(state, failure, version, 8812544, 42, false, true, chinese);
     }
 
     @Test
-    public void installingStaysClosableAndKeepsTheVerifiedApkForARetry() {
-        UpdateDialogSpec installing = spec(UpdateState.INSTALLING, null);
-
-        assertTrue(installing.visible);
-        assertTrue(installing.cancelable);
-        assertEquals(UpdateDialogSpec.Action.NONE, installing.positiveAction);
-        assertEquals("Close", installing.negative);
-        assertEquals(UpdateDialogSpec.Action.CLOSE, installing.negativeAction);
-        assertEquals("Neha", installing.title);
-        assertTrue(installing.indeterminate);
-        assertTrue(installing.message.contains("2026.12.1"));
-        assertFalse(installing.horizontal);
-    }
-
-    @Test
-    public void aCancellingDownloadShowsProgressAndCannotBeClosedTwice() {
-        UpdateDialogSpec downloading = UpdateDialogSpec.forUpdate(
-            UpdateState.DOWNLOADING,
-            null,
-            "2026.12.1",
-            8812544,
-            42,
-            false,
-            true,
-            false
+    public void onlyTransactionStatesShowTheNativeDialog() {
+        assertFalse(spec(UpdateState.CHECKING, null).visible);
+        assertFalse(spec(UpdateState.UP_TO_DATE, null).visible);
+        assertFalse(spec(UpdateState.AVAILABLE, null).visible);
+        assertFalse(spec(UpdateState.READY_TO_INSTALL, null).visible);
+        assertFalse(spec(UpdateState.IDLE, null).visible);
+        assertFalse(spec(UpdateState.ERROR, UpdateFailure.CHECK).visible);
+        assertFalse(spec(UpdateState.ERROR, UpdateFailure.INCOMPATIBLE).visible);
+        assertFalse(spec(UpdateState.ERROR, UpdateFailure.UNSUPPORTED).visible);
+        assertFalse(
+            UpdateDialogSpec.forUpdate(
+                UpdateState.DOWNLOADING,
+                null,
+                "2026.12.1",
+                8812544,
+                42,
+                false,
+                false,
+                false
+            ).visible
         );
-        assertTrue(downloading.horizontal);
-        assertTrue(downloading.cancelable);
-        assertEquals(UpdateDialogSpec.Action.CANCEL_DOWNLOAD, downloading.negativeAction);
-        assertEquals("Downloading v2026.12.1 (42%)", downloading.message);
+
+        assertTrue(spec(UpdateState.DOWNLOADING, null).visible);
+        assertTrue(spec(UpdateState.VERIFYING, null).visible);
+        assertTrue(spec(UpdateState.PERMISSION_REQUIRED, null).visible);
+        assertTrue(spec(UpdateState.INSTALLING, null).visible);
+        for (UpdateFailure failure : new UpdateFailure[] {
+            UpdateFailure.DOWNLOAD,
+            UpdateFailure.VERIFY,
+            UpdateFailure.STORAGE,
+            UpdateFailure.CONFLICT,
+            UpdateFailure.PERMISSION,
+            UpdateFailure.INSTALL
+        }) {
+            assertTrue(failure.name(), spec(UpdateState.ERROR, failure).visible);
+        }
+    }
+
+    @Test
+    public void downloadingUsesTheShortTargetAndPercentInTheTitle() {
+        UpdateDialogSpec stable = spec(UpdateState.DOWNLOADING, null, "2026.12.4", false);
+        assertEquals("↓ Neha v2026.12.4   42%", stable.title);
+        assertTrue(stable.titleAccessibility.contains("Downloading"));
+        assertEquals("", stable.message);
+        assertTrue(stable.horizontal);
+        assertTrue(stable.cancelable);
+        assertEquals("Cancel", stable.negative);
+        assertEquals(UpdateDialogSpec.Action.CANCEL_DOWNLOAD, stable.negativeAction);
+
+        UpdateDialogSpec nightly = spec(UpdateState.DOWNLOADING, null, "0.0.83-ci.g4d2e1ab", false);
+        assertEquals("↓ Neha #83   42%", nightly.title);
+        assertTrue(nightly.titleAccessibility.contains("Neha #83"));
+
+        UpdateDialogSpec nightlyZh = spec(UpdateState.DOWNLOADING, null, "0.0.83-ci.g4d2e1ab", true);
+        assertEquals("↓ Neha #83   42%", nightlyZh.title);
+        assertTrue(nightlyZh.titleAccessibility.contains("正在下载"));
 
         UpdateDialogSpec cancelling = UpdateDialogSpec.forUpdate(
             UpdateState.DOWNLOADING,
             null,
-            "2026.12.1",
+            "0.0.83-ci.g4d2e1ab",
             8812544,
             42,
             true,
@@ -80,92 +96,114 @@ public class UpdateDialogSpecTest {
     @Test
     public void verifyingIsIndeterminateAndNotCancelable() {
         UpdateDialogSpec verifying = spec(UpdateState.VERIFYING, null);
+        assertTrue(verifying.visible);
+        assertEquals("Verifying", verifying.title);
+        assertEquals("", verifying.message);
         assertTrue(verifying.indeterminate);
         assertFalse(verifying.cancelable);
         assertEquals(UpdateDialogSpec.Action.NONE, verifying.positiveAction);
         assertEquals(UpdateDialogSpec.Action.NONE, verifying.negativeAction);
+
+        UpdateDialogSpec verifyingZh = spec(UpdateState.VERIFYING, null, "0.0.83-ci.g4d2e1ab", true);
+        assertEquals("校验中", verifyingZh.title);
     }
 
     @Test
     public void permissionRequiredOffersSettingsAndCancel() {
         UpdateDialogSpec permission = spec(UpdateState.PERMISSION_REQUIRED, null);
+        assertEquals("Allow Neha to install updates", permission.title);
+        assertEquals("", permission.message);
         assertEquals(UpdateDialogSpec.Action.OPEN_SETTINGS, permission.positiveAction);
+        assertEquals("Open settings", permission.positive);
         assertEquals(UpdateDialogSpec.Action.CANCEL_PERMISSION, permission.negativeAction);
+        assertEquals("Cancel", permission.negative);
     }
 
     @Test
-    public void failuresOfferTheRetryThatCanActuallyHelp() {
-        UpdateDialogSpec check = spec(UpdateState.ERROR, UpdateFailure.CHECK);
-        assertEquals("Update", check.title);
-        assertEquals(UpdateDialogSpec.Action.RETRY_CHECK, check.positiveAction);
-        assertEquals(UpdateDialogSpec.Action.CLOSE, check.negativeAction);
+    public void installingNamesTheShortTargetAndStaysClosable() {
+        UpdateDialogSpec stable = spec(UpdateState.INSTALLING, null, "2026.12.4", false);
+        assertTrue(stable.visible);
+        assertTrue(stable.cancelable);
+        assertEquals("Neha v2026.12.4", stable.title);
+        assertEquals("Confirm installation in Android.", stable.message);
+        assertEquals(UpdateDialogSpec.Action.NONE, stable.positiveAction);
+        assertEquals("Close", stable.negative);
+        assertEquals(UpdateDialogSpec.Action.CLOSE, stable.negativeAction);
+        assertTrue(stable.indeterminate);
+
+        UpdateDialogSpec nightly = spec(UpdateState.INSTALLING, null, "0.0.83-ci.g4d2e1ab", false);
+        assertEquals("Neha #83", nightly.title);
+        assertEquals("Confirm installation in Android.", nightly.message);
+
+        UpdateDialogSpec nightlyZh = spec(UpdateState.INSTALLING, null, "0.0.83-ci.g4d2e1ab", true);
+        assertEquals("Neha #83", nightlyZh.title);
+        assertEquals("请在 Android 中确认安装", nightlyZh.message);
+        assertEquals("关闭", nightlyZh.negative);
+    }
+
+    @Test
+    public void transactionFailuresUseShortReasonTitlesAndManualDownloadLinks() {
+        UpdateDialogSpec download = spec(UpdateState.ERROR, UpdateFailure.DOWNLOAD);
+        assertEquals("Download failed. Check your connection and storage.", download.title);
+        assertEquals("", download.message);
+        assertEquals("Retry", download.positive);
+        assertEquals(UpdateDialogSpec.Action.START_DOWNLOAD, download.positiveAction);
+        assertEquals("Close", download.negative);
+        assertEquals(UpdateDialogSpec.Action.NONE, download.neutralAction);
 
         UpdateDialogSpec verify = spec(UpdateState.ERROR, UpdateFailure.VERIFY);
+        assertEquals("Verification failed. File deleted.", verify.title);
         assertEquals(UpdateDialogSpec.Action.START_DOWNLOAD, verify.positiveAction);
-        assertTrue(verify.message.contains("verification failed"));
 
         UpdateDialogSpec storage = spec(UpdateState.ERROR, UpdateFailure.STORAGE);
+        assertEquals("Not enough storage", storage.title);
         assertEquals(UpdateDialogSpec.Action.INSTALL, storage.positiveAction);
+        assertEquals("Download manually ↗", storage.neutral);
         assertEquals(UpdateDialogSpec.Action.VIEW_RELEASES, storage.neutralAction);
+        assertEquals("Close", storage.negative);
 
-        // An install that could not record its session is retryable.
         UpdateDialogSpec install = spec(UpdateState.ERROR, UpdateFailure.INSTALL);
+        assertEquals("Installation failed", install.title);
         assertEquals(UpdateDialogSpec.Action.INSTALL, install.positiveAction);
+        assertEquals("Download manually ↗", install.neutral);
         assertEquals(UpdateDialogSpec.Action.VIEW_RELEASES, install.neutralAction);
 
+        UpdateDialogSpec permission = spec(UpdateState.ERROR, UpdateFailure.PERMISSION);
+        assertEquals("Can’t open install permission settings", permission.title);
+        assertEquals(UpdateDialogSpec.Action.INSTALL, permission.positiveAction);
+        assertEquals(UpdateDialogSpec.Action.NONE, permission.neutralAction);
+
         UpdateDialogSpec conflict = spec(UpdateState.ERROR, UpdateFailure.CONFLICT);
+        assertEquals("Signature mismatch. Can’t update in place.", conflict.title);
+        assertEquals("Download manually ↗", conflict.positive);
         assertEquals(UpdateDialogSpec.Action.VIEW_RELEASES, conflict.positiveAction);
-        assertTrue(conflict.message.contains("different signature"));
-
-        UpdateDialogSpec unsupported = spec(UpdateState.ERROR, UpdateFailure.UNSUPPORTED);
-        assertEquals(UpdateDialogSpec.Action.VIEW_RELEASES, unsupported.positiveAction);
-        assertTrue(unsupported.message.contains("Nightly"));
-        UpdateDialogSpec unsupportedZh = UpdateDialogSpec.forUpdate(
-            UpdateState.ERROR,
-            UpdateFailure.UNSUPPORTED,
-            null,
-            0,
-            0,
-            false,
-            true,
-            true
-        );
-        assertTrue(unsupportedZh.message.contains("每日构建"));
+        assertEquals("Close", conflict.negative);
+        assertEquals(UpdateDialogSpec.Action.NONE, conflict.neutralAction);
     }
 
     @Test
-    public void idleOrUnrequestedUpdatesShowNoDialog() {
-        assertFalse(UpdateDialogSpec.forUpdate(UpdateState.AVAILABLE, null, "2026.12.1", 1, 0, false, false, false).visible);
-        assertFalse(UpdateDialogSpec.forUpdate(UpdateState.IDLE, null, "2026.12.1", 1, 0, false, true, false).visible);
-    }
+    public void chineseFailureCopyUsesTheSameActionsAndShortReasons() {
+        UpdateDialogSpec download = spec(UpdateState.ERROR, UpdateFailure.DOWNLOAD, "0.0.83-ci.g4d2e1ab", true);
+        assertEquals("下载失败，请检查网络和存储空间", download.title);
+        assertEquals("重试", download.positive);
+        assertEquals("关闭", download.negative);
 
-    @Test
-    public void chineseCopyUsesTheSameActionsWithTranslatedText() {
-        UpdateDialogSpec installing = UpdateDialogSpec.forUpdate(
-            UpdateState.INSTALLING,
-            null,
-            "2026.12.1",
-            8812544,
-            0,
-            false,
-            true,
-            true
-        );
-        assertEquals("关闭", installing.negative);
-        assertTrue(installing.message.contains("2026.12.1"));
+        UpdateDialogSpec verify = spec(UpdateState.ERROR, UpdateFailure.VERIFY, "0.0.83-ci.g4d2e1ab", true);
+        assertEquals("校验失败，安装包已删除", verify.title);
 
-        UpdateDialogSpec error = UpdateDialogSpec.forUpdate(
-            UpdateState.ERROR,
-            UpdateFailure.CHECK,
-            "2026.12.1",
-            0,
-            0,
-            false,
-            true,
-            true
-        );
-        assertEquals("重试", error.positive);
-        assertEquals("关闭", error.negative);
-        assertEquals("更新", error.title);
+        UpdateDialogSpec storage = spec(UpdateState.ERROR, UpdateFailure.STORAGE, "0.0.83-ci.g4d2e1ab", true);
+        assertEquals("存储空间不足", storage.title);
+        assertEquals("手动下载 ↗", storage.neutral);
+
+        UpdateDialogSpec conflict = spec(UpdateState.ERROR, UpdateFailure.CONFLICT, "0.0.83-ci.g4d2e1ab", true);
+        assertEquals("签名不一致，无法覆盖安装", conflict.title);
+        assertEquals("手动下载 ↗", conflict.positive);
+
+        UpdateDialogSpec permission = spec(UpdateState.ERROR, UpdateFailure.PERMISSION, "0.0.83-ci.g4d2e1ab", true);
+        assertEquals("无法打开安装权限设置", permission.title);
+
+        UpdateDialogSpec install = spec(UpdateState.ERROR, UpdateFailure.INSTALL, "0.0.83-ci.g4d2e1ab", true);
+        assertEquals("安装失败", install.title);
+        assertEquals("手动下载 ↗", install.neutral);
     }
 }

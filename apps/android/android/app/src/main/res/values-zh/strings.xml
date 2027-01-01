@@ -4,7 +4,9 @@
     <string name="action_close">关闭</string>
     <string name="action_cancel">取消</string>
     <string name="update_action">更新</string>
+    <string name="update_install">安装</string>
     <string name="update_not_now">稍后</string>
+    <string name="update_not_now_symbol">×</string>
     <string name="download_unsupported">无法在此处下载该文件。</string>
     <string name="download_storage_permission">请允许存储权限以下载文件。</string>
     <string name="download_started">正在下载 %1$s</string>

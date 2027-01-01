@@ -107,6 +107,7 @@ final class AppUpdaterState {
     private volatile boolean destroyed;
     private boolean channelChanged;
     private boolean spaceVisible;
+    private boolean nightlyTrack;
     private boolean awaitingPermissionResult;
     private volatile boolean foreground;
     private volatile boolean leftForegroundSinceConfirm;
@@ -151,6 +152,11 @@ final class AppUpdaterState {
         return failure;
     }
 
+    String failureName() {
+        UpdateFailure current = failure;
+        return current == null ? "" : current.name().toLowerCase(Locale.ROOT);
+    }
+
     int progress() {
         return progress;
     }
@@ -169,6 +175,10 @@ final class AppUpdaterState {
 
     void setSpaceVisible(boolean visible) {
         if (!destroyed) spaceVisible = visible;
+    }
+
+    void setNightlyTrack(boolean nightly) {
+        nightlyTrack = nightly;
     }
 
     boolean isSessionInFlight() {
@@ -217,16 +227,13 @@ final class AppUpdaterState {
         if (!supported) {
             state = UpdateState.ERROR;
             failure = UpdateFailure.UNSUPPORTED;
-            dialogLifecycle.request();
             return new CheckDecision(CheckAction.UNSUPPORTED, -1, 0);
         }
         if (state == UpdateState.CHECKING) {
             checkHasManualCaller = UpdatePolicy.mergeManualCaller(checkHasManualCaller, manual);
-            if (manual) dialogLifecycle.request();
             return new CheckDecision(CheckAction.JOIN_IN_FLIGHT, checkGeneration.get(), 0);
         }
         if (isBusy()) {
-            if (manual) dialogLifecycle.request();
             return new CheckDecision(CheckAction.BUSY, -1, UpdatePolicy.BUSY_CHECK_RETRY_MS);
         }
         if (!UpdatePolicy.shouldRunSilentCheck(manual, channelChanged, nowMs, lastCheckMs)) {
@@ -242,7 +249,6 @@ final class AppUpdaterState {
         state = UpdateState.CHECKING;
         failure = null;
         progress = 0;
-        if (manual) dialogLifecycle.request();
         return new CheckDecision(CheckAction.START, generation, 0);
     }
 
@@ -289,7 +295,6 @@ final class AppUpdaterState {
         if (manual) {
             state = UpdateState.ERROR;
             failure = UpdateFailure.INCOMPATIBLE;
-            dialogLifecycle.request();
         } else {
             state = UpdateState.IDLE;
         }
@@ -308,7 +313,6 @@ final class AppUpdaterState {
         }
         if (manual) {
             state = UpdateState.ERROR;
-            dialogLifecycle.request();
         } else if (available == null) {
             state = UpdateState.IDLE;
         } else {
@@ -342,7 +346,10 @@ final class AppUpdaterState {
     StartUpdateAction startUpdate(boolean supported) {
         if (destroyed) return StartUpdateAction.IGNORED;
         if (!supported) return StartUpdateAction.CHECK_MANUAL;
-        if (state == UpdateState.CHECKING || isBusy()) {
+        if (state == UpdateState.CHECKING) {
+            return StartUpdateAction.SHOW_DIALOG;
+        }
+        if (isBusy()) {
             dialogLifecycle.request();
             return StartUpdateAction.SHOW_DIALOG;
         }
@@ -670,6 +677,7 @@ final class AppUpdaterState {
     }
 
     String releasesUrl() {
+        if (nightlyTrack) return UpdateManifest.nightlyInstallUrl();
         UpdateManifest manifest = available;
         boolean list = manifest == null
             || failure == UpdateFailure.CONFLICT

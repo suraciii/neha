@@ -33,7 +33,11 @@
       pushSpaceAvailable,
       showNotifications: showNotificationsSupport,
       browserPushSpace,
+      isNightlyBuild,
+      isDevBuild,
       hasAvailableUpdate,
+      settingsValue,
+      UPDATE_LINKS,
       describeUpdate,
       pushStatusLabel,
       stripChooserQuery,
@@ -58,6 +62,7 @@
 
     const shade = doc.getElementById("shade");
     const sheet = doc.getElementById("sheet");
+    const sheetHead = doc.getElementById("sheet-head");
     const sheetTitle = doc.getElementById("sheet-title");
     const sheetClose = doc.getElementById("sheet-close");
 
@@ -73,11 +78,31 @@
 
     const settingsVersion = doc.getElementById("settings-version");
     const settingsVersionValue = doc.getElementById("settings-version-value");
+    const settingsVersionDot = doc.getElementById("settings-version-dot");
     const settingsNotifications = doc.getElementById("settings-notifications");
 
+    const versionBadge = doc.getElementById("version-badge");
+    const versionBadgeText = doc.getElementById("version-badge-text");
+    const versionDevBadge = doc.getElementById("version-dev-badge");
+    const channelHelp = doc.getElementById("channel-help");
+    const channelHelpText = doc.getElementById("channel-help-text");
+    const getRelease = doc.getElementById("get-release");
+    const getReleaseLabel = doc.getElementById("get-release-label");
+    const versionClose = doc.getElementById("version-close");
     const updateVersion = doc.getElementById("update-version");
     const updateAction = doc.getElementById("update-action");
+    const updateActionIcon = doc.getElementById("update-action-icon");
+    const updateActionLabel = doc.getElementById("update-action-label");
+    const updateActionSize = doc.getElementById("update-action-size");
+    const updateResult = doc.getElementById("update-result");
+    const updateLatestText = doc.getElementById("update-latest-text");
+    const updateRefresh = doc.getElementById("update-refresh");
+    const updateManual = doc.getElementById("update-manual");
+    const updateManualLabel = doc.getElementById("update-manual-label");
     const updateStatus = doc.getElementById("update-status");
+    const updateReferences = doc.getElementById("update-references");
+    const updateLink = doc.getElementById("update-link");
+    const updateLinkLabel = doc.getElementById("update-link-label");
 
     const pushDistributorRow = doc.getElementById("push-distributor-row");
     const pushDistributorSelect = doc.getElementById("push-distributor");
@@ -153,17 +178,39 @@
           helpManual: "我有地址或邀请链接",
           settingsTitle: "应用设置",
           versionTitle: "版本与更新",
-          versionValue: (version) => `v${version}`,
           updateAvailableShort: "有新版本",
           notificationsTitle: "通知",
           check: "检查更新",
-          checking: "正在检查更新…",
+          checking: "检查中",
+          checkingAria: "正在检查更新…",
           downloading: "正在下载…",
+          verifying: "校验中",
           installing: "正在安装…",
-          install: (version) => `安装 v${version}`,
-          available: (version, size) => `更新到 v${version}（${size}）`,
-          failed: "无法检查更新",
-          upToDate: "已是最新版本。",
+          latest: "已是最新",
+          retry: "重试",
+          install: (target) => `安装 ${target}`,
+          installAria: (target) => `安装${target}，已下载`,
+          available: (target) => `更新到 ${target}`,
+          manualDownload: "手动下载",
+          unsupported: "不支持自动更新",
+          nightly: "Nightly",
+          dev: "开发版",
+          nightlyInfo: "关于 Nightly",
+          nightlyHelp:
+            "仅接收 Nightly 更新，正式版需手动安装。签名一致时，覆盖安装可保留登录与 Space。",
+          getRelease: "下载正式版",
+          notes: "更新说明",
+          changes: "查看变更",
+          failures: {
+            check: "检查失败，请检查网络",
+            incompatible: "需要更高版本的 Android",
+            download: "下载失败，请检查网络和存储空间",
+            verify: "校验失败，安装包已删除",
+            storage: "存储空间不足",
+            conflict: "签名不一致，无法覆盖安装",
+            permission: "无法打开安装权限设置",
+            install: "安装失败",
+          },
           removeTitle: "从此设备移除？",
           removeThisSpace: "移除此 Space",
           remove: "移除",
@@ -255,17 +302,39 @@
           helpManual: "I have an address or invitation link",
           settingsTitle: "App settings",
           versionTitle: "Version and updates",
-          versionValue: (version) => `v${version}`,
           updateAvailableShort: "Update available",
           notificationsTitle: "Notifications",
           check: "Check for updates",
-          checking: "Checking for updates…",
+          checking: "Checking",
+          checkingAria: "Checking for updates…",
           downloading: "Downloading…",
+          verifying: "Verifying",
           installing: "Installing…",
-          install: (version) => `Install v${version}`,
-          available: (version, size) => `Update to v${version} (${size})`,
-          failed: "Could not check for updates",
-          upToDate: "Neha is up to date.",
+          latest: "Up to date",
+          retry: "Retry",
+          install: (target) => `Install ${target}`,
+          installAria: (target) => `Install ${target}, already downloaded`,
+          available: (target) => `Update to ${target}`,
+          manualDownload: "Download manually",
+          unsupported: "Auto-update unavailable",
+          nightly: "Nightly",
+          dev: "Dev",
+          nightlyInfo: "About Nightly",
+          nightlyHelp:
+            "Receives Nightly updates only; install Release manually. Same-signature installs keep your login and Spaces.",
+          getRelease: "Download Release",
+          notes: "Release notes",
+          changes: "View changes",
+          failures: {
+            check: "Check failed. Check your connection.",
+            incompatible: "A newer Android version is required.",
+            download: "Download failed. Check your connection and storage.",
+            verify: "Verification failed. File deleted.",
+            storage: "Not enough storage",
+            conflict: "Signature mismatch. Can’t update in place.",
+            permission: "Can’t open install permission settings",
+            install: "Installation failed",
+          },
           removeTitle: "Remove from this device?",
           removeThisSpace: "Remove this Space",
           remove: "Remove",
@@ -336,6 +405,9 @@
     let stack = [];
     let connectHandedOff = false;
     let updateBusy = false;
+    let checkPending = false;
+    let updateActionMode = "check";
+    let channelExpanded = false;
     // A one-off message the panel shows above the native status, for the two
     // failures the update state itself cannot express.
     let updateMessage = "";
@@ -392,6 +464,14 @@
     writeText("help-manual-label", copy.helpManual);
     writeText("settings-version-title", copy.versionTitle);
     writeText("settings-notifications-title", copy.notificationsTitle);
+    writeText("update-action-label", copy.check);
+    writeText("update-latest-text", copy.latest);
+    writeText("update-manual-label", copy.manualDownload);
+    writeText("update-link-label", copy.notes);
+    writeText("channel-help-text", copy.nightlyHelp);
+    writeText("get-release-label", copy.getRelease);
+    writeText("version-badge-text", copy.nightly);
+    writeText("version-dev-badge", copy.dev);
     writeText("push-distributor-label", copy.pushTransport);
     writeText("push-realtime-label", copy.pushRealtime);
     writeText("push-realtime-hint", copy.pushRealtimeHint);
@@ -410,6 +490,9 @@
     input.placeholder = copy.addressPlaceholder;
     setLabel(clearButton, copy.clear);
     setLabel(sheetClose, copy.close);
+    setLabel(versionClose, copy.close);
+    setLabel(versionBadge, copy.nightlyInfo);
+    setLabel(updateRefresh, copy.check);
     setLabel(navBack, copy.back);
     setLabel(settingsOpen, copy.settings);
     if (doc.documentElement) doc.documentElement.lang = isChinese ? "zh-CN" : "en";
@@ -485,6 +568,7 @@
         row.more.disabled = busy.switching !== null;
       }
       sheetClose.disabled = busy.connecting || busy.removing;
+      versionClose.disabled = busy.connecting || busy.removing;
       input.disabled = handingOff;
       submit.disabled = handingOff || !draft.trim();
       clearButton.disabled = handingOff;
@@ -626,7 +710,16 @@
       for (const [name, node] of Object.entries(PANELS)) {
         if (node) node.hidden = name !== panel;
       }
-      sheetTitle.textContent = sheetTitleFor(panel);
+      const title = sheetTitleFor(panel);
+      sheetTitle.textContent = title;
+      sheet.setAttribute("aria-label", title);
+      sheetHead.hidden = panel === "version";
+      sheet.classList.toggle("sheet-version", panel === "version");
+      if (panel !== "version" && channelExpanded) {
+        channelExpanded = false;
+        channelHelp.hidden = true;
+        versionBadge.setAttribute("aria-expanded", "false");
+      }
       sheetTitle.classList.toggle(
         "mono",
         panel === "manage" &&
@@ -663,6 +756,9 @@
       // cancelled scan must not destroy the reader's input.
       removeError.hidden = true;
       removeError.textContent = "";
+      channelExpanded = false;
+      channelHelp.hidden = true;
+      versionBadge.setAttribute("aria-expanded", "false");
       busy.connecting = false;
       connectHandedOff = false;
       submit.textContent = copy.submit;
@@ -675,6 +771,10 @@
     function sheetBack() {
       if (!stack.length) return false;
       if (busy.connecting || busy.removing) return true;
+      if (stack[stack.length - 1].panel === "version" && channelExpanded) {
+        setChannelExpanded(false, true);
+        return true;
+      }
       if (stack.length === 1) {
         closeSheet();
         return true;
@@ -841,14 +941,20 @@
     }
 
     function renderSettings() {
-      const version = update?.currentVersion;
       const newer = hasAvailableUpdate(update);
-      settingsVersionValue.textContent = newer
-        ? copy.updateAvailableShort
-        : version
-          ? copy.versionValue(version)
-          : "";
+      const value = settingsValue(update, copy);
+      settingsVersionValue.textContent = newer ? "" : value;
+      settingsVersionValue.hidden = newer;
+      settingsVersionDot.hidden = !newer;
       updateDot.hidden = !newer;
+      settingsVersion.setAttribute(
+        "aria-label",
+        newer
+          ? copy.versionTitle + copy.settingsUpdateHint
+          : value
+            ? `${copy.versionTitle}, ${value}`
+            : copy.versionTitle,
+      );
       settingsOpen.setAttribute(
         "aria-label",
         newer ? copy.settings + copy.settingsUpdateHint : copy.settings,
@@ -869,28 +975,83 @@
 
     function openVersion(opener) {
       updateMessage = "";
+      channelExpanded = false;
       pushPanel("version", opener);
       renderUpdate();
       void refreshUpdate();
     }
 
+    function setChannelExpanded(expanded, focusBadge) {
+      channelExpanded = expanded;
+      channelHelp.hidden = !expanded;
+      versionBadge.setAttribute("aria-expanded", String(expanded));
+      if (focusBadge) versionBadge.focus();
+    }
+
     function renderUpdate() {
-      updateVersion.textContent = update?.currentVersion
-        ? copy.versionValue(update.currentVersion)
-        : "";
+      const nightly = isNightlyBuild(update);
+      const dev = isDevBuild(update);
+      versionBadge.hidden = !nightly;
+      versionDevBadge.hidden = !dev;
+      versionBadgeText.textContent = copy.nightly;
+      versionDevBadge.textContent = copy.dev;
+      setLabel(versionBadge, copy.nightlyInfo);
+      if (!nightly) channelExpanded = false;
+      channelHelp.hidden = !nightly || !channelExpanded;
+      versionBadge.setAttribute("aria-expanded", String(nightly && channelExpanded));
+      channelHelpText.textContent = copy.nightlyHelp;
+      getReleaseLabel.textContent = copy.getRelease;
+      getRelease.setAttribute("href", UPDATE_LINKS.releases);
+      updateVersion.textContent = update?.currentVersion ? `v${update.currentVersion}` : "";
+
       const viewState = describeUpdate(update, copy, {
         busy: updateBusy,
+        checking: updateBusy && checkPending,
         message: updateMessage,
         isChinese,
       });
-      const isError =
-        Boolean(viewState.statusText) && (Boolean(updateMessage) || update?.status === "error");
-      updateAction.textContent = viewState.label;
-      updateAction.disabled = viewState.disabled;
+      updateActionMode = viewState.action;
+      const latest = viewState.kind === "latest";
+      const unsupported = viewState.kind === "unsupported";
+      updateResult.hidden = !latest;
+      updateAction.hidden = latest || unsupported;
+      updateManual.hidden = !unsupported;
+      if (latest) {
+        updateLatestText.textContent = copy.latest;
+        updateRefresh.disabled = updateBusy;
+        setLabel(updateRefresh, copy.check);
+      }
+      if (unsupported) {
+        updateManualLabel.textContent = viewState.label;
+        updateManual.setAttribute("href", viewState.href);
+      }
+      if (!latest && !unsupported) {
+        updateAction.disabled = viewState.disabled;
+        updateAction.classList.toggle("busy", viewState.busy === true);
+        updateAction.classList.toggle("has-size", Boolean(viewState.sizeText));
+        updateActionLabel.textContent = viewState.label;
+        updateActionLabel.hidden = !viewState.label;
+        updateActionSize.textContent = viewState.sizeText || "";
+        updateActionSize.hidden = !viewState.sizeText;
+        updateActionIcon.replaceChildren();
+        updateActionIcon.hidden = !viewState.icon;
+        if (viewState.icon) updateActionIcon.append(icon(viewState.icon));
+        if (viewState.ariaLabel) updateAction.setAttribute("aria-label", viewState.ariaLabel);
+        else updateAction.removeAttribute("aria-label");
+      } else {
+        updateAction.classList.remove("busy");
+        updateAction.classList.remove("has-size");
+      }
       updateStatus.textContent = viewState.statusText;
       updateStatus.hidden = !viewState.statusText;
-      updateStatus.classList.toggle("error-banner", isError);
-      updateStatus.setAttribute("role", isError ? "alert" : "status");
+      updateStatus.classList.toggle("error-banner", viewState.alert === true);
+      updateStatus.setAttribute("role", viewState.alert === true ? "alert" : "status");
+      const secondary = viewState.secondary;
+      updateReferences.hidden = !secondary;
+      if (secondary) {
+        updateLink.setAttribute("href", secondary.href);
+        updateLinkLabel.textContent = secondary.kind === "changes" ? copy.changes : copy.notes;
+      }
       renderSettings();
     }
 
@@ -921,36 +1082,63 @@
       }
     }
 
-    updateAction.addEventListener("click", async () => {
+    async function runManualCheck() {
       if (updateBusy) return;
       const bridge = plugin();
       if (!bridge) return;
       updateMessage = "";
-      if (hasAvailableUpdate(update)) {
-        updateBusy = true;
-        renderUpdate();
-        try {
-          await bridge.startUpdate();
-        } catch {
-          updateMessage = copy.failed;
-        } finally {
-          updateBusy = false;
-        }
-        // The native dialog owns the next steps; this keeps the panel in step
-        // with the state the call just entered.
-        await refreshUpdate();
-        return;
-      }
       updateBusy = true;
+      checkPending = true;
       renderUpdate();
       try {
         update = await bridge.checkUpdate();
       } catch {
-        updateMessage = copy.failed;
+        updateMessage = copy.failures.check;
       } finally {
         updateBusy = false;
+        checkPending = false;
         renderUpdate();
       }
+    }
+
+    async function runStartUpdate() {
+      if (updateBusy) return;
+      const bridge = plugin();
+      if (!bridge) return;
+      updateMessage = "";
+      updateBusy = true;
+      checkPending = false;
+      renderUpdate();
+      try {
+        await bridge.startUpdate();
+      } catch {
+        updateMessage = copy.failures.install;
+      } finally {
+        updateBusy = false;
+      }
+      // The native dialog owns the transaction; this keeps the panel in step
+      // with the state the call just entered.
+      await refreshUpdate();
+    }
+
+    updateAction.addEventListener("click", () => {
+      if (updateBusy) return;
+      if (updateActionMode === "start") void runStartUpdate();
+      else if (updateActionMode === "check") void runManualCheck();
+    });
+
+    updateRefresh.addEventListener("click", () => {
+      void runManualCheck();
+    });
+
+    versionBadge.addEventListener("click", () => {
+      if (versionBadge.hidden) return;
+      setChannelExpanded(!channelExpanded, true);
+    });
+
+    versionClose.addEventListener("click", () => {
+      if (busy.connecting || busy.removing) return;
+      closeSheet();
     });
 
     function showPushMessage(text) {

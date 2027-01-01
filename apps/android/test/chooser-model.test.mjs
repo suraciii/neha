@@ -21,11 +21,46 @@ const {
   showNotifications,
   browserPushSpace,
   formattedSize,
+  nightlyRun,
+  isNightlyBuild,
+  updateTarget,
   hasAvailableUpdate,
+  settingsValue,
+  updateSecondaryLink,
+  updateManualLink,
+  UPDATE_LINKS,
   describeUpdate,
   pushStatusLabel,
   stripChooserQuery,
 } = chooserModel;
+
+const copy = {
+  check: "Check for updates",
+  checking: "Checking",
+  checkingAria: "Checking for updates…",
+  downloading: "Downloading…",
+  verifying: "Verifying",
+  installing: "Installing…",
+  latest: "Up to date",
+  retry: "Retry",
+  install: (target) => `Install ${target}`,
+  installAria: (target) => `Install ${target}, already downloaded`,
+  available: (target) => `Update to ${target}`,
+  manualDownload: "Download manually",
+  unsupported: "Auto-update unavailable",
+  nightly: "Nightly",
+  dev: "Dev",
+  failures: {
+    check: "Check failed. Check your connection.",
+    incompatible: "A newer Android version is required.",
+    download: "Download failed. Check your connection and storage.",
+    verify: "Verification failed. File deleted.",
+    storage: "Not enough storage",
+    conflict: "Signature mismatch. Can’t update in place.",
+    permission: "Can’t open install permission settings",
+    install: "Installation failed",
+  },
+};
 
 test("isChineseLocale prefers languages[0], falls back to language, and defaults to English", () => {
   assert.equal(isChineseLocale({ languages: ["zh-CN", "en-US"], language: "en-US" }), true);
@@ -386,99 +421,304 @@ test("formattedSize formats positive byte counts in megabytes and rejects invali
   assert.equal(formattedSize("8812544"), "");
 });
 
-test("hasAvailableUpdate and describeUpdate cover every native update status and precedence rule", () => {
-  const copy = {
-    check: "Check for updates",
-    checking: "Checking…",
-    downloading: "Downloading…",
-    installing: "Installing…",
-    install: (version) => `Install v${version}`,
-    available: (version, size) => `Update to v${version} (${size})`,
-    upToDate: "Up to date.",
-    failed: "Could not check.",
-  };
-
+test("hasAvailableUpdate requires a supported build with an available or cached update", () => {
   assert.equal(hasAvailableUpdate(null), false);
   assert.equal(hasAvailableUpdate({ availableVersion: null, cached: false }), false);
   assert.equal(hasAvailableUpdate({ availableVersion: "2026.12.2", cached: false }), true);
   assert.equal(hasAvailableUpdate({ availableVersion: null, cached: true }), true);
+  assert.equal(
+    hasAvailableUpdate({
+      supported: false,
+      availableVersion: "2026.12.2",
+      cached: true,
+    }),
+    false,
+  );
+});
 
-  assert.deepEqual(describeUpdate(null, copy), {
-    label: "Check for updates",
-    disabled: false,
-    statusText: "",
-  });
-  assert.deepEqual(describeUpdate({ status: "idle" }, copy, { busy: true }), {
-    label: "Check for updates",
-    disabled: true,
-    statusText: "",
-  });
-  assert.deepEqual(describeUpdate({ status: "checking" }, copy), {
-    label: "Checking…",
-    disabled: true,
-    statusText: "",
-  });
-  assert.deepEqual(describeUpdate({ status: "downloading" }, copy), {
-    label: "Downloading…",
-    disabled: true,
-    statusText: "",
-  });
-  assert.deepEqual(describeUpdate({ status: "verifying" }, copy), {
-    label: "Downloading…",
-    disabled: true,
-    statusText: "",
-  });
-  assert.deepEqual(describeUpdate({ status: "installing" }, copy), {
-    label: "Installing…",
-    disabled: true,
-    statusText: "",
-  });
-  assert.deepEqual(describeUpdate({ status: "permission_required" }, copy), {
-    label: "Installing…",
-    disabled: true,
-    statusText: "",
+test("update helpers parse the Nightly run, compact targets, settings values, and link routing", () => {
+  assert.equal(nightlyRun("0.0.83-ci.g4d2e1ab"), 83);
+  assert.equal(nightlyRun("0.0.0-ci.g4d2e1ab"), null);
+  assert.equal(nightlyRun("0.0.65536-ci.g4d2e1ab"), null);
+  assert.equal(nightlyRun("2026.12.4"), null);
+  assert.equal(updateTarget("0.0.83-ci.g4d2e1ab"), "#83");
+  assert.equal(updateTarget("2026.12.4"), "v2026.12.4");
+  assert.equal(isNightlyBuild({ nightly: true, currentVersion: "0.0.82-ci.g099e114" }), true);
+  assert.equal(isNightlyBuild({ currentVersion: "0.0.82-ci.g099e114" }), true);
+  assert.equal(isNightlyBuild({ currentVersion: "2026.12.3" }), false);
+
+  assert.equal(settingsValue(null, copy), "");
+  assert.equal(settingsValue({ currentVersion: "2026.12.3" }, copy), "v2026.12.3");
+  assert.equal(
+    settingsValue({ currentVersion: "0.0.82-ci.g099e114", nightly: true }, copy),
+    "Nightly #82",
+  );
+  assert.equal(settingsValue({ currentVersion: "0.0.0-dev", channel: "debug" }, copy), "Dev");
+
+  assert.deepEqual(updateSecondaryLink({ supported: true, currentVersion: "2026.12.3" }), {
+    kind: "notes",
+    href: UPDATE_LINKS.releases,
   });
   assert.deepEqual(
-    describeUpdate(
-      { status: "ready_to_install", cached: true, availableVersion: "2026.12.2" },
-      copy,
-    ),
+    updateSecondaryLink({
+      supported: true,
+      currentVersion: "2026.12.3",
+      availableVersion: "2026.12.4",
+    }),
     {
-      label: "Install v2026.12.2",
-      disabled: false,
-      statusText: "",
+      kind: "notes",
+      href: `${UPDATE_LINKS.releases}/tag/v2026.12.4`,
     },
   );
   assert.deepEqual(
-    describeUpdate(
-      { status: "available", cached: false, availableVersion: "2026.12.2", size: 8812544 },
-      copy,
-    ),
+    updateSecondaryLink({
+      supported: true,
+      nightly: true,
+      currentVersion: "0.0.82-ci.g099e114",
+    }),
     {
-      label: "Update to v2026.12.2 (8.4 MB)",
-      disabled: false,
-      statusText: "",
+      kind: "changes",
+      href: UPDATE_LINKS.changes,
     },
   );
-  assert.deepEqual(describeUpdate({ status: "up_to_date" }, copy), {
-    label: "Check for updates",
-    disabled: false,
-    statusText: "Up to date.",
+  assert.equal(updateSecondaryLink({ supported: false, currentVersion: "0.0.0-dev" }), null);
+  assert.equal(updateManualLink({ nightly: true }), UPDATE_LINKS.nightly);
+  assert.equal(
+    updateManualLink({ currentVersion: "0.0.0-dev", channel: "debug" }),
+    UPDATE_LINKS.releases,
+  );
+});
+
+test("describeUpdate maps all nine states, the eight failures, and supported precedence", () => {
+  const base = {
+    currentVersion: "2026.12.3",
+    channel: "stable",
+    nightly: false,
+    supported: true,
+    status: "idle",
+    failure: "",
+    availableVersion: null,
+    size: 0,
+    cached: false,
+  };
+  const stableNotes = { kind: "notes", href: UPDATE_LINKS.releases };
+  const nightlyChanges = { kind: "changes", href: UPDATE_LINKS.changes };
+
+  const idle = describeUpdate(base, copy);
+  assert.equal(idle.kind, "check");
+  assert.equal(idle.action, "check");
+  assert.equal(idle.label, "Check for updates");
+  assert.equal(idle.disabled, false);
+  assert.equal(idle.statusText, "");
+  assert.equal(idle.alert, false);
+  assert.deepEqual(idle.secondary, stableNotes);
+
+  assert.equal(describeUpdate(null, copy).label, "Check for updates");
+  assert.equal(describeUpdate(base, copy, { busy: true }).disabled, true);
+
+  const checking = describeUpdate(base, copy, { checking: true });
+  assert.equal(checking.kind, "checking");
+  assert.equal(checking.label, "Checking");
+  assert.equal(checking.ariaLabel, "Checking for updates…");
+  assert.equal(checking.disabled, true);
+  assert.equal(checking.busy, true);
+  assert.equal(checking.statusText, "");
+  assert.deepEqual(describeUpdate({ ...base, status: "checking" }, copy), checking);
+
+  const latest = describeUpdate({ ...base, status: "up_to_date" }, copy);
+  assert.equal(latest.kind, "latest");
+  assert.equal(latest.latest, true);
+  assert.equal(latest.label, "Up to date");
+  assert.equal(latest.ariaLabel, "Check for updates");
+  assert.equal(latest.statusText, "");
+  assert.deepEqual(latest.secondary, stableNotes);
+
+  const available = describeUpdate(
+    {
+      ...base,
+      status: "available",
+      availableVersion: "2026.12.4",
+      size: 8812544,
+    },
+    copy,
+  );
+  assert.equal(available.kind, "available");
+  assert.equal(available.action, "start");
+  assert.equal(available.label, "Update to v2026.12.4");
+  assert.equal(available.sizeText, "8.4 MB");
+  assert.equal(available.disabled, false);
+  assert.equal(available.statusText, "");
+  assert.deepEqual(available.secondary, {
+    kind: "notes",
+    href: `${UPDATE_LINKS.releases}/tag/v2026.12.4`,
   });
-  assert.deepEqual(describeUpdate({ status: "error" }, copy), {
-    label: "Check for updates",
-    disabled: false,
-    statusText: "Could not check.",
-  });
+
+  const nightlyAvailable = describeUpdate(
+    {
+      ...base,
+      currentVersion: "0.0.82-ci.g099e114",
+      channel: "nightly",
+      nightly: true,
+      status: "available",
+      availableVersion: "0.0.83-ci.g4d2e1ab",
+      size: 40265318,
+    },
+    copy,
+  );
+  assert.equal(nightlyAvailable.label, "Update to #83");
+  assert.equal(nightlyAvailable.target, "#83");
+  assert.equal(nightlyAvailable.sizeText, "38.4 MB");
+  assert.deepEqual(nightlyAvailable.secondary, nightlyChanges);
+
+  const downloading = describeUpdate({ ...base, status: "downloading" }, copy);
+  assert.equal(downloading.kind, "busy");
+  assert.equal(downloading.label, "");
+  assert.equal(downloading.ariaLabel, "Downloading…");
+  assert.equal(downloading.disabled, true);
+  assert.equal(downloading.busy, true);
+  assert.equal(describeUpdate({ ...base, status: "verifying" }, copy).ariaLabel, "Verifying");
+
+  const ready = describeUpdate(
+    {
+      ...base,
+      status: "ready_to_install",
+      cached: true,
+      availableVersion: "2026.12.4",
+      size: 8812544,
+    },
+    copy,
+  );
+  assert.equal(ready.kind, "install");
+  assert.equal(ready.action, "start");
+  assert.equal(ready.label, "Install v2026.12.4");
+  assert.equal(ready.ariaLabel, "Install v2026.12.4, already downloaded");
+  assert.equal(ready.icon, "local");
+  assert.equal(ready.sizeText, "");
+  assert.equal(
+    describeUpdate(
+      {
+        ...base,
+        nightly: true,
+        currentVersion: "0.0.82-ci.g099e114",
+        status: "ready_to_install",
+        cached: true,
+        availableVersion: "0.0.83-ci.g4d2e1ab",
+      },
+      copy,
+    ).label,
+    "Install #83",
+  );
+
+  for (const status of ["permission_required", "installing"]) {
+    const busy = describeUpdate({ ...base, status }, copy);
+    assert.equal(busy.kind, "busy");
+    assert.equal(busy.ariaLabel, "Installing…");
+    assert.equal(busy.disabled, true);
+  }
+
+  const failureCopy = {
+    check: "Check failed. Check your connection.",
+    incompatible: "A newer Android version is required.",
+    download: "Download failed. Check your connection and storage.",
+    verify: "Verification failed. File deleted.",
+    storage: "Not enough storage",
+    conflict: "Signature mismatch. Can’t update in place.",
+    permission: "Can’t open install permission settings",
+    install: "Installation failed",
+  };
+  const checkError = describeUpdate({ ...base, status: "error", failure: "check" }, copy);
+  assert.equal(checkError.kind, "error");
+  assert.equal(checkError.action, "check");
+  assert.equal(checkError.label, "Retry");
+  assert.equal(checkError.statusText, failureCopy.check);
+  assert.equal(checkError.alert, true);
+
+  const incompatible = describeUpdate({ ...base, status: "error", failure: "incompatible" }, copy);
+  assert.equal(incompatible.label, "Check for updates");
+  assert.equal(incompatible.statusText, failureCopy.incompatible);
+  assert.equal(incompatible.alert, true);
+
+  const candidate = {
+    ...base,
+    status: "error",
+    availableVersion: "2026.12.4",
+    size: 8812544,
+  };
+  const download = describeUpdate({ ...candidate, failure: "download" }, copy);
+  assert.equal(download.kind, "error");
+  assert.equal(download.action, "start");
+  assert.equal(download.label, "Update to v2026.12.4");
+  assert.equal(download.sizeText, "8.4 MB");
+  assert.equal(download.statusText, failureCopy.download);
+  assert.equal(download.alert, true);
+  const verify = describeUpdate({ ...candidate, failure: "verify" }, copy);
+  assert.equal(verify.label, "Update to v2026.12.4");
+  assert.equal(verify.statusText, failureCopy.verify);
+
+  const cached = { ...candidate, cached: true };
+  const storage = describeUpdate({ ...cached, failure: "storage" }, copy);
+  assert.equal(storage.kind, "error");
+  assert.equal(storage.action, "start");
+  assert.equal(storage.label, "Install v2026.12.4");
+  assert.equal(storage.icon, "local");
+  assert.equal(storage.sizeText, "");
+  assert.equal(storage.statusText, failureCopy.storage);
+  const permission = describeUpdate({ ...cached, failure: "permission" }, copy);
+  assert.equal(permission.label, "Install v2026.12.4");
+  assert.equal(permission.statusText, failureCopy.permission);
+  const install = describeUpdate({ ...cached, failure: "install" }, copy);
+  assert.equal(install.label, "Install v2026.12.4");
+  assert.equal(install.statusText, failureCopy.install);
+
+  const conflict = describeUpdate({ ...base, status: "error", failure: "conflict" }, copy);
+  assert.equal(conflict.action, "check");
+  assert.equal(conflict.label, "Retry");
+  assert.equal(conflict.statusText, failureCopy.conflict);
+  assert.equal(conflict.alert, true);
+
+  const unsupportedDev = describeUpdate(
+    {
+      ...base,
+      currentVersion: "0.0.0-dev",
+      channel: "debug",
+      supported: false,
+      status: "error",
+      failure: "unsupported",
+      availableVersion: "2026.12.4",
+      cached: true,
+    },
+    copy,
+  );
+  assert.equal(unsupportedDev.kind, "unsupported");
+  assert.equal(unsupportedDev.action, "manual");
+  assert.equal(unsupportedDev.label, "Download manually");
+  assert.equal(unsupportedDev.statusText, "Auto-update unavailable");
+  assert.equal(unsupportedDev.alert, false);
+  assert.equal(unsupportedDev.href, UPDATE_LINKS.releases);
+  assert.equal(unsupportedDev.secondary, null);
+  assert.equal(unsupportedDev.disabled, false);
+
+  const unsupportedNightly = describeUpdate(
+    {
+      ...base,
+      currentVersion: "0.0.82-ci.g099e114",
+      channel: "nightly",
+      nightly: true,
+      supported: false,
+      status: "idle",
+    },
+    copy,
+  );
+  assert.equal(unsupportedNightly.kind, "unsupported");
+  assert.equal(unsupportedNightly.href, UPDATE_LINKS.nightly);
+  assert.equal(unsupportedNightly.secondary, null);
+
   // Explicit transient message overrides the native status text.
-  assert.deepEqual(
-    describeUpdate({ status: "up_to_date" }, copy, { message: "Temporary failure" }),
-    {
-      label: "Check for updates",
-      disabled: false,
-      statusText: "Temporary failure",
-    },
-  );
+  const overridden = describeUpdate({ ...base, status: "up_to_date" }, copy, {
+    message: "Temporary failure",
+  });
+  assert.equal(overridden.statusText, "Temporary failure");
+  assert.equal(overridden.alert, true);
 });
 
 test("pushStatusLabel maps disabled, active, failed, sign-in, reconnect, and registering states", () => {

@@ -7,7 +7,9 @@
     <string name="action_close">Close</string>
     <string name="action_cancel">Cancel</string>
     <string name="update_action">Update</string>
+    <string name="update_install">Install</string>
     <string name="update_not_now">Not now</string>
+    <string name="update_not_now_symbol">×</string>
     <string name="download_unsupported">This file cannot be downloaded here.</string>
     <string name="download_storage_permission">Allow storage to save the download.</string>
     <string name="download_started">Downloading %1$s</string>

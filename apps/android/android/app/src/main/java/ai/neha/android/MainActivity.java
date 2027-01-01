@@ -660,7 +660,8 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         ));
 
         Button update = quietBannerButton(getString(R.string.update_action));
-        Button later = quietBannerButton(getString(R.string.update_not_now));
+        Button later = quietBannerButton(getString(R.string.update_not_now_symbol));
+        later.setContentDescription(getString(R.string.update_not_now));
         banner.addView(update, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -753,8 +754,8 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         button.setText(label);
         button.setAllCaps(false);
         button.setTextSize(13);
-        button.setMinWidth(0);
-        button.setMinimumWidth(0);
+        button.setMinWidth(dp(44));
+        button.setMinimumWidth(dp(44));
         button.setMinHeight(0);
         button.setMinimumHeight(0);
         button.setPadding(dp(10), 0, dp(10), 0);

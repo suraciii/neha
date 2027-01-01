@@ -10,7 +10,7 @@ Neha Android 版是将浏览器客户端封装在原生应用外壳中的客户�
 
 ## 安装
 
-该应用以 APK 形式分发，未上架 Play Store。在浏览器中打开 Space 账号菜单里的「获取应用」并选择 Android 应用即可；在电脑上，同一个对话框会显示二维码供手机扫描。当运维配置了分发目录或镜像时，安装包由该部署直接提供，否则指向官方发布。你也可以直接从仓库的 [GitHub Releases](https://github.com/suraciii/neha/releases) 下载已签名的发布 APK（`Neha-<version>-release.apk`）。同一发布还会提供 `android-latest.json` 清单文件供应用内更新器读取，其中包含版本号、Android `versionCode`、最低 SDK、APK 文件名、大小及 SHA-256 摘要。每日构建的已签名 APK 与 `android-latest.json` 会发布到官方每日构建源 `https://dl.neha.bot/nightly/`；Actions 中最新一次成功的 **Nightly** 工作流里的 `neha-android-apk` 构建产物仍保留，供手动下载。首次安装时，Android 会提示你允许安装来自该来源的应用。当仓库配置了签名密钥时，每日构建产物为已签名发布版，否则为调试构建；只有已签名的每日构建才会自动更新。
+该应用以 APK 形式分发，未上架 Play Store。在浏览器中打开 Space 账号菜单里的「获取应用」并选择 Android 应用即可；在电脑上，同一个对话框会显示二维码供手机扫描。当运维配置了分发目录或镜像时，安装包由该部署直接提供，否则指向官方发布。你也可以直接从仓库的 [GitHub Releases](https://github.com/suraciii/neha/releases) 下载已签名的发布 APK（`Neha-<version>-release.apk`）。同一发布还会提供 `android-latest.json` 清单文件供应用内更新器读取，其中包含版本号、Android `versionCode`、最低 SDK、APK 文件名、大小及 SHA-256 摘要。Nightly 的已签名 APK 与 `android-latest.json` 会发布到官方 Nightly 源 `https://dl.neha.bot/nightly/`；Actions 中最新一次成功的 **Nightly** 工作流里的 `neha-android-apk` 构建产物仍保留，供手动下载。首次安装时，Android 会提示你允许安装来自该来源的应用。当仓库配置了签名密钥时，Nightly 产物为已签名发布版，否则为调试构建；只有已签名的 Nightly 才会自动更新。
 
 应用需要 Android 8.0（API 26）或更高版本，以及较新的 Android System WebView。仓库使用 Platform 37 与 Build-Tools 36.0.0 构建。
 
@@ -62,15 +62,17 @@ Neha Android 版是将浏览器客户端封装在原生应用外壳中的客户�
 
 ## 更新
 
-正式版（Release）会在启动 5 秒后检查一次 Neha 外壳更新，之后每 12 小时最多检查一次。检查仅读取官方正式版清单 `android-latest.json`，不会自动下载 APK。有兼容的新版本时，Space 顶部会显示版本号和更新按钮，例如 `Neha v2026.12.1`。点**稍后**可隐藏该版本的横幅。要手动检查更新，点连接页或 Space 列表右上角的齿轮；尚未保存任何 Space 时，齿轮会直接打开**版本与更新**。已保存 Space 时，齿轮会打开**应用设置**，再点**版本与更新**。
+正式版（Release）会在启动 5 秒后检查一次 Neha 外壳更新，之后每 12 小时最多检查一次。检查仅读取官方正式版清单 `android-latest.json`，不会自动下载 APK。有兼容的新版本时，Space 顶部 44dp 横幅会显示版本号与体积，例如 `Neha v2026.12.4 · 38.4 MB`，右侧提供**更新**与 `×` 按钮（读屏名为**稍后**）。点 `×` 可隐藏该版本的横幅。要手动检查更新，点连接页或 Space 列表右上角的齿轮；尚未保存任何 Space 时，齿轮会直接打开**版本与更新**。已保存 Space 时，齿轮会打开**应用设置**，再点**版本与更新**。
 
-已签名的每日构建（Nightly）会按相同周期检查官方每日构建源 `https://dl.neha.bot/nightly/android-latest.json`，并在同一顶部横幅和**版本与更新**面板中提示更新。它只会提供更新的每日构建运行（`0.0.<N>-ci.g<sha7>`），绝不会提供正式版，也不会自动切换通道。每日构建只跟随每日构建源，不读取 Beta 更新通道，应用中也没有 Beta 开关。只有配置了 `NEHA_NIGHTLY_FEED_URL` 的已签名每日构建发布版才会自动更新；调试每日构建、未签名每日构建或未配置更新源的每日构建不会自动更新，手动检查会提示不支持自动更新。
+已签名的 Nightly 会按相同周期检查官方 Nightly 源 `https://dl.neha.bot/nightly/android-latest.json`，并在同一顶部横幅和**版本与更新**面板中提示更新。横幅把目标写作 `Neha #83 · 38.4 MB`；下载完成后变为 `✓ Neha #83`，右侧按钮从**更新**变为**安装**且不再显示体积。Nightly 只会提供更新的 Nightly 运行（`0.0.<N>-ci.g<sha7>`），绝不会提供正式版，也不会自动切换通道。Nightly 只跟随 Nightly 源，不读取 Beta 更新通道，应用中也没有 Beta 开关。只有配置了 `NEHA_NIGHTLY_FEED_URL` 的已签名 Nightly 发布版才会自动更新；调试 Nightly、未签名 Nightly 或未配置更新源的 Nightly 不会自动更新，面板会把**检查更新**替换为**手动下载**外链并显示**不支持自动更新**。
 
-正式版版本号按公式 `(YYYY - 2000) * 10_000_000 + M * 100_000 + N * 100 + 99` 映射为 Android `versionCode`，例如 `2026.12.0` 对应 `261_200_099`。每日构建版本 `0.0.<N>-ci.g<sha7>` 以 CI 运行号 `N` 作为 `versionCode`，远小于正式版的 `versionCode`。Android 不允许降级安装，因此从正式版切换到每日构建需要先卸载正式版应用；卸载会清除应用内已保存的 Space 与登录状态，安装每日构建后需要重新连接。从已签名的每日构建回到正式版无需卸载，直接安装已签名的正式版 APK 即可，因为正式版的 `versionCode` 更大，Android 会接受原地覆盖安装。
+**版本与更新**把应用身份与标题合并在一起，显示完整版本号和关闭按钮。正式版不挂 badge；Nightly 在 `Neha` 旁挂一枚中性的 `Nightly ⓘ` badge，点开原位展开说明与**下载正式版**链接，再点或按系统返回收起并把焦点放回 badge；开发版挂静态**开发版** badge。面板只有一个动态主操作槽：**检查更新**、禁用转圈的**检查中**、**已是最新**加刷新键、带体积的**更新到 v2026.12.4**或**更新到 #83**、带已下载对勾的**安装 v2026.12.4**或**安装 #83**，以及不支持自动更新构建的**手动下载**描边外链。在版本页手动检查时，检查中、已是最新、检查失败、系统不兼容与不支持都只在页内反馈，不再叠加原生弹窗；原生弹窗只承接下载、校验、安装权限、系统确认及其失败。失败按 8 类精确原因显示：检查失败、Android 版本、下载、校验、存储、签名冲突、安装权限与安装。受支持的构建底部只留 1 条次级链接：正式版为**更新说明**（有新版指向该版 tag，否则指向 Releases 列表），Nightly 为**查看变更**（固定指向 `commits/main`）；不支持自动更新时隐藏。Nightly 的**手动下载**与失败外链指向安装文档的 Release channels 一节，开发版的**手动下载**指向 Releases 列表。应用设置行常态显示紧凑版本值 `v2026.12.3`、`Nightly #82` 或 `开发版`，有新版时改为橙点并保留「有新版本」读屏名。
 
-点击更新后，应用会将 APK 下载到私有缓存目录并校验其文件大小与 SHA-256 摘要。随后 Android 会在需要时提示你允许由 Neha 安装应用，并弹出系统安装确认界面。取消系统确认会保留已校验的 APK，再次点击安装时无需重新下载。已保存的 Space 与登录 Cookie 均会完整保留。
+正式版版本号按公式 `(YYYY - 2000) * 10_000_000 + M * 100_000 + N * 100 + 99` 映射为 Android `versionCode`，例如 `2026.12.0` 对应 `261_200_099`。Nightly 版本 `0.0.<N>-ci.g<sha7>` 以 CI 运行号 `N` 作为 `versionCode`，远小于正式版的 `versionCode`。Android 不允许降级安装，因此从正式版切换到 Nightly 需要先卸载正式版应用；卸载会清除应用内已保存的 Space 与登录状态，安装 Nightly 后需要重新连接。从已签名的 Nightly 回到正式版无需卸载，直接安装已签名的正式版 APK 即可，因为正式版的 `versionCode` 更大，Android 会接受原地覆盖安装。
 
-开发版不会自动更新，手动检查会直接打开官方 Releases 页面；你可以在该页面查看发布说明并下载 APK。正式版采用日历版本号（如 `2026.12.0`）；每日构建为 `0.0.<N>-ci.g<sha7>`；本地开发构建为 `0.0.0-dev`。
+点击更新后，应用会将 APK 下载到私有缓存目录并校验其文件大小与 SHA-256 摘要。随后 Android 会在需要时提示你允许由 Neha 安装应用，并弹出系统安装确认界面。取消系统确认会保留已校验的 APK，横幅与版本页按钮切换为**安装**，再次点击时无需重新下载。已保存的 Space 与登录 Cookie 均会完整保留。
+
+开发版不会自动更新，其**手动下载**链接会打开官方 Releases 页面；你可以在该页面查看发布说明并下载 APK。正式版采用日历版本号（如 `2026.12.0`）；Nightly 为 `0.0.<N>-ci.g<sha7>`；本地开发构建为 `0.0.0-dev`。
 
 ## 通知
 
@@ -82,7 +84,7 @@ Android 系统 WebView 不支持浏览器 Web Push，因此由 Android 外壳自
 
 ## 自行构建
 
-工具链、构建命令、签名变量与每日构建说明见 [Android 外壳 README](../../apps/android/README.md)。
+工具链、构建命令、签名变量与 Nightly 说明见 [Android 外壳 README](../../apps/android/README.md)。
 
 构建支持直连访问的 APK 还需要安装包含 `aarch64-linux-android` 与 `x86_64-linux-android` 目标的 Rust、`cargo-ndk` 4.x 以及 Android NDK `28.2.13676358`。在仓库根目录运行：
 

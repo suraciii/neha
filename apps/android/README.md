@@ -147,6 +147,14 @@ Space's session and a provider sign-in still work.
   never read Beta pointers or atom feeds. The Beta backend preference remains,
   but the chooser no longer shows a Beta switch.
 
+  The **Version and updates** panel reports manual checks, failures, and
+  unsupported builds in place instead of stacking native dialogs; native
+  dialogs cover only downloads, verification, install permission, system
+  confirmation, and their failures. The banner and panel use compact targets
+  (`Neha #83` / `#83` for Nightly and `Neha v2026.12.4` / `v2026.12.4` for
+  Release), switch to Install once the APK is cached, and route Nightly manual
+  downloads to the installation guide's Release channels section.
+
   A release is a calendar version without leading zeros: Stable `YYYY.M.N`
   (`2026.12.0`, tag `v2026.12.0`) or Beta `YYYY.M.N-beta.K`
   (`2026.12.0-beta.1`). Its `versionCode` is

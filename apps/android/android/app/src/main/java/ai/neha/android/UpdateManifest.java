@@ -41,6 +41,7 @@ final class UpdateManifest {
     private static final String REPOSITORY = "https://github.com/suraciii/neha";
     private static final String RELEASES = REPOSITORY + "/releases";
     private static final String COMMITS = REPOSITORY + "/commits/main";
+    private static final String NIGHTLY_INSTALL = REPOSITORY + "/blob/main/docs/install.md#release-channels";
     private static final int MIN_YEAR = 2026;
     private static final int MAX_YEAR = 2214;
     private static final int MAX_MONTH = 12;
@@ -246,6 +247,14 @@ final class UpdateManifest {
 
     static String releasesPageUrl() {
         return RELEASES;
+    }
+
+    static String changesUrl() {
+        return COMMITS;
+    }
+
+    static String nightlyInstallUrl() {
+        return NIGHTLY_INSTALL;
     }
 
     static String releasePageUrl(String version) {

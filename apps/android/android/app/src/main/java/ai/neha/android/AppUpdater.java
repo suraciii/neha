@@ -134,6 +134,7 @@ final class AppUpdater {
             }
         );
         active = new WeakReference<>(this);
+        machine.setNightlyTrack(UpdatePolicy.isNightlyTrack(BuildConfig.VERSION_NAME));
         bannerUpdate.setOnClickListener(view -> startUpdate());
         bannerLater.setOnClickListener(view -> dismissAvailable());
         applyBannerTheme();
@@ -248,6 +249,10 @@ final class AppUpdater {
         return machine.isCached();
     }
 
+    String failureName() {
+        return machine.failureName();
+    }
+
     boolean isSupported() {
         return automaticUpdatesEnabled();
     }
@@ -271,9 +276,6 @@ final class AppUpdater {
                 return;
             case UNSUPPORTED:
                 changed();
-                if (!isNightlyChannel()) {
-                    activity.openExternal(Uri.parse(UpdateManifest.releasesPageUrl()));
-                }
                 if (callback != null) callback.run();
                 return;
             case JOIN_IN_FLIGHT:
@@ -1368,9 +1370,17 @@ final class AppUpdater {
         ) {
             ViewCompat.requestApplyInsets(spaceShell);
         }
-        bannerUpdate.setText(R.string.update_action);
-        bannerLater.setText(R.string.update_not_now);
-        if (show) bannerText.setText(UpdatePolicy.bannerText(manifest.version(), manifest.size()));
+        boolean ready = manifest != null && machine.isCached();
+        bannerUpdate.setText(ready ? R.string.update_install : R.string.update_action);
+        bannerLater.setText(R.string.update_not_now_symbol);
+        bannerLater.setContentDescription(activity.getString(R.string.update_not_now));
+        if (show) {
+            bannerText.setText(
+                ready
+                    ? UpdatePolicy.bannerReadyText(manifest.version())
+                    : UpdatePolicy.bannerText(manifest.version(), manifest.size())
+            );
+        }
         boolean enabled = !isBusy() && machine.state() != UpdateState.CHECKING;
         bannerUpdate.setEnabled(enabled);
         bannerLater.setEnabled(enabled);
@@ -1396,6 +1406,14 @@ final class AppUpdater {
         }
         if (dialogLifecycle.shouldCreate()) createDialog(spec.title);
         dialog.setTitle(spec.title);
+        View titleView = dialog.findViewById(androidx.appcompat.R.id.alertTitle);
+        if (titleView != null) {
+            if (spec.titleAccessibility != null && !spec.titleAccessibility.isEmpty()) {
+                titleView.setContentDescription(spec.titleAccessibility);
+            } else {
+                titleView.setContentDescription(null);
+            }
+        }
         dialogMessage.setText(spec.message);
         dialog.setCancelable(spec.cancelable);
         dialogProgress.setVisibility(spec.indeterminate || spec.horizontal ? View.VISIBLE : View.GONE);

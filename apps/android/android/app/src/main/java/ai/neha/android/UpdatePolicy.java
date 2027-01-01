@@ -57,8 +57,30 @@ final class UpdatePolicy {
         return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
     }
 
+    static boolean isNightlyTrack(String version) {
+        return UpdateManifest.isNightlyVersion(version);
+    }
+
+    /** The compact target shown next to the app name: `#83` or `v2026.12.4`. */
+    static String bannerTarget(String version) {
+        if (version == null || version.isEmpty()) return "";
+        if (UpdateManifest.isNightlyVersion(version)) {
+            return "#" + UpdateManifest.nightlyRunOf(version);
+        }
+        return "v" + version;
+    }
+
+    static String appTarget(String version) {
+        String target = bannerTarget(version);
+        return target.isEmpty() ? "Neha" : "Neha " + target;
+    }
+
     static String bannerText(String version, long bytes) {
-        return "Neha v" + version + " · " + formatSize(bytes);
+        return appTarget(version) + " · " + formatSize(bytes);
+    }
+
+    static String bannerReadyText(String version) {
+        return "✓ " + appTarget(version);
     }
 
     static long nextAutomaticCheckDelayMs(boolean busy, long nowMs, long lastCheckMs) {
