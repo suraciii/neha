@@ -436,10 +436,10 @@ pub(super) fn memory_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: READ_HISTORY.to_owned(),
             description: "Read earlier Messages, including ones a summary replaced, or one tool \
-                          call's original result from this Run. Read a window with `around_seq`, \
-                          `after_seq`, or `before_seq`, or none for the latest Messages. Read a \
-                          pruned result with `call_id`. This changes nothing and needs no \
-                          approval."
+                          call's original result from this Run. A Card shows only its title in \
+                          history; this returns its full text. Window: `around_seq`, `after_seq`, \
+                          or `before_seq` (none: latest); `call_id` for a pruned result. Read-only; \
+                          no approval."
                 .to_owned(),
             parameters: json!({
                 "type": "object",

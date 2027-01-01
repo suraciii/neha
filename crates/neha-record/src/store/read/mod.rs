@@ -142,6 +142,16 @@ pub enum ReadRequest {
         chat: Id,
         thread: Id,
     },
+    /// Whether another top-level Run in the same Group or Board Thread
+    /// succeeded after `run` was queued (`seq`) or after its last recorded
+    /// activity (`finished_at`).
+    ThreadHasNewerSucceededRun {
+        chat: Id,
+        thread: Id,
+        run: Id,
+        seq: Seq,
+        finished_at: Timestamp,
+    },
     RunIdentity {
         run: Id,
     },
@@ -155,6 +165,11 @@ pub enum ReadRequest {
     RunOriginAutomation {
         run: Id,
         queued_seq: Seq,
+    },
+    /// Distinct startup restart-recovery boots that closed at least one
+    /// action at or after `since`, read from the `commands` receipts.
+    RecentRestartRecoveryBootCount {
+        since: Timestamp,
     },
     Runs(RunReadRequest),
     /// Follow-up input Message IDs (Question answers and steer Messages) that
@@ -502,6 +517,8 @@ pub enum ReadResponse {
     RunIdentity(Box<Option<RunIdentity>>),
     RunUsage(Box<Option<RunUsageRead>>),
     RunOriginAutomation(Option<Id>),
+    RestartRecoveryBootCount(u64),
+    ThreadHasNewerSucceededRun(bool),
     Runs(RunSnapshotBatch),
     RunInputMessages(HashMap<Id, Vec<Id>>),
     Subagents(SubagentBatch),
@@ -633,6 +650,8 @@ impl ReadResponse {
             (runs, Runs, RunSnapshotBatch, "Run history"),
             (run_input_messages, RunInputMessages, HashMap<Id, Vec<Id>>, "Run input Messages"),
             (run_origin_automation, RunOriginAutomation, Option<Id>, "Run origin Automation"),
+            (restart_recovery_boot_count, RestartRecoveryBootCount, u64, "restart recovery boot count"),
+            (thread_has_newer_succeeded_run, ThreadHasNewerSucceededRun, bool, "newer succeeded Run in thread"),
             (subagents, Subagents, SubagentBatch, "Subagent history"),
             (bot_usages, BotUsages, HashMap<Id, BotUsage>, "bot usages"),
             (bot_workspace_dir_reservations, BotWorkspaceDirReservations, HashMap<String, Option<Id>>, "Bot workspace folder reservations"),

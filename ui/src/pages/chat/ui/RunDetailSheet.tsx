@@ -34,6 +34,7 @@ import {
   hasReadableConversation,
   sessionsOf,
 } from "@/shared/lib/computers";
+import { isRestartRecoveredError } from "@/shared/lib/errors";
 import { byteSize, cacheHitPercent, compactTokens } from "@/shared/lib/format";
 import { createCopyFeedback, createNarrowViewport } from "@/shared/lib/interaction";
 import { createHistoryDialog } from "@/shared/lib/navigation";
@@ -363,8 +364,18 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
   };
   const argument = (): string =>
     actionTarget ? argumentText(actionTarget.action, actionDetail()) : "";
+  const isRestartNote = (): boolean => {
+    if (!actionTarget) return false;
+    const current = actionTarget.action;
+    const loaded = actionDetail();
+    return (
+      actionRowStatus(current) === "unknown" &&
+      current.server == null &&
+      isRestartRecoveredError(loaded?.error ?? current.error)
+    );
+  };
   const errorDetailText = (): string => {
-    if (!actionTarget) return "";
+    if (!actionTarget || isRestartNote()) return "";
     const current = actionTarget.action;
     const loaded = actionDetail();
     const status = actionRowStatus(current);
@@ -1390,6 +1401,11 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
                   <p class="run-detail-sheet__error-line">{errorSlice().tail.join("\n")}</p>
                 </div>
               </Show>
+            </Show>
+            <Show when={isRestartNote()}>
+              <p class="run-detail-sheet__note" role="note">
+                {t("runDetails.action.interruptedByRestart")}
+              </p>
             </Show>
             <Show when={isSkill() && !full()}>
               <dl class="run-detail-sheet__facts">

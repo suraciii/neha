@@ -8,12 +8,13 @@ use std::time::Duration;
 use neha::id::Id;
 use neha::record::RunOrigin;
 use neha::seq::Seq;
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinHandle;
 use tracing::Instrument as _;
 
 use crate::error::BotError;
 use crate::ports::{BotLinksPort, PlaneHolder};
+use crate::run::is_restart_recovered_unknown;
 use crate::run::lifecycle::{
     StartRunOutcome, fail_denied_run, fail_queued_run, resume_pending_with_billing, start_run,
 };
@@ -794,10 +795,13 @@ impl RunQueue {
     /// already recorded the terminal end, so its next start sees the record and
     /// never runs.
     pub fn cancel_run(&self, run: Id) {
-        let cancels = self.cancels.lock().expect("run cancel lock");
-        if let Some(entry) = cancels.get(&run) {
-            entry.sender.send_replace(true);
+        {
+            let cancels = self.cancels.lock().expect("run cancel lock");
+            if let Some(entry) = cancels.get(&run) {
+                entry.sender.send_replace(true);
+            }
         }
+        self.forget_recovery_jitter(run);
     }
 
     pub(super) fn release_cancel(&self, run: Id) {
@@ -2427,6 +2431,71 @@ impl PumpTurn<'_> {
         let deps = self.deps;
         let bot = self.bot;
         let lane = self.lane;
+        // A recovered Run waits for its Local Computer to reconnect and for a
+        // stagger slot before it takes the Bot's gate or a work slot, so the
+        // wait never occupies the Bot's concurrency slot or a drain.
+        if deps
+            .plane
+            .state
+            .read()
+            .ok()
+            .is_some_and(|state| needs_startup_recovery_wait(&state, &run))
+        {
+            let (_cancel_hold, mut cancel) = deps.plane.runs.hold_cancel(run.id);
+            let targets = {
+                let Ok(state) = deps.plane.state.read() else {
+                    return PumpFlow::Continue;
+                };
+                let Some(current) = state.runs.get(&run.id) else {
+                    return PumpFlow::Continue;
+                };
+                if !needs_startup_recovery_wait(&state, current) {
+                    return PumpFlow::Continue;
+                }
+                restart_grace_targets(&state, current)
+            };
+            for target in targets {
+                if deps.plane.links.online(target) {
+                    continue;
+                }
+                wait_for_local_reconnect(
+                    deps.plane.runs.as_ref(),
+                    deps.plane.links.as_ref(),
+                    target,
+                    || deps.is_closed(),
+                    &mut cancel,
+                )
+                .await;
+                if pumping_stopped(deps, self.stop) {
+                    return PumpFlow::Return;
+                }
+                if cancel.is_cancelled() {
+                    return PumpFlow::Continue;
+                }
+            }
+            if pumping_stopped(deps, self.stop) {
+                return PumpFlow::Return;
+            }
+            if cancel.is_cancelled() {
+                return PumpFlow::Continue;
+            }
+            let jitter = deps.plane.runs.next_recovery_jitter(&run);
+            if !jitter.is_zero() {
+                wait_for_resume_jitter(
+                    deps.plane.runs.as_ref(),
+                    jitter,
+                    || deps.is_closed(),
+                    &mut cancel,
+                )
+                .await;
+            }
+            if pumping_stopped(deps, self.stop) {
+                return PumpFlow::Return;
+            }
+            if cancel.is_cancelled() {
+                return PumpFlow::Continue;
+            }
+        }
         // A drain that began after the pump picked this Run keeps it
         // resumable in the record instead of starting it here.
         let Some(_drain_work) = deps.plane.runs.begin_work() else {
@@ -2551,6 +2620,9 @@ impl PumpTurn<'_> {
             let active_run = deps.plane.runs.set_active_guarded(bot, lane, run.id);
             if recovering && let Ok(mut state) = deps.plane.state.write() {
                 state.clear_recovered(run.id);
+            }
+            if recovering {
+                deps.plane.runs.forget_recovery_jitter(run.id);
             }
             (active_run, cancel_hold, cancel)
         };
@@ -3411,6 +3483,149 @@ pub(super) fn next_resumable(
         })
         .min_by_key(|run| run.seq)
         .cloned()
+}
+
+/// Returns whether one Run needs the startup reconnect grace and stagger.
+///
+/// A runtime `RunResumed` (such as a screen hand-back) marks the Run recovered
+/// and leaves a resume note; it resumes immediately instead of waiting for
+/// startup-only grace or drawing a startup stagger slot.
+pub(super) fn needs_startup_recovery_wait(
+    state: &neha_record::state::State,
+    run: &RunView,
+) -> bool {
+    state.is_recovering(run)
+        && !state.is_final_recovered(run.id)
+        && state.resume_note(run.id).is_none()
+}
+
+/// Returns the Local Computers one recovering Run may wait for: the Computer
+/// of its most recent unfinished or restart-closed Action (falling back to its
+/// Home), followed by a different Local Home Computer.
+pub(super) fn restart_grace_targets(state: &neha_record::state::State, run: &RunView) -> Vec<Id> {
+    let Some(home) = run
+        .computer
+        .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))
+    else {
+        return Vec::new();
+    };
+    let action_target = run
+        .actions
+        .iter()
+        .rev()
+        .find(|action| !action.finished || is_restart_recovered_unknown(action))
+        .and_then(|action| action.computer)
+        .unwrap_or(home);
+    let mut targets = Vec::new();
+    for target in [action_target, home] {
+        if targets.contains(&target) {
+            continue;
+        }
+        if state
+            .computers
+            .get(&target)
+            .is_some_and(|computer| computer.kind == "local")
+        {
+            targets.push(target);
+        }
+    }
+    targets
+}
+
+/// Waits for one recovering Run's offline Local Computer to reconnect until
+/// this Space's shared startup deadline.
+///
+/// The wait wakes as soon as the Computer's link comes online, or immediately
+/// when the Run is cancelled or the Space stops or begins draining. The caller
+/// holds neither the Bot's gate nor a work slot while waiting. A link port
+/// that publishes no change stream skips the wait instead of sleeping.
+pub(super) async fn wait_for_local_reconnect(
+    runs: &RunQueue,
+    links: &dyn BotLinksPort,
+    computer: Id,
+    closed: impl Fn() -> bool,
+    cancel: &mut RunCancel,
+) {
+    let deadline = runs.startup_reconnect_deadline();
+    let clock = Arc::clone(&runs.clock);
+    if links.online(computer)
+        || closed()
+        || cancel.is_cancelled()
+        || clock.monotonic_now() >= deadline
+    {
+        return;
+    }
+    let Some(mut online) = links.online_changes() else {
+        return;
+    };
+    let mut online_open = true;
+    let mut stop = runs.stop_changes();
+    let mut drain = runs.drain_changes();
+    if *stop.borrow() || *drain.borrow() {
+        return;
+    }
+    let sleep = clock.sleep_until_monotonic(deadline);
+    tokio::pin!(sleep);
+    loop {
+        if links.online(computer)
+            || closed()
+            || cancel.is_cancelled()
+            || clock.monotonic_now() >= deadline
+        {
+            return;
+        }
+        if *stop.borrow() || *drain.borrow() {
+            return;
+        }
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|stopped| *stopped) => return,
+            _ = drain.wait_for(|draining| *draining) => return,
+            _ = cancel.cancelled() => return,
+            _ = &mut sleep => return,
+            changed = recv_online(&mut online), if online_open => {
+                match changed {
+                    Ok(id) if id == computer && links.online(computer) => return,
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => online_open = false,
+                }
+            }
+        }
+    }
+}
+
+async fn recv_online(
+    receiver: &mut broadcast::Receiver<Id>,
+) -> Result<Id, broadcast::error::RecvError> {
+    receiver.recv().await
+}
+
+/// Waits out one recovered Run's stagger delay, ending early on cancel, stop,
+/// or drain.
+async fn wait_for_resume_jitter(
+    runs: &RunQueue,
+    delay: Duration,
+    closed: impl Fn() -> bool,
+    cancel: &mut RunCancel,
+) {
+    if delay.is_zero() || closed() || cancel.is_cancelled() {
+        return;
+    }
+    let mut stop = runs.stop_changes();
+    let mut drain = runs.drain_changes();
+    if *stop.borrow() || *drain.borrow() {
+        return;
+    }
+    let sleep = runs.clock.sleep(delay);
+    tokio::pin!(sleep);
+    tokio::select! {
+        biased;
+        _ = stop.wait_for(|stopped| *stopped) => {}
+        _ = drain.wait_for(|draining| *draining) => {}
+        _ = cancel.cancelled() => {}
+        _ = &mut sleep => {}
+    }
 }
 
 /// Whether one Computer is ready for a Computer Action.

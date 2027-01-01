@@ -13,8 +13,9 @@
 //! only: the model has no way to spell a remote image URL.
 //!
 //! [`ViewCardInput::plain_text`] is the single authoritative textual rendering
-//! shared by conversation history replay, CLI output, and external channel
-//! fallbacks; [`ViewCardInput::summary_line`] supplies Thread previews.
+//! shared by tool history reads and search, CLI output, and external channel
+//! fallbacks; [`ViewCardInput::summary_line`] supplies Thread previews and
+//! model history references.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -560,7 +561,8 @@ impl ViewCardInput {
         Ok(())
     }
 
-    /// Returns a compact one-line summary for Thread previews.
+    /// Returns a compact one-line summary for Thread previews and model history
+    /// references.
     #[must_use]
     pub fn summary_line(&self) -> String {
         let title = plain_text_entity_links(self.title.trim());
@@ -575,10 +577,10 @@ impl ViewCardInput {
         }
     }
 
-    /// Renders the Card's informational content as clean plain text for history
-    /// replay, CLI listings, and external messaging channels.
+    /// Renders the Card's informational content as clean plain text for tool
+    /// history reads and search, CLI listings, and external messaging channels.
     ///
-    /// Footer UI actions are omitted so history replay never confuses suggested
+    /// Footer UI actions are omitted so history reads never confuse suggested
     /// follow-up buttons with statements the Bot made.
     #[must_use]
     pub fn plain_text(&self) -> String {
