@@ -62,7 +62,86 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
           controller.status === "Being watched remotely" ||
           controller.status === "Controlled remotely",
       ),
+      activeActions: controllers.some((controller) => controller.activeActions > 0),
+      voiceCallActive:
+        ctx.activeVoiceCallState?.()?.active === true ||
+        ctx.companion?.activeVoiceCallState?.()?.active === true,
     };
+  }
+
+  /**
+   * Reads and removes the one-shot update marker a restart writes.
+   *
+   * The marker only chooses whether this launch starts hidden in the tray.
+   * It is consumed on every launch so a stale or malformed marker can never
+   * outlive the restart that wrote it.
+   * @returns {Record<string, unknown> | null}
+   */
+  function consumePendingUpdate() {
+    let file;
+    try {
+      const directory =
+        typeof ctx.userDataDir === "function" ? ctx.userDataDir() : app.getPath("userData");
+      const name =
+        typeof updater?.PENDING_UPDATE_FILE === "string"
+          ? updater.PENDING_UPDATE_FILE
+          : "desktop-update-pending.json";
+      file = path.join(directory, name);
+    } catch (error) {
+      ctx.log(
+        "could not locate the pending update marker:",
+        /** @type {{ message?: unknown }} */ (error)?.message ?? String(error),
+      );
+      return null;
+    }
+    let text;
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch (error) {
+      const code = /** @type {{ code?: string }} */ (error)?.code;
+      if (code !== "ENOENT") {
+        ctx.log(
+          "could not read the pending update marker:",
+          /** @type {{ message?: unknown }} */ (error)?.message ?? String(error),
+        );
+      }
+      try {
+        fs.unlinkSync(file);
+      } catch {}
+      return null;
+    }
+    try {
+      fs.unlinkSync(file);
+    } catch {}
+    try {
+      const pending = JSON.parse(text);
+      return pending !== null && typeof pending === "object" && !Array.isArray(pending)
+        ? pending
+        : null;
+    } catch (error) {
+      ctx.log(
+        "could not parse the pending update marker:",
+        /** @type {{ message?: unknown }} */ (error)?.message ?? String(error),
+      );
+      return null;
+    }
+  }
+
+  /** Whether this launch should stay hidden in the tray after a remote restart. */
+  function shouldRestoreHidden() {
+    const pending = consumePendingUpdate();
+    if (pending === null) return false;
+    if (!keepsRunningPlatform(process.platform)) return false;
+    if (process.env.NEHA_DESKTOP_CAPTURE) return false;
+    if (pending.restoreHidden !== true) return false;
+    if (typeof pending.ts !== "number") return false;
+    const now = typeof lib.Date?.now === "function" ? lib.Date.now() : Date.now();
+    const age = now - pending.ts;
+    const ttl =
+      typeof updater?.PENDING_UPDATE_TTL_MS === "number"
+        ? updater.PENDING_UPDATE_TTL_MS
+        : 5 * 60 * 1000;
+    return age >= 0 && age <= ttl;
   }
 
   /** @param {unknown} error */
@@ -294,7 +373,8 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
           ctx.clearOpenedFiles?.();
           ctx.loadSavedState();
           ctx.installTray();
-          ctx.createWindow();
+          if (shouldRestoreHidden()) ctx.createWindow({ show: false });
+          else ctx.createWindow();
           ctx.registerIpc();
           // The first pairing read happens while a Space opens; a cold binary
           // would otherwise stall the menu that asks for it.
@@ -322,6 +402,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
               return restored;
             },
             shouldBackupDatabase: () => ctx.localSpaceRecovery?.spaceRefused !== true,
+            isMainWindowVisible: () => ctx.mainWindow?.isVisible?.() !== false,
             localState: ctx.updaterLocalState,
             log: ctx.log,
             logger: ctx.desktopLog.scope("updater"),

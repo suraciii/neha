@@ -32,7 +32,7 @@ function updaterNightlyRun(state) {
  *   connectPhone?: () => void,
  *   openLocalSpaceInBrowser?: () => void,
  *   turnOffRemoteAccess?: () => void,
- *   updaterState?: { status?: string, availableVersion?: string | null, progress?: number, track?: string, nightlyRun?: number | null } | null,
+ *   updaterState?: { status?: string, availableVersion?: string | null, progress?: number, track?: string, nightlyRun?: number | null, dismissedVersion?: string | null } | null,
  *   checkForUpdate?: () => void,
  *   downloadUpdate?: () => void,
  *   installUpdate?: () => void,
@@ -107,7 +107,7 @@ function createTray({
     tray.on("click", () => show?.());
   }
 
-  /** @param {{ locale?: unknown, status?: string, quitOnClose?: boolean, remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null }, updaterState?: { status?: string, availableVersion?: string | null, progress?: number, track?: string, nightlyRun?: number | null } | null, companionEnabled?: boolean, companionOrbVisible?: boolean, voiceCall?: { active?: boolean, botName?: string | null } | null }} [next] */
+  /** @param {{ locale?: unknown, status?: string, quitOnClose?: boolean, remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null }, updaterState?: { status?: string, availableVersion?: string | null, progress?: number, track?: string, nightlyRun?: number | null, dismissedVersion?: string | null } | null, companionEnabled?: boolean, companionOrbVisible?: boolean, voiceCall?: { active?: boolean, botName?: string | null } | null }} [next] */
   function update(next = {}) {
     if (destroyed) return;
     if (next.locale !== undefined) currentLocale = normalizeLocale(next.locale);
@@ -133,10 +133,25 @@ function createTray({
         ? copy.voiceCallActiveWithBot(voiceBotName)
         : copy.voiceCallActive
       : "";
+    const uState = currentUpdaterState;
+    const nightly = updaterIsNightly(uState);
+    const nightlyRun = nightly ? updaterNightlyRun(uState) : "";
+    const availableVersion =
+      typeof uState?.availableVersion === "string" && uState.availableVersion !== ""
+        ? uState.availableVersion
+        : "";
+    const readyNotice =
+      uState?.status === "ready" &&
+      availableVersion !== "" &&
+      uState?.dismissedVersion !== availableVersion;
     tray.setToolTip(
-      voiceActive
-        ? copy.trayTooltipVoice(displayStatus, voiceCallLabel)
-        : copy.trayTooltip(displayStatus),
+      readyNotice
+        ? nightly
+          ? copy.trayTooltipReadyNightly(nightlyRun)
+          : copy.trayTooltipReady(availableVersion)
+        : voiceActive
+          ? copy.trayTooltipVoice(displayStatus, voiceCallLabel)
+          : copy.trayTooltip(displayStatus),
     );
     // Mirror the desktop updater's dynamic states when an update is in flight,
     // waiting to download, or ready to restart; otherwise offer Check for
@@ -146,9 +161,6 @@ function createTray({
     const updateStatus = currentStatus === "Needs update" || currentStatus === "Update available";
     /** @type {any[]} */
     let updateItems = [];
-    const uState = currentUpdaterState;
-    const nightly = updaterIsNightly(uState);
-    const nightlyRun = nightly ? updaterNightlyRun(uState) : "";
     if (uState?.status === "ready") {
       const click = installUpdate ?? checkForUpdate;
       if (typeof click === "function") {

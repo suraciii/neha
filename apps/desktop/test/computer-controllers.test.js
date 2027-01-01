@@ -341,6 +341,7 @@ test("cold start keeps every paired Space online and switching stops none", asyn
   bySpace.get(ACME).child.stdout.write(`${JSON.stringify(handoff)}\n`);
   await until(() => updates.length === 1, "stdout hands the update to the shell");
   assert.equal(updates[0].desktop_feed_ticket, "stdout-only-ticket");
+  assert.equal(updates[0].auto_install, false);
   assert.equal(main.stdoutWrites.join("").includes("stdout-only-ticket"), false);
   assert.equal(main.logLines.join("\n").includes("stdout-only-ticket"), false);
 
@@ -468,6 +469,102 @@ test("cold start keeps every paired Space online and switching stops none", asyn
   );
   assert.equal(rows.get(ACME).kind, "remote");
   assert.equal(rows.get(ACME).online, true, "the existing view fields stay");
+});
+
+test("a Space update streams progress to the originating daemon and waits for its ack", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  seedSpace(main, STUDIO);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  pair(main.home, STUDIO, "p-studio", path.join(main.home, "workspaces", "studio"));
+  run(main, ACME);
+  run(main, STUDIO);
+  await waitSpawned(spawned, 2, "both daemons started");
+  const acmeChild = spawned.children[0];
+  const studioChild = spawned.children[1];
+  const acmeStdin = [];
+  const studioStdin = [];
+  acmeChild.stdin.on("data", (chunk) => acmeStdin.push(String(chunk)));
+  studioChild.stdin.on("data", (chunk) => studioStdin.push(String(chunk)));
+  let request;
+  let hooks;
+  main.ctx.desktopUpdater = {
+    getState: () => ({ status: "idle", currentVersion: "0.0.0", progress: 0 }),
+    subscribe: () => () => {},
+    applySpaceUpdate: async (updateRequest, updateHooks) => {
+      request = updateRequest;
+      hooks = updateHooks;
+      return { ok: true, status: "ready" };
+    },
+  };
+  acmeChild.stdout.write(
+    `${JSON.stringify({
+      event: "desktop_update",
+      space_key: ACME,
+      computer_id: computerId("p-acme"),
+      space_url: ACME,
+      request_id: "update-auto",
+      target_version: "2027.1.1",
+      target_build_id: null,
+      manifest_path: "/api/computer/update/manifest",
+      expected_sha256: "ab".repeat(32),
+      desktop_feed_ticket: "ticket-auto",
+      auto_install: true,
+    })}\n`,
+  );
+  await until(() => hooks !== undefined, "the updater receives the request");
+  assert.equal(request.request_id, "update-auto");
+  assert.equal(request.auto_install, true);
+  assert.equal(typeof hooks.progress, "function");
+  assert.equal(typeof hooks.waitForDesktopUpdateAck, "function");
+
+  hooks.progress({ stage: "downloading", progress_pct: 42.4, message: "fetching" });
+  hooks.progress({ stage: "verifying", progress_pct: null, message: null });
+  await until(
+    () => acmeStdin.join("").includes("verifying"),
+    "progress reaches the originating daemon stdin",
+  );
+  assert.deepEqual(
+    acmeStdin
+      .join("")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line)),
+    [
+      {
+        event: "desktop_update_progress",
+        request_id: "update-auto",
+        stage: "downloading",
+        progress_pct: 42,
+        message: "fetching",
+      },
+      {
+        event: "desktop_update_progress",
+        request_id: "update-auto",
+        stage: "verifying",
+        progress_pct: null,
+        message: null,
+      },
+    ],
+  );
+  assert.equal(studioStdin.join(""), "", "another daemon's stdin is untouched");
+
+  const acked = hooks.waitForDesktopUpdateAck("update-auto", 1500);
+  await publish(acmeChild, "desktop_update_ack", { request_id: "update-auto" });
+  assert.equal(await acked, true);
+
+  // A missing ack resolves on the timeout instead of rejecting.
+  assert.equal(await hooks.waitForDesktopUpdateAck("missing", 5), false);
+
+  // A closed stdin is not written and never throws into the update.
+  acmeChild.stdin.end();
+  const beforeClosed = acmeStdin.join("");
+  assert.doesNotThrow(() =>
+    hooks.progress({ stage: "failed", progress_pct: null, message: "closed" }),
+  );
+  assert.equal(acmeStdin.join(""), beforeClosed);
 });
 
 test("a saved Space without a pairing record is never started or paired", async (t) => {
@@ -992,6 +1089,40 @@ test("the menu, tray summary, and updater read every controller", async (t) => {
   assert.equal(main.ctx.hasLocalServices(), false);
   assert.equal(main.ctx.updaterLocalState().computerRunning, false);
   assert.equal(main.ctx.cleanupDone, true);
+});
+
+test("updaterLocalState reports remote actions and a live voice call across controllers", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  seedSpace(main, STUDIO);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  pair(main.home, STUDIO, "p-studio", path.join(main.home, "workspaces", "studio"));
+  run(main, ACME);
+  run(main, STUDIO);
+  await waitSpawned(spawned, 2, "both daemons started");
+  await publish(spawned.children[0], "connected");
+  await publish(spawned.children[1], "connected");
+
+  assert.equal(main.ctx.updaterLocalState().activeActions, false);
+  assert.equal(main.ctx.updaterLocalState().voiceCallActive, false);
+  assert.equal(typeof main.ctx.activeVoiceCallState, "function");
+  assert.equal(main.ctx.activeVoiceCallState().active, false);
+
+  // An Action in any paired Space keeps the computer busy.
+  await publishAction(spawned.children[1], computerId("p-studio"), "running", "started");
+  assert.equal(main.ctx.updaterLocalState().activeActions, true);
+  await publishAction(spawned.children[1], computerId("p-studio"), "success", "finished");
+  assert.equal(main.ctx.updaterLocalState().activeActions, false);
+
+  const realVoiceState = main.ctx.activeVoiceCallState;
+  main.ctx.activeVoiceCallState = () => ({ active: true });
+  assert.equal(main.ctx.updaterLocalState().voiceCallActive, true);
+  main.ctx.activeVoiceCallState = realVoiceState;
+  assert.equal(main.ctx.updaterLocalState().voiceCallActive, false);
+  main.ctx.companion = { activeVoiceCallState: () => ({ active: true }) };
+  assert.equal(main.ctx.updaterLocalState().voiceCallActive, true);
 });
 
 test("a remote Action names its Space in the read-only menu", async (t) => {
