@@ -2623,6 +2623,7 @@ test("checkInstallDirWritable probes the Windows install directory and the macOS
       platform: "darwin",
       execPath: "/Applications/Neha.app/Contents/MacOS/Neha",
       fs: fakeFs,
+      path: path.posix,
     },
   }).updater;
   assert.deepEqual(macUpdater.checkInstallDirWritable(), {
@@ -2631,7 +2632,7 @@ test("checkInstallDirWritable probes the Windows install directory and the macOS
     reason: "EACCES: permission denied",
   });
   assert.equal(probes.length, 1);
-  assert.equal(path.dirname(probes[0].file), "/Applications");
+  assert.equal(path.posix.dirname(probes[0].file), "/Applications");
   assert.match(path.basename(probes[0].file), /^\.neha-update-probe-/);
   assert.equal(probes[0].flags, "wx");
   assert.equal(probes[0].mode, 0o600);
@@ -2641,6 +2642,7 @@ test("checkInstallDirWritable probes the Windows install directory and the macOS
       platform: "darwin",
       execPath: "/opt/neha/bin/neha",
       fs: fakeFs,
+      path: path.posix,
     },
   }).updater;
   assert.equal(fallbackUpdater.checkInstallDirWritable().directory, "/opt/neha/bin");
