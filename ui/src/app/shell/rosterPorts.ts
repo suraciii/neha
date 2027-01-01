@@ -67,15 +67,12 @@ export interface RosterDataPort {
   soloLocal: Accessor<boolean | undefined>;
 }
 
-// Which row reads as the one open, and which workspace surface is on screen.
+// Which row reads as the one open. The conversation accessors are empty while
+// a non-conversation surface (a Board or All Tasks) is on screen.
 export interface RosterSelectionPort {
   activeChat: Accessor<Chat | null>;
   activeGroup: Accessor<Group | null | undefined>;
   activeBoardId: Accessor<string | null | undefined>;
-  libraryOpen: Accessor<boolean>;
-  boardsOpen: Accessor<boolean | undefined>;
-  allTasksOpen: Accessor<boolean | undefined>;
-  automationsOpen: Accessor<boolean | undefined>;
   searchOpen: Accessor<boolean>;
 }
 
@@ -124,16 +121,13 @@ export interface RosterActionsPort {
   onBoardDelete?: (board: BoardView) => void;
 }
 
-// The shell navigation the roster offers: Search, the workspace views, and the
-// account menu's destinations.
+// The shell navigation the roster offers: Search, Settings, and the account
+// menu's destinations.
 export interface RosterNavPort {
   onSearch: () => void;
-  onPlugins: () => void;
-  onBoards?: () => void;
-  onAllTasks?: () => void;
-  onAutomations?: () => void;
   onOpenAttention?: () => void;
   onSettings: () => void;
+  onOpenAccountSettings?: () => void;
   onOpenModelsSettings?: () => void;
   onOpenPersonalModelsSettings?: () => void;
   onOpenNotifications?: () => void;

@@ -206,7 +206,6 @@ const baseProps = {
   users: [] as User[],
   bots: [] as Bot[],
   onOpenBoard: () => {},
-  onManageBoards: () => {},
 };
 
 afterEach(() => {
@@ -240,7 +239,6 @@ describe("AllTasksView", () => {
     });
     const onOpenTask = vi.fn();
     const onOpenBoard = vi.fn();
-    const onManageBoards = vi.fn();
     const onBack = vi.fn();
     const view = render(() => (
       <AllTasksView
@@ -251,7 +249,6 @@ describe("AllTasksView", () => {
         openings={() => 0}
         onOpenTask={onOpenTask}
         onOpenBoard={onOpenBoard}
-        onManageBoards={onManageBoards}
         onBack={onBack}
       />
     ));
@@ -295,8 +292,8 @@ describe("AllTasksView", () => {
     // Overview cards show source instead of labels.
     expect(view.container.querySelector('[data-task="t1"] .board-lanes__labels')).toBeNull();
 
-    // The scope menu switches to a Board or the Board directory without
-    // changing the list on its own.
+    // The scope menu switches to another readable Board without changing the
+    // list on its own.
     const trigger = view.container.querySelector<HTMLButtonElement>("[data-board-scope-trigger]");
     if (!trigger) throw new Error("no scope trigger");
     expect(trigger.textContent).toContain("All Tasks");
@@ -306,7 +303,7 @@ describe("AllTasksView", () => {
       [...document.querySelectorAll<HTMLButtonElement>("[data-board-scope-item]")].map(
         (item) => item.dataset.boardScopeItem,
       ),
-    ).toEqual(["all", "board:launch", "board:quiet", "manage"]);
+    ).toEqual(["all", "board:launch", "board:quiet"]);
     flush(() =>
       fireEvent.click(
         document.querySelector<HTMLButtonElement>('[data-board-scope-item="board:launch"]')!,
@@ -314,14 +311,6 @@ describe("AllTasksView", () => {
     );
     expect(onOpenBoard).toHaveBeenCalledWith("launch");
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
-    flush(() => fireEvent.click(trigger));
-    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    flush(() =>
-      fireEvent.click(
-        document.querySelector<HTMLButtonElement>('[data-board-scope-item="manage"]')!,
-      ),
-    );
-    expect(onManageBoards).toHaveBeenCalledTimes(1);
     expect(onOpenTask).not.toHaveBeenCalled();
 
     // Filter narrows by label; the active filter count is visible on the entry.

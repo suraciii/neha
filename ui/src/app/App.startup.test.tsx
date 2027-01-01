@@ -23,7 +23,6 @@ import {
   settingsSection,
   useView,
 } from "@/test/view";
-import { chooseWorkspace } from "@/test/workspace";
 
 const fault = vi.hoisted(() => ({
   boards: false,
@@ -1211,12 +1210,26 @@ describe("App fault isolation", () => {
 
   it("keeps the shell mounted when a surface throws and Retry brings it back", async () => {
     fault.boards = true;
+    space.boards = [
+      {
+        board: "board1",
+        owner: "u1",
+        name: "Launch Board",
+        claimants: [],
+        tags: [],
+        created: "2026-01-01T00:00:00.000Z",
+        standalone: true,
+        members: [],
+        archived: false,
+      },
+    ];
     const view = renderApp();
     try {
       // The Boards surface is a cold path: it first mounts when the reader
-      // opens it, so the failure comes from choosing it in the Workspace menu.
+      // opens a Board from the roster, so the failure comes from that row.
       await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
-      await chooseWorkspace(view, "Boards");
+      await waitFor(() => expect(element(view, '[data-board-row="board1"]')).toBeTruthy());
+      flush(() => fireEvent.click(element(view, '[data-board-row="board1"]')));
       await waitFor(() => expect(view.getByRole("alert")).toBeTruthy());
 
       expect(view.container.querySelector(".roster")).toBeTruthy();
@@ -1297,7 +1310,16 @@ describe("App fault isolation", () => {
     const view = renderApp();
     try {
       await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
-      await chooseWorkspace(view, "All Tasks");
+      await waitFor(() => expect(element(view, '[data-board-row="board1"]')).toBeTruthy());
+      flush(() => fireEvent.click(element(view, '[data-board-row="board1"]')));
+      await waitFor(() => expect(element(view, "[data-board-scope-trigger]")).toBeTruthy());
+      flush(() => fireEvent.click(element(view, "[data-board-scope-trigger]")));
+      const allTasks = await waitFor(() => {
+        const found = document.querySelector<HTMLButtonElement>('[data-board-scope-item="all"]');
+        if (!found) throw new Error("no All Tasks scope item");
+        return found;
+      });
+      flush(() => fireEvent.click(allTasks));
       await waitFor(() => expect(element(view, ".board-lanes__card")).toBeTruthy());
 
       flush(() => fireEvent.click(element(view, ".board-lanes__card")));

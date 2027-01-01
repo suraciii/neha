@@ -4635,7 +4635,7 @@ fn the_webhook_trigger_branch_appears_only_when_the_webhook_flag_is_on() {
     assert!(create_on.contains("\"standard_webhooks\""), "{create_on}");
     assert!(!description_off.contains("Webhook"), "{description_off}");
     assert!(description_on.contains("ask for, accept, or return a secret"));
-    assert!(description_on.contains("Workspace → Automations"));
+    assert!(description_on.contains("Settings → Automations"));
 
     let Call::Space(SpaceCall::Automation(AutomationCall::Create { when, .. })) = parse(
         AUTOMATION_CREATE,

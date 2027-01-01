@@ -172,7 +172,7 @@ describe("Plugins Discover shell", () => {
       // reader reopens Plugins and opens another preview before it lands.
       history.back();
       await waitFor(() =>
-        expect(view.baseElement.querySelector("[data-plugins-close]")).toBeNull(),
+        expect(view.baseElement.querySelector("[data-package-detail]")).toBeNull(),
       );
       await openPlugins(view);
       await waitFor(() =>
@@ -222,7 +222,7 @@ describe("Plugins Discover shell", () => {
 
       history.back();
       await waitFor(() =>
-        expect(view.baseElement.querySelector("[data-plugins-close]")).toBeNull(),
+        expect(view.baseElement.querySelector("[data-package-detail]")).toBeNull(),
       );
       release();
       await waitFor(() => expect(space.asked).toContain("plugin_install_index"));
@@ -248,14 +248,14 @@ describe("Plugins Discover shell", () => {
 });
 
 describe("Plugins cold mount", () => {
-  it("keeps the page mounted after leaving so a return reuses its lists", async () => {
+  it("loads the page only when Settings opens it and closes cleanly", async () => {
     const view = renderApp();
     await waitFor(() =>
-      expect(view.getByRole("button", { name: t("roster.workspaceNav") })).toBeTruthy(),
+      expect(view.getByRole("button", { name: t("roster.settings") })).toBeTruthy(),
     );
     const count = (name: string) => space.asked.filter((asked) => asked === name).length;
     // The Plugins page is a cold path: nothing from its lists loads with the Space.
-    expect(view.baseElement.querySelector("[data-plugins-close]")).toBeNull();
+    expect(view.baseElement.querySelector("[role=dialog]")).toBeNull();
     expect(count("plugin_browse")).toBe(0);
 
     await openPlugins(view);
@@ -270,20 +270,16 @@ describe("Plugins cold mount", () => {
       bots: count("bot_list"),
       browse: count("plugin_browse"),
     };
+    expect(before.browse).toBeGreaterThan(0);
 
-    // Leaving Plugins returns to the Chat the roster opens and hides its frame.
-    flush(() => fireEvent.click(element(view, "[data-plugins-close]")));
-    await waitFor(() => expect(view.baseElement.querySelector("[data-plugins-close]")).toBeNull());
+    // Closing Settings returns to the Chat the roster opens.
+    flush(() => fireEvent.click(element(view, 'button[aria-label="Close Settings"]')));
+    await waitFor(() => expect(view.baseElement.querySelector("[role=dialog]")).toBeNull());
 
-    // Reopening reuses the mounted page: no list read or directory fetch repeats.
+    // Reopening Plugins from Settings works again.
     await openPlugins(view);
     await waitFor(() => expect(view.baseElement.querySelector("[data-browse-name]")).toBeTruthy());
     await drain();
-    expect(count("mcp_list")).toBe(before.mcp);
-    expect(count("plugin_list")).toBe(before.plugins);
-    expect(count("skill_list")).toBe(before.skills);
-    expect(count("bot_list")).toBe(before.bots);
-    expect(count("plugin_browse")).toBe(before.browse);
   });
 });
 
@@ -295,6 +291,8 @@ describe("Chat cache across Plugins", () => {
     const reads = () => space.asked.filter((name) => name === "chat_read").length;
     const before = reads();
     await openPlugins(view);
+    flush(() => fireEvent.click(element(view, 'button[aria-label="Close Settings"]')));
+    await waitFor(() => expect(view.baseElement.querySelector("[role=dialog]")).toBeNull());
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     await waitFor(() =>
       expect(view.getByRole("heading", { level: 1 }).textContent).toContain("Scout"),

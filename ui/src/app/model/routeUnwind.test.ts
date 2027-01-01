@@ -29,7 +29,7 @@ afterEach(() => {
 describe("feature-flag route unwind", () => {
   it("unwinds a gated view back to chats via history.replaceState when its flag turns off", () => {
     const [flags, setFlags] = createSignal<Record<string, boolean>>({
-      exp_automations: true,
+      exp_tasks: true,
     });
     const { route, dispose } = createRoot((stop) => ({
       dispose: stop,
@@ -43,17 +43,17 @@ describe("feature-flag route unwind", () => {
         soloLocal: () => false,
         ready: () => true,
         featureFlags: flags,
-        viewFeatureFlags: { automations: "exp_automations" },
+        viewFeatureFlags: { "all-tasks": "exp_tasks" },
       }),
     }));
 
     try {
-      flush(() => route.selectView("automations"));
-      expect(route.view()).toBe("automations");
+      flush(() => route.selectView("all-tasks"));
+      expect(route.view()).toBe("all-tasks");
       const lengthBefore = history.length;
 
       // Turning the flag off unwinds in place with replaceState (no extra history step).
-      flush(() => setFlags({ exp_automations: false }));
+      flush(() => setFlags({ exp_tasks: false }));
       expect(route.view()).toBe("chats");
       expect(history.length).toBe(lengthBefore);
       expect(history.state?.view).toBe("chats");
@@ -111,7 +111,7 @@ describe("feature-flag route unwind", () => {
 
   it("keeps /settings/<section> intact when a background gated view unwinds while Settings is open", async () => {
     const [flags, setFlags] = createSignal<Record<string, boolean>>({
-      exp_automations: true,
+      exp_tasks: true,
     });
     const { route, dispose } = createRoot((stop) => ({
       dispose: stop,
@@ -125,18 +125,18 @@ describe("feature-flag route unwind", () => {
         soloLocal: () => false,
         ready: () => true,
         featureFlags: flags,
-        viewFeatureFlags: { automations: "exp_automations" },
+        viewFeatureFlags: { "all-tasks": "exp_tasks" },
       }),
     }));
 
     try {
       flush(() => route.openSettingsLink("preferences"));
-      flush(() => route.setView("automations"));
+      flush(() => route.setView("all-tasks"));
       expect(location.pathname).toBe("/settings/preferences");
 
       // Turning off the background view's flag unwinds the underlying view
       // without clobbering the open Settings URL, so closing Settings restores `/`.
-      flush(() => setFlags({ exp_automations: false }));
+      flush(() => setFlags({ exp_tasks: false }));
       expect(route.view()).toBe("chats");
       expect(route.settingsOpen()).toBe(true);
       expect(location.pathname).toBe("/settings/preferences");
@@ -167,7 +167,7 @@ describe("feature-flag route unwind", () => {
         soloLocal: () => false,
         ready: () => true,
         featureFlags: flags,
-        viewFeatureFlags: { automations: "exp_automations" },
+        viewFeatureFlags: { "all-tasks": "exp_tasks" },
         flagsLoaded: loaded,
         hasLabsSection: hasLabs,
       }),
@@ -175,11 +175,11 @@ describe("feature-flag route unwind", () => {
 
     try {
       flush(() => route.openSettingsLink("labs"));
-      flush(() => route.setView("automations"));
+      flush(() => route.setView("all-tasks"));
       // Before `feature_flags` resolves, neither the section nor the view unwinds.
       expect(route.settingsSection()).toBe("labs");
       expect(location.pathname).toBe("/settings/labs");
-      expect(route.view()).toBe("automations");
+      expect(route.view()).toBe("all-tasks");
 
       // Once loaded with empty/disabled flags, both unwind cleanly in place.
       flush(() => setLoaded(true));
@@ -262,10 +262,10 @@ describe("route bounded back and history origin", () => {
       flush(() => route.openSettingsLink("preferences"));
       flush(() => route.closeSettings());
       expect(back).toHaveBeenCalledTimes(2);
-      flush(() => route.selectView("automations"));
+      flush(() => route.selectView("all-tasks"));
       await vi.advanceTimersByTimeAsync(300);
       expect(route.settingsOpen()).toBe(true);
-      expect(route.view()).toBe("automations");
+      expect(route.view()).toBe("all-tasks");
     } finally {
       back.mockRestore();
       dispose();
@@ -291,7 +291,6 @@ describe("route bounded back and history origin", () => {
       label: "Launch Board",
     });
     expect(source({ chat: "h1", view: "all-tasks" })).toEqual({ kind: "all-tasks" });
-    expect(source({ chat: "h1", view: "boards" })).toEqual({ kind: "board" });
     expect(source({ chat: "g1", view: "chats" }, { kind: "thread", thread: "t1" })).toEqual({
       kind: "thread",
     });

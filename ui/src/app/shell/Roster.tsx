@@ -62,7 +62,6 @@ import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import { NewGroupSheet } from "./Groups";
 import HostedSpaceChip from "./HostedSpaceChip";
 import RosterAccountMenu from "./RosterAccountMenu";
-import RosterAppsMenu from "./RosterAppsMenu";
 import RosterBoardsSection from "./RosterBoardsSection";
 import RosterBotsSection, { type RosterBotsRows } from "./RosterBotsSection";
 import RosterGroupsSection, { type RosterGroupsRows } from "./RosterGroupsSection";
@@ -75,8 +74,7 @@ import "./Roster.css";
 const NewBotForm = lazy(() => import("./NewBotForm"));
 
 // The views beside the roster. Settings opens over the current view.
-export type ShellView =
-  "chats" | "bot-overview" | "bots" | "plugins" | "boards" | "board" | "all-tasks" | "automations";
+export type ShellView = "chats" | "bot-overview" | "bots" | "board" | "all-tasks";
 
 // Hovering the Primary Bot while another Chat is open reveals its preview after
 // a settle, and leaving it keeps the preview reachable for a moment so the
@@ -634,21 +632,8 @@ export default function Roster(props: RosterPorts) {
     return undefined;
   };
 
-  // A workspace view replaces the conversation and owns the selected mark.
-  const chatSurfaceActive = () =>
-    !props.selection.libraryOpen() &&
-    !props.selection.boardsOpen() &&
-    !props.selection.activeBoardId() &&
-    !props.selection.allTasksOpen() &&
-    !props.selection.automationsOpen();
-
-  // The account row's Workspace entry owns the selected mark while a Boards,
-  // All Tasks, Automations, or Plugins surface is on screen.
-  const workspaceOpen = () =>
-    props.selection.libraryOpen() ||
-    props.selection.boardsOpen() === true ||
-    props.selection.allTasksOpen() === true ||
-    props.selection.automationsOpen() === true;
+  // A Board view replaces the conversation and owns the selected mark.
+  const chatSurfaceActive = () => !props.selection.activeBoardId();
 
   function clearPeekTimers() {
     clearTimeout(peekTimer);
@@ -717,14 +702,14 @@ export default function Roster(props: RosterPorts) {
     },
   );
 
-  // Moving to another Chat, or leaving the Chat for a workspace surface, drops
-  // the preview at once.
+  // Moving to another Chat, or leaving the Chat for a Board, drops the preview
+  // at once.
   createEffect(
     () =>
       [
         props.selection.activeChat()?.id,
         props.selection.activeGroup()?.id,
-        workspaceOpen(),
+        props.selection.activeBoardId(),
         props.chrome.mobile(),
         botsById().primaryId,
       ] as const,
@@ -1475,6 +1460,7 @@ export default function Roster(props: RosterPorts) {
           consoleLinks={props.chrome.consoleLinks()}
           deployment={props.chrome.deployment()}
           onSettings={props.nav.onSettings}
+          onOpenAccountSettings={props.nav.onOpenAccountSettings}
           onOpenNotifications={props.nav.onOpenNotifications}
           onOpenConnect={props.nav.onOpenConnect}
           onOpenRemoteAccess={props.nav.onOpenRemoteAccess}
@@ -1492,16 +1478,11 @@ export default function Roster(props: RosterPorts) {
             />
           )}
         </Show>
-        <RosterAppsMenu
-          boardsOpen={props.selection.boardsOpen() === true}
-          allTasksOpen={props.selection.allTasksOpen() === true}
-          automationsOpen={props.selection.automationsOpen() === true}
-          libraryOpen={props.selection.libraryOpen()}
-          onBoards={props.nav.onBoards}
-          onAllTasks={props.nav.onAllTasks}
-          onAutomations={props.nav.onAutomations}
-          onPlugins={props.nav.onPlugins}
-          onOpenChange={noteResidentMenu}
+        <IconButton
+          icon="gear"
+          label={t("roster.settings")}
+          class="roster__settings"
+          onClick={props.nav.onSettings}
         />
       </footer>
       <Show when={appsOpen() ? props.chrome.deployment() : null}>

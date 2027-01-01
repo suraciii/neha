@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import type { Accessor } from "solid-js";
 import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type {
@@ -14,9 +15,12 @@ import type {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
-import type { ActionMenuItem } from "@/shared/ui/ActionMenu";
+import { openShortcutLayer } from "@/shared/lib/interaction";
+import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import Banner from "@/shared/ui/Banner";
 import ConfirmDialog from "@/shared/ui/ConfirmDialog";
+import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import { hasAddedResults } from "../model/addedFilter";
 import { type BrowseFilter, browseFilterStart, isBuiltinBrowseEntry } from "../model/browseFilter";
 import { createDetailSession } from "../model/detailSession";
@@ -51,7 +55,8 @@ export interface LibraryPageProps {
   soloLocal?: boolean;
   events: Accessor<number>;
   openings: Accessor<number>;
-  onNavigate: (next: "chats" | "plugins") => void;
+  /** Declares the open page's head to the Settings dialog that embeds it. */
+  onHead?: (head: LibraryHead | null) => void;
   /** The signed-in User's Vault entries, read only by a package's setup. */
   vaultEntries?: VaultEntry[];
   /** The Vault listing is still loading or has not been read yet. */
@@ -78,6 +83,16 @@ export interface LibraryPageProps {
   onOpenComputerMcp?: (computerId: string, snippet?: string) => void;
   /** Opens the Settings pairing flow when no eligible Computer is available. */
   onOpenComputerPairing?: () => void;
+}
+
+/** What Settings' fixed header shows while the Plugins section owns the pane. */
+export interface LibraryHead {
+  title?: string;
+  action?: JSX.Element;
+  backLabel?: string;
+  onBack?: () => void;
+  backDisabled?: boolean;
+  subpageDepth?: 1 | 2;
 }
 
 type InstallTarget =
@@ -116,8 +131,7 @@ function mcpPreviewName(
 }
 
 export default function LibraryPage(props: LibraryPageProps) {
-  const { commands, section, account, isAdmin, bots, setBots, events, openings, onNavigate } =
-    props;
+  const { commands, section, account, isAdmin, bots, setBots, events, openings } = props;
   const library = createLibrary({
     commands,
     section,
@@ -258,7 +272,7 @@ export default function LibraryPage(props: LibraryPageProps) {
   );
   const focusHeaderBack = () => {
     queueMicrotask(() => {
-      document.querySelector<HTMLElement>(".library-frame [data-plugins-back]")?.focus();
+      document.querySelector<HTMLElement>("[data-plugins-back]")?.focus();
     });
   };
 
@@ -420,6 +434,13 @@ export default function LibraryPage(props: LibraryPageProps) {
 
   function back() {
     navigationGeneration += 1;
+    // A confirmation belongs to the surface that opened it. Leaving that
+    // surface (a phone Back, the header Back, or Escape) closes the dialog
+    // with it instead of stranding the alert over the list underneath.
+    setInstallConfirm(null);
+    setInstallError(null);
+    setRemoveConfirm(null);
+    setRemoveError(null);
     if (botsOpen()) {
       saveScroll();
       setBotsOpen(false);
@@ -490,14 +511,6 @@ export default function LibraryPage(props: LibraryPageProps) {
       selectTab("discover");
       restoreFocus();
     }
-  }
-
-  function escapeSurface() {
-    if (nested() || props.tab() === "added") {
-      back();
-      return false;
-    }
-    return true;
   }
 
   function manualAdded() {
@@ -1303,20 +1316,98 @@ export default function LibraryPage(props: LibraryPageProps) {
     return { label: t("plugins.more"), items };
   }
 
+  function headActions() {
+    return (
+      <>
+        <Show when={!nested()}>
+          <IconButton
+            icon="plus"
+            class="library__add"
+            label={t("plugins.manual.add")}
+            data-plugins-add=""
+            onClick={openManual}
+          />
+        </Show>
+        <Show when={headerMenu()}>
+          {(menu) => (
+            <ActionMenu
+              label={menu().label}
+              actionClass="library__more"
+              items={menu().items}
+              onTrigger={(element) => element.setAttribute("data-plugins-more", "")}
+            />
+          )}
+        </Show>
+      </>
+    );
+  }
+
+  function settingsHead(): LibraryHead {
+    return {
+      ...(nested()
+        ? {
+            title: surfaceTitle(),
+            backLabel: backLabel(),
+            onBack: back,
+            subpageDepth: 1 as const,
+          }
+        : {}),
+      action: headActions(),
+    };
+  }
+
+  createEffect(
+    () => (props.onHead === undefined ? null : settingsHead()),
+    (head) => {
+      if (head !== null) props.onHead?.(head);
+    },
+  );
+  createEffect(
+    () => props.onHead,
+    (onHead) => (onHead ? () => onHead(null) : undefined),
+  );
+  createEffect(
+    () => (nested() ? viewKey() : null),
+    (key) => {
+      if (key === null) return;
+      const layer = {
+        id: "plugins-page",
+        close: () => {
+          back();
+        },
+      };
+      return openShortcutLayer(layer);
+    },
+  );
+
   return (
     <Show when={section() !== null}>
       <LibraryFrame
-        title={surfaceTitle()}
-        heading={heading()}
-        backLabel={backLabel()}
-        onBack={back}
-        onAdd={!nested() ? openManual : undefined}
-        addLabel={t("plugins.manual.add")}
-        menu={headerMenu()}
         nested={nested()}
-        mobile={props.mobile}
-        onClose={() => onNavigate("chats")}
-        onEscape={escapeSurface}
+        header={
+          props.onHead === undefined ? (
+            <>
+              <div class="library__head">
+                <Show when={backLabel()}>
+                  {(label) => (
+                    <button
+                      type="button"
+                      class="library__return"
+                      data-plugins-back=""
+                      aria-label={label()}
+                      onClick={() => back()}
+                    >
+                      <Icon name="chevron-left" size="md" />
+                      <span>{label()}</span>
+                    </button>
+                  )}
+                </Show>
+                <Show when={heading()}>{(text) => <h1>{text()}</h1>}</Show>
+              </div>
+              <div class="library-frame__actions">{headActions()}</div>
+            </>
+          ) : undefined
+        }
         scrollRef={(element) => {
           scrollEl = element;
         }}

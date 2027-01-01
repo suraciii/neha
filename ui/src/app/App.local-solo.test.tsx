@@ -26,7 +26,6 @@ import {
   useView,
   type View,
 } from "@/test/view";
-import { chooseWorkspace } from "@/test/workspace";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -137,16 +136,17 @@ function menuItem(view: View, label: string): HTMLElement {
 }
 
 async function openAccountMenu(view: View): Promise<HTMLElement> {
-  flush(() => fireEvent.click(element(view, ".roster__account")));
+  flush(() => fireEvent.click(element(view, '[aria-label="Account menu for Ada"]')));
   await waitFor(() => expect(accountMenu(view)).toBeTruthy());
   return accountMenu(view);
 }
 
 async function openAccountSettings(view: View): Promise<void> {
-  await openAccountMenu(view);
-  flush(() => fireEvent.click(menuItem(view, "Settings")));
+  flush(() => fireEvent.click(element(view, ".roster__settings")));
   await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
-  flush(() => fireEvent.click(element(view, '.settings__item[data-section="account"]')));
+  if (!view.baseElement.querySelector('[role="region"][aria-label="Account"]')) {
+    flush(() => fireEvent.click(element(view, '.settings__item[data-section="account"]')));
+  }
   await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
 }
 
@@ -338,22 +338,16 @@ describe("a personal Local Deployment", () => {
     const appForm = document.querySelector<HTMLElement>(".board-form");
     if (!appForm) throw new Error("no app-level Board form");
     expectPrivateBoardForm(appForm);
-    flush(() => fireEvent.click(element(view, ".dialog__close")));
-    await waitFor(() => expect(document.querySelector(".board-form")).toBeNull());
 
-    // The Boards surface's own New Board form drops the same fields.
-    await chooseWorkspace(view, "Boards");
-    await waitFor(() => expect(element(view, ".boards-page")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "New Board")));
-    const form = view.baseElement.querySelector<HTMLFormElement>(".board-form form");
-    if (!form) throw new Error("no Boards surface Board form");
-    expectPrivateBoardForm(form);
+    // The Roster's New Board form drops the same fields and saves a private Board.
+    const appFormElement = appForm.querySelector("form");
+    if (!appFormElement) throw new Error("no app-level Board form element");
     flush(() =>
-      fireEvent.input(form.querySelector<HTMLInputElement>('input[name="board_name"]')!, {
+      fireEvent.input(appFormElement.querySelector<HTMLInputElement>('input[name="board_name"]')!, {
         target: { value: "Personal board" },
       }),
     );
-    flush(() => fireEvent.submit(form));
+    flush(() => fireEvent.submit(appFormElement));
     await waitFor(() =>
       expect(space.boardCreates.at(-1)).toMatchObject({
         name: "Personal board",
@@ -361,8 +355,11 @@ describe("a personal Local Deployment", () => {
         public: false,
       }),
     );
+    await waitFor(() => expect(document.querySelector(".board-form")).toBeNull());
 
     // The opened Board names its settings entry for what it opens.
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    await waitFor(() => expect(element(view, ".board-view__actions")).toBeTruthy());
     await waitFor(() =>
       expect(
         element(view, ".board-view__actions").querySelector('button[aria-label="Board settings"]'),
@@ -409,7 +406,7 @@ describe("a personal Local Deployment", () => {
     expect(labels).not.toContain("Share");
   });
 
-  it("drops Share from a Board row menu in the roster and the Boards index", async () => {
+  it("drops Share from a Board row menu in the roster", async () => {
     soloUsers();
     space.boards = [boardFixture()];
     const view = await openLocal();
@@ -431,15 +428,6 @@ describe("a personal Local Deployment", () => {
     await waitFor(() =>
       expect(view.baseElement.querySelector("[data-board-menu-panel]")).toBeNull(),
     );
-
-    await chooseWorkspace(view, "Boards");
-    await waitFor(() => expect(element(view, ".boards-page__row")).toBeTruthy());
-    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".boards-page__row-more")));
-    await waitFor(() =>
-      expect(view.baseElement.querySelector('[data-board-menu-panel="board1"]')).toBeTruthy(),
-    );
-    expect(labels()).toEqual(["Board settings", "Mute notifications", "Archive", "Delete Board"]);
-    expect(labels()).not.toContain("Share");
   });
 
   it("drops Share and the access label from a Page while keeping the exports, Rename, Delete, and version", async () => {
@@ -567,25 +555,16 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
     const view = await openLocal();
     await waitFor(() => expect(hostMe).toHaveBeenCalled());
 
-    // The account menu withholds Sign out and the redundant role label.
-    flush(() => fireEvent.click(element(view, ".roster__account")));
-    await waitFor(() => expect(view.baseElement.querySelector('[role="menu"]')).toBeTruthy());
-    const menu = view.baseElement.querySelector<HTMLElement>('[role="menu"]');
-    if (!menu) throw new Error("no account menu");
-    expect(
-      [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((item) =>
-        item.textContent?.trim(),
-      ),
-    ).not.toContain("Sign out");
-    expect(menu.querySelector(".action-menu__role")).toBeNull();
-
-    const settingsItem = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-      (item) => item.textContent?.trim() === "Settings",
-    );
-    if (!settingsItem) throw new Error("no Settings item");
-    flush(() => fireEvent.click(settingsItem));
+    // A no-way-back-in Desktop Space opens Account directly from the roster:
+    // no menu, no chevron, and no Sign out.
+    const accountTrigger = element<HTMLButtonElement>(view, '[aria-label="Account menu for Ada"]');
+    expect(accountTrigger.getAttribute("aria-haspopup")).toBeNull();
+    expect(accountTrigger.getAttribute("aria-expanded")).toBeNull();
+    expect(accountTrigger.querySelector('use[href$="i-chevron-up"]')).toBeNull();
+    flush(() => fireEvent.click(accountTrigger));
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, '.settings__item[data-section="account"]')));
+    await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
+    expect(view.baseElement.querySelector('[role="menu"]')).toBeNull();
     await waitFor(() => expect(maybeButton(view, "Sign out other sessions")).toBeTruthy());
     expect(maybeButton(view, "Sign out this client")).toBeNull();
     expect(maybeButton(view, "Sign out everywhere")).toBeNull();
@@ -598,7 +577,7 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
     ).toBeTruthy();
 
     // Setting a password immediately restores both the Account buttons and the
-    // account menu's Sign out.
+    // account menu, whose Sign out returns with the chevron.
     vi.spyOn(api, "changePassword").mockImplementation(async (_current, next) => {
       space.passwordChanges.push({ current: "", next });
       me = { ...me, has_password: true };
@@ -626,7 +605,7 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
 
     flush(() => fireEvent.click(element(view, ".settings .dialog__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
-    flush(() => fireEvent.click(element(view, ".roster__account")));
+    flush(() => fireEvent.click(element(view, '[aria-label="Account menu for Ada"]')));
     await waitFor(() => expect(view.baseElement.querySelector('[role="menu"]')).toBeTruthy());
     expect(
       [...view.baseElement.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((item) =>
@@ -643,12 +622,12 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
     const view = await openLocal();
     await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
 
-    await openAccountMenu(view);
-    expect(menuLabels(view)).not.toContain("Sign out");
-    flush(() => fireEvent.click(menuItem(view, "Settings")));
+    const accountTrigger = element<HTMLButtonElement>(view, '[aria-label="Account menu for Ada"]');
+    expect(accountTrigger.getAttribute("aria-haspopup")).toBeNull();
+    flush(() => fireEvent.click(accountTrigger));
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, '.settings__item[data-section="account"]')));
     await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
+    expect(view.baseElement.querySelector('[role="menu"]')).toBeNull();
 
     expect(maybeButton(view, "Sign out this client")).toBeNull();
     expect(maybeButton(view, "Sign out everywhere")).toBeNull();
@@ -668,8 +647,10 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
     expect(maybeButton(view, "Sign out everywhere")).toBeNull();
 
     await closeSettings(view);
-    await openAccountMenu(view);
-    expect(menuLabels(view)).not.toContain("Sign out");
+    flush(() => fireEvent.click(element(view, '[aria-label="Account menu for Ada"]')));
+    await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
+    expect(view.baseElement.querySelector('[role="menu"]')).toBeNull();
+    expect(maybeButton(view, "Sign out this client")).toBeNull();
   });
 
   it("retries a failed identity read when the Account pane opens", async () => {
@@ -684,12 +665,10 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
     await drain();
     flush();
 
-    await openAccountMenu(view);
-    expect(menuLabels(view)).not.toContain("Sign out");
-    flush(() => fireEvent.click(menuItem(view, "Settings")));
+    flush(() => fireEvent.click(element(view, '[aria-label="Account menu for Ada"]')));
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, '.settings__item[data-section="account"]')));
     await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
+    expect(view.baseElement.querySelector('[role="menu"]')).toBeNull();
 
     await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(maybeButton(view, "Sign out this client")).toBeTruthy());
@@ -823,7 +802,7 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
     await closeSettings(view);
     await openAccountMenu(view);
     expect(menuLabels(view)).toContain("Sign out");
-    flush(() => fireEvent.click(menuItem(view, "Settings")));
+    flush(() => fireEvent.click(element(view, ".roster__settings")));
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
     if (!view.baseElement.querySelector(".settings-account")) {
       flush(() => fireEvent.click(element(view, '.settings__item[data-section="account"]')));
@@ -844,8 +823,10 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
     );
 
     await closeSettings(view);
-    await openAccountMenu(view);
-    expect(menuLabels(view)).not.toContain("Sign out");
+    flush(() => fireEvent.click(element(view, '[aria-label="Account menu for Ada"]')));
+    await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
+    expect(view.baseElement.querySelector('[role="menu"]')).toBeNull();
+    expect(maybeButton(view, "Sign out this client")).toBeNull();
   });
 
   it("ignores an older passkey refresh that lands after a newer removal", async () => {
@@ -952,8 +933,10 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
     );
 
     await closeSettings(view);
-    await openAccountMenu(view);
-    expect(menuLabels(view)).not.toContain("Sign out");
+    flush(() => fireEvent.click(element(view, '[aria-label="Account menu for Ada"]')));
+    await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
+    expect(view.baseElement.querySelector('[role="menu"]')).toBeNull();
+    expect(maybeButton(view, "Sign out this client")).toBeNull();
   });
 
   it("keeps sign-out in an external browser when the identity read fails", async () => {
@@ -966,7 +949,7 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
 
     await openAccountMenu(view);
     expect(menuLabels(view)).toContain("Sign out");
-    flush(() => fireEvent.click(menuItem(view, "Settings")));
+    flush(() => fireEvent.click(element(view, ".roster__settings")));
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
     flush(() => fireEvent.click(element(view, '.settings__item[data-section="account"]')));
     await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
@@ -984,7 +967,7 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
 
     await openAccountMenu(view);
     expect(menuLabels(view)).toContain("Sign out");
-    flush(() => fireEvent.click(menuItem(view, "Settings")));
+    flush(() => fireEvent.click(element(view, ".roster__settings")));
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
     flush(() => fireEvent.click(element(view, '.settings__item[data-section="account"]')));
     await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
@@ -997,7 +980,7 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
       .spyOn(api, "hostMe")
       .mockRejectedValue(new ApiError(404, "not_found", "not found"));
     const view = renderApp();
-    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await waitFor(() => expect(element(view, '[aria-label="Account menu for Ada"]')).toBeTruthy());
     await waitFor(() => expect(hostMe).toHaveBeenCalled());
 
     await openAccountMenu(view);
@@ -1009,7 +992,7 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
     history.replaceState(null, "", "/");
     mobile();
     const view = renderApp(localDeployment());
-    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await waitFor(() => expect(element(view, '[aria-label="Account menu for Ada"]')).toBeTruthy());
 
     await openSettingsSurface(view);
     expect(element(view, ".settings__nav")).toBeTruthy();

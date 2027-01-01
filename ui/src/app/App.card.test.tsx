@@ -285,13 +285,11 @@ describe("App cross-surface Card coordination", () => {
 
     fireEvent.click(view.getByRole("button", { name: t("chat.card.authConnect") }));
     await waitFor(() =>
-      expect(
-        Array.from(view.baseElement.querySelectorAll("h1")).some(
-          (heading) => heading.textContent === "Plugins",
-        ),
-      ).toBe(true),
+      expect(within(view.baseElement).getByRole("heading", { name: "Plugins" })).toBeTruthy(),
     );
-    expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy();
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+    );
   });
 
   it("keeps an app's model context out of the Chat and sends it with the next Message", async () => {

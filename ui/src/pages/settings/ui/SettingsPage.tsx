@@ -63,6 +63,11 @@ export interface SettingsPageProps {
   vaultPanel: () => JSX.Element;
   // The Vault section names the open page through this head at both widths.
   sectionHead?: () => SettingsSectionHead | null;
+  // The shell's embedded Plugins and Automations sections.
+  pluginsPanel?: () => JSX.Element;
+  pluginsHead?: () => SettingsSectionHead | null;
+  automationsPanel?: () => JSX.Element;
+  automationsHead?: () => SettingsSectionHead | null;
   // A shell request that the Account pane open the Connect phone dialog when it
   // shows, from the desktop menu's "Connect phone…" entry.
   autoOpenPhoneConnect?: Accessor<boolean>;
@@ -167,6 +172,10 @@ export default function SettingsPage(props: SettingsPageProps) {
           commands={commands}
           vaultPanel={props.vaultPanel}
           sectionHead={props.sectionHead}
+          pluginsPanel={props.pluginsPanel}
+          pluginsHead={props.pluginsHead}
+          automationsPanel={props.automationsPanel}
+          automationsHead={props.automationsHead}
           section={section()}
           onSection={props.onSection}
           mobile={mobile()}

@@ -4,6 +4,7 @@
 // and start a natural-language change in the Bot's own Chat. BotPanel and the
 // Chat sidebar keep only a light preview that leads here.
 
+import type { JSX } from "@solidjs/web";
 import {
   type Accessor,
   createEffect,
@@ -97,6 +98,18 @@ interface AutomationsPageProps {
   onOpenConcurrencySettings?: () => void;
   onOpenBot: (bot: Bot) => void;
   onBack: () => void;
+  /** Declares the page's head to the Settings dialog that embeds it. */
+  onHead?: (head: AutomationsHead | null) => void;
+}
+
+/** What Settings' fixed header shows while the Automations section owns the pane. */
+export interface AutomationsHead {
+  title?: string;
+  action?: JSX.Element;
+  backLabel?: string;
+  onBack?: () => void;
+  backDisabled?: boolean;
+  subpageDepth?: 1 | 2;
 }
 
 function stateOf(
@@ -824,53 +837,69 @@ export default function AutomationsPage(props: AutomationsPageProps) {
     }
   }
 
+  const newAction = (
+    <Show when={props.bots.length > 0}>
+      <IconButton
+        class="automations-page__new"
+        variant="quiet"
+        icon="plus"
+        label={t("automations.new")}
+        ref={(element) => {
+          newBotTrigger = element;
+        }}
+        ariaHasPopup="menu"
+        ariaExpanded={newBotMenu()}
+        onClick={() => setNewBotMenu((open) => !open)}
+      />
+      <MenuPanel
+        anchor={newBotTrigger}
+        open={newBotMenu()}
+        onClose={() => setNewBotMenu(false)}
+        align="end"
+        minWidth={200}
+        maxWidth={280}
+        label={t("automations.new")}
+      >
+        <For each={props.bots}>
+          {(bot) => (
+            <MenuItem
+              label={bot.name}
+              icon="message"
+              hint={t("automations.new.hint")}
+              onSelect={() => composeCreate(bot)}
+            />
+          )}
+        </For>
+      </MenuPanel>
+    </Show>
+  );
+
+  createEffect(
+    () => ({ onHead: props.onHead, title: t("automations.title") }),
+    ({ onHead, title }) => {
+      if (onHead === undefined) return;
+      onHead({ title, action: newAction });
+    },
+  );
+  createEffect(
+    () => props.onHead,
+    (onHead) => (onHead ? () => onHead(null) : undefined),
+  );
+
   return (
     <Show when={props.open}>
       <section class="automations-page" aria-label={t("automations.title")}>
-        <PageHeader
-          class="automations-page__head"
-          measure="wide"
-          backClass="automations-page__back"
-          backLabel={t("chat.back")}
-          onBack={props.onBack}
-          title={t("automations.title")}
-          actions={
-            <Show when={props.bots.length > 0}>
-              <IconButton
-                class="automations-page__new"
-                variant="quiet"
-                icon="plus"
-                label={t("automations.new")}
-                ref={(element) => {
-                  newBotTrigger = element;
-                }}
-                ariaHasPopup="menu"
-                ariaExpanded={newBotMenu()}
-                onClick={() => setNewBotMenu((open) => !open)}
-              />
-              <MenuPanel
-                anchor={newBotTrigger}
-                open={newBotMenu()}
-                onClose={() => setNewBotMenu(false)}
-                align="end"
-                minWidth={200}
-                maxWidth={280}
-                label={t("automations.new")}
-              >
-                <For each={props.bots}>
-                  {(bot) => (
-                    <MenuItem
-                      label={bot.name}
-                      icon="message"
-                      hint={t("automations.new.hint")}
-                      onSelect={() => composeCreate(bot)}
-                    />
-                  )}
-                </For>
-              </MenuPanel>
-            </Show>
-          }
-        />
+        <Show when={props.onHead === undefined}>
+          <PageHeader
+            class="automations-page__head"
+            measure="wide"
+            backClass="automations-page__back"
+            backLabel={t("chat.back")}
+            onBack={props.onBack}
+            title={t("automations.title")}
+            actions={newAction}
+          />
+        </Show>
         <div class="automations-page__body">
           <div class="automations-page__column">
             <Show when={notifyHintController()}>

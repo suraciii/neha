@@ -688,10 +688,10 @@ client commands.
 
 ## In the browser client
 
-Choose **Workspace → Plugins** beside your name in the roster.
-On a computer it opens over the Chat as a centered dialog. Expand it to work
-in the main area beside the roster, or collapse it back to the dialog; either
-way you keep your place. On a phone it fills the screen.
+Choose **Settings → Plugins** from the gear in the roster footer.
+On a computer it opens in the Settings dialog over the Chat; on a phone it
+fills the screen. The page keeps your place as you open a Plugin's details and
+step back.
 
 The page opens on **Discover**. A full-width search covers Plugin names,
 descriptions, keywords, and categories. Below it, the **Discover** and

@@ -474,7 +474,6 @@ export default function AllTasksView(props: AllTasksViewProps) {
           account={props.account}
           onAllTasks={() => {}}
           onOpenBoard={props.onOpenBoard}
-          onManageBoards={props.onManageBoards}
         />
       </PageHeader>
       <BoardTaskFilter

@@ -570,7 +570,6 @@ describe("Group creation, settings, members, and row menu slices", () => {
           progress={{}}
           unread={{}}
           attention={[]}
-          libraryOpen={false}
           computers={[]}
           canCreateBot={false}
           mobile={false}
@@ -585,7 +584,6 @@ describe("Group creation, settings, members, and row menu slices", () => {
           onSearch={() => {}}
           searchOpen={false}
           newBotRequest={0}
-          onPlugins={() => {}}
           onSettings={() => {}}
           onSignOut={() => {}}
           notificationBusy={() => false}
@@ -645,7 +643,6 @@ describe("Group creation, settings, members, and row menu slices", () => {
         progress={{}}
         unread={{}}
         attention={[]}
-        libraryOpen={false}
         computers={[]}
         canCreateBot={false}
         mobile={false}
@@ -659,7 +656,6 @@ describe("Group creation, settings, members, and row menu slices", () => {
         onSearch={() => {}}
         searchOpen={false}
         newBotRequest={0}
-        onPlugins={() => {}}
         onSettings={() => {}}
         onSignOut={() => {}}
         notificationBusy={() => false}
@@ -739,7 +735,6 @@ describe("Group creation, settings, members, and row menu slices", () => {
         progress={{}}
         unread={{}}
         attention={[]}
-        libraryOpen={false}
         computers={[]}
         canCreateBot={false}
         mobile={false}
@@ -753,7 +748,6 @@ describe("Group creation, settings, members, and row menu slices", () => {
         onSearch={() => {}}
         searchOpen={false}
         newBotRequest={0}
-        onPlugins={() => {}}
         onSettings={() => {}}
         onSignOut={() => {}}
         notificationBusy={() => false}

@@ -1,7 +1,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, Group, Message, TaskView, ThreadSummary } from "@/shared/api";
+import type { BoardView, Bot, Group, Message, TaskView, ThreadSummary } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
 import {
@@ -15,7 +15,6 @@ import {
   useView,
   type View,
 } from "@/test/view";
-import { chooseWorkspace } from "@/test/workspace";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -34,6 +33,34 @@ function taskForm(): HTMLElement {
 beforeEach(() => {
   localStorage.clear();
 });
+
+function boardFixture(): BoardView {
+  return {
+    board: "board1",
+    owner: "u1",
+    name: "Launch Board",
+    claimants: [],
+    tags: [],
+    created: "2026-01-01T00:00:00.000Z",
+    standalone: true,
+    members: [],
+    archived: false,
+  };
+}
+
+async function openAllTasks(view: View): Promise<void> {
+  await waitFor(() => expect(element(view, '[data-board-row="board1"]')).toBeTruthy());
+  flush(() => fireEvent.click(element(view, '[data-board-row="board1"]')));
+  await waitFor(() => expect(element(view, "[data-board-scope-trigger]")).toBeTruthy());
+  flush(() => fireEvent.click(element(view, "[data-board-scope-trigger]")));
+  const all = await waitFor(() => {
+    const found = document.querySelector<HTMLButtonElement>('[data-board-scope-item="all"]');
+    if (!found) throw new Error("no All Tasks scope item");
+    return found;
+  });
+  flush(() => fireEvent.click(all));
+  await waitFor(() => expect(element(view, "[data-all-tasks]")).toBeTruthy());
+}
 
 function groupFixture(overrides: Partial<Group> = {}): Group {
   return {
@@ -514,8 +541,9 @@ describe("App Tasks and Boards", () => {
       taskFixture("t1", "m1", "ready"),
       taskFixture("t2", "m2", "blocked", { group: "g2", thread: "m2" }),
     ];
+    space.boards = [boardFixture()];
     const view = await openChat();
-    await chooseWorkspace(view, "All Tasks");
+    await openAllTasks(view);
     await waitFor(() => expect(taskRows(view)).toHaveLength(2));
     await waitFor(() => expect(element(view, ".all-tasks").textContent).toContain("First task"));
     expect(element(view, ".all-tasks").textContent).toContain("Second task");
@@ -574,8 +602,9 @@ describe("App Tasks and Boards", () => {
       taskFixture("t1", "m1", "ready", { owner: "u2" }),
       taskFixture("t2", "m2", "ready", { group: "g2", owner: "u2" }),
     ];
+    space.boards = [boardFixture()];
     const view = await openChat();
-    await chooseWorkspace(view, "All Tasks");
+    await openAllTasks(view);
     await waitFor(() => expect(taskRows(view)).toHaveLength(2));
 
     space.groups = [

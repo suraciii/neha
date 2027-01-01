@@ -8,6 +8,31 @@
   .library-frame {
     --library-measure: var(--measure-wide);
     --library-gutter: var(--inset-dialog-inline);
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .library-frame__bar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex: none;
+    padding: var(--sp-3) var(--sp-4);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .library-frame__bar .library__head {
+    flex: 1;
+  }
+
+  .library-frame__actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-1);
   }
 
   .library-frame--read {

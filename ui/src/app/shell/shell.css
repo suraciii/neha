@@ -71,12 +71,6 @@
     flex-direction: row;
   }
 
-  /* The expanded directory shares the main grid cell. The modal directory
-     covers the viewport and leaves the underlying Chat visible and inert. */
-  .app--library .main {
-    grid-area: 1 / -2;
-  }
-
   .boot {
     position: fixed;
     inset: 0;
@@ -185,9 +179,6 @@
     }
     .app--detail .main {
       display: flex;
-    }
-    .app--library .main {
-      display: none;
     }
   }
 

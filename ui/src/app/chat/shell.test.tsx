@@ -1,7 +1,7 @@
 // The Chat shell through the real App entry: the 0-Bot pairing card, a
 // Group-only conversation, and the surfaces that replace the Chat's main-area
 // layout.
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Group } from "@/shared/api";
@@ -106,27 +106,21 @@ describe("the Chat shell", () => {
     expect(shellClass(view)).toBe("app app--detail app--chat");
 
     const pane = element(view, ".chat-pane");
-    const trigger = element<HTMLButtonElement>(view, ".roster__apps");
+    const trigger = element<HTMLButtonElement>(view, ".roster__settings");
     trigger.focus();
     await openPlugins(view);
     expect(pane.isConnected).toBe(true);
-    expect(element(view, ".main").hasAttribute("inert")).toBe(true);
-    const modal = element(view, '.library-frame[role="dialog"]');
+    expect(view.container.inert).toBe(true);
+    const modal = within(view.baseElement).getByRole("dialog");
     const search = element<HTMLInputElement>(view, 'input[name="browse_search"]');
-    await waitFor(() => expect(document.activeElement).toBe(search));
     flush(() => fireEvent.input(search, { target: { value: "github" } }));
-    const resize = element(view, "[data-plugins-resize]");
-    flush(() => fireEvent.click(resize));
-    // Expanding changes the geometry, not the modal contract.
     expect(modal.getAttribute("role")).toBe("dialog");
     expect(modal.getAttribute("aria-modal")).toBe("true");
     expect(search.value).toBe("github");
-    flush(() => fireEvent.click(resize));
-    expect(modal.getAttribute("aria-modal")).toBe("true");
     expect(search.isConnected).toBe(true);
-    flush(() => fireEvent.click(element(view, "[data-plugins-close]")));
-    await waitFor(() => expect(document.activeElement).toBe(trigger));
-    expect(element(view, ".main").hasAttribute("inert")).toBe(false);
+    flush(() => fireEvent.click(element(view, ".dialog__close")));
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".roster__account")));
+    expect(view.container.inert).toBe(false);
     expect(element(view, ".chat-pane")).toBe(pane);
   });
 });

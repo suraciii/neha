@@ -1,7 +1,7 @@
 // The shell's cold pages load on first open, never with the Space entry: the
 // route gates each lazy page, so a surface that has not been asked for has not
 // imported its chunk yet.
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Message } from "@/shared/api";
@@ -17,7 +17,6 @@ import {
   settingsSection,
   useView,
 } from "@/test/view";
-import { chooseWorkspace } from "@/test/workspace";
 
 // Each factory runs the first time the page's lazy import is executed. The
 // page modules are imported only through each page barrel, so a false flag
@@ -136,6 +135,19 @@ describe("cold pages", () => {
 
   it("loads each lazy page only when the route first opens it", async () => {
     space.messages = [reply()];
+    space.boards = [
+      {
+        board: "board1",
+        owner: "u1",
+        name: "Launch Board",
+        claimants: [],
+        tags: [],
+        created: "2026-01-01T00:00:00.000Z",
+        standalone: true,
+        members: [],
+        archived: false,
+      },
+    ];
     space.runTraces.r1 = runTraceResult(runListItem());
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
@@ -174,11 +186,10 @@ describe("cold pages", () => {
     flush(() => fireEvent.click(settingsSection(view, "Vault")));
     await waitFor(() => expect(element(view, "[data-settings-vault]")).toBeTruthy());
     expect(loaded).toEqual({ ...none, runDetails: true, settings: true, vault: true });
-    flush(() => fireEvent.click(element(view, ".dialog__close")));
-    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
+    flush(() => fireEvent.click(element(view, 'button[aria-label="Close Settings"]')));
+    await waitFor(() => expect(view.baseElement.querySelector("[role=dialog]")).toBeNull());
 
-    // Plugins loads on open and hides its frame when left; the mounted page
-    // stays for a return.
+    // Plugins loads on open inside Settings and leaves with the dialog.
     await openPlugins(view);
     expect(loaded).toEqual({
       ...none,
@@ -187,11 +198,11 @@ describe("cold pages", () => {
       vault: true,
       library: true,
     });
-    flush(() => fireEvent.click(element(view, "[data-plugins-close]")));
-    await waitFor(() => expect(view.baseElement.querySelector(".library")).toBeNull());
+    flush(() => fireEvent.click(element(view, 'button[aria-label="Close Settings"]')));
+    await waitFor(() => expect(view.baseElement.querySelector("[role=dialog]")).toBeNull());
 
-    // Boards loads on open; its form chunk belongs to the same page.
-    await chooseWorkspace(view, "Boards");
+    // A Board loads its page on open; the New Board form loads on demand.
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
     await waitFor(() => expect(element(view, ".boards-page")).toBeTruthy());
     expect(loaded).toEqual({
       ...none,
@@ -200,9 +211,12 @@ describe("cold pages", () => {
       vault: true,
       library: true,
       boards: true,
-      boardForm: true,
     });
-    flush(() => fireEvent.click(button(view, "New Board")));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "New" })));
+    const newBoardItem = await waitFor(() =>
+      within(view.baseElement).getByRole("menuitem", { name: /New Board/ }),
+    );
+    flush(() => fireEvent.click(newBoardItem));
     await waitFor(() => expect(view.baseElement.querySelector(".board-form")).toBeTruthy());
     expect(loaded).toEqual({
       ...none,
@@ -216,7 +230,8 @@ describe("cold pages", () => {
     flush(() => fireEvent.click(element(view, ".board-form .dialog__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".board-form")).toBeNull());
 
-    await chooseWorkspace(view, "Automations");
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "Automations", "automations")));
     await waitFor(() => expect(element(view, ".automations-page")).toBeTruthy());
     expect(loaded).toEqual({
       ...none,
@@ -228,6 +243,8 @@ describe("cold pages", () => {
       boardForm: true,
       automations: true,
     });
+    flush(() => fireEvent.click(element(view, 'button[aria-label="Close Settings"]')));
+    await waitFor(() => expect(view.baseElement.querySelector("[role=dialog]")).toBeNull());
 
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
     await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());

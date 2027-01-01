@@ -165,7 +165,7 @@ export interface ChatShellPorts {
     onOpenApprovalsSettings: () => void;
     // Opens Settings → Channels from the Primary Bot's empty Chat.
     onOpenChannels?: () => void;
-    // Opens the Workspace's Automations management page.
+    // Opens the Automations management page in Settings.
     onAutomations: () => void;
     // Opens Settings → Computers and asks it for the pairing-add flow.
     onOpenComputers: () => void;

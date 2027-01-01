@@ -296,7 +296,7 @@ fn saved_message(space_paused: bool, next_text: Option<&str>, webhook: bool) -> 
             "Saved; it will run when an authenticated webhook request arrives."
         };
         return format!(
-            "{lead} Open Workspace → Automations to generate its access secret; never ask the User to paste it here."
+            "{lead} Open Settings → Automations to generate its access secret; never ask the User to paste it here."
         );
     }
     if space_paused {
@@ -409,7 +409,7 @@ mod message_tests {
         let saved = saved_message(false, None, true);
         assert_eq!(
             saved,
-            "Saved; it will run when an authenticated webhook request arrives. Open Workspace → Automations to generate its access secret; never ask the User to paste it here."
+            "Saved; it will run when an authenticated webhook request arrives. Open Settings → Automations to generate its access secret; never ask the User to paste it here."
         );
         let paused = saved_message(true, None, true);
         assert!(paused.contains("paused"), "{paused}");

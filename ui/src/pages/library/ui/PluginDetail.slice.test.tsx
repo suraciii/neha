@@ -83,9 +83,6 @@ async function mountDetail(options?: { name?: string; setup?: (space: FakeSpace)
       members={space.users.length}
       events={events}
       openings={openings}
-      onNavigate={(next) => {
-        if (next === "chats") setSection(null);
-      }}
     />
   ));
 

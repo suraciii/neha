@@ -113,7 +113,7 @@ describe("plugin setup in the installed detail page", () => {
 
     flush(() => fireEvent.click(button(view, "Open Vault")));
     await waitFor(() => expect(element(view, "[data-settings-vault]")).toBeTruthy());
-    expect(location.pathname).toBe("/settings/vault");
+    expect(location.pathname).toBe("/");
   });
 
   it("shows setup needed, not checking, after the Vault read fails", async () => {

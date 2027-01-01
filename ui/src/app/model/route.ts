@@ -361,7 +361,7 @@ export function createRoute(deps: RouteDeps) {
       next.board !== null &&
       !deps.boards().some((known) => known.board === next.board)
     ) {
-      next = { ...next, view: "boards", board: null };
+      next = { ...next, view: "chats", board: null };
       replaced = true;
       stripExtras = true;
     }
@@ -505,12 +505,12 @@ export function createRoute(deps: RouteDeps) {
       fallback();
     });
   }
-  // What the main area shows beside the roster: Chats, a Bot's details, Plugins,
-  // or the task boards.
+  // What the main area shows beside the roster: Chats, a Bot's details, a
+  // Board, or All Tasks.
   const [view, setView] = createSignal<ShellView>("chats");
   // The surface a Board was opened from, so its Back returns there instead of
-  // always landing on the Boards list.
-  let boardReturnView: ShellView = "boards";
+  // always landing on Chats.
+  let boardReturnView: ShellView = "chats";
   // The Board the Board view shows. It is set when a Board opens, restored from
   // the phone's history entry, and cleared by any other surface.
   const [board, setBoard] = createSignal<string | null>(null);
@@ -538,11 +538,11 @@ export function createRoute(deps: RouteDeps) {
   // The shell raises this counter when a record event changes a library, so
   // the library page reads the lists it already holds again.
   const [libraryEvents, setLibraryEvents] = createSignal(0);
-  // The shell raises this counter every time the route opens a library view,
-  // including a repeated selection, so the page reads the list it shows and
-  // clears a refusal from an earlier visit. Both counters keep counting across
-  // sessions: the page's effects compare against the previous value, so a new
-  // page never reads on its first run.
+  // The shell raises this counter every time the route opens the Plugins
+  // settings section, including a repeated selection, so the page reads the
+  // list it shows and clears a refusal from an earlier visit. Both counters
+  // keep counting across sessions: the page's effects compare against the
+  // previous value, so a new page never reads on its first run.
   const [libraryOpenings, setLibraryOpenings] = createSignal(0);
   // Task and Board reads follow the record, and a repeated roster selection
   // asks the open surface to read again.
@@ -593,15 +593,8 @@ export function createRoute(deps: RouteDeps) {
   function selectView(next: ShellView) {
     noteNavigation();
     clearStrayPage();
-    if (next === "chats" && view() === "plugins" && isMobile() && onPhoneStep()) {
-      history.back();
-      return;
-    }
-    // Entering Plugins from the sidebar or leaving it clears any Bot target
-    // carried from Bot settings or Chat.
     setPluginsTargetBot(null);
     setPluginsReturnBot(null);
-    if (next === "plugins") setPluginsTab("discover");
     // Every shell surface but the Board's own view leaves the open Board.
     if (next !== "board") {
       setBoard(null);
@@ -610,7 +603,7 @@ export function createRoute(deps: RouteDeps) {
     remember({
       chat: openId(),
       view: next,
-      pluginsTab: next === "plugins" ? "discover" : pluginsTab(),
+      pluginsTab: pluginsTab(),
       settings: false,
       search: false,
       section: null,
@@ -633,7 +626,7 @@ export function createRoute(deps: RouteDeps) {
     noteNavigation();
     const source = view();
     if (source !== "board") {
-      boardReturnView = source === "boards" || source === "all-tasks" ? source : "chats";
+      boardReturnView = source === "all-tasks" ? "all-tasks" : "chats";
     }
     if (chat().pageBotId() !== null) chat().closeBotPage();
     setBoard(id);
@@ -719,36 +712,18 @@ export function createRoute(deps: RouteDeps) {
     options?: { returnToChat?: boolean },
   ) {
     noteNavigation();
-    if (chat().pageBotId() !== null) chat().closeBotPage();
     setPluginsTab(next);
     setPluginsTargetBot(targetBot ?? null);
     setPluginsReturnBot(options?.returnToChat === true && targetBot ? targetBot : null);
-    remember({
-      chat: openId(),
-      view: "plugins",
-      pluginsTab: next,
-      settings: false,
-      search: false,
-      section: null,
-      bot: null,
-    });
-    showView("plugins");
+    showSettingsSection("plugins");
   }
 
-  // Puts one view on screen. A library view reads what it lists through the
-  // library page, which follows the section the route names.
+  // Puts one view on screen.
   function showView(next: ShellView) {
     noteNavigation();
     clearStrayPage();
-    if (next !== "plugins") {
-      setPluginsTargetBot(null);
-      setPluginsReturnBot(null);
-    }
     setView(next);
-    if (next === "plugins") {
-      setLibraryOpenings((count) => count + 1);
-    }
-    if (next === "boards" || next === "all-tasks" || next === "board") {
+    if (next === "all-tasks" || next === "board") {
       setBoardOpenings((count) => count + 1);
     }
   }
@@ -811,7 +786,18 @@ export function createRoute(deps: RouteDeps) {
     // The same dialog is open over whatever the rest of the entry names.
     // Restore an older standalone Vault step inside Personal settings.
     const legacyVault = view === "vault" && !entry.settings;
-    const settings = entry.settings === true || view === "settings" || legacyVault;
+    // Integrations and Skills were the two older library views. Both now open
+    // Plugins inside Settings; a Skills bookmark keeps its meaning by opening
+    // Added, where custom Skills live. The old Automations view opens its
+    // Settings section the same way.
+    const legacyPlugins = view === "plugins" || view === "integrations" || view === "skills";
+    const legacyAutomations = view === "automations";
+    const settings =
+      entry.settings === true ||
+      view === "settings" ||
+      legacyVault ||
+      legacyPlugins ||
+      legacyAutomations;
     const search = entry.search === true;
     const bot = typeof entry.bot === "string" ? entry.bot : null;
     const board = typeof entry.board === "string" ? entry.board : null;
@@ -819,31 +805,22 @@ export function createRoute(deps: RouteDeps) {
     // that names it without a Bot to show (another client's step, or a panel
     // whose Bot is gone) lands on the Chats the panel was opened from, so the
     // main area is never left empty.
-    // Integrations and Skills were the two older library views. Both names now
-    // open Plugins; a Skills bookmark keeps its meaning by opening Added, where
-    // custom Skills live.
-    const namedSurface =
+    // Plugins, Automations, and Boards were once shell views of their own.
+    // Settings now carries Plugins and Automations, and a retired Board view
+    // or directory falls back to Chats instead of an empty surface.
+    const namedSurface: ShellView =
       view === "bots" && bot === null
         ? "chats"
-        : view === "bots" ||
-            view === "plugins" ||
-            view === "integrations" ||
-            view === "skills" ||
-            view === "boards" ||
-            view === "all-tasks" ||
-            view === "board" ||
-            view === "automations"
-          ? view === "integrations" || view === "skills"
-            ? "plugins"
-            : view
+        : view === "bots" || view === "all-tasks" || view === "board" || view === "bot-overview"
+          ? view
           : "chats";
-    // A Board view names the Board it shows; an entry with no Board id lands on
-    // the Boards list rather than an empty container.
-    const surface =
+    // A Board view names the Board it shows; an entry with no Board id falls
+    // back to Chats rather than an empty container.
+    const surface: ShellView =
       view === "bot-overview" && typeof named === "string"
         ? "bot-overview"
         : namedSurface === "board" && board === null
-          ? "boards"
+          ? "chats"
           : namedSurface;
     const pluginsTab =
       entry.pluginsTab === "discover" || entry.pluginsTab === "added"
@@ -857,7 +834,13 @@ export function createRoute(deps: RouteDeps) {
       pluginsTab,
       settings,
       search,
-      section: legacyVault ? "vault" : normalizeSettingsSection(entry.section),
+      section: legacyVault
+        ? "vault"
+        : legacyPlugins
+          ? "plugins"
+          : legacyAutomations
+            ? "automations"
+            : normalizeSettingsSection(entry.section),
       bot,
       board: surface === "board" ? board : null,
     };
@@ -885,11 +868,8 @@ export function createRoute(deps: RouteDeps) {
     return (
       (entry.view === "bots" ||
         entry.view === "bot-overview" ||
-        entry.view === "plugins" ||
-        entry.view === "boards" ||
         entry.view === "all-tasks" ||
         (entry.view === "board" && entry.board !== null) ||
-        entry.view === "automations" ||
         entry.settings ||
         entry.search) &&
       sameScreen(entry, screen())
@@ -965,7 +945,7 @@ export function createRoute(deps: RouteDeps) {
     clearStrayPage();
     returnFocus = null;
     returnToOverview = false;
-    boardReturnView = "boards";
+    boardReturnView = "chats";
     setView("chats");
     setBoard(null);
     setBoardReveal(null);
@@ -982,7 +962,9 @@ export function createRoute(deps: RouteDeps) {
   function openSettings() {
     noteNavigation();
     clearStrayPage();
-    if (isMobile()) setSettingsSection(null);
+    if (isMobile()) {
+      setSettingsSection(null);
+    }
     setSettingsOpen(true);
     // The phone's history gets the dialog, so its system Back closes it the way
     // its Close button does.
@@ -1011,6 +993,11 @@ export function createRoute(deps: RouteDeps) {
   function openSettingsLink(section: SettingsSection): void {
     noteNavigation();
     const effective = effectiveSettingsSection(section, soloLocal()) ?? section;
+    if (effective === "plugins") {
+      setPluginsTab("discover");
+      setPluginsTargetBot(null);
+      setPluginsReturnBot(null);
+    }
     history.replaceState(withExtras(rootScreen()), "", "/");
     openSettings();
     chooseSettingsSection(effective);
@@ -1149,6 +1136,8 @@ export function createRoute(deps: RouteDeps) {
 
   function finishCloseSettings() {
     setSettingsOpen(false);
+    setPluginsTargetBot(null);
+    setPluginsReturnBot(null);
     // A dialog opened straight from a Settings address owns that address: put
     // the Space root back, so a reload does not reopen the dialog.
     const next: Screen = { ...screen(), settings: false, section: null };
@@ -1181,6 +1170,8 @@ export function createRoute(deps: RouteDeps) {
     // Back never reopens the dialog.
     const fromSettingsAddress = atSettingsAddress();
     setSettingsOpen(false);
+    setPluginsTargetBot(null);
+    setPluginsReturnBot(null);
     if (onStep) {
       if (fromSettingsAddress) history.replaceState(next, "", "/");
       else history.replaceState(next, "");
@@ -1264,7 +1255,9 @@ export function createRoute(deps: RouteDeps) {
   function showPage(page: string) {
     noteNavigation();
     searchReturnFocus = null;
-    if (view() === "plugins") showView("chats");
+    // The shell viewer covers the main area, so a Settings dialog that was
+    // covering it gives way to the Page instead of hiding it behind a modal.
+    if (settingsOpen()) finishCloseSettings();
     if (isMobile()) {
       history.replaceState(
         withExtras({ ...screen(), settings: false, search: false, section: null }),
@@ -1430,12 +1423,17 @@ export function createRoute(deps: RouteDeps) {
     }
   }
 
-  // Chooses the section the dialog shows. The dialog is one step of the
-  // phone's history, so a pane is a state of that step rather than a screen of
-  // its own: choosing one rewrites the step, and the phone's Back closes the
-  // sheet from any pane exactly as its Close control does.
-  function chooseSettingsSection(next: SettingsSection | null) {
+  // Puts a Settings section on screen, opening the dialog first when needed.
+  // The dialog is one step of the phone's history, so a pane is a state of that
+  // step rather than a screen of its own: choosing one rewrites the step, and
+  // the phone's Back closes the sheet from any pane exactly as its Close
+  // control does.
+  function showSettingsSection(next: SettingsSection | null) {
     noteNavigation();
+    if (next !== null && !settingsOpen()) openSettings();
+    if (next === "plugins") {
+      setLibraryOpenings((count) => count + 1);
+    }
     setSettingsSection(next);
     // The step names the pane this choice shows rather than reading the
     // signal back: a signal write inside the press lands with the render, and
@@ -1454,10 +1452,26 @@ export function createRoute(deps: RouteDeps) {
     }
   }
 
+  // Chooses the section from the dialog's own list or another Settings
+  // shortcut. Entering Plugins from the list starts on Discover; a plugin deep
+  // link uses openPluginsTab so it keeps the tab it named.
+  function chooseSettingsSection(next: SettingsSection | null) {
+    if (next === "plugins" && settingsSection() !== "plugins") {
+      setPluginsTab("discover");
+      setPluginsTargetBot(null);
+      setPluginsReturnBot(null);
+    }
+    if (next !== "plugins") {
+      setPluginsTargetBot(null);
+      setPluginsReturnBot(null);
+    }
+    showSettingsSection(next);
+  }
+
   function selectPluginsTab(next: PluginsTab): void {
     noteNavigation();
     setPluginsTab(next);
-    if (isMobile() || screenOf(history.state).view === "plugins") {
+    if (isMobile() || screenOf(history.state).settings) {
       replaceHistoryPreservingExtras({ ...screen(), pluginsTab: next });
     }
   }
@@ -1681,10 +1695,6 @@ export function createRoute(deps: RouteDeps) {
     pluginsReturnBot,
     setView: (next: ShellView) => {
       clearStrayPage();
-      if (next !== "plugins") {
-        setPluginsTargetBot(null);
-        setPluginsReturnBot(null);
-      }
       setView(next);
       noteNavigation();
     },

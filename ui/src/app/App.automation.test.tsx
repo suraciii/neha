@@ -17,12 +17,13 @@ import {
   openBotTab,
   openChat,
   openComputerPanel,
+  openSettingsSurface,
   record,
   rosterRow,
+  settingsSection,
   useView,
   type View,
 } from "@/test/view";
-import { chooseWorkspace, workspaceTrigger } from "@/test/workspace";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -90,7 +91,8 @@ async function openBotAutomations(view: View): Promise<void> {
 }
 
 async function openAutomations(view: View): Promise<HTMLElement> {
-  await chooseWorkspace(view, "Automations");
+  if (!view.baseElement.querySelector("[role=dialog]")) await openSettingsSurface(view);
+  flush(() => fireEvent.click(settingsSection(view, "Automations", "automations")));
   return waitFor(() => element<HTMLElement>(view, ".automations-page"));
 }
 
@@ -165,7 +167,7 @@ describe("Automations previews", () => {
     const manage = await view.findByRole("button", { name: "Manage in Automations" });
     flush(() => fireEvent.click(manage));
     await waitFor(() => expect(element(view, ".automations-page")).toBeTruthy());
-    expect(view.container.querySelector(".computer__schedule")).toBeNull();
+    expect(element(view, '[aria-label="Automations"]')).toBeTruthy();
   });
 
   it("shows a Bot's Automation status in the Bot details preview", async () => {
@@ -213,7 +215,7 @@ describe("Automations previews", () => {
     await openBotAutomations(view);
     flush(() => fireEvent.click(view.getByRole("button", { name: "Manage in Automations" })));
     await waitFor(() => expect(element(view, ".automations-page")).toBeTruthy());
-    expect(view.container.querySelector(".bot-panel")).toBeNull();
+    expect(element(view, '[aria-label="Automations"]')).toBeTruthy();
   });
 
   it("shows the empty state in English and Chinese", async () => {
@@ -478,11 +480,11 @@ describe("Automations page", () => {
     expect(space.automationHistoryReads).toEqual([]);
     flush(() => fireEvent.click(menuAction(row, "History")));
     const history = () =>
-      view.container.querySelector<HTMLElement>("[data-automations-history='sw1']");
+      view.baseElement.querySelector<HTMLElement>("[data-automations-history='sw1']");
     await waitFor(() =>
       expect(history()?.textContent).toContain("The Space cannot complete this request."),
     );
-    expect(view.container.querySelector(".automations-page .banner--error")).toBeNull();
+    expect(view.baseElement.querySelector(".automations-page .banner--error")).toBeNull();
 
     delete space.refuse.automation_history;
     space.automationHistory.sw1 = [automationFiringsOf()];
@@ -711,10 +713,9 @@ describe("Automations page", () => {
     expect(changeRefusal()?.querySelector(".banner__retry")).toBeNull();
   });
 
-  it("replaces the open Chat and clears its roster highlight when Automations opens", async () => {
+  it("opens Automations in Settings over the Chat and returns to it on close", async () => {
     space.automation = [automationsOf()];
     const view = await openChat();
-    const workspace = workspaceTrigger(view);
 
     expect(view.container.querySelector(".chat-pane")).toBeTruthy();
     expect(rosterRow(view, "Scout").classList.contains("is-active")).toBe(true);
@@ -724,16 +725,12 @@ describe("Automations page", () => {
       expect(element(view, ".automations-page").textContent).toContain("Weekly report"),
     );
 
-    expect(view.container.querySelector(".chat-pane")).toBeNull();
-    expect(view.container.querySelector(".select-chat")).toBeNull();
-    expect(workspace.classList.contains("is-active")).toBe(true);
-    expect(workspace.getAttribute("aria-current")).toBe("page");
-    expect(rosterRow(view, "Scout").classList.contains("is-active")).toBe(false);
-
-    flush(() => fireEvent.click(element(view, ".automations-page__back")));
-    await waitFor(() => expect(view.container.querySelector(".automations-page")).toBeNull());
+    expect(element(view, '[aria-label="Automations"]')).toBeTruthy();
     expect(view.container.querySelector(".chat-pane")).toBeTruthy();
-    expect(workspace.classList.contains("is-active")).toBe(false);
+
+    flush(() => fireEvent.click(element(view, ".dialog__close")));
+    await waitFor(() => expect(view.baseElement.querySelector("[role=dialog]")).toBeNull());
+    expect(view.container.querySelector(".chat-pane")).toBeTruthy();
     expect(rosterRow(view, "Scout").classList.contains("is-active")).toBe(true);
   });
 });
