@@ -37,6 +37,7 @@ import { cardSummary } from "@/shared/lib/chat";
 import { type CodingScope, createProcessList } from "@/shared/lib/computers";
 import {
   assignableBots,
+  buildThreadLink,
   cleanTaskTitleText,
   compareWaitingEntries,
   groupThreadRunSignals,
@@ -44,6 +45,7 @@ import {
   inferThreadTaskTitle,
   planPlainGroupReady,
   resolveTaskLiveInfo,
+  spaceExternalOrigin,
   taskBotOwner,
   taskExecutor,
   taskPermissions,
@@ -56,6 +58,7 @@ import { compareSeq } from "@/shared/lib/primitives";
 import Avatar from "@/shared/ui/Avatar";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import CopyLinkFeedback, { createCopyLinkFeedback } from "@/shared/ui/CopyLinkFeedback";
 import DialogShell from "@/shared/ui/DialogShell";
 import IconButton from "@/shared/ui/IconButton";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
@@ -2110,6 +2113,16 @@ export default function ThreadView(props: ThreadViewProps) {
   };
   const [threadMenuOpen, setThreadMenuOpen] = createSignal(false);
   const [threadMenuTrigger, setThreadMenuTrigger] = createSignal<HTMLButtonElement>();
+  const copyLinkFeedback = createCopyLinkFeedback();
+  const copyThreadLink = () => {
+    copyLinkFeedback.copy(buildThreadLink(props.group.id, props.thread, spaceExternalOrigin()));
+  };
+  createEffect(
+    () => [props.group.id, props.thread] as const,
+    () => {
+      copyLinkFeedback.clear();
+    },
+  );
   const taskMenuAvailable = () => {
     const task = boundTask();
     const permissions = boundTaskPermissions();
@@ -2126,18 +2139,8 @@ export default function ThreadView(props: ThreadViewProps) {
       }) >= 1
     );
   };
-  const threadMenuActions = () =>
-    taskMenuAvailable() ||
-    (mobile() && !isArchived() && canArchiveThread()) ||
-    (compact() && canQuickTrackThread()) ||
-    (compact() && isExternalOrigin() && props.onGoToGroup !== undefined) ||
-    coding.hostDirectory().entries.length > 0;
-  createEffect(
-    () => threadMenuActions(),
-    (available) => {
-      if (!available) setThreadMenuOpen(false);
-    },
-  );
+  // The overflow menu always offers Copy link, so its trigger is always present.
+  const threadMenuActions = () => true;
   let handledLocateSeq = 0;
   createEffect(
     () => {
@@ -2712,6 +2715,12 @@ export default function ThreadView(props: ThreadViewProps) {
                       class="thread-task-menu"
                       label={t("chat.more")}
                     >
+                      <MenuItem
+                        icon="link"
+                        label={t("page.link.copy")}
+                        data-thread-action="copy-link"
+                        onSelect={() => copyThreadLink()}
+                      />
                       <Show when={compact() && isExternalOrigin() && props.onGoToGroup}>
                         <MenuItem
                           icon="users"
@@ -2781,6 +2790,7 @@ export default function ThreadView(props: ThreadViewProps) {
                         setTaskActionError(null);
                         setHistoryOpen(true);
                       }}
+                      onCopyLink={() => copyThreadLink()}
                       hasCoding={coding.hostDirectory().entries.length > 0}
                       onCoding={() => coding.openHostDirectory()}
                       extraAction={
@@ -2795,20 +2805,6 @@ export default function ThreadView(props: ThreadViewProps) {
                               },
                             }
                           : undefined
-                      }
-                      extraItems={
-                        <Show when={mobile() && !isArchived() && canArchiveThread()}>
-                          <MenuItem
-                            icon="folder"
-                            label={t("boards.task.archive")}
-                            disabled={archiveBusy()}
-                            data-thread-action="archive"
-                            onSelect={() => {
-                              setThreadMenuOpen(false);
-                              void setThreadArchived(true);
-                            }}
-                          />
-                        </Show>
                       }
                       onClose={() => setThreadMenuOpen(false)}
                       onEdit={(next) => props.onEditTask(next)}
@@ -2838,6 +2834,12 @@ export default function ThreadView(props: ThreadViewProps) {
             </Show>
           </div>
         </header>
+
+        <CopyLinkFeedback
+          controller={copyLinkFeedback}
+          copiedLabel={t("page.link.copied")}
+          class="thread-view__copy-feedback"
+        />
 
         <Show when={!mobile()}>
           <ThreadNotices />

@@ -11,6 +11,7 @@ import type { Account, BoardView, Bot, Commands, TaskState, TaskView } from "@/s
 import { setLocale } from "@/shared/i18n";
 import {
   noTaskFilter,
+  setSpaceExternalOrigin,
   type TaskFilter,
   type TaskLiveInfo,
   type TaskPermissions,
@@ -1249,7 +1250,7 @@ describe("BoardTaskLanes quick menu", () => {
     flush(() => stopCard.dispatchEvent(event));
     expect(event.defaultPrevented).toBe(true);
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    expect(actionIds()).toEqual(["complete", "stop", "open", "edit", "cancel"]);
+    expect(actionIds()).toEqual(["copy-link", "complete", "stop", "open", "edit", "cancel"]);
     expect(document.querySelectorAll('[role="menu"] [role="separator"]')).toHaveLength(2);
     expect(document.querySelector('[data-task-menu-action="set-draft"]')).toBeNull();
     // Choosing Open hands the Task to the dialog and returns focus to the card.
@@ -1276,7 +1277,7 @@ describe("BoardTaskLanes quick menu", () => {
     flush(() => fireEvent.click(reopenTrigger));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
     expect(reopenTrigger.getAttribute("aria-expanded")).toBe("true");
-    expect(actionIds()).toEqual(["reopen", "open", "edit", "archive"]);
+    expect(actionIds()).toEqual(["copy-link", "reopen", "open", "edit", "archive"]);
     expect(document.querySelectorAll('[role="menu"] [role="separator"]')).toHaveLength(1);
     // Pressing the trigger again closes its menu.
     flush(() => fireEvent.click(reopenTrigger));
@@ -1284,21 +1285,27 @@ describe("BoardTaskLanes quick menu", () => {
 
     flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="retry-me"]')!));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    expect(actionIds()).toEqual(["complete", "retry", "open", "edit", "cancel"]);
+    expect(actionIds()).toEqual(["copy-link", "complete", "retry", "open", "edit", "cancel"]);
     expect(document.querySelectorAll('[role="menu"] [role="separator"]')).toHaveLength(2);
     expect(document.querySelector('[data-task-menu-action="retry"]')?.textContent).toBe("Retry");
     expect(document.querySelector('[data-task-menu-action="reopen"]')).toBeNull();
   });
 
-  it("leaves a read-only card's native context menu alone", async () => {
+  it("lets a read-only card copy its link and open it from the same menu", async () => {
+    setSpaceExternalOrigin("https://neha.example");
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
     const rows = [task("read-only", "ready")];
     const { commands } = commandSpy();
     const { view } = renderLanes({ rows, commands, account: readerAccount });
     await waitFor(() =>
       expect(view.container.querySelector('[data-task="read-only"]')).toBeTruthy(),
     );
-    // The card only offers Open, so no `...` trigger and no hijacked menu.
-    expect(view.container.querySelector("[data-task-menu]")).toBeNull();
+    // A readable Task still offers Copy link and Open even without write access.
+    expect(view.container.querySelector("[data-task-menu]")).toBeTruthy();
     const card = view.container.querySelector<HTMLButtonElement>('[data-task="read-only"]')!;
     const event = new MouseEvent("contextmenu", {
       bubbles: true,
@@ -1306,8 +1313,20 @@ describe("BoardTaskLanes quick menu", () => {
       button: 2,
     });
     flush(() => card.dispatchEvent(event));
-    expect(event.defaultPrevented).toBe(false);
-    expect(document.querySelector('[role="menu"]')).toBeNull();
+    expect(event.defaultPrevented).toBe(true);
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    expect(actionIds()).toEqual(["copy-link", "open"]);
+    flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="copy-link"]')!));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(
+        "https://neha.example/?chat=board1&thread=m-read-only",
+      ),
+    );
+    await waitFor(() =>
+      expect(document.querySelector("[data-chat-receipt]")?.textContent).toBe("Link copied"),
+    );
+    Reflect.deleteProperty(navigator, "clipboard");
+    setSpaceExternalOrigin(null);
   });
 
   it("omits the source jump in a Board's own lanes and offers it when the page asks", async () => {
@@ -1337,7 +1356,7 @@ describe("BoardTaskLanes quick menu", () => {
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
     const source = document.querySelector<HTMLButtonElement>('[data-task-menu-action="source"]');
     expect(source?.textContent).toContain("View in its Board");
-    expect(actionIds()).toEqual(["complete", "open", "source", "edit", "cancel"]);
+    expect(actionIds()).toEqual(["copy-link", "complete", "open", "source", "edit", "cancel"]);
     expect(document.querySelectorAll('[role="menu"] [role="separator"]')).toHaveLength(2);
     flush(() => fireEvent.click(source!));
     expect(onOpenSource).toHaveBeenCalledTimes(1);

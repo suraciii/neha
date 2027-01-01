@@ -13,22 +13,31 @@ import type {
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import {
+  buildThreadLink,
   deriveTaskLiveActivity,
   groupThreadRunSignals,
   isActiveTaskState,
   isLiveInfoNotRunning,
+  spaceExternalOrigin,
   type TaskLiveActivity,
   taskStalledAge,
   WAITING_KIND_KEYS,
 } from "@/shared/lib/domain";
 import { localizedFailureCopy } from "@/shared/lib/errors";
 import { dateTimeLabel, dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
-import { createMediaQuery, createNowTicker } from "@/shared/lib/interaction";
+import {
+  createMediaQuery,
+  createNowTicker,
+  isContextMenuKey,
+  shouldYieldToNativeContextMenu,
+} from "@/shared/lib/interaction";
 import Avatar from "@/shared/ui/Avatar";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import CopyLinkFeedback, { createCopyLinkFeedback } from "@/shared/ui/CopyLinkFeedback";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
+import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import Spinner from "@/shared/ui/Spinner";
 import type { ThreadWaiting } from "../model/threadWaiting";
 import {
@@ -126,6 +135,12 @@ interface GroupThreadsProps {
 export default function GroupThreads(props: GroupThreadsProps) {
   const [filter, setFilter] = createSignal<DirectoryFilter>("all");
   const [filterOpen, setFilterOpen] = createSignal(false);
+  const [rowMenu, setRowMenu] = createSignal<{
+    threadId: string;
+    anchor: HTMLElement;
+    point: { x: number; y: number } | null;
+  } | null>(null);
+  const copyLinkFeedback = createCopyLinkFeedback();
   const groupPhone = createMediaQuery("(max-width: 900px)");
   const now = createNowTicker();
   let bodyEl: HTMLDivElement | undefined;
@@ -140,11 +155,25 @@ export default function GroupThreads(props: GroupThreadsProps) {
       if (previous === undefined || id === previous) return;
       setFilter("all");
       setFilterOpen(false);
+      setRowMenu(null);
+      copyLinkFeedback.clear();
       openOrder = [];
       savedScrollTop = 0;
       if (bodyEl) bodyEl.scrollTop = 0;
     },
   );
+
+  function openRowMenu(
+    threadId: string,
+    anchor: HTMLElement,
+    point: { x: number; y: number } | null,
+  ): void {
+    setRowMenu({ threadId, anchor, point });
+  }
+
+  function copyRowLink(threadId: string): void {
+    copyLinkFeedback.copy(buildThreadLink(props.group.id, threadId, spaceExternalOrigin()));
+  }
 
   createEffect(
     () => filter(),
@@ -876,6 +905,21 @@ export default function GroupThreads(props: GroupThreadsProps) {
             rememberOpen();
             props.onOpen(id());
           }}
+          onContextMenu={(event) => {
+            if (groupPhone()) return;
+            if (shouldYieldToNativeContextMenu(event)) return;
+            event.preventDefault();
+            openRowMenu(id(), event.currentTarget, {
+              x: event.clientX,
+              y: event.clientY,
+            });
+          }}
+          onKeyDown={(event) => {
+            if (groupPhone()) return;
+            if (!isContextMenuKey(event)) return;
+            event.preventDefault();
+            openRowMenu(id(), event.currentTarget, null);
+          }}
         >
           <Show when={groupPhone()} fallback={legacyBody()}>
             {phoneBody()}
@@ -891,6 +935,33 @@ export default function GroupThreads(props: GroupThreadsProps) {
       tabindex="-1"
       aria-label={t("group.threads.title", { name: props.group.name })}
     >
+      <CopyLinkFeedback
+        controller={copyLinkFeedback}
+        copiedLabel={t("page.link.copied")}
+        class="group-threads__copy-feedback"
+      />
+      <Show keyed when={rowMenu()}>
+        {(menu) => (
+          <MenuPanel
+            open={true}
+            anchor={menu.anchor}
+            point={menu.point}
+            label={t("chat.more")}
+            align="start"
+            minWidth={160}
+            maxWidth={240}
+            class="group-threads__row-menu"
+            onClose={() => setRowMenu(null)}
+          >
+            <MenuItem
+              icon="link"
+              label={t("page.link.copy")}
+              data-thread-action="copy-link"
+              onSelect={() => copyRowLink(menu.threadId)}
+            />
+          </MenuPanel>
+        )}
+      </Show>
       <Show when={props.loaded}>
         <Show
           when={groupPhone()}

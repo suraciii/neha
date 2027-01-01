@@ -1,0 +1,40 @@
+@layer primitives {
+  .copy-link-feedback {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-1);
+  }
+
+  /* A quiet single-line receipt: no capsule, no shadow, no timer. */
+  .copy-link-feedback__receipt {
+    display: flex;
+    justify-content: center;
+    padding: var(--sp-2) var(--sp-3) 0;
+  }
+
+  .copy-link-feedback__receipt-text {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+
+  /* The persistent failure Banner stays in the document flow below the host's
+     header instead of floating over content. */
+  .copy-link-feedback__banner {
+    width: min(100% - 32px, 720px);
+    max-width: calc(100% - 2 * var(--sp-4));
+    margin: var(--sp-2) auto 0;
+  }
+
+  @media (max-width: 900px) {
+    .copy-link-feedback__banner .banner__dismiss,
+    .copy-link-feedback__banner .banner__retry {
+      min-width: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
+    }
+  }
+}
