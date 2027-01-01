@@ -106,6 +106,8 @@ export interface RecordFeedDeps {
   onResumed?: () => void;
   /** Reads this User's notification mutes. */
   loadMutes(): Promise<void>;
+  /** Drops the previous connection's unmuted admissions before new state lands. */
+  invalidateMutes?: () => void;
   /** Reads this User's persisted read watermarks and direct-unread projections. */
   loadReadState?: () => Promise<void>;
   /** Starts the presence reporter. */
@@ -169,6 +171,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     markAllGapped,
     onResumed,
     loadMutes,
+    invalidateMutes,
     loadReadState,
     startPresence,
     setAutomationsSupported,
@@ -434,6 +437,13 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
           // instead of reading the whole record.
           onSnapshot: (events, cursor, resumed) => {
             if (hiddenSince !== null) reconnectedWhileHidden = true;
+            const wasInitialHandled = initialSnapshotHandled;
+            const isInitialWorkspaceSnapshot =
+              !wasInitialHandled && (workspaceLoading || workspaceRead);
+            // Any snapshot after the first, a resumed snapshot, or a gap
+            // snapshot starts a new mute-confirmation generation before its
+            // events and the calibration that follows are applied.
+            if (wasInitialHandled || resumed) invalidateMutes?.();
             const page = events ?? [];
             if (resumed) {
               let applied: string | null = null;
@@ -464,9 +474,6 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
               }
               saveCursor(cursor);
             }
-            const wasInitialHandled = initialSnapshotHandled;
-            const isInitialWorkspaceSnapshot =
-              !wasInitialHandled && (workspaceLoading || workspaceRead);
             initialSnapshotHandled = true;
             queueCalibrate(isInitialWorkspaceSnapshot);
             if (clearSyncError) clearSyncError();
@@ -497,7 +504,10 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
             if (clearSyncError) clearSyncError();
             else updateShell({ syncError: false });
           },
-          onCursorExpired: clearCursor,
+          onCursorExpired: () => {
+            invalidateMutes?.();
+            clearCursor();
+          },
           onError: (reason) => {
             initialSnapshotHandled = true;
             updateShell({ error: reason, syncError: true });

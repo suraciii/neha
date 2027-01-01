@@ -6,7 +6,6 @@ import type { Accessor } from "solid-js";
 import { createMemo } from "solid-js";
 import {
   type Account,
-  type AttentionConversationKind,
   type AttentionEntry,
   type BoardView,
   type Chat,
@@ -27,8 +26,11 @@ import { t } from "@/shared/i18n";
 import { approvalConversation, isAudienceApproval, isWaitingApproval } from "@/shared/lib/chat";
 import {
   type AttentionMuteLookup,
+  attentionEntryBotId,
+  attentionEntryConversationId,
   attentionScopeMuteState,
   type GroupWaiting,
+  resolveAttentionScope,
   summonKindLabel,
   groupWaitingForMe as waitingForGroup,
   waitingKindActionLabel,
@@ -533,7 +535,7 @@ export function createChatSelectors({
   // four-level mute table the push layer uses. The Space already applies
   // visibility and dismissal. Retryable failed Task outcomes stay out.
   const unmutedWaiting = createMemo<{
-    count: number;
+    trustedCount: number;
     entries: AttentionEntry[];
     previewableEntries: AttentionEntry[];
     summons: SummonAttentionItem[];
@@ -543,7 +545,7 @@ export function createChatSelectors({
   }>(() => {
     if (muted?.({ kind: "space" }) === "muted") {
       return {
-        count: 0,
+        trustedCount: 0,
         entries: [],
         previewableEntries: [],
         summons: [],
@@ -562,29 +564,32 @@ export function createChatSelectors({
     const entries: AttentionEntry[] = [];
     const previewableEntries: AttentionEntry[] = [];
     const localBoards = () => boards?.() ?? [];
+    const scopeLists = {
+      groups: chatState.groups,
+      chats: chatState.chats,
+      boards: localBoards(),
+    };
+    let trustedCount = 0;
     for (const entry of attentionEntries()) {
       const id = attentionId(entry);
       if (seen.has(id)) continue;
       seen.add(id);
       const raw = rawItems.get(id);
-      const conversationId =
-        raw?.conversation ?? entry.conversationId ?? entry.conversation?.id ?? null;
-      const localKind: AttentionConversationKind | null =
-        conversationId === null
-          ? null
-          : chatState.groups.some((group) => group.id === conversationId)
-            ? "group"
-            : chatState.chats.some((chat) => chat.id === conversationId)
-              ? "chat"
-              : localBoards().some((board) => board.board === conversationId)
-                ? "board"
-                : null;
-      const conversationKind = raw?.conversation_kind ?? localKind;
-      const botId = raw?.bot ?? entry.bot ?? null;
-      const mute = attentionScopeMuteState(muted, { conversationId, conversationKind, botId });
+      const scope = resolveAttentionScope(
+        {
+          raw,
+          conversationId: attentionEntryConversationId(entry),
+          botId: attentionEntryBotId(entry),
+        },
+        scopeLists,
+      );
+      const mute = attentionScopeMuteState(muted, scope);
       if (mute === "muted") continue;
       entries.push(entry);
-      if (mute === "unmuted" && conversationKind !== null) previewableEntries.push(entry);
+      if (mute === "unmuted") {
+        trustedCount += 1;
+        if (scope.conversationKind !== null) previewableEntries.push(entry);
+      }
     }
     const summons: SummonAttentionItem[] = [];
     const previewableSummons: SummonAttentionItem[] = [];
@@ -592,14 +597,25 @@ export function createChatSelectors({
       const id = `summon:${item.summon}`;
       if (seen.has(id)) continue;
       seen.add(id);
-      const mute = attentionScopeMuteState(muted, {
-        conversationId: item.conversation,
-        conversationKind: item.conversation_kind,
-        botId: item.bot,
-      });
+      const mute = attentionScopeMuteState(
+        muted,
+        resolveAttentionScope(
+          {
+            raw: {
+              conversation: item.conversation,
+              conversation_kind: item.conversation_kind,
+              bot: item.bot,
+            },
+          },
+          scopeLists,
+        ),
+      );
       if (mute === "muted") continue;
       summons.push(item);
-      if (mute === "unmuted") previewableSummons.push(item);
+      if (mute === "unmuted") {
+        trustedCount += 1;
+        previewableSummons.push(item);
+      }
     }
     const taskRequests: TaskRequestAttentionItem[] = [];
     const previewableTaskRequests: TaskRequestAttentionItem[] = [];
@@ -607,17 +623,28 @@ export function createChatSelectors({
       const id = `task:${item.task}`;
       if (seen.has(id)) continue;
       seen.add(id);
-      const mute = attentionScopeMuteState(muted, {
-        conversationId: item.board,
-        conversationKind: item.conversation_kind,
-        botId: item.bot ?? null,
-      });
+      const mute = attentionScopeMuteState(
+        muted,
+        resolveAttentionScope(
+          {
+            raw: {
+              conversation: item.board,
+              conversation_kind: item.conversation_kind,
+              bot: item.bot ?? null,
+            },
+          },
+          scopeLists,
+        ),
+      );
       if (mute === "muted") continue;
       taskRequests.push(item);
-      if (mute === "unmuted") previewableTaskRequests.push(item);
+      if (mute === "unmuted") {
+        trustedCount += 1;
+        previewableTaskRequests.push(item);
+      }
     }
     return {
-      count: entries.length + summons.length + taskRequests.length,
+      trustedCount,
       entries,
       previewableEntries,
       summons,
@@ -640,7 +667,11 @@ export function createChatSelectors({
     // and fall back to the local projection above.
     const authoritative = chatState.attentionWaitingRequests;
     if (typeof authoritative === "number") return authoritative;
-    return unmutedWaiting().count;
+    // Without an explicit authoritative count (an older Space, or a modern
+    // zero answer before its field support is known) only locally confirmed
+    // unmuted requests are a definite wait. An unconfirmed scope cannot fill
+    // the first-opening threshold or be reported as a total.
+    return unmutedWaiting().trustedCount;
   });
 
   // The digest card uses the same unmuted count and the same filtered items

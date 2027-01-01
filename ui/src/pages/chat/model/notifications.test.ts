@@ -87,6 +87,81 @@ describe("notification mute restoration", () => {
     expect(mutes.muted({ kind: "space" })).toBe(false);
   });
 
+  it("drops old unmuted admissions on invalidate while keeping known mutes", async () => {
+    let fail = false;
+    const mutes = harness(async () => {
+      if (fail) throw new Error("notification_list unavailable");
+      return { mutes: [] };
+    });
+    const group = { kind: "group", group: "g1" } as const;
+    const bot = { kind: "bot", bot: "b1" } as const;
+
+    await mutes.loadMutes();
+    expect(mutes.muteState(group)).toBe("unmuted");
+    expect(mutes.muteState(bot)).toBe("unmuted");
+    mutes.applyEvent(mutedEvent(group, true));
+
+    // A reconnect invalidates the old empty-table proof: the known mute stays,
+    // but the old unmuted scope is unconfirmed until the new generation
+    // confirms it.
+    mutes.invalidate();
+    expect(mutes.muteState(group)).toBe("muted");
+    expect(mutes.muteState(bot)).toBe("unknown");
+
+    // A failed read keeps the new generation unconfirmed; a fresh event
+    // confirms only its own scope.
+    fail = true;
+    await mutes.loadMutes();
+    expect(mutes.muteState(bot)).toBe("unknown");
+    mutes.applyEvent(mutedEvent(bot, false));
+    expect(mutes.muteState(bot)).toBe("unmuted");
+    expect(mutes.muteState(group)).toBe("muted");
+
+    // A later successful empty list confirms every scope in the new
+    // generation, while the known mute remains muted.
+    fail = false;
+    await mutes.loadMutes();
+    expect(mutes.muteState(bot)).toBe("unmuted");
+    expect(mutes.muteState(group)).toBe("unmuted");
+  });
+
+  it("ignores an old-generation list and lets fresh events survive a stale list", async () => {
+    const answers: ((list: NotificationList) => void)[] = [];
+    const mutes = harness(
+      () =>
+        new Promise<NotificationList>((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    const group = { kind: "group", group: "g1" } as const;
+    const bot = { kind: "bot", bot: "b1" } as const;
+
+    const oldLoad = mutes.loadMutes();
+    mutes.invalidate();
+    const newLoad = mutes.loadMutes();
+    expect(answers).toHaveLength(2);
+
+    // The previous generation's answer arrives late: it must not confirm the
+    // new generation.
+    answers[0]!({ mutes: [] });
+    await oldLoad;
+    expect(mutes.muteState(group)).toBe("unknown");
+    expect(mutes.muteState(bot)).toBe("unknown");
+
+    // A fresh event in the new generation confirms its scope and must not be
+    // rolled back by the list that was already in flight.
+    mutes.applyEvent(mutedEvent(bot, false));
+    answers[1]!({
+      mutes: [
+        { scope: group, muted: true },
+        { scope: bot, muted: true },
+      ],
+    });
+    await newLoad;
+    expect(mutes.muteState(group)).toBe("muted");
+    expect(mutes.muteState(bot)).toBe("unmuted");
+  });
+
   it("merges listed mutes and clears scopes the server omitted", async () => {
     const kept = { kind: "bot", bot: "b1" } as const;
     const stale = { kind: "bot", bot: "b2" } as const;

@@ -19,11 +19,15 @@ import type {
 import { isGroup } from "@/shared/api";
 import {
   type AttentionMuteLookup,
+  type AttentionMuteScope,
   type AttentionMuteState,
+  attentionEntryBotId,
+  attentionEntryConversationId,
   attentionId,
   attentionScopeMuteState,
   isSoloOwnerBoard,
   isSoloOwnerContainer,
+  resolveAttentionScope,
 } from "@/shared/lib/domain";
 import { readQuestionInput } from "@/widgets/answer-cards";
 
@@ -201,21 +205,12 @@ function threadOfEntry(
   return null;
 }
 
-function muteStateOf(
-  input: TriageQueueInput,
-  conversationId: string | null,
-  conversationKind: AttentionConversationKind | null,
-  botId: string | null,
-): AttentionMuteState {
+function muteStateOf(input: TriageQueueInput, scope: AttentionMuteScope): AttentionMuteState {
   const muted = input.notificationMuted;
   const lookup: AttentionMuteLookup | undefined =
     input.notificationMuteState ??
     (muted === undefined ? undefined : (scope) => (muted(scope) ? "muted" : "unmuted"));
-  return attentionScopeMuteState(lookup, {
-    conversationId,
-    conversationKind,
-    botId,
-  });
+  return attentionScopeMuteState(lookup, scope);
 }
 
 function suppressionKey(
@@ -244,35 +239,6 @@ function conversationKindOf(
     return isGroup(entry.conversation) ? "group" : "chat";
   }
   return "chat";
-}
-
-function entryConversationId(entry: AttentionEntry): string {
-  return (
-    entry.conversationId ??
-    entry.conversation?.id ??
-    (entry.kind === "approval"
-      ? "conversation" in entry.approval
-        ? entry.approval.conversation
-        : entry.approval.chat
-      : entry.kind === "question"
-        ? entry.question.chat
-        : entry.kind === "credential"
-          ? entry.request.chat
-          : "")
-  );
-}
-
-function entryBotId(entry: AttentionEntry): string | null {
-  return (
-    entry.bot ??
-    (entry.kind === "approval"
-      ? entry.approval.bot
-      : entry.kind === "question"
-        ? entry.question.bot
-        : entry.kind === "credential"
-          ? entry.request.bot
-          : null)
-  );
 }
 
 function conversationNameOf(
@@ -383,13 +349,21 @@ export function buildTriageItems(input: TriageQueueInput): TriageItem[] {
     const key = attentionId(entry);
     if (seen.has(key)) continue;
     const meta = raw.get(key);
-    const conversationId = entryConversationId(entry);
-    if (conversationId === "") continue;
-    const scopeKind = meta?.conversation_kind ?? confirmedKindOf(conversationId, input);
+    const scope = resolveAttentionScope(
+      {
+        raw: meta,
+        conversationId: attentionEntryConversationId(entry),
+        botId: attentionEntryBotId(entry),
+      },
+      input,
+    );
+    const conversationId = scope.conversationId;
+    if (conversationId === null) continue;
+    const scopeKind = scope.conversationKind;
     const conversationKind = scopeKind ?? conversationKindOf(conversationId, entry, input);
     const threadId = threadOfEntry(entry, conversationId, conversationKind, input);
-    const botId = entryBotId(entry);
-    if (muteStateOf(input, conversationId, scopeKind, botId) !== "unmuted") continue;
+    const botId = scope.botId;
+    if (muteStateOf(input, scope) !== "unmuted") continue;
     seen.add(key);
     hardContainers.add(suppressionKey(conversationId, threadId, botId));
     const conversationName = conversationNameOf(conversationId, conversationKind, input);
@@ -428,10 +402,20 @@ export function buildTriageItems(input: TriageQueueInput): TriageItem[] {
   for (const summon of input.summons ?? []) {
     const key = `summon:${summon.summon}`;
     if (seen.has(key)) continue;
-    const conversationId = summon.conversation;
-    const conversationKind = summon.conversation_kind;
+    const scope = resolveAttentionScope(
+      {
+        raw: {
+          conversation: summon.conversation,
+          conversation_kind: summon.conversation_kind,
+          bot: summon.bot,
+        },
+      },
+      input,
+    );
+    const conversationId = scope.conversationId ?? summon.conversation;
+    const conversationKind = scope.conversationKind ?? summon.conversation_kind;
     const threadId = summon.thread ?? null;
-    if (muteStateOf(input, conversationId, conversationKind ?? null, summon.bot) !== "unmuted") {
+    if (muteStateOf(input, scope) !== "unmuted") {
       continue;
     }
     const containerKey = `${conversationId}\u0000${threadId ?? ""}`;
@@ -476,11 +460,21 @@ export function buildTriageItems(input: TriageQueueInput): TriageItem[] {
     const key = `task:${request.task}`;
     if (seen.has(key)) continue;
     if (coveredTasks.has(request.task)) continue;
-    const conversationId = request.board;
-    const conversationKind = request.conversation_kind;
+    const scope = resolveAttentionScope(
+      {
+        raw: {
+          conversation: request.board,
+          conversation_kind: request.conversation_kind,
+          bot: request.bot ?? null,
+        },
+      },
+      input,
+    );
+    const conversationId = scope.conversationId ?? request.board;
+    const conversationKind = scope.conversationKind ?? request.conversation_kind;
     const threadId = request.thread;
-    const botId = request.bot ?? null;
-    if (muteStateOf(input, conversationId, conversationKind ?? null, botId) !== "unmuted") {
+    const botId = scope.botId;
+    if (muteStateOf(input, scope) !== "unmuted") {
       continue;
     }
     const containerKey = `${conversationId}\u0000${threadId}`;
@@ -528,11 +522,17 @@ export function unconfirmedAttentionCount(input: TriageQueueInput): number {
   for (const entry of input.entries) {
     const key = attentionId(entry);
     if (seen.has(key)) continue;
-    const conversationId = entryConversationId(entry);
-    if (conversationId === "") continue;
     const meta = raw.get(key);
-    const scopeKind = meta?.conversation_kind ?? confirmedKindOf(conversationId, input);
-    const state = muteStateOf(input, conversationId, scopeKind, entryBotId(entry));
+    const scope = resolveAttentionScope(
+      {
+        raw: meta,
+        conversationId: attentionEntryConversationId(entry),
+        botId: attentionEntryBotId(entry),
+      },
+      input,
+    );
+    if (scope.conversationId === null) continue;
+    const state = muteStateOf(input, scope);
     if (state === "muted") continue;
     seen.add(key);
     if (state === "unknown") count += 1;
@@ -542,9 +542,16 @@ export function unconfirmedAttentionCount(input: TriageQueueInput): number {
     if (seen.has(key)) continue;
     const state = muteStateOf(
       input,
-      summon.conversation,
-      summon.conversation_kind ?? null,
-      summon.bot,
+      resolveAttentionScope(
+        {
+          raw: {
+            conversation: summon.conversation,
+            conversation_kind: summon.conversation_kind,
+            bot: summon.bot,
+          },
+        },
+        input,
+      ),
     );
     if (state === "muted") continue;
     seen.add(key);
@@ -555,9 +562,16 @@ export function unconfirmedAttentionCount(input: TriageQueueInput): number {
     if (seen.has(key)) continue;
     const state = muteStateOf(
       input,
-      request.board,
-      request.conversation_kind ?? null,
-      request.bot ?? null,
+      resolveAttentionScope(
+        {
+          raw: {
+            conversation: request.board,
+            conversation_kind: request.conversation_kind,
+            bot: request.bot ?? null,
+          },
+        },
+        input,
+      ),
     );
     if (state === "muted") continue;
     seen.add(key);

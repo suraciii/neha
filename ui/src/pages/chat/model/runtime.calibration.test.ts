@@ -117,12 +117,19 @@ function runtimeWith(
   } = {},
 ) {
   let handlers = {} as SubscriptionHandlers;
+  const connectionListeners = new Set<(connected: boolean) => void>();
   const commands = {
     command,
     subscribe: vi.fn(async (value: SubscriptionHandlers) => {
       handlers = value;
     }),
     supportsAutomations: () => true,
+    addConnectionListener: vi.fn((listener: (connected: boolean) => void) => {
+      connectionListeners.add(listener);
+      return () => {
+        connectionListeners.delete(listener);
+      };
+    }),
   } as unknown as Commands;
   const [chatState, setChatState] = createStore(emptyChatState());
   const setBoardContentEvents = options.setBoardContentEvents ?? vi.fn();
@@ -171,7 +178,16 @@ function runtimeWith(
     };
   });
   disposers.push(dispose);
-  return { value, chatState, setChatState, handlers: () => handlers, setBoardContentEvents };
+  return {
+    value,
+    chatState,
+    setChatState,
+    handlers: () => handlers,
+    setBoardContentEvents,
+    connection: (connected: boolean) => {
+      for (const listener of [...connectionListeners]) listener(connected);
+    },
+  };
 }
 
 /// The commands every runtime start reads before calibration.
@@ -1986,7 +2002,7 @@ describe("calibration", () => {
     expect(value.threadCache.getGroup("g1")).toBeUndefined();
     expect(value.threadCache.getThread("board1", "t1")).toBeDefined();
   });
-  it("distinguishes an older Space's omitted waiting count from a new Space's omitted zero", async () => {
+  it("distinguishes an older Space's omitted waiting count from a modern omitted zero once capability is known", async () => {
     const response: AttentionListResult = { items: [] };
     const legacyCommand = vi.fn(async (name: string) => {
       const base = baseCommands(name);
@@ -2003,7 +2019,11 @@ describe("calibration", () => {
     expect(legacy.chatState.attentionWaitingRequests).toBeNull();
     expect(legacy.chatState.attentionWaitingRequestsSupported).toBe(false);
 
-    let modernResponse: AttentionListResult = { items: [], summons: [] };
+    // A modern Space advertises its count when it is non-zero (or sends a
+    // non-empty summons/task list); the real serde omits a zero count and
+    // empty lists, so only that observed capability can read a later omission
+    // as zero.
+    let modernResponse: AttentionListResult = { items: [], waiting_requests: 1 };
     const modernCommand = vi.fn(async (name: string) => {
       const base = baseCommands(name);
       if (base !== undefined) return base;
@@ -2016,13 +2036,153 @@ describe("calibration", () => {
     await modern.value.startFollowing();
     modern.handlers().onSnapshot?.([], "1", false);
     await settle(() => expect(modern.chatState.attentionLoaded).toBe(true));
-    expect(modern.chatState.attentionWaitingRequests).toBe(0);
+    expect(modern.chatState.attentionWaitingRequests).toBe(1);
     expect(modern.chatState.attentionWaitingRequestsSupported).toBe(true);
 
     modernResponse = { items: [] };
     modern.handlers().onEvent?.(event("neha.summon.dismissed", { summon: "s1", user: "u1" }, "5"));
     await settle(() => expect(modern.chatState.attentionWaitingRequests).toBe(0));
     expect(modern.chatState.attentionWaitingRequestsSupported).toBe(true);
+  });
+
+  it("counts only confirmed unmuted local waits when the Space omits waiting_requests", async () => {
+    const mutedItem = (id: string, run: string, message: string, text: string) =>
+      ({
+        ...chatQuestionItemFor(id, run, message),
+        conversation: "g1",
+        conversation_kind: "group",
+        summary: text,
+        question: {
+          ...(chatQuestionItemFor(id, run, message).question as Record<string, unknown>),
+          chat: "g1",
+          input: { text },
+        },
+      }) as AttentionItem;
+    const liveItem = (() => {
+      const base = chatQuestionItemFor("q-live", "r-live", "m-live");
+      return {
+        ...base,
+        summary: "Live question",
+        question: {
+          ...(base.question as Record<string, unknown>),
+          input: { text: "Live question" },
+        },
+      } as AttentionItem;
+    })();
+    const mutedOne = mutedItem("q-muted-1", "r-m1", "m-m1", "Muted question one");
+    const mutedTwo = mutedItem("q-muted-2", "r-m2", "m-m2", "Muted question two");
+
+    let attention: AttentionListResult = { items: [mutedOne, mutedTwo, liveItem] };
+    let mutesFail = true;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        if (mutesFail) throw new Error("notification_list unavailable");
+        return { mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }] };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") return attention;
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+
+    // No explicit count and no mute confirmation: unconfirmed candidates are
+    // not a definite wait and are not previewed.
+    expect(chatState.attentionWaitingRequests).toBeNull();
+    expect(value.digestWaiting()).toBe(0);
+    expect(value.digestWaitingPreviews()).toEqual([]);
+
+    // A successful table confirms the Group mute; only the live Chat wait
+    // counts and previews.
+    mutesFail = false;
+    await value.loadMutes();
+    await settle(() => expect(value.digestWaiting()).toBe(1));
+    expect(value.digestWaitingPreviews()).toEqual(["Live question"]);
+
+    // Modern zero omission: every waiting item is muted and the Space omits
+    // the zero count and empty lists. It stays zero before and after the
+    // table confirms the mute.
+    attention = { items: [mutedOne, mutedTwo] };
+    await value.recordHooks.calibrate();
+    await settle(() => expect(value.digestWaiting()).toBe(0));
+    expect(value.digestWaitingPreviews()).toEqual([]);
+
+    // Contrast: an explicit authoritative count is used as-is even while the
+    // mute table is unconfirmed, while previews still wait for confirmation.
+    const explicitCommand = vi.fn(async (name: string) => {
+      if (name === "notification_list") throw new Error("notification_list unavailable");
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") return { items: [liveItem], waiting_requests: 1 };
+      throw new Error(`unexpected command ${name}`);
+    });
+    const explicit = runtimeWith(explicitCommand);
+    await explicit.value.startFollowing();
+    explicit.handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(explicit.chatState.attentionLoaded).toBe(true));
+    expect(explicit.value.digestWaiting()).toBe(1);
+    expect(explicit.value.digestWaitingPreviews()).toEqual([]);
+  });
+
+  it("invalidates unmuted previews when the connection drops and restores them after a fresh read", async () => {
+    const groupMuted = {
+      ...chatQuestionItemFor("q-muted", "r-muted", "m-muted"),
+      conversation: "g1",
+      conversation_kind: "group",
+      summary: "Muted question",
+      question: {
+        ...(chatQuestionItemFor("q-muted", "r-muted", "m-muted").question as Record<
+          string,
+          unknown
+        >),
+        chat: "g1",
+        input: { text: "Muted question" },
+      },
+    } as AttentionItem;
+    const liveBase = chatQuestionItemFor("q-live", "r-live", "m-live");
+    const live = {
+      ...liveBase,
+      summary: "Live question",
+      question: {
+        ...(liveBase.question as Record<string, unknown>),
+        input: { text: "Live question" },
+      },
+    } as AttentionItem;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        return { mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }] };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        return { items: [groupMuted, live], waiting_requests: 1 } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers, connection } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Live question"]));
+
+    // A dropped connection retires the old unmuted admission; the explicit
+    // authoritative count remains, previews stay hidden until a fresh read.
+    connection(false);
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual([]));
+    expect(value.digestWaiting()).toBe(1);
+
+    connection(true);
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Live question"]));
+    expect(value.digestWaiting()).toBe(1);
   });
 });
 

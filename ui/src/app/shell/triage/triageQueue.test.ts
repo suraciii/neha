@@ -563,6 +563,46 @@ describe("the triage queue model", () => {
     ).toBe(1);
   });
 
+  it("resolves the raw item's conversation and bot over mismatched entry fields", () => {
+    const entries = [questionEntry("q1", "h1")];
+    const attentionItems = [
+      {
+        id: "q1",
+        kind: "question",
+        conversation: "g1",
+        conversation_kind: "group",
+        bot: "b2",
+        run: "r-q1",
+        created_at: new Date(BASE).toISOString(),
+        waiting_on: "u1",
+        summary: "Which environment?",
+      } as unknown as AttentionItem,
+    ];
+    const input = {
+      entries,
+      attentionItems,
+      chats: [chat("h1")],
+      groups: [group("g1", "Launch")],
+      bots: [bot("b1", "Scout"), bot("b2", "Builder")],
+    };
+    const mutedGroup = buildTriageItems({
+      ...input,
+      notificationMuteState: (scope) =>
+        scope.kind === "group" && scope.group === "g1" ? "muted" : "unmuted",
+    });
+    expect(mutedGroup.map((known) => known.key)).toEqual([]);
+    const mutedBot = buildTriageItems({
+      ...input,
+      notificationMuteState: (scope) =>
+        scope.kind === "bot" && scope.bot === "b2" ? "muted" : "unmuted",
+    });
+    expect(mutedBot.map((known) => known.key)).toEqual([]);
+    const open = buildTriageItems({ ...input, notificationMuteState: () => "unmuted" });
+    expect(open.map((known) => known.key)).toEqual(["q1"]);
+    expect(open[0]?.conversationId).toBe("g1");
+    expect(open[0]?.botId).toBe("b2");
+  });
+
   it("does not let a suppressed summon swallow another topic's Task or duplicate a topic", () => {
     const groups = [group("g1", "Launch")];
     const bots = [bot("b1", "Scout"), bot("b2", "Builder")];

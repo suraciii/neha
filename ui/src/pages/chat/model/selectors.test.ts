@@ -800,7 +800,72 @@ describe("chat selectors", () => {
     );
   });
 
-  it("falls back to the local count on an older Space without guessing an unconfirmed scope", () => {
+  it("uses the raw attention item's conversation and bot over mismatched entry fields", () => {
+    const [muted, setMuted] = createSignal<ReadonlySet<string>>(new Set(["group:g1"]));
+    const lookup = (scope: Parameters<AttentionMuteLookup>[0]) => {
+      const current = muted();
+      const key =
+        scope.kind === "space"
+          ? "space"
+          : scope.kind === "group"
+            ? `group:${scope.group}`
+            : scope.kind === "board"
+              ? `board:${scope.board}`
+              : `bot:${scope.bot}`;
+      return current.has(key) ? "muted" : "unmuted";
+    };
+    inRoot(
+      () =>
+        setup(
+          {
+            chats: [chat("h1")],
+            groups: [group("g1")],
+            questions: {
+              q1: question("q1", { chat: "h1", bot: "b1", input: { text: "Raw scope" } }),
+            },
+            attention: {
+              questions: { q1: "h1" },
+              approvals: {},
+              requests: {},
+              takeovers: {},
+            },
+            attentionItems: [
+              {
+                id: "q1",
+                kind: "question",
+                conversation: "g1",
+                conversation_kind: "group",
+                bot: "b2",
+                run: "r1",
+                created_at: at,
+                waiting_on: "u1",
+                summary: "Raw scope",
+              } as AttentionItem,
+            ],
+          },
+          {},
+          {},
+          lookup,
+        ),
+      ({ selectors }) => {
+        // The raw item names Group g1 while the entry says Chat h1; the raw
+        // conversation scope wins, so the Group mute hides it.
+        expect(selectors.digestWaiting()).toBe(0);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+        // The raw Bot b2 wins over the entry's b1.
+        setMuted(new Set(["bot:b2"]));
+        flush();
+        expect(selectors.digestWaiting()).toBe(0);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+        setMuted(new Set<string>());
+        flush();
+        expect(selectors.digestWaiting()).toBe(1);
+        expect(selectors.digestWaitingPreviews()).toEqual(["Raw scope"]);
+      },
+    );
+  });
+
+  it("does not count or preview an unconfirmed scope on an older Space without an authoritative count", () => {
     const [muted, setMuted] = createSignal<ReadonlySet<string>>(new Set(["board:unknown"]));
     inRoot(
       () =>
@@ -832,11 +897,11 @@ describe("chat selectors", () => {
           },
         ),
       ({ selectors }) => {
-        // No raw item and no local list confirm the container kind: the
-        // authoritative waiting count is absent, so the local count still
-        // falls back, but the preview is omitted rather than guessing that the
-        // unknown container is a muted Board.
-        expect(selectors.digestWaiting()).toBe(1);
+        // No raw item, no local list, and no explicit waiting_requests: the
+        // container kind is unconfirmed, so the candidate is not a definite
+        // wait and stays out of the count and previews rather than guessing
+        // that the unknown container is a muted Board.
+        expect(selectors.digestWaiting()).toBe(0);
         expect(selectors.digestWaitingPreviews()).toEqual([]);
         setMuted(new Set(["bot:b1"]));
         flush();

@@ -764,6 +764,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   };
   const removeConnectionListener = commands.addConnectionListener?.((connected) => {
     presence.connectionChanged(connected);
+    if (!connected) notifications.invalidate();
     if (connected && mutesLoaded()) {
       void Promise.all([notifications.loadMutes(), loadReadState()]);
     }
@@ -2770,6 +2771,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       threadCache.markAllGapped();
     },
     loadMutes: () => notifications.loadMutes(),
+    invalidateMutes: () => notifications.invalidate(),
     loadReadState,
     startPresence: () => {
       presence.start();

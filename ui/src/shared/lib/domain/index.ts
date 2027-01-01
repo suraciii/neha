@@ -8,12 +8,17 @@ export {
   type AttentionMuteLookup,
   type AttentionMuteScope,
   type AttentionMuteState,
+  type AttentionScopeLists,
+  type AttentionScopeSource,
   type AttentionSheetTarget,
+  attentionEntryBotId,
+  attentionEntryConversationId,
   attentionScopeMuteState,
   EMPTY_ATTENTION_GROUPS,
   type OutcomeDeliverable,
   outcomeDeliverables,
   projectAttentionGroups,
+  resolveAttentionScope,
 } from "./attentionGroups";
 export {
   attentionId,

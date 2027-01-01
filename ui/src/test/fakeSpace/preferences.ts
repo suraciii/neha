@@ -260,15 +260,20 @@ export function preferencesCommand(ctx: FakeContext, name: string, args: unknown
       // waiting items its fixtures hold using the same authority rules.
       const items = fakeAttentionItems(account.id);
       const waiting = space.waitingRequestsOverride ?? fakeWaitingCount();
-      return {
+      const result: CommandResultMap["attention_list"] = {
         items,
         recent_outcomes: space.recentOutcomes,
         digest_seen_at: space.digestSeenAt,
         computer_updates: space.computerUpdateNotices,
-        summons: space.attentionSummons,
-        task_requests: space.attentionTaskRequests,
-        ...(waiting > 0 ? { waiting_requests: waiting } : {}),
-      } satisfies CommandResultMap["attention_list"];
+      };
+      // Match the real answer's serde omission: empty summons/task_requests
+      // and a zero waiting_requests are absent on the wire, so a modern zero
+      // cannot be told apart from an older Space by empty arrays alone.
+      if (space.attentionSummons.length > 0) result.summons = space.attentionSummons;
+      if (space.attentionTaskRequests.length > 0)
+        result.task_requests = space.attentionTaskRequests;
+      if (waiting > 0) result.waiting_requests = waiting;
+      return result;
     }
     case "digest_snapshot": {
       space.digestCalls += 1;

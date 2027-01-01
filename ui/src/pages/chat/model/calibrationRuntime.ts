@@ -406,14 +406,18 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         draft.attentionTaskRequests = attention.task_requests ?? [];
         draft.attentionItems = items;
         const hasWaitingCount = typeof attention.waiting_requests === "number";
+        // A modern Space omits empty summons/task_requests and a zero
+        // waiting_requests; an older Space omits all three unconditionally.
+        // Any observed modern field records that capability so a later omitted
+        // zero means zero. Before that history exists, a missing count stays
+        // null: selectors treat the local projection as provisional and count
+        // only confirmed unmuted items, never unconfirmed candidates.
         const supportsWaitingCount =
           hasWaitingCount ||
           attention.summons !== undefined ||
           attention.task_requests !== undefined ||
           draft.attentionWaitingRequestsSupported;
         draft.attentionWaitingRequestsSupported = supportsWaitingCount;
-        // A new Space omits a zero waiting_requests; an older Space omits the
-        // field entirely. The new-field presence separates the two.
         draft.attentionWaitingRequests = hasWaitingCount
           ? attention.waiting_requests!
           : supportsWaitingCount

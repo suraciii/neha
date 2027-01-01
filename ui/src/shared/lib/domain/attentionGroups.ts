@@ -63,6 +63,81 @@ export interface AttentionMuteScope {
 export type AttentionMuteState = "muted" | "unmuted" | "unknown";
 export type AttentionMuteLookup = (scope: NotificationScope) => AttentionMuteState;
 
+// The local lists that can confirm a container's kind when an older Space
+// omitted raw attention item metadata. Both the digest selectors and the
+// triage queue read the same resolver so a scope never differs between them.
+export interface AttentionScopeLists {
+  groups?: readonly { id: string }[];
+  chats?: readonly { id: string }[];
+  boards?: readonly { board: string }[];
+}
+
+export interface AttentionScopeSource {
+  raw?: {
+    conversation?: string | null;
+    conversation_kind?: AttentionConversationKind | null;
+    bot?: string | null;
+  } | null;
+  conversationId?: string | null;
+  conversationKind?: AttentionConversationKind | null;
+  botId?: string | null;
+}
+
+function nonEmpty(value: string | null | undefined): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+function confirmedContainerKind(
+  conversationId: string | null,
+  lists: AttentionScopeLists,
+): AttentionConversationKind | null {
+  if (conversationId === null) return null;
+  if ((lists.groups ?? []).some((group) => group.id === conversationId)) return "group";
+  if ((lists.chats ?? []).some((chat) => chat.id === conversationId)) return "chat";
+  if ((lists.boards ?? []).some((board) => board.board === conversationId)) return "board";
+  return null;
+}
+
+export function attentionEntryConversationId(entry: AttentionEntry): string | null {
+  const direct = nonEmpty(entry.conversationId) ?? nonEmpty(entry.conversation?.id);
+  if (direct !== null) return direct;
+  if (entry.kind === "approval") {
+    return nonEmpty(
+      "conversation" in entry.approval ? entry.approval.conversation : entry.approval.chat,
+    );
+  }
+  if (entry.kind === "question") return nonEmpty(entry.question.chat);
+  if (entry.kind === "credential") return nonEmpty(entry.request.chat);
+  return null;
+}
+
+export function attentionEntryBotId(entry: AttentionEntry): string | null {
+  const direct = nonEmpty(entry.bot);
+  if (direct !== null) return direct;
+  if (entry.kind === "approval") return nonEmpty(entry.approval.bot);
+  if (entry.kind === "question") return nonEmpty(entry.question.bot);
+  if (entry.kind === "credential") return nonEmpty(entry.request.bot);
+  return null;
+}
+
+// The full scope resolution shared by the digest previews and the triage
+// queue: the raw attention_list item is the authority for its container id,
+// kind, and Bot; the local entry fields come next; the local lists confirm a
+// container kind only when neither names one.
+export function resolveAttentionScope(
+  source: AttentionScopeSource,
+  lists: AttentionScopeLists = {},
+): AttentionMuteScope {
+  const raw = source.raw ?? undefined;
+  const conversationId = nonEmpty(raw?.conversation) ?? nonEmpty(source.conversationId) ?? null;
+  const botId = nonEmpty(raw?.bot) ?? nonEmpty(source.botId) ?? null;
+  const conversationKind =
+    raw?.conversation_kind ??
+    source.conversationKind ??
+    confirmedContainerKind(conversationId, lists);
+  return { conversationId, conversationKind, botId };
+}
+
 export function attentionScopeMuteState(
   lookup: AttentionMuteLookup | undefined,
   scope: AttentionMuteScope,

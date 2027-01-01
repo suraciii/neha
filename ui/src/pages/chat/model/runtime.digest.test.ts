@@ -396,6 +396,10 @@ describe("digest runtime effect", () => {
         fingerprint: "fp-stale",
       }),
     );
+    // Let the released answer's continuation run before asserting: an early
+    // assertion would pass even if the retired read were accepted.
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
     await settle(() => expect(world.chatState.digest).toBeNull());
     expect(calls).toBe(1);
     expect(command).not.toHaveBeenCalledWith(
@@ -494,9 +498,7 @@ describe("digest runtime effect", () => {
     });
     await settle(() => expect(world.chatState.digest).not.toBeNull());
     world.value.digestReportShown("fp-open");
-    world.setChatState((draft) => {
-      draft.attentionWaitingRequests = 3;
-    });
+    const pending = world.value.digestRefresh("asked");
     await waiting;
     world.value.resetSession();
     await settle(() => expect(world.chatState.digest).toBeNull());
@@ -514,6 +516,7 @@ describe("digest runtime effect", () => {
         fingerprint: "fp-stale",
       }),
     );
+    await pending;
     await settle(() => expect(world.chatState.digest).toBeNull());
     expect(command.mock.calls.filter(([name]) => name === "digest_snapshot")).toHaveLength(1);
   });
