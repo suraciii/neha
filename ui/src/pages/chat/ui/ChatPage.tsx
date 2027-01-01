@@ -4,6 +4,7 @@ import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { loadStoredDrafts, persistDraft } from "@/shared/lib/browser";
 import { isFeatureEnabled } from "@/shared/lib/flags";
+import { isModalOpen } from "@/shared/lib/interaction";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import { type ActiveWorkFocus, createActiveWorkController } from "../model/activeWork";
@@ -488,6 +489,7 @@ export default function ChatPage(props: ChatPageProps) {
   const digestSurfaceInteractive = () =>
     props.shell.frame.chatSurface() &&
     !(props.shell.frame.chatCovered?.() ?? false) &&
+    !isModalOpen() &&
     !fullDetail() &&
     !overlayDetail();
   let focusAfterClose = false;

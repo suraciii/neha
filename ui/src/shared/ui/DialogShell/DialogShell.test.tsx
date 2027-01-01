@@ -1,9 +1,14 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { createSignal, flush } from "solid-js";
+import { createSignal, flush, Show } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setLocale } from "@/shared/i18n";
-import { closeShortcutLayer, shortcutLayerCount } from "@/shared/lib/interaction";
+import {
+  closeShortcutLayer,
+  isModalOpen,
+  modalStackDepth,
+  shortcutLayerCount,
+} from "@/shared/lib/interaction";
 import DialogShell from "./DialogShell";
 
 afterEach(() => {
@@ -267,5 +272,39 @@ describe("DialogShell", () => {
     view.unmount();
     expect(behind.inert).toBe(false);
     expect(document.activeElement).toBe(behind);
+  });
+
+  it("tracks nested modal layers and releases each one on unmount", () => {
+    const [open, setOpen] = createSignal<"none" | "one" | "two">("one");
+    const view = render(() => (
+      <>
+        <Show when={open() !== "none"}>
+          <DialogShell title="First" closeLabel="Close" onClose={() => {}}>
+            <p>First</p>
+          </DialogShell>
+        </Show>
+        <Show when={open() === "two"}>
+          <DialogShell title="Second" closeLabel="Close" onClose={() => {}}>
+            <p>Second</p>
+          </DialogShell>
+        </Show>
+      </>
+    ));
+    expect(modalStackDepth()).toBe(1);
+    expect(isModalOpen()).toBe(true);
+
+    flush(() => setOpen("two"));
+    expect(modalStackDepth()).toBe(2);
+
+    // Closing the top layer leaves the lower one covering the stream.
+    flush(() => setOpen("one"));
+    expect(modalStackDepth()).toBe(1);
+    expect(isModalOpen()).toBe(true);
+
+    flush(() => setOpen("none"));
+    expect(modalStackDepth()).toBe(0);
+    expect(isModalOpen()).toBe(false);
+    view.unmount();
+    expect(modalStackDepth()).toBe(0);
   });
 });

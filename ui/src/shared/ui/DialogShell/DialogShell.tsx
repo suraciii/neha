@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Portal } from "@solidjs/web";
-import { createEffect, createSignal, createUniqueId, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, onCleanup, onSettled, Show } from "solid-js";
 
 import { t } from "@/shared/i18n";
 import {
@@ -8,6 +8,7 @@ import {
   firstFocusable,
   holdFocusIn,
   openShortcutLayer,
+  registerModalLayer,
 } from "@/shared/lib/interaction";
 import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
@@ -96,6 +97,10 @@ export default function DialogShell(props: DialogShellProps) {
   let panel: HTMLDivElement | undefined;
   // Captured during render, before focus moves into the dialog.
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  // Every open DialogShell is one layer of the shared modal stack; nested
+  // dialogs keep the main stream covered until the last one unmounts.
+  const releaseModalLayer = registerModalLayer();
+  onCleanup(releaseModalLayer);
 
   // Expansions belong to one opening: a close request clears the local choice so
   // a caller that keeps the shell mounted reopens it collapsed.
