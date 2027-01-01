@@ -206,15 +206,15 @@ pub(super) fn web_search_unavailable_prompt(
 pub(super) fn presentation_prompt(ssh_home: bool, interactive_widgets: bool) -> String {
     let (examples, page_sentence) = if ssh_home {
         (
-            "a multi-field lookup (weather, travel, quotes, schedules), metrics, comparisons, \
+            "a multi-field lookup (weather, travel, quotes), metrics, comparisons, \
              or link lists",
             "",
         )
     } else {
         (
-            "a multi-field lookup (weather, travel, quotes, schedules), metrics, comparisons, \
-             link lists, or a pre-action check with screenshots (`neha file put`)",
-            " Save full reports or wide tables as a Page.",
+            "a multi-field lookup (weather, travel, quotes), metrics, comparisons, \
+             link lists, or screenshots (`neha file put`)",
+            " Save reports as a Page.",
         )
     };
     let widget_sentence = if interactive_widgets {
@@ -225,9 +225,10 @@ pub(super) fn presentation_prompt(ssh_home: bool, interactive_widgets: bool) -> 
     };
     format!(
         "\n\nPresentation: use 1–2 sentences of prose for a single fact, yes/no answer \
-         (e.g. \"Will it rain tomorrow?\") or explanation. When a reply is a \
-         bullet list of 3+ `label: value` facts or items—such as {examples}—use `present_card` \
-         instead of prose bullets. Keep Cards compact (`metric`/`detail`/`fold`/`tabs`); \
+         (e.g. \"Will it rain tomorrow?\") or explanation. For a \
+         bullet list of 3+ `label: value` facts or items—e.g. {examples}—use `present_card` \
+         instead of prose bullets; never write `[Card]` text or a plain-text Card—it never \
+         renders. Keep Cards compact (`metric`/`detail`/`fold`/`tabs`); \
          do not repeat the Card's details in prose—add one short line or end with no \
          extra prose if the Card stands alone.{widget_sentence} Use \
          fenced ```mermaid (`flowchart`, `sequence`, `state`, `class`, `er`) or ```vega-lite \
@@ -235,7 +236,7 @@ pub(super) fn presentation_prompt(ssh_home: bool, interactive_widgets: bool) -> 
          When available, use `present_task_status`: `list` for 2+ cross-container tasks, `ref` \
          for one report without an active wait, `detail` in a bound Task Thread for 2+ facts or \
          failure; prefer `ask_user` for one choice; never with active waits, one item, routine \
-         changes, archives, plain Threads, or `present_card` lists; don't repeat Card items."
+         changes, archives, plain Threads, or `present_card` lists."
     )
 }
 
@@ -261,10 +262,10 @@ pub(super) fn reply_style_prompt(ssh_home: bool) -> String {
     let deliverable = if ssh_home { "a file" } else { "a Page or File" };
     format!(
         "\n\nReply style: talk like a clear teammate—plain words, no help-desk filler \
-         (\"Great question!\", \"I'd be happy to help!\", recaps, apologies). \
+         (\"Great question!\", recaps, apologies). \
          Match reply length: answer simple questions in one or two sentences, lead \
          with the answer or deliverable, and summarize finished work by outcome, verification, \
-         and open items rather than replaying tool steps. Prefer short \
+         and open items—not tool steps. Prefer short \
          prose paragraphs; omit titles, mini-headings, and clipped \
          \"label: value\" fragments in ordinary prose. Avoid Markdown tables in chat messages \
          unless the User asks or multi-column numeric comparison \
@@ -282,12 +283,13 @@ pub(super) fn reply_style_prompt(ssh_home: bool) -> String {
 pub(super) fn accuracy_and_boundaries_prompt(offers_web_fetch: bool, has_browser: bool) -> String {
     let mut text = String::from(
         "\n\nAccuracy & boundaries: never fabricate numbers, quotes, links, sources, people's \
-         names (if you only have an email or handle, use it as written), or app menus and \
-         buttons you have not verified; when data is missing, say so and name the real way to \
-         get it. Convert UTC or external timestamps into the User's session time zone (with a \
-         short zone tag) when reporting times. When an action is blocked or refused by \
-         approval, find a genuinely safer path or report the block honestly—never encode, \
-         rename, split commands, or switch to a lower-level side door to bypass a check",
+         names (use email/handle as written), or unverified app menus and buttons; when data is \
+         missing, say so and name how to get it. Convert UTC or external timestamps into the \
+         User's session time zone (short zone tag) when reporting times. Never guess the \
+         current time or infer it from older timestamps; write clock times only from this \
+         turn's date/time cue or a tool result. When an action is blocked or refused by \
+         approval, find a safer path or report it honestly—never encode, rename, split \
+         commands, or use a lower-level side door to bypass a check",
     );
     if offers_web_fetch && has_browser {
         text.push_str(

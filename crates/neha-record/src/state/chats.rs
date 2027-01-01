@@ -542,7 +542,8 @@ pub fn view_card_plain_text(card: Option<&neha::record::CardData>) -> Option<Str
     (!text.trim().is_empty()).then_some(text)
 }
 
-/// Returns the single-line summary of a `view` Card for Thread previews.
+/// Returns the single-line summary of a `view` Card for Thread previews and
+/// model history references.
 #[must_use]
 pub fn view_card_summary(card: Option<&neha::record::CardData>) -> Option<String> {
     let card = card?;
@@ -753,8 +754,46 @@ pub fn searchable_message_text(message: &MessageView) -> std::borrow::Cow<'_, st
 
 /// Renders one Message (text, any `view` or `widget` Card, and its File lines)
 /// as the Model reads it on later turns.
+///
+/// A `view` Card replays as one quoted single-line reference rather than an
+/// expanded `[Card]` label:value block, so history never looks like a template
+/// for hand-written Card prose. It falls back to the plain-text rendering when
+/// no summary is available. The reference points at `read_history`, which
+/// returns the Card's full text when the Model needs its details.
 #[must_use]
 pub fn format_message_for_model<'a>(
+    message: &MessageView,
+    files: impl IntoIterator<Item = &'a FileView>,
+) -> String {
+    let base = format_message_text(&message.text, files);
+    let card_block = if let Some(summary) = view_card_summary(message.card.as_ref()) {
+        let quoted = serde_json::to_string(&summary).unwrap_or_else(|_| format!("{summary:?}"));
+        format!("[Card: {quoted} — details: read_history]")
+    } else if let Some(card_text) = view_card_plain_text(message.card.as_ref()) {
+        format!("[Card]\n{card_text}")
+    } else if let Some(widget_line) = widget_card_model_line(message.card.as_ref()) {
+        widget_line
+    } else if let Some(task_line) = task_status_card_model_line(message.card.as_ref()) {
+        task_line
+    } else {
+        return base;
+    };
+    if base.trim().is_empty() {
+        card_block
+    } else {
+        format!("{base}\n\n{card_block}")
+    }
+}
+
+/// Renders one Message for `search_history`/`read_history`/`group_read` tool
+/// results, keeping the full plain text of a `view` Card.
+///
+/// This matches [`format_message_for_model`] (Files, widget Cards, and Task
+/// Status Cards) except that a `view` Card expands through
+/// [`view_card_plain_text`] instead of collapsing to its one-line summary, so a
+/// later turn can look up Card details through history reads.
+#[must_use]
+pub fn format_message_for_tool_read<'a>(
     message: &MessageView,
     files: impl IntoIterator<Item = &'a FileView>,
 ) -> String {
@@ -805,8 +844,8 @@ pub fn format_message_text<'a>(
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_thread_message, card_summary, format_message_for_model, searchable_message_text,
-        task_status_card_model_line,
+        apply_thread_message, card_summary, format_message_for_model, format_message_for_tool_read,
+        searchable_message_text, task_status_card_model_line,
     };
     use crate::state::{ColdAccess as _, ColdStore, MessageView};
     use neha::id::Id;
@@ -866,6 +905,14 @@ mod tests {
         let model_text = format_message_for_model(&message, std::iter::empty());
         assert_eq!(
             model_text,
+            "[Card: \"Release Checklist — v2.4\" — details: read_history]"
+        );
+        assert!(
+            !model_text.contains("- Tests: Green") && !model_text.contains('\n'),
+            "a view Card replays as one quoted line without expanded label:value rows: {model_text}"
+        );
+        assert_eq!(
+            format_message_for_tool_read(&message, std::iter::empty()),
             "[Card]\nRelease Checklist\nv2.4\n- Tests: Green"
         );
 
@@ -876,6 +923,130 @@ mod tests {
             other => panic!("expected loaded thread, got {other:?}"),
         };
         assert_eq!(thread.preview, "Release Checklist — v2.4");
+    }
+
+    #[test]
+    fn view_card_history_and_tool_reads_cover_unicode_titles_text_and_fallback() {
+        let group = Id::new();
+        let root_id = Id::new();
+        let card = |input: serde_json::Value| CardData {
+            kind: VIEW_CARD_KIND.to_owned(),
+            file: None,
+            input: Some(input),
+            result: None,
+            csp: None,
+            server: None,
+            permissions: None,
+            question: None,
+        };
+        let message = |text: &str, card: CardData| MessageView {
+            id: root_id,
+            chat: group,
+            author: Author::Bot(Id::new()),
+            acting: None,
+            text: text.to_owned(),
+            file: None,
+            files: Vec::new(),
+            card: Some(card),
+            task_status: None,
+            app_context: Vec::new(),
+            at: Timestamp::from_microseconds(1).unwrap(),
+            seq: Seq::from_i64(1).unwrap(),
+            run: None,
+            runs: Vec::new(),
+            mentions: Vec::new(),
+            all_bots: false,
+            thread_id: Some(root_id),
+            reply_to: None,
+            handoff: None,
+            compacted: None,
+            compacted_summary: None,
+            run_summary: None,
+            automation: None,
+            source_channel: None,
+        };
+
+        // CJK, VS16 emoji, and quotes survive JSON quoting without `\u{...}`.
+        let unicode_title = "天气 ☀️ — \"北京\"";
+        let unicode = message(
+            "",
+            card(json!({
+                "title": unicode_title,
+                "body": [{"kind": "divider"}]
+            })),
+        );
+        let model = format_message_for_model(&unicode, std::iter::empty());
+        assert_eq!(
+            model,
+            format!(
+                "[Card: {} — details: read_history]",
+                serde_json::to_string(unicode_title).unwrap()
+            )
+        );
+        assert!(
+            model.contains("天气 ☀️") && !model.contains("\\u{fe0f}"),
+            "emoji and CJK stay readable in history: {model}"
+        );
+        assert!(
+            model.contains("\\\"北京\\\""),
+            "quotes stay escaped: {model}"
+        );
+        assert!(
+            format_message_for_tool_read(&unicode, std::iter::empty())
+                .contains("天气 ☀️ — \"北京\""),
+            "the tool read keeps the raw plain text"
+        );
+
+        // A title-only Card keeps its single-line history reference and body.
+        let title_only = message(
+            "",
+            card(json!({
+                "title": "Only Title",
+                "body": [{"kind": "divider"}]
+            })),
+        );
+        assert_eq!(
+            format_message_for_model(&title_only, std::iter::empty()),
+            "[Card: \"Only Title\" — details: read_history]"
+        );
+        let title_only_tool = format_message_for_tool_read(&title_only, std::iter::empty());
+        assert!(
+            title_only_tool.starts_with("[Card]\nOnly Title\n"),
+            "{title_only_tool}"
+        );
+        assert!(searchable_message_text(&title_only).contains("Only Title"));
+
+        // Prose plus a Card keeps both the prose and the one-line reference.
+        let with_text = message(
+            "Here is the summary.",
+            card(json!({
+                "title": "Release Checklist",
+                "subtitle": "v2.4",
+                "body": [{"kind": "detail", "label": "Tests", "value": "Green"}]
+            })),
+        );
+        assert_eq!(
+            format_message_for_model(&with_text, std::iter::empty()),
+            "Here is the summary.\n\n[Card: \"Release Checklist — v2.4\" — details: read_history]"
+        );
+        assert_eq!(
+            format_message_for_tool_read(&with_text, std::iter::empty()),
+            "Here is the summary.\n\n[Card]\nRelease Checklist\nv2.4\n- Tests: Green"
+        );
+
+        // A Card whose summary is empty still falls back to its plain text.
+        let fallback = message(
+            "",
+            card(json!({
+                "title": "[](neha:invalid)",
+                "body": [{"kind": "detail", "label": "Tests", "value": "Green"}]
+            })),
+        );
+        assert!(super::view_card_summary(fallback.card.as_ref()).is_none());
+        assert_eq!(
+            format_message_for_model(&fallback, std::iter::empty()),
+            "[Card]\n- Tests: Green"
+        );
     }
 
     #[test]
@@ -941,6 +1112,10 @@ mod tests {
         assert!(crate::state::speaks_to_the_model(&message));
         assert_eq!(
             format_message_for_model(&message, std::iter::empty()),
+            "[Task list: \"Release train\" — Ship login (in_progress); Check docs]"
+        );
+        assert_eq!(
+            format_message_for_tool_read(&message, std::iter::empty()),
             "[Task list: \"Release train\" — Ship login (in_progress); Check docs]"
         );
         assert!(searchable_message_text(&message).contains("Ship login"));

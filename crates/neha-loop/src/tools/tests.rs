@@ -2712,6 +2712,17 @@ fn the_history_tools_are_declared_and_strict() {
         assert!(NAMES.contains(&name), "{name} is a built-in tool");
         assert!(RECORD_NAMES.contains(&name), "{name} runs as a Record call");
     }
+    let read = declared
+        .iter()
+        .find(|spec| spec.name == READ_HISTORY)
+        .expect("read_history has a schema");
+    assert!(
+        read.description
+            .contains("A Card shows only its title in history; this returns its full text")
+            && read.description.len() < 300,
+        "read_history names its Card full-text read within 300 bytes (was {} bytes)",
+        read.description.len()
+    );
 }
 
 #[test]
