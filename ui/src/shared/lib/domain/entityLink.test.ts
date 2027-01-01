@@ -310,6 +310,15 @@ describe("splitInlineEntityTokens", () => {
     expect(
       splitInlineEntityTokens(`${"[a](x".repeat(5_000)})`, { allowedOrigins: allowed }),
     ).toEqual([{ type: "text", value: `${"[a](x".repeat(5_000)})` }]);
+    for (const source of [`${"[a](x".repeat(5_000)}`, `${"[a](x".repeat(5_000)})`]) {
+      expect(
+        splitInlineEntityTokens(source, {
+          allowedOrigins: allowed,
+          parseMarkdownSyntax: false,
+        }),
+        "already-parsed prose stays literal and linear",
+      ).toEqual([{ type: "text", value: source }]);
+    }
   });
 
   it("caps bare UUIDv7 candidates, keeps repeated ones, and ignores malformed neha URIs", () => {

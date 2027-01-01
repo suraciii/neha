@@ -230,8 +230,11 @@ function findUnescaped(
 }
 
 function findPlain(text: string, start: number, target: string, end = text.length): number | null {
-  const found = text.indexOf(target, start);
-  return found < 0 || found >= end ? null : found;
+  const limit = Math.min(end, text.length);
+  for (let index = start; index < limit; index += 1) {
+    if (text[index] === target) return index;
+  }
+  return null;
 }
 
 function findCodeSpanClose(text: string, start: number, run: number): number | null {
