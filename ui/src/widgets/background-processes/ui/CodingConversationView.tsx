@@ -507,7 +507,7 @@ function ConversationTurn(props: {
     if (replies().length > 0) return null;
     if (turnEnded()) {
       if (turnEndNote() !== null) return null;
-      return turn().status !== "running" ? "noReply" : null;
+      return "noReply";
     }
     if (props.active && turn().live_replies_unavailable === true) return "unavailable";
     return null;
@@ -809,7 +809,7 @@ export default function CodingConversationView(props: CodingConversationViewProp
   const emptyConversation = () => snapshot() !== null && !running() && !hasAnyText();
   const safeResumeAvailable = () => {
     const resume = conversation()?.resume_cmd?.trim() ?? "";
-    return resume !== "" && copyTarget()?.kind === "resume";
+    return resume !== "" && copyTarget()?.kind === "resume" && canOpenInfo();
   };
 
   const liveElapsedSeconds = (

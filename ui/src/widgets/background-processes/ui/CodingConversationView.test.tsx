@@ -1323,6 +1323,40 @@ describe("CodingConversationView honest states", () => {
     }
   });
 
+  it("shows No reply recorded when the process exited even if the turn still says running", async () => {
+    vi.useFakeTimers({ now: new Date(NOW) });
+    try {
+      setup(() =>
+        snapshot({
+          status: "exited",
+          conversation: conversation({
+            status: "running",
+            turns: [
+              turn({
+                status: "running",
+                replies: [],
+                live_replies_unavailable: true,
+                started_at: atOffset(-15_000),
+              }),
+            ],
+          }),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const stream = within(document.body).getByRole("region", { name: "Coding chat" });
+      expect(within(document.body).queryByText("Running")).toBeNull();
+      expect(stream.textContent).not.toContain("Running ·");
+      const absence = absenceMarker();
+      if (absence === null) throw new Error("no absence marker");
+      expect(absence.getAttribute("role")).toBe("status");
+      expect(absence.textContent).toBe("No reply recorded");
+      expect(absence.querySelector("use")).toBeNull();
+      expect(within(document.body).getByText("Ended").getAttribute("role")).toBe("status");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("uses only the active turn's start time for the running line", async () => {
     vi.useFakeTimers({ now: new Date(NOW) });
     try {
@@ -1573,6 +1607,58 @@ describe("CodingConversationView honest states", () => {
     }
   });
 
+  it("never lets an earlier running turn borrow the live-replies-unavailable mark", async () => {
+    vi.useFakeTimers({ now: new Date(NOW) });
+    try {
+      const earlier = turn({
+        process_session_id: "session-0",
+        status: "running",
+        prompt: "Earlier",
+        replies: [],
+        live_replies_unavailable: true,
+        started_at: atOffset(-120_000),
+      });
+      const current = (unavailable: boolean) =>
+        turn({
+          process_session_id: "session-1",
+          status: "running",
+          prompt: "Current",
+          replies: [],
+          live_replies_unavailable: unavailable,
+          started_at: atOffset(-15_000),
+        });
+      setup(() =>
+        runningSnapshot({
+          conversation: conversation({
+            status: "running",
+            turns: [earlier, current(false)],
+          }),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(absenceMarker()).toBeNull();
+      cleanup();
+
+      setup(() =>
+        runningSnapshot({
+          conversation: conversation({
+            status: "running",
+            turns: [earlier, current(true)],
+          }),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(within(document.body).getAllByText("Live replies unavailable")).toHaveLength(1);
+      const earlierTurn = document.body.querySelector('[data-turn="session-0"]');
+      const activeTurn = document.body.querySelector('[data-turn="session-1"]');
+      expect(earlierTurn?.textContent).not.toContain("Live replies unavailable");
+      expect(activeTurn?.textContent).toContain("Live replies unavailable");
+      cleanup();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stamps each reply with its own recorded time or only the tool name", async () => {
     const firstAt = "2026-05-01T09:03:00.000Z";
     const secondAt = "2026-05-01T09:04:00.000Z";
@@ -1597,6 +1683,73 @@ describe("CodingConversationView honest states", () => {
     expect(document.body.textContent).toContain("First.");
     expect(document.body.textContent).toContain("Second.");
     expect(document.body.textContent).toContain("Third.");
+  });
+
+  it("never falls back to ended_at for reply stamps when reply_times are absent", async () => {
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [
+            turn({
+              replies: ["First.", "Second."],
+              started_at: AT,
+              ended_at: FIVE_MINUTES_LATER,
+            }),
+          ],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    const stream = within(document.body).getByRole("region", { name: "Coding chat" });
+    const stamps = within(stream)
+      .getAllByText(/^dsh(?: · .+)?$/)
+      .map((node) => node.textContent);
+    expect(stamps).toEqual(["dsh", "dsh"]);
+  });
+
+  it("aligns reply times by index after filtering blank replies and drops mismatched times", async () => {
+    const firstAt = "2026-05-01T09:03:00.000Z";
+    const secondAt = "2026-05-01T09:04:00.000Z";
+    const thirdAt = "2026-05-01T09:05:00.000Z";
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [
+            turn({
+              replies: ["", "  ", "Second."],
+              reply_times: [firstAt, secondAt, thirdAt],
+            }),
+          ],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    const stream = within(document.body).getByRole("region", { name: "Coding chat" });
+    const stamps = within(stream)
+      .getAllByText(/^dsh(?: · .+)?$/)
+      .map((node) => node.textContent);
+    expect(stamps).toEqual([`dsh · ${timeOfDay(thirdAt)}`]);
+    expect(stream.textContent).toContain("Second.");
+    cleanup();
+
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [
+            turn({
+              replies: ["First.", "Second."],
+              reply_times: [firstAt],
+            }),
+          ],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    const mismatched = within(document.body).getByRole("region", { name: "Coding chat" });
+    const mismatchedStamps = within(mismatched)
+      .getAllByText(/^dsh(?: · .+)?$/)
+      .map((node) => node.textContent);
+    expect(mismatchedStamps).toEqual(["dsh", "dsh"]);
   });
 
   it("shows an earlier turn's own label and no-reply note without downgrading the conversation", async () => {
