@@ -441,7 +441,7 @@ export function deriveTaskStatusPresentation(
 ): TaskStatusDerived {
   const state = entry.state;
   const waiting = entry.activity === "waiting";
-  if ((layout !== "detail" && waiting) || state === "blocked") {
+  if ((layout !== "detail" && waiting) || state === "blocked" || entry.has_active_summon === true) {
     return {
       stateKey: "taskStatus.state.needsYou",
       params: {},
@@ -487,7 +487,9 @@ export function deriveTaskStatusPresentation(
         };
   }
   if (layout !== "detail" && (state === "claimed" || state === "in_progress")) {
-    if (entry.activity === "idle" && entry.last_activity !== undefined) {
+    const nextWake = entry.next_wake_at === undefined ? NaN : Date.parse(entry.next_wake_at);
+    const hasUnexpiredWake = Number.isFinite(nextWake) && nextWake > nowMs;
+    if (entry.activity === "idle" && entry.last_activity !== undefined && !hasUnexpiredWake) {
       const last = Date.parse(entry.last_activity);
       if (Number.isFinite(last) && nowMs - last >= TASK_STATUS_STALE_MS) {
         const time = taskStalledAge(entry.last_activity, nowMs, locale());
@@ -625,10 +627,20 @@ export interface AssigneeVisibilityInput {
   sameGroupAssigneeIds?: readonly string[];
 }
 
+/** Whether a Task lifecycle state is terminal. */
+export function isTerminalTaskState(state: TaskState | undefined): boolean {
+  return state === "completed" || state === "failed" || state === "canceled";
+}
+
+/** Whether a hydrated row should show the weak archived marker. */
+export function shouldShowArchivedTag(entry: TaskStatusEntryHydration): boolean {
+  return entry.archived === true && isTerminalTaskState(entry.state);
+}
+
 /** The three v5 assignee disambiguation rules. */
 export function shouldShowAssignee(input: AssigneeVisibilityInput): boolean {
   const { entry, layout } = input;
-  if (entry.state === "completed" || entry.state === "failed" || entry.state === "canceled") {
+  if (isTerminalTaskState(entry.state)) {
     return false;
   }
   const assignee = entry.assignee_id;

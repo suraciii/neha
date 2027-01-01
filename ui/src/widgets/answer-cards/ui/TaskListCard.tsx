@@ -10,6 +10,7 @@ import {
   listVisibleCount,
   parseTaskListCardInput,
   resolveTaskStatusRowReason,
+  shouldShowArchivedTag,
   shouldShowAssignee,
   shouldShowListFooter,
   sortTaskStatusListItems,
@@ -215,6 +216,11 @@ export default function TaskListCard(props: TaskListCardProps) {
                               </Show>
                               <Show when={groups().size > 1 && row.entry.group_name.trim() !== ""}>
                                 <span class="task-status-card__meta">{row.entry.group_name}</span>
+                              </Show>
+                              <Show when={shouldShowArchivedTag(row.entry)}>
+                                <span class="task-status-card__meta">
+                                  · {t("taskStatus.archived")}
+                                </span>
                               </Show>
                             </span>
                             <Show when={reason()}>
