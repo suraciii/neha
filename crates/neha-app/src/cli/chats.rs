@@ -266,7 +266,7 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
                 archived,
                 limit,
                 before_seq,
-                before_thread: _,
+                before_thread,
                 json,
             } => {
                 if group.is_some() || group_option.is_some() || board.is_some() {
@@ -277,6 +277,11 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
                 if archived.is_some_and(|filter| filter != neha::surface::ArchiveFilter::Exclude) {
                     bail!(
                         "a Bot's shell lists only active Threads; omit --archived or use --archived exclude"
+                    );
+                }
+                if before_thread.is_some() {
+                    bail!(
+                        "a Bot's shell lists Threads by --before-seq alone; omit --before-thread"
                     );
                 }
                 let limit = limit.unwrap_or(20).clamp(1, 100);
