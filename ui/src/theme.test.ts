@@ -993,6 +993,49 @@ describe("the theme's palette", () => {
     }
   });
 
+  it("keeps the inverted User bubble's mixed inks at AA contrast in both themes", () => {
+    const blend = (foreground: string, alpha: number, background: string): string => {
+      const parse = (hex: string) =>
+        [1, 3, 5].map((start) => Number.parseInt(hex.slice(start, start + 2), 16));
+      const front = parse(foreground);
+      const back = parse(background);
+      const mixed = back.map((channel, index) =>
+        Math.round((front[index] ?? 0) * alpha + channel * (1 - alpha)),
+      );
+      return `#${mixed.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
+    };
+    for (const [name, palette] of palettes) {
+      const bubble = palette["--ink"]!;
+      const ground = palette["--bg"]!;
+      expect(contrast(ground, bubble), `${name}: bubble text`).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrast(blend(ground, 0.68, bubble), bubble),
+        `${name}: bubble hash/icon`,
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrast(blend(ground, 0.62, bubble), bubble),
+        `${name}: bubble pending/unavailable`,
+      ).toBeGreaterThanOrEqual(4.5);
+      const hover = blend(ground, 0.14, bubble);
+      expect(contrast(ground, hover), `${name}: bubble hover text`).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrast(blend(ground, 0.48, hover), hover),
+        `${name}: bubble hover underline`,
+      ).toBeGreaterThanOrEqual(3);
+      expect(
+        contrast(ground, blend(ground, 0.22, bubble)),
+        `${name}: bubble active text`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+    // Dark focus blue needs the --bg backing on the light ink bubble; on the
+    // dark ink bubble the plain blue ring already clears the text floor.
+    expect(contrast(dark["--focus"]!, dark["--bg"]!)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(dark["--focus"]!, dark["--ink"]!)).toBeLessThan(4.5);
+    expect(contrast(light["--focus"]!, light["--ink"]!)).toBeGreaterThanOrEqual(4.5);
+    expect(customProps(":root")["--focus-inverted-backing"]).toBe("transparent");
+    expect(customProps(':root[data-theme="dark"]')["--focus-inverted-backing"]).toBe("var(--bg)");
+  });
+
   it("keeps saturated colour for pictures, keyboard focus and semantic marks", () => {
     // Pictures, multi-series charts, focus, and the warning/danger/success marks
     // are the only chromatic values: the accent, the neutral attention state,

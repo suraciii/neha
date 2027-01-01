@@ -123,6 +123,7 @@
   .md-ref--bot {
     font-weight: 600;
     white-space: nowrap;
+    color: var(--md-ref-bot-ink, var(--ink));
   }
 
   button.md-ref--bot:hover,
@@ -136,47 +137,47 @@
   }
 
   .md-ref--bot-black {
-    color: var(--bav-ink-black);
+    --md-ref-bot-ink: var(--bav-ink-black);
   }
 
   .md-ref--bot-blue {
-    color: var(--bav-ink-blue);
+    --md-ref-bot-ink: var(--bav-ink-blue);
   }
 
   .md-ref--bot-brown {
-    color: var(--bav-ink-brown);
+    --md-ref-bot-ink: var(--bav-ink-brown);
   }
 
   .md-ref--bot-cyan {
-    color: var(--bav-ink-cyan);
+    --md-ref-bot-ink: var(--bav-ink-cyan);
   }
 
   .md-ref--bot-gray {
-    color: var(--bav-ink-gray);
+    --md-ref-bot-ink: var(--bav-ink-gray);
   }
 
   .md-ref--bot-green {
-    color: var(--bav-ink-green);
+    --md-ref-bot-ink: var(--bav-ink-green);
   }
 
   .md-ref--bot-magenta {
-    color: var(--bav-ink-magenta);
+    --md-ref-bot-ink: var(--bav-ink-magenta);
   }
 
   .md-ref--bot-orange {
-    color: var(--bav-ink-orange);
+    --md-ref-bot-ink: var(--bav-ink-orange);
   }
 
   .md-ref--bot-red {
-    color: var(--bav-ink-red);
+    --md-ref-bot-ink: var(--bav-ink-red);
   }
 
   .md-ref--bot-violet {
-    color: var(--bav-ink-violet);
+    --md-ref-bot-ink: var(--bav-ink-violet);
   }
 
   .md-ref--bot-yellow {
-    color: var(--bav-ink-yellow);
+    --md-ref-bot-ink: var(--bav-ink-yellow);
   }
 
   .md-ref__bav {
@@ -297,6 +298,15 @@
     border-radius: 5px;
     background: var(--ink-hover-soft);
     font: 13px / 1.35 var(--font-mono);
+    overflow-wrap: anywhere;
+  }
+
+  /* Verbatim inline or fenced code inside a plain User Message keeps its
+     delimiters and prose whitespace, only taking the code face. */
+  .md-inline-verbatim {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
 

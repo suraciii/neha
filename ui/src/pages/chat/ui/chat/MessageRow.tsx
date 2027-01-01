@@ -28,7 +28,7 @@ import Avatar from "@/shared/ui/Avatar";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
-import Markdown, { markdownToClipboard } from "@/shared/ui/Markdown";
+import Markdown, { InlineEntityText, markdownToClipboard } from "@/shared/ui/Markdown";
 import Tooltip from "@/shared/ui/Tooltip";
 import { MessageCardRenderer, QuestionCard, type TaskListCardInput } from "@/widgets/answer-cards";
 import MessageFiles from "@/widgets/message-files";
@@ -1698,13 +1698,18 @@ export default function MessageRow(props: {
                           <p class="chat__text">
                             <Show
                               when={chat.team.group() != null}
-                              fallback={screenContext()?.body ?? quoted()?.body ?? message.text}
+                              fallback={
+                                <InlineEntityText
+                                  text={screenContext()?.body ?? quoted()?.body ?? message.text}
+                                />
+                              }
                             >
                               <GroupMentionText
                                 text={screenContext()?.body ?? message.text}
                                 bots={groupMentionBots(message)}
                                 users={groupMentionUsers(message)}
                                 allBots={message.all_bots === true}
+                                linkify
                               />
                             </Show>
                           </p>

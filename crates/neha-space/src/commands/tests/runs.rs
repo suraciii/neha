@@ -12139,6 +12139,7 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
         &std::collections::HashMap::new(),
         None,
         None,
+        &[],
     )
     .await
     .expect("fresh recovery succeeds");
@@ -12238,6 +12239,7 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
         &std::collections::HashMap::new(),
         None,
         None,
+        &[],
     )
     .await
     .expect("stepped recovery succeeds");
@@ -12808,6 +12810,7 @@ async fn memory_cutoff_keeps_system_prompt_frozen_until_compaction_commits() {
         &std::collections::HashMap::new(),
         Some(trigger_msg_seq),
         None,
+        &[],
     )
     .await
     .expect("steered recovery snapshot succeeds");
@@ -13820,6 +13823,7 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
         &McpCatalog::default(),
         &HashMap::new(),
         None,
+        &[],
     )
     .await
     .expect("prepare_resume succeeds");
@@ -13839,6 +13843,7 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
         &HashMap::new(),
         None,
         None,
+        &[],
     )
     .await
     .expect("recovery snapshot succeeds");
@@ -13861,6 +13866,7 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
         &McpCatalog::default(),
         &HashMap::new(),
         Some(r2),
+        &[],
     )
     .await
     .expect("prepare_resume with yielded_run succeeds");

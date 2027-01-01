@@ -63,6 +63,7 @@ function renderMenu(options: {
       onBusyChange={options.onBusyChange}
       onChanged={options.onChanged}
       onError={options.onError}
+      onCopyLink={() => {}}
       extraItems={options.extraItems?.()}
       onClose={() => {}}
     />

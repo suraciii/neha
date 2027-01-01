@@ -13,7 +13,8 @@
 use std::collections::HashSet;
 
 use neha::entity_ref::{
-    EntityRefKind, MAX_BARE_ENTITY_REFS_PER_MESSAGE, extract_bare_uuidv7s, parse_entity_uri,
+    EntityRefKind, MAX_BARE_ENTITY_REFS_PER_MESSAGE, bare_entity_uri_at, extract_bare_entity_uris,
+    extract_bare_uuidv7s, parse_entity_uri, strip_bare_entity_uris,
 };
 use neha::id::Id;
 use neha::surface::MAX_ENTITY_RESOLVE_ITEMS;
@@ -160,6 +161,23 @@ fn collect_line_entity_refs(line: &str, tokens: &mut EntityRefTokens) {
             }
         }
     }
+    if tokens.explicit.len() < MAX_ENTITY_RESOLVE_ITEMS {
+        for (kind, id) in extract_bare_entity_uris(&prose, MAX_ENTITY_RESOLVE_ITEMS) {
+            if tokens.explicit.len() >= MAX_ENTITY_RESOLVE_ITEMS {
+                break;
+            }
+            if !tokens.explicit.contains(&(kind, id)) {
+                tokens.explicit.push((kind, id));
+            }
+        }
+    }
+    // A bare entity URI is already collected as an explicit reference; its
+    // embedded UUID must not also become a bare UUID candidate.
+    let prose = if prose.contains("neha:") {
+        strip_bare_entity_uris(&prose).unwrap_or(prose)
+    } else {
+        prose
+    };
     for id in extract_bare_uuidv7s(&prose, MAX_BARE_ENTITY_REFS_PER_MESSAGE) {
         if tokens.bare.len() >= MAX_BARE_ENTITY_REFS_PER_MESSAGE {
             break;
@@ -681,19 +699,32 @@ fn table_row(trimmed: &str) -> Option<String> {
 
 /// Drops Markdown inline markers, keeping code spans and link targets.
 fn strip_inline(text: &str, titles: &dyn EntityRefTitles) -> String {
-    strip_markers(&text.chars().collect::<Vec<_>>(), true, titles)
+    strip_markers(&text.chars().collect::<Vec<_>>(), true, titles, true)
 }
 
-/// Drops emphasis markers only, for text nested inside a link label.
+/// Drops emphasis markers only, keeping bare entity references verbatim so a
+/// caller can collect or resolve them itself.
 fn strip_emphasis_markers(text: &str) -> String {
-    strip_markers(&text.chars().collect::<Vec<_>>(), false, &NoEntityRefTitles)
+    strip_markers(
+        &text.chars().collect::<Vec<_>>(),
+        false,
+        &NoEntityRefTitles,
+        false,
+    )
 }
 
 /// Drops the inline syntax `text` carries, recursing into emphasis pairs.
 ///
 /// `links` also enables code spans, images, and links; a link label passes
-/// `false` and loses only its emphasis markers.
-fn strip_markers(chars: &[char], links: bool, titles: &dyn EntityRefTitles) -> String {
+/// `false` and loses only its emphasis markers. `resolve_refs` resolves bare
+/// entity URIs and bare UUIDv7s through `titles`; token collection turns it
+/// off to keep the prose verbatim.
+fn strip_markers(
+    chars: &[char],
+    links: bool,
+    titles: &dyn EntityRefTitles,
+    resolve_refs: bool,
+) -> String {
     let mut out = String::with_capacity(chars.len());
     let mut text = String::new();
     let mut index = 0;
@@ -711,7 +742,7 @@ fn strip_markers(chars: &[char], links: bool, titles: &dyn EntityRefTitles) -> S
                 if !unmatched_code_runs.contains(&run)
                     && let Some(end) = find_code_span_end(chars, index + run, run)
                 {
-                    flush_plain_text(&mut out, &mut text, titles);
+                    flush_plain_text(&mut out, &mut text, titles, resolve_refs);
                     let inner = chars[index + run..end].iter().collect::<String>();
                     out.push_str(strip_code_padding(&inner));
                     index = end + run;
@@ -723,7 +754,7 @@ fn strip_markers(chars: &[char], links: bool, titles: &dyn EntityRefTitles) -> S
             }
             '!' if links && chars.get(index + 1) == Some(&'[') => {
                 if let Some((label, url, end)) = parse_link(chars, index + 1, &mut link_scan) {
-                    flush_plain_text(&mut out, &mut text, titles);
+                    flush_plain_text(&mut out, &mut text, titles, resolve_refs);
                     push_link(&mut out, &label, &url, titles);
                     index = end;
                 } else {
@@ -733,7 +764,7 @@ fn strip_markers(chars: &[char], links: bool, titles: &dyn EntityRefTitles) -> S
             }
             '[' if links => {
                 if let Some((label, url, end)) = parse_link(chars, index, &mut link_scan) {
-                    flush_plain_text(&mut out, &mut text, titles);
+                    flush_plain_text(&mut out, &mut text, titles, resolve_refs);
                     push_link(&mut out, &label, &url, titles);
                     index = end;
                 } else {
@@ -745,8 +776,13 @@ fn strip_markers(chars: &[char], links: bool, titles: &dyn EntityRefTitles) -> S
                 let run = count_run(chars, index, marker);
                 match emphasis_close(chars, index, marker, run, &mut unmatched_emphasis) {
                     Some(close) if !is_code_identifier(chars, index, marker, run, close) => {
-                        flush_plain_text(&mut out, &mut text, titles);
-                        out.push_str(&strip_markers(&chars[index + run..close], links, titles));
+                        flush_plain_text(&mut out, &mut text, titles, resolve_refs);
+                        out.push_str(&strip_markers(
+                            &chars[index + run..close],
+                            links,
+                            titles,
+                            resolve_refs,
+                        ));
                         index = close + run;
                     }
                     _ => {
@@ -761,17 +797,55 @@ fn strip_markers(chars: &[char], links: bool, titles: &dyn EntityRefTitles) -> S
             }
         }
     }
-    flush_plain_text(&mut out, &mut text, titles);
+    flush_plain_text(&mut out, &mut text, titles, resolve_refs);
     out
 }
 
-/// Flushes one prose fragment, resolving bare UUIDv7 tokens through `titles`.
-fn flush_plain_text(out: &mut String, text: &mut String, titles: &dyn EntityRefTitles) {
+/// Flushes one prose fragment, resolving bare entity URIs and bare UUIDv7
+/// tokens through `titles`.
+fn flush_plain_text(
+    out: &mut String,
+    text: &mut String,
+    titles: &dyn EntityRefTitles,
+    resolve_refs: bool,
+) {
     if text.is_empty() {
         return;
     }
-    out.push_str(&replace_bare_uuidv7s(text, titles));
+    if resolve_refs {
+        let resolved = replace_bare_entity_uris(text, titles);
+        out.push_str(&replace_bare_uuidv7s(&resolved, titles));
+    } else {
+        out.push_str(text);
+    }
     text.clear();
+}
+
+/// Replaces bare `neha:<kind>/<id>` URIs in `text` with their resolved
+/// display label.
+///
+/// A live title wins; a missing title falls back to the localized kind word,
+/// so the internal URI never leaks. A URI embedded in a longer identifier
+/// stays untouched.
+fn replace_bare_entity_uris(text: &str, titles: &dyn EntityRefTitles) -> String {
+    if !text.contains("neha:") {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < text.len() {
+        if let Some((kind, id, end, uri)) = bare_entity_uri_at(text, index) {
+            out.push_str(&entity_link_label("", kind, id, uri, titles));
+            index = end;
+            continue;
+        }
+        let Some(character) = text[index..].chars().next() else {
+            break;
+        };
+        out.push(character);
+        index += character.len_utf8();
+    }
+    out
 }
 
 /// Replaces bare canonical UUIDv7 tokens in `text` with resolved titles.
@@ -794,7 +868,11 @@ fn replace_bare_uuidv7s(text: &str, titles: &dyn EntityRefTitles) -> String {
             && !(end < bytes.len() && is_identifier_byte(bytes[end]))
             && let Ok(id) = text[index..end].parse::<Id>()
         {
-            let replacement = titles.bare(id).filter(|title| !title.trim().is_empty());
+            let replacement = if preceded_by_entity_uri_prefix(text, index) {
+                None
+            } else {
+                titles.bare(id).filter(|title| !title.trim().is_empty())
+            };
             match replacement {
                 Some(replacement) => out.push_str(replacement.trim()),
                 None => out.push_str(&text[index..end]),
@@ -809,6 +887,31 @@ fn replace_bare_uuidv7s(text: &str, titles: &dyn EntityRefTitles) -> String {
         index += character.len_utf8();
     }
     out
+}
+
+/// Returns whether the UUID at `start` belongs to a `neha:<kind>/` token,
+/// valid or embedded, so bare UUID replacement never splits it from its
+/// prefix.
+fn preceded_by_entity_uri_prefix(text: &str, start: usize) -> bool {
+    let Some(before) = text
+        .get(..start)
+        .and_then(|before| before.strip_suffix('/'))
+    else {
+        return false;
+    };
+    let bytes = before.as_bytes();
+    let window_start = bytes.len().saturating_sub("neha:".len() + 6);
+    let Some(offset) = bytes[window_start..]
+        .windows("neha:".len())
+        .rposition(|window| window == b"neha:".as_slice())
+    else {
+        return false;
+    };
+    let kind_start = window_start + offset + "neha:".len();
+    let Ok(kind) = std::str::from_utf8(&bytes[kind_start..]) else {
+        return false;
+    };
+    EntityRefKind::parse(kind).is_some()
 }
 
 fn is_identifier_byte(byte: u8) -> bool {
@@ -1051,11 +1154,17 @@ fn find_unescaped(chars: &[char], start: usize, target: char) -> Option<usize> {
 /// resolves a live title for an empty or raw-UUID label). Any other `neha:`
 /// target degrades to its readable label and never leaks the URI.
 fn push_link(out: &mut String, label: &str, target: &str, titles: &dyn EntityRefTitles) {
-    let label = strip_emphasis_markers(label).trim().to_owned();
+    let label = strip_emphasis_markers(label);
     if let Some((kind, id)) = parse_entity_uri(target) {
+        let label = if label.contains("neha:") {
+            replace_bare_entity_uris(&label, titles).trim().to_owned()
+        } else {
+            label.trim().to_owned()
+        };
         out.push_str(&entity_link_label(&label, kind, id, target, titles));
         return;
     }
+    let label = replace_bare_entity_uris(&label, titles).trim().to_owned();
     if has_neha_scheme(target) {
         if !label.is_empty() && label != target && !has_neha_scheme(&label) {
             out.push_str(&replace_bare_uuidv7s(&label, titles));
@@ -1536,6 +1645,89 @@ mod tests {
     }
 
     #[test]
+    fn bare_entity_uris_resolve_in_prose_but_not_in_code_or_embedded_tokens() {
+        let titles = titles();
+        assert_eq!(
+            markdown_to_plain_with_titles(&format!("See neha:thread/{ID} now."), &titles),
+            "See Live thread now."
+        );
+        assert_eq!(
+            markdown_to_plain_with_titles(&format!("See neha:page/{ID} now."), &titles),
+            "See Live page now."
+        );
+
+        let missing =
+            markdown_to_plain_with_titles(&format!("See neha:thread/{OTHER} now."), &titles);
+        assert_eq!(missing, "See 话题 now.");
+        assert!(!missing.contains("neha:"), "{missing}");
+        assert!(!missing.contains(OTHER), "{missing}");
+
+        for kind in EntityRefKind::ALL {
+            let plain = markdown_to_plain(&format!("neha:{kind}/{ID}"));
+            assert!(!plain.contains("neha:"), "{kind}: {plain}");
+            assert!(!plain.contains(ID), "{kind}: {plain}");
+            assert_eq!(plain, kind.default_label());
+        }
+
+        struct EnglishFallback;
+        impl EntityRefTitles for EnglishFallback {
+            fn entity(&self, _kind: EntityRefKind, _id: Id) -> Option<String> {
+                None
+            }
+
+            fn bare(&self, _id: Id) -> Option<String> {
+                None
+            }
+
+            fn fallback_label(&self, kind: EntityRefKind) -> String {
+                kind.english_label().to_owned()
+            }
+        }
+        assert_eq!(
+            markdown_to_plain_with_titles(&format!("See neha:thread/{ID} now."), &EnglishFallback),
+            "See Thread now.",
+            "a missing title uses the resolver's localized fallback label"
+        );
+
+        let code = format!(
+            "See `neha:thread/{ID}` and:\n\n```rust\nlet link = \"neha:thread/{ID}\";\n```\n\nThen neha:thread/{ID}."
+        );
+        let plain = markdown_to_plain_with_titles(&code, &titles);
+        assert!(
+            plain.contains(&format!("See neha:thread/{ID} and:")),
+            "{plain}"
+        );
+        assert!(
+            plain.contains(&format!("let link = \"neha:thread/{ID}\";")),
+            "{plain}"
+        );
+        assert!(plain.ends_with("Then Live thread."), "{plain}");
+
+        let embedded = format!("xneha:thread/{ID} neha:thread/{ID}extra");
+        assert_eq!(
+            markdown_to_plain_with_titles(&embedded, &titles),
+            embedded,
+            "an embedded URI-like token stays untouched"
+        );
+
+        assert_eq!(
+            markdown_to_plain_with_titles(
+                &format!("[neha:thread/{ID}](https://example.com)"),
+                &titles
+            ),
+            "Live thread (https://example.com)",
+            "a link label carrying a bare URI resolves it"
+        );
+        assert_eq!(
+            markdown_to_plain_with_titles(
+                &format!("[neha:thread/{ID}](neha:thread/{OTHER})"),
+                &titles
+            ),
+            "Live thread"
+        );
+    }
+
+    #[test]
     fn invalid_and_deep_link_neha_targets_do_not_leak_the_uri() {
         for markdown in [
             format!("[Deep](neha://thread/{ID})"),
@@ -1593,6 +1785,61 @@ mod tests {
             vec![ID.parse().unwrap(), OTHER.parse().unwrap()]
         );
         assert!(collect_entity_ref_tokens("plain text").is_empty());
+    }
+
+    #[test]
+    fn collect_entity_ref_tokens_collects_bare_entity_uris_and_skips_code() {
+        let text = format!(
+            "[](neha:thread/{ID}) and neha:thread/{ID} and neha:page/{OTHER}.\n\
+             `neha:task/{ID}`\n\
+             ```\nneha:file/{ID}\n```"
+        );
+        let tokens = collect_entity_ref_tokens(&text);
+        assert_eq!(
+            tokens.explicit,
+            vec![
+                (EntityRefKind::Thread, ID.parse().unwrap()),
+                (EntityRefKind::Page, OTHER.parse().unwrap()),
+            ]
+        );
+        assert!(
+            tokens.bare.is_empty(),
+            "a bare URI UUID is not also a bare candidate: {:?}",
+            tokens.bare
+        );
+
+        let ids: Vec<String> = (0..(MAX_ENTITY_RESOLVE_ITEMS + 4))
+            .map(|index| format!("01890a5d-ac96-774b-bcce-{:012x}", 0xb000 + index))
+            .collect();
+        let capped = ids
+            .iter()
+            .map(|id| format!("neha:task/{id}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let tokens = collect_entity_ref_tokens(&capped);
+        assert_eq!(tokens.explicit.len(), MAX_ENTITY_RESOLVE_ITEMS);
+        assert_eq!(
+            tokens.explicit[0],
+            (EntityRefKind::Task, ids[0].parse().unwrap())
+        );
+        assert_eq!(
+            tokens.explicit[MAX_ENTITY_RESOLVE_ITEMS - 1],
+            (
+                EntityRefKind::Task,
+                ids[MAX_ENTITY_RESOLVE_ITEMS - 1].parse().unwrap()
+            )
+        );
+    }
+
+    #[test]
+    fn collect_entity_ref_tokens_reads_escaped_backtick_bare_uris_as_prose() {
+        let text = format!("\\`neha:thread/{ID}\\`");
+        let tokens = collect_entity_ref_tokens(&text);
+        assert_eq!(
+            tokens.explicit,
+            vec![(EntityRefKind::Thread, ID.parse().unwrap())]
+        );
+        assert!(tokens.bare.is_empty());
     }
 
     #[test]

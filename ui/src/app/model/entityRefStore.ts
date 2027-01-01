@@ -42,6 +42,7 @@ const INVALIDATING_EVENTS = new Set<string>([
   "neha.group.deleted",
   "neha.group.grant_set",
   "neha.group.grant_revoked",
+  "neha.thread.archived",
   "neha.group.member_added",
   "neha.group.member_removed",
   "neha.board.created",

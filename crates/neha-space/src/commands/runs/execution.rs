@@ -822,11 +822,23 @@ fn build_run_usage_meter(
     Arc::new(meter)
 }
 
+/// Origins accepted as this Space's own Thread deep links in a trigger turn.
+pub(crate) fn link_allowed_origins(plane: &CommandPlane) -> Vec<String> {
+    let mut origins = vec![plane.browser_origin()];
+    if let Some(external) = plane.external_origin.as_deref()
+        && !origins.iter().any(|origin| origin == external)
+    {
+        origins.push(external.to_owned());
+    }
+    origins
+}
+
 pub(crate) async fn finish_run(
     plane: &CommandPlane,
     deps: &RunDeps,
-    pending: PendingRun,
+    mut pending: PendingRun,
 ) -> Result<Finished, ApiError> {
+    pending.allowed_origins = link_allowed_origins(plane);
     let store: &ProjectedStore = plane.store.as_ref();
     let state: neha_record::state::StateRef<'_> = &plane.state;
     let instructions_only: bool = plane.config.skills.instructions_only;
@@ -862,6 +874,23 @@ pub(crate) async fn finish_run(
         &history_snapshot,
     ))
     .await;
+    let referenced_threads = if pending.subagent.is_none()
+        && !matches!(
+            pending.origin,
+            neha::record::RunOrigin::Subagent
+                | neha::record::RunOrigin::SubagentDelivery
+                | neha::record::RunOrigin::ProcessEvent
+        ) {
+        Box::pin(neha_bot::run::load_referenced_threads_note(
+            store.backend(),
+            state,
+            &history_snapshot,
+            &pending.allowed_origins,
+        ))
+        .await?
+    } else {
+        None
+    };
     let history_cursors =
         neha_bot::run::history_cursors_from_snapshot(&history_snapshot, Some(pending.message));
     let memory_window = if pending.subagent.is_some() {
@@ -896,6 +925,7 @@ pub(crate) async fn finish_run(
         &interrupted_context,
     );
     neha_bot::run::append_task_context(&mut history, task_context.as_deref());
+    neha_bot::run::append_referenced_threads_note(&mut history, referenced_threads.as_deref());
     let deployment_oauth_clients =
         deployment_oauth_clients_for_run(plane, pending.bot.id, pending.acting).await?;
     let solo_local = plane.solo_local();
@@ -1048,6 +1078,7 @@ pub(crate) async fn finish_run(
         &interrupted_context,
     );
     neha_bot::run::append_task_context(&mut history, task_context.as_deref());
+    neha_bot::run::append_referenced_threads_note(&mut history, referenced_threads.as_deref());
     // A compacted Conversation can still answer the latest Message from its
     // record; attach a few bounded pointers to the last User turn so the Model
     // knows to read the exact earlier wording. The block is data, never a new

@@ -3815,6 +3815,7 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
             failed += 1;
             continue;
         }
+        let allowed_origins = commands::runs::link_allowed_origins(plane);
         #[cfg(test)]
         let plan = neha_bot::run::prepare_recovery_snapshot(
             store,
@@ -3822,6 +3823,7 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
             &run,
             &commands::McpCatalog::default(),
             &std::collections::HashMap::new(),
+            &allowed_origins,
         )
         .await;
         #[cfg(not(test))]
@@ -3831,6 +3833,7 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
             &run,
             &commands::McpCatalog::default(),
             &std::collections::HashMap::new(),
+            &allowed_origins,
         )
         .await;
         match plan {

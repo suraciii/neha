@@ -474,7 +474,7 @@ async fn ask(space: &TestSpace, run: Id, request: &MemoryCall) -> Value {
         neha_bot::run::HistoryScope::for_run(&state, run).unwrap()
     };
     let mcp = neha_bot::run::McpCatalog::build(Vec::new());
-    let text = neha_bot::run::answer(
+    let (text, _) = neha_bot::run::answer(
         space.plane.store.backend(),
         &space.plane.state,
         &scope,
@@ -1135,7 +1135,7 @@ async fn threaded_containers_refuse_cross_container_reads_and_shared_groups_guar
         let state = fx.space.plane.state.read().unwrap();
         let scope = neha_bot::run::HistoryScope::for_run(&state, shared_run).unwrap();
         assert_eq!(
-            neha_bot::run::recheck_call(&state, &scope, &request),
+            neha_bot::run::recheck_call(&state, &scope, &request, None),
             Err(SHARED_CROSS_CONTAINER_REFUSAL.to_owned())
         );
     }
@@ -1234,7 +1234,10 @@ async fn mid_query_revocation_and_subagents_fail_closed_and_archives_stay_readab
     });
     {
         let state = fx.space.plane.state.read().unwrap();
-        assert_eq!(neha_bot::run::recheck_call(&state, &scope, &read), Ok(()));
+        assert_eq!(
+            neha_bot::run::recheck_call(&state, &scope, &read, None),
+            Ok(())
+        );
     }
     let archived = ask(
         &fx.space,
@@ -1272,7 +1275,7 @@ async fn mid_query_revocation_and_subagents_fail_closed_and_archives_stay_readab
     {
         let state = fx.space.plane.state.read().unwrap();
         assert_eq!(
-            neha_bot::run::recheck_call(&state, &scope, &read),
+            neha_bot::run::recheck_call(&state, &scope, &read, None),
             Err(NO_SUCH_READABLE_CONTAINER.to_owned()),
             "the write-lock recheck sees the revoked target Grant and answers the opaque refusal"
         );
@@ -1578,7 +1581,7 @@ async fn group_read_thread_list_fails_closed_when_grant_revoked_after_sql_reads(
         )
         .await;
     pause.release();
-    let answer = call.await.unwrap();
+    let (answer, _) = call.await.unwrap();
     assert_eq!(
         answer, NO_SUCH_READABLE_CONTAINER,
         "thread_list must fail closed with the opaque target refusal after post-SQL revocation"

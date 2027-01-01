@@ -18,11 +18,13 @@ import {
   BOARD_TASK_LANES,
   type BoardTaskLane,
   boardTaskLane,
+  buildThreadLink,
   isLiveInfoNotRunning,
   isTaskUnattended,
   noTaskFilter,
   openNeeds,
   sortBoardTasks,
+  spaceExternalOrigin,
   type TaskFilter,
   type TaskLiveInfo,
   type TaskPermissions,
@@ -51,6 +53,7 @@ import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import ConfirmDialog from "@/shared/ui/ConfirmDialog";
+import CopyLinkFeedback, { createCopyLinkFeedback } from "@/shared/ui/CopyLinkFeedback";
 import Disclosure from "@/shared/ui/Disclosure";
 import EmptyState from "@/shared/ui/EmptyState";
 import { Select } from "@/shared/ui/Field";
@@ -511,6 +514,13 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   const [menuOpen, setMenuOpen] = createSignal(false);
   const cardMenuId = createUniqueId();
   const [actionError, setActionError] = createSignal<string | null>(null);
+  const copyLinkFeedback = createCopyLinkFeedback();
+  createEffect(
+    () => props.containerKey,
+    () => {
+      copyLinkFeedback.clear();
+    },
+  );
   const [showArchived, setShowArchived] = createSignal(false);
   const [doneExpanded, setDoneExpanded] = createSignal(false);
   const [archiveBusy, setArchiveBusy] = createSignal(false);
@@ -2062,6 +2072,11 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
       tabindex="-1"
       aria-label={t("boards.tab.tasks")}
     >
+      <CopyLinkFeedback
+        controller={copyLinkFeedback}
+        copiedLabel={t("page.link.copied")}
+        class="board-lanes__copy-feedback"
+      />
       <Show when={actionError()}>
         {(said) => (
           <Banner tone="error" class="board-lanes__banner" onDismiss={() => setActionError(null)}>
@@ -2455,6 +2470,11 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
             permissions={permissionsFor(task())}
             commands={menuTarget()!.commands}
             source={sourceMenuFor(task())}
+            onCopyLink={(copied) => {
+              copyLinkFeedback.copy(
+                buildThreadLink(copied.group, copied.thread, spaceExternalOrigin()),
+              );
+            }}
             onClose={closeCardMenu}
             onOpen={props.onOpen}
             onEdit={props.onEdit}
