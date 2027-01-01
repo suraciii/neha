@@ -576,6 +576,28 @@ describe("TaskDialog", () => {
       ),
     );
     expect(waking.view.container.querySelector("[data-task-recovery]")).toBeNull();
+    waking.view.unmount();
+
+    const failing = renderDialog({
+      tasks: [taskOf({ state: "in_progress" })],
+      threadStatus: "failed",
+      reject: { message_send: new ProtocolError("closed", "network") },
+    });
+    await waitFor(() => expect(element(failing.view, "[data-task-recovery]")).toBeTruthy());
+    const failingRow = element<HTMLElement>(failing.view, "[data-task-recovery]");
+    flush(() =>
+      fireEvent.click(
+        within(failingRow).getByRole("button", { name: t("chat.activity.continue") }),
+      ),
+    );
+    await waitFor(() => {
+      const alerts = screen.getAllByRole("alert");
+      expect(alerts.some((alert) => alert.textContent?.includes(t("error.unreachable")))).toBe(
+        true,
+      );
+    });
+    expect(called(failing.command, "message_send")).toHaveLength(1);
+    failing.view.unmount();
   });
 
   it("uses Group run signals and hides live state while the connection is uncertain", async () => {
