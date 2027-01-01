@@ -2886,6 +2886,11 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
                     update_progress: None,
                 },
             );
+        // A running Hosted Computer is what a Standalone drain stops; an
+        // asleep offline one is skipped.
+        neha_space::server::test_support::worker_runtime(&runtime.server)
+            .expect("the Space runs workers")
+            .set_phase(computer, neha_space::workers::WorkerPhase::Awake);
         computer
     };
 
