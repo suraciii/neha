@@ -36,7 +36,6 @@ import {
   taskStalledAge,
   tasksById,
   unknownNeeds,
-  WAITING_KIND_KEYS,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
@@ -69,6 +68,13 @@ import "./BoardLanes.css";
 export interface BoardTaskSource {
   icon: "kanban" | "users";
   label: string;
+}
+
+// The live projection a Group Board reads: the shared TaskLiveInfo plus the
+// finer queued state when a caller can relate the Task's active Run to a
+// queued Group Run. Existing callers keep the reliable activity mapping.
+export interface BoardTaskLiveInfo extends TaskLiveInfo {
+  queued?: boolean;
 }
 
 interface BoardTaskLanesProps {
@@ -107,7 +113,7 @@ interface BoardTaskLanesProps {
   // Optional live execution-state projection per Task (`waiting | running |
   // failed | idle` + last Thread activity). Returning `null` keeps the card
   // quiet while live signals are still loading.
-  liveOf?: (task: TaskView) => TaskLiveInfo | null;
+  liveOf?: (task: TaskView) => BoardTaskLiveInfo | null;
   // One reliable, already-authorized attachment hint; never a guess.
   attachmentOf?: (task: TaskView) => BoardTaskAttachment | null;
   // The All Tasks overview names each card's source instead of its labels; a
@@ -1350,7 +1356,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   // cannot resolve says so instead of showing the internal ID.
   function TaskPerson(props: { task: TaskView }) {
     return (
-      <span class="board-lanes__person">
+      <span class="board-lanes__person" data-task-person>
         <Show when={taskExecutor(props.task)} fallback={<span>{t("task.unassigned")}</span>}>
           {(id) => (
             <Show when={botOf(id())} fallback={<span>{t("boards.task.botUnavailable")}</span>}>
@@ -1365,6 +1371,205 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
         </Show>
       </span>
     );
+  }
+
+  // The Group Board's reading cards answer one question per lane: what needs a
+  // decision, what is in flight, and what waits or finished. These helpers keep
+  // the text, accessible name, and visual hierarchy derived from one source.
+  type DoingCueKind = "working" | "queued" | "not-running" | "failed";
+
+  function isGroupCompactLane(lane: ReadingLane): boolean {
+    return lane === "todo" || lane === "done" || lane === "canceled";
+  }
+
+  function requestVerbText(item: TaskRequestItem): string {
+    switch (item.kind) {
+      case "question":
+        return t("boards.task.waitingResponse");
+      case "approval":
+        return t("boards.task.waitingApproval");
+      case "credential":
+        return t("group.waiting.credential");
+      case "control_request":
+        return t("group.waiting.controlRequest");
+    }
+  }
+
+  function requestCueIcon(item: TaskRequestItem): IconName {
+    return item.kind === "approval" ? "shield" : "message";
+  }
+
+  function requestCountsText(items: TaskRequestItem[]): string {
+    const replies = items.filter((item) => item.kind === "question").length;
+    const approvals = items.filter((item) => item.kind === "approval").length;
+    if (replies + approvals !== items.length) {
+      return t("group.waiting.many", { count: items.length });
+    }
+    const replyText = replies > 0 ? t("group.board.replyCount", { count: replies }) : "";
+    const approvalText = approvals > 0 ? t("group.board.approvalCount", { count: approvals }) : "";
+    if (replyText !== "" && approvalText !== "") {
+      return t("group.board.mixedRequests", {
+        replies: replyText,
+        approvals: approvalText,
+      });
+    }
+    return replyText || approvalText;
+  }
+
+  function impactText(count: number): string {
+    return count === 1
+      ? t("group.board.impact.one", { count })
+      : t("group.board.impact.other", { count });
+  }
+
+  function attentionCue(task: TaskView): { kind: "failed" | "blocked"; text: string } {
+    return task.state === "failed"
+      ? { kind: "failed", text: t("chat.failed") }
+      : { kind: "blocked", text: t("group.directory.taskBlocked") };
+  }
+
+  function doingCue(task: TaskView): { kind: DoingCueKind; text: string | null } {
+    const live =
+      props.liveOf !== undefined
+        ? props.liveOf(task)
+        : ({
+            activity: task.active_run !== null ? "running" : "idle",
+          } satisfies TaskLiveInfo);
+    if (live === null) return { kind: "working", text: null };
+    if (live.queued === true) {
+      return { kind: "queued", text: t("chat.background.status.queued") };
+    }
+    if (live.activity === "running") {
+      return { kind: "working", text: t("group.directory.working") };
+    }
+    if (live.activity === "failed") {
+      return { kind: "failed", text: t("boards.task.failed") };
+    }
+    if (live.activity === "idle" && isLiveInfoNotRunning(task, live, now())) {
+      return { kind: "not-running", text: t("boards.task.notRunning") };
+    }
+    return { kind: "working", text: null };
+  }
+
+  function prerequisiteText(task: TaskView): string | null {
+    const opens = openNeeds(task, byTask());
+    const unknown = unknownNeeds(task, byTask());
+    const [only] = opens;
+    if (opens.length === 1 && unknown === 0 && only !== undefined) {
+      return t("boards.task.waitingOne", { title: titleOf(only) });
+    }
+    const count = opens.length + unknown;
+    if (count > 1) return t("boards.task.waitingMany", { count });
+    if (count === 1) return t("group.reading.prerequisite");
+    return null;
+  }
+
+  function createdAgoText(created: string): string | null {
+    const at = Date.parse(created);
+    if (!Number.isFinite(at)) return null;
+    const elapsed = now() - at;
+    if (elapsed < 0) return null;
+    const minutes = Math.floor(elapsed / 60_000);
+    if (minutes < 1) return t("group.board.justCreated");
+    if (minutes < 60) {
+      return t("group.board.createdAgo", {
+        duration: t("chat.processes.conversation.duration.minutes", { minutes }),
+      });
+    }
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) {
+      return t("group.board.createdAgo", {
+        duration: t("chat.processes.conversation.duration.hours", { hours }),
+      });
+    }
+    const days = Math.floor(hours / 24);
+    const duration =
+      days === 1
+        ? t("group.board.days.one", { count: days })
+        : t("group.board.days.other", { count: days });
+    return t("group.board.createdAgo", { duration });
+  }
+
+  function labelHitsFor(task: TaskView): string[] {
+    if (!groupReading() || props.filter.tags.length <= 1) return [];
+    return props.filter.tags.filter((tag) => task.tags.includes(tag));
+  }
+
+  // A shared attribution row only sits above lanes whose cards name a person.
+  // Request, attention, and completed cards never repeat an executor.
+  function sharedOwnerFor(lane: ReadingLane): { name: string; picture: BotPicture | null } | null {
+    if (!groupReading() || (lane !== "doing" && lane !== "todo")) return null;
+    const items = groupItems(lane);
+    if (items.length <= 1) return null;
+    let executor: string | null = null;
+    for (const item of items) {
+      const current = taskExecutor(item);
+      if (current === null) return null;
+      if (executor === null) executor = current;
+      else if (executor !== current) return null;
+    }
+    if (executor === null) return null;
+    const bot = botOf(executor);
+    return bot === null ? null : { name: bot.name, picture: bot.picture };
+  }
+
+  function personLabelOf(task: TaskView): string {
+    const id = taskExecutor(task);
+    if (id === null) return t("task.unassigned");
+    return botOf(id)?.name ?? t("boards.task.botUnavailable");
+  }
+
+  function groupCardAriaLabel(task: TaskView, lane: ReadingLane, shared: boolean): string {
+    const items = itemsFor(task);
+    const direct = items.length > 0;
+    const title = titleOf(task);
+    const parts: string[] = [direct ? t("group.directory.waiting") : laneLabel(lane)];
+    if (isGroupCompactLane(lane)) {
+      parts.push(title);
+      if (lane === "todo") {
+        const dependency = prerequisiteText(task);
+        if (dependency !== null) {
+          parts.push(dependency);
+        } else {
+          if (!shared) parts.push(personLabelOf(task));
+          const age = createdAgoText(task.created);
+          if (age !== null) parts.push(age);
+        }
+      }
+    } else if (direct) {
+      if (items.length === 1) {
+        const item = items[0]!;
+        parts.push(requestVerbText(item));
+        const summary = item.summary.trim();
+        if (summary !== "" && summary !== title) parts.push(summary);
+        parts.push(title);
+      } else {
+        parts.push(requestCountsText(items));
+        parts.push(title);
+      }
+    } else if (lane === "attention") {
+      const cue = attentionCue(task);
+      parts.push(cue.text);
+      const reason = task.state_reason?.trim() ?? "";
+      if (reason !== "" && reason !== title) parts.push(reason);
+      parts.push(title);
+      const count = props.dependentsByTask?.[task.task] ?? 0;
+      if (count > 0) parts.push(impactText(count));
+    } else if (lane === "doing") {
+      parts.push(title);
+      const cue = doingCue(task);
+      if (cue.text === null) {
+        parts.push(t("group.board.noSignal"));
+      } else {
+        parts.push(cue.text);
+        if (!shared) parts.push(personLabelOf(task));
+      }
+    } else {
+      parts.push(title);
+    }
+    const hits = labelHitsFor(task);
+    if (hits.length > 0) parts.push(...hits);
+    return parts.join(" · ");
   }
 
   function LaneHeading(props: { lane: ReadingLane }) {
@@ -1400,35 +1605,234 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     );
   }
 
-  function Card(card: { task: TaskView; lane: ReadingLane }) {
+  function GroupReadingCardContent(card: { task: TaskView; lane: ReadingLane; shared: boolean }) {
+    const items = () => itemsFor(card.task);
+    const direct = () => items().length > 0;
+    const compact = () => isGroupCompactLane(card.lane);
+    const title = () => titleOf(card.task);
+    const hits = () => labelHitsFor(card.task);
+    const singleRequest = () => (items().length === 1 ? items()[0]! : null);
+    const requestSummary = () => {
+      const item = singleRequest();
+      if (item === null) return null;
+      const summary = item.summary.trim();
+      return summary !== "" && summary !== title() ? summary : null;
+    };
+    const attention = () =>
+      !compact() && !direct() && card.lane === "attention" ? attentionCue(card.task) : null;
+    const attentionReason = () => {
+      const reason = card.task.state_reason?.trim() ?? "";
+      return reason !== "" && reason !== title() ? reason : null;
+    };
+    const doing = () =>
+      !compact() && !direct() && card.lane === "doing" ? doingCue(card.task) : null;
+    const dependency = () => (card.lane === "todo" ? prerequisiteText(card.task) : null);
+    const age = () =>
+      card.lane === "todo" && dependency() === null ? createdAgoText(card.task.created) : null;
+    const impact = () => {
+      if (card.lane !== "attention" || direct()) return null;
+      const count = props.dependentsByTask?.[card.task.task] ?? 0;
+      return count > 0 ? impactText(count) : null;
+    };
+    return (
+      <span class="board-lanes__card-copy">
+        <Show when={!compact() && direct()}>
+          <Show
+            when={singleRequest()}
+            fallback={
+              <>
+                <span class="board-lanes__cue board-lanes__cue--warning" data-cue="wait">
+                  {requestCountsText(items())}
+                </span>
+                <span class="board-lanes__card-name" data-card-title>
+                  {title()}
+                </span>
+              </>
+            }
+          >
+            {(item) => (
+              <>
+                <span class="board-lanes__cue board-lanes__cue--warning" data-cue="wait">
+                  <Icon name={requestCueIcon(item())} size="sm" />
+                  <span>{requestVerbText(item())}</span>
+                </span>
+                <Show
+                  when={requestSummary()}
+                  fallback={
+                    <span class="board-lanes__card-name" data-card-title>
+                      {title()}
+                    </span>
+                  }
+                >
+                  {(summary) => (
+                    <>
+                      <span class="board-lanes__preview" data-card-preview>
+                        {summary()}
+                      </span>
+                      <span
+                        class="board-lanes__card-name board-lanes__card-name--context"
+                        data-card-title
+                        data-card-context
+                      >
+                        {title()}
+                      </span>
+                    </>
+                  )}
+                </Show>
+              </>
+            )}
+          </Show>
+        </Show>
+        <Show when={attention()}>
+          {(cue) => (
+            <>
+              <span class="board-lanes__cue board-lanes__cue--danger" data-cue={cue().kind}>
+                <Icon name="alert" size="sm" />
+                <span>{cue().text}</span>
+              </span>
+              <Show
+                when={attentionReason()}
+                fallback={
+                  <span class="board-lanes__card-name" data-card-title>
+                    {title()}
+                  </span>
+                }
+              >
+                {(reason) => (
+                  <>
+                    <span class="board-lanes__preview" data-card-preview>
+                      {reason()}
+                    </span>
+                    <span
+                      class="board-lanes__card-name board-lanes__card-name--context"
+                      data-card-title
+                      data-card-context
+                    >
+                      {title()}
+                    </span>
+                  </>
+                )}
+              </Show>
+              <Show when={impact()}>
+                {(line) => (
+                  <span class="board-lanes__impact" data-task-impact>
+                    {line()}
+                  </span>
+                )}
+              </Show>
+            </>
+          )}
+        </Show>
+        <Show when={doing()}>
+          {(cue) => (
+            <>
+              <span class="board-lanes__card-name" data-card-title>
+                {title()}
+              </span>
+              <Show when={cue().text}>
+                {(text) => (
+                  <span class="board-lanes__card-meta" data-task-meta>
+                    <span
+                      class={`board-lanes__cue board-lanes__cue--${cue().kind}`}
+                      data-cue={cue().kind}
+                    >
+                      {text()}
+                    </span>
+                    <Show when={!card.shared}>
+                      <TaskPerson task={card.task} />
+                    </Show>
+                  </span>
+                )}
+              </Show>
+            </>
+          )}
+        </Show>
+        <Show when={compact()}>
+          <Show when={card.lane === "todo"}>
+            <span class="board-lanes__card-name" data-card-title>
+              {title()}
+            </span>
+            <Show when={dependency() !== null || !card.shared || age() !== null}>
+              <span class="board-lanes__card-meta" data-task-meta>
+                <Show
+                  when={dependency()}
+                  fallback={
+                    <>
+                      <Show when={!card.shared}>
+                        <TaskPerson task={card.task} />
+                      </Show>
+                      <Show when={age()}>
+                        {(text) => (
+                          <span class="board-lanes__age" data-task-age>
+                            {text()}
+                          </span>
+                        )}
+                      </Show>
+                    </>
+                  }
+                >
+                  {(text) => (
+                    <span class="board-lanes__prerequisite" data-task-prerequisite>
+                      {text()}
+                    </span>
+                  )}
+                </Show>
+              </span>
+            </Show>
+          </Show>
+          <Show when={card.lane !== "todo"}>
+            <span class="board-lanes__card-name" data-card-title>
+              {title()}
+            </span>
+          </Show>
+        </Show>
+        <Show when={hits().length > 0}>
+          <span class="board-lanes__labels" data-task-labels>
+            <For each={hits().slice(0, 2)}>
+              {(tag) => (
+                <span class="board-lanes__tag" data-task-tag>
+                  {tag}
+                </span>
+              )}
+            </For>
+            <Show when={hits().length > 2}>
+              <span class="board-lanes__more-tags" data-task-more-tags>
+                {t("group.board.moreTags", { count: hits().length - 2 })}
+              </span>
+            </Show>
+          </span>
+        </Show>
+      </span>
+    );
+  }
+
+  function Card(card: { task: TaskView; lane: ReadingLane; shared?: boolean }) {
     const dependents = () => props.dependentsByTask?.[card.task.task] ?? 0;
     const requests = () => itemsFor(card.task);
-    const direct = () => requests().length > 0;
-    const compact = () => groupReading() && card.lane === "done";
-    const reason = () => {
-      const value = reasonFor(card.task);
-      if (value === null) return null;
-      if (groupReading() && value.tone === "ready") {
-        return null;
-      }
-      return value;
-    };
+    const reason = () => reasonFor(card.task);
     const menuShown = () => !groupNarrow() && menuAvailable(card.task);
     const singleQuestion = () =>
       requests().length === 1 &&
       requests()[0]?.kind === "question" &&
       requestSummary(card.task) !== null;
-    const requestVerb = () => {
-      const item = requests()[0];
-      return item === undefined ? "" : t(WAITING_KIND_KEYS[item.kind]);
-    };
     return (
       <div class="board-lanes__card-row">
         <button
-          class={`board-lanes__card${groupNarrow() ? " board-lanes__card--index" : ""}`}
+          class={`board-lanes__card${groupNarrow() ? " board-lanes__card--index" : ""}${
+            groupReading()
+              ? isGroupCompactLane(card.lane)
+                ? " board-lanes__card--compact"
+                : " board-lanes__card--decision"
+              : ""
+          }`}
           type="button"
           data-task={card.task.task}
           data-thread-id={card.task.thread}
+          aria-label={
+            groupReading()
+              ? groupCardAriaLabel(card.task, card.lane, card.shared === true)
+              : undefined
+          }
           aria-keyshortcuts={menuShown() ? "ContextMenu Shift+F10" : undefined}
           onClick={() => {
             if (groupReading()) {
@@ -1463,39 +1867,42 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
             event.preventDefault();
           }}
         >
-          <span class="board-lanes__card-copy">
-            <span class="board-lanes__card-head">
-              <span class="board-lanes__card-name">
-                <Show when={requests().length === 0 && props.threadUnreadOf?.(card.task) === true}>
-                  <span
-                    class="board-lanes__unread-dot"
-                    role="img"
-                    aria-label={t("boards.task.unread")}
-                    data-task-unread="true"
-                  />
-                </Show>
-                {titleOf(card.task)}
-              </span>
-              <Show when={!groupReading() && requests().length > 0 && !singleQuestion()}>
-                <Badge
-                  tone="accent"
-                  class="board-lanes__request"
-                  icon={requests()[0]?.kind === "approval" ? "shield" : "message"}
-                >
-                  {requestChipLabel(requests())}
-                </Badge>
-              </Show>
-            </span>
-            <Show when={!compact()}>
-              <Show when={groupReading() && direct()}>
-                <span class="board-lanes__askcopy">
-                  <span class="board-lanes__verb">{requestVerb()}</span>
-                  <Show when={requestSummary(card.task)}>
-                    {(summary) => <span class="board-lanes__preview">{summary()}</span>}
+          <Show
+            when={!groupReading()}
+            fallback={
+              <GroupReadingCardContent
+                task={card.task}
+                lane={card.lane}
+                shared={card.shared === true}
+              />
+            }
+          >
+            <span class="board-lanes__card-copy">
+              <span class="board-lanes__card-head">
+                <span class="board-lanes__card-name">
+                  <Show
+                    when={requests().length === 0 && props.threadUnreadOf?.(card.task) === true}
+                  >
+                    <span
+                      class="board-lanes__unread-dot"
+                      role="img"
+                      aria-label={t("boards.task.unread")}
+                      data-task-unread="true"
+                    />
                   </Show>
+                  {titleOf(card.task)}
                 </span>
-              </Show>
-              <Show when={!groupReading() && requestSummary(card.task)}>
+                <Show when={requests().length > 0 && !singleQuestion()}>
+                  <Badge
+                    tone="accent"
+                    class="board-lanes__request"
+                    icon={requests()[0]?.kind === "approval" ? "shield" : "message"}
+                  >
+                    {requestChipLabel(requests())}
+                  </Badge>
+                </Show>
+              </span>
+              <Show when={requestSummary(card.task)}>
                 {(summary) => (
                   <span class={singleQuestion() ? "board-lanes__question" : undefined}>
                     <Show when={singleQuestion()}>
@@ -1506,7 +1913,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                   </span>
                 )}
               </Show>
-              <Show when={!(groupReading() && direct()) && (reason() !== null || dependents() > 0)}>
+              <Show when={reason() !== null || dependents() > 0}>
                 <span class="board-lanes__reasons">
                   <Show when={reason()}>
                     {(reason) => (
@@ -1536,9 +1943,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                   </span>
                 )}
               </Show>
-            </Show>
-          </span>
-          <Show when={!compact()}>
+            </span>
             <span class="board-lanes__card-meta" data-task-meta>
               <TaskPerson task={card.task} />
               <Show
@@ -1818,6 +2223,8 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                       const foldable = () =>
                         groupReading() && stacked() && lane !== "direct" && index() > 0;
                       const isFolded = () => foldable() && folded()[lane] === true;
+                      const sharedOwner = () => (groupReading() ? sharedOwnerFor(lane) : null);
+                      const compactStack = () => groupReading() && isGroupCompactLane(lane);
                       const headingId = () =>
                         attentionSplit() && directTasks().length > 0
                           ? "board-lane-direct"
@@ -1916,11 +2323,32 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                                   </div>
                                 </Show>
                                 <Show when={!isFolded()}>
-                                  <ul class="board-lanes__stack" id={listId()}>
+                                  <Show when={sharedOwner()}>
+                                    {(owner) => (
+                                      <div class="board-lanes__shared-owner" data-shared-owner>
+                                        <BotAvatar
+                                          name={owner().name}
+                                          picture={owner().picture}
+                                          size="sm"
+                                        />
+                                        <span>
+                                          {t("group.reading.assignedTo")} {owner().name}
+                                        </span>
+                                      </div>
+                                    )}
+                                  </Show>
+                                  <ul
+                                    class={`board-lanes__stack${compactStack() ? " board-lanes__stack--compact" : ""}`}
+                                    id={listId()}
+                                  >
                                     <For each={visibleLaneItems(lane)}>
                                       {(task) => (
                                         <li>
-                                          <Card task={task} lane={lane} />
+                                          <Card
+                                            task={task}
+                                            lane={lane}
+                                            shared={sharedOwner() !== null}
+                                          />
                                         </li>
                                       )}
                                     </For>
@@ -2001,7 +2429,9 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                     </>
                   }
                 >
-                  <ul class="board-lanes__stack">
+                  <ul
+                    class={`board-lanes__stack${groupReading() ? " board-lanes__stack--compact" : ""}`}
+                  >
                     <For each={canceled()}>
                       {(task) => (
                         <li>

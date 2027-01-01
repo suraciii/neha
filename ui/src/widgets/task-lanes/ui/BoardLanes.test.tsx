@@ -21,6 +21,7 @@ import { botOf as buildBot } from "@/test/builders";
 import BoardTaskLanes, {
   type BoardTaskAttachment,
   BoardTaskFilter,
+  type BoardTaskLiveInfo,
   type BoardTaskSource,
   focusTaskFilterAfterClear,
 } from "./BoardLanes";
@@ -70,7 +71,7 @@ interface HarnessProps {
   groupReading?: boolean;
   barActions?: JSX.Element;
   filterInfo?: JSX.Element;
-  liveOf?: (task: TaskView) => TaskLiveInfo | null;
+  liveOf?: (task: TaskView) => BoardTaskLiveInfo | null;
   notRunningCount?: number;
   isTaskNotRunning?: (task: TaskView) => boolean;
 }
@@ -247,7 +248,7 @@ describe("BoardTaskLanes cards", () => {
       expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(5),
     );
     expect(view.container.querySelector('[data-task="idle-1"]')?.textContent).toContain(
-      "Not running ·",
+      "Not running",
     );
     expect(view.container.querySelector('[data-task="failed-1"]')?.textContent).toContain(
       "Run failed",
@@ -1734,29 +1735,47 @@ describe("BoardTaskLanes Group reading variant", () => {
     });
   }
 
-  function groupTasks() {
-    return [
-      task("direct", "in_progress", { tags: ["design"] }),
-      task("attention", "blocked", { state_reason: "Waiting on owner D1–D2", tags: ["ops"] }),
-      task("doing", "claimed", { claimed_by: "bot-a", tags: ["design"] }),
-      task("todo", "ready", { tags: ["release"] }),
-      task("done", "completed", { tags: ["design"] }),
-    ];
+  function ago(milliseconds: number): string {
+    return new Date(Date.now() - milliseconds).toISOString();
   }
 
-  const requestEntries: Record<string, TaskRequestItem[]> = {
-    direct: [{ id: "a1", kind: "approval", summary: "Use the browser" }],
-  };
-
-  it("promotes direct requests first on a narrow board and flattens every directory row", async () => {
+  it("promotes direct requests first on a narrow board with decision cards and compact quiet rows", async () => {
     installNarrow();
     mockWidth(700);
     const onOpen = vi.fn();
+    const rows = [
+      task("direct", "in_progress", { title: "Confirm demo time", tags: ["design"] }),
+      task("attention", "blocked", {
+        title: "Export screenshots",
+        state_reason: "Waiting on owner D1–D2",
+        tags: ["ops"],
+      }),
+      task("doing", "claimed", {
+        title: "Check usage card",
+        claimed_by: "bot-a",
+        active_run: "run-1",
+        tags: ["design"],
+      }),
+      task("todo", "ready", {
+        title: "Prepare demo",
+        assignee: "bot-a",
+        created: ago(60 * 60_000),
+        tags: ["release"],
+      }),
+      task("done", "completed", { title: "Fix preview orientation", tags: ["design"] }),
+    ];
+    const liveMap: Record<string, BoardTaskLiveInfo | null> = {
+      doing: { activity: "running" },
+    };
     const view = render(() => (
       <Harness
-        tasks={groupTasks()}
+        tasks={rows}
         bots={[botOf("bot-a", "Assigned")]}
-        requestEntries={requestEntries}
+        requestEntries={{
+          direct: [{ id: "a1", kind: "approval", summary: "Use the browser" }],
+        }}
+        dependentsByTask={{ attention: 2 }}
+        liveOf={(row) => liveMap[row.task] ?? null}
         groupReading
         barActions={
           <button type="button" data-test-bar-action>
@@ -1799,16 +1818,50 @@ describe("BoardTaskLanes Group reading variant", () => {
     // Thread detail where the task actions live.
     expect(view.container.querySelector("[data-task-menu]")).toBeNull();
     const directCard = view.container.querySelector<HTMLButtonElement>('[data-task="direct"]');
-    expect(directCard?.textContent).toContain("Approval needed");
-    expect(directCard?.textContent).toContain("Use the browser");
+    expect(directCard?.classList.contains("board-lanes__card--decision")).toBe(true);
     expect(directCard?.classList.contains("board-lanes__card--index")).toBe(true);
+    expect(directCard?.textContent).toContain("Waiting for your approval");
+    expect(directCard?.textContent).toContain("Use the browser");
+    expect(directCard?.textContent).toContain("Confirm demo time");
+    expect(directCard?.querySelector("[data-cue] use")).toBeTruthy();
+    expect(directCard?.querySelector("[data-task-person]")).toBeNull();
+    expect(directCard?.querySelector("[data-task-labels]")).toBeNull();
+    expect(directCard?.getAttribute("aria-label")).toContain("Waiting on you");
+    expect(directCard?.getAttribute("aria-label")).toContain("Use the browser");
     flush(() => fireEvent.click(directCard!));
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ task: "direct" }));
 
+    const attentionCard =
+      view.container.querySelector<HTMLButtonElement>('[data-task="attention"]');
+    expect(attentionCard?.textContent).toContain("Blocked");
+    expect(attentionCard?.textContent).toContain("Waiting on owner D1–D2");
+    expect(attentionCard?.textContent).toContain("Export screenshots");
+    expect(attentionCard?.textContent).toContain("Affects 2 Tasks");
+    expect(attentionCard?.querySelector('[data-cue="blocked"]')).toBeTruthy();
+    expect(attentionCard?.querySelector("[data-task-person]")).toBeNull();
+
+    const doingCard = view.container.querySelector<HTMLButtonElement>('[data-task="doing"]');
+    expect(doingCard?.classList.contains("board-lanes__card--decision")).toBe(true);
+    expect(doingCard?.textContent).toContain("Check usage card");
+    expect(doingCard?.textContent).toContain("Working");
+    expect(doingCard?.querySelector("[data-task-person]")?.textContent).toContain("Assigned");
+    expect(doingCard?.querySelector("[data-task-age]")).toBeNull();
+    expect(doingCard?.querySelector("[data-task-labels]")).toBeNull();
+
+    const todoCard = view.container.querySelector<HTMLButtonElement>('[data-task="todo"]');
+    expect(todoCard?.classList.contains("board-lanes__card--compact")).toBe(true);
+    expect(todoCard?.classList.contains("board-lanes__card--decision")).toBe(false);
+    expect(todoCard?.textContent).toContain("Prepare demo");
+    expect(todoCard?.querySelector("[data-task-person]")?.textContent).toContain("Assigned");
+    expect(todoCard?.querySelector("[data-task-age]")?.textContent).toBe("Created 1 hr ago");
+
     const doneCard = view.container.querySelector<HTMLButtonElement>('[data-task="done"]');
-    expect(doneCard?.textContent).toContain("Title done");
+    expect(doneCard?.classList.contains("board-lanes__card--compact")).toBe(true);
+    expect(doneCard?.textContent).toBe("Fix preview orientation");
     expect(doneCard?.querySelector("[data-task-meta]")).toBeNull();
-    expect(doneCard?.classList.contains("board-lanes__card--index")).toBe(true);
+    expect(doneCard?.querySelector("[data-task-person]")).toBeNull();
+    expect(doneCard?.querySelector("[data-task-age]")).toBeNull();
+    expect(doneCard?.querySelector("[data-task-labels]")).toBeNull();
 
     // Other groups fold as a whole row and keep their count.
     const attentionFold = view.container.querySelector<HTMLButtonElement>(
@@ -1842,14 +1895,458 @@ describe("BoardTaskLanes Group reading variant", () => {
     expect(scroll.mock).toHaveBeenCalledWith({ block: "start", behavior: "smooth" });
   });
 
-  it("keeps four wide columns with light work cards, continuous history, and direct requests at the top of Needs attention", async () => {
-    installWide();
-    mockWidth(900);
+  it("shows one request as its main line and summarizes several requests by kind", async () => {
+    installNarrow();
+    mockWidth(700);
+    const rows = [
+      task("question", "ready", { title: "Confirm demo time" }),
+      task("same", "ready", { title: "Send invitations" }),
+      task("approval", "blocked", { title: "Send beta invitations" }),
+      task("credential", "blocked", { title: "Connect mail" }),
+      task("control", "blocked", { title: "Share screen" }),
+      task("multi", "blocked", { title: "Prepare beta invitations" }),
+      task("mixed", "blocked", { title: "Mixed requests" }),
+    ];
+    const requestEntries: Record<string, TaskRequestItem[]> = {
+      question: [{ id: "q1", kind: "question", summary: "Does Thursday at 10 am work?" }],
+      same: [{ id: "q2", kind: "question", summary: "Send invitations" }],
+      approval: [{ id: "a1", kind: "approval", summary: "Allow the invitation email?" }],
+      credential: [{ id: "c1", kind: "credential", summary: "Vault entry" }],
+      control: [{ id: "t1", kind: "control_request", summary: "Take control of the screen" }],
+      multi: [
+        { id: "q3", kind: "question", summary: "Which list?" },
+        { id: "a2", kind: "approval", summary: "Allow sending email?" },
+      ],
+      mixed: [
+        { id: "q4", kind: "question", summary: "Which?" },
+        { id: "c2", kind: "credential", summary: "Sign in" },
+      ],
+    };
+    const view = render(() => (
+      <Harness tasks={rows} requestEntries={requestEntries} groupReading />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(rows.length),
+    );
+
+    const question = view.container.querySelector<HTMLButtonElement>('[data-task="question"]');
+    expect(question?.querySelector("[data-cue]")?.textContent).toBe("Waiting on you");
+    expect(question?.querySelector("[data-cue] use")?.getAttribute("href")).toContain("i-message");
+    expect(question?.querySelector("[data-card-preview]")?.textContent).toBe(
+      "Does Thursday at 10 am work?",
+    );
+    expect(question?.querySelector("[data-card-context]")?.textContent).toBe("Confirm demo time");
+    expect(question?.querySelector("[data-task-person]")).toBeNull();
+
+    const same = view.container.querySelector<HTMLButtonElement>('[data-task="same"]');
+    expect(same?.querySelector("[data-card-preview]")).toBeNull();
+    expect(same?.querySelector("[data-card-title]")?.textContent).toBe("Send invitations");
+    expect(same?.textContent?.split("Send invitations")).toHaveLength(2);
+
+    const approval = view.container.querySelector<HTMLButtonElement>('[data-task="approval"]');
+    expect(approval?.querySelector("[data-cue]")?.textContent).toBe("Waiting for your approval");
+    expect(approval?.querySelector("[data-cue] use")?.getAttribute("href")).toContain("i-shield");
+    expect(approval?.querySelector("[data-card-preview]")?.textContent).toBe(
+      "Allow the invitation email?",
+    );
+
+    const credential = view.container.querySelector<HTMLButtonElement>('[data-task="credential"]');
+    expect(credential?.querySelector("[data-cue]")?.textContent).toBe("Credential needed");
+    expect(credential?.querySelector("[data-card-preview]")?.textContent).toBe("Vault entry");
+
+    const control = view.container.querySelector<HTMLButtonElement>('[data-task="control"]');
+    expect(control?.querySelector("[data-cue]")?.textContent).toBe("Take control requested");
+
+    const multi = view.container.querySelector<HTMLButtonElement>('[data-task="multi"]');
+    expect(multi?.querySelector("[data-cue]")?.textContent).toBe("1 to answer · 1 to approve");
+    expect(multi?.querySelector("[data-cue] use")).toBeNull();
+    expect(multi?.querySelector("[data-card-preview]")).toBeNull();
+    expect(multi?.querySelector("[data-card-title]")?.textContent).toBe("Prepare beta invitations");
+    expect(multi?.textContent).not.toContain("Which list?");
+
+    const mixed = view.container.querySelector<HTMLButtonElement>('[data-task="mixed"]');
+    expect(mixed?.querySelector("[data-cue]")?.textContent).toBe("2 waiting for you");
+    expect(mixed?.querySelector("[data-card-preview]")).toBeNull();
+    expect(mixed?.querySelector("[data-card-title]")?.textContent).toBe("Mixed requests");
+  });
+
+  it("leads failed and blocked cards with the reason, impact, and a title-only fallback", async () => {
+    installNarrow();
+    mockWidth(700);
+    const rows = [
+      task("failed", "failed", {
+        title: "Export screenshots",
+        state_reason: "Original expired. Upload it again.",
+      }),
+      task("blocked", "blocked", {
+        title: "Collect test results",
+        state_reason: "Missing test report.",
+      }),
+      task("noreason", "failed", { title: "Combine demo files" }),
+      task("same", "blocked", { title: "Send report", state_reason: "Send report" }),
+    ];
     const view = render(() => (
       <Harness
-        tasks={groupTasks()}
+        tasks={rows}
+        dependentsByTask={{ failed: 1, blocked: 3, noreason: 2, same: 4 }}
+        groupReading
+      />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(rows.length),
+    );
+
+    const failed = view.container.querySelector<HTMLButtonElement>('[data-task="failed"]');
+    expect(failed?.querySelector("[data-cue]")?.textContent).toBe("Failed");
+    expect(failed?.querySelector('[data-cue="failed"]')).toBeTruthy();
+    expect(failed?.querySelector("[data-card-preview]")?.textContent).toBe(
+      "Original expired. Upload it again.",
+    );
+    expect(failed?.querySelector("[data-card-context]")?.textContent).toBe("Export screenshots");
+    expect(failed?.querySelector("[data-task-impact]")?.textContent).toBe("Affects 1 Task");
+
+    const blocked = view.container.querySelector<HTMLButtonElement>('[data-task="blocked"]');
+    expect(blocked?.querySelector("[data-cue]")?.textContent).toBe("Blocked");
+    expect(blocked?.querySelector("[data-card-preview]")?.textContent).toBe("Missing test report.");
+    expect(blocked?.querySelector("[data-task-impact]")?.textContent).toBe("Affects 3 Tasks");
+
+    const noreason = view.container.querySelector<HTMLButtonElement>('[data-task="noreason"]');
+    expect(noreason?.querySelector("[data-cue]")?.textContent).toBe("Failed");
+    expect(noreason?.querySelector("[data-card-preview]")).toBeNull();
+    expect(noreason?.querySelector("[data-card-title]")?.textContent).toBe("Combine demo files");
+    expect(noreason?.querySelector("[data-task-impact]")?.textContent).toBe("Affects 2 Tasks");
+
+    const same = view.container.querySelector<HTMLButtonElement>('[data-task="same"]');
+    expect(same?.querySelector("[data-card-preview]")).toBeNull();
+    expect(same?.querySelector("[data-card-title]")?.textContent).toBe("Send report");
+    expect(same?.textContent?.split("Send report")).toHaveLength(2);
+  });
+
+  it("keeps doing status on the left and leaves the time slot empty", async () => {
+    installNarrow();
+    mockWidth(700);
+    const rows = [
+      task("working", "claimed", { title: "Check usage card" }),
+      task("queued", "in_progress", { title: "Prepare demo" }),
+      task("not-running", "in_progress", { title: "Keep reading place" }),
+      task("failed", "claimed", { title: "Fix keyboard overlap" }),
+      task("missing", "claimed", { title: "Check empty board" }),
+    ];
+    const liveMap: Record<string, BoardTaskLiveInfo | null> = {
+      working: { activity: "running" },
+      queued: { activity: "running", queued: true },
+      "not-running": { activity: "idle", lastActivity: "2026-01-01T00:00:00.000Z" },
+      failed: { activity: "failed" },
+      missing: null,
+    };
+    const view = render(() => (
+      <Harness tasks={rows} liveOf={(row) => liveMap[row.task] ?? null} groupReading />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(rows.length),
+    );
+
+    const working = view.container.querySelector<HTMLButtonElement>('[data-task="working"]');
+    expect(working?.querySelector("[data-cue]")?.textContent).toBe("Working");
+    expect(working?.querySelector('[data-cue="working"]')).toBeTruthy();
+    expect(working?.querySelector("[data-task-age]")).toBeNull();
+
+    const queued = view.container.querySelector<HTMLButtonElement>('[data-task="queued"]');
+    expect(queued?.querySelector("[data-cue]")?.textContent).toBe("Queued");
+    expect(queued?.querySelector('[data-cue="queued"]')).toBeTruthy();
+
+    const notRunning = view.container.querySelector<HTMLButtonElement>('[data-task="not-running"]');
+    expect(notRunning?.querySelector("[data-cue]")?.textContent).toBe("Not running");
+    expect(notRunning?.querySelector('[data-cue="not-running"]')).toBeTruthy();
+
+    const failed = view.container.querySelector<HTMLButtonElement>('[data-task="failed"]');
+    expect(failed?.querySelector("[data-cue]")?.textContent).toBe("Run failed");
+    expect(failed?.querySelector('[data-cue="failed"]')).toBeTruthy();
+
+    const missing = view.container.querySelector<HTMLButtonElement>('[data-task="missing"]');
+    expect(missing?.textContent).toBe("Check empty board");
+    expect(missing?.querySelector("[data-task-meta]")).toBeNull();
+    expect(missing?.getAttribute("aria-label")).toContain("Status unavailable");
+
+    for (const card of view.container.querySelectorAll<HTMLButtonElement>("button[data-task]")) {
+      expect(card.querySelector("[data-task-age]")).toBeNull();
+      expect(card.textContent).not.toMatch(/\b\d+\s*(?:m|min|hr|h)\b/);
+    }
+  });
+
+  it("renders To start rows with assignment or prerequisite and a created age", async () => {
+    installNarrow();
+    mockWidth(700);
+    const rows = [
+      task("assigned", "ready", {
+        title: "Prepare demo",
+        assignee: "bot-a",
+        created: ago(60 * 60_000),
+      }),
+      task("unassigned", "ready", {
+        title: "Collect feedback",
+        created: ago(2 * 60 * 60_000),
+      }),
+      task("dep-one", "waiting", { title: "Check loading time", needs: ["assigned"] }),
+      task("dep-many", "waiting", {
+        title: "Review invite",
+        needs: ["assigned", "unassigned"],
+      }),
+      task("dep-unknown", "waiting", { title: "Wait on hidden", needs: ["gone"] }),
+      task("future", "ready", {
+        title: "Future task",
+        created: new Date(Date.now() + 60 * 60_000).toISOString(),
+      }),
+    ];
+    const view = render(() => (
+      <Harness tasks={rows} bots={[botOf("bot-a", "Assigned")]} groupReading />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(rows.length),
+    );
+
+    const assigned = view.container.querySelector<HTMLButtonElement>('[data-task="assigned"]');
+    expect(assigned?.classList.contains("board-lanes__card--compact")).toBe(true);
+    expect(assigned?.querySelector("[data-task-person]")?.textContent).toContain("Assigned");
+    expect(assigned?.querySelector("[data-task-age]")?.textContent).toBe("Created 1 hr ago");
+
+    const unassigned = view.container.querySelector<HTMLButtonElement>('[data-task="unassigned"]');
+    expect(unassigned?.querySelector("[data-task-person]")?.textContent).toContain("Unassigned");
+    expect(unassigned?.querySelector("[data-task-age]")?.textContent).toBe("Created 2 hr ago");
+
+    const depOne = view.container.querySelector<HTMLButtonElement>('[data-task="dep-one"]');
+    expect(depOne?.querySelector("[data-task-prerequisite]")?.textContent).toBe(
+      "Waiting for Prepare demo",
+    );
+    expect(depOne?.querySelector("[data-task-person]")).toBeNull();
+    expect(depOne?.querySelector("[data-task-age]")).toBeNull();
+
+    const depMany = view.container.querySelector<HTMLButtonElement>('[data-task="dep-many"]');
+    expect(depMany?.querySelector("[data-task-prerequisite]")?.textContent).toBe(
+      "Waiting on 2 prerequisites",
+    );
+    expect(depMany?.querySelector("[data-task-age]")).toBeNull();
+
+    const depUnknown = view.container.querySelector<HTMLButtonElement>('[data-task="dep-unknown"]');
+    expect(depUnknown?.querySelector("[data-task-prerequisite]")?.textContent).toBe(
+      "Waiting for a prerequisite",
+    );
+    expect(depUnknown?.querySelector("[data-task-age]")).toBeNull();
+
+    const future = view.container.querySelector<HTMLButtonElement>('[data-task="future"]');
+    expect(future?.querySelector("[data-task-person]")?.textContent).toContain("Unassigned");
+    expect(future?.querySelector("[data-task-age]")).toBeNull();
+    expect(future?.textContent).not.toContain("Created");
+  });
+
+  it("shares one attribution row for a lane whose tasks name the same Bot", async () => {
+    installNarrow();
+    mockWidth(700);
+    const rows = [
+      task("do1", "claimed", { title: "One", claimed_by: "bot-a" }),
+      task("do2", "claimed", { title: "Two", claimed_by: "bot-a" }),
+      task("todo1", "ready", {
+        title: "Three",
+        assignee: "bot-b",
+        created: ago(60 * 60_000),
+      }),
+      task("todo2", "ready", {
+        title: "Four",
+        assignee: "bot-b",
+        created: ago(60 * 60_000),
+      }),
+    ];
+    const view = render(() => (
+      <Harness
+        tasks={rows}
+        bots={[botOf("bot-a", "Assigned"), botOf("bot-b", "Worker")]}
+        liveOf={() => ({ activity: "running" })}
+        groupReading
+      />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(rows.length),
+    );
+
+    const doingSection = view.container.querySelector<HTMLElement>('[data-lane="doing"]');
+    const doingShared = doingSection?.querySelector("[data-shared-owner]");
+    expect(doingShared?.textContent).toContain("Assigned to Assigned");
+    expect(doingShared?.querySelector(".bav")).toBeTruthy();
+    expect(doingSection?.querySelectorAll("[data-shared-owner]")).toHaveLength(1);
+    expect(doingSection?.querySelector("[data-task-person]")).toBeNull();
+
+    const todoSection = view.container.querySelector<HTMLElement>('[data-lane="todo"]');
+    const todoShared = todoSection?.querySelector("[data-shared-owner]");
+    expect(todoShared?.textContent).toContain("Assigned to Worker");
+    expect(todoSection?.querySelector("[data-task-person]")).toBeNull();
+    expect(todoSection?.querySelectorAll("[data-task-age]")).toHaveLength(2);
+
+    cleanup();
+    const mixed = render(() => (
+      <Harness
+        tasks={[
+          task("m1", "claimed", { title: "M1", claimed_by: "bot-a" }),
+          task("m2", "claimed", { title: "M2", claimed_by: "bot-b" }),
+          task("single", "ready", { title: "Single", assignee: "bot-a" }),
+        ]}
+        bots={[botOf("bot-a", "Assigned"), botOf("bot-b", "Worker")]}
+        liveOf={() => ({ activity: "running" })}
+        groupReading
+      />
+    ));
+    await waitFor(() =>
+      expect(mixed.container.querySelectorAll("button[data-task]")).toHaveLength(3),
+    );
+    expect(mixed.container.querySelector("[data-shared-owner]")).toBeNull();
+    expect(
+      mixed.container.querySelector('[data-task="m1"] [data-task-person]')?.textContent,
+    ).toContain("Assigned");
+    expect(
+      mixed.container.querySelector('[data-task="m2"] [data-task-person]')?.textContent,
+    ).toContain("Worker");
+    expect(
+      mixed.container.querySelector('[data-task="single"] [data-task-person]')?.textContent,
+    ).toContain("Assigned");
+  });
+
+  it("renders Completed and Canceled as compact title-only rows", async () => {
+    installNarrow();
+    mockWidth(700);
+    const rows = [
+      task("done1", "completed", {
+        title: "Fix preview orientation",
+        tags: ["design"],
+        claimed_by: "bot-a",
+      }),
+      task("done2", "completed", { title: "Archive rollout plan" }),
+      task("gone", "canceled", { title: "Old plan" }),
+    ];
+    const view = render(() => (
+      <Harness tasks={rows} bots={[botOf("bot-a", "Assigned")]} groupReading />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(rows.length),
+    );
+
+    for (const id of ["done1", "done2", "gone"]) {
+      const card = view.container.querySelector<HTMLButtonElement>(`[data-task="${id}"]`);
+      expect(card?.classList.contains("board-lanes__card--compact")).toBe(true);
+      expect(card?.querySelector("[data-task-meta]")).toBeNull();
+      expect(card?.querySelector("[data-task-person]")).toBeNull();
+      expect(card?.querySelector("[data-task-age]")).toBeNull();
+      expect(card?.querySelector("[data-task-labels]")).toBeNull();
+    }
+    expect(view.container.querySelector('[data-task="done1"]')?.textContent).toBe(
+      "Fix preview orientation",
+    );
+    expect(view.container.querySelector('[data-task="gone"]')?.textContent).toBe("Old plan");
+  });
+
+  it("shows matched tag chips only when several tags filter the Board", async () => {
+    installNarrow();
+    mockWidth(700);
+    const rows = [
+      task("three", "claimed", {
+        title: "Three tags",
+        tags: ["ui", "chat", "design", "extra"],
+        claimed_by: "bot-a",
+      }),
+      task("two", "claimed", {
+        title: "Two tags",
+        tags: ["design", "chat"],
+        claimed_by: "bot-a",
+      }),
+      task("one", "claimed", {
+        title: "One tag",
+        tags: ["chat"],
+        claimed_by: "bot-a",
+      }),
+    ];
+    const liveOf = () => ({ activity: "running" as const });
+
+    const none = render(() => <Harness tasks={rows} liveOf={liveOf} groupReading />);
+    await waitFor(() =>
+      expect(none.container.querySelectorAll("button[data-task]")).toHaveLength(3),
+    );
+    expect(none.container.querySelectorAll("[data-task-labels]")).toHaveLength(0);
+    cleanup();
+
+    const single = render(() => (
+      <Harness
+        tasks={rows}
+        liveOf={liveOf}
+        groupReading
+        initialFilter={{ tags: ["chat"], assignee: null }}
+      />
+    ));
+    await waitFor(() =>
+      expect(single.container.querySelectorAll("button[data-task]")).toHaveLength(3),
+    );
+    expect(single.container.querySelectorAll("[data-task-labels]")).toHaveLength(0);
+    cleanup();
+
+    const multi = render(() => (
+      <Harness
+        tasks={rows}
+        liveOf={liveOf}
+        groupReading
+        initialFilter={{ tags: ["chat", "design", "ui"], assignee: null }}
+      />
+    ));
+    await waitFor(() =>
+      expect(multi.container.querySelectorAll("button[data-task]")).toHaveLength(3),
+    );
+    const three = multi.container.querySelector('[data-task="three"] [data-task-labels]');
+    expect([...three!.querySelectorAll("[data-task-tag]")].map((tag) => tag.textContent)).toEqual([
+      "chat",
+      "design",
+    ]);
+    expect(three?.querySelector("[data-task-more-tags]")?.textContent).toBe("+1");
+    expect(three?.querySelectorAll("button")).toHaveLength(0);
+    expect(
+      multi.container.querySelector('[data-task="three"]')?.getAttribute("aria-label"),
+    ).toContain("chat · design · ui");
+
+    const two = multi.container.querySelector('[data-task="two"] [data-task-labels]');
+    expect([...two!.querySelectorAll("[data-task-tag]")].map((tag) => tag.textContent)).toEqual([
+      "chat",
+      "design",
+    ]);
+    expect(two?.querySelector("[data-task-more-tags]")).toBeNull();
+
+    const one = multi.container.querySelector('[data-task="one"] [data-task-labels]');
+    expect([...one!.querySelectorAll("[data-task-tag]")].map((tag) => tag.textContent)).toEqual([
+      "chat",
+    ]);
+  });
+
+  it("keeps four wide columns with decision work cards, compact history, and direct requests at the top of Needs attention", async () => {
+    installWide();
+    mockWidth(900);
+    const rows = [
+      task("direct", "in_progress", { title: "Confirm demo time", tags: ["design"] }),
+      task("attention", "blocked", {
+        title: "Export screenshots",
+        state_reason: "Waiting on owner D1–D2",
+        tags: ["ops"],
+      }),
+      task("doing", "claimed", {
+        title: "Check usage card",
+        claimed_by: "bot-a",
+        active_run: "run-1",
+        tags: ["design"],
+      }),
+      task("todo", "ready", { title: "Prepare demo", tags: ["release"] }),
+      task("done", "completed", { title: "Fix preview orientation", tags: ["design"] }),
+    ];
+    const view = render(() => (
+      <Harness
+        tasks={rows}
         bots={[botOf("bot-a", "Assigned")]}
-        requestEntries={requestEntries}
+        requestEntries={{
+          direct: [{ id: "a1", kind: "approval", summary: "Use the browser" }],
+        }}
+        liveOf={(row) => (row.task === "doing" ? { activity: "running" } : { activity: "idle" })}
         groupReading
         barActions={
           <button type="button" data-test-bar-action>
@@ -1882,15 +2379,29 @@ describe("BoardTaskLanes Group reading variant", () => {
       "Needs attention 1",
     ]);
 
+    const directCard = view.container.querySelector<HTMLButtonElement>('[data-task="direct"]');
+    expect(directCard?.classList.contains("board-lanes__card--decision")).toBe(true);
+    expect(directCard?.classList.contains("board-lanes__card--index")).toBe(false);
+    expect(directCard?.textContent).toContain("Waiting for your approval");
+    expect(directCard?.textContent).toContain("Use the browser");
+    expect(directCard?.textContent).toContain("Confirm demo time");
+
     const workCard = view.container.querySelector<HTMLButtonElement>('[data-task="doing"]');
+    expect(workCard?.classList.contains("board-lanes__card--decision")).toBe(true);
     expect(workCard?.classList.contains("board-lanes__card--index")).toBe(false);
     expect(workCard?.querySelector("[data-task-meta]")).toBeTruthy();
     expect(workCard?.textContent).toContain("Assigned");
-    expect(workCard?.textContent).toContain("design");
+    expect(workCard?.textContent).toContain("Working");
+    expect(workCard?.querySelector("[data-task-labels]")).toBeNull();
+
+    const todoCard = view.container.querySelector<HTMLButtonElement>('[data-task="todo"]');
+    expect(todoCard?.classList.contains("board-lanes__card--compact")).toBe(true);
+    expect(todoCard?.querySelector("[data-task-labels]")).toBeNull();
 
     const doneCard = view.container.querySelector<HTMLButtonElement>('[data-task="done"]');
+    expect(doneCard?.classList.contains("board-lanes__card--compact")).toBe(true);
     expect(doneCard?.querySelector("[data-task-meta]")).toBeNull();
-    expect(doneCard?.textContent).toContain("Title done");
+    expect(doneCard?.textContent).toBe("Fix preview orientation");
   });
 
   it("omits an empty attention heading when the column holds only direct requests", async () => {
@@ -1986,7 +2497,13 @@ describe("BoardTaskLanes Group reading variant", () => {
     mockWidth(900);
     const view = render(() => (
       <Harness
-        tasks={groupTasks()}
+        tasks={[
+          task("direct", "in_progress", { tags: ["design"] }),
+          task("attention", "blocked", { state_reason: "Waiting on owner D1–D2", tags: ["ops"] }),
+          task("doing", "claimed", { claimed_by: "bot-a", tags: ["design"] }),
+          task("todo", "ready", { tags: ["release"] }),
+          task("done", "completed", { tags: ["design"] }),
+        ]}
         groupReading
         filterInfo={
           <button type="button" data-test-filter-info>
