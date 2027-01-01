@@ -10,7 +10,7 @@ import type {
   TaskView,
   ThreadSummary,
 } from "@/shared/api";
-import { type MessageKey, t } from "@/shared/i18n";
+import { locale, type MessageKey, t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
 import {
   assignableBoardBots,
@@ -22,7 +22,7 @@ import {
   taskResultId,
   taskTags,
 } from "@/shared/lib/domain";
-import { messageFor } from "@/shared/lib/errors";
+import { localizedFailureCopy, messageFor } from "@/shared/lib/errors";
 import { plainPreview } from "@/shared/lib/format";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -82,11 +82,6 @@ interface TaskFormSheetProps {
   onSaved: (result: TaskFormResult) => void;
 }
 
-function cleanSuggestedTitle(message: Message | undefined): string {
-  if (!message) return "";
-  return cleanTaskTitleText(message.text);
-}
-
 function initialTaskText(message: Message | undefined): string {
   if (!message) return "";
   const trimmed = message.text.trim();
@@ -113,16 +108,29 @@ function rootMessageFileIds(message: Message | undefined): string[] {
 // Promotion never writes the root text: the command names the existing Message
 // and carries its optional fields in the same atomic create.
 export default function TaskFormSheet(props: TaskFormSheetProps) {
+  const viewerIsAdmin = () => props.account?.role === "owner" || props.account?.role === "admin";
+  const localizedFailureText = (raw: string) => {
+    if (raw.trim() === "") return raw;
+    const copy = localizedFailureCopy(raw, undefined, locale(), viewerIsAdmin());
+    return copy === null ? raw : t(copy.key, copy.params);
+  };
+  const suggestedTitle = (message: Message | undefined) => {
+    return message ? cleanTaskTitleText(localizedFailureText(message.text)) : "";
+  };
   // Callers pass an immutable open-sheet snapshot for `task` / `rootMessage`,
   // so writable derived signals initialize cleanly without clobbering edits.
-  const [text, setText] = createSignal(() =>
-    props.mode === "create" ? initialTaskText(props.rootMessage) : "",
-  );
-  const [shortTitle, setShortTitle] = createSignal(() =>
-    props.mode === "edit"
-      ? (props.task?.title ?? "")
-      : (props.task?.title ?? cleanSuggestedTitle(props.rootMessage)),
-  );
+  const [text, setText] = createSignal(() => {
+    if (props.mode !== "create") return "";
+    const raw = initialTaskText(props.rootMessage);
+    return untrack(() => localizedFailureText(raw));
+  });
+  const [shortTitle, setShortTitle] = createSignal(() => {
+    if (props.mode === "edit") return props.task?.title ?? "";
+    const explicit = props.task?.title;
+    if (explicit != null) return explicit;
+    const root = props.rootMessage;
+    return untrack(() => suggestedTitle(root));
+  });
   const [initialState, setInitialState] = createSignal<"draft" | "ready">(
     () => props.defaultState ?? "ready",
   );
@@ -328,10 +336,12 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
     promoteGeneration += 1;
   });
   function titleOf(task: TaskView, titles: Record<string, string> | undefined): string {
-    return taskDisplayTitle(task, titles, t("boards.task.untitled"));
+    return taskDisplayTitle(task, titles, t("boards.task.untitled"), viewerIsAdmin());
   }
-  const rootText = () =>
-    props.task ? titleOf(props.task, props.titles) : (props.rootMessage?.text ?? "");
+  const rootText = () => {
+    if (props.task) return titleOf(props.task, props.titles);
+    return localizedFailureText(props.rootMessage?.text ?? "");
+  };
   const title = () =>
     props.mode === "create"
       ? t("task.create.title")

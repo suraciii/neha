@@ -10,6 +10,7 @@ import {
   failureLooksLikeQueueExhausted,
   failureLooksLikeWakeTimeout,
   isTransientRunFailure,
+  localizedFailureCopy,
   offlineFailureBelongsToComputer,
   quotaFailureKey,
   quotaFailureOf,
@@ -191,6 +192,134 @@ describe("failureCodeOf", () => {
     expect(
       failureCodeOf(null, "Earlier I saw: has no configured price in the settings page."),
     ).toBeNull();
+  });
+});
+
+describe("localizedFailureCopy", () => {
+  it("maps every recognizable failure class to one copy key and its params", () => {
+    expect(
+      localizedFailureCopy(
+        "I could not answer: the Provider cut the reply at its output limit",
+        undefined,
+        "zh-CN",
+      ),
+    ).toEqual({ key: "chat.failure.truncated" });
+    expect(localizedFailureCopy("The Model returned an empty reply.", undefined, "zh-CN")).toEqual({
+      key: "chat.failure.empty_reply",
+    });
+    expect(
+      localizedFailureCopy(
+        "the Provider closed the stream before the reply was complete",
+        undefined,
+        "zh-CN",
+      ),
+    ).toEqual({ key: "chat.failure.stream_ended" });
+    expect(
+      localizedFailureCopy(
+        "I could not answer: the Provider failed (HTTP 502): error code: 502",
+        undefined,
+        "zh-CN",
+      ),
+    ).toEqual({ key: "chat.failure.provider_unavailable" });
+    expect(
+      localizedFailureCopy(
+        "I could not answer: the Provider rate-limited the call (HTTP 429): slow down",
+        undefined,
+        "zh-CN",
+      ),
+    ).toEqual({ key: "chat.failure.rate_limited" });
+    expect(
+      localizedFailureCopy(
+        "I could not continue after the interruption: step 35's shell action never returned and cannot be verified.",
+        undefined,
+        "zh-CN",
+      ),
+    ).toEqual({ key: "chat.failure.interrupted" });
+    expect(localizedFailureCopy("anything", "truncated", "zh-CN")).toEqual({
+      key: "chat.failure.truncated",
+    });
+
+    expect(
+      localizedFailureCopy(
+        "the Hosted Computer is busy and could not start right now",
+        undefined,
+        "zh-CN",
+      ),
+    ).toEqual({ key: "chat.activity.queueExhausted" });
+    expect(
+      localizedFailureCopy(
+        "I could not answer: the Hosted Computer is busy and could not start right now",
+        undefined,
+        "zh-CN",
+      ),
+    ).toEqual({ key: "chat.activity.queueExhausted" });
+    expect(
+      localizedFailureCopy("the Computer did not come online in time", undefined, "zh-CN"),
+    ).toEqual({ key: "chat.activity.wakeTimeout" });
+    expect(
+      localizedFailureCopy("I lost my Computer before the action returned.", undefined, "zh-CN"),
+    ).toEqual({ key: "chat.activity.lostComputer" });
+
+    const credit =
+      "I could not answer: this Space's Deployment hosted Model credit is exhausted ($1.00 / $2.00); ask your Deployment Operator for more credit or switch to a Space or Personal Model";
+    expect(localizedFailureCopy(credit, undefined, "zh-CN")).toEqual({
+      key: "chat.failure.quota.deployment_credit_member",
+    });
+    expect(localizedFailureCopy(credit, undefined, "zh-CN", true)).toEqual({
+      key: "chat.failure.quota.deployment_credit_admin",
+    });
+    // Fixed Computer sentences outrank a coded failure, and quota details
+    // outrank the generic code; surrounding whitespace never changes either.
+    expect(
+      localizedFailureCopy(
+        "  I could not answer: the Hosted Computer is busy and could not start right now  ",
+        "truncated",
+        "zh-CN",
+      ),
+    ).toEqual({ key: "chat.activity.queueExhausted" });
+    expect(
+      localizedFailureCopy(
+        "  the Computer did not come online in time  ",
+        "provider_unavailable",
+        "zh-CN",
+      ),
+    ).toEqual({ key: "chat.activity.wakeTimeout" });
+    expect(localizedFailureCopy(`  ${credit}  `, "quota_exceeded", "zh-CN", true)).toEqual({
+      key: "chat.failure.quota.deployment_credit_admin",
+    });
+
+    const wallClock =
+      "I stopped this run at its next safe point because it reached its wall-clock limit: 3731.533s elapsed (limit: 3600s).";
+    expect(localizedFailureCopy(wallClock, undefined, "zh-CN")).toEqual({
+      key: "chat.failure.budget_exceeded.wall_clock",
+      params: { limit: "1 小时" },
+    });
+    expect(localizedFailureCopy(`  ${wallClock}  `, "budget_exceeded", "zh-CN")).toEqual({
+      key: "chat.failure.budget_exceeded.wall_clock",
+      params: { limit: "1 小时" },
+    });
+    const actions =
+      "I stopped this run at its next safe point because it reached its Action limit: actions used: 200 (limit: 200).";
+    expect(localizedFailureCopy(actions, undefined, "en-US")).toEqual({
+      key: "chat.failure.budget_exceeded.actions",
+      params: { limit: 200 },
+    });
+  });
+
+  it("returns null for ordinary prose that only mentions a failure phrase", () => {
+    for (const text of [
+      'The log said "The Model returned an empty reply." and "has no configured price" as examples.',
+      "Here is the kept prose; it mentions the Provider cut the reply at its output limit.",
+      "I could not answer: the shell is not reachable",
+      "Earlier I saw: has no configured price in the settings page.",
+      "The note said the Hosted Computer is busy and could not start right now.",
+      "I lost my Computer before the action returned. Then I bought a new one.",
+      "",
+      null,
+      undefined,
+    ]) {
+      expect(localizedFailureCopy(text, undefined, "zh-CN"), String(text)).toBeNull();
+    }
   });
 });
 

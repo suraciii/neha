@@ -21,13 +21,7 @@ import {
   taskStalledAge,
   WAITING_KIND_KEYS,
 } from "@/shared/lib/domain";
-import {
-  budgetFailureCopy,
-  failureCodeOf,
-  failureKey,
-  quotaFailureKey,
-  quotaFailureOf,
-} from "@/shared/lib/errors";
+import { localizedFailureCopy } from "@/shared/lib/errors";
 import { dateTimeLabel, dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
 import { createMediaQuery, createNowTicker } from "@/shared/lib/interaction";
 import Avatar from "@/shared/ui/Avatar";
@@ -370,15 +364,8 @@ export default function GroupThreads(props: GroupThreadsProps) {
     return isToday(date) ? timeOfDay(value) : dayLabel(value, locale());
   };
   const localizedPreview = (raw: string) => {
-    const quota = quotaFailureOf(undefined, raw);
-    if (quota !== null) return t(quotaFailureKey(quota, false));
-    const code = failureCodeOf(undefined, raw);
-    if (code === "budget_exceeded") {
-      const copy = budgetFailureCopy(raw, locale());
-      return t(copy.key, copy.params);
-    }
-    if (code !== null) return t(failureKey(code));
-    return raw;
+    const copy = localizedFailureCopy(raw, undefined, locale());
+    return copy === null ? raw : t(copy.key, copy.params);
   };
   const rowTitle = (summary: ThreadSummary) =>
     boundTask(summary.thread.id)?.title?.trim() ||
@@ -387,7 +374,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
     const entry = waitingEntry(summary.thread.id);
     if (entry === undefined) return "";
     const prompt = entry.prompt?.trim();
-    if (prompt) return prompt;
+    if (prompt) return localizedPreview(prompt);
     return plainPreview(localizedPreview(summary.thread.latest?.preview ?? "")).trim();
   };
   const mobileRowTitle = (summary: ThreadSummary): string => {

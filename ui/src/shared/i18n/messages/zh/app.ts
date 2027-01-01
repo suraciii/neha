@@ -1200,7 +1200,7 @@ const app: Record<AppKey, string> = {
     "这项后台处理达到了单次时长上限（{limit}），已自动停止并通知 Bot 接手处理。",
   "chat.failure.context_too_long":
     "这次对话超出了当前模型的上下文长度。请开始新对话或减少文件后重试。",
-  "chat.failure.empty_reply": "模型没有返回任何内容。请重试，或换一种说法。",
+  "chat.failure.empty_reply": "这次没有生成回复，点「重试」再试一次，或换个说法试试。",
   "chat.failure.filtered": "回复被提供商的内容过滤拦截了。请调整提问内容后重试。",
   "chat.failure.provider_unavailable":
     "提供商暂时不可用或返回了异常响应。请稍后重试；如果持续失败，请检查提供商状态或切换模型。",
@@ -1247,16 +1247,16 @@ const app: Record<AppKey, string> = {
     "部署管理员已暂停这台电脑所有者的托管算力访问。这台电脑暂时无法唤醒，工作目录文件已完整保留。",
   "chat.failure.quota.compute_unavailable": "暂时无法确认托管算力的消费限额，请稍后重试。",
   "chat.failure.rate_limited": "提供商正在限流，请稍等片刻后重试。",
+  "chat.failure.repeated": "连续两次都没能完成。建议先说想看哪一部分，或换一个模型再试。",
   "chat.failure.request_rejected": "提供商拒绝了这个请求。请检查模型设置或稍后重试。",
   "chat.failure.stream_ended":
     "提供商的回复在完成前中断了。请重试；如果反复中断，请检查网络或切换模型。",
   "chat.failure.truncated":
-    "回复达到当前模型的单次输出上限，没有保留可展示的内容；你可以发送「继续」或分批处理。",
-  "chat.failure.truncated.partial":
-    "回复达到当前模型的单次输出上限，以上为已生成的部分内容；你可以发送「继续」接着生成，或分批处理。",
+    "这次内容太长，没能一次写完。点「接着写」让我继续，或者先说想看哪一部分。",
+  "chat.failure.truncated.partial": "内容较长，先发到这里；点「接着写」补完后面的内容。",
   "chat.failure.retry": "重试",
-  "chat.failure.continue": "从中断处继续",
-  "chat.failure.continuePrompt": "从中断处继续。",
+  "chat.failure.continue": "接着写",
+  "chat.failure.continuePrompt": "接着写",
   "chat.failure.interrupted":
     "服务刚刚重启，上一步操作的结果无法确认，已暂停处理。点「继续」让我检查状态后接着做，或直接发消息告诉我下一步。",
   "chat.failure.interrupted.continue": "继续",

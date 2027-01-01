@@ -45,7 +45,7 @@ import {
   taskStateLabelKey,
   taskStateTone,
 } from "@/shared/lib/domain";
-import { messageFor } from "@/shared/lib/errors";
+import { localizedFailureCopy, messageFor } from "@/shared/lib/errors";
 import { plainPreview } from "@/shared/lib/format";
 import { createNowTicker, useComposerFit } from "@/shared/lib/interaction";
 import Badge from "@/shared/ui/Badge";
@@ -441,18 +441,27 @@ export default function TaskDialog(props: TaskDialogProps) {
   function titleForTarget(target: TaskTarget): string {
     const current = shownTask();
     const list = mergedTitles();
+    const viewerIsAdmin = props.account.role === "owner" || props.account.role === "admin";
     if (current !== null && current.task === target.task && current.group === target.container) {
-      const resolved = taskDisplayTitle(current, list, "");
+      const resolved = taskDisplayTitle(current, list, "", viewerIsAdmin);
       if (resolved !== "") return resolved;
     }
     const known = tasks().find(
       (entry) => entry.task === target.task && entry.group === target.container,
     );
-    const preview = list[known?.root_message ?? target.thread] ?? list[target.thread];
-    if (preview !== undefined && preview.trim() !== "") return preview;
+    const preview = taskDisplayTitle(
+      { root_message: known?.root_message ?? target.thread, thread: target.thread },
+      list,
+      "",
+      viewerIsAdmin,
+    );
+    if (preview !== "") return preview;
     if (taskTargetKey(target) === taskTargetKey(props.target)) {
       const initial = props.initialTitle?.trim();
-      if (initial !== undefined && initial !== "") return initial;
+      if (initial !== undefined && initial !== "") {
+        const copy = localizedFailureCopy(initial, undefined, locale(), viewerIsAdmin);
+        return copy === null ? initial : t(copy.key, copy.params);
+      }
     }
     return "";
   }

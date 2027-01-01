@@ -18,6 +18,7 @@ import type {
   RunListResult,
 } from "@/shared/api";
 import { type Locale, locale, type MessageKey, t } from "@/shared/i18n";
+import { localizedFailureCopy } from "@/shared/lib/errors";
 import { cleanWorkTitle, dateTimeLabel, effectiveTimeZone, timeOfDay } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/interaction";
 import { toolDisplayName } from "@/shared/lib/tools";
@@ -417,6 +418,12 @@ export default function ActivityTab(props: ActivityTabProps) {
     const failed = (activity?.actions ?? []).filter((action) => action.status === "failed");
     return failed.length > 0 ? (failed[failed.length - 1]?.error ?? null) : null;
   };
+  const failureText = () => {
+    const why = failure();
+    if (!why) return null;
+    const copy = localizedFailureCopy(why, props.activity()?.errorCode, locale(), isAdmin());
+    return copy === null ? why : t(copy.key, copy.params);
+  };
   const allEmpty = () =>
     props.status() === "idle" &&
     plan().length === 0 &&
@@ -527,7 +534,7 @@ export default function ActivityTab(props: ActivityTabProps) {
                 </ol>
               </Show>
             </Show>
-            <Show when={failure()}>
+            <Show when={failureText()}>
               {(reason) => (
                 <Row class="bot-activity__fact" label={t("bot.activity.failure")}>
                   <span class="bot-status bot-status--failed">{reason()}</span>
