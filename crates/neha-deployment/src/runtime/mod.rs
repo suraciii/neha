@@ -1585,56 +1585,81 @@ impl RunningHosting {
         // their 1012 when each Space closed, so this wait is only HTTP's.
         self.stop_listener();
         self.hosting.cp.push_relay.wake_all();
-        if let Some(mut listener) = self.task.take()
-            && !listener.is_finished()
-            && tokio::time::timeout(LISTENER_GRACE, &mut listener)
-                .await
-                .is_err()
-        {
-            tracing::warn!(
-                target: "neha::cluster",
-                event = "cluster.listener_stop_timeout",
-                "the listener did not stop within its grace; aborting it"
-            );
-            listener.abort();
-            let _ = listener.await;
-        }
+        let listener = self.task.take();
+        let cluster_task = self.cluster_task.take();
+        let push_relay_task = self.push_relay_task.take();
+        let hosting = &self.hosting;
+        let stop_listener = async move {
+            if let Some(mut listener) = listener
+                && !listener.is_finished()
+                && tokio::time::timeout(LISTENER_GRACE, &mut listener)
+                    .await
+                    .is_err()
+            {
+                tracing::warn!(
+                    target: "neha::cluster",
+                    event = "cluster.listener_stop_timeout",
+                    "the listener did not stop within its grace; aborting it"
+                );
+                listener.abort();
+                let _ = listener.await;
+            }
+        };
         // Finish any outbound handoff wake requests before the process exits;
         // each request carries a 2-second timeout, and this grace caps the
         // batch so a wedged Gateway can never stall shutdown.
-        if !handoff_wakes.is_empty() {
-            let mut remaining = handoff_wakes;
-            let wait = async {
-                for wake in &mut remaining {
-                    let _ = wake.await;
-                }
-            };
-            if tokio::time::timeout(HANDOFF_WAKE_GRACE, wait)
-                .await
-                .is_err()
-            {
-                for wake in remaining {
-                    wake.abort();
+        let finish_handoff_wakes = async move {
+            if !handoff_wakes.is_empty() {
+                let mut remaining = handoff_wakes;
+                let wait = async {
+                    for wake in &mut remaining {
+                        let _ = wake.await;
+                    }
+                };
+                if tokio::time::timeout(HANDOFF_WAKE_GRACE, wait)
+                    .await
+                    .is_err()
+                {
+                    for wake in remaining {
+                        wake.abort();
+                    }
                 }
             }
-        }
+        };
         // The fencing monitor ran through the drain; the scans stop last. A
         // rejoin drain already in flight gets a short grace to persist its
-        // marker before the task is aborted.
-        if let Some(task) = self.cluster_task.take() {
-            self.hosting.finish_cluster_task(task).await;
-        }
-        if let Some(mut task) = self.push_relay_task.take()
-            && !task.is_finished()
-            && tokio::time::timeout(CHANNEL_TASK_GRACE, &mut task)
-                .await
-                .is_err()
-        {
-            task.abort();
-            let _ = task.await;
-        }
-        self.hosting.abort_all_background_wakes().await;
-        self.hosting.cp.close().await;
+        // marker before the task is aborted. Background wakes are aborted
+        // after the cluster task settles, before any membership row is removed.
+        let finish_cluster = async move {
+            if let Some(task) = cluster_task {
+                hosting.finish_cluster_task(task).await;
+            }
+            hosting.abort_all_background_wakes().await;
+        };
+        let stop_push_relay = async move {
+            if let Some(mut task) = push_relay_task
+                && !task.is_finished()
+                && tokio::time::timeout(CHANNEL_TASK_GRACE, &mut task)
+                    .await
+                    .is_err()
+            {
+                task.abort();
+                let _ = task.await;
+            }
+        };
+        // These four tails are independent once the listener and Push Relay
+        // have been woken. Waiting for all of them before deleting the
+        // membership row keeps the Pod visible while any database writer is
+        // still running, and bounds their combined worst case by the longest
+        // grace instead of their sum.
+        tokio::join!(
+            stop_listener,
+            finish_handoff_wakes,
+            finish_cluster,
+            stop_push_relay
+        );
+        hosting.leave_cluster_node().await;
+        hosting.cp.close().await;
     }
 }
 
