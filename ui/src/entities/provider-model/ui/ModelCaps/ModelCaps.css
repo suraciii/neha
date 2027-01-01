@@ -52,8 +52,8 @@
   }
 
   @media (forced-colors: none) {
-    .model-caps__text[tabindex]:focus-visible,
-    .model-caps__mark[tabindex]:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .model-caps__text[tabindex]:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .model-caps__mark[tabindex]:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }

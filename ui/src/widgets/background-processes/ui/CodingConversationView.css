@@ -136,9 +136,11 @@
     scrollbar-gutter: stable both-edges;
   }
 
-  .coding-conv__stream:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: -2px;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .coding-conv__stream:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: -2px;
+    }
   }
 
   .coding-conv__column {
@@ -552,7 +554,7 @@
   /* The jump pill draws its own elevation; the keyboard ring replaces it
      rather than stacking a second shadow on the same element. */
   @media (forced-colors: none) {
-    .coding-conv__jump:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .coding-conv__jump:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }

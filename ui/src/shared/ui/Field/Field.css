@@ -52,7 +52,7 @@
     font-size: var(--text-sm);
   }
 
-  .input:where(:hover:not(:disabled):not(:focus-visible):not([aria-invalid="true"])) {
+  .input:where(:hover:not(:disabled):not(:focus):not([aria-invalid="true"])) {
     border-color: var(--control-line);
   }
 
@@ -65,8 +65,9 @@
     resize: vertical;
   }
 
-  /* The shared keyboard ring comes from the reset's :focus-visible default;
-     the field only deepens its edge to ink on the same stop. */
+  /* Focus deepens the text field's edge to ink for pointer editing feedback;
+     the shared keyboard ring comes from the reset only in keyboard modality. */
+  .input:where(input, textarea):focus,
   .input:focus-visible {
     border-color: var(--ink);
   }

@@ -123,14 +123,19 @@
     outline: none;
   }
 
-  .bot-share__face:focus-visible:not(:disabled) .bot-share__disc {
-    outline: 2px solid var(--focus);
-    outline-offset: 2px;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"]))
+      .bot-share__face:focus-visible:not(:disabled)
+      .bot-share__disc {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
   }
 
   @media (forced-colors: active) {
     .bot-share__face:focus-visible .bot-share__disc {
-      outline-color: Highlight;
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
     }
   }
 

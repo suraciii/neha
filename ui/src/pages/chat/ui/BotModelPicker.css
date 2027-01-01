@@ -243,7 +243,8 @@
   }
 
   @media (forced-colors: none) {
-    .bot-model__row:has(.bot-model__radio:focus-visible) {
+    :where(html:not([data-input-modality="pointer"]))
+      .bot-model__row:has(.bot-model__radio:focus-visible) {
       box-shadow: var(--focus-ring);
     }
   }
@@ -415,7 +416,7 @@
   }
 
   @media (forced-colors: none) {
-    .bot-model__think:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .bot-model__think:focus-visible {
       box-shadow: var(--focus-ring);
     }
   }
@@ -513,7 +514,7 @@
   }
 
   @media (forced-colors: none) {
-    .bot-model__back:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .bot-model__back:focus-visible {
       box-shadow: var(--focus-ring);
     }
   }

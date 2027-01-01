@@ -110,7 +110,14 @@
 
   .computer-pair__otp:focus-within .computer-pair__otp-cell--current {
     border-color: var(--ink);
-    box-shadow: var(--focus-ring);
+  }
+
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"]))
+      .computer-pair__otp:focus-within
+      .computer-pair__otp-cell--current {
+      box-shadow: var(--focus-ring);
+    }
   }
 
   .computer-pair__otp:focus-within .computer-pair__otp-cell--current:empty::after {

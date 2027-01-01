@@ -151,8 +151,12 @@
     font-weight: 600;
   }
 
-  .approvals-mode input[type="radio"]:focus-visible {
-    box-shadow: var(--focus-ring);
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"]))
+      .approvals-mode
+      input[type="radio"]:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
   }
 
   .approvals-mode input[type="radio"]:disabled {

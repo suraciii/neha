@@ -742,10 +742,15 @@
       font-weight: 400;
     }
 
-    .thread-view .chat__bubble--user button.md-ref:focus-visible {
-      outline: 2px solid var(--focus);
-      outline-offset: 1px;
-      box-shadow: none;
+    @media (forced-colors: none) {
+      :where(html:not([data-input-modality="pointer"]))
+        .thread-view
+        .chat__bubble--user
+        button.md-ref:focus-visible {
+        outline: 2px solid var(--focus);
+        outline-offset: 1px;
+        box-shadow: none;
+      }
     }
 
     @media (forced-colors: active) {
@@ -1025,16 +1030,14 @@
       transform: none;
     }
 
-    .thread-view__head--mobile .thread-view__back:focus-visible,
-    .thread-view__head--mobile .thread-view__more:focus-visible,
-    .thread-view__identity:focus-visible {
-      box-shadow: var(--focus-ring);
-    }
-
     @media (forced-colors: none) {
-      .thread-view__head--mobile .thread-view__back:focus-visible,
-      .thread-view__head--mobile .thread-view__more:focus-visible,
-      .thread-view__identity:focus-visible {
+      :where(html:not([data-input-modality="pointer"]))
+        .thread-view__head--mobile
+        .thread-view__back:focus-visible,
+      :where(html:not([data-input-modality="pointer"]))
+        .thread-view__head--mobile
+        .thread-view__more:focus-visible,
+      :where(html:not([data-input-modality="pointer"])) .thread-view__identity:focus-visible {
         outline: none;
         box-shadow: var(--focus-ring);
       }
@@ -1142,7 +1145,8 @@
     }
 
     @media (forced-colors: none) {
-      .thread-view__source-group-link:focus-visible {
+      :where(html:not([data-input-modality="pointer"]))
+        .thread-view__source-group-link:focus-visible {
         outline: none;
         box-shadow: var(--focus-ring);
       }

@@ -47,12 +47,12 @@
     text-overflow: ellipsis;
   }
 
-  .bot-import-review__name .input:focus-visible {
+  .bot-import-review__name .input:focus {
     border-color: var(--ink);
     background: var(--raised);
   }
 
-  .bot-import-review__name .input:hover:not(:disabled):not(:focus-visible) {
+  .bot-import-review__name .input:hover:not(:disabled):not(:focus) {
     border-color: var(--line);
   }
 

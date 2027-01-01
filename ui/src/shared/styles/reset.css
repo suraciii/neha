@@ -124,8 +124,13 @@
   }
 
   :focus-visible {
-    box-shadow: var(--focus-ring);
     outline: none;
+  }
+
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) :focus-visible {
+      box-shadow: var(--focus-ring);
+    }
   }
 
   @media (forced-colors: active) {

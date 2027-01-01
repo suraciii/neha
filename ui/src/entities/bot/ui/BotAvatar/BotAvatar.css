@@ -609,7 +609,7 @@
      keyboard ring; the focus stop shows the ring so it stays distinct from
      the unfocused selected swatch. */
   @media (forced-colors: none) {
-    .bpe__colour.is-selected:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .bpe__colour.is-selected:focus-visible {
       box-shadow: var(--focus-ring);
     }
   }

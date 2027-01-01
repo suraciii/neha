@@ -102,9 +102,11 @@
     padding: 0 10px 0 var(--sp-2);
   }
 
-  .attachment__open[data-pointer-return]:focus-visible {
-    box-shadow: none;
-    outline: none;
+  @media (forced-colors: none) {
+    .attachment__open[data-pointer-return]:focus-visible {
+      box-shadow: none;
+      outline: none;
+    }
   }
 
   .attachment__image {

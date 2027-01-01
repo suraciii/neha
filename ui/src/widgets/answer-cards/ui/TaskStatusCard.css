@@ -73,17 +73,19 @@
     }
   }
 
-  .tsc-link:focus-visible,
-  .tsc-row:focus-visible,
-  .tsc-fold:focus-visible,
-  .tsc-footer:focus-visible,
-  .tsc-sum-row:focus-visible,
-  .tsc-sum-bucket:focus-visible,
-  .tsc-sum-all:focus-visible,
-  .tsc-sum-fold:focus-visible,
-  .tsc-sum-exit:focus-visible,
-  .tsc-locator-open:focus-visible {
-    box-shadow: var(--focus-ring);
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .tsc-link:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .tsc-row:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .tsc-fold:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .tsc-footer:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .tsc-sum-row:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .tsc-sum-bucket:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .tsc-sum-all:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .tsc-sum-fold:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .tsc-sum-exit:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .tsc-locator-open:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
   }
 
   @media (forced-colors: active) {
@@ -1212,7 +1214,7 @@
   }
 
   @media (forced-colors: none) {
-    .task-status-card:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .task-status-card:focus-visible {
       box-shadow: var(--focus-ring);
     }
   }

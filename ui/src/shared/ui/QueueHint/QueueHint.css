@@ -32,7 +32,7 @@
   /* A keyboard stop follows the shape of its control instead of drawing a
      second, larger frame around it. Forced colors keep the native outline. */
   @media (forced-colors: none) {
-    .queue-hint__link:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .queue-hint__link:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }
