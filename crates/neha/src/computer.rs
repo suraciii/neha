@@ -4552,14 +4552,17 @@ mod tests {
         );
         assert!(
             !with_desktop.has_missing_known(),
-            "a CLI Local Computer must never look outdated for lacking this fact"
+            "reporting the Desktop shell fact never makes a Computer look outdated"
         );
         let plain = super::ChannelCapabilities::from_negotiated(
             super::CHANNEL_VERSION,
             &super::ChannelCapabilities::advertised(),
         );
         assert!(!plain.supports(super::DESKTOP_REMOTE_INSTALL_CAPABILITY));
-        assert!(!plain.has_missing_known());
+        assert!(
+            !plain.has_missing_known(),
+            "a CLI Local Computer must never look outdated for lacking this fact"
+        );
         assert_eq!(with_desktop.missing_features(), plain.missing_features());
         assert!(
             !super::ChannelCapabilities::advertised()
@@ -4567,7 +4570,7 @@ mod tests {
                 .any(|name| name == super::DESKTOP_REMOTE_INSTALL_CAPABILITY),
             "the Desktop shell fact is never advertised as a Space feature"
         );
-        assert_eq!(super::KNOWN_CHANNEL_CAPABILITIES.len(), 9);
+        assert_eq!(super::KNOWN_CHANNEL_CAPABILITIES.len(), 10);
     }
 
     #[test]

@@ -242,12 +242,12 @@ struct Sink<'a> {
 
 impl ProgressSink for Sink<'_> {
     fn progress(&self, progress: Progress) {
-        self.send(progress.stage, progress.progress_pct, progress.message);
+        let _ = self.send(progress.stage, progress.progress_pct, progress.message);
     }
 }
 
 impl Sink<'_> {
-    fn send(&self, stage: UpdateStage, progress_pct: Option<u8>, message: Option<String>) {
+    fn send(&self, stage: UpdateStage, progress_pct: Option<u8>, message: Option<String>) -> bool {
         if stage.is_terminal() {
             // Release this task's permit before queuing the terminal frame so a
             // Space sending a follow-up `ApplyUpdate` as soon as it reads
@@ -259,7 +259,7 @@ impl Sink<'_> {
             stage,
             progress_pct,
             message,
-        });
+        })
     }
 }
 
@@ -286,7 +286,7 @@ pub(super) async fn serve_update(mut channel: UpdateChannel, frame: HostFrame) {
         permit: &channel.permit,
     };
     let failed = |sink: &Sink<'_>, message: &str| {
-        sink.send(UpdateStage::Failed, None, Some(scrub(message)));
+        let _ = sink.send(UpdateStage::Failed, None, Some(scrub(message)));
     };
     let request = match UpdateRequest::new(
         request_id.clone(),
@@ -339,6 +339,16 @@ pub(super) async fn serve_update(mut channel: UpdateChannel, frame: HostFrame) {
                 && desktop_feed_ticket.is_some()
                 && request.expected_sha256.is_some();
             if install_when_ready {
+                // Without an inbound pipe the shell could start an automatic
+                // restart while the Space immediately hears Failed, so refuse
+                // before asking the shell to install anything.
+                let Some(mut inbound) = desktop_inbound else {
+                    failed(
+                        &sink,
+                        "the Desktop shell did not provide an update progress channel",
+                    );
+                    return;
+                };
                 forward_to_desktop(
                     &channel,
                     &request,
@@ -350,13 +360,6 @@ pub(super) async fn serve_update(mut channel: UpdateChannel, frame: HostFrame) {
                     direct_unroutable,
                     true,
                 );
-                let Some(mut inbound) = desktop_inbound else {
-                    failed(
-                        &sink,
-                        "the Desktop shell did not provide an update progress channel",
-                    );
-                    return;
-                };
                 serve_desktop_remote_install(&channel, &sink, &request_id, &outbound, &mut inbound)
                     .await;
                 return;
@@ -587,11 +590,29 @@ fn is_direct_peer_url(url: &str) -> bool {
         .is_some_and(|host| host.ends_with(".p2p.neha.invalid"))
 }
 
+/// Sends one stage frame, flushing once and retrying when the bounded queue
+/// was full, so a `Restarting` or terminal report is never silently dropped.
+async fn send_reliably(
+    sink: &Sink<'_>,
+    outbound: &Outbound,
+    stage: UpdateStage,
+    progress_pct: Option<u8>,
+    message: Option<String>,
+) {
+    if sink.send(stage, progress_pct, message.clone()) {
+        return;
+    }
+    let _ = outbound.flush().await;
+    let _ = sink.send(stage, progress_pct, message);
+}
+
 /// Forwards the Desktop shell's update progress until it restarts or fails.
 ///
 /// On `Restarting`, the daemon sends and flushes the progress frame before
 /// emitting [`DesktopControlEvent::DesktopUpdateAck`], so the shell may stop
-/// the daemon only after the Space has received the restart report.
+/// the daemon only after the Space has received the restart report. The task
+/// keeps listening afterwards: a normal restart ends it through `stop`, while
+/// an install failure before shutdown still reaches the Space as `Failed`.
 async fn serve_desktop_remote_install(
     channel: &UpdateChannel,
     sink: &Sink<'_>,
@@ -604,12 +625,13 @@ async fn serve_desktop_remote_install(
         return;
     }
     let deadline = tokio::time::Instant::now() + DESKTOP_REMOTE_INSTALL_TIMEOUT;
+    let mut acknowledged = false;
     loop {
         tokio::select! {
             biased;
             _ = stop.changed() => return,
             () = tokio::time::sleep_until(deadline) => {
-                sink.send(
+                let _ = sink.send(
                     UpdateStage::Failed,
                     None,
                     Some(
@@ -627,23 +649,44 @@ async fn serve_desktop_remote_install(
                     progress_pct,
                     message,
                 }) if id == request_id => {
+                    let message = message.as_deref().map(scrub);
                     if stage == UpdateStage::Restarting {
-                        sink.send(UpdateStage::Restarting, progress_pct, message);
+                        if !acknowledged {
+                            send_reliably(
+                                sink,
+                                outbound,
+                                UpdateStage::Restarting,
+                                progress_pct,
+                                message,
+                            )
+                            .await;
+                            let _ = outbound.flush().await;
+                            channel.emit_desktop(DesktopControlEvent::DesktopUpdateAck {
+                                request_id: request_id.to_owned(),
+                            });
+                            acknowledged = true;
+                        }
+                        continue;
+                    }
+                    if stage.is_terminal() {
+                        send_reliably(sink, outbound, stage, progress_pct, message).await;
                         let _ = outbound.flush().await;
-                        channel.emit_desktop(DesktopControlEvent::DesktopUpdateAck {
-                            request_id: request_id.to_owned(),
-                        });
                         return;
                     }
-                    let terminal = stage.is_terminal();
-                    sink.send(stage, progress_pct, message);
-                    if terminal {
-                        let _ = outbound.flush().await;
-                        return;
-                    }
+                    let _ = sink.send(stage, progress_pct, message);
                 }
                 Ok(_) => {}
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::warn!(
+                        target: "neha::computer",
+                        event = "computer.update.desktop_progress_lagged",
+                        space_key = %channel.config.space_key,
+                        computer_id = %channel.config.computer,
+                        request_id = %request_id,
+                        skipped,
+                        "the Desktop update progress pipe fell behind and dropped reports"
+                    );
+                }
                 Err(broadcast::error::RecvError::Closed) => return,
             },
         }
@@ -745,7 +788,7 @@ mod tests {
 
     use super::{
         IDLE_TIMEOUT, Outbound, Sink, UpdateChannel, UpdateCommitGate, UpdateRequest, UpdateSlot,
-        desktop_handoff_event, is_direct_peer_url, manual_reason, serve_update,
+        desktop_handoff_event, is_direct_peer_url, manual_reason, send_reliably, serve_update,
         wait_for_idle_and_lock, wait_for_idle_and_lock_with_poll,
     };
     use crate::daemon::desktop_events::{DesktopControlEvent, DesktopInboundEvent};
@@ -1266,18 +1309,48 @@ mod tests {
 
         let flush_order = Arc::clone(&order);
         let flush_handle = tokio::spawn(async move {
-            let ack = flush_rx
-                .recv()
-                .await
-                .expect("the update flushes before ack");
-            flush_order.lock().unwrap().push("flush");
-            let _ = ack.send(());
+            while let Some(ack) = flush_rx.recv().await {
+                flush_order.lock().unwrap().push("flush");
+                let _ = ack.send(());
+            }
         });
+        let ack_seen = Arc::clone(&events);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if ack_seen
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|event| matches!(event, DesktopControlEvent::DesktopUpdateAck { .. }))
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the update flushes and emits the restart receipt");
+        tokio::task::yield_now().await;
+        assert!(
+            !task.is_finished(),
+            "the daemon keeps listening after Restarting so a pre-stop failure still reaches the Space"
+        );
+
+        // The installer failed before the daemon was stopped: the shell's
+        // Failed report is forwarded, scrubbed, flushed, and ends the task.
+        inbound_tx
+            .send(DesktopInboundEvent::DesktopUpdateProgress {
+                request_id: "update-remote".to_owned(),
+                stage: UpdateStage::Failed,
+                progress_pct: None,
+                message: Some("installer failed at /home/ada/Neha-Setup-0.2.1.exe".to_owned()),
+            })
+            .unwrap();
         tokio::time::timeout(Duration::from_secs(2), task)
             .await
-            .expect("the update task ends after the restart receipt")
+            .expect("the update task ends after the terminal report")
             .expect("the update task does not panic");
-        flush_handle.await.unwrap();
+        flush_handle.abort();
 
         let mut received = Vec::new();
         while let Ok(frame) = frames.try_recv() {
@@ -1306,9 +1379,20 @@ mod tests {
                     Some("fetching".to_owned())
                 ),
                 (UpdateStage::Restarting, None, None),
+                (
+                    UpdateStage::Failed,
+                    None,
+                    Some("installer failed at [redacted]".to_owned())
+                ),
             ]
         );
-        assert_eq!(*order.lock().unwrap(), vec!["flush", "ack"]);
+        let order = order.lock().unwrap();
+        assert_eq!(order.iter().filter(|step| **step == "ack").count(), 1);
+        let ack_index = order.iter().position(|step| *step == "ack").unwrap();
+        assert!(
+            order[..ack_index].contains(&"flush"),
+            "the restart frame flushes before the ack: {order:?}"
+        );
         let events = events.lock().unwrap();
         assert!(matches!(
             events.first(),
@@ -1323,5 +1407,149 @@ mod tests {
             Some(DesktopControlEvent::DesktopUpdateAck { request_id })
                 if request_id.as_str() == "update-remote"
         ));
+    }
+
+    #[tokio::test]
+    async fn desktop_remote_install_ends_cleanly_when_the_channel_stops_after_restarting() {
+        let (queue, mut frames) = mpsc::channel(16);
+        let (flush_tx, mut flush_rx) = mpsc::unbounded_channel();
+        let outbound = Outbound::new(
+            queue,
+            Arc::new(AtomicUsize::new(0)),
+            flush_tx,
+            crate::daemon::ChannelTimings::default().write_timeout,
+        );
+        let (inbound_tx, inbound_rx) = broadcast::channel(64);
+        let (mut channel, stop_tx) = channel(outbound.clone(), Arc::new(|| false));
+        channel.desktop_managed = true;
+        channel.desktop_inbound = Some(inbound_rx);
+        let events = Arc::new(std::sync::Mutex::new(Vec::<DesktopControlEvent>::new()));
+        let captured = Arc::clone(&events);
+        channel.desktop_event = Some(Arc::new(move |event| captured.lock().unwrap().push(event)));
+
+        let task = tokio::spawn(super::serve_update(
+            channel,
+            HostFrame::ApplyUpdate {
+                request_id: "update-stop".to_owned(),
+                target_version: "2027.1.1".to_owned(),
+                target_build_id: None,
+                manifest_path: "/api/computer/update/manifest".to_owned(),
+                expected_sha256: Some("ab".repeat(32)),
+                desktop_feed_ticket: Some("ticket-1".to_owned()),
+                install_when_ready: true,
+            },
+        ));
+        let flushes = tokio::spawn(async move {
+            while let Some(ack) = flush_rx.recv().await {
+                let _ = ack.send(());
+            }
+        });
+        inbound_tx
+            .send(DesktopInboundEvent::DesktopUpdateProgress {
+                request_id: "update-stop".to_owned(),
+                stage: UpdateStage::Restarting,
+                progress_pct: None,
+                message: None,
+            })
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|event| matches!(event, DesktopControlEvent::DesktopUpdateAck { .. }))
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the restart receipt arrives");
+        // The normal path: quiesce stops the daemon, which ends the task with
+        // no extra progress frame.
+        stop_tx.send_replace(true);
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("the stopped channel ends the update task")
+            .expect("the update task does not panic");
+        flushes.abort();
+        let mut stages = Vec::new();
+        while let Ok((text, _)) = frames.try_recv() {
+            if let Ok(DeviceFrame::UpdateProgress { stage, .. }) = serde_json::from_str(&text) {
+                stages.push(stage);
+            }
+        }
+        assert_eq!(
+            stages,
+            vec![UpdateStage::Queued, UpdateStage::Restarting],
+            "stopping after the restart receipt reports nothing more"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_full_outbound_queue_flushes_and_retries_a_reliable_stage_once() {
+        let (queue, mut frames) = mpsc::channel(1);
+        let (flush_tx, mut flush_rx) = mpsc::unbounded_channel();
+        let outbound = Outbound::new(
+            queue,
+            Arc::new(AtomicUsize::new(0)),
+            flush_tx,
+            crate::daemon::ChannelTimings::default().write_timeout,
+        );
+        let slot = UpdateSlot::default();
+        let permit = slot.try_acquire().expect("a fresh update slot is free");
+        let sink = Sink {
+            outbound: &outbound,
+            request_id: "update-full",
+            permit: &permit,
+        };
+        assert!(sink.send(UpdateStage::Queued, None, None));
+        assert!(
+            !sink.send(UpdateStage::Restarting, None, None),
+            "the one-slot queue is full"
+        );
+        let drain = tokio::spawn(async move {
+            let ack = flush_rx.recv().await.expect("a flush request");
+            let mut drained = Vec::new();
+            while let Ok(frame) = frames.try_recv() {
+                drained.push(frame);
+            }
+            let _ = ack.send(());
+            (drained, frames)
+        });
+        send_reliably(
+            &sink,
+            &outbound,
+            UpdateStage::Restarting,
+            None,
+            Some("restarting".to_owned()),
+        )
+        .await;
+        let (drained, mut frames) = drain.await.unwrap();
+        assert_eq!(
+            drained
+                .iter()
+                .filter_map(|(text, _)| serde_json::from_str::<DeviceFrame>(text).ok())
+                .collect::<Vec<_>>(),
+            vec![DeviceFrame::UpdateProgress {
+                request_id: "update-full".to_owned(),
+                stage: UpdateStage::Queued,
+                progress_pct: None,
+                message: None,
+            }]
+        );
+        let retried = frames.try_recv().expect("the retried restart frame");
+        let retried: DeviceFrame = serde_json::from_str(&retried.0).unwrap();
+        assert_eq!(
+            retried,
+            DeviceFrame::UpdateProgress {
+                request_id: "update-full".to_owned(),
+                stage: UpdateStage::Restarting,
+                progress_pct: None,
+                message: Some("restarting".to_owned()),
+            }
+        );
     }
 }

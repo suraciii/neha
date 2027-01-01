@@ -1182,9 +1182,8 @@ impl ComputerLinks {
         if let HostFrame::ApplyUpdate {
             install_when_ready, ..
         } = &mut frame
-            && remote_install
         {
-            *install_when_ready = true;
+            *install_when_ready = remote_install;
         }
         let sent = match channel {
             DispatchChannel::Working(link) => link.notify_reliably(frame),

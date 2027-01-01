@@ -367,8 +367,9 @@ fn capabilities_for_version(version: u32) -> Vec<String> {
 /// Returns the capability names one greeting declares.
 ///
 /// Channel features follow the negotiated version. A Hosted Worker also
-/// reports the user-space tools its image provides; a Local Computer declares
-/// none of them, so its greeting keeps its existing wire shape.
+/// reports the user-space tools its image provides; a Desktop-managed Local
+/// Computer reports its reported-fact Desktop install capability, while a CLI
+/// Local Computer declares none of them and keeps its existing wire shape.
 fn hello_capabilities(
     version: u32,
     worker: bool,

@@ -1043,7 +1043,9 @@ fn stdin_control_loop() -> DesktopStdin {
         read_desktop_stdin(std::io::stdin().lock(), sender, closed_tx);
     });
     DesktopStdin {
-        inbound: Some(inbound),
+        // Without `NEHA_DESKTOP_MANAGED` nothing reads the inbound pipe, so
+        // only a managed Desktop daemon exposes the sender.
+        inbound: managed.then_some(inbound),
         closed: stop_on_eof.then_some(closed_rx),
     }
 }

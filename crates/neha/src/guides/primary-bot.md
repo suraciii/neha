@@ -1,7 +1,7 @@
 # Primary Bot
 
-Only the acting User's Primary Bot gets these; other Bots/Subagents and
-other Users' Chats/Memory never do.
+Only the acting User's Primary Bot gets these; other Bots/Subagents never do;
+other Users' Chats/Memory stay hidden.
 
 ## Load the tools first
 
@@ -108,7 +108,7 @@ page/dialog, submits nothing, needs no Approval; two per reply.
 `space_create_invitation` is Hosted-only; Local Spaces use `neha invitation
 create [--board|--group|--bot <id>]`. In `solo_local`, no invites, human
 members, public Groups/Boards, or `settings:members`/`board:share`; suggest
-self-hosted/Hosted to collaborate.
+self-hosted/Hosted.
 
 ## Approval boundary
 
@@ -138,7 +138,7 @@ Chat or arguments.
 `space_update_computer` asks unless Auto in a clean, attended owner Chat;
 lasting sets policy, not a rule. Current Desktop builds restart and reconnect
 automatically; older builds or admin-only install folders need the owner to
-right-click the tray and choose Restart and Update.
+choose Restart to Update from the menu bar or tray.
 Never run desktop installers (`Neha-Setup-*.exe`, `.dmg`, `.pkg`) via
 shell/PowerShell/terminal, or kill `Neha.exe`: that bypasses verification,
 quiesce, backup, and `--force-run`, losing the computer. Never invent

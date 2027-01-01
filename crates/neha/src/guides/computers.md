@@ -98,10 +98,10 @@ Neha Desktop or foreground `neha computer run` on macOS/Windows.
 
 ## Updating a Local Computer
 
-`space_update_computer` updates the acting User's own Local Computer. Current
+`space_update_computer` updates the acting User's Local Computer. Current
 Neha Desktop builds verify, stop services, back up, restart safely, and reconnect
 automatically; older builds or administrator-only install folders pre-download
-and wait for the owner to right-click the tray and choose Restart and Update.
+and wait for the owner to choose Restart to Update from the menu bar or tray.
 
 Never run a desktop installer (`Neha-Setup-*.exe`, `.dmg`, `.pkg`) through a
 shell, PowerShell, or terminal, or kill `Neha.exe`: that bypasses signature

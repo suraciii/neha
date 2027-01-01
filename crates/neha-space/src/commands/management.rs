@@ -467,7 +467,7 @@ async fn serve(
                     "computer": view,
                     "update": "desktop_handoff",
                     "message": format!(
-                        "The Desktop app on {name} is an older build, so this update only pre-downloaded there. On that computer, right-click the tray icon and choose Restart and Update to finish this upgrade; future remote updates will then finish automatically."
+                        "The Desktop app on {name} is an older build, so this update only pre-downloads there. On that computer, choose Restart to Update from the menu bar or tray to finish this upgrade; future remote updates will then finish automatically."
                     ),
                 }),
                 None => {
@@ -4689,6 +4689,7 @@ mod tests {
                 update_capability: Some(ComputerUpdateCapability::OneClick),
                 reported_channel_version: None,
                 capabilities: Vec::new(),
+                ..crate::computer_link::HelloMetadata::default()
             },
         );
         links
@@ -4729,6 +4730,30 @@ mod tests {
             json!(neha::build_info::APP_VERSION)
         );
         assert_eq!(receipt["detail"], json!("fetching the package"));
+        assert!(
+            receipt["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("Laptop")),
+            "{}",
+            receipt["message"]
+        );
+    }
+
+    #[test]
+    fn in_progress_update_receipt_without_a_tracked_update_reports_no_stage() {
+        let links = crate::computer_link::ComputerLinks::new();
+        let computer = Id::new();
+        let receipt = in_progress_update_receipt(
+            json!({"id": computer, "name": "Laptop"}),
+            "Laptop",
+            &links,
+            computer,
+        );
+        assert_eq!(receipt["update"], json!("in_progress"));
+        assert_eq!(receipt["stage"], serde_json::Value::Null);
+        assert_eq!(receipt["progress_pct"], serde_json::Value::Null);
+        assert_eq!(receipt["target_version"], serde_json::Value::Null);
+        assert_eq!(receipt["detail"], serde_json::Value::Null);
         assert!(
             receipt["message"]
                 .as_str()
