@@ -8489,3 +8489,85 @@ fn present_widget_tool_follows_interactive_widgets_flag() {
         "present_widget must be offered when interactive_widgets is on"
     );
 }
+
+#[test]
+fn plan_prompt_reads_the_hot_runs_plan() {
+    use neha::record::{PlanEntry, PlanState};
+
+    let mut fixture = fixture(false, false);
+    let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
+    assert_eq!(plan_prompt(&state, fixture.run), None);
+    fixture
+        .state
+        .hot_mut()
+        .runs
+        .get_mut(&fixture.run)
+        .unwrap()
+        .plan = vec![PlanEntry {
+        title: "Check prices".to_owned(),
+        state: PlanState::Doing,
+    }];
+    let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
+    let section = plan_prompt(&state, fixture.run).expect("the plan section");
+    assert!(section.contains("- doing: Check prices"), "{section}");
+}
+
+#[test]
+fn shares_computer_reads_the_hot_runs_computer() {
+    let fixture = fixture(false, true);
+    assert!(shares_computer(fixture.state.hot(), fixture.run));
+    assert!(!shares_computer(fixture.state.hot(), Id::new()));
+}
+
+#[test]
+fn history_trigger_prompt_falls_back_to_the_snapshot_run() {
+    let fixture = fixture(false, false);
+    let mut run = fixture.state.hot().runs[&fixture.run].clone();
+    run.automation_instruction = Some("Check the scheduled report.".to_owned());
+    let cutoff = run.started.unwrap_or(run.seq);
+    let trigger = message_view(
+        run.message,
+        fixture.chat,
+        Author::User(fixture.owner),
+        "hello",
+        1,
+    );
+    let snapshot = HistorySnapshot {
+        run: run.id,
+        chat: fixture.chat,
+        group: false,
+        bot: fixture.bot,
+        acting: fixture.owner,
+        cutoff,
+        messages: vec![trigger.clone()],
+        files: HashMap::new(),
+        compactions: Vec::new(),
+        runs: HashMap::from([(run.id, run.clone())]),
+        consumed_messages: Vec::new(),
+    };
+    let mut state = fixture.state.hot().clone();
+    state.runs.remove(&run.id);
+    let history =
+        history_messages_from_snapshot(&snapshot, &state, Some(trigger.id), &HashMap::new());
+    assert!(
+        history
+            .iter()
+            .filter_map(|message| message.content.as_deref())
+            .any(|content| content.contains("Check the scheduled report.")),
+        "the snapshot Run supplies the trigger instruction after the Run left Hot state"
+    );
+
+    let without_run = HistorySnapshot {
+        runs: HashMap::new(),
+        ..snapshot
+    };
+    let history =
+        history_messages_from_snapshot(&without_run, &state, Some(trigger.id), &HashMap::new());
+    assert!(
+        history
+            .iter()
+            .filter_map(|message| message.content.as_deref())
+            .all(|content| !content.contains("Check the scheduled report.")),
+        "without a Run view the trigger instruction is absent"
+    );
+}

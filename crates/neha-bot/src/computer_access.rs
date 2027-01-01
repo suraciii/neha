@@ -150,10 +150,22 @@ pub fn shell_target_for_run(
     bot: Id,
     links: Option<&dyn BotLinksPort>,
 ) -> neha_loop::tools::ShellTarget {
+    shell_target_for_run_view(state, run.and_then(|id| state.runs.get(&id)), bot, links)
+}
+
+/// Returns which shell syntax a Run's `shell` and `process_start` tool schemas
+/// should advertise, using a caller-resolved Run view so an evicted terminal
+/// Run keeps its recorded Computer context.
+#[must_use]
+pub(crate) fn shell_target_for_run_view(
+    state: &State,
+    run_view: Option<&RunView>,
+    bot: Id,
+    links: Option<&dyn BotLinksPort>,
+) -> neha_loop::tools::ShellTarget {
     let Some(bot_view) = state.bots.get(&bot) else {
         return neha_loop::tools::ShellTarget::Posix;
     };
-    let run_view = run.and_then(|id| state.runs.get(&id));
     let home = run_view
         .map(|run_view| home_computer(run_view, bot_view))
         .unwrap_or(bot_view.computer);
@@ -198,10 +210,16 @@ pub fn shell_target_for_run(
 /// keeps the family.
 #[must_use]
 pub fn ssh_only_for_run(state: &State, run: Option<Id>, bot: Id) -> bool {
+    ssh_only_for_run_view(state, run.and_then(|id| state.runs.get(&id)), bot)
+}
+
+/// Returns whether every Computer a caller-resolved Run may reach is an SSH
+/// Computer.
+#[must_use]
+pub(crate) fn ssh_only_for_run_view(state: &State, run_view: Option<&RunView>, bot: Id) -> bool {
     let Some(bot_view) = state.bots.get(&bot) else {
         return false;
     };
-    let run_view = run.and_then(|id| state.runs.get(&id));
     let home = run_view
         .map(|run_view| home_computer(run_view, bot_view))
         .unwrap_or(bot_view.computer);
@@ -237,10 +255,21 @@ pub fn file_edit_window_offered_for_run(
     bot: Id,
     links: Option<&dyn BotLinksPort>,
 ) -> bool {
+    file_edit_window_offered_for_run_view(state, run.and_then(|id| state.runs.get(&id)), bot, links)
+}
+
+/// Returns whether at least one Computer a caller-resolved Run may reach
+/// supports `file_edit_window`.
+#[must_use]
+pub(crate) fn file_edit_window_offered_for_run_view(
+    state: &State,
+    run_view: Option<&RunView>,
+    bot: Id,
+    links: Option<&dyn BotLinksPort>,
+) -> bool {
     let Some(bot_view) = state.bots.get(&bot) else {
         return true;
     };
-    let run_view = run.and_then(|id| state.runs.get(&id));
     let home = run_view
         .map(|run_view| home_computer(run_view, bot_view))
         .unwrap_or(bot_view.computer);

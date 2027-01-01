@@ -1,58 +1,171 @@
 @layer pages {
   .bot-usage__groups {
     display: grid;
-    gap: var(--sp-5);
+    gap: 0;
     min-width: 0;
   }
 
   .bot-usage__group {
-    display: grid;
+    display: block;
+    min-width: 0;
+  }
+
+  .bot-usage__group + .bot-usage__group {
+    border-top: 1px solid var(--line);
+  }
+
+  .bot-usage__group .disclosure {
+    min-width: 0;
+  }
+
+  .bot-usage__summary {
+    min-height: max(var(--h-ctl-lg), calc(var(--sp-8) + var(--sp-1)));
+    padding: 0;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+
+  .bot-usage__summary .disclosure__summary {
+    display: flex;
+    align-items: center;
     gap: var(--sp-2);
     min-width: 0;
   }
 
-  .bot-usage__group .bot-section__sub {
-    margin-top: 0;
+  .bot-usage__summary .disclosure__chevron {
+    color: var(--ink-4);
   }
 
-  .bot-usage__head {
+  .bot-usage__period {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
-    justify-content: space-between;
-    gap: var(--sp-3);
+    gap: 0 var(--sp-2);
+    min-width: 0;
+  }
+
+  .bot-usage__name {
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 500;
   }
 
   .bot-usage__cost {
-    color: var(--ink-3);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
     font-weight: 400;
-    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
-  .bot-usage__summary {
+  .bot-usage__total {
+    margin-inline-start: auto;
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .bot-usage__group .disclosure__content {
+    padding: 0 var(--sp-6);
+  }
+
+  .bot-usage__group .disclosure[open] .disclosure__content:not(:has(.bot-usage__exact)) {
+    padding-bottom: var(--sp-3);
+  }
+
+  .bot-usage .usage-counts {
+    margin: 0;
+  }
+
+  .bot-usage .usage-counts__row,
+  .bot-usage .usage-counts__row:first-child {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0 var(--gap-cluster);
+    min-height: var(--sp-7);
+    padding: 0;
+    border: 0;
+  }
+
+  .bot-usage .usage-counts dt {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 400;
+  }
+
+  .bot-usage .usage-counts dd {
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    text-align: end;
+  }
+
+  .bot-usage [data-counter="reasoning"] dt {
+    padding-inline-start: var(--sp-4);
+  }
+
+  .bot-usage [data-counter="reasoning"] :is(dt, dd) {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .bot-usage__exact {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--sp-3);
+    flex-wrap: wrap;
+    gap: 0 var(--gap-cluster);
     width: 100%;
-    min-height: var(--h-ctl-md);
+    min-height: max(var(--h-ctl-lg), calc(var(--sp-8) + var(--sp-1)));
     padding: 0;
-    color: var(--ink-3);
-    font: inherit;
-    text-align: start;
-    transition: color var(--dur-fast) var(--ease-soft);
-  }
-
-  .bot-usage__summary:hover {
-    color: var(--ink);
-  }
-
-  .bot-usage__summary span:last-child {
+    border: 0;
+    background: transparent;
     color: var(--ink-2);
-    font-weight: 400;
-    font-variant-numeric: tabular-nums;
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    text-align: start;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
-  .bot-usage__group .usage-counts__row:first-child {
-    border-top: 1px solid var(--line);
+  .bot-usage__exact:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .bot-usage__exact-action {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-detail);
+    color: var(--ink-2);
+  }
+
+  .bot-usage__exact-action .icon {
+    color: var(--ink-4);
+  }
+
+  .bot-usage__exact-total {
+    margin-inline-start: auto;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  @media (forced-colors: active) {
+    .bot-usage__summary,
+    .bot-usage__exact {
+      outline: 1px solid ButtonText;
+      outline-offset: -1px;
+    }
+
+    .bot-usage__summary:focus-visible,
+    .bot-usage__exact:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
   }
 }

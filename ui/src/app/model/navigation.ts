@@ -262,7 +262,7 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
   function revealTaskSource(target: TaskTarget) {
     const land = () => {
       if (target.kind === "board") {
-        route.openBoard(target.container, { focus: { tab: "tasks" } });
+        route.openBoard(target.container, { focus: { tab: "tasks" }, jump: true });
         route.requestBoardReveal(target.container, target.task);
         return;
       }
@@ -355,14 +355,14 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     const focus = options.share === true ? { openShare: true } : {};
     const hasFocus = Object.keys(focus).length > 0;
     if (allBoards().some((known) => known.board === boardId)) {
-      route.openBoard(boardId, hasFocus ? { focus } : undefined);
+      route.openBoard(boardId, { ...(hasFocus ? { focus } : {}), jump: true });
       return null;
     }
     try {
       const shown = await commands.command("board_show", { board: boardId });
       if (!navigationStillCurrent(token, baseline)) return null;
       if (shown && shown.standalone !== false) {
-        route.openBoard(shown.board ?? boardId, hasFocus ? { focus } : undefined);
+        route.openBoard(shown.board ?? boardId, { ...(hasFocus ? { focus } : {}), jump: true });
         return null;
       }
     } catch {
@@ -605,7 +605,7 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
   // moved reader or a failed Task read stays on the Board instead of opening a
   // card over another surface.
   function openBoardTaskFromChat(board: string, task: string) {
-    route.openBoard(board);
+    route.openBoard(board, { jump: true });
     const token = beginNavigation();
     const revision = route.navigationRevision();
     void commands

@@ -3012,9 +3012,10 @@ export default function ChatView(props: ChatViewProps) {
                 switchPageInPlace
                 keepOpenForNavigation={(entity) =>
                   entity.kind === "thread" ||
-                  entity.kind === "group" ||
-                  entity.kind === "bot" ||
-                  entity.kind === "board"
+                  entity.kind === "board" ||
+                  (entity.kind === "group" && entity.id !== ports.session.conversationId()) ||
+                  (entity.kind === "bot" &&
+                    !(ports.team.group() === null && entity.id === ports.team.bot()?.id))
                 }
                 onClose={closePage}
               />

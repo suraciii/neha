@@ -1767,6 +1767,126 @@ describe("RunDetailSheet", () => {
     expect(within(nextDialog).queryByText("53.8K of 128K used")).toBeNull();
   });
 
+  it("refreshes run_context when the same Run advances and keeps the open fold", async () => {
+    const first = contextAnswer({
+      step: 1,
+      used: 50_000,
+      fixed: 5_000,
+      memory: 0,
+      conversation: 40_000,
+      actions: 5_000,
+    });
+    const second = contextAnswer({
+      step: 2,
+      used: 60_000,
+      fixed: 6_000,
+      memory: 0,
+      conversation: 48_000,
+      actions: 6_000,
+    });
+    let calls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name !== "run_context") throw new Error(`unexpected ${name}`);
+      calls += 1;
+      return calls === 1 ? first : second;
+    });
+    const commands = { command } as unknown as Commands;
+    const [trace, setTrace] = createSignal(runTrace({ usage: USAGE, step_count: 1 }));
+    render(() => (
+      <RunDetailSheet
+        run="r1"
+        commands={commands}
+        target={{ kind: "usage" }}
+        trace={trace()}
+        cache={new Map()}
+        onClose={() => {}}
+        onOpenConversation={() => {}}
+        onOpenApproval={() => {}}
+        onImage={() => {}}
+      />
+    ));
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+    const toggle = await waitFor(() =>
+      within(dialog).getByRole("button", { name: /Current context/ }),
+    );
+    expect(toggle.textContent).toContain("39%");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+    expect(within(dialog).getByText("50K of 128K used")).toBeTruthy();
+
+    // The same Run advances: both step_count and input usage change.
+    setTrace(
+      runTrace({
+        usage: {
+          ...USAGE,
+          uncached_input: USAGE.uncached_input + 1_000_000,
+        },
+        step_count: 2,
+      }),
+    );
+    await waitFor(() => expect(calls).toBe(2));
+    await waitFor(() => expect(toggle.textContent).toContain("47%"));
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(within(dialog).getByText("60K of 128K used")).toBeTruthy();
+
+    // A trace update with the same progress signature does not refetch.
+    setTrace(
+      runTrace({
+        usage: {
+          ...USAGE,
+          uncached_input: USAGE.uncached_input + 1_000_000,
+        },
+        step_count: 2,
+        cwd: "/work/project",
+      }),
+    );
+    await Promise.resolve();
+    expect(calls).toBe(2);
+  });
+
+  it("resets the context fold when the sheet switches Runs", async () => {
+    const requested: string[] = [];
+    const command = vi.fn(async (name: string, args?: object) => {
+      if (name !== "run_context") throw new Error(`unexpected ${name}`);
+      const run = (args as { run: string }).run;
+      requested.push(run);
+      return contextAnswer({}, run);
+    });
+    const commands = { command } as unknown as Commands;
+    const [run, setRun] = createSignal("r1");
+    render(() => (
+      <Show when={run()} keyed>
+        {(value) => (
+          <RunDetailSheet
+            run={value}
+            commands={commands}
+            target={{ kind: "usage" }}
+            trace={runTrace({ usage: USAGE })}
+            cache={new Map()}
+            onClose={() => {}}
+            onOpenConversation={() => {}}
+            onOpenApproval={() => {}}
+            onImage={() => {}}
+          />
+        )}
+      </Show>
+    ));
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+    const toggle = await waitFor(() =>
+      within(dialog).getByRole("button", { name: /Current context/ }),
+    );
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+    setRun("r2");
+    await waitFor(() => expect(requested).toEqual(["r1", "r2"]));
+    const nextToggle = await waitFor(() =>
+      within(screen.getByRole("dialog", { name: "Model and usage" })).getByRole("button", {
+        name: /Current context/,
+      }),
+    );
+    await waitFor(() => expect(nextToggle.getAttribute("aria-expanded")).toBe("false"));
+  });
+
   it("copies stats by visible range and formats the breakdown with compactTokens", async () => {
     const { writeText } = stubClipboard();
     setup(

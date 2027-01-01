@@ -65,25 +65,13 @@
   }
 
   /* The Nightly info disclosure belongs to this shell, not to a Space's
-     Settings: only the two trusted pages receive updater IPC. */
-  .desktop-update__info {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-2);
-    min-height: var(--h-ctl-md);
-  }
-
+     Settings: only the two trusted pages receive updater IPC. Its trigger sits
+     inline with the row actions and opens this hint below the row. */
   .desktop-update__hint {
-    margin: 0 0 var(--sp-2);
+    margin: var(--sp-1) 0 0;
     color: var(--ink-4);
     font-size: var(--text-sm);
     line-height: 1.5;
     text-wrap: pretty;
-  }
-
-  .desktop-update__info .desktop-update__hint {
-    flex-basis: 100%;
-    margin: 0;
   }
 }

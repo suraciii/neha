@@ -3109,6 +3109,77 @@ mod honest_lifecycle {
     }
 
     #[tokio::test]
+    async fn archive_refuses_thread_with_pending_deferred_wake() {
+        use neha_record::store::deferred_wake::{DeferredWakeRow, DeferredWakeStatus};
+
+        let scope = TaskSpace::open().await;
+        let (task, root) = create_ready(&scope, Vec::new()).await;
+        scope
+            .user(CommandCall::TaskComplete {
+                task,
+                summary: Some("done".to_owned()),
+            })
+            .await
+            .unwrap();
+        let now = scope.space.plane.expiry.clock().now();
+        scope
+            .space
+            .plane
+            .store
+            .deferred_wakes()
+            .upsert_deferred_wake(DeferredWakeRow {
+                bot_id: scope.scout,
+                chat_id: scope.group,
+                thread_id: Some(root),
+                acting_user_id: scope.owner.id,
+                origin_run_id: Id::new(),
+                origin_message_id: root,
+                origin_automation_id: None,
+                origin_attended: true,
+                externally_tainted: false,
+                reason: "wait for CI".to_owned(),
+                due_at: Some(
+                    neha::time::Timestamp::from_microseconds(now.as_microseconds() + 600_000_000)
+                        .unwrap(),
+                ),
+                consecutive_wakes: 0,
+                status: DeferredWakeStatus::Pending,
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .unwrap();
+        let refused = scope
+            .user(CommandCall::TaskArchive {
+                task,
+                archived: true,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            refused.test_message().contains("deferred wake"),
+            "{}",
+            refused.test_message()
+        );
+        scope
+            .space
+            .plane
+            .store
+            .deferred_wakes()
+            .cancel_pending_deferred_wakes(scope.group, Some(root), None, None, now)
+            .await
+            .unwrap();
+        let archived = scope
+            .user(CommandCall::TaskArchive {
+                task,
+                archived: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(archived["archived"], json!(true));
+    }
+
+    #[tokio::test]
     async fn archive_refuses_active_run_and_running_notify_process() {
         let scope = TaskSpace::open().await;
         let (task, root) = create_ready(&scope, Vec::new()).await;

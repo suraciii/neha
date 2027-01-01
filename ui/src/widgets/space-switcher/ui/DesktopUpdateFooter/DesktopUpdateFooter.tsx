@@ -59,6 +59,13 @@ export default function DesktopUpdateFooter() {
     return current.nightlyRun === null ? "" : String(current.nightlyRun);
   }
 
+  function restartHint(current: DesktopUpdateState, remote: boolean): string {
+    const message = isNightly(current)
+      ? t("desktop.update.nightly.confirm", { run: nightlyRun(current) })
+      : t("desktop.update.confirm", { version: current.availableVersion ?? "" });
+    return remote ? `${message} ${t("desktop.update.confirmRemote")}` : message;
+  }
+
   function statusText(current: DesktopUpdateState): string | null {
     if (!current.supported && current.manual) {
       if (current.reason === "development") {
@@ -262,7 +269,7 @@ export default function DesktopUpdateFooter() {
                   armed={armed()}
                   label={t("desktop.update.restart")}
                   confirmLabel={t("desktop.update.restart")}
-                  hint={`${t("desktop.update.confirm", { version: current().availableVersion ?? "" })}${remoteSession() ? ` ${t("desktop.update.confirmRemote")}` : ""}`}
+                  hint={restartHint(current(), remoteSession())}
                   tone="neutral"
                   actionVariant="link"
                   actionClass="desktop-update__action"
@@ -298,22 +305,22 @@ export default function DesktopUpdateFooter() {
                     : t("desktop.update.releaseNotes")}
                 </Button>
               </Show>
+              <Show when={isNightly(current()) && current().supported}>
+                <IconButton
+                  icon="info"
+                  size="sm"
+                  label={t("desktop.update.nightly.infoLabel")}
+                  ariaExpanded={nightlyInfoOpen()}
+                  ariaControls={nightlyInfoId}
+                  onClick={() => setNightlyInfoOpen((shown) => !shown)}
+                />
+              </Show>
             </div>
           </div>
           <Show when={isNightly(current()) && current().supported}>
-            <div class="desktop-update__info">
-              <IconButton
-                icon="info"
-                size="sm"
-                label={t("desktop.update.nightly.infoLabel")}
-                ariaExpanded={nightlyInfoOpen()}
-                ariaControls={nightlyInfoId}
-                onClick={() => setNightlyInfoOpen((shown) => !shown)}
-              />
-              <p class="desktop-update__hint" id={nightlyInfoId} hidden={!nightlyInfoOpen()}>
-                {t("desktop.update.nightly.info")}
-              </p>
-            </div>
+            <p class="desktop-update__hint" id={nightlyInfoId} hidden={!nightlyInfoOpen()}>
+              {t("desktop.update.nightly.info")}
+            </p>
           </Show>
         </footer>
       )}

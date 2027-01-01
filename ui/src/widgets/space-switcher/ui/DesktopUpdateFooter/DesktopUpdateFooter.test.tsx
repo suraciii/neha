@@ -182,8 +182,8 @@ describe("DesktopUpdateFooter", () => {
 
     fireEvent.click(button(view, "Restart to update"));
     await waitFor(() =>
-      expect(view.container.querySelector(".inline-confirm__hint")?.textContent).toContain(
-        "The current remote viewing or control session will disconnect.",
+      expect(view.container.querySelector(".inline-confirm__hint")?.textContent).toBe(
+        "Restart Neha to install v0.2.1? Local Space and Local Computer will stop temporarily. The current remote viewing or control session will disconnect.",
       ),
     );
     expect(shell.api.install).toHaveBeenCalledTimes(1);
@@ -413,8 +413,11 @@ describe("DesktopUpdateFooter", () => {
     expect(view.container.textContent).not.toContain("Beta");
 
     const info = view.getByRole("button", { name: "About Nightly builds" });
+    expect(info.classList.contains("icon-btn--sm")).toBe(true);
     const description = document.getElementById(info.getAttribute("aria-controls") ?? "");
     expect(description?.hidden).toBe(true);
+    expect(description?.parentElement).toBe(info.closest("footer"));
+    expect(info.parentElement?.contains(description)).toBe(false);
     expect(info.getAttribute("aria-expanded")).toBe("false");
     flush(() => fireEvent.click(info));
     expect(description?.hidden).toBe(false);
@@ -430,7 +433,8 @@ describe("DesktopUpdateFooter", () => {
 
     flush(() => shell.emit({ ...nightlyIdle, status: "upToDate", manual: true }));
     expect(view.container.textContent).toContain("Up to date with latest Nightly");
-    expect(button(view, "Check for updates")).toBeTruthy();
+    const check = button(view, "Check for updates");
+    expect(info.parentElement).toBe(check.parentElement);
 
     flush(() =>
       shell.emit({
@@ -442,8 +446,20 @@ describe("DesktopUpdateFooter", () => {
       }),
     );
     expect(view.container.textContent).toContain("Nightly #71 is ready");
+    shell.api.install.mockResolvedValueOnce({
+      ok: false,
+      confirmationRequired: true,
+      remoteSession: false,
+    });
     fireEvent.click(button(view, "Restart to update"));
     await waitFor(() => expect(shell.api.install).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(
+        view.getByRole("group", {
+          name: "Restart Neha to install Nightly #71? Local Space and Local Computer will stop temporarily.",
+        }),
+      ),
+    );
     fireEvent.click(button(view, "View changes"));
     await waitFor(() => expect(shell.api.openReleaseNotes).toHaveBeenCalledTimes(1));
   });
@@ -462,8 +478,11 @@ describe("DesktopUpdateFooter", () => {
     expect(view.container.textContent).toContain("正在下载每日构建 #71（10%）");
 
     const info = view.getByRole("button", { name: "关于每日构建" });
+    expect(info.classList.contains("icon-btn--sm")).toBe(true);
     const description = document.getElementById(info.getAttribute("aria-controls") ?? "");
     expect(description?.hidden).toBe(true);
+    expect(description?.parentElement).toBe(info.closest("footer"));
+    expect(info.parentElement?.contains(description)).toBe(false);
     flush(() => fireEvent.click(info));
     expect(description?.hidden).toBe(false);
     expect(description?.textContent).toBe(
@@ -472,7 +491,8 @@ describe("DesktopUpdateFooter", () => {
 
     flush(() => shell.emit({ ...nightlyIdle, status: "upToDate", manual: true }));
     expect(view.container.textContent).toContain("已是最新每日构建");
-    expect(button(view, "检查更新")).toBeTruthy();
+    const check = button(view, "检查更新");
+    expect(info.parentElement).toBe(check.parentElement);
 
     flush(() =>
       shell.emit({
@@ -485,6 +505,20 @@ describe("DesktopUpdateFooter", () => {
     );
     expect(view.container.textContent).toContain("每日构建 #71 已就绪");
     expect(button(view, "重启更新")).toBeTruthy();
+    shell.api.install.mockResolvedValueOnce({
+      ok: false,
+      confirmationRequired: true,
+      remoteSession: false,
+    });
+    fireEvent.click(button(view, "重启更新"));
+    await waitFor(() => expect(shell.api.install).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(
+        view.getByRole("group", {
+          name: "重启 Neha 以安装每日构建 #71？本地 Space 与本地电脑将暂时停止。",
+        }),
+      ),
+    );
     fireEvent.click(button(view, "查看变更"));
     await waitFor(() => expect(shell.api.openReleaseNotes).toHaveBeenCalledTimes(1));
   });

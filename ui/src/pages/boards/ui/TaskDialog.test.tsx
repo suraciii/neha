@@ -10,6 +10,7 @@ import type {
   Card,
   Commands,
   Computer,
+  DeferredWakeItem,
   FileSummary,
   Group,
   Message,
@@ -87,6 +88,21 @@ function taskOf(overrides: Partial<TaskView> = {}): TaskView {
     claimed_by: null,
     created: "2026-01-01T09:00:00.000Z",
     changed_seq: "1",
+    ...overrides,
+  };
+}
+
+function deferredWake(overrides: Partial<DeferredWakeItem> = {}): DeferredWakeItem {
+  return {
+    bot: "b1",
+    chat: "board1",
+    acting: "u1",
+    reason: "Check release CI",
+    due_at: new Date(Date.now() + 5 * 60_000).toISOString(),
+    created_at: new Date().toISOString(),
+    consecutive_wakes: 0,
+    max_wakes: 8,
+    can_cancel: true,
     ...overrides,
   };
 }
@@ -275,6 +291,7 @@ interface Fixture {
   reject?: Record<string, unknown>;
   waitOn?: (name: string, args: Record<string, unknown>) => Promise<void> | undefined;
   supportsVoice?: boolean;
+  deferredWakes?: DeferredWakeItem[];
   onOpenModelsSettings?: () => void;
 }
 
@@ -379,6 +396,8 @@ function renderDialog(options: Fixture = {}) {
         return { task: args.task, state: "ready" };
       case "run_stop":
         return { run: args.run, status: "cancelled" };
+      case "deferred_wake_list":
+        return { wakes: (options.deferredWakes ?? []).map((wake) => ({ ...wake })) };
       default:
         return null;
     }
@@ -407,6 +426,8 @@ function renderDialog(options: Fixture = {}) {
       command,
       supportsVoiceInput: () => options.supportsVoice === true,
       connectionRevision: () => 0,
+      supportsDeferredWakes: () => (options.deferredWakes?.length ?? 0) > 0,
+      onDeferredWakeChanged: () => () => {},
     } as unknown as Commands,
     events,
     pageEvents: 0,
@@ -1502,6 +1523,31 @@ describe("TaskDialog", () => {
       expect(called(cancelling.command, "task_cancel")).toEqual([{ task: "t1" }]),
     );
     expect(cancelling.onTaskChanged).toHaveBeenCalled();
+  });
+
+  it("hides the deferred wake bar for an archived container or task", async () => {
+    const wake = deferredWake({ reason: "Check release CI" });
+    const active = renderDialog({ deferredWakes: [wake] });
+    expect(await screen.findByText("Check release CI")).toBeTruthy();
+    expect(screen.getByRole("status", { name: t("chat.deferredWake.title") })).toBeTruthy();
+    active.view.unmount();
+
+    const archivedBoard = renderDialog({
+      board: { ...board, archived: true, owner: "u1" },
+      deferredWakes: [wake],
+    });
+    await screen.findByRole("heading", { level: 1 });
+    await Promise.resolve();
+    expect(screen.queryByRole("status", { name: t("chat.deferredWake.title") })).toBeNull();
+    archivedBoard.view.unmount();
+
+    const archivedTask = renderDialog({
+      tasks: [taskOf({ archived_at: "2026-01-02T00:00:00.000Z" })],
+      deferredWakes: [wake],
+    });
+    await screen.findByRole("heading", { level: 1 });
+    await Promise.resolve();
+    expect(screen.queryByRole("status", { name: t("chat.deferredWake.title") })).toBeNull();
   });
 
   it("shows a recoverable error for a missing container and a failed read, and retries", async () => {

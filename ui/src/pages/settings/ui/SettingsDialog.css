@@ -262,11 +262,13 @@
   }
 
   /* Plugins owns its scrolling frame inside the pane, the way the old
-     standalone library dialog did, so the pane itself only lays it out. */
+     standalone library dialog did, so the pane itself only lays it out.
+     `clip` keeps the pane out of the scroll container chain: `.library-scroll`
+     stays the one touch scroll target. */
   .settings__pane.settings__pane--plugins {
     display: flex;
     flex-direction: column;
-    overflow: hidden;
+    overflow: clip;
     padding: 0;
   }
 

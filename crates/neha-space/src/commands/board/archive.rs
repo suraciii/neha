@@ -111,6 +111,16 @@ async fn archive_blocker(
             ));
         }
     }
+    let pending_wakes = context
+        .core
+        .store
+        .deferred_wakes()
+        .pending_deferred_wakes_for_scope(chat, Some(thread))
+        .await
+        .map_err(store_error)?;
+    if !pending_wakes.is_empty() {
+        return Ok(Some("the Thread has a pending deferred wake".to_owned()));
+    }
 
     let approvals = context
         .core

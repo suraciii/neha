@@ -76,7 +76,7 @@ See [Reach a Local Space from a phone or another computer](remote-access.md) for
 
 ## Updates and release channels
 
-Packaged Release builds check [GitHub Releases](https://github.com/suraciii/neha/releases) for updates automatically, and packaged Nightly builds check the official Nightly feed. Release builds check shortly after launch and then every 12 hours; Nightly builds check shortly after launch and then every 6 hours. A newer version downloads differentially in the background, and the menu and the **Spaces** footer show progress and when it is ready.
+Packaged Release builds check the official release feed, published on [GitHub Releases](https://github.com/suraciii/neha/releases) and served through the official CDN at `https://dl.neha.bot/releases`, for updates automatically; packaged Nightly builds check the official Nightly feed at `https://dl.neha.bot/nightly/`. Release builds check shortly after launch and then every 12 hours; Nightly builds check shortly after launch and then every 6 hours. A newer version downloads differentially in the background, and the menu and the **Spaces** footer show progress and when it is ready.
 
 - Before installing an update, Neha stops your Local Space and Local Computer cleanly and backs up the local databases automatically.
 - If your Local Space is already paused for recovery, installing an update keeps the existing backup instead of replacing it.

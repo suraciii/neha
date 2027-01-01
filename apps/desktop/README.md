@@ -386,14 +386,17 @@ window.
 
 ## Updates
 
-Packaged Release builds check the official GitHub Releases after 20 seconds and
-every 12 hours. A newer Strict SemVer release downloads in the background. The
+Packaged Release builds check the official release feed, published on GitHub
+Releases and served through the official CDN at
+`https://dl.neha.bot/releases`, after 20 seconds and every 12 hours. A newer
+Strict SemVer release downloads in the background. The
 Neha menu shows progress, as do the footers on **Spaces** and the launcher's
 saved Space list. When the download is ready, **Restart to Update** installs it.
 Closing Neha normally never starts the installer.
 
-Packaged Nightly builds (`0.0.<N>-ci.g<sha7>`) check the official R2 Nightly
-feed after 20 seconds and every 6 hours. Nightly updates are enabled only when
+Packaged Nightly builds (`0.0.<N>-ci.g<sha7>`) check the official Nightly feed
+at `https://dl.neha.bot/nightly/` after 20 seconds and every 6 hours. Nightly
+updates are enabled only when
 the packaged `Resources/app-update.yml` parses to `provider: generic` with a
 clean `https://` URL (no credentials, query, or fragment); an unsigned macOS
 build (which has no `app-update.yml`), a build that fell back to the `github`
@@ -405,8 +408,8 @@ installs on quit (`autoInstallOnAppQuit = false`). A Nightly build also ignores
 every Space-triggered `applySpaceUpdate` request, never switches feeds, and
 never switches back to Release automatically; moving back to Release is manual
 and documented in [Install Neha](../../docs/install.md#release-channels).
-Unsigned macOS Nightly builds do not update automatically. Its **View changes**
-link opens `https://github.com/suraciii/neha/commits/main`; the unsigned
+A Nightly build's **View changes** link opens
+`https://github.com/suraciii/neha/commits/main`; the unsigned
 fallback **View Nightly builds** link opens
 `https://github.com/suraciii/neha/blob/main/docs/install.md#release-channels`.
 Development builds do not check or self-update. There is no custom update

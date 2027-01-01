@@ -7,7 +7,7 @@ use neha::seq::Seq;
 
 use crate::ports::BotLinksPort;
 use crate::run::lifecycle::PendingRun;
-use neha_record::state::{ComputerView, State, StateCollections as _};
+use neha_record::state::{ComputerView, RunView, State, StateCollections as _};
 
 use super::*;
 
@@ -645,6 +645,7 @@ pub(super) fn computer_shell_label(
 /// It names topology and each Computer's shell family only, never live online
 /// state: a laptop that closes and opens again must not move the prompt prefix
 /// the model cached.
+#[cfg(test)]
 pub(super) fn multi_computer_prompt(
     state: neha_record::state::StateRef<'_>,
     run: Id,
@@ -652,15 +653,25 @@ pub(super) fn multi_computer_prompt(
     links: Option<&dyn BotLinksPort>,
 ) -> Option<String> {
     let state = state.read().ok()?;
-    let run = state.runs.get(&run)?;
+    multi_computer_prompt_for_run_view(&state, state.runs.get(&run), bot, links)
+}
+
+/// The static list of Computers a caller-resolved Run may act on.
+pub(super) fn multi_computer_prompt_for_run_view(
+    state: &State,
+    run: Option<&RunView>,
+    bot: Id,
+    links: Option<&dyn BotLinksPort>,
+) -> Option<String> {
+    let run = run?;
     let bot = state.bots.get(&bot)?;
     let home = crate::computer_access::home_computer(run, bot);
-    let granted = crate::computer_access::eligible_granted_computers(&state, run, bot);
+    let granted = crate::computer_access::eligible_granted_computers(state, run, bot);
     if granted.is_empty() {
         return None;
     }
     let home_view = state.computers.get(&home)?;
-    let container_label = match neha_record::state::StateAccess::container_kind(&*state, run.chat) {
+    let container_label = match neha_record::state::StateAccess::container_kind(state, run.chat) {
         Some(neha_record::state::ContainerKind::Group) => "this solo Group",
         Some(neha_record::state::ContainerKind::Board) => "this solo Board",
         _ => "this Chat",
@@ -707,13 +718,25 @@ pub(super) fn multi_computer_prompt(
 /// style (covering Local Spaces whose default `"This computer"` has an empty
 /// recorded Workspace) and falls back to recorded paths (`workspace` and
 /// `cwd`).
+#[cfg(test)]
 pub(super) fn local_computer_prompt(
     state: &State,
     run: Id,
     bot: Id,
     links: Option<&dyn BotLinksPort>,
 ) -> Option<String> {
-    let run_view = state.runs.get(&run)?;
+    local_computer_prompt_for_run_view(state, state.runs.get(&run), bot, links)
+}
+
+/// The stable paragraph a caller-resolved Local Computer Run reads about its
+/// own machine.
+pub(super) fn local_computer_prompt_for_run_view(
+    state: &State,
+    run_view: Option<&RunView>,
+    bot: Id,
+    links: Option<&dyn BotLinksPort>,
+) -> Option<String> {
+    let run_view = run_view?;
     let bot_view = state.bots.get(&bot)?;
     let home = crate::computer_access::home_computer(run_view, bot_view);
     let computer = state.computers.get(&home)?;
@@ -860,8 +883,14 @@ pub(super) fn hosted_computer_availability_prompt(
 
 /// Whether the Run works on a Computer more than one Bot uses: a Shared Hosted
 /// Computer, or a Local Computer that is more than one Bot's Home or Grant.
+#[cfg(test)]
 pub(super) fn shares_computer(state: &State, run: Id) -> bool {
-    let Some(run_view) = state.runs.get(&run) else {
+    shares_computer_for_run_view(state, state.runs.get(&run))
+}
+
+/// Whether a caller-resolved Run works on a Computer more than one Bot uses.
+pub(super) fn shares_computer_for_run_view(state: &State, run_view: Option<&RunView>) -> bool {
+    let Some(run_view) = run_view else {
         return false;
     };
     let Some(bot_view) = state.bots.get(&run_view.bot) else {

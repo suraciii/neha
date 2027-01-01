@@ -131,6 +131,7 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
   let disposed = false;
   let overlayClosing = false;
   let pendingBack: BoundedHistoryBackHandle | null = null;
+  let closeGeneration = 0;
   const closeWaiters: (() => void)[] = [];
   let currentOverlay: ChatOverlay | null = null;
   let threadRestoreFocus = true;
@@ -145,10 +146,24 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     for (const resolve of closeWaiters.splice(0)) resolve();
   }
 
+  function abortPendingClose() {
+    closeGeneration += 1;
+    cancelPendingBack();
+    overlayClosing = false;
+    resolveCloseWaiters();
+  }
+
   function waitForOverlayClose(): Promise<void> {
     return new Promise<void>((resolve) => {
       closeWaiters.push(resolve);
     });
+  }
+
+  function dismissOverlay() {
+    abortPendingClose();
+    for (const close of overlayClosers.splice(0)) close();
+    overlayStack.splice(0);
+    currentOverlay = null;
   }
 
   // The route asks this mounted Chat for the overlay it shows before a
@@ -158,6 +173,7 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     registerHistoryOverlayProvider(() => ({
       conversationId: ports.session.conversationId(),
       overlay: currentOverlay,
+      dismiss: dismissOverlay,
     })),
   );
   // Whether the open Page stands beside the Chat: the viewport is wide, and
@@ -249,6 +265,7 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
       if (!(currentOverlay.kind === "page" && pageDocked())) return;
       if (overlay.kind === "thread") replaceDockedPage();
     }
+    abortPendingClose();
     const recorded = recordedOverlay(ports.session.conversationId());
     if (compactThread() && !(recorded !== null && sameOverlay(recorded, overlay))) {
       history.pushState({ ...(history.state ?? {}), nehaOverlay: overlay }, "");
@@ -367,6 +384,7 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     // Another Page chosen while a Page is open swaps it: one viewer, one
     // layer, and the same way back (docked or over the Chat).
     if (currentOverlay?.kind === "page") {
+      abortPendingClose();
       const next: ChatReader = {
         kind: "page",
         page,
@@ -389,9 +407,10 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
 
   function closePage(): void | Promise<void> {
     if (disposed || openPage() === null) return;
+    const gen = closeGeneration;
     if (overlayClosing) {
       return waitForOverlayClose().then(() => {
-        if (disposed) return;
+        if (disposed || gen !== closeGeneration) return;
         if (openPage() !== null && overlayClosing) closeLayerFallback(closePageLayer);
         return closePage();
       });
@@ -402,7 +421,7 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
       return;
     }
     return waitForOverlayClose().then(() => {
-      if (disposed) return;
+      if (disposed || gen !== closeGeneration) return;
       if (openPage() !== null) closeLayerFallback(closePageLayer);
     });
   }
@@ -422,6 +441,7 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     options: { history?: "push" | "replace" | "none"; origin?: HistoryNavOrigin | null } = {},
   ) {
     if (threadId() === thread) {
+      abortPendingClose();
       if (fromBoard) setOpenedThreadFromBoard(true);
       if (focus) setThreadFocusRequest(++threadFocusSerial);
       return;
@@ -435,6 +455,7 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     ) {
       return;
     }
+    abortPendingClose();
     setOpenedThreadFromBoard(fromBoard);
     threadRestoreFocus = true;
     threadTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
