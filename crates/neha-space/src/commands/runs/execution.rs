@@ -1043,6 +1043,14 @@ pub(crate) async fn finish_run(
         .with_budget_guard(&budget)
         .with_usage_meter(meter.for_compaction())
         .with_cache_key(cache_key);
+    // The pre-run summary must see the prior tool work it is about to replace.
+    // Load the traces before compaction; without a compaction they are the
+    // traces the Run will read.
+    let initial_prior_tool_traces = if conversation_continuity && pending.subagent.is_none() {
+        neha_bot::run::load_prior_tool_traces(store.backend(), &history_snapshot).await
+    } else {
+        Vec::new()
+    };
     let (mut history, history_cursors, memory_window) = Box::pin(compact_history(
         store,
         state,
@@ -1055,10 +1063,12 @@ pub(crate) async fn finish_run(
         memory_window,
         &history_snapshot,
         &interrupted_context.stopped_message_seqs,
+        &initial_prior_tool_traces,
     ))
     .await;
     let memory_cutoff_seq = memory_window.map(|window| window.cutoff_seq);
-    if memory_window != initial_memory_window {
+    let compaction_happened = memory_window != initial_memory_window;
+    if compaction_happened {
         // Pre-run compaction advanced the window boundary: open a fresh
         // ToolWindow from the live discovered offer and carry over recently
         // used deferred MCP definitions onto the new compaction summary.
@@ -1077,20 +1087,28 @@ pub(crate) async fn finish_run(
     // A pre-run compaction rebuilt the history from the record, so read the
     // prior tool traces against that final snapshot. Without a compaction the
     // snapshot already loaded for the history is authoritative.
-    let trace_snapshot = if conversation_continuity
-        && pending.subagent.is_none()
-        && memory_window != initial_memory_window
-    {
-        match load_history_snapshot(store, state, pending.run).await {
-            Ok((snapshot, _guard)) => Some(snapshot),
-            Err(_) => None,
-        }
-    } else {
-        None
-    };
+    let trace_snapshot =
+        if conversation_continuity && pending.subagent.is_none() && compaction_happened {
+            match load_history_snapshot(store, state, pending.run).await {
+                Ok((snapshot, _guard)) => Some(snapshot),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
     let prior_tool_traces = if conversation_continuity && pending.subagent.is_none() {
-        let snapshot = trace_snapshot.as_ref().unwrap_or(&history_snapshot);
-        neha_bot::run::load_prior_tool_traces(store.backend(), snapshot).await
+        if compaction_happened {
+            match trace_snapshot.as_ref() {
+                Some(snapshot) => {
+                    neha_bot::run::load_prior_tool_traces(store.backend(), snapshot).await
+                }
+                // A failed reload must not replay traces the new summary just
+                // covered; fall back to the message-only history.
+                None => Vec::new(),
+            }
+        } else {
+            initial_prior_tool_traces
+        }
     } else {
         Vec::new()
     };

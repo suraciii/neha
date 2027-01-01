@@ -849,6 +849,97 @@ async fn a_proactive_compaction_followed_by_context_too_large_still_recovers() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_background_compaction_summarizes_the_prior_tool_trace_it_covers() {
+    let (_dir, running, invite) =
+        running_with_config("[features]\nbot_conversation_continuity = true\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let second_reply = "y".repeat(2_600);
+    let (base, provider_task, _gates, recorded) = gated_provider(vec![
+        // Run 1: two Computer actions, then a short reply.
+        tool(
+            "write_file",
+            json!({"path": "trace.txt", "content": "trace-payload"}),
+        ),
+        tool("read_file", json!({"path": "trace.txt"})),
+        text(&"first answer ".repeat(20)),
+        // Run 2: a long message and reply push the post-run history over the
+        // soft line, so the background compaction covers Run 1's reply and
+        // must carry Run 1's tool work into the summary.
+        text(&second_reply),
+        // Background compaction after Run 2: flush + summary.
+        text("[]"),
+        text("Background summary."),
+    ])
+    .await;
+    // A 20,000-token window prunes at 16,000 and has a 12,480-token soft line:
+    // Run 2's pre-run history stays below the pressure threshold, but its
+    // post-run history crosses the soft line, so only the background
+    // compaction covers Run 1's reply and trace.
+    command(
+        &mut socket,
+        Id::new(),
+        provider_add_limits(base, 20_000, 100),
+    )
+    .await;
+    let created = command(&mut socket, Id::new(), bot_create()).await;
+    let _bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+
+    let mut events = socket.subscribe_events();
+    let first = send(&mut socket, chat, "write and read trace.txt").await;
+    assert_eq!(first["status"], "succeeded", "{first}");
+    let second = send(&mut socket, chat, &long_text("second: ", 12_000)).await;
+    assert_eq!(second["status"], "succeeded", "{second}");
+
+    wait_for_test_signal(
+        &mut events,
+        wait_deadline(),
+        |event: &std::sync::Arc<neha::record::Event>| {
+            event.kind == neha::record::EventKind::ChatCompacted
+        },
+        "the background compaction commits after the second Run",
+    )
+    .await;
+
+    let requests = recorded.lock().unwrap().clone();
+    let summary = requests
+        .iter()
+        .find(|request| {
+            request["messages"].as_array().is_some_and(|messages| {
+                messages.last().is_some_and(|message| {
+                    message["content"]
+                        .as_str()
+                        .is_some_and(|content| content.contains("Output only the summary"))
+                })
+            })
+        })
+        .expect("the background compaction sends a summary request");
+    let messages = summary["messages"].as_array().unwrap();
+    assert!(
+        messages.iter().any(|message| {
+            message["tool_calls"].as_array().is_some_and(|calls| {
+                calls
+                    .iter()
+                    .any(|call| call["function"]["name"] == json!("write_file"))
+            })
+        }),
+        "the background summary includes the prior tool call"
+    );
+    assert!(
+        messages.iter().any(|message| {
+            message["content"]
+                .as_str()
+                .is_some_and(|content| content.contains("trace-payload"))
+        }),
+        "the background summary includes the prior tool result"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_mid_run_pressure_compaction_followed_by_context_too_large_still_recovers() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;

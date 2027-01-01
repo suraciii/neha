@@ -179,6 +179,7 @@ pub async fn compact_history(
     initial_memory_window: Option<crate::run::HistoryMemoryWindow>,
     snapshot: &neha_record::store::read::HistorySnapshot,
     stopped_message_seqs: &[neha::seq::Seq],
+    prior_tool_traces: &[crate::run::PriorRunToolTrace],
 ) -> (
     Vec<LoopMessage>,
     Vec<crate::run::HistoryCursor>,
@@ -225,7 +226,28 @@ pub async fn compact_history(
     // the Space did not route to this Run must not be advertised in the
     // cached prefix or counted in its budget.
     let tools = web_offered_tools(pending, &offered.tools);
-    if neha_loop::estimate_tokens_with_system(Some(&system), &history, &tools) < threshold {
+    // The threshold must see the tool traces that the Run will actually read.
+    // Keep the real history clean for cursor-based annotations; only the
+    // estimate uses this projected copy.
+    let history_with_traces = if prior_tool_traces.is_empty() {
+        None
+    } else {
+        let mut projected = history.clone();
+        super::prompt::insert_prior_tool_traces(
+            &mut projected,
+            &history_cursors,
+            initial_memory_window.is_some_and(|window| window.has_summary),
+            snapshot,
+            prior_tool_traces,
+        );
+        Some(projected)
+    };
+    if neha_loop::estimate_tokens_with_system(
+        Some(&system),
+        history_with_traces.as_deref().unwrap_or(&history),
+        &tools,
+    ) < threshold
+    {
         return (history, history_cursors, initial_memory_window);
     }
     // The Bot-reply gate keeps the event history: every Bot write in the
@@ -266,9 +288,17 @@ pub async fn compact_history(
     let Some(mut plan) = plan else {
         return (history, history_cursors, initial_memory_window);
     };
+    // The summary span covers only the Chat Messages before the cut. Annotate
+    // those Messages with the cursors they actually hold, then add the tool
+    // traces whose target reply (or next visible Message) is inside that span.
+    let span_cursors: Vec<_> = history_cursors
+        .iter()
+        .filter(|cursor| cursor.seq <= plan.up_to_seq)
+        .copied()
+        .collect();
     super::prompt::annotate_stopped_messages(
         &mut plan.span,
-        &history_cursors,
+        &span_cursors,
         initial_memory_window.is_some_and(|window| window.has_summary),
         stopped_message_seqs,
     );
@@ -301,6 +331,29 @@ pub async fn compact_history(
         }
         log.write_flushed_notes_with_tombstones(notes, &tombstones)
             .await;
+    }
+    // Include the tool work whose compaction anchor is inside the summarized
+    // span so the structured summary can carry its results, failures, and
+    // unknowns. Traces anchored after the cut stay in the tail and are
+    // replayed after the compaction; this is the same boundary the loader
+    // uses, so no trace is both summarized and replayed.
+    if !prior_tool_traces.is_empty() {
+        let span_traces: Vec<_> = prior_tool_traces
+            .iter()
+            .filter(|trace| {
+                super::prompt::prior_trace_anchor_seq(trace, snapshot) <= plan.up_to_seq
+            })
+            .cloned()
+            .collect();
+        if !span_traces.is_empty() {
+            super::prompt::insert_prior_tool_traces(
+                &mut plan.span,
+                &span_cursors,
+                initial_memory_window.is_some_and(|window| window.has_summary),
+                snapshot,
+                &span_traces,
+            );
+        }
     }
     // The summary reuses the Run's own system prompt, offered tools, and the
     // Messages before the cut, then appends its instruction. A stop that lands
@@ -343,7 +396,7 @@ pub async fn compact_history(
     if !summary_admits(
         compactor,
         &system,
-        &history,
+        history_with_traces.as_deref().unwrap_or(&history),
         &tools,
         &plan.span,
         &summary,
@@ -2254,18 +2307,51 @@ async fn background_compaction_inner(
         job.locale.as_deref(),
         job.capabilities,
     );
-    let post_run_history = {
+    let conversation_continuity = deps.plane.flags.is_enabled(
+        neha::flags::FeatureFlag::BotConversationContinuity,
+        job.acting,
+    );
+    let tool_traces = if conversation_continuity {
+        super::prompt::load_post_run_tool_traces(store.backend(), &snapshot).await
+    } else {
+        Vec::new()
+    };
+    let (post_run_history, history_cursors, memory_window) = {
         let Ok(state_guard) = state.read() else {
             return Failed(None);
         };
-        history_messages_from_snapshot(&snapshot, &state_guard, Some(job.message), &HashMap::new())
+        let history = history_messages_from_snapshot(
+            &snapshot,
+            &state_guard,
+            Some(job.message),
+            &HashMap::new(),
+        );
+        let cursors = crate::run::history_cursors_from_snapshot(&snapshot, Some(job.message));
+        let window = crate::run::history_memory_window(&snapshot, Some(job.message));
+        (history, cursors, window)
+    };
+    // The soft line and the summary must see the traces the next prompt would
+    // replay; without this, a background summary silently covers Runs whose
+    // tool work the loader then excludes by its new cutoff.
+    let history_with_traces = if tool_traces.is_empty() {
+        None
+    } else {
+        let mut projected = post_run_history.clone();
+        super::prompt::insert_prior_tool_traces(
+            &mut projected,
+            &history_cursors,
+            memory_window.is_some_and(|window| window.has_summary),
+            &snapshot,
+            &tool_traces,
+        );
+        Some(projected)
     };
     let Some(soft_line) = soft_line_threshold(job.context_window, job.model_max_output) else {
         return Skipped;
     };
     if estimate_tokens_with_system(
         Some(&LoopMessage::system(system.clone())),
-        &post_run_history,
+        history_with_traces.as_deref().unwrap_or(&post_run_history),
         &job.web_tools,
     ) < soft_line
     {
@@ -2304,7 +2390,7 @@ async fn background_compaction_inner(
             retain,
         )
     };
-    let Some(plan) = plan else {
+    let Some(mut plan) = plan else {
         return Skipped;
     };
     if failed_cut == Some(plan.up_to_seq) {
@@ -2330,6 +2416,32 @@ async fn background_compaction_inner(
         Ok(true)
     ) {
         return Skipped;
+    }
+    // Cover the traces whose anchor falls inside the span this summary
+    // replaces. Traces anchored after the cut stay for the next prompt, so a
+    // Run is never both summarized and replayed.
+    if !tool_traces.is_empty() {
+        let span_cursors: Vec<_> = history_cursors
+            .iter()
+            .filter(|cursor| cursor.seq <= plan.up_to_seq)
+            .copied()
+            .collect();
+        let span_traces: Vec<_> = tool_traces
+            .iter()
+            .filter(|trace| {
+                super::prompt::prior_trace_anchor_seq(trace, &snapshot) <= plan.up_to_seq
+            })
+            .cloned()
+            .collect();
+        if !span_traces.is_empty() {
+            super::prompt::insert_prior_tool_traces(
+                &mut plan.span,
+                &span_cursors,
+                memory_window.is_some_and(|window| window.has_summary),
+                &snapshot,
+                &span_traces,
+            );
+        }
     }
 
     let compactor = Compactor {
@@ -2498,7 +2610,7 @@ async fn background_compaction_inner(
     if !summary_admits(
         &compactor,
         &system_message,
-        &post_run_history,
+        history_with_traces.as_deref().unwrap_or(&post_run_history),
         &job.web_tools,
         &plan.span,
         &summary,
