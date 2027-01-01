@@ -48,6 +48,8 @@ import Avatar from "@/shared/ui/Avatar";
 import Button from "@/shared/ui/Button";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import Spinner from "@/shared/ui/Spinner";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import {
   clearVoiceCallFailure,
@@ -167,9 +169,10 @@ function ComposerTooltipButton(props: {
   label: string;
   tooltip: string;
   disabled?: boolean;
-  ariaHasPopup?: "listbox";
+  ariaHasPopup?: "listbox" | "menu";
   ariaExpanded?: boolean;
   ariaControls?: string;
+  ref?: (element: HTMLButtonElement) => void;
   onPointerDown?: (event: PointerEvent & { currentTarget: HTMLButtonElement }) => void;
   onClick: (event: MouseEvent) => void;
 }) {
@@ -185,7 +188,10 @@ function ComposerTooltipButton(props: {
   return (
     <>
       <button
-        ref={setAnchor}
+        ref={(element) => {
+          setAnchor(element);
+          props.ref?.(element);
+        }}
         class={props.class}
         type="button"
         aria-label={props.label}
@@ -233,6 +239,15 @@ export default function Composer(props: ComposerProps) {
     !modelBlocked() &&
     (!view.team.group() || canPostGroup(view.team.group(), view.workspace.account()));
   const { composer, identity, status } = props;
+  // The main Group composer keeps its own composed row; a single Chat and a
+  // Group Thread share the A5 phone layout. The media query is viewport-only,
+  // so a narrow desktop split pane never activates the phone draft.
+  const phoneLayout = createMediaQuery("(max-width: 560px)");
+  const groupMain = () =>
+    view.team.group() != null && view.session.conversationId() === view.team.group()?.id;
+  const a5Composer = () => phoneLayout() && !groupMain();
+  const [toolsOpen, setToolsOpen] = createSignal(false);
+  const [toolsAnchor, setToolsAnchor] = createSignal<HTMLButtonElement>();
   const [expandedAttachment, setExpandedAttachment] = createSignal<string | null>(null);
   const expandedAttachmentFile = () => {
     const id = expandedAttachment();
@@ -274,7 +289,7 @@ export default function Composer(props: ComposerProps) {
     draft: () => view.session.draft(),
     form: fitForm,
     input: fitInput,
-    scope: () => (view.team.group() != null ? "group" : "chat"),
+    scope: () => (groupMain() ? "group" : "chat"),
   });
   const [restore, setRestore] = createSignal<DictationRestore | null>(null);
   const [pressActive, setPressActive] = createSignal(false);
@@ -1081,8 +1096,9 @@ export default function Composer(props: ComposerProps) {
     (status.waitingForAnswer() && status.credentialWaiting());
   // The send control's word follows the work the draft would join, and the
   // recorded Sending preference, never a per-Message mode of its own.
+  const isThreadComposer = () => view.team.group() != null && !groupMain();
   const sendMode = (): "join" | "queue" | "answer" | "retry" | null => {
-    if (view.team.group() || modelBlocked() || props.modelChoice?.needs()) return null;
+    if (groupMain() || modelBlocked() || props.modelChoice?.needs()) return null;
     if (composer.sendFailure() !== null && composer.sendFailure() !== "file_too_large") {
       return "retry";
     }
@@ -1103,13 +1119,20 @@ export default function Composer(props: ComposerProps) {
     }
     return null;
   };
-  // Only ordinary follow-ups share the button. When voice replaces it the
-  // progress line must still offer Stop, just as it does for waiting Runs.
-  // A connection the page cannot confirm hides Stop instead of promising a
-  // control that cannot reach the Space.
+  // Stop and Send are independent capabilities: work the reader can stop stays
+  // available while a valid draft is being written, and a send action never
+  // pretends to approve a waiting Card. A connection the page cannot confirm
+  // or a missing permission hides Stop instead of promising a false control.
   const connectionUncertain = () => view.session.connectionUncertain?.() === true;
   const mergedStop = () =>
     sendMode() === "join" && !connectionUncertain() && !dictating() && !voiceOpen();
+  const busyWork = () => view.session.busy() || status.waitingForAnswer();
+  const canStopNow = () =>
+    busyWork() &&
+    (view.session.canStop() || view.session.canStopWork?.() === true) &&
+    !connectionUncertain() &&
+    !dictating() &&
+    !voiceOpen();
   const sendWord = (): string | null => {
     const mode = sendMode();
     if (mode === "retry") return t("chat.composer.retry");
@@ -1117,9 +1140,21 @@ export default function Composer(props: ComposerProps) {
     if (mode === "queue") return t("chat.composer.queue");
     return null;
   };
-  const showStop = () => mergedStop() && !composer.hasDraft();
+  const showStop = () => !isThreadComposer() && mergedStop() && !composer.hasDraft();
+  const splitRow = () => a5Composer() && canStopNow() && composer.hasDraft();
+  const showSendA5 = () =>
+    a5Composer() && (composer.hasDraft() || (!canStopNow() && sendWord() !== null));
+  const stopAria = () =>
+    view.session.stopping()
+      ? t("chat.stopping")
+      : t(isThreadComposer() ? "chat.work.stopThreadAria" : "chat.work.stopChatAria");
+  // The composer owns the single Stop control only while it actually draws
+  // one. Desktop Thread keeps its jobline; desktop single Chat with a draft
+  // hands Stop back to the jobline while the composer draws Send.
+  const composerStopOwned = () =>
+    a5Composer() ? canStopNow() : !isThreadComposer() && mergedStop() && !composer.hasDraft();
   createEffect(
-    () => ({ active: mergedStop(), onChange: props.onComposerStopChange }),
+    () => ({ active: composerStopOwned(), onChange: props.onComposerStopChange }),
     ({ active, onChange }) => {
       if (!active) pressed = null;
       onChange?.(active);
@@ -1127,6 +1162,11 @@ export default function Composer(props: ComposerProps) {
   );
   function rememberPress(pointer: boolean) {
     pressed = { action: composing ? "composing" : showStop() ? "stop" : "send", pointer };
+  }
+  function onStopClick(event: MouseEvent) {
+    event.preventDefault();
+    if (view.session.stopping() || props.submitting) return;
+    view.session.onStop?.();
   }
   function onPrimaryClick(event: MouseEvent) {
     const action = showStop() ? "stop" : "send";
@@ -1339,6 +1379,17 @@ export default function Composer(props: ComposerProps) {
     view.session.draft().trim() !== "" &&
     !dictating() &&
     (!groupPhone() || draftMultiline());
+  const micInline = () =>
+    voiceSupported() &&
+    (a5Composer() ? !composer.hasDraft() && !canStopNow() : !phoneGroup() || !composer.hasDraft());
+  const voiceInline = () => voiceEntryVisible() && (!a5Composer() || !voiceSupported());
+  const a5BusyAnnounce = () => a5Composer() && canStopNow() && !dictating() && !voiceOpen();
+  createEffect(
+    () => ({ a5: a5Composer(), dictating: dictating(), voice: voiceOpen() }),
+    (state) => {
+      if (!state.a5 || state.dictating || state.voice) setToolsOpen(false);
+    },
+  );
 
   return (
     <form
@@ -1354,6 +1405,8 @@ export default function Composer(props: ComposerProps) {
           "composer--idle": idlePrompt(),
           "composer--group": mainGroup(),
           "composer--composed": composedGroup(),
+          "composer--a5": a5Composer(),
+          "composer--split": splitRow(),
           "composer--multiline": draftMultiline() && !dictating() && !voiceOpen(),
           "composer--quoting": quoting(),
           "composer--has-attachments":
@@ -1798,17 +1851,25 @@ export default function Composer(props: ComposerProps) {
                 onToggleName={setExpandedAttachment}
               />
               <ComposerTooltipButton
-                class="composer__attach"
+                ref={setToolsAnchor}
+                class={`composer__attach${a5Composer() ? " composer__tools" : ""}`}
                 icon="plus"
-                label={t("chat.attach")}
-                tooltip={t("chat.attach")}
+                label={a5Composer() ? t("chat.composer.tools") : t("chat.attach")}
+                tooltip={a5Composer() ? t("chat.composer.tools") : t("chat.attach")}
+                ariaHasPopup={a5Composer() ? "menu" : undefined}
+                ariaExpanded={a5Composer() ? toolsOpen() : undefined}
                 disabled={
-                  (!view.team.bot() && !view.team.group()) ||
-                  props.submitting ||
-                  composer.uploading() ||
-                  !canPost()
+                  a5Composer()
+                    ? false
+                    : (!view.team.bot() && !view.team.group()) ||
+                      props.submitting ||
+                      composer.uploading() ||
+                      !canPost()
                 }
-                onClick={composer.attach}
+                onClick={() => {
+                  if (a5Composer()) setToolsOpen((open) => !open);
+                  else composer.attach();
+                }}
               />
               {/* On a phone the field and the `+` share one pill, as the reference
               draws them; the wide composer keeps the same one pill, so the
@@ -1917,7 +1978,7 @@ export default function Composer(props: ComposerProps) {
                     />
                   )}
                 </Show>
-                <Show when={voiceSupported() && (!phoneGroup() || !composer.hasDraft())}>
+                <Show when={micInline()}>
                   <ComposerTooltipButton
                     class="composer__mic"
                     icon="mic"
@@ -1928,67 +1989,118 @@ export default function Composer(props: ComposerProps) {
                     onClick={onMicClick}
                   />
                 </Show>
-                <Show
-                  when={voiceEntryVisible()}
-                  fallback={
-                    <Show
-                      when={mergedStop()}
-                      fallback={
-                        <Show when={!phoneGroup() || composer.hasDraft() || sendWord() !== null}>
-                          <Button
-                            variant="primary"
-                            type="submit"
-                            class={`composer__send${sendWord() ? " composer__send--word" : ""}`}
-                            ariaLabel={sendWord() ?? t("chat.send")}
-                            disabled={!composer.canSubmit() || !canPost()}
-                            icon={sendWord() ? undefined : "arrow-up"}
-                            iconEnd={sendWord() ? "arrow-up" : undefined}
-                          >
-                            <Show when={sendWord()}>
-                              {(word) => <span class="composer__send-word">{word()}</span>}
-                            </Show>
-                          </Button>
-                        </Show>
-                      }
+                <Show when={a5Composer()}>
+                  <Show when={canStopNow()}>
+                    <button
+                      type="button"
+                      class={`composer__stop${splitRow() ? " composer__stop--split" : ""}`}
+                      aria-label={stopAria()}
+                      aria-busy={view.session.stopping() ? "true" : undefined}
+                      disabled={view.session.stopping() || props.submitting}
+                      onClick={onStopClick}
                     >
-                      <Button
-                        variant="primary"
-                        type={showStop() ? "button" : "submit"}
-                        class={`composer__send composer__primary${showStop() ? " composer__stop" : ""}`}
-                        title={showStop() ? t("chat.stop") : undefined}
-                        ariaLabel={
-                          showStop()
-                            ? view.session.stopping()
-                              ? t("chat.stopping")
-                              : t("chat.stop.aria", { name: status.title() })
-                            : t("chat.send")
+                      <span class="composer__orbit" aria-hidden="true">
+                        <Spinner class="composer__orbit-spinner" />
+                        <Icon name="stop" size="md" class="composer__orbit-stop" />
+                      </span>
+                      <span class="composer__stop-label" aria-hidden="true">
+                        {t("chat.working")}
+                      </span>
+                    </button>
+                  </Show>
+                  <Show when={showSendA5()}>
+                    <Button
+                      variant="primary"
+                      type="submit"
+                      class={`composer__send${sendWord() ? " composer__send--word" : ""}`}
+                      ariaLabel={sendWord() ?? t("chat.send")}
+                      disabled={!composer.canSubmit() || !canPost()}
+                      icon={sendWord() ? undefined : "arrow-up"}
+                      iconEnd={sendWord() ? "arrow-up" : undefined}
+                    >
+                      <Show when={sendWord()}>
+                        {(word) => <span class="composer__send-word">{word()}</span>}
+                      </Show>
+                    </Button>
+                  </Show>
+                  <Show when={voiceInline()}>
+                    <ComposerTooltipButton
+                      class="composer__voice"
+                      icon="voice"
+                      label={t("chatActions.voiceDock.open")}
+                      tooltip={t("chatActions.voiceDock.openTitle")}
+                      onClick={openVoiceDock}
+                    />
+                  </Show>
+                  <Show when={a5BusyAnnounce()}>
+                    <span class="sr-only" role="status" aria-live="polite">
+                      {t("chat.working")}
+                    </span>
+                  </Show>
+                </Show>
+                <Show when={!a5Composer()}>
+                  <Show
+                    when={voiceInline()}
+                    fallback={
+                      <Show
+                        when={mergedStop()}
+                        fallback={
+                          <Show when={!phoneGroup() || composer.hasDraft() || sendWord() !== null}>
+                            <Button
+                              variant="primary"
+                              type="submit"
+                              class={`composer__send${sendWord() ? " composer__send--word" : ""}`}
+                              ariaLabel={sendWord() ?? t("chat.send")}
+                              disabled={!composer.canSubmit() || !canPost()}
+                              icon={sendWord() ? undefined : "arrow-up"}
+                              iconEnd={sendWord() ? "arrow-up" : undefined}
+                            >
+                              <Show when={sendWord()}>
+                                {(word) => <span class="composer__send-word">{word()}</span>}
+                              </Show>
+                            </Button>
+                          </Show>
                         }
-                        ariaBusy={showStop() && view.session.stopping()}
-                        disabled={
-                          showStop()
-                            ? view.session.stopping() || props.submitting
-                            : !composer.canSubmit() || !canPost()
-                        }
-                        onKeyDown={(event) => {
-                          if (event.key !== "Enter" && event.key !== " ") return;
-                          if (event.repeat) event.preventDefault();
-                          else rememberPress(false);
-                        }}
-                        onClick={onPrimaryClick}
                       >
-                        <Icon name="stop" class="composer__stop-icon" />
-                        <Icon name="arrow-up" class="composer__send-icon" />
-                      </Button>
-                    </Show>
-                  }
-                >
-                  <ComposerTooltipButton
-                    class="composer__voice"
-                    icon="voice"
-                    label={t("chatActions.voiceDock.open")}
-                    tooltip={t("chatActions.voiceDock.openTitle")}
-                    onClick={openVoiceDock}
-                  />
+                        <Button
+                          variant="primary"
+                          type={showStop() ? "button" : "submit"}
+                          class={`composer__send composer__primary${showStop() ? " composer__stop" : ""}`}
+                          title={showStop() ? t("chat.stop") : undefined}
+                          ariaLabel={
+                            showStop()
+                              ? view.session.stopping()
+                                ? t("chat.stopping")
+                                : t("chat.stop.aria", { name: status.title() })
+                              : t("chat.send")
+                          }
+                          ariaBusy={showStop() && view.session.stopping()}
+                          disabled={
+                            showStop()
+                              ? view.session.stopping() || props.submitting
+                              : !composer.canSubmit() || !canPost()
+                          }
+                          onKeyDown={(event) => {
+                            if (event.key !== "Enter" && event.key !== " ") return;
+                            if (event.repeat) event.preventDefault();
+                            else rememberPress(false);
+                          }}
+                          onClick={onPrimaryClick}
+                        >
+                          <Icon name="stop" class="composer__stop-icon" />
+                          <Icon name="arrow-up" class="composer__send-icon" />
+                        </Button>
+                      </Show>
+                    }
+                  >
+                    <ComposerTooltipButton
+                      class="composer__voice"
+                      icon="voice"
+                      label={t("chatActions.voiceDock.open")}
+                      tooltip={t("chatActions.voiceDock.openTitle")}
+                      onClick={openVoiceDock}
+                    />
+                  </Show>
                 </Show>
               </div>
               <Show when={composer.uploading() ? composer.uploadProgress() : null}>
@@ -2044,6 +2156,69 @@ export default function Composer(props: ComposerProps) {
           )}
         </Show>
       </div>
+      <Show when={a5Composer()}>
+        <MenuPanel
+          anchor={toolsAnchor()}
+          open={toolsOpen()}
+          sheet={true}
+          onClose={() => setToolsOpen(false)}
+          align="start"
+          label={t("chat.composer.tools")}
+          class="composer-tools"
+          header={
+            <div class="action-menu__head">
+              <span class="action-menu__name">{t("chat.composer.tools")}</span>
+            </div>
+          }
+        >
+          <MenuItem
+            icon="plus"
+            label={t("chat.attach")}
+            data-composer-tool="attach"
+            disabled={
+              (!view.team.bot() && !view.team.group()) ||
+              props.submitting ||
+              composer.uploading() ||
+              !canPost()
+            }
+            onSelect={composer.attach}
+          />
+          <Show when={voiceSupported() && !micInline()}>
+            <MenuItem
+              icon="mic"
+              label={t("chatActions.dictation.start")}
+              data-composer-tool="dictation"
+              disabled={micDisabled()}
+              onSelect={beginDictation}
+            />
+          </Show>
+          <Show when={modelValue() && (canSwitchModel() || props.modelChoice?.needs())}>
+            <MenuItem
+              icon="cpu"
+              label={t("chat.attachments.switchModel")}
+              data-composer-tool="model"
+              disabled={props.submitting || composer.uploading()}
+              onSelect={() => {
+                if (props.modelPicker?.open?.() !== true) props.modelChoice?.open?.();
+              }}
+            />
+          </Show>
+          <Show when={voiceEntryVisible()}>
+            <MenuItem
+              icon="voice"
+              label={t("chat.composer.voice")}
+              data-composer-tool="voice"
+              onSelect={openVoiceDock}
+            />
+          </Show>
+          <MenuItem
+            icon="x"
+            label={t("common.close")}
+            data-composer-tool="close"
+            onSelect={() => setToolsOpen(false)}
+          />
+        </MenuPanel>
+      </Show>
       <Show when={view.team.group() && composer.mentionOpen()}>
         <div
           class="mention"

@@ -230,11 +230,16 @@ describe("Local Computer screen viewing", () => {
       const view = renderApp();
       await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
       fireEvent.click(rosterRow(view, "Scout"));
-      await waitFor(() => expect(view.container.querySelector(".chat__screen")).toBeTruthy());
-
-      const watch = element(view, ".chat__screen");
+      await waitFor(() => expect(view.getByRole("textbox")).toBeTruthy());
+      const more = await waitFor(() => view.getByRole("button", { name: "More actions" }));
+      flush(() => fireEvent.click(more));
+      const watch = await waitFor(() => {
+        const found = document.querySelector<HTMLButtonElement>('[data-phone-action="screen"]');
+        if (!found) throw new Error("no screen menu item");
+        return found;
+      });
       expect(watch.textContent).toContain("Watch");
-      expect(watch.getAttribute("aria-label")).toBe("Watch Scout's screen read-only");
+      expect(watch.getAttribute("aria-label")).toBeNull();
       expect(view.container.querySelector(".computer")).toBeNull();
       fireEvent.click(watch);
       await waitFor(() => expect(opened.screens).toHaveLength(1));

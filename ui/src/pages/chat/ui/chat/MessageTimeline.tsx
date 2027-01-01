@@ -47,7 +47,6 @@ import {
 import type { BotModelReadiness } from "@/shared/lib/models";
 import { compareSeq } from "@/shared/lib/primitives";
 import Button from "@/shared/ui/Button";
-import Icon from "@/shared/ui/Icon";
 import {
   ApprovalCard,
   type ApprovalThreadSource,
@@ -78,7 +77,7 @@ import ActivityCard, { WindowPreviewLightbox } from "../ActivityCard";
 import { useChatView } from "./context";
 import MessageCardSlot, { type TimelineCard } from "./MessageCardSlot";
 import MessageRow from "./MessageRow";
-import { TimelineTooltipButton } from "./TimelineBits";
+import TimelineReturns from "./TimelineReturns";
 
 // A fast read must not flash "Loading…". Only a read that is still pending
 // after this delay earns the calm waiting state.
@@ -194,6 +193,9 @@ export interface MessageTimelineView {
   // Called when the live work row disappears and the keyboard was left on
   // the removed control; returns focus to the composer without clearing it.
   onWorkRowDismissed?: () => void;
+  // The A5 phone composer owns Stop in its own row; the ordinary working
+  // jobline is folded away unless it carries extra content.
+  a5Phone?: boolean;
 }
 
 // What this stream instance can do: send through its own path, open a Page or
@@ -225,8 +227,11 @@ export interface MessageTimelineProps {
   view: MessageTimelineView;
   actions: MessageTimelineActions;
   // Content pinned at the stream's leading edge, such as a phone Thread's
-  // expanded origin while the keyboard is open so it scrolls with the replies.
+  // source block so it scrolls with the replies.
   leading?: () => JSX.Element;
+  // The A5 phone dock renders the reading entries above the composer; desktop
+  // keeps the in-flow row inside the timeline.
+  inlineReturns?: boolean;
 }
 
 // What one rendered Message row reads from the stream around it. The row
@@ -1647,6 +1652,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         groupStream() ? " chat__stream--group" : ""
       }`}
       data-chat-stream="true"
+      tabindex="-1"
       ref={(element) => {
         streamEl = element;
         setStreamElement(element);
@@ -1917,11 +1923,29 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     backgroundTone() === null;
   const workTone = () =>
     backgroundTone() ?? (otherMemberMainRunning() ? ("running" as const) : null);
+  // Extra live-strip content that must stay visible even while the A5 phone
+  // composer owns the one Stop control: multi-work selection, an expanded
+  // activity, a stop failure, a waiting Card, or a live voice wait.
+  const liveHasExtra = () =>
+    workStopError() !== null ||
+    waitingApproval() !== null ||
+    oldVoiceWait() ||
+    dockedWait() ||
+    expandedActivityRun() !== null ||
+    liveActivities().length > 1 ||
+    workTone() !== null;
   // Only work in progress stays above the composer while the reader scrolls.
   // A failure or stop belongs with the Messages, not the next draft.
   const liveShown = () => {
     if (!chat.session.conversationLoaded()) return false;
-    if (!singleChat()) return liveActivities().length > 0;
+    if (!singleChat()) {
+      // The Group main stream keeps its own Stop in the live strip now that
+      // the header carries only navigation and identity.
+      return liveActivities().length > 0 || chat.session.canStop();
+    }
+    if (props.view.a5Phone === true && props.view.composerStop === true && !liveHasExtra()) {
+      return false;
+    }
     if (oldVoiceWait()) return true;
     if (waitingApproval() !== null) return true;
     if (liveActivities().length > 0) return true;
@@ -2006,11 +2030,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       if (!focus()) window.setTimeout(focus, 25);
     });
   }
-  const returnsShown = () =>
-    props.timeline.returnPoint() !== null ||
-    props.timeline.showLatest() ||
-    props.timeline.readingNote() !== null;
-
   // Only a Group keeps its foot by content height. One end mark at the
   // end of its stream is watched by one IntersectionObserver rooted at the
   // stream: any row that grows - an image group opening, a chart painting, a
@@ -2083,70 +2102,28 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     <>
       <Stream />
       <WindowPreviewLightbox />
-      <Show when={!chat.team.group() && returnsShown()}>
-        <div class="chat__returns">
-          <Show
-            when={props.timeline.returnPoint() !== null}
-            fallback={
-              <Show when={props.timeline.showLatest()}>
-                <TimelineTooltipButton
-                  class="chat__return"
-                  data-chat-return={props.timeline.hasNew() ? "new" : "latest"}
-                  data-chat-return-state={props.timeline.hasNew() ? "new" : undefined}
-                  label={
-                    props.timeline.hasNew()
-                      ? t("chat.follow.newMessagesAria")
-                      : t("chat.follow.backToLatest")
-                  }
-                  onClick={() => props.timeline.goLatest()}
-                >
-                  <Icon name="arrow-down" size="sm" />
-                  <span>
-                    {props.timeline.hasNew()
-                      ? t("chat.follow.newMessages")
-                      : t("chat.follow.backToLatest")}
-                  </span>
-                </TimelineTooltipButton>
-              </Show>
-            }
-          >
-            <TimelineTooltipButton
-              class="chat__return"
-              data-chat-return="previous"
-              label={t("chat.return.previous")}
-              onClick={(event) => void props.timeline.returnToPlace(event.currentTarget)}
-            >
-              <Icon name="arrow-left" size="sm" />
-              <span>{t("chat.return.previous")}</span>
-            </TimelineTooltipButton>
-            <Show when={props.timeline.hasNew()}>
-              <span class="chat__returns-note" data-chat-return-state="new">
-                {t("chat.follow.newMessages")}
-              </span>
-            </Show>
-          </Show>
-          <Show when={props.timeline.readingNote()}>
-            {(note) => (
-              <span class="chat__returns-note" role="status">
-                {t(note())}
-              </span>
-            )}
-          </Show>
-        </div>
-      </Show>
-      <Show when={!chat.team.group()}>
-        <span class="sr-only" role="status" aria-live="polite">
-          {props.timeline.hasNew() ? t("chat.follow.newMessages") : ""}
-        </span>
+      <Show when={props.inlineReturns !== false && props.timeline.returnsEnabled()}>
+        <TimelineReturns timeline={props.timeline} />
       </Show>
       <Show when={liveShown()}>
         <div class="chat__live" data-chat-live ref={(element) => (liveEl = element)}>
           <Show
             when={singleChat()}
             fallback={
-              <For each={liveActivities()} keyed={(entry) => entry.run}>
-                {(entry) => activityRow(entry)}
-              </For>
+              <>
+                <For each={liveActivities()} keyed={(entry) => entry.run}>
+                  {(entry) => activityRow(entry)}
+                </For>
+                <Show when={liveActivities().length === 0 && chat.session.canStop()}>
+                  <div class="chat__jobline chat__jobline--stop-only" data-jobline="stop">
+                    <JobStop
+                      status={props.status}
+                      composerStop={props.view.composerStop}
+                      thread={false}
+                    />
+                  </div>
+                </Show>
+              </>
             }
           >
             <Show when={workStopError()}>
@@ -2171,13 +2148,20 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               fallback={
                                 <Show when={workTone()}>
                                   {(tone) => (
-                                    <BackgroundWorkJobline tone={tone()} thread={isThread()} />
+                                    <BackgroundWorkJobline
+                                      tone={tone()}
+                                      thread={isThread()}
+                                      composerStop={props.view.composerStop}
+                                    />
                                   )}
                                 </Show>
                               }
                             >
                               <Show when={stopAvailable()}>
-                                <StopOnlyJobline thread={isThread()} />
+                                <StopOnlyJobline
+                                  thread={isThread()}
+                                  composerStop={props.view.composerStop}
+                                />
                               </Show>
                             </Show>
                           }
@@ -2207,7 +2191,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     </Show>
                   }
                 >
-                  <ApprovalWaitJobline thread={isThread()} onJump={jumpToApproval} />
+                  <ApprovalWaitJobline
+                    thread={isThread()}
+                    composerStop={props.view.composerStop}
+                    onJump={jumpToApproval}
+                  />
                 </Show>
               }
             >

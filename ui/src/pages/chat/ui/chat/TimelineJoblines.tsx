@@ -118,11 +118,11 @@ export function JobStop(props: {
   );
 }
 
-function WorkStopButton(props: { thread?: boolean; pipe?: boolean }) {
+function WorkStopButton(props: { thread?: boolean; pipe?: boolean; composerStop?: boolean }) {
   const chat = useChatView();
   return (
     <StopButton
-      visible={chat.session.canStopWork() || chat.session.canStop()}
+      visible={!props.composerStop && (chat.session.canStopWork() || chat.session.canStop())}
       stopping={chat.session.workStopping() || chat.session.stopping()}
       onStop={() => chat.session.onStopWork()}
       thread={props.thread}
@@ -131,10 +131,10 @@ function WorkStopButton(props: { thread?: boolean; pipe?: boolean }) {
   );
 }
 
-export function StopOnlyJobline(props: { thread?: boolean }) {
+export function StopOnlyJobline(props: { thread?: boolean; composerStop?: boolean }) {
   return (
     <div class="chat__jobline chat__jobline--stop-only" data-jobline="stop">
-      <WorkStopButton thread={props.thread} pipe={false} />
+      <WorkStopButton thread={props.thread} pipe={false} composerStop={props.composerStop} />
     </div>
   );
 }
@@ -150,7 +150,11 @@ export function WorkStopAlert(props: { error: WorkStopError; onRetry: () => void
   );
 }
 
-export function ApprovalWaitJobline(props: { thread?: boolean; onJump?: () => void }) {
+export function ApprovalWaitJobline(props: {
+  thread?: boolean;
+  composerStop?: boolean;
+  onJump?: () => void;
+}) {
   return (
     <div class="chat__jobline chat__jobline--wait" data-jobline="wait">
       <button
@@ -163,7 +167,7 @@ export function ApprovalWaitJobline(props: { thread?: boolean; onJump?: () => vo
         <span class="activity__title">{t("group.waiting.approval")}</span>
         <Icon name="chevron-right" size="sm" class="activity__chev chat__job-chev" />
       </button>
-      <WorkStopButton thread={props.thread} />
+      <WorkStopButton thread={props.thread} composerStop={props.composerStop} />
     </div>
   );
 }
@@ -237,7 +241,11 @@ export function WorkJobline(props: {
   );
 }
 
-export function BackgroundWorkJobline(props: { tone: BackgroundWorkTone; thread?: boolean }) {
+export function BackgroundWorkJobline(props: {
+  tone: BackgroundWorkTone;
+  thread?: boolean;
+  composerStop?: boolean;
+}) {
   const icon = (): IconName => (props.tone === "running" ? "play" : "clock");
   const label = () => {
     if (props.tone === "running") return t("chat.work.ongoing");
@@ -250,7 +258,7 @@ export function BackgroundWorkJobline(props: { tone: BackgroundWorkTone; thread?
         <Icon name={icon()} size="sm" class="chat__job-work-icon" />
         <span class="activity__title">{label()}</span>
       </div>
-      <WorkStopButton thread={props.thread} />
+      <WorkStopButton thread={props.thread} composerStop={props.composerStop} />
     </div>
   );
 }

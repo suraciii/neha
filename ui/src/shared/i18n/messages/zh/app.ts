@@ -1462,6 +1462,8 @@ const app: Record<AppKey, string> = {
   "chat.composer.queue": "排队",
   "chat.composer.queued": "发送后会排队，等 {name} 完成当前工作。",
   "chat.composer.retry": "重发",
+  "chat.composer.tools": "输入工具",
+  "chat.composer.voice": "语音对话",
   "chat.composer.controlRequest": "{name} 在等你控制它的屏幕。",
   "chat.composer.unknown": "还没收到发送回执，消息可能已经送达。",
   "chat.composer.unknown.checking": "正在查看状态…",

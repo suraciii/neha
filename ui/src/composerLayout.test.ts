@@ -240,3 +240,147 @@ describe("phone composer layout", () => {
     ).toContain("none");
   });
 });
+
+describe("A5 phone floating chrome", () => {
+  const chatViewCss = "pages/chat/ui/ChatView.css";
+  const threadViewCss = "pages/chat/ui/ThreadView.css";
+  const timelineCss = "pages/chat/ui/chat/MessageTimeline.css";
+
+  it("lays out the A5 composer as 44 / flexible / 44 with split and multiline tool rows", () => {
+    expect(
+      declarations(
+        composerCss,
+        ".composer--a5 .composer__pill",
+        "grid-template-columns",
+        phoneMedia,
+      ),
+    ).toContain("var(--h-ctl-lg) minmax(0, 1fr) var(--h-ctl-lg)");
+    expect(
+      declarations(composerCss, ".composer--a5 .composer__pill", "padding", phoneMedia),
+    ).toContain("var(--sp-1)");
+    for (const variant of ["split", "multiline"]) {
+      expect(
+        declarations(
+          composerCss,
+          `.composer--a5.composer--${variant} .composer__pill`,
+          "border-radius",
+          phoneMedia,
+        ),
+      ).toContain("var(--r-sheet)");
+      expect(
+        declarations(
+          composerCss,
+          `.composer--a5.composer--${variant} .composer__input`,
+          "grid-column",
+          phoneMedia,
+        ),
+      ).toContain("1 / -1");
+      expect(
+        declarations(
+          composerCss,
+          `.composer--a5.composer--${variant} .composer__input`,
+          "grid-row",
+          phoneMedia,
+        ),
+      ).toContain("1");
+      expect(
+        declarations(
+          composerCss,
+          `.composer--a5.composer--${variant} .composer__attach`,
+          "grid-row",
+          phoneMedia,
+        ),
+      ).toContain("2");
+      expect(
+        declarations(
+          composerCss,
+          `.composer--a5.composer--${variant} .composer__send`,
+          "grid-column",
+          phoneMedia,
+        ),
+      ).toContain("3");
+    }
+    expect(
+      declarations(composerCss, ".composer--a5 .composer__stop--split", "grid-column", phoneMedia),
+    ).toContain("2");
+    expect(
+      declarations(composerCss, ".composer--a5 .composer__stop--split", "grid-row", phoneMedia),
+    ).toContain("2");
+  });
+
+  it("floats the single Chat and Thread dock over a full-height stream with measured padding", () => {
+    for (const [path, dockSelector, streamSelector] of [
+      [chatViewCss, ".chat--single .dock", ".chat--single .chat__stream.chat__stream"],
+      [threadViewCss, ".thread-view > .dock", ".thread-view .chat__stream.chat__stream"],
+    ] as const) {
+      expect(declarations(path, dockSelector, "position", "(max-width: 900px)")).toContain(
+        "absolute",
+      );
+      expect(declarations(path, dockSelector, "inset", "(max-width: 900px)")).toContain("auto 0 0");
+      expect(declarations(path, dockSelector, "padding", "(max-width: 900px)")).toContain(
+        "0 var(--sp-4) var(--sp-3)",
+      );
+      expect(declarations(path, dockSelector, "pointer-events", "(max-width: 900px)")).toContain(
+        "none",
+      );
+      const streamPadding =
+        "calc(var(--top-depth, 52px) + var(--sp-3)) var(--chat-gutter) calc(var(--dock-depth, 64px) + var(--sp-3))";
+      expect(declarations(path, streamSelector, "padding", "(max-width: 900px)")).toContain(
+        streamPadding,
+      );
+      expect(
+        declarations(path, streamSelector, "scroll-padding-block", "(max-width: 900px)"),
+      ).toContain(
+        "calc(var(--top-depth, 52px) + var(--sp-3)) calc(var(--dock-depth, 64px) + var(--sp-3))",
+      );
+    }
+    expect(
+      declarations(chatViewCss, ".chat--single .dock > .composer", "width", "(max-width: 900px)"),
+    ).toContain("100%");
+    expect(
+      declarations(chatViewCss, ".chat--single .dock > .composer", "margin", "(max-width: 900px)"),
+    ).toContain("0");
+  });
+
+  it("places the dock jump as a 44px raised circle above the composer", () => {
+    expect(declarations(timelineCss, ".dock > .jump", "width", "(max-width: 900px)")).toContain(
+      "var(--h-ctl-lg)",
+    );
+    expect(declarations(timelineCss, ".dock > .jump", "height", "(max-width: 900px)")).toContain(
+      "var(--h-ctl-lg)",
+    );
+    expect(declarations(timelineCss, ".dock > .jump", "margin", "(max-width: 900px)")).toContain(
+      "0 auto calc(var(--sp-2) + 2px)",
+    );
+    expect(
+      declarations(
+        timelineCss,
+        ".chat__return.chat__return--jump",
+        "border-radius",
+        "(max-width: 900px)",
+      ),
+    ).toContain("var(--r-pill)");
+    expect(
+      declarations(
+        timelineCss,
+        ".chat__return.chat__return--jump",
+        "background",
+        "(max-width: 900px)",
+      ),
+    ).toContain("var(--raised)");
+    expect(
+      declarations(
+        timelineCss,
+        ".chat__return.chat__return--jump",
+        "box-shadow",
+        "(max-width: 900px)",
+      ),
+    ).toContain("var(--elev-composer)");
+    expect(declarations(timelineCss, ".chat__return-dot", "width", "(max-width: 900px)")).toContain(
+      "7px",
+    );
+    expect(
+      declarations(timelineCss, ".chat__return-dot", "height", "(max-width: 900px)"),
+    ).toContain("7px");
+  });
+});

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, flush, onCleanup } from "solid-js";
+import { createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
 import type {
   Account,
   Bot,
@@ -67,6 +67,10 @@ export interface MessageTimelineSource {
   // A ThreadView reads one Thread through the same row and scroll controller.
   // Absent in the Group Stream, which keeps roots and a locally pinned link.
   thread?: string | null;
+  // A full-screen phone Thread shares the single Chat's reading controls
+  // (back to latest, new-message mark) without turning the whole Group into a
+  // single Chat. Desktop split panes leave this off.
+  readControls?: boolean;
   onReadQuoteSource?: (message: string) => Promise<void>;
 }
 
@@ -95,9 +99,11 @@ export function createMessageTimeline(
   fold: () => FoldController | undefined = () => undefined,
   watchWait: () => VoiceSessionWaitKind | null = () => null,
 ) {
-  // The single Chat's own reading controls. A Group and a Thread keep their
-  // original stream without the latest/return entries.
+  // The single Chat's own reading controls. A Group keeps its original stream
+  // without the latest/return entries; a full-screen phone Thread opts in
+  // separately so it never turns the whole Group into a single Chat.
   const single = () => !props.group;
+  const reading = () => single() || props.readControls === true;
   const retiringNow = () => props.retiring === true;
   const localFold = createFoldController();
   const foldController = () => fold() ?? localFold;
@@ -188,6 +194,8 @@ export function createMessageTimeline(
   const [latestForced, setLatestForced] = createSignal(false);
   const [returnPoint, setReturnPoint] = createSignal<ChatReturnPoint | null>(null);
   const [readingNote, setReadingNote] = createSignal<ReadingNoteKey | null>(null);
+  const [chromeDepth, setChromeDepthSignal] = createSignal({ top: 0, dock: 0 });
+  let chromeDepthValue = { top: 0, dock: 0 };
   let noteTimer: number | undefined;
   let flashTimer: number | undefined;
   let releaseQuote: (() => void) | undefined;
@@ -246,6 +254,30 @@ export function createMessageTimeline(
     releaseQuote = undefined;
   }
 
+  // The measured floating chrome, written by the page's ResizeObserver. The
+  // stream's own scroll-padding mirrors these depths; visible checks subtract
+  // them so deep links, wait cards, and reading anchors never hide behind the
+  // capsules.
+  function setChromeDepth(top: number, dock: number) {
+    const previous = chromeDepthValue;
+    if (previous.top === top && previous.dock === dock) return;
+    chromeDepthValue = { top, dock };
+    untrack(() => {
+      setChromeDepthSignal({ top, dock });
+      if (watchWait() !== null) measureWatchedWait();
+      if (!stream) return;
+      const atFootNow =
+        followFoot && landed && !props.focus && !focusMessage() && anchored() === null;
+      if (atFootNow) {
+        queueMicrotask(() => {
+          if (stream) stream.scrollTop = stream.scrollHeight;
+        });
+      } else if (top !== previous.top) {
+        stream.scrollTop = Math.max(0, stream.scrollTop + (top - previous.top));
+      }
+    });
+  }
+
   function resetReadingState() {
     readingGeneration += 1;
     clearFlash();
@@ -294,7 +326,7 @@ export function createMessageTimeline(
       focused: props.focus !== null || focusMessage() !== null,
       anchored: anchored(),
       latest: visible().at(-1)?.id ?? null,
-      single: single(),
+      single: reading(),
     }),
     (state) => {
       if (!state.ready) return;
@@ -358,9 +390,11 @@ export function createMessageTimeline(
     if (!stream) return;
     const gap = stream.scrollHeight - stream.scrollTop - stream.clientHeight;
     followFoot = gap <= 24;
-    if (!single()) return;
+    if (!reading()) return;
     setAtFoot(followFoot);
-    setAway(gap > Math.max(96, stream.clientHeight * 0.46));
+    const threshold = Math.max(96, stream.clientHeight * 0.46);
+    if (gap > threshold) setAway(true);
+    else if (gap <= 24) setAway(false);
     if (followFoot) {
       setHasNew(false);
       setLatestForced(false);
@@ -372,11 +406,13 @@ export function createMessageTimeline(
   // join), so the latest entry matches where the reader now is even before a
   // later scroll event reaches the handler.
   function syncFootSignals() {
-    if (!single() || !stream) return;
+    if (!reading() || !stream) return;
     const gap = footGap();
     const foot = gap <= 24;
     setAtFoot(foot);
-    setAway(gap > Math.max(96, stream.clientHeight * 0.46));
+    const threshold = Math.max(96, stream.clientHeight * 0.46);
+    if (gap > threshold) setAway(true);
+    else if (gap <= 24) setAway(false);
     if (foot) {
       setHasNew(false);
       setLatestForced(false);
@@ -557,17 +593,28 @@ export function createMessageTimeline(
     return { card, action: action ?? card };
   }
 
+  // The clear reading band: floating chrome covers the outermost screen
+  // pixels, and the 4px paper rims stay outside the readable rectangle.
+  function clearInsets(): { top: number; bottom: number } {
+    const depth = untrack(chromeDepth);
+    return {
+      top: depth.top > 0 ? depth.top + 4 : 0,
+      bottom: depth.dock > 0 ? depth.dock + 4 : 0,
+    };
+  }
+
   function waitAreaVisible(action: HTMLElement): boolean {
     if (!stream) return false;
     const view = stream.getBoundingClientRect();
     const rect = action.getBoundingClientRect();
+    const inset = clearInsets();
     return (
       view.width > 0 &&
       view.height > 0 &&
       rect.width > 0 &&
       rect.height > 0 &&
-      rect.top >= view.top &&
-      rect.bottom <= view.bottom &&
+      rect.top >= view.top + inset.top &&
+      rect.bottom <= view.bottom - inset.bottom &&
       rect.right > view.left &&
       rect.left < view.right
     );
@@ -672,8 +719,11 @@ export function createMessageTimeline(
     if (!stream) return;
     const elementRect = element.getBoundingClientRect();
     const streamRect = stream.getBoundingClientRect();
-    const desired = Math.max(0, (stream.clientHeight - elementRect.height) / 2);
-    stream.scrollTop += elementRect.top - streamRect.top - desired;
+    const inset = clearInsets();
+    const clearTop = streamRect.top + inset.top;
+    const clearBottom = streamRect.bottom - inset.bottom;
+    const desired = Math.max(0, (clearBottom - clearTop - elementRect.height) / 2);
+    stream.scrollTop += elementRect.top - clearTop - desired;
   }
 
   // The control that gives the located paper real keyboard focus. A row that
@@ -761,8 +811,9 @@ export function createMessageTimeline(
   // skipped, so the anchor is a stable Message a later return can find again.
   function visibleArticleAnchor(): { messageId: string; offset: number } | null {
     if (!stream) return null;
-    const streamTop = stream.getBoundingClientRect().top;
-    const streamBottom = stream.getBoundingClientRect().bottom;
+    const inset = clearInsets();
+    const streamTop = stream.getBoundingClientRect().top + inset.top;
+    const streamBottom = stream.getBoundingClientRect().bottom - inset.bottom;
     for (const article of Array.from(
       stream.querySelectorAll<HTMLElement>("article[data-message]"),
     )) {
@@ -816,7 +867,7 @@ export function createMessageTimeline(
     setAnchored(null);
     followFoot = true;
     landed = true;
-    if (single()) {
+    if (reading()) {
       setHasNew(false);
       setAway(false);
       setAtFoot(true);
@@ -839,6 +890,7 @@ export function createMessageTimeline(
     queueMicrotask(() => {
       if (!stream || props.conversationId !== conversation) return;
       focusLatestPaper();
+      if (!stream.contains(document.activeElement)) stream.focus({ preventScroll: true });
     });
   }
 
@@ -1000,11 +1052,13 @@ export function createMessageTimeline(
 
   function focusNearestPaper() {
     if (!stream) return;
-    const streamRect = stream.getBoundingClientRect();
+    const inset = clearInsets();
+    const clearTop = stream.getBoundingClientRect().top + inset.top;
+    const clearBottom = stream.getBoundingClientRect().bottom - inset.bottom;
     const article = Array.from(stream.querySelectorAll<HTMLElement>("article[data-message]")).find(
       (known) => {
         const rect = known.getBoundingClientRect();
-        return rect.height > 0 && rect.bottom > streamRect.top && rect.top < streamRect.bottom;
+        return rect.height > 0 && rect.bottom > clearTop && rect.top < clearBottom;
       },
     );
     if (article) focusPaper(article);
@@ -1079,8 +1133,9 @@ export function createMessageTimeline(
     if (!stream || point.messageId === null) return missingReturn();
     const target = messagePaperTarget(stream, point.messageId);
     if (target === null || !target.isConnected) return missingReturn();
-    const streamTop = stream.getBoundingClientRect().top;
-    const current = target.getBoundingClientRect().top - streamTop;
+    const inset = clearInsets();
+    const clearTop = stream.getBoundingClientRect().top + inset.top;
+    const current = target.getBoundingClientRect().top - clearTop;
     stream.scrollTop += current - point.offset;
     syncFootSignals();
     focusPaper(target);
@@ -1117,7 +1172,10 @@ export function createMessageTimeline(
     away,
     atFoot,
     returnPoint,
-    showLatest: () => single() && returnPoint() === null && (hasNew() || away() || latestForced()),
+    showLatest: () => reading() && returnPoint() === null && (hasNew() || away() || latestForced()),
+    returnsEnabled: reading,
+    chromeDepth,
+    setChromeDepth,
     readingNote,
     locate,
     locateQuote,

@@ -1546,7 +1546,7 @@ describe("ChatView", () => {
     expect(openedRun).toBe("r1");
   });
 
-  it("keeps a Group's Stop in the header and adds no single-chat jobline", () => {
+  it("keeps a Group's Stop in its live strip and never in the header", () => {
     const screen = view({
       group: testGroup(),
       bots: [bot],
@@ -1554,10 +1554,11 @@ describe("ChatView", () => {
       busy: true,
       canStop: true,
     });
-    const stop = element<HTMLButtonElement>(screen.container, ".chat__stop");
-    expect(stop.closest(".chat__head")).toBeTruthy();
-    expect(screen.container.querySelector(".chat__job-stop")).toBeNull();
-    expect(screen.container.querySelector(".chat__jobline")).toBeNull();
+    expect(screen.container.querySelector(".chat__head .chat__stop")).toBeNull();
+    const stop = element<HTMLButtonElement>(screen.container, ".chat__job-stop");
+    expect(stop.closest(".chat__live")).toBeTruthy();
+    expect(stop.getAttribute("aria-label")).toBe("Stop work in this chat");
+    expect(screen.container.querySelectorAll(".chat__stop")).toHaveLength(1);
   });
 
   it("leaves Question and credential waits to their own Cards without a duplicate jobline", () => {

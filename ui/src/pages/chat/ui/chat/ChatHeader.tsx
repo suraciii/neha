@@ -161,8 +161,9 @@ export default function ChatHeader(props: ChatHeaderProps) {
   const compactActions = () =>
     phoneViewport() ||
     (!view.team.group() &&
-      props.narrowColumn === true &&
-      (runningProcessesHere().length > 0 || props.codingAvailable === true));
+      (groupPhone() ||
+        (props.narrowColumn === true &&
+          (runningProcessesHere().length > 0 || props.codingAvailable === true))));
   // The shell hands the Chat the whole viewport below this width, so the
   // welcome's language choice moves into this header through the same band.
   const narrowViewport = createNarrowViewport();
@@ -336,6 +337,9 @@ export default function ChatHeader(props: ChatHeaderProps) {
     ((props.codingAvailable === true && props.onOpenCoding !== undefined) ||
       (compactActions() &&
         ((available() && view.team.bot() && screenReady()) || runningProcessesHere().length > 0)));
+  const moreAvailable = () =>
+    singleHasSecondary() ||
+    (!view.team.group() && compactActions() && available() && view.team.bot() !== null);
   const menuLabel = () => {
     const group = view.team.group();
     return group ? t("group.more", { name: group.name }) : t("chat.more");
@@ -382,7 +386,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
     },
   );
   createEffect(
-    () => !view.team.group() && !singleHasSecondary(),
+    () => !view.team.group() && !moreAvailable(),
     (hidden) => {
       if (hidden) setMoreMenu(false);
     },
@@ -432,6 +436,14 @@ export default function ChatHeader(props: ChatHeaderProps) {
         label={menuLabel()}
         class="chat__group-menu"
       >
+        <Show when={!view.team.group() && available() && view.team.bot()}>
+          <MenuItem
+            icon="users"
+            label={t("chat.openBot", { name: status.title() })}
+            data-phone-action="detail"
+            onSelect={view.actions.onBot}
+          />
+        </Show>
         <Show when={view.team.group()}>
           {(_group) => (
             <>
@@ -592,9 +604,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
   return (
     <header
       style={view.team.group() ? undefined : `--chat-head-side: ${sideWidth()}px`}
-      class={`chat__head${view.team.group() ? " chat__head--group" : ""}${
-        view.team.group() && view.session.canStop() ? " chat__head--stoppable" : ""
-      }`}
+      class={`chat__head${view.team.group() ? " chat__head--group" : ""}`}
     >
       <div
         class="chat__head-start"
@@ -797,28 +807,8 @@ export default function ChatHeader(props: ChatHeaderProps) {
               onClick={view.chrome.onScreenToggle}
             />
           </Show>
-          {/* A single Chat keeps its Stop on the jobline above the composer,
-            where the work it ends is named. A Group keeps the header control:
-            its own composer is shared by several Bots' Runs. */}
-          <Show when={available() && view.team.group() && view.session.canStop()}>
-            <IconButton
-              class="chat__stop"
-              variant="quiet"
-              size="sm"
-              icon="stop"
-              label={
-                view.session.stopping()
-                  ? t("chat.stopping")
-                  : t("chat.stop.aria", { name: status.title() })
-              }
-              title={view.session.stopping() ? t("chat.stopping") : t("chat.stop")}
-              loading={view.session.stopping()}
-              disabled={view.session.stopping()}
-              onClick={view.session.onStop}
-            />
-          </Show>
           <Show when={view.team.group()}>{overflowMenu("chat__group-menu-wrap")}</Show>
-          <Show when={singleHasSecondary()}>{overflowMenu("chat__more-wrap")}</Show>
+          <Show when={moreAvailable()}>{overflowMenu("chat__more-wrap")}</Show>
         </div>
         <Show when={available() && status.failed()}>
           <span class="chat__state-wrap" role="status" aria-label={t("chat.failed")}>

@@ -52,6 +52,7 @@ import { failureLooksLikeQueueExhausted, messageFor } from "@/shared/lib/errors"
 import { plainPreview } from "@/shared/lib/format";
 import {
   createAudioPlaybackController,
+  createMediaQuery,
   createNowTicker,
   createWorkspacePaneWidth,
 } from "@/shared/lib/interaction";
@@ -97,8 +98,10 @@ import MessageTimeline, {
 } from "./chat/MessageTimeline";
 import type { ChatViewProps } from "./chat/props";
 import { createChatStatus } from "./chat/status";
+import TimelineReturns from "./chat/TimelineReturns";
 import { useChatModelQuota } from "./chat/useChatModelQuota";
 import { useChatOverlay } from "./chat/useChatOverlay";
+import { createChromeDepth } from "./chat/useChromeDepth";
 import {
   type ComposerContext,
   type ComposerContextAccepted,
@@ -221,6 +224,9 @@ export default function ChatView(props: ChatViewProps) {
   // Whether the composer's end control currently owns Stop; the single-Chat
   // jobline then omits its own Stop so only one control offers it.
   const [composerStop, setComposerStop] = createSignal(false);
+  const phoneLayout = createMediaQuery("(max-width: 560px)");
+  const [conversationEl, setConversationEl] = createSignal<HTMLDivElement>();
+  const [dockEl, setDockEl] = createSignal<HTMLDivElement>();
   const [groupView, setGroupView] = createSignal<GroupMainView>("stream");
   const [canvasOpen, setCanvasOpen] = createSignal(false);
   // Latches once the Canvas is first opened so its chunk stays unloaded on
@@ -879,6 +885,14 @@ export default function ChatView(props: ChatViewProps) {
     () => foldController,
     () => voiceWaitKind(),
   );
+  const mobileChrome = () => ports.chrome.mobile() === true && !ports.team.group();
+  createChromeDepth({
+    enabled: mobileChrome,
+    root: () => conversationEl(),
+    dock: () => dockEl(),
+    stream: () => conversationEl()?.querySelector<HTMLElement>(".chat__stream") ?? undefined,
+    onDepth: (top, dock) => timeline.setChromeDepth(top, dock),
+  });
   createEffect(
     () => {
       const request = ports.session.locate();
@@ -1735,6 +1749,7 @@ export default function ChatView(props: ChatViewProps) {
         status={status}
         view={timelineView}
         actions={timelineActions}
+        inlineReturns={!ports.chrome.mobile()}
       />
       <Show when={ports.chrome.digest()}>
         {(digest) => (
@@ -2092,6 +2107,9 @@ export default function ChatView(props: ChatViewProps) {
     get onWorkRowDismissed() {
       return () => composer.focus();
     },
+    get a5Phone() {
+      return ports.chrome.mobile() === true && phoneLayout() && !ports.team.group();
+    },
   };
 
   // The stream's action port as one stable object so reading an unrelated
@@ -2170,6 +2188,7 @@ export default function ChatView(props: ChatViewProps) {
       >
         <div
           class="chat__conversation"
+          ref={setConversationEl}
           inert={threadId() !== null && threadWide() && !compactThread()}
           aria-hidden={threadId() !== null && threadWide() && !compactThread() ? "true" : undefined}
         >
@@ -2664,13 +2683,22 @@ export default function ChatView(props: ChatViewProps) {
               fallback={
                 <>
                   <div
-                    class={`chat__group-composer${
-                      threadId() !== null && ports.team.group()
-                        ? " chat__group-composer--hidden"
-                        : ""
-                    }`}
+                    ref={(element) => {
+                      if (!ports.team.group()) setDockEl(element);
+                    }}
+                    class={
+                      ports.team.group()
+                        ? `chat__group-composer${
+                            threadId() !== null ? " chat__group-composer--hidden" : ""
+                          }`
+                        : "dock"
+                    }
+                    data-chat-dock={ports.team.group() ? undefined : "true"}
                     inert={threadId() !== null && ports.team.group() !== null}
                   >
+                    <Show when={mobileChrome()}>
+                      <TimelineReturns timeline={timeline} mobile />
+                    </Show>
                     <Show when={!ports.team.group() && ports.team.chat()}>
                       {(chat) => (
                         <DeferredWakeBar chatId={chat().id} commands={ports.workspace.commands} />

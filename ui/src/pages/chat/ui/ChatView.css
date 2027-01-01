@@ -1104,3 +1104,101 @@
     }
   }
 }
+
+@layer pages {
+  /* A5 phone single Chat: the header capsules and bottom dock float over one
+     full-screen stream. The stream's own padding scrolls away; the dock stays
+     an unboxed transparent layer so its width never changes with reading
+     state, and the screen-edge paper fade keeps text legible underneath. */
+  @media (max-width: 900px) {
+    .chat--single .chat__conversation {
+      --top-depth: 52px;
+      --dock-depth: 64px;
+      position: relative;
+    }
+
+    .chat--single .chat__view {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+    }
+
+    .chat--single .chat__view::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto;
+      z-index: 1;
+      height: 56px;
+      background: linear-gradient(
+        to bottom,
+        var(--bg),
+        color-mix(in srgb, var(--bg) 35%, transparent) 45%,
+        transparent
+      );
+      pointer-events: none;
+    }
+
+    .chat--single .chat__view::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      z-index: 1;
+      height: 68px;
+      background: linear-gradient(
+        to top,
+        var(--bg),
+        color-mix(in srgb, var(--bg) 35%, transparent) 45%,
+        transparent
+      );
+      pointer-events: none;
+    }
+
+    .chat--single .chat__view:has(> .chat__live) {
+      padding-bottom: var(--dock-depth, 64px);
+    }
+
+    .chat--single .chat__view > .chat__live {
+      position: relative;
+      z-index: 2;
+    }
+
+    .chat--single .chat__stream.chat__stream {
+      padding: calc(var(--top-depth, 52px) + var(--sp-3)) var(--chat-gutter)
+        calc(var(--dock-depth, 64px) + var(--sp-3));
+      scroll-padding-block: calc(var(--top-depth, 52px) + var(--sp-3))
+        calc(var(--dock-depth, 64px) + var(--sp-3));
+    }
+
+    .chat--single .chat__view:has(> .chat__live) .chat__stream.chat__stream {
+      padding-bottom: var(--sp-3);
+    }
+
+    .chat--single .dock {
+      position: absolute;
+      inset: auto 0 0;
+      z-index: var(--z-sticky);
+      display: flex;
+      flex-direction: column;
+      padding: 0 var(--sp-4) var(--sp-3);
+      pointer-events: none;
+    }
+
+    .chat--single .dock > * {
+      pointer-events: auto;
+    }
+
+    .chat--single .dock > .composer {
+      width: 100%;
+      margin: 0;
+    }
+
+    /* An in-flow notice or coding bar still clears the floating capsules. */
+    .chat--single .chat__conversation > .banner--inchat,
+    .chat--single .chat__conversation > .chat__coding-bar {
+      position: relative;
+      z-index: var(--z-sticky);
+      margin-top: calc(var(--top-depth, 52px) + var(--sp-2));
+    }
+  }
+}
