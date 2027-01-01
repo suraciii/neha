@@ -445,6 +445,8 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:transparent}
     if (mounted) return;
     if (typeof data.html !== "string") return;
     mounted = true;
+    document.documentElement.style.colorScheme =
+      data.resolvedTheme === "dark" ? "dark" : "light";
     var template = document.getElementById("neha-widget-frame");
     var frame = template.content.firstElementChild.cloneNode(true);
     frame.srcdoc = buildSrcdoc(data);
@@ -469,10 +471,14 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:transparent}
         return;
       }
       if (inert) return;
-      if (data.neha === "widget-theme" && port) {
-        try {
-          port.postMessage({ type: "theme", theme: data.theme });
-        } catch (_) {}
+      if (data.neha === "widget-theme") {
+        document.documentElement.style.colorScheme =
+          data.theme === "dark" ? "dark" : "light";
+        if (port) {
+          try {
+            port.postMessage({ type: "theme", theme: data.theme });
+          } catch (_) {}
+        }
       }
       return;
     }
@@ -838,9 +844,10 @@ pub(super) async fn widget_content(
 /// standalone Page (`POST /api/widgets/{message_id}/promote`).
 ///
 /// Never mutates the original immutable `MessageAdded` event; inlines
-/// `neha-widget-base.css` (when `theme == "app"`), declared offline `libs`,
-/// and the standalone `window.neha` shim so Public Pages (`/p/<token>`) and
-/// HTML exports work completely offline.
+/// `neha-widget-base.css` (when `theme == "app"`) or
+/// `ISOLATED_WIDGET_SCROLLBAR_CSS` (when `theme == "isolated"`), declared
+/// offline `libs`, and the standalone `window.neha` shim so Public Pages
+/// (`/p/<token>`) and HTML exports work completely offline.
 pub(super) async fn widget_promote(
     State(server): State<Arc<SpaceServer>>,
     Authed { account, .. }: Authed,
@@ -1273,6 +1280,11 @@ mod tests {
         );
         assert!(!isolated_doc.contains("--ground: #ffffff;"));
         assert!(isolated_doc.contains("scrollbar-width: thin;"));
+        assert!(isolated_doc.contains(&format!(
+            "<style>\n{ISOLATED_WIDGET_SCROLLBAR_CSS}\n</style>"
+        )));
+        assert!(!isolated_doc.contains("scrollbar-color"));
+        assert!(!isolated_doc.contains("::-webkit-scrollbar"));
         assert!(isolated_doc.contains("<body>ok</body>"));
 
         // Tricky HTML edge cases: missing <html>/<head>, comment-shadowed <head>,
@@ -1371,6 +1383,7 @@ mod tests {
             "--tint-purple-bg:",
             "--tint-purple-line:",
             "--tint-purple-ink:",
+            "--line-strong:",
         ] {
             assert!(light_block.contains(token), "light block missing {token}");
             assert!(dark_block.contains(token), "dark block missing {token}");
@@ -1396,8 +1409,13 @@ mod tests {
         assert!(NEHA_WIDGET_BASE_CSS.contains("a[href]:focus-visible"));
         assert!(NEHA_WIDGET_BASE_CSS.contains("scrollbar-width: thin;"));
         assert!(NEHA_WIDGET_BASE_CSS.contains("scrollbar-color: var(--line-strong) transparent;"));
+        assert!(
+            NEHA_WIDGET_BASE_CSS
+                .contains("html {\n  scrollbar-color: var(--line-strong) var(--ground);\n}")
+        );
         assert!(NEHA_WIDGET_BASE_CSS.contains("::-webkit-scrollbar {"));
         assert!(NEHA_WIDGET_BASE_CSS.contains("::-webkit-scrollbar-thumb {"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains("border-radius: var(--radius-lg);"));
         assert!(NEHA_WIDGET_BASE_CSS.contains("background-clip: padding-box;"));
 
         for selector in [".panel", ".seg", ".callout", ".badge", ".bench-track"] {

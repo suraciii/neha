@@ -223,6 +223,10 @@
   scrollbar-color: var(--line-strong) transparent;
 }
 
+html {
+  scrollbar-color: var(--line-strong) var(--ground);
+}
+
 ::-webkit-scrollbar {
   width: 10px;
   height: 10px;

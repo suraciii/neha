@@ -3,7 +3,7 @@ import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Card, EntityRefKind, ResolvedEntity, SendOutcome } from "@/shared/api";
 import { EntityRefProvider, type EntityRefResolver } from "@/shared/ui/Markdown";
-import { declValue, findRules, readAllSheets } from "@/test/cssAudit";
+import { declValue, findRules, mediaQueries, readAllSheets } from "@/test/cssAudit";
 import { assembleExportHtml, clearWidgetAssetCache, loadWidgetHtml } from "../model/widgetAssets";
 import {
   clampWidgetHeight,
@@ -174,6 +174,7 @@ describe("InlineWidgetCard", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     clearWidgetPool();
     clearWidgetAssetCache();
   });
@@ -543,6 +544,17 @@ describe("InlineWidgetCard", () => {
       ),
     );
     expect((frame.parentElement as HTMLElement).style.height).toBe("640px");
+
+    flush(() =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          origin: window.location.origin,
+          data: { neha: "widget-message", payload: { type: "resize", height: 200 } },
+        }),
+      ),
+    );
+    expect((frame.parentElement as HTMLElement).style.height).toBe("200px");
   });
 
   it("opens all seven entity kinds directly and closes the expanded view first", async () => {
@@ -694,5 +706,6 @@ describe("InlineWidgetCard styles", () => {
     expect(viewportRules.map((rule) => declValue(rule, "max-height"))).toEqual([
       "min(640px, 72dvh)",
     ]);
+    expect(viewportRules.map((rule) => mediaQueries(rule))).toEqual([[]]);
   });
 });
