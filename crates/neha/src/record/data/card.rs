@@ -1205,7 +1205,7 @@ fn contains_null(value: &Value) -> bool {
 }
 
 /// Refuses explicit JSON null for any optional field in a strict Card input.
-fn reject_card_nulls(value: &Value, what: &str) -> Result<(), EventDataError> {
+pub(crate) fn reject_card_nulls(value: &Value, what: &str) -> Result<(), EventDataError> {
     if contains_null(value) {
         return Err(EventDataError::Data(format!(
             "{what} cannot carry an explicit null field"
@@ -1247,7 +1247,7 @@ fn check_plugin_name(plugin: &str, what: &str) -> Result<(), EventDataError> {
 }
 
 /// Whether a character can reorder or hide the words around it.
-fn is_unprintable_character(character: char) -> bool {
+pub(crate) fn is_unprintable_character(character: char) -> bool {
     character.is_control()
         || matches!(
             character,
@@ -1256,13 +1256,17 @@ fn is_unprintable_character(character: char) -> bool {
                 | '\u{2060}'..='\u{206F}'
                 | '\u{FEFF}'
                 | '\u{061C}'
+                | '\u{2028}'
+                | '\u{2029}'
         )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record::{CardData, EventData, EventKind};
+    use crate::record::{
+        CardData, EventData, EventKind, TASK_DETAIL_CARD_KIND, TASK_LIST_CARD_KIND,
+    };
 
     fn make_card(kind: &str, input: Value) -> CardData {
         CardData {
@@ -2359,5 +2363,60 @@ mod tests {
             && make_card(SKILL_SAVE_CARD_KIND, input.clone())
                 .validate()
                 .is_ok()
+    }
+
+    #[test]
+    fn task_status_cards_are_bare_cards_and_refuse_every_other_field() {
+        let task = Id::new();
+        let group = Id::new();
+        let thread = Id::new();
+        let task_ref = serde_json::json!({
+            "task": task,
+            "group": group,
+            "thread": thread,
+            "title": "Ship login",
+            "state": "in_progress",
+        });
+        let task_list = serde_json::json!({
+            "title": "Release train",
+            "items": [
+                {"kind": "task", "task": task, "group": group, "thread": thread,
+                 "title": "Ship login", "state": "in_progress"},
+                {"kind": "thread", "group": group, "thread": Id::new(),
+                 "title": "Check docs"},
+            ],
+        });
+        let task_detail = serde_json::json!({
+            "task": task,
+            "group": group,
+            "thread": thread,
+            "state": "completed",
+            "completed": [{"text": "One"}, {"text": "Two"}],
+        });
+        for (kind, input) in [
+            (TASK_CARD_KIND, task_ref),
+            (TASK_LIST_CARD_KIND, task_list),
+            (TASK_DETAIL_CARD_KIND, task_detail),
+        ] {
+            assert!(make_card(kind, input.clone()).validate().is_ok(), "{kind}");
+            for field in ["file", "result", "csp", "question", "server", "permissions"] {
+                let mut tampered = make_card(kind, input.clone());
+                match field {
+                    "file" => tampered.file = Some(Id::new()),
+                    "result" => tampered.result = Some(serde_json::json!({})),
+                    "csp" => tampered.csp = Some("default-src 'none'".to_owned()),
+                    "question" => tampered.question = Some(Id::new()),
+                    "server" => tampered.server = Some(Id::new()),
+                    "permissions" => {
+                        tampered.permissions = Some(vec!["clipboard-write".to_owned()])
+                    }
+                    _ => unreachable!(),
+                }
+                assert!(tampered.validate().is_err(), "{kind} must refuse {field}");
+            }
+            let mut missing = make_card(kind, input);
+            missing.input = None;
+            assert!(missing.validate().is_err(), "{kind} must carry its input");
+        }
     }
 }

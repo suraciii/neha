@@ -1983,6 +1983,7 @@ mod tests {
         seq: i64,
     ) -> MessageView {
         MessageView {
+            task_status: None,
             id: Id::new(),
             chat,
             author,

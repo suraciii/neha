@@ -27,6 +27,8 @@ pub(super) struct FinishedRun {
     invitation: Option<Id>,
     /// Any declarative view Cards the Run's reply Messages carried, in order.
     view_cards: Vec<ViewCardInput>,
+    /// Any Task Status Cards the Run's reply Messages carried, in order.
+    task_status_cards: Vec<FinishedTaskStatusCard>,
     /// Any inline interactive widget Cards the Run's reply Messages carried, in order.
     widget_cards: Vec<WidgetCardInput>,
     /// Any MCP app Cards emitted during the Run (including `message.run = None`).
@@ -441,6 +443,7 @@ async fn deliver_finished_result(
             compose_finished_reply_text_with_widgets(
                 run.reply_text.as_deref(),
                 &run.view_cards,
+                &run.task_status_cards,
                 &run.widget_cards,
                 &run.app_cards,
                 origin_url.as_deref(),
@@ -536,6 +539,7 @@ pub(super) async fn finished_run(
         action,
         invitation,
         view_cards,
+        task_status_cards,
         widget_cards,
         app_cards,
         files: scanned_files,
@@ -619,6 +623,7 @@ pub(super) async fn finished_run(
         && action.is_none()
         && invitation.is_none()
         && view_cards.is_empty()
+        && task_status_cards.is_empty()
         && widget_cards.is_empty()
         && app_cards.is_empty()
     {
@@ -637,6 +642,7 @@ pub(super) async fn finished_run(
         action,
         invitation,
         view_cards,
+        task_status_cards,
         widget_cards,
         app_cards,
     })
@@ -660,7 +666,15 @@ pub(super) fn compose_finished_reply_text_for(
     origin: Option<&str>,
     locale: ChannelLocale,
 ) -> String {
-    compose_finished_reply_text_with_widgets(reply_text, view_cards, &[], app_cards, origin, locale)
+    compose_finished_reply_text_with_widgets(
+        reply_text,
+        view_cards,
+        &[],
+        &[],
+        app_cards,
+        origin,
+        locale,
+    )
 }
 
 /// Composes one succeeded Run's outbound channel text from its prose reply,
@@ -668,6 +682,7 @@ pub(super) fn compose_finished_reply_text_for(
 pub(super) fn compose_finished_reply_text_with_widgets(
     reply_text: Option<&str>,
     view_cards: &[ViewCardInput],
+    task_status_cards: &[FinishedTaskStatusCard],
     widget_cards: &[WidgetCardInput],
     app_cards: &[AppCardSummary],
     origin: Option<&str>,
@@ -695,6 +710,27 @@ pub(super) fn compose_finished_reply_text_with_widgets(
     }
     if !link_lines.is_empty() {
         blocks.push(link_lines.join("\n"));
+    }
+    for card in task_status_cards {
+        let rendered = match card {
+            FinishedTaskStatusCard::Ref {
+                reference,
+                hydration,
+            } => Some(render_task_status_ref(
+                locale,
+                reference,
+                hydration.as_ref(),
+            )),
+            FinishedTaskStatusCard::List { input, hydration } => {
+                render_task_status_list(locale, input, hydration.as_ref())
+            }
+            FinishedTaskStatusCard::Detail { input, hydration } => {
+                render_task_status_detail(locale, input, hydration.as_ref())
+            }
+        };
+        if let Some(text) = rendered.filter(|text| !text.trim().is_empty()) {
+            blocks.push(text);
+        }
     }
     if any_interactive_view {
         blocks.push(copy::interactive_view_card_hint(locale, origin));
@@ -726,4 +762,465 @@ fn view_card_link_lines(card: &ViewCardInput) -> Vec<String> {
             ViewCardAction::Prompt { .. } | ViewCardAction::Copy { .. } => None,
         })
         .collect()
+}
+
+fn task_status_relative_time(locale: ChannelLocale, last: Timestamp, now: Timestamp) -> String {
+    let diff = now
+        .as_microseconds()
+        .saturating_sub(last.as_microseconds())
+        .max(0);
+    let minutes = (diff / 60_000_000).max(1);
+    if minutes >= 60 {
+        let hours = minutes / 60;
+        match locale {
+            ChannelLocale::Zh => format!("{hours}小时前"),
+            ChannelLocale::En => format!("{hours}h ago"),
+        }
+    } else {
+        match locale {
+            ChannelLocale::Zh => format!("{minutes}分钟前"),
+            ChannelLocale::En => format!("{minutes}m ago"),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn task_status_word(
+    locale: ChannelLocale,
+    layout: &str,
+    kind: neha::surface::TaskStatusTargetKind,
+    state: Option<neha::record::TaskState>,
+    activity: neha::surface::LiveActivity,
+    last_activity: Option<Timestamp>,
+    waiting_on_title: Option<&str>,
+    waiting_on_count: Option<u32>,
+    no_replies_yet: Option<bool>,
+    now: Timestamp,
+) -> String {
+    use neha::record::TaskState;
+    use neha::surface::{LiveActivity, TaskStatusTargetKind};
+    let needs_you = (layout != "detail" && activity == LiveActivity::Waiting)
+        || state == Some(TaskState::Blocked);
+    if needs_you {
+        return match locale {
+            ChannelLocale::Zh => "等你处理",
+            ChannelLocale::En => "Needs you",
+        }
+        .to_owned();
+    }
+    if state == Some(TaskState::Failed) {
+        return match locale {
+            ChannelLocale::Zh => "失败",
+            ChannelLocale::En => "Failed",
+        }
+        .to_owned();
+    }
+    if layout == "list"
+        && kind == TaskStatusTargetKind::Thread
+        && no_replies_yet == Some(true)
+        && activity != LiveActivity::Running
+    {
+        return match (locale, last_activity) {
+            (ChannelLocale::Zh, Some(last)) => {
+                format!(
+                    "暂无回复 · {}",
+                    task_status_relative_time(locale, last, now)
+                )
+            }
+            (ChannelLocale::En, Some(last)) => format!(
+                "No replies yet · {}",
+                task_status_relative_time(locale, last, now)
+            ),
+            (ChannelLocale::Zh, None) => "暂无回复".to_owned(),
+            (ChannelLocale::En, None) => "No replies yet".to_owned(),
+        };
+    }
+    if layout != "detail"
+        && matches!(
+            state,
+            Some(TaskState::Claimed) | Some(TaskState::InProgress)
+        )
+        && activity == LiveActivity::Idle
+        && let Some(last) = last_activity
+        && now.as_microseconds().saturating_sub(last.as_microseconds()) >= 600_000_000
+    {
+        let time = task_status_relative_time(locale, last, now);
+        return match locale {
+            ChannelLocale::Zh => format!("未运行 · {time}"),
+            ChannelLocale::En => format!("Not running · {time}"),
+        };
+    }
+    if activity == LiveActivity::Running {
+        return match locale {
+            ChannelLocale::Zh => "正在处理",
+            ChannelLocale::En => "Working",
+        }
+        .to_owned();
+    }
+    if matches!(
+        state,
+        Some(TaskState::Claimed) | Some(TaskState::InProgress)
+    ) {
+        return match locale {
+            ChannelLocale::Zh => "进行中",
+            ChannelLocale::En => "In progress",
+        }
+        .to_owned();
+    }
+    if state == Some(TaskState::Waiting) {
+        let title = waiting_on_title
+            .map(str::trim)
+            .filter(|title| !title.is_empty());
+        let count = waiting_on_count.unwrap_or(1);
+        return match (locale, title) {
+            (ChannelLocale::Zh, Some(title)) if count > 1 => {
+                format!("等前置：{title} 等 {count} 项")
+            }
+            (ChannelLocale::Zh, Some(title)) => format!("等前置：{title}"),
+            (ChannelLocale::Zh, None) => "等前置".to_owned(),
+            (ChannelLocale::En, Some(title)) if count > 1 => {
+                format!("Waiting on: {title} and {} more", count.saturating_sub(1))
+            }
+            (ChannelLocale::En, Some(title)) => format!("Waiting on: {title}"),
+            (ChannelLocale::En, None) => "Waiting".to_owned(),
+        };
+    }
+    match state {
+        Some(TaskState::Ready) => match locale {
+            ChannelLocale::Zh => "就绪",
+            ChannelLocale::En => "Ready",
+        },
+        Some(TaskState::Draft) => match locale {
+            ChannelLocale::Zh => "草稿",
+            ChannelLocale::En => "Draft",
+        },
+        Some(TaskState::Completed) => match locale {
+            ChannelLocale::Zh => "已完成",
+            ChannelLocale::En => "Completed",
+        },
+        Some(TaskState::Canceled) => match locale {
+            ChannelLocale::Zh => "已取消",
+            ChannelLocale::En => "Canceled",
+        },
+        _ => match locale {
+            ChannelLocale::Zh => "进行中",
+            ChannelLocale::En => "In progress",
+        },
+    }
+    .to_owned()
+}
+
+fn task_status_link_suffix(locale: ChannelLocale, link: &neha::record::TaskDetailLink) -> String {
+    let label = link.label.trim();
+    let url = link.url.trim();
+    let external = url
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"https://"))
+        || url
+            .as_bytes()
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"http://"));
+    let rendered = if external {
+        format!("{label}: {url}")
+    } else {
+        label.to_owned()
+    };
+    match locale {
+        ChannelLocale::Zh => format!("（{rendered}）"),
+        ChannelLocale::En => format!(" ({rendered})"),
+    }
+}
+
+fn task_status_entry_reason(
+    entry: Option<&neha::surface::TaskStatusEntryHydration>,
+    snapshot_note: Option<&str>,
+    note_state: Option<neha::record::TaskState>,
+    snapshot_state: Option<neha::record::TaskState>,
+) -> Option<String> {
+    use neha::surface::{LiveActivity, TaskStatusTargetKind};
+    let note = snapshot_note.map(str::trim).filter(|note| !note.is_empty());
+    if let Some(entry) = entry {
+        if let Some(wait) = &entry.active_wait {
+            let summary = wait.summary.trim();
+            if !summary.is_empty() {
+                return Some(summary.to_owned());
+            }
+        }
+        if let Some(reason) = entry
+            .state_reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+        {
+            return Some(reason.to_owned());
+        }
+        if let Some(note) = note {
+            let fresh = match entry.kind {
+                TaskStatusTargetKind::Task => {
+                    entry.state == note_state && entry.activity != LiveActivity::Running
+                }
+                TaskStatusTargetKind::Thread => entry.state.is_none(),
+            };
+            if fresh {
+                return Some(note.to_owned());
+            }
+        }
+        None
+    } else if let Some(note) = note {
+        if note_state.is_none() || note_state == snapshot_state {
+            Some(note.to_owned())
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
+fn render_task_status_ref(
+    locale: ChannelLocale,
+    reference: &neha::record::TaskCardReference,
+    hydration: Option<&neha::surface::TaskStatusEntryHydration>,
+) -> String {
+    let now = Timestamp::now();
+    let state = hydration
+        .and_then(|entry| entry.state)
+        .or(Some(reference.state));
+    let activity = hydration
+        .map(|entry| entry.activity)
+        .unwrap_or(neha::surface::LiveActivity::Idle);
+    let last_activity = hydration.and_then(|entry| entry.last_activity);
+    let title = hydration
+        .map(|entry| entry.title.trim())
+        .filter(|title| !title.is_empty())
+        .unwrap_or(reference.title.trim());
+    let status = task_status_word(
+        locale,
+        "compact",
+        neha::surface::TaskStatusTargetKind::Task,
+        state,
+        activity,
+        last_activity,
+        hydration.and_then(|entry| entry.waiting_on_title.as_deref()),
+        hydration.and_then(|entry| entry.waiting_on_count),
+        None,
+        now,
+    );
+    let mut text = match locale {
+        ChannelLocale::Zh => format!("{title}（{status}）"),
+        ChannelLocale::En => format!("{title} ({status})"),
+    };
+    if let Some(reason) = task_status_entry_reason(hydration, None, None, Some(reference.state)) {
+        text.push('\n');
+        text.push_str(&reason);
+    }
+    text
+}
+
+fn render_task_status_list(
+    locale: ChannelLocale,
+    input: &neha::record::TaskListCardInput,
+    hydration: Option<&neha::surface::TaskStatusHydration>,
+) -> Option<String> {
+    if hydration.is_some_and(|value| value.hidden) {
+        return None;
+    }
+    let now = Timestamp::now();
+    let mut lines = Vec::new();
+    for item in &input.items {
+        let entry = hydration.and_then(|value| {
+            value.items.iter().find(|entry| match item.kind {
+                neha::record::TaskListCardItemKind::Task => {
+                    entry.kind == neha::surface::TaskStatusTargetKind::Task
+                        && entry.task == item.task
+                }
+                neha::record::TaskListCardItemKind::Thread => {
+                    entry.kind == neha::surface::TaskStatusTargetKind::Thread
+                        && entry.group == item.group
+                        && entry.thread == item.thread
+                }
+            })
+        });
+        if hydration.is_some() && entry.is_none() {
+            continue;
+        }
+        let title = entry
+            .map(|entry| entry.title.trim())
+            .filter(|title| !title.is_empty())
+            .unwrap_or(item.title.trim());
+        if title.is_empty() {
+            continue;
+        }
+        let kind = match item.kind {
+            neha::record::TaskListCardItemKind::Task => neha::surface::TaskStatusTargetKind::Task,
+            neha::record::TaskListCardItemKind::Thread => {
+                neha::surface::TaskStatusTargetKind::Thread
+            }
+        };
+        let state = entry.and_then(|entry| entry.state).or(item.state);
+        let activity = entry
+            .map(|entry| entry.activity)
+            .unwrap_or(neha::surface::LiveActivity::Idle);
+        let last_activity = entry.and_then(|entry| entry.last_activity);
+        let status = task_status_word(
+            locale,
+            "list",
+            kind,
+            state,
+            activity,
+            last_activity,
+            entry.and_then(|entry| entry.waiting_on_title.as_deref()),
+            entry.and_then(|entry| entry.waiting_on_count),
+            entry.and_then(|entry| entry.no_replies_yet),
+            now,
+        );
+        let reason =
+            task_status_entry_reason(entry, item.note.as_deref(), item.note_state, item.state);
+        let line = match locale {
+            ChannelLocale::Zh => {
+                let mut line = format!("- {title}（{status}）");
+                if let Some(reason) = reason {
+                    line.push_str(&format!("：{reason}"));
+                }
+                line
+            }
+            ChannelLocale::En => {
+                let mut line = format!("- {title} ({status})");
+                if let Some(reason) = reason {
+                    line.push_str(&format!(": {reason}"));
+                }
+                line
+            }
+        };
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let pruned = hydration.is_some_and(|value| value.items.len() < input.items.len());
+    let total = if pruned {
+        lines.len() as u32
+    } else {
+        input.total_count.unwrap_or(lines.len() as u32)
+    };
+    let shown = lines.len().min(8);
+    let mut out = Vec::with_capacity(shown + 2);
+    out.push(input.title.clone());
+    out.extend(lines.into_iter().take(8));
+    if total > shown as u32 {
+        let remaining = total - shown as u32;
+        out.push(match locale {
+            ChannelLocale::Zh => format!("其余 {remaining} 项请在 Neha 查看"),
+            ChannelLocale::En => format!("View {remaining} more in Neha"),
+        });
+    }
+    Some(out.join("\n"))
+}
+
+fn render_task_status_detail(
+    locale: ChannelLocale,
+    input: &neha::record::TaskDetailCardInput,
+    hydration: Option<&neha::surface::TaskStatusEntryHydration>,
+) -> Option<String> {
+    use neha::record::{TaskDetailNextStepOwner, TaskState};
+    let now = Timestamp::now();
+    let state = hydration
+        .and_then(|entry| entry.state)
+        .or(Some(input.state));
+    let activity = hydration
+        .map(|entry| entry.activity)
+        .unwrap_or(neha::surface::LiveActivity::Idle);
+    let last_activity = hydration.and_then(|entry| entry.last_activity);
+    let status = task_status_word(
+        locale,
+        "detail",
+        neha::surface::TaskStatusTargetKind::Task,
+        state,
+        activity,
+        last_activity,
+        hydration.and_then(|entry| entry.waiting_on_title.as_deref()),
+        hydration.and_then(|entry| entry.waiting_on_count),
+        None,
+        now,
+    );
+    let mut lines = vec![match locale {
+        ChannelLocale::Zh => format!("状态：{status}"),
+        ChannelLocale::En => format!("Status: {status}"),
+    }];
+    if state == Some(TaskState::Failed) {
+        let reason = input
+            .failure
+            .as_ref()
+            .map(|failure| failure.reason.clone())
+            .or_else(|| hydration.and_then(|entry| entry.state_reason.clone()));
+        if let Some(reason) = reason.filter(|reason| !reason.trim().is_empty()) {
+            let link = input
+                .failure
+                .as_ref()
+                .and_then(|failure| failure.link.as_ref())
+                .map(|link| task_status_link_suffix(locale, link))
+                .unwrap_or_default();
+            lines.push(match locale {
+                ChannelLocale::Zh => format!("失败：{reason}{link}"),
+                ChannelLocale::En => format!("Failed: {reason}{link}"),
+            });
+        }
+    }
+    if !input.completed.is_empty() {
+        lines.push(match locale {
+            ChannelLocale::Zh => "已完成：".to_owned(),
+            ChannelLocale::En => "Completed:".to_owned(),
+        });
+        for item in &input.completed {
+            let link = item
+                .link
+                .as_ref()
+                .map(|link| task_status_link_suffix(locale, link))
+                .unwrap_or_default();
+            lines.push(format!("- {}{link}", item.text));
+        }
+    }
+    let terminal = matches!(
+        state,
+        Some(TaskState::Completed) | Some(TaskState::Failed) | Some(TaskState::Canceled)
+    );
+    if !terminal && !input.next_steps.is_empty() {
+        let steps: Vec<&neha::record::TaskDetailNextStep> = if state == Some(TaskState::Blocked) {
+            input
+                .next_steps
+                .iter()
+                .filter(|step| step.owner == TaskDetailNextStepOwner::User)
+                .collect()
+        } else {
+            input.next_steps.iter().collect()
+        };
+        if !steps.is_empty() {
+            lines.push(match locale {
+                ChannelLocale::Zh => "下一步：".to_owned(),
+                ChannelLocale::En => "Next steps:".to_owned(),
+            });
+            for step in steps {
+                let owner = match (locale, step.owner) {
+                    (ChannelLocale::Zh, TaskDetailNextStepOwner::User) => "等你",
+                    (ChannelLocale::Zh, TaskDetailNextStepOwner::Bot) => "Bot 跟进",
+                    (ChannelLocale::Zh, TaskDetailNextStepOwner::External) => "待外部",
+                    (ChannelLocale::En, TaskDetailNextStepOwner::User) => "You",
+                    (ChannelLocale::En, TaskDetailNextStepOwner::Bot) => "Bot",
+                    (ChannelLocale::En, TaskDetailNextStepOwner::External) => "External",
+                };
+                let link = step
+                    .link
+                    .as_ref()
+                    .map(|link| task_status_link_suffix(locale, link))
+                    .unwrap_or_default();
+                let separator = match locale {
+                    ChannelLocale::Zh => "：",
+                    ChannelLocale::En => ": ",
+                };
+                lines.push(format!("- {owner}{separator}{}{link}", step.text));
+            }
+        }
+    }
+    Some(lines.join("\n"))
 }

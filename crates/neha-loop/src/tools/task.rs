@@ -249,6 +249,12 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "plan_title": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": neha::record::MAX_TASK_LIST_TITLE_CHARS,
+                        "description": "Optional short heading for the automatic Task Status Card when the plan creates 2+ Tasks."
+                    },
                     "tasks": {
                         "type": "array",
                         "minItems": 1,
@@ -404,6 +410,8 @@ pub enum TaskCall {
         /// Parsing leaves it empty; the loop binds it with
         /// [`super::Call::bind_call_id`] before the Space serves the call.
         call: String,
+        /// An optional heading for the automatic Task Status Card.
+        title: Option<String>,
         /// The Tasks, in the order the Model wrote them.
         tasks: Vec<PlannedTask>,
     },
@@ -528,6 +536,8 @@ pub struct PlannedTask {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct TaskPlanArguments {
+    #[serde(default)]
+    pub(super) plan_title: Option<String>,
     pub(super) tasks: Vec<PlannedTask>,
 }
 

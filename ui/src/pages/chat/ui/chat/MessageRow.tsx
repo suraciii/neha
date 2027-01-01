@@ -29,7 +29,7 @@ import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import Markdown, { markdownToClipboard } from "@/shared/ui/Markdown";
 import Tooltip from "@/shared/ui/Tooltip";
-import { MessageCardRenderer, QuestionCard } from "@/widgets/answer-cards";
+import { MessageCardRenderer, QuestionCard, type TaskListCardInput } from "@/widgets/answer-cards";
 import MessageFiles from "@/widgets/message-files";
 import { PageCard } from "@/widgets/page-viewer";
 import { BOT_TEMPLATE_CARD_KIND } from "../../model/botTemplate";
@@ -160,6 +160,36 @@ export default function MessageRow(props: {
   // toolbar) stay private-only; a Group Thread shares the jobline semantics
   // through singleChat but keeps its group row layout.
   const privateChat = () => !chat.team.group();
+
+  function openTaskList(input: TaskListCardInput): Promise<string | null> | string | null {
+    const groups = new Set(input.items.map((item) => item.group));
+    if (groups.size === 1) {
+      const group = [...groups][0];
+      if (group) {
+        if ((chat.workspace.groups() ?? []).some((known) => known.id === group)) {
+          if (chat.actions.onOpenGroupBoard) return chat.actions.onOpenGroupBoard(group) ?? null;
+          return (
+            chat.actions.onOpenAction?.({
+              kind: "group",
+              group_id: group,
+              open: "view",
+            }) ?? null
+          );
+        }
+        if ((chat.workspace.boards() ?? []).some((known) => known.board === group)) {
+          return (
+            chat.actions.onOpenAction?.({
+              kind: "board",
+              board_id: group,
+              open: "view",
+            }) ?? null
+          );
+        }
+      }
+    }
+    chat.actions.onOpenAllTasks?.();
+    return null;
+  }
   const anchorsHeld = () => heldAnchorId() === message.id;
   const createdBots = () =>
     isBot() && chat.team.onCreatedBot
@@ -435,7 +465,11 @@ export default function MessageRow(props: {
     {
       get text() {
         if (isBot()) {
-          return hasBubble() ? shownText() : cardPlainText(message.card);
+          return hasBubble()
+            ? shownText()
+            : cardVisible()
+              ? cardPlainText(message.card)
+              : undefined;
         }
         if (!hasBubble()) return undefined;
         const parsed = screenContext();
@@ -574,14 +608,18 @@ export default function MessageRow(props: {
       .join(locale() === "zh-CN" ? "、" : ", ");
   const sheetBodyText = () => {
     if (isBot()) {
-      return bubbleVisible() ? shownText() : (cardPlainText(message.card) ?? "");
+      return bubbleVisible()
+        ? shownText()
+        : cardVisible()
+          ? (cardPlainText(message.card) ?? "")
+          : "";
     }
     if (bubbleVisible()) {
       const parsed = screenContext();
       if (parsed && parsed.body !== "") return parsed.body;
       return quoted()?.body ?? message.text;
     }
-    return cardPlainText(message.card) ?? "";
+    return cardVisible() ? (cardPlainText(message.card) ?? "") : "";
   };
   const sheetExcerpt = () =>
     messageExcerpt(sheetBodyText()) || messageExcerpt(fileNames()) || t("chat.attachments.label");
@@ -594,8 +632,16 @@ export default function MessageRow(props: {
   // Card, standalone Files, created-Bot results, then its bubble.
   const standaloneFiles = () =>
     !bubbleVisible() && messageFiles(message).length > 0 && !docContinuation(message.id);
+  const resolvedTaskStatus = () => {
+    if (props.view.taskStatusOf) {
+      const status = props.view.taskStatusOf(message);
+      if (status !== undefined) return status;
+    }
+    return message.task_status ?? null;
+  };
+  const cardVisible = () => Boolean(message.card) && resolvedTaskStatus()?.hidden !== true;
   const lastDeliveryBlock = (): "card" | "files" | "created" | "bubble" | null => {
-    if (message.card) return "card";
+    if (cardVisible()) return "card";
     if (standaloneFiles()) return "files";
     if (createdBots().length > 0) return "created";
     if (bubbleVisible()) return "bubble";
@@ -760,7 +806,7 @@ export default function MessageRow(props: {
   // Card rows need more space than consecutive text bubbles.
   const rowClass = () => {
     const parts = ["chat-row", isBot() || !isOwnUser() ? "chat-row--bot" : "chat-row--user"];
-    if (message.card || messageFiles(message).length > 0 || rootTask() || createdBots().length)
+    if (cardVisible() || messageFiles(message).length > 0 || rootTask() || createdBots().length)
       parts.push("chat-row--card");
     if (chat.team.group() && startsRun()) parts.push("chat-row--author-change");
     if (chat.team.group() && summaries().has(message.id)) parts.push("chat-row--root");
@@ -1048,19 +1094,21 @@ export default function MessageRow(props: {
                 privateChat()
                   ? bubbleVisible()
                   : !failedActivityCarriesError() &&
-                    (hasBubble() || summary() || (isBot() && Boolean(cardPlainText(message.card))))
+                    (hasBubble() ||
+                      summary() ||
+                      (isBot() && cardVisible() && Boolean(cardPlainText(message.card))))
               }
             >
               <div
                 class={
-                  privateChat() && isBot() && !message.card
+                  privateChat() && isBot() && !cardVisible()
                     ? lastDeliveryBlock() === "bubble"
                       ? "chat__last-block"
                       : "chat__bubble-row"
                     : `chat__bubble-row${hasBubble() ? "" : " chat__bubble-row--card-only"}`
                 }
                 data-dm-last-block={
-                  privateChat() && isBot() && !message.card && lastDeliveryBlock() === "bubble"
+                  privateChat() && isBot() && !cardVisible() && lastDeliveryBlock() === "bubble"
                     ? "bubble"
                     : undefined
                 }
@@ -1239,7 +1287,7 @@ export default function MessageRow(props: {
                     }
                   >
                     <Show
-                      when={!message.card && !compactActions() && lastDeliveryBlock() === "bubble"}
+                      when={!cardVisible() && !compactActions() && lastDeliveryBlock() === "bubble"}
                     >
                       <MessageActions
                         controller={actions}
@@ -1412,7 +1460,7 @@ export default function MessageRow(props: {
                         nested in the other. A Question Card is the exception:
                         it renders the Message's own words, so no bubble
                         repeats them. */}
-            <Show when={message.card}>
+            <Show when={cardVisible() ? message.card : undefined}>
               {(card) => (
                 <div
                   class={
@@ -1426,14 +1474,16 @@ export default function MessageRow(props: {
                         card={card()}
                         messageId={message.id}
                         files={chat.session.files()}
-                        tasks={props.view.tasks}
                         groups={chat.workspace.groups()}
                         boards={chat.workspace.boards()}
                         onOpenTaskRef={chat.actions.onOpenTaskRef}
+                        onOpenTaskList={openTaskList}
                         onOpenPage={props.actions.onOpenPage}
                         onOpenAction={chat.actions.onOpenAction}
                         peopleEvents={chat.workspace.peopleEvents()}
-                        liveTaskOf={props.view.liveTaskOf}
+                        taskStatus={resolvedTaskStatus()}
+                        currentChatBotId={chat.team.bot()?.id ?? null}
+                        currentGroupId={chat.team.group()?.id ?? null}
                         canPromote={canPostCard()}
                         onSend={canSendCard() ? (text) => sendFromCard(message, text) : undefined}
                         onPrompt={
@@ -1548,7 +1598,7 @@ export default function MessageRow(props: {
                 </div>
               )}
             </Show>
-            <Show when={privateChat() && (bubbleVisible() || Boolean(message.card))}>
+            <Show when={privateChat() && (bubbleVisible() || cardVisible())}>
               <MessageActionStatus
                 controller={actions}
                 messageId={message.id}

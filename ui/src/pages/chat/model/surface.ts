@@ -9,6 +9,7 @@ import type { JSX } from "@solidjs/web";
 import type { Accessor, Setter } from "solid-js";
 import type {
   Account,
+  AttentionEntry,
   BoardTaskOutcome,
   BoardView,
   Bot,
@@ -40,7 +41,7 @@ import {
   projectAttentionGroups,
 } from "@/shared/lib/domain";
 import type { ActionTarget } from "@/shared/lib/navigation";
-import type { TaskRefCardReference } from "@/widgets/answer-cards";
+import type { TaskOpenWaitFocus, TaskRefCardReference } from "@/widgets/answer-cards";
 import type { ProviderPreviewInput } from "@/widgets/provider-connect";
 import type { BotTemplateImportResult } from "./botTemplate";
 import type { GroupMembersRequest } from "./groupView";
@@ -65,6 +66,7 @@ export interface ChatThreadRequest {
   group: string;
   thread: string;
   request: number;
+  waitFocus?: { id: string; kind: AttentionEntry["kind"] };
 }
 
 export interface ChatPaneLayout {
@@ -153,7 +155,13 @@ export interface ChatShellPorts {
     onCreatedBot: (bot: Bot, destination: "chat" | "settings") => void;
     onCreateBoard: (onFinished: (created: string | null) => void) => void;
     onOpenBoardTask: (board: string, task: string) => void;
-    onOpenTaskRef?: (reference: TaskRefCardReference) => Promise<string | null> | string | null;
+    onOpenTaskRef?: (
+      reference: TaskRefCardReference,
+      waitFocus?: TaskOpenWaitFocus,
+    ) => Promise<string | null> | string | null;
+    onOpenAllTasks?: () => void;
+    // Opens a Group's Board tab from a Task Status Card footer.
+    onOpenGroupBoard?: (group: string) => Promise<string | null> | string | null;
     onOpenRun: (run: string, trigger: HTMLElement) => void;
     // Opens the Conversation, Thread, or Board Task an active work row names.
     onOpenActiveRun?: (run: RunListItem) => void;

@@ -1305,6 +1305,7 @@ mod tests {
 
     fn message(seq: i64, text: &str) -> MessageView {
         MessageView {
+            task_status: None,
             id: Id::new(),
             chat: Id::new(),
             author: Author::User(Id::new()),

@@ -1428,6 +1428,11 @@ pub struct MessageView {
     /// The Card it shows after its text, when a tool's answer carried one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<CardData>,
+    /// Live Task Status hydration for embedded `task_ref`, `task_list`, and
+    /// `task_detail` Cards; read-time only and never persisted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub task_status: Option<neha::surface::TaskStatusHydration>,
     /// The interactive apps' latest state this Message carries for its Run.
     ///
     /// It is Model context only; a client renders the Message's text and Card,
