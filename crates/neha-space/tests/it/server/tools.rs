@@ -268,18 +268,6 @@ async fn a_recovered_unknown_write_reloads_its_own_continuation() {
         )
         .acting(user),
         EventDraft::new(
-            EventKind::RunStep,
-            Author::Bot(bot),
-            json!({
-                "run": run,
-                "step": 1,
-                "usage": {"uncached_input": 1, "cache_read": 0,
-                    "cache_write": 0, "output": 1, "reasoning": 0},
-                "tool_calls": 1,
-            }),
-        )
-        .acting(user),
-        EventDraft::new(
             EventKind::RunReply,
             Author::Bot(bot),
             json!({
