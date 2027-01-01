@@ -1,7 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::Ordering;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -26,6 +24,13 @@ pub const DEFAULT_RETRY_DELAYS: [Duration; 4] = [
 /// Default coalescing window when a Subagent finishes while sibling `Running`
 /// or `Queued` Subagents are still active in the same Thread.
 pub const DEFAULT_DELIVERY_BATCH_WINDOW: Duration = Duration::from_millis(1_500);
+
+/// How long a recovered Run waits for its offline Local Computer to reconnect
+/// after this Space starts.
+pub const STARTUP_RECONNECT_GRACE: Duration = Duration::from_secs(10);
+
+/// The largest stagger delay for the second and later recovered Run resumes.
+pub const DEFAULT_RECOVERY_JITTER: Duration = Duration::from_secs(3);
 
 /// Fast retry delays for test fixtures exercising recoverable record failures.
 #[cfg(any(test, feature = "test-support"))]
@@ -136,6 +141,12 @@ pub struct RunQueue {
     /// Short coalescing window used when a Subagent finishes while sibling
     /// `Running`/`Queued` Subagents are still active in the same Thread.
     pub(super) delivery_batch_window: Mutex<Duration>,
+    /// The monotonic deadline shared by this Space's startup reconnect grace.
+    pub(super) startup_reconnect_deadline: Instant,
+    /// How many recovered resumes this queue admitted, for stagger jitter.
+    pub(super) recovered_resumes: AtomicU64,
+    /// The largest stagger delay for recovered Run resumes.
+    pub(super) recovery_jitter: Mutex<Duration>,
     /// Instance-scoped Subagent child-pump iteration counter for tests.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) child_iterations: AtomicU64,
@@ -286,6 +297,7 @@ impl RunQueue {
     fn build(clock: Arc<dyn Clock>, retry_delays: [Duration; 4]) -> Self {
         let (stop, _) = watch::channel(false);
         let (drain, _) = watch::channel(false);
+        let startup_reconnect_deadline = clock.monotonic_now() + STARTUP_RECONNECT_GRACE;
 
         Self {
             clock,
@@ -309,6 +321,9 @@ impl RunQueue {
             drain_idle: Notify::new(),
             retry_delays: Mutex::new(retry_delays),
             delivery_batch_window: Mutex::new(DEFAULT_DELIVERY_BATCH_WINDOW),
+            startup_reconnect_deadline,
+            recovered_resumes: AtomicU64::new(0),
+            recovery_jitter: Mutex::new(DEFAULT_RECOVERY_JITTER),
             #[cfg(any(test, feature = "test-support"))]
             child_iterations: AtomicU64::new(0),
             #[cfg(any(test, feature = "test-support"))]
@@ -337,6 +352,36 @@ impl RunQueue {
 
     pub(super) fn retry_backoff(&self) -> RetryBackoff {
         RetryBackoff::new(Arc::clone(&self.clock), self.retry_delays())
+    }
+
+    /// Returns the stagger delay for the next recovered Run resume.
+    ///
+    /// The first recovered resume starts immediately; each later one draws a
+    /// random delay up to the configured maximum so a batch of recovered Runs
+    /// does not reach the Provider at the same instant.
+    pub(super) fn next_recovery_jitter(&self) -> Duration {
+        let max = *self
+            .recovery_jitter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if max.is_zero() {
+            return Duration::ZERO;
+        }
+        let ordinal = self.recovered_resumes.fetch_add(1, Ordering::SeqCst);
+        if ordinal == 0 {
+            return Duration::ZERO;
+        }
+        let max_ms = u64::try_from(max.as_millis()).unwrap_or(u64::MAX);
+        Duration::from_millis(rand::random_range(0..=max_ms))
+    }
+
+    /// Overrides the recovered-resume stagger window on this queue instance.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_recovery_jitter_for_test(&self, jitter: Duration) {
+        *self
+            .recovery_jitter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = jitter;
     }
 
     pub(super) fn retry_delays(&self) -> [Duration; 4] {

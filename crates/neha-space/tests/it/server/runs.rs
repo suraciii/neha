@@ -505,8 +505,8 @@ async fn a_restart_closes_an_unfinished_action_and_marks_the_run_interrupted() {
                 "content": null,
                 "calls": [{
                     "call": "call-1",
-                    "tool": "shell",
-                    "arguments": {"command": "echo hi"},
+                    "tool": "screen_act",
+                    "arguments": {"action": "click", "x": 1, "y": 2},
                     "refused": null,
                 }],
                 "usage": null,
@@ -520,8 +520,8 @@ async fn a_restart_closes_an_unfinished_action_and_marks_the_run_interrupted() {
                 "action": action,
                 "run": run,
                 "step": 1,
-                "tool": "shell",
-                "arguments": {"command": "echo hi"},
+                "tool": "screen_act",
+                "arguments": {"action": "click", "x": 1, "y": 2},
             }),
         )
         .acting(user),
@@ -546,7 +546,7 @@ async fn a_restart_closes_an_unfinished_action_and_marks_the_run_interrupted() {
     assert_eq!(
         recovered.error.as_deref(),
         Some(
-            "the Space stopped before the run finished: step 1's shell action never returned and cannot be verified"
+            "the Space stopped before the run finished: step 1's screen_act action never returned and cannot be verified"
         )
     );
     assert_eq!(recovered.actions.len(), 1);
@@ -568,7 +568,7 @@ async fn a_restart_closes_an_unfinished_action_and_marks_the_run_interrupted() {
         .expect("the interrupted Run posts its explanation");
     assert_eq!(
         reply.text,
-        "I could not continue after the interruption: step 1's shell action never returned and cannot be verified."
+        "I could not continue after the interruption: step 1's screen_act action never returned and cannot be verified."
     );
     assert_eq!(messages.len(), 2, "only the user Message and the reply");
     running.shutdown().await;

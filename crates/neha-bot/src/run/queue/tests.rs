@@ -5,6 +5,7 @@ use neha_record::state::RunStatus;
 pub(super) struct FakeLinks {
     online: std::sync::Mutex<std::collections::HashSet<neha::id::Id>>,
     resetting: std::sync::Mutex<std::collections::HashSet<neha::id::Id>>,
+    changes: tokio::sync::broadcast::Sender<neha::id::Id>,
 }
 
 impl FakeLinks {
@@ -12,11 +13,13 @@ impl FakeLinks {
         Self {
             online: std::sync::Mutex::new(std::collections::HashSet::new()),
             resetting: std::sync::Mutex::new(std::collections::HashSet::new()),
+            changes: tokio::sync::broadcast::channel(16).0,
         }
     }
 
     pub(super) fn connect(&self, computer: neha::id::Id) {
         self.online.lock().unwrap().insert(computer);
+        let _ = self.changes.send(computer);
     }
 
     pub(super) fn set_resetting(&self, computer: neha::id::Id, resetting: bool) {
@@ -32,6 +35,10 @@ impl FakeLinks {
 impl crate::ports::BotLinksPort for FakeLinks {
     fn online(&self, computer: neha::id::Id) -> bool {
         self.online.lock().unwrap().contains(&computer)
+    }
+
+    fn online_changes(&self) -> Option<tokio::sync::broadcast::Receiver<neha::id::Id>> {
+        Some(self.changes.subscribe())
     }
 
     fn path_style(&self, _computer: neha::id::Id) -> neha::folder::PathStyle {
@@ -1549,4 +1556,143 @@ async fn retire_bot_reclaims_main_subagent_lanes_and_first_use_claims() {
         ),
         super::DispatchAttempt::Proceed
     ));
+}
+
+#[tokio::test]
+async fn local_reconnect_grace_wakes_on_connect_without_holding_a_slot_or_gate() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let clock = Arc::new(neha_record::clock::ManualClock::default());
+    let queue = Arc::new(super::RunQueue::with_clock(
+        Arc::clone(&clock) as Arc<dyn neha_record::clock::Clock>
+    ));
+    let links = Arc::new(FakeLinks::new());
+    let computer = neha::id::Id::new();
+    let bot = neha::id::Id::new();
+    let waiter = tokio::spawn({
+        let queue = Arc::clone(&queue);
+        let links = Arc::clone(&links);
+        async move {
+            super::pump::wait_for_local_reconnect(&queue, links.as_ref(), computer, || false).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(
+        !waiter.is_finished(),
+        "the offline Local Computer holds the wait"
+    );
+    assert_eq!(
+        *queue.active_work.lock().unwrap(),
+        0,
+        "the wait holds no work slot"
+    );
+    let work = queue
+        .begin_work()
+        .expect("a clean queue admits work during the wait");
+    drop(work);
+    let gate = tokio::time::timeout(Duration::from_millis(100), queue.gate(bot))
+        .await
+        .expect("the wait holds no Bot gate");
+    drop(gate);
+
+    links.connect(computer);
+    tokio::time::timeout(Duration::from_secs(1), waiter)
+        .await
+        .expect("the online event wakes the wait immediately")
+        .expect("the waiter does not panic");
+    assert_eq!(
+        clock.sleepers(),
+        0,
+        "the fired wake leaves no armed deadline behind"
+    );
+}
+
+#[tokio::test]
+async fn local_reconnect_grace_exits_on_drain_and_stop() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    for stop in [false, true] {
+        let clock = Arc::new(neha_record::clock::ManualClock::default());
+        let queue = Arc::new(super::RunQueue::with_clock(
+            Arc::clone(&clock) as Arc<dyn neha_record::clock::Clock>
+        ));
+        let links = Arc::new(FakeLinks::new());
+        let computer = neha::id::Id::new();
+        let waiter = tokio::spawn({
+            let queue = Arc::clone(&queue);
+            let links = Arc::clone(&links);
+            async move {
+                super::pump::wait_for_local_reconnect(&queue, links.as_ref(), computer, || false)
+                    .await;
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!waiter.is_finished());
+        if stop {
+            queue.stop();
+        } else {
+            queue.begin_drain();
+        }
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("drain and stop end the reconnect wait immediately")
+            .expect("the waiter does not panic");
+    }
+}
+
+#[tokio::test]
+async fn local_reconnect_grace_ends_at_the_shared_startup_deadline() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let clock = Arc::new(neha_record::clock::ManualClock::default());
+    let queue = Arc::new(super::RunQueue::with_clock(
+        Arc::clone(&clock) as Arc<dyn neha_record::clock::Clock>
+    ));
+    let links = Arc::new(FakeLinks::new());
+    let computer = neha::id::Id::new();
+    let waiter = tokio::spawn({
+        let queue = Arc::clone(&queue);
+        let links = Arc::clone(&links);
+        async move {
+            super::pump::wait_for_local_reconnect(&queue, links.as_ref(), computer, || false).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!waiter.is_finished());
+    clock.advance(Duration::from_secs(10));
+    tokio::time::timeout(Duration::from_secs(1), waiter)
+        .await
+        .expect("the shared ten-second deadline releases the wait")
+        .expect("the waiter does not panic");
+
+    // A Run resuming after the deadline does not wait at all.
+    let late = tokio::time::timeout(
+        Duration::from_millis(100),
+        super::pump::wait_for_local_reconnect(&queue, links.as_ref(), computer, || false),
+    )
+    .await;
+    assert!(
+        late.is_ok(),
+        "the grace does not wait past the startup deadline"
+    );
+}
+
+#[test]
+fn recovery_jitter_starts_after_the_first_resume_and_honors_the_override() {
+    use std::time::Duration;
+
+    let queue = super::RunQueue::new();
+    assert_eq!(
+        queue.next_recovery_jitter(),
+        Duration::ZERO,
+        "the first recovered Run resumes immediately"
+    );
+    queue.set_recovery_jitter_for_test(Duration::from_millis(10));
+    let jitter = queue.next_recovery_jitter();
+    assert!(jitter <= Duration::from_millis(10));
+    queue.set_recovery_jitter_for_test(Duration::ZERO);
+    assert_eq!(queue.next_recovery_jitter(), Duration::ZERO);
 }

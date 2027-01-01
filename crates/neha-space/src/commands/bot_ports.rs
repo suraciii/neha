@@ -617,6 +617,10 @@ impl BotLinksPort for CommandPlane {
         self.links.online(computer)
     }
 
+    fn online_changes(&self) -> Option<tokio::sync::broadcast::Receiver<Id>> {
+        Some(self.links.changes())
+    }
+
     fn path_style(&self, computer: Id) -> neha::folder::PathStyle {
         self.links.path_style(computer)
     }
@@ -890,6 +894,10 @@ fn notify_stop_scope(
 impl BotLinksPort for crate::computer_link::ComputerLinks {
     fn online(&self, computer: Id) -> bool {
         ComputerLinks::online(self, computer)
+    }
+
+    fn online_changes(&self) -> Option<tokio::sync::broadcast::Receiver<Id>> {
+        Some(ComputerLinks::changes(self))
     }
 
     fn path_style(&self, computer: Id) -> neha::folder::PathStyle {
