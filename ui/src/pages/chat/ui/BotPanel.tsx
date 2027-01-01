@@ -12,7 +12,7 @@ import {
   Switch,
   untrack,
 } from "solid-js";
-import { BotPictureDialog } from "@/entities/bot";
+import { BotAvatar, BotPictureDialog } from "@/entities/bot";
 import type { Bot, BotAccess, ChannelSummary, ThinkingLevel } from "@/shared/api";
 import { api } from "@/shared/http";
 import { t } from "@/shared/i18n";
@@ -25,6 +25,7 @@ import Banner from "@/shared/ui/Banner";
 import Row from "@/shared/ui/DetailRow";
 import EmptyState from "@/shared/ui/EmptyState";
 import FaultBoundary from "@/shared/ui/FaultBoundary";
+import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
 import { accepted, type Draft, draftOf, inUse, nearestLevel } from "../model/botPanel";
 import type { BotPanelEntry, BotPanelIntent } from "../model/panels";
@@ -730,9 +731,11 @@ export default function BotPanel(props: BotPanelPorts) {
           backLabel={section() === "info" ? t("common.back") : t("bot.settings.backHome")}
           onBack={back}
           title={
-            section() === "info"
-              ? t("bot.settings.title")
-              : (props.bot.bot()?.name ?? t("bot.loading"))
+            section() === "activity"
+              ? undefined
+              : section() === "info"
+                ? t("bot.settings.title")
+                : (props.bot.bot()?.name ?? t("bot.loading"))
           }
           actions={
             <Show when={section() === "info" && moreItems().length > 0}>
@@ -746,7 +749,24 @@ export default function BotPanel(props: BotPanelPorts) {
               </div>
             </Show>
           }
-        />
+        >
+          {section() === "activity" ? (
+            <h1 class="bot-panel__activity-title">
+              <BotAvatar
+                name={props.bot.bot()?.name ?? t("bot.loading")}
+                picture={props.bot.bot()?.picture ?? null}
+                size="sm"
+                showDot={false}
+                class="bot-panel__activity-avatar"
+              />
+              <span class="bot-panel__activity-name">
+                {props.bot.bot()?.name ?? t("bot.loading")}
+              </span>
+              <Icon name="chevron-right" size="sm" class="bot-panel__activity-sep" />
+              <span class="bot-panel__activity-page">{t("bot.tab.activity")}</span>
+            </h1>
+          ) : undefined}
+        </PageHeader>
       </Show>
 
       <Show when={props.bot.error()}>

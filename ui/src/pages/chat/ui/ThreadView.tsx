@@ -1046,24 +1046,24 @@ export default function ThreadView(props: ThreadViewProps) {
   // This Thread's queued main Run, if any. The Group projection names it;
   // run_show gives its place, whether the Bot is busy in other Conversations,
   // and whether this reader is the Run's actor (the authority to cancel it).
+  // Prefer the viewer's own queued Run (run_show only reads the actor's Runs),
+  // then one the projection marks stoppable, then the first match.
   const [threadQueueInfo, setThreadQueueInfo] = createSignal<{
     run: string;
     progress: RunProgress;
     bot: string | null;
   } | null>(null);
   let threadQueueGeneration = 0;
-  const threadQueuedRun = createMemo(() => {
-    const active = props.group.active_runs ?? [];
-    return (
-      active.find((summary) => summary.thread_id === props.thread && summary.status === "queued")
-        ?.run ?? null
+  const threadQueuedSummary = createMemo(() => {
+    const queued = (props.group.active_runs ?? []).filter(
+      (summary) => summary.thread_id === props.thread && summary.status === "queued",
     );
-  });
-  const threadQueuedBot = createMemo(() => {
-    const active = props.group.active_runs ?? [];
+    const owned = ownedThreadRuns();
     return (
-      active.find((summary) => summary.thread_id === props.thread && summary.status === "queued")
-        ?.bot ?? null
+      queued.find((summary) => owned.has(summary.run)) ??
+      queued.find((summary) => summary.can_stop === true) ??
+      queued[0] ??
+      null
     );
   });
   let queueThreadKey: string | null = null;
@@ -1081,7 +1081,7 @@ export default function ThreadView(props: ThreadViewProps) {
     },
   );
   createEffect(
-    () => threadQueuedRun(),
+    () => threadQueuedSummary()?.run ?? null,
     (run) => {
       const generation = ++threadQueueGeneration;
       if (run === null) {
@@ -1121,18 +1121,16 @@ export default function ThreadView(props: ThreadViewProps) {
     threadQueueGeneration += 1;
   });
   const threadQueue = (): RunProgress | null => {
-    const queued = threadQueuedRun();
+    const summary = threadQueuedSummary();
     const info = threadQueueInfo();
-    if (queued === null) return null;
-    return info !== null && info.run === queued ? info.progress : null;
+    if (summary === null) return null;
+    return info !== null && info.run === summary.run ? info.progress : null;
   };
   const queueBot = () => {
-    const queued = threadQueuedRun();
+    const summary = threadQueuedSummary();
     const info = threadQueueInfo();
-    if (queued === null || info === null || info.run !== queued) return null;
-    const bot = view.team
-      .bots()
-      ?.find((candidate) => candidate.id === (info.bot ?? threadQueuedBot()));
+    if (summary === null || info === null || info.run !== summary.run) return null;
+    const bot = view.team.bots()?.find((candidate) => candidate.id === (info.bot ?? summary.bot));
     return bot ? { id: bot.id, name: bot.name } : null;
   };
   const queueActiveWork = createActiveWorkController({
@@ -2503,6 +2501,13 @@ export default function ThreadView(props: ThreadViewProps) {
           <Show when={mobile()}>
             <TimelineReturns timeline={timeline} mobile />
           </Show>
+          <Show when={props.group.archived !== true && !isArchived()}>
+            <DeferredWakeBar
+              chatId={props.group.id}
+              threadId={props.thread}
+              commands={view.workspace.commands}
+            />
+          </Show>
           <Show
             when={
               props.group.archived !== true && canPostGroup(props.group, view.workspace.account())
@@ -2512,11 +2517,6 @@ export default function ThreadView(props: ThreadViewProps) {
               class={`thread-view__composer${questionWait() ? " thread-view__composer--hidden" : ""}`}
               inert={questionWait()}
             >
-              <DeferredWakeBar
-                chatId={props.group.id}
-                threadId={props.thread}
-                commands={view.workspace.commands}
-              />
               <Composer
                 identity={identity}
                 status={status}

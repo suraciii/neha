@@ -15,7 +15,16 @@ import type {
 } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { space, stdioServer } from "@/test/fakeSpace";
-import { button, desktop, element, maybeButton, mobile, useView, type View } from "@/test/view";
+import {
+  button,
+  desktop,
+  element,
+  maybeButton,
+  mobile,
+  setViewWidth,
+  useView,
+  type View,
+} from "@/test/view";
 import PackageDetailView, { type PackageDetailViewProps } from "./PackageDetailView";
 
 useView();
@@ -282,6 +291,8 @@ describe("PackageDetailView", () => {
       onInstall: vi.fn(),
     });
     const safety = element(preview.view, "[data-preview-safety]");
+    expect(safety.classList.contains("facts")).toBe(true);
+    expect(safety.parentElement?.classList.contains("package-detail")).toBe(true);
     expect(safety.textContent).toContain("https://github.com/example/reports");
     expect(safety.textContent).toContain("a".repeat(64));
     expect(preview.view.container.querySelector('[data-group="contents"]')).toBeNull();
@@ -635,6 +646,83 @@ describe("PackageDetailView", () => {
     expect(
       wideFeatures.compareDocumentPosition(wideConnections) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+
+  it("keeps the connection form mounted and ordered across the narrow breakpoint", async () => {
+    const githubPackage: PluginView = {
+      ...page,
+      plugin: "g-github",
+      name: "github",
+      source: "builtin://official",
+      servers: [
+        {
+          server: "github-mcp",
+          name: "github-mcp",
+          transport: "streamable-http",
+          url: "https://api.githubcopilot.com/mcp/",
+          command: null,
+        },
+      ],
+      skills: [{ skill: "k-github", name: "github", description: "Work with GitHub." }],
+      skipped: [],
+    };
+    const githubServer: McpServer = {
+      ...server,
+      server: "github-mcp",
+      name: "github-mcp",
+      url: "https://api.githubcopilot.com/mcp/",
+      plugin: "g-github",
+      reason: "auth_required",
+    };
+    const onOAuthInfo = vi.fn(async () => ({
+      server: "github-mcp",
+      url: "https://api.githubcopilot.com/mcp/",
+      issuer: "https://github.com/login/oauth",
+      redirect_uri: "http://localhost:7337/api/mcp/oauth/callback",
+      registration_supported: false,
+      scopes_supported: [],
+      sign_in_ready: false,
+      reason: "client_required" as const,
+    }));
+    desktop();
+    const { view } = renderPage({
+      package: githubPackage,
+      servers: [githubServer],
+      members: 2,
+      scope: "user",
+      onOAuthInfo,
+    });
+    await waitFor(() => expect(view.queryByLabelText(t("integrations.token"))).toBeTruthy());
+    const connections = element(view, '[data-group="connections"]');
+    const features = element(view, '[data-group="features"]');
+    expect(
+      features.compareDocumentPosition(connections) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    const input = element<HTMLInputElement>(view, 'input[name="connection_token_github-mcp"]');
+    flush(() => fireEvent.input(input, { target: { value: "ghp_kept" } }));
+    expect(input.value).toBe("ghp_kept");
+    expect(onOAuthInfo).toHaveBeenCalledTimes(1);
+
+    flush(() => setViewWidth(899));
+    expect(element(view, '[data-group="connections"]')).toBe(connections);
+    expect(element(view, '[data-group="features"]')).toBe(features);
+    expect(
+      connections.compareDocumentPosition(features) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(element<HTMLInputElement>(view, 'input[name="connection_token_github-mcp"]')).toBe(
+      input,
+    );
+    expect(input.value).toBe("ghp_kept");
+    expect(onOAuthInfo).toHaveBeenCalledTimes(1);
+
+    flush(() => setViewWidth(1440));
+    expect(element(view, '[data-group="connections"]')).toBe(connections);
+    expect(element(view, '[data-group="features"]')).toBe(features);
+    expect(
+      features.compareDocumentPosition(connections) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(input.value).toBe("ghp_kept");
+    expect(onOAuthInfo).toHaveBeenCalledTimes(1);
   });
 
   it("localizes official copy but keeps another source's copy", () => {

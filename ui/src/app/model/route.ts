@@ -49,6 +49,7 @@ import {
   type BoundedHistoryBackHandle,
   type ChatOverlay,
   currentHistoryOverlay,
+  dismissHistoryOverlay,
   type HistoryNavOrigin,
   readChatOverlay,
   readHistoryNavOrigin,
@@ -472,6 +473,21 @@ export function createRoute(deps: RouteDeps) {
     clearStrayPage();
     anchorCurrentStep();
     pushJump(next, options);
+    dismissOverlayAfterJump(next, options);
+  }
+  // A contextual jump into a Chat with no overlay leaves any overlay the Chat
+  // was showing behind. The new history step is bare, so the live overlay must
+  // close with it instead of outliving the step it belonged to.
+  function dismissOverlayAfterJump(next: Screen, options: JumpOptions): void {
+    if (
+      !options.overlay &&
+      next.view === "chats" &&
+      !next.settings &&
+      !next.search &&
+      next.chat !== null
+    ) {
+      dismissHistoryOverlay(next.chat);
+    }
   }
   // Consuming jump (Search, waiting sheet): replace the transient surface's
   // step only when it actually owns the current entry; a wide window's
@@ -487,10 +503,12 @@ export function createRoute(deps: RouteDeps) {
         }),
         "",
       );
+      dismissOverlayAfterJump(next, options);
       return;
     }
     anchorCurrentStep();
     pushJump(next, options);
+    dismissOverlayAfterJump(next, options);
   }
   function replaceHistoryPreservingExtras(next: Screen): void {
     history.replaceState(withExtras(next, preservedExtrasFor(next.chat)), "");
@@ -621,21 +639,13 @@ export function createRoute(deps: RouteDeps) {
     options: {
       replace?: boolean;
       focus?: BoardFocus | null;
+      jump?: boolean;
     } = {},
   ) {
     noteNavigation();
     const source = view();
     if (source !== "board") {
       boardReturnView = source === "all-tasks" ? "all-tasks" : "chats";
-    }
-    if (chat().pageBotId() !== null) chat().closeBotPage();
-    setBoard(id);
-    setBoardReveal(null);
-    if (options.focus === undefined || options.focus === null) {
-      setBoardFocus(null);
-    } else {
-      boardFocusRequests += 1;
-      setBoardFocus({ ...options.focus, request: boardFocusRequests });
     }
     const next: Screen = {
       chat: openId(),
@@ -647,11 +657,24 @@ export function createRoute(deps: RouteDeps) {
       bot: null,
       board: id,
     };
+    // A contextual jump anchors the docked Page or Thread the reader leaves
+    // before any signal changes, so Back restores that surface.
+    const jump = options.replace !== true && options.jump === true;
+    if (jump) navigateJump(next);
+    if (chat().pageBotId() !== null) chat().closeBotPage();
+    setBoard(id);
+    setBoardReveal(null);
+    if (options.focus === undefined || options.focus === null) {
+      setBoardFocus(null);
+    } else {
+      boardFocusRequests += 1;
+      setBoardFocus({ ...options.focus, request: boardFocusRequests });
+    }
     // A search result takes Search's step instead of stacking one over it, so
     // Back never reopens a blank search. The caller only asks for a replace
     // when the transient surface actually owns the current entry.
     if (options.replace === true) writeHistory(next, { replace: true });
-    else remember(next);
+    else if (!jump) remember(next);
     showView("board");
   }
 
@@ -1199,7 +1222,11 @@ export function createRoute(deps: RouteDeps) {
     noteNavigation();
     if (!searchOpen()) return;
     if (isMobile() && onPhoneStep()) {
-      history.back();
+      backWithFallback(() => {
+        setSearchOpen(false);
+        const next: Screen = { ...screen(), search: false };
+        writeHistory(next, { replace: true });
+      });
       return;
     }
     setSearchOpen(false);
@@ -1243,9 +1270,9 @@ export function createRoute(deps: RouteDeps) {
   function leaveSearchForBoard(board: string, focus?: BoardFocus | null) {
     noteNavigation();
     searchReturnFocus = null;
-    if (view() === "bots") deps.chat().closeBotPage();
     setSearchOpen(false);
-    openBoard(board, { replace: searchOwnsStep(), focus: focus ?? null });
+    const ownsStep = searchOwnsStep();
+    openBoard(board, { replace: ownsStep, focus: focus ?? null, jump: !ownsStep });
   }
 
   // Opens a Page whose own Chat, Group, and Board are all gone in the shell's
@@ -1491,8 +1518,15 @@ export function createRoute(deps: RouteDeps) {
     if (view() !== "bot-overview") return;
     clearStrayPage();
     returnFocus = focus;
-    if (onPhoneStep()) history.back();
-    else setView("chats");
+    if (onPhoneStep()) {
+      backWithFallback(() => {
+        const next: Screen = { ...screen(), view: "chats", bot: null };
+        writeHistory(next, { replace: true });
+        setView("chats");
+      });
+      return;
+    }
+    setView("chats");
   }
 
   // Settings can be opened from either the overview or the Chat's own gear.
@@ -1509,7 +1543,13 @@ export function createRoute(deps: RouteDeps) {
     // A phone's system Back leaves the panel the same way the panel's Back does.
     if (onPhoneStep()) {
       chat().invalidateBotReads();
-      history.back();
+      backWithFallback(() => {
+        const target = returnToOverview ? "bot-overview" : "chats";
+        const next: Screen = { ...screen(), view: target, bot: null };
+        writeHistory(next, { replace: true });
+        setView(target);
+        chat().closeBotPage();
+      });
       return;
     }
     setView(returnToOverview ? "bot-overview" : "chats");

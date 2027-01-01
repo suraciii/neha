@@ -102,10 +102,7 @@ function ordinaryBot(): void {
 function usageGroups(view: View) {
   return Array.from(view.baseElement.querySelectorAll<HTMLElement>(".bot-usage__group")).map(
     (group) => ({
-      title:
-        group.querySelector(".bot-usage__summary span")?.textContent ??
-        group.querySelector("h3")?.textContent ??
-        "",
+      title: group.querySelector(".bot-usage__name")?.textContent ?? "",
       values: Array.from(group.querySelectorAll(".usage-counts dd")).map(
         (value) => value.textContent ?? "",
       ),
@@ -192,8 +189,10 @@ describe("the Bot details panel", () => {
     expect(view.container.querySelector(".bot-usage")).toBeNull();
     await openBotTab(view, "activity");
     expect(element(view, ".bot-usage")).toBeTruthy();
+    expect(view.getByRole("heading", { level: 1, name: /Scout.*Activity/ })).toBeTruthy();
     await openBotTab(view, "info");
     expect(element(view, "[data-bot-home]")).toBeTruthy();
+    expect(view.getByRole("heading", { level: 1, name: "Bot settings" })).toBeTruthy();
     expect(view.container.querySelector(".bot-usage")).toBeNull();
   });
 
@@ -260,9 +259,14 @@ describe("the Bot details panel", () => {
     await waitFor(() => expect(panelText(view, "Current work")).toContain("Working"));
     expect(panelText(view, "Current work")).toContain("2 of 5 done");
     expect(panelText(view, "Current work")).toContain("Workstation");
-    expect(panelText(view, "Plan")).toContain("Line 3");
-    expect(panelText(view, "Plan")).toContain("In progress");
-    expect(panelText(view, "Plan")).toContain("Done");
+    const planRow = view.getByRole("button", { name: /Plan.*2 of 5 done/ });
+    expect(planRow.getAttribute("aria-expanded")).toBe("false");
+    expect(view.queryByText("Line 3")).toBeNull();
+    flush(() => fireEvent.click(planRow));
+    expect(planRow.getAttribute("aria-expanded")).toBe("true");
+    expect(view.getByText("Line 3")).toBeTruthy();
+    expect(view.getByText("In progress")).toBeTruthy();
+    expect(view.getAllByText("Done")).toHaveLength(2);
 
     // A failed Run says why it failed.
     record("neha.run.finished", { chat: "h1", run: "r1", status: "failed", error: "it broke" });
@@ -288,36 +292,56 @@ describe("the Bot details panel", () => {
     const view = await openChat();
     await openBotPanel(view);
     await openBotTab(view, "activity");
-    expect(panelText(view, "Usage")).toContain("Coverage since Jan 1, 2026, 09:30");
+    const usageSection = view.getByRole("region", { name: "Usage" });
+    expect(usageSection.textContent).toContain("Usage");
+    expect(usageSection.textContent).toContain("Tokens");
+    expect(usageSection.textContent).toContain("Since Jan 1, 2026");
+    expect(usageSection.textContent).not.toContain("09:30");
+    expect(usageSection.querySelector("time")?.getAttribute("aria-label")).toBe(
+      "Coverage since Jan 1, 2026, 09:30",
+    );
     expect(usageGroups(view)).toEqual([
-      {
-        title: "All retained Runs",
-        values: ["12,345 tokens", "2,000 tokens", "0 tokens", "400 tokens", "0 tokens"],
-      },
-      {
-        title: "Last 7 days",
-        values: [],
-      },
-      {
-        title: "Last 30 days",
-        values: ["0 tokens", "0 tokens", "300,000 tokens", "0 tokens", "1 token"],
-      },
+      { title: "All retained Runs", values: [] },
+      { title: "Last 7 days", values: [] },
+      { title: "Last 30 days", values: [] },
     ]);
-    expect(element(view, "#bot-usage-last_7_days .bot-usage__summary").textContent).toContain(
-      "0 tokens",
+    const summaryOf = (name: string) => {
+      const summary = view.getByText(name).closest("summary");
+      if (!summary) throw new Error(`no ${name} summary`);
+      return summary;
+    };
+    expect(summaryOf("All retained Runs").getAttribute("aria-label")).toBe(
+      "All retained Runs · 14,745 tokens",
+    );
+    expect(summaryOf("Last 7 days").getAttribute("aria-label")).toBe("Last 7 days · 0 tokens");
+    expect(summaryOf("Last 30 days").getAttribute("aria-label")).toBe(
+      "Last 30 days · 300,000 tokens",
     );
 
+    flush(() => fireEvent.click(summaryOf("All retained Runs")));
+    expect(usageSection.textContent).toContain("Since Jan 1, 2026, 09:30");
+    expect(usageGroups(view)[0]?.values).toEqual(["12.3K", "2K", "0", "400", "0"]);
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: "All retained Runs · Show exact counts" })),
+    );
+    expect(usageGroups(view)[0]?.values).toEqual(["12,345", "2,000", "0", "400", "0"]);
+    expect(usageSection.textContent).toContain("Total 14,745");
+    expect(
+      view.getByRole("button", {
+        name: "All retained Runs · Hide exact counts · 14,745 tokens",
+      }),
+    ).toBeTruthy();
+
     flush(() => setLocale("zh-CN"));
-    expect(element(view, ".bot-usage h2").textContent).toBe("用量");
-    expect(element(view, ".bot-usage").textContent).toContain("覆盖范围自 2026 年 1 月 1 日 09:30");
+    expect(view.getByRole("region", { name: "用量" })).toBeTruthy();
+    expect(element(view, ".bot-usage h2").textContent).toContain("用量");
+    expect(element(view, ".bot-usage").textContent).toContain("自 2026-01-01 09:30");
     expect(usageGroups(view).map((group) => group.title)).toEqual([
       "所有保留的运行",
       "近 7 天",
       "近 30 天",
     ]);
-    expect(element(view, "#bot-usage-last_7_days .bot-usage__summary").textContent).toContain(
-      "0 个 Token",
-    );
+    expect(summaryOf("近 7 天").getAttribute("aria-label")).toBe("近 7 天 · 0 个 Token");
   });
 
   it("shows an empty Usage state when the Bot has no retained Run", async () => {
@@ -329,32 +353,33 @@ describe("the Bot details panel", () => {
     expect(view.baseElement.querySelector(".bot-usage .usage-counts")).toBeNull();
   });
 
-  it("collapses zero Usage groups and expands their five counters on press", async () => {
+  it("expands zero Usage groups to their five counters on press", async () => {
     space.bot.usage = botUsageOf({ since: new Date(2026, 0, 1, 9, 30).toISOString() });
     const view = await openChat();
     await openBotPanel(view);
     await openBotTab(view, "activity");
-    expect(panelText(view, "Usage")).toContain("Coverage since Jan 1, 2026, 09:30");
-    const groups = view.baseElement.querySelectorAll<HTMLElement>(".bot-usage__group");
-    expect(groups).toHaveLength(3);
-    expect(view.baseElement.querySelector(".bot-usage .usage-counts")).toBeNull();
-    for (const group of groups) {
-      const summary = group.querySelector<HTMLButtonElement>(".bot-usage__summary");
+    expect(view.getByRole("region", { name: "Usage" }).textContent).toContain("Since Jan 1, 2026");
+    const summaries = [
+      view.getByText("All retained Runs").closest("summary"),
+      view.getByText("Last 7 days").closest("summary"),
+      view.getByText("Last 30 days").closest("summary"),
+    ];
+    for (const summary of summaries) {
+      expect(summary?.getAttribute("aria-label")).toMatch(/· 0 tokens$/);
       expect(summary?.getAttribute("aria-expanded")).toBe("false");
-      expect(summary?.textContent).toContain("0 tokens");
     }
+    expect(view.queryByText("Uncached input")).toBeNull();
+    flush(() => fireEvent.click(summaries[0]!));
+    expect(summaries[0]?.getAttribute("aria-expanded")).toBe("true");
+    const counts = view.getByText("Uncached input").closest("dl");
+    if (!counts) throw new Error("no zero Usage counts");
+    expect(within(counts).getAllByText("0")).toHaveLength(5);
+    expect(view.getByText("Incl. reasoning")).toBeTruthy();
+    expect(view.queryByRole("button", { name: /exact counts/ })).toBeNull();
 
-    const firstGroup = groups[0];
-    if (!firstGroup) throw new Error("no zero Usage group");
-    const summary = firstGroup.querySelector<HTMLButtonElement>(".bot-usage__summary");
-    if (!summary) throw new Error("no zero Usage summary");
-    flush(() => fireEvent.click(summary));
-    expect(summary.getAttribute("aria-expanded")).toBe("true");
-    expect(firstGroup.querySelectorAll(".usage-counts__row")).toHaveLength(5);
-
-    flush(() => fireEvent.click(summary));
-    expect(summary.getAttribute("aria-expanded")).toBe("false");
-    expect(firstGroup.querySelector(".usage-counts")).toBeNull();
+    flush(() => fireEvent.click(summaries[0]!));
+    expect(summaries[0]?.getAttribute("aria-expanded")).toBe("false");
+    expect(view.queryByText("Uncached input")).toBeNull();
   });
 
   it("names the Bot and puts the enabled tools on their own page", async () => {

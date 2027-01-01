@@ -220,13 +220,14 @@ pub(crate) async fn run_stop(
     match status {
         // A retried or repeated stop answers the same way: the run is stopped.
         // If a queued Run was already yielded to the background just before the
-        // User clicked Stop, still drop that Conversation's deferred wake so
-        // the Computer leaves the queue instead of waking later.
+        // User clicked Stop, still drop that Run's own deferred wake so the
+        // Computer leaves the queue instead of waking later, without touching
+        // a live predecessor's wake in the same Conversation.
         RunStatus::Cancelled => {
             if target.subagent.is_none()
                 && let Some(worker) = context.computers.worker.map(AsRef::as_ref)
             {
-                worker.clear_deferred_wake_for_conversation(target.chat, target.bot, target.thread);
+                worker.clear_deferred_wake_for_run(run);
             }
             context
                 .core
@@ -317,9 +318,7 @@ pub(crate) async fn run_stop(
             // must not resume work the User cancelled. Stopping a single
             // Subagent leaves the parent Conversation's background queue seat
             // intact.
-            if active.subagent.is_none()
-                && let Some(worker) = context.computers.worker.map(AsRef::as_ref)
-            {
+            if active.subagent.is_none() {
                 let (thread, other_main_active) = {
                     let state = context
                         .core
@@ -341,7 +340,19 @@ pub(crate) async fn run_stop(
                         });
                     (thread, other_main_active)
                 };
-                if !other_main_active {
+                if status != RunStatus::Queued {
+                    crate::commands::deferred_wake::cancel_for_origin_run_core(
+                        context.core,
+                        active.bot,
+                        active.chat,
+                        thread,
+                        active.id,
+                    )
+                    .await;
+                }
+                if !other_main_active
+                    && let Some(worker) = context.computers.worker.map(AsRef::as_ref)
+                {
                     worker.clear_deferred_wake_for_conversation(active.chat, active.bot, thread);
                 }
             }
@@ -542,8 +553,6 @@ pub(crate) fn hot_is_newer(sql_seq: Seq, sql_status: RunStatus, hot: &RunView) -
 
 struct StopTarget {
     bot: Id,
-    chat: Id,
-    thread: Option<Id>,
     subagent: Option<Id>,
     /// The Run works a live Board Task Thread, so Board stop authority applies.
     board: bool,
@@ -603,8 +612,6 @@ async fn stop_target(
         return Ok((
             StopTarget {
                 bot: target.bot,
-                chat: target.chat,
-                thread: state.run_thread_id(target),
                 subagent: target.subagent,
                 board,
                 active: (load_active_body && target.status.is_active()).then(|| target.clone()),
@@ -640,8 +647,6 @@ async fn stop_target(
         return Ok((
             StopTarget {
                 bot: projected.bot,
-                chat: projected.chat,
-                thread: projected.thread,
                 subagent: projected.subagent,
                 board,
                 active: None,
@@ -813,7 +818,7 @@ pub(super) async fn queue_state(
     context: &RunsEnv<'_>,
     run: &RunView,
 ) -> Result<(Option<u32>, Option<bool>), ApiError> {
-    if run.status != RunStatus::Queued {
+    if run.status != RunStatus::Queued || run.subagent.is_some() {
         return Ok((None, None));
     }
     let position = context
@@ -829,7 +834,6 @@ pub(super) async fn queue_state(
         .await
         .map_err(store_error)?;
     let busy_elsewhere = position == 1
-        && run.subagent.is_none()
         && context
             .core
             .runs
@@ -2011,5 +2015,216 @@ mod tests {
             !worker.has_deferred_wakes(computer) && !worker.has_background_wake(computer),
             "idempotent Stop on a cancelled main Run must clear its background wake"
         );
+    }
+
+    async fn insert_deferred_wake_for(
+        space: &crate::commands::fixtures::TestSpace,
+        bot: Id,
+        chat: Id,
+        acting: Id,
+        origin_run: Id,
+    ) {
+        use neha_record::store::deferred_wake::{DeferredWakeRow, DeferredWakeStatus};
+
+        let now = space.plane.expiry.clock().now();
+        space
+            .plane
+            .store
+            .deferred_wakes()
+            .upsert_deferred_wake(DeferredWakeRow {
+                bot_id: bot,
+                chat_id: chat,
+                thread_id: None,
+                acting_user_id: acting,
+                origin_run_id: origin_run,
+                origin_message_id: Id::new(),
+                origin_automation_id: None,
+                origin_attended: true,
+                externally_tainted: false,
+                reason: "check later".to_owned(),
+                due_at: Some(
+                    neha::time::Timestamp::from_microseconds(now.as_microseconds() + 600_000_000)
+                        .unwrap(),
+                ),
+                consecutive_wakes: 0,
+                status: DeferredWakeStatus::Pending,
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn stopping_a_running_run_cancels_its_own_deferred_wake() {
+        let (space, owner, _computer, bot, chat, runs) =
+            deferred_wake_fixture("stop-cancels-own-wake", &[("main", RunStatus::Running)]).await;
+        let run = runs[0];
+        insert_deferred_wake_for(&space, bot, chat, owner, run).await;
+        let mut changes = space.plane.deferred_wake_changes();
+        let account = crate::identity::Account {
+            id: owner,
+            ..crate::commands::fixtures::account(true)
+        };
+        let outcome = run_stop(
+            &space.context().runs_env(),
+            &account,
+            Id::new(),
+            format!("stop:{run}"),
+            run,
+        )
+        .await
+        .expect("stopping the running Run succeeds");
+        assert_eq!(outcome.result["status"], json!("cancelled"));
+        assert!(
+            space
+                .plane
+                .store
+                .deferred_wakes()
+                .deferred_wake(bot, chat, None)
+                .await
+                .unwrap()
+                .is_none(),
+            "the stopped Run's deferred wake is cancelled"
+        );
+        assert_eq!(
+            changes
+                .try_recv()
+                .expect("a deferred wake change broadcast"),
+            (chat, None)
+        );
+    }
+
+    #[tokio::test]
+    async fn stopping_a_running_run_keeps_an_earlier_runs_deferred_wake() {
+        use neha_record::store::deferred_wake::DeferredWakeStatus;
+
+        let (space, owner, _computer, bot, chat, runs) = deferred_wake_fixture(
+            "stop-keeps-earlier-wake",
+            &[
+                ("predecessor", RunStatus::Running),
+                ("successor", RunStatus::Running),
+            ],
+        )
+        .await;
+        let (predecessor, successor) = (runs[0], runs[1]);
+        insert_deferred_wake_for(&space, bot, chat, owner, predecessor).await;
+        let account = crate::identity::Account {
+            id: owner,
+            ..crate::commands::fixtures::account(true)
+        };
+        let outcome = run_stop(
+            &space.context().runs_env(),
+            &account,
+            Id::new(),
+            format!("stop:{successor}"),
+            successor,
+        )
+        .await
+        .expect("stopping the successor Run succeeds");
+        assert_eq!(outcome.result["status"], json!("cancelled"));
+        let row = space
+            .plane
+            .store
+            .deferred_wakes()
+            .deferred_wake(bot, chat, None)
+            .await
+            .unwrap()
+            .expect("the earlier Run's deferred wake survives");
+        assert_eq!(row.origin_run_id, predecessor);
+        assert_eq!(row.status, DeferredWakeStatus::Pending);
+    }
+
+    /// A repeated Stop on an already-cancelled main Run clears only the wake
+    /// that Run itself yielded, never a live predecessor's wake.
+    #[tokio::test]
+    async fn repeated_stop_of_a_cancelled_run_only_clears_its_own_deferred_wake() {
+        use neha::record::{Author, EventDraft, EventKind};
+
+        let (space, owner, computer, bot, chat, runs) = deferred_wake_fixture(
+            "repeated-cancelled-stop-wake",
+            &[
+                ("predecessor", RunStatus::Running),
+                ("cancelled", RunStatus::Running),
+            ],
+        )
+        .await;
+        let (predecessor, cancelled) = (runs[0], runs[1]);
+        space
+            .record(
+                Id::new(),
+                "cancel-successor",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": cancelled, "status": "cancelled"}),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
+            "http://127.0.0.1:9",
+            "secret",
+            false,
+            std::time::Duration::from_secs(1),
+        ))
+        .unwrap();
+        worker.set_background_wake_for_test(
+            computer,
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
+        );
+        worker.set_deferred_wake_for_test(deferred_wake_for(computer, chat, bot, owner, cancelled));
+        worker.set_deferred_wake_for_test(deferred_wake_for(
+            computer,
+            chat,
+            bot,
+            owner,
+            predecessor,
+        ));
+        let account = crate::identity::Account {
+            id: owner,
+            ..crate::commands::fixtures::account(true)
+        };
+        assert_eq!(
+            worker.yielded_run_for_conversation(chat, bot, None),
+            Some(cancelled)
+        );
+
+        for attempt in 0..2 {
+            let outcome = run_stop(
+                &space.context_with_worker(&worker).runs_env(),
+                &account,
+                Id::new(),
+                format!("repeat-stop:{attempt}"),
+                cancelled,
+            )
+            .await
+            .expect("stopping the already-cancelled main run succeeds");
+            assert_eq!(outcome.result["status"], json!("cancelled"));
+            assert_eq!(
+                worker.yielded_run_for_conversation(chat, bot, None),
+                Some(predecessor),
+                "a repeated Stop must leave the live predecessor's wake intact"
+            );
+            assert!(
+                worker.has_deferred_wakes(computer) && worker.has_background_wake(computer),
+                "the live predecessor's wake and background seat stay"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn queue_state_leaves_a_queued_subagent_out_of_the_main_lane() {
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let mut run = crate::commands::fixtures::run_view(None);
+        run.status = RunStatus::Queued;
+        run.subagent = Some(Id::new());
+        let state = queue_state(&space.context().runs_env(), &run)
+            .await
+            .expect("queue state of a queued subagent");
+        assert_eq!(state, (None, None));
     }
 }

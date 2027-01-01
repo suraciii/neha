@@ -1082,4 +1082,91 @@
       padding-bottom: var(--sp-3);
     }
   }
+
+  /* The Activity page names the Bot it belongs to: its picture, name, and the
+     page, one line under the Back control. Only this page uses the title slot. */
+
+  .bot-panel[data-bot-section="activity"] .bot-panel__head {
+    position: relative;
+    min-height: 64px;
+  }
+
+  .bot-panel[data-bot-section="activity"] .bot-panel__head::after {
+    content: "";
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    height: 1px;
+    background: var(--line);
+  }
+
+  .bot-panel[data-bot-section="activity"] .bot-panel__head .page__head-inner {
+    display: flex;
+    justify-content: flex-start;
+    gap: var(--sp-1);
+  }
+
+  .bot-panel[data-bot-section="activity"] .bot-panel__back {
+    width: max(var(--h-ctl-lg), calc(var(--sp-8) + var(--sp-1)));
+    height: max(var(--h-ctl-lg), calc(var(--sp-8) + var(--sp-1)));
+    margin-inline-start: calc(-1 * var(--sp-3));
+    border-color: transparent;
+    border-radius: var(--r-pill);
+    background: transparent;
+    color: var(--ink-2);
+  }
+
+  .bot-panel[data-bot-section="activity"] .bot-panel__back:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .bot-panel[data-bot-section="activity"] .bot-panel__head .page__titles {
+    flex: 1;
+    max-width: none;
+    text-align: start;
+  }
+
+  .bot-panel[data-bot-section="activity"] .bot-panel__head .page__titles h1 {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    font-size: var(--text-lg);
+    line-height: var(--lh-base);
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bot-panel__activity-avatar {
+    flex: none;
+  }
+
+  .bot-panel__activity-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bot-panel__activity-sep,
+  .bot-panel__activity-page {
+    flex: none;
+  }
+
+  .bot-panel__activity-sep {
+    color: var(--ink-4);
+  }
+
+  @media (max-width: 900px) {
+    .bot-panel[data-bot-section="activity"] .bot-panel__head {
+      min-height: var(--h-head-page);
+      padding: var(--sp-1) var(--gutter-page);
+    }
+  }
 }

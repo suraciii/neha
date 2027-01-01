@@ -19,6 +19,7 @@ import type {
   TraceText,
   Usage,
 } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import {
   closeShortcutLayer,
@@ -1826,6 +1827,34 @@ describe("RunDetailsView", () => {
     expect(stop.disabled).toBe(false);
     fireEvent.click(stop);
     await waitFor(() => expect(h.view.baseElement.querySelector(".run-details__stop")).toBeNull());
+  });
+
+  it("reloads the Run when Stop answers that it already settled instead of showing an error", async () => {
+    const initial = trace({ run: runItem({ status: "queued" }) });
+    const settled = trace({ run: runItem({ status: "cancelled" }) });
+    let reads = 0;
+    const h = setup(initial, async (name) => {
+      if (name === "run_trace") {
+        reads += 1;
+        return reads === 1 ? initial : settled;
+      }
+      if (name === "run_stop") {
+        throw new ProtocolError(
+          "invalid_argument",
+          "the run already finished; there is nothing to stop",
+        );
+      }
+      throw new Error(`unexpected ${name}`);
+    });
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector(".run-details__stop")).toBeTruthy(),
+    );
+    fireEvent.click(element<HTMLButtonElement>(h.view.baseElement, ".run-details__stop"));
+    await waitFor(() =>
+      expect(element(h.view.baseElement, ".run-details__meta").textContent).toContain("Canceled"),
+    );
+    expect(h.view.baseElement.querySelector(".run-details__stop-error")).toBeNull();
+    expect(traceCalls(h.calls)).toHaveLength(2);
   });
 
   it("leads each call with its human summary and result hint without repeating them", async () => {

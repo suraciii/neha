@@ -59,6 +59,7 @@ import IconButton from "@/shared/ui/IconButton";
 import RunStatusMark, { type RunMarkStatus } from "@/shared/ui/RunStatusMark";
 import { LoadingState } from "@/shared/ui/Spinner";
 import { CodingConversationView } from "@/widgets/background-processes";
+import { runAlreadySettled } from "../model/runRuntime";
 import RunDetailSheet, {
   type DetailTarget,
   type ProcessConversationTarget,
@@ -703,8 +704,13 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
       setTrace((current) =>
         current ? { ...current, run: { ...current.run, status: answer.status } } : current,
       );
-    } catch {
-      if (gen === generation) setStopError(true);
+    } catch (reason) {
+      if (gen !== generation) return;
+      if (runAlreadySettled(reason)) {
+        void loadInitial(run, props.focusAction?.trim() || null);
+        return;
+      }
+      setStopError(true);
     } finally {
       if (gen === generation) setStopping(false);
     }

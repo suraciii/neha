@@ -7,7 +7,7 @@ use crate::ports::BotLinksPort;
 use crate::run::execute::UnavailableMcp;
 #[cfg(any(test, feature = "test-support"))]
 use crate::run::lifecycle::PendingRun;
-use neha_record::state::State;
+use neha_record::state::{RunView, State};
 use neha_record::store::read::HistoryWindowRequest;
 
 use super::*;
@@ -26,9 +26,15 @@ pub(super) const PREREQUISITE_EVIDENCE_MESSAGES: usize = 200;
 /// The section is the plan the Run carries, oldest line first. The Run freezes
 /// it with the rest of the instruction at start, and only a compaction
 /// rebuilds it; a run with no plan (or one it cleared) adds no section.
+#[cfg(test)]
 pub fn plan_prompt(state: neha_record::state::StateRef<'_>, run: Id) -> Option<String> {
     let state = state.read().ok()?;
-    let plan = &state.runs.get(&run)?.plan;
+    plan_prompt_for_run_view(state.runs.get(&run))
+}
+
+/// The plan section of one caller-resolved request's prompt.
+pub(super) fn plan_prompt_for_run_view(run: Option<&RunView>) -> Option<String> {
+    let plan = &run?.plan;
     if plan.is_empty() {
         return None;
     }
@@ -239,6 +245,7 @@ pub const SOFT_HANDOFF_WARN_HOP: u8 = 3;
 /// Runs in one Conversation then share a byte-identical prompt prefix. The
 /// notice is only present when a handoff revisits a Bot or nears the soft
 /// limit, so an ordinary trigger keeps its old bytes.
+#[cfg(test)]
 pub fn run_trigger_prompt(
     state: &State,
     run: Id,
@@ -246,8 +253,25 @@ pub fn run_trigger_prompt(
     source_handoff: Option<&Handoff>,
     current_bot: Id,
 ) -> Option<String> {
+    run_trigger_prompt_for_run_view(
+        state,
+        state.runs.get(&run),
+        prerequisite_evidence,
+        source_handoff,
+        current_bot,
+    )
+}
+
+/// The trigger input a caller-resolved Run's first User Message carries.
+pub(super) fn run_trigger_prompt_for_run_view(
+    state: &State,
+    run: Option<&RunView>,
+    prerequisite_evidence: &HashMap<Id, PrerequisiteEvidence>,
+    source_handoff: Option<&Handoff>,
+    current_bot: Id,
+) -> Option<String> {
     let mut sections = Vec::new();
-    if let Some(instruction) = state.automation_instruction(run) {
+    if let Some(instruction) = run.and_then(|run| run.automation_instruction.as_deref()) {
         sections.push(instruction.to_owned());
     }
     if let Some(needs) = needs_prompt(prerequisite_evidence) {
@@ -557,6 +581,45 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
     locale: Option<&str>,
     capabilities: PromptCapabilities,
 ) -> String {
+    let run_view = state
+        .read()
+        .ok()
+        .and_then(|state| state.runs.get(&run).cloned());
+    prompt_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view(
+        state,
+        bot_name,
+        bot,
+        chat,
+        run_view.as_ref(),
+        acting,
+        skills,
+        mcp_catalog,
+        unavailable_mcps,
+        links,
+        active_memories,
+        locale,
+        capabilities,
+    )
+}
+
+/// Builds the system prompt with a caller-resolved Run view, so an evicted
+/// terminal Run keeps its recorded Computer, Subagent, and plan context.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view(
+    state: neha_record::state::StateRef<'_>,
+    bot_name: &str,
+    bot: Id,
+    chat: Id,
+    run_view: Option<&RunView>,
+    acting: Id,
+    skills: &str,
+    mcp_catalog: &str,
+    unavailable_mcps: &[UnavailableMcp],
+    links: Option<&dyn BotLinksPort>,
+    active_memories: &[neha_record::state::MemoryView],
+    locale: Option<&str>,
+    capabilities: PromptCapabilities,
+) -> String {
     let (
         kind,
         owner,
@@ -570,7 +633,6 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
     ) = state
         .read()
         .map(|state| {
-            let run_view = state.runs.get(&run);
             // The Computer the Run began on decides whether the prompt teaches
             // the Neha CLI at all: an SSH host has none of it.
             let home = run_view
@@ -587,7 +649,7 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
                 home.and_then(|home| state.computers.get(&home))
                     .filter(|computer| computer.kind == "ssh")
                     .and_then(|computer| computer.ssh.clone()),
-                local_computer_prompt(&state, run, bot, links),
+                local_computer_prompt_for_run_view(&state, run_view, bot, links),
                 run_view
                     .and_then(|run_view| {
                         state
@@ -655,7 +717,11 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
                 .replace(TRACKED_WORK_PROMPT, ""),
         );
         prompt.push_str(&tool_language_prompt(locale));
-        if let Some(computers) = multi_computer_prompt(state, run, bot, links) {
+        if let Some(computers) = state
+            .read()
+            .ok()
+            .and_then(|state| multi_computer_prompt_for_run_view(&state, run_view, bot, links))
+        {
             prompt.push_str(&computers);
         }
         if group {
@@ -674,7 +740,10 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
             }
             None => prompt.push_str(&subagent_file_prompt(container_kind)),
         }
-        if state.read().is_ok_and(|state| shares_computer(&state, run)) {
+        if state
+            .read()
+            .is_ok_and(|state| shares_computer_for_run_view(&state, run_view))
+        {
             prompt.push_str(SHARED_FILES_PROMPT);
         }
         if ssh_home.is_none() {
@@ -703,7 +772,7 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
             prompt.push_str("\n\n");
             prompt.push_str(&memory.text_for(false));
         }
-        if let Some(plan) = plan_prompt(state, run) {
+        if let Some(plan) = plan_prompt_for_run_view(run_view) {
             prompt.push_str("\n\n");
             prompt.push_str(&plan);
         }
@@ -749,7 +818,11 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
     if let Some(priority) = ui_tool_priority_prompt(capabilities.screens, ssh_home.is_some()) {
         prompt.push_str(&priority);
     }
-    if let Some(computers) = multi_computer_prompt(state, run, bot, links) {
+    if let Some(computers) = state
+        .read()
+        .ok()
+        .and_then(|state| multi_computer_prompt_for_run_view(&state, run_view, bot, links))
+    {
         prompt.push_str(&computers);
     }
     if let Some(local) = &local_computer {
@@ -779,7 +852,10 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
     if group {
         prompt.push_str(&threaded_context_prompt(container, false));
     }
-    if state.read().is_ok_and(|state| shares_computer(&state, run)) {
+    if state
+        .read()
+        .is_ok_and(|state| shares_computer_for_run_view(&state, run_view))
+    {
         prompt.push_str(SHARED_FILES_PROMPT);
     }
     prompt.push_str(&memory_tool_prompt(
@@ -842,7 +918,7 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
     }
     // The plan is snapshot at Run start with the rest of the instruction; it
     // changes as the run works, so it comes last.
-    if let Some(plan) = plan_prompt(state, run) {
+    if let Some(plan) = plan_prompt_for_run_view(run_view) {
         prompt.push_str("\n\n");
         prompt.push_str(&plan);
     }

@@ -37,7 +37,6 @@
     padding: var(--sp-3);
     max-height: 420px;
     overflow: auto;
-    overscroll-behavior: contain;
     color: var(--ink);
     font-family: var(--font-mono);
     font-size: var(--text-sm);

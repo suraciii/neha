@@ -98,13 +98,15 @@
   }
 
   /* One body owns the page's scrolling: a detail, Manual add, and the install
-   flow all sit inside it, so nothing clips and nothing is full-bleed. */
+   flow all sit inside it, so nothing clips and nothing is full-bleed. A nested
+   scroll box with `overscroll-behavior: contain` swallows touch drags when it
+   has no scroll range of its own, so the modal shell owns that boundary and
+   this scroller leaves its end to chain upward. */
 
   .library-scroll {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    overscroll-behavior: contain;
   }
 
   .library-scroll__column {

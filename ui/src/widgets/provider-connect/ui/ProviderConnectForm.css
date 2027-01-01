@@ -48,7 +48,6 @@
     flex-direction: column;
     max-height: 260px;
     overflow-y: auto;
-    overscroll-behavior: contain;
     border: 1px solid var(--line);
     border-radius: var(--r-md);
     background: var(--raised);
@@ -219,7 +218,6 @@
     gap: var(--sp-2);
     max-height: min(40dvh, 360px);
     overflow-y: auto;
-    overscroll-behavior: contain;
     /* A card's focus ring draws outside its own box. The inset gives it room
        inside the scrolling container, and it never borrows width from the
        dialog: a negative margin here made this grid four pixels wider than the
@@ -322,7 +320,6 @@
     min-height: 0;
     max-height: min(52dvh, 420px);
     overflow-y: auto;
-    overscroll-behavior: contain;
     /* A row's focus ring draws outside its own box, so the scroll container
        keeps a small inline inset for it. Padding never narrows the row: the
        container stays exactly its parent's width, with no negative margin to

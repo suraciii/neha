@@ -3067,4 +3067,32 @@ describe("ChatView queued Run controls", () => {
     fireEvent.click(row);
     expect(onOpenActiveWork).toHaveBeenCalledWith(expect.any(HTMLElement), "b1");
   });
+
+  it("keeps a queued-only main Run from masking background work", async () => {
+    const screen = view({
+      status: "working",
+      busy: true,
+      canStop: true,
+      queuedOnly: true,
+      queue: { status: "queued", position: 1, busyElsewhere: true },
+      activeWork: {
+        bot: "b1",
+        executing_main: 3,
+        max_concurrent_runs_per_bot: 3,
+        queued_main: 4,
+        waiting_main: 1,
+        opaque_busy_count: 0,
+        runs: [],
+      },
+      background: [
+        { subagent: "s1", title: "Research", status: "running", run: "r-bg1", can_stop: false },
+      ],
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('[data-work-tone="running"]')).toBeTruthy(),
+    );
+    const row = element<HTMLElement>(screen.container, '[data-jobline="work"]');
+    expect(row.getAttribute("data-work-tone")).toBe("running");
+    expect(row.textContent).toContain("Working…");
+  });
 });

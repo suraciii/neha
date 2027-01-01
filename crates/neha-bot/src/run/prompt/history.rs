@@ -573,11 +573,15 @@ pub fn history_messages_from_snapshot(
     // stays byte-identical across consecutive Runs in one Conversation. A Run
     // without a recorded trigger Message (Automation) reads the same
     // sections as a final User turn instead.
+    let run = state
+        .runs
+        .get(&snapshot.run)
+        .or_else(|| snapshot.runs.get(&snapshot.run));
     if run_message.is_some()
         && !process_event
-        && let Some(trigger) = run_trigger_prompt(
+        && let Some(trigger) = run_trigger_prompt_for_run_view(
             state,
-            snapshot.run,
+            run,
             prerequisite_evidence,
             source_handoff,
             snapshot.bot,

@@ -28,6 +28,9 @@ export interface HostedSpaceChipProps {
   role: string;
   // Opens this Space's Settings on its Space group.
   onSettings: () => void;
+  // A phone menu catches outside taps on a transparent full-screen backdrop so
+  // the tap closes the menu instead of activating the row underneath.
+  mobile?: boolean;
 }
 
 export default function HostedSpaceChip(props: HostedSpaceChipProps) {
@@ -87,11 +90,28 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
     setError(null);
   }
 
+  // A history step must not leave the portaled menu floating over another view.
+  // Outside touches are owned by the Popover (and, on a phone, its transparent
+  // backdrop), so unrelated chat scrolling or the soft keyboard never closes it.
+  createEffect(
+    () => open(),
+    (shown) => {
+      if (!shown) return;
+      const onRoute = () => closeMenu();
+      window.addEventListener("popstate", onRoute);
+      window.addEventListener("hashchange", onRoute);
+      return () => {
+        window.removeEventListener("popstate", onRoute);
+        window.removeEventListener("hashchange", onRoute);
+      };
+    },
+  );
+
   // The invitation field takes the keyboard when the inline form folds out.
   createEffect(
     () => joining(),
     (shown) => {
-      if (shown) queueMicrotask(() => field?.focus());
+      if (shown) queueMicrotask(() => field?.focus({ preventScroll: true }));
     },
   );
 
@@ -108,7 +128,7 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
     const link = readInvitationLink(draft(), props.yourSpacesUrl);
     if (link === null) {
       setError(t("spaces.join.error", { domain: domain() }));
-      queueMicrotask(() => field?.focus());
+      queueMicrotask(() => field?.focus({ preventScroll: true }));
       return;
     }
     setError(null);
@@ -157,6 +177,7 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
         maxWidth={288}
         label={t("spaces.hosted.menu")}
         class="spacechip__menu"
+        backdrop={props.mobile ? "transparent" : undefined}
         panelRef={(element) => {
           menuPanel = element;
         }}

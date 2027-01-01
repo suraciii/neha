@@ -2141,7 +2141,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                       when={liveActivities().length > 0}
                       fallback={
                         <Show
-                          when={chat.session.canStop() && !dockedWait()}
+                          when={
+                            chat.session.canStop() && !dockedWait() && !chat.session.queuedOnly()
+                          }
                           fallback={
                             <Show
                               when={dockedWait()}

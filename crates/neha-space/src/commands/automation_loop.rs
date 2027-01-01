@@ -921,28 +921,30 @@ async fn cleanup_deferred_wakes_for_event(plane: &Arc<CommandPlane>, event: &Eve
                 serde_json::from_value::<neha::record::RunStarted>(event.data.clone())
                 && started.subagent.is_none()
             {
-                let (hot_thread, is_threaded) = plane
+                let (hot_run, is_threaded) = plane
                     .state
                     .read()
                     .ok()
                     .map(|state| {
                         (
-                            state.runs.get(&started.run).map(|run| run.thread_id),
+                            state
+                                .runs
+                                .get(&started.run)
+                                .map(|run| (run.thread_id, run.quiet)),
                             state.is_threaded_container(started.chat),
                         )
                     })
                     .unwrap_or((None, false));
-                let resolved_thread = match hot_thread {
-                    Some(thread) => Some(thread),
-                    None => plane
-                        .store
-                        .reader()
-                        .run_by_id(started.run)
-                        .await
-                        .ok()
-                        .flatten()
-                        .map(|run| run.thread_id),
+                let (resolved_thread, quiet) = match hot_run {
+                    Some((thread, quiet)) => (Some(thread), quiet),
+                    None => match plane.store.reader().run_by_id(started.run).await {
+                        Ok(Some(run)) => (Some(run.thread_id), run.quiet),
+                        Ok(None) | Err(_) => (None, false),
+                    },
                 };
+                if quiet {
+                    return;
+                }
                 // Avoid cancelling `(chat, None)` for a threaded container when
                 // the Run's Thread could not be resolved.
                 let Some(thread) = resolved_thread else {
@@ -984,6 +986,15 @@ async fn cleanup_deferred_wakes_for_event(plane: &Arc<CommandPlane>, event: &Eve
                 if let Some((group, thread)) = scope {
                     crate::commands::deferred_wake::reset_scope(plane, group, Some(thread)).await;
                 }
+            }
+        }
+        EventKind::ThreadArchived => {
+            if let Ok(data) =
+                serde_json::from_value::<neha::record::ThreadArchived>(event.data.clone())
+                && data.archived
+            {
+                crate::commands::deferred_wake::reset_scope(plane, data.chat, Some(data.thread))
+                    .await;
             }
         }
         EventKind::GroupArchived => {
@@ -1315,6 +1326,303 @@ mod tests {
                 .unwrap()
                 .is_empty(),
             "a blocked Task transition must clear its stale pending wake"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_thread_archived_event_clears_its_pending_deferred_wake() {
+        use crate::commands::fixtures::{TestSpace, account};
+        use neha_record::store::deferred_wake::{DeferredWakeRow, DeferredWakeStatus};
+
+        let space = TestSpace::open().await;
+        let owner = account(true);
+        let computer = Id::new();
+        let bot = Id::new();
+        let group = Id::new();
+        let root = Id::new();
+        space
+            .record(
+                Id::new(),
+                "automation-loop-thread-archived-fixture",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        serde_json::json!({"display_name": owner.display_name, "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        serde_json::json!({
+                            "computer": computer,
+                            "owner": owner.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner.id),
+                        serde_json::json!({
+                            "bot": bot,
+                            "owner": owner.id,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": Id::new(),
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner.id),
+                        serde_json::json!({"group": group, "name": "Ops", "owner": owner.id}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupGrantSet,
+                        Author::User(owner.id),
+                        serde_json::json!({
+                            "group": group,
+                            "principal": {"kind": "bot", "id": bot},
+                            "role": "post",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner.id),
+                        serde_json::json!({"message": root, "chat": group, "text": "Track work"}),
+                    ),
+                ],
+                serde_json::json!({}),
+            )
+            .await;
+        let now = space.plane.expiry.clock().now();
+        let wake_row = || DeferredWakeRow {
+            bot_id: bot,
+            chat_id: group,
+            thread_id: Some(root),
+            acting_user_id: owner.id,
+            origin_run_id: Id::new(),
+            origin_message_id: root,
+            origin_automation_id: None,
+            origin_attended: true,
+            externally_tainted: false,
+            reason: "check later".to_owned(),
+            due_at: Some(
+                Timestamp::from_microseconds(now.as_microseconds() + 600_000_000).unwrap(),
+            ),
+            consecutive_wakes: 0,
+            status: DeferredWakeStatus::Pending,
+            created_at: now,
+            updated_at: now,
+        };
+        space
+            .plane
+            .store
+            .deferred_wakes()
+            .upsert_deferred_wake(wake_row())
+            .await
+            .unwrap();
+        let archived = event(
+            EventKind::ThreadArchived,
+            Author::User(owner.id),
+            Some(owner.id),
+            serde_json::json!({
+                "chat": group,
+                "thread": root,
+                "archived": true,
+            }),
+            1,
+        );
+        cleanup_deferred_wakes_for_event(&space.plane, &archived).await;
+        assert!(
+            space
+                .plane
+                .store
+                .deferred_wakes()
+                .pending_deferred_wakes_for_scope(group, Some(root))
+                .await
+                .unwrap()
+                .is_empty(),
+            "archiving a Thread must clear its pending wake"
+        );
+
+        space
+            .plane
+            .store
+            .deferred_wakes()
+            .upsert_deferred_wake(wake_row())
+            .await
+            .unwrap();
+        let restored = event(
+            EventKind::ThreadArchived,
+            Author::User(owner.id),
+            Some(owner.id),
+            serde_json::json!({
+                "chat": group,
+                "thread": root,
+                "archived": false,
+            }),
+            2,
+        );
+        cleanup_deferred_wakes_for_event(&space.plane, &restored).await;
+        assert_eq!(
+            space
+                .plane
+                .store
+                .deferred_wakes()
+                .pending_deferred_wakes_for_scope(group, Some(root))
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "restoring a Thread keeps its pending wake"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_quiet_watcher_run_started_event_does_not_cancel_a_pending_wake() {
+        use crate::commands::fixtures::{TestSpace, account};
+        use neha_record::store::deferred_wake::{DeferredWakeRow, DeferredWakeStatus};
+
+        let space = TestSpace::open().await;
+        let owner = account(true);
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let message = Id::new();
+        space
+            .record(
+                Id::new(),
+                "automation-loop-quiet-wake-fixture",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        serde_json::json!({"display_name": owner.display_name, "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        serde_json::json!({
+                            "computer": computer,
+                            "owner": owner.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner.id),
+                        serde_json::json!({
+                            "bot": bot,
+                            "owner": owner.id,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner.id),
+                        serde_json::json!({"chat": chat, "owner": owner.id, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner.id),
+                        serde_json::json!({"message": message, "chat": chat, "text": "go"}),
+                    ),
+                ],
+                serde_json::json!({}),
+            )
+            .await;
+        let now = space.plane.expiry.clock().now();
+        space
+            .plane
+            .store
+            .deferred_wakes()
+            .upsert_deferred_wake(DeferredWakeRow {
+                bot_id: bot,
+                chat_id: chat,
+                thread_id: None,
+                acting_user_id: owner.id,
+                origin_run_id: Id::new(),
+                origin_message_id: message,
+                origin_automation_id: None,
+                origin_attended: true,
+                externally_tainted: false,
+                reason: "check later".to_owned(),
+                due_at: Some(
+                    Timestamp::from_microseconds(now.as_microseconds() + 600_000_000).unwrap(),
+                ),
+                consecutive_wakes: 0,
+                status: DeferredWakeStatus::Pending,
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .unwrap();
+        let quiet_run = Id::new();
+        let command = Id::new();
+        space
+            .record(
+                Id::new(),
+                "automation-loop-quiet-wake-run",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        serde_json::json!({
+                            "run": quiet_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": command,
+                            "message": message,
+                            "origin": "automation",
+                            "quiet": true,
+                            "automation": Id::new(),
+                        }),
+                    )
+                    .acting(owner.id),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        serde_json::json!({
+                            "run": quiet_run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": command,
+                            "message": message,
+                        }),
+                    )
+                    .acting(owner.id),
+                ],
+                serde_json::json!({}),
+            )
+            .await;
+        let started = event(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            Some(owner.id),
+            serde_json::json!({
+                "run": quiet_run,
+                "chat": chat,
+                "bot": bot,
+                "command": command,
+                "message": message,
+            }),
+            1,
+        );
+        cleanup_deferred_wakes_for_event(&space.plane, &started).await;
+        assert_eq!(
+            space
+                .plane
+                .store
+                .deferred_wakes()
+                .pending_deferred_wakes_for_scope(chat, None)
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "a quiet Watcher check must not cancel a pending deferred wake"
         );
     }
 

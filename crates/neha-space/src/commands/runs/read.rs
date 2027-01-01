@@ -200,6 +200,8 @@ pub(crate) async fn run_list(
         concurrency: None,
     };
     if let Some(bot) = requested_bot {
+        let pumped = context.run_wake.is_some();
+        let runs = context.core.runs;
         result.concurrency = Some(read_state(context.core.state, |state| {
             let effective_limit = neha_bot::concurrency::effective_limits(
                 state,
@@ -207,7 +209,14 @@ pub(crate) async fn run_list(
                 &context.core.config.ceilings,
             )
             .max_concurrent_runs_per_bot;
-            Ok(bot_concurrency(state, account, bot, effective_limit))
+            Ok(bot_concurrency(
+                state,
+                account,
+                bot,
+                effective_limit,
+                pumped,
+                runs,
+            ))
         })?);
     }
     let outcome = read_command_state(context.core.state, |_| {
@@ -685,7 +694,7 @@ fn ensure_projected_readable(state: &State, account: Id, run: &RunView) -> Resul
     Ok(())
 }
 
-fn ensure_resolved_readable(
+pub(super) fn ensure_resolved_readable(
     state: neha_record::state::StateRef<'_>,
     account: Id,
     run: &ResolvedRun,
@@ -874,6 +883,8 @@ fn bot_concurrency(
     account: &Account,
     bot: Id,
     effective_limit: u32,
+    pumped: bool,
+    runs: &neha_bot::run::RunQueue,
 ) -> neha::surface::BotConcurrency {
     let sees_every_conversation = account.is_admin
         || account.administers()
@@ -891,8 +902,14 @@ fn bot_concurrency(
             continue;
         }
         match run.status {
-            RunStatus::Running => active_main = active_main.saturating_add(1),
-            RunStatus::Queued => queued_main = queued_main.saturating_add(1),
+            // With a live pump, a Running Run the pump is not executing is
+            // parked for a slot: it occupies the lane queue, not a slot.
+            RunStatus::Running if !pumped || runs.has_active_run(run.id) => {
+                active_main = active_main.saturating_add(1);
+            }
+            RunStatus::Running | RunStatus::Queued => {
+                queued_main = queued_main.saturating_add(1);
+            }
             _ => {}
         }
     }

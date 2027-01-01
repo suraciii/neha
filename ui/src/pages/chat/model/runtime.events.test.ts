@@ -1253,6 +1253,147 @@ describe("the runtime's stopped row across sessions and Chats", () => {
   });
 });
 
+describe("taking over a 1:1 Chat's remaining main Run", () => {
+  const liveChat = {
+    id: "h1",
+    owner: "u1",
+    bot: "b1",
+    status: "working",
+    active_run: "r1",
+    plan: null,
+  } as unknown as Chat;
+  const liveBot = {
+    id: "b1",
+    owner: "u1",
+    name: "Scout",
+    computer: "c1",
+    chat: "h1",
+  } as never;
+
+  function liveRun(run: string, status: "running" | "queued", position?: number): RunView {
+    return {
+      id: run,
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      command: `c-${run}`,
+      origin: "user",
+      quiet: false,
+      message: `m-${run}`,
+      delivered: true,
+      seq: run === "r1" ? "1" : "2",
+      status,
+      reply: null,
+      usage: null,
+      usage_seq: "1",
+      error: null,
+      approval: null,
+      vault_request: null,
+      question: null,
+      cwd: null,
+      once_grant: null,
+      steps: [],
+      actions: [],
+      plan: [],
+      ...(position === undefined ? {} : { position }),
+    } as unknown as RunView;
+  }
+
+  function fixtureWithQueue() {
+    const fixture = runtime({
+      state: {
+        chats: [liveChat],
+        activeChat: liveChat,
+        activeBot: liveBot,
+        bots: [liveBot],
+        runs: { h1: { active: { r1: "running" }, last: null } },
+      },
+    });
+    const fallback = fixture.command.getMockImplementation();
+    let sent = 0;
+    fixture.command.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === "run_show") {
+        const run = String((args as { run?: string } | undefined)?.run ?? "");
+        return liveRun(run, run === "r1" ? "running" : "queued", run === "r1" ? undefined : 2);
+      }
+      if (name === "message_send") {
+        sent += 1;
+        const run = sent === 1 ? "r2" : "r3";
+        return {
+          message: `m-${run}`,
+          targets: [{ kind: "queued", bot: "b1", run, position: sent + 1 }],
+        } as never;
+      }
+      if (fallback) return fallback(name);
+      throw new Error(`unexpected command ${name}`);
+    });
+    return fixture;
+  }
+
+  it("takes over the remaining running Run and keeps its live activity without a stopped row", async () => {
+    const fixture = fixtureWithQueue();
+    await fixture.value.selectChat(liveChat);
+    await vi.waitFor(() => expect(fixture.value.shownActivity()?.run).toBe("r1"));
+    await fixture.value.sendMessage("second", []);
+    await vi.waitFor(() => expect(fixture.value.queuedCancelTarget()).toBe("r2"));
+    fixture
+      .record()
+      .handleRecordEvent(
+        event("neha.action.started", { run: "r1", step: 1, action: "a1", tool: "shell" }, "6"),
+      );
+    flush();
+    expect(fixture.value.shownActivity()?.run).toBe("r1");
+    expect(fixture.value.shownActivity()?.actions.map((action) => action.action)).toContain("a1");
+
+    fixture
+      .record()
+      .handleRecordEvent(
+        event(
+          "neha.run.finished",
+          { run: "r2", chat: "h1", status: "cancelled", reply: null, usage: null, error: null },
+          "7",
+        ),
+      );
+    flush();
+    expect(fixture.value.stoppedActivity()).toBeNull();
+    expect(fixture.value.queuedCancelTarget()).toBeNull();
+    expect(fixture.value.shownActivity()?.run).toBe("r1");
+    expect(fixture.value.shownActivity()?.actions.map((action) => action.action)).toContain("a1");
+    expect(fixture.value.canStop()).toBe(true);
+    expect(fixture.chatState.runs.h1?.active).toEqual({ r1: "running" });
+  });
+
+  it("prefers the newest remaining queued Run and keeps its working predecessor as the stop target", async () => {
+    const fixture = fixtureWithQueue();
+    await fixture.value.selectChat(liveChat);
+    await vi.waitFor(() => expect(fixture.value.shownActivity()?.run).toBe("r1"));
+    await fixture.value.sendMessage("second", []);
+    await vi.waitFor(() => expect(fixture.value.queuedCancelTarget()).toBe("r2"));
+    await fixture.value.sendMessage("third", []);
+    await vi.waitFor(() => expect(fixture.value.queuedCancelTarget()).toBe("r3"));
+
+    fixture.command.mockClear();
+    fixture
+      .record()
+      .handleRecordEvent(
+        event(
+          "neha.run.finished",
+          { run: "r3", chat: "h1", status: "cancelled", reply: null, usage: null, error: null },
+          "8",
+        ),
+      );
+    flush();
+    expect(fixture.value.stoppedActivity()).toBeNull();
+    expect(fixture.value.queuedCancelTarget()).toBe("r2");
+    await vi.waitFor(() =>
+      expect(fixture.command).toHaveBeenCalledWith("run_show", { run: "r2" }, 10_000),
+    );
+    expect(fixture.value.shownActivity()?.run).toBe("r1");
+    expect(fixture.value.canStop()).toBe(true);
+    expect(fixture.chatState.runs.h1?.active).toEqual({ r1: "running", r2: "queued" });
+  });
+});
+
 describe("stopping a Conversation's remaining work", () => {
   const chat = {
     id: "h1",
