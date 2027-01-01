@@ -5,7 +5,10 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{Form, Path, State};
-use axum::http::{HeaderMap, StatusCode, header::CONTENT_TYPE};
+use axum::http::{
+    HeaderMap, StatusCode,
+    header::{ACCEPT, CONTENT_TYPE},
+};
 use axum::response::Response;
 use axum::routing::{get, post};
 use base64::Engine as _;
@@ -65,6 +68,11 @@ enum TokenAnswer {
     NoAccessToken,
     /// An OAuth error answer that carries provider text.
     Error { code: &'static str },
+    /// An OAuth error answer returned with HTTP 200, as GitHub does.
+    ErrorOk { code: &'static str },
+    /// A JSON bearer answer only when the request asks for JSON; a
+    /// form-encoded answer otherwise, as GitHub's token endpoint does.
+    JsonOnlyWhenAccepted,
 }
 
 /// How the fake registration endpoint answers.
@@ -439,6 +447,15 @@ async fn token(
     headers: HeaderMap,
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
+    let accepts_json = headers
+        .get(ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .any(|part| part.eq_ignore_ascii_case("application/json"))
+        });
     fake.token_requests.lock().unwrap().push((headers, form));
     match fake.token {
         TokenAnswer::Bearer => json_answer(&json!({
@@ -460,6 +477,25 @@ async fn token(
             }));
             *response.status_mut() = StatusCode::BAD_REQUEST;
             response
+        }
+        TokenAnswer::ErrorOk { code: failure } => json_answer(&json!({
+            "error": failure,
+            "error_description": "secret code",
+            "access_token": "secret-token",
+            "token_type": "Bearer",
+        })),
+        TokenAnswer::JsonOnlyWhenAccepted => {
+            if accepts_json {
+                json_answer(&json!({
+                    "access_token": "access-1",
+                    "token_type": "Bearer",
+                }))
+            } else {
+                Response::builder()
+                    .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from("access_token=access-1&token_type=bearer"))
+                    .unwrap()
+            }
         }
     }
 }
@@ -2050,6 +2086,107 @@ async fn a_refused_token_request_with_an_unknown_code_names_no_code() {
         let mut fake = Fake::new(base);
         fake.token = TokenAnswer::Error {
             code: "provider_specific_failure",
+        };
+        fake
+    })
+    .await;
+    let client = OAuthClient::new();
+    let plan = client
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
+        .await
+        .unwrap();
+    let error = client.finish(&plan, "the-code").await.unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "the authorization server refused the token request"
+    );
+    assert!(matches!(error, OAuthError::Refused(_)));
+}
+
+#[tokio::test]
+async fn finish_asks_the_token_endpoint_for_a_json_answer() {
+    // GitHub's token endpoint answers form-encoded unless the request asks for
+    // JSON, so a client that omits Accept cannot parse its bearer token.
+    let (base, fake) = serve(|base| {
+        let mut fake = Fake::new(base);
+        fake.token = TokenAnswer::JsonOnlyWhenAccepted;
+        fake
+    })
+    .await;
+    let client = OAuthClient::new();
+    let plan = client
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
+        .await
+        .unwrap();
+    let tokens = client.finish(&plan, "authorization-code").await.unwrap();
+
+    assert_eq!(tokens.access_token, "access-1");
+    let requests = fake.token_requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0]
+            .0
+            .get(ACCEPT)
+            .and_then(|value| value.to_str().ok()),
+        Some("application/json")
+    );
+}
+
+#[tokio::test]
+async fn a_token_error_in_a_successful_response_is_refused_without_provider_text() {
+    let (base, _fake) = serve(|base| {
+        let mut fake = Fake::new(base);
+        fake.token = TokenAnswer::ErrorOk {
+            code: "invalid_grant",
+        };
+        fake
+    })
+    .await;
+    let client = OAuthClient::new();
+    let plan = client
+        .begin(
+            &format!("{base}/mcp"),
+            REDIRECT_BASE,
+            &headers(),
+            &OAuthClientChoice::dynamic(),
+        )
+        .await
+        .unwrap();
+    let error = client
+        .finish(&plan, "secret-authorization-code")
+        .await
+        .unwrap_err();
+    let message = error.to_string();
+
+    assert!(
+        matches!(&error, OAuthError::Refused(code) if code == "invalid_grant"),
+        "{error}"
+    );
+    assert!(message.contains("invalid_grant"), "{message}");
+    // The 200 body's error wins over its token-shaped fields, and provider
+    // text never enters the error.
+    assert!(!message.contains("secret code"), "{message}");
+    assert!(!message.contains("secret-token"), "{message}");
+    assert!(!message.contains("secret-authorization-code"), "{message}");
+}
+
+#[tokio::test]
+async fn a_successful_response_naming_an_unknown_error_code_is_refused_without_the_code() {
+    let (base, _fake) = serve(|base| {
+        let mut fake = Fake::new(base);
+        fake.token = TokenAnswer::ErrorOk {
+            code: "bad_verification_code",
         };
         fake
     })

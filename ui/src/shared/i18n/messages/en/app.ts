@@ -2745,6 +2745,11 @@ const app = {
     "The redirect URI could not be copied. Select it and copy it yourself.",
   "plugins.connection.oauth.deploymentNote":
     "The deployment provides this client. Saving one here overrides it in this Space.",
+  "plugins.connection.oauth.githubGuide":
+    "Create a GitHub OAuth App under GitHub Settings → Developers → OAuth Apps → New OAuth App, then paste the Redirect URI above into its Authorization callback URL.",
+  "plugins.connection.oauth.githubGuideLink": "Open GitHub developer settings",
+  "plugins.connection.oauth.githubGuideScopes":
+    "Recommended scopes: {scopes}. Add {offlineAccess} when you need refresh tokens.",
   "plugins.connection.oauth.infoFailed": "The OAuth settings for this server could not be read.",
   "plugins.connection.oauth.loading": "Reading the OAuth settings…",
   "plugins.connection.oauth.method.basic": "Client secret (Basic)",
@@ -2911,6 +2916,7 @@ const app = {
   "plugins.tools.retryNamed": "Try again for {name}",
   "plugins.tools.signInNamed": "Sign in to {name}",
   "plugins.tools.title": "Tools",
+  "plugins.tools.tokenPreferred": "Connect with an access token in Connections above.",
   "plugins.tools.truncated": "The tool list is shortened.",
   "plugins.tools.unreachable": "This server cannot be reached. Check the address and try again.",
   "plugins.returnToChat.action": "Return to chat with {bot}",

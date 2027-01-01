@@ -2610,6 +2610,11 @@ const app: Record<AppKey, string> = {
   "plugins.connection.oauth.copyFailed": "无法复制重定向地址，请选中后手动复制。",
   "plugins.connection.oauth.deploymentNote":
     "这个客户端由部署提供。在这里保存会覆盖本 Space 的配置。",
+  "plugins.connection.oauth.githubGuide":
+    "在 GitHub 的开发者设置中创建 OAuth 应用，并把上方的重定向地址原样填入该应用的授权回调地址。",
+  "plugins.connection.oauth.githubGuideLink": "打开 GitHub 开发者设置",
+  "plugins.connection.oauth.githubGuideScopes":
+    "推荐授权范围：{scopes}；如需刷新令牌，再加上 {offlineAccess}。",
   "plugins.connection.oauth.infoFailed": "无法读取这个服务器的 OAuth 设置。",
   "plugins.connection.oauth.loading": "正在读取 OAuth 设置…",
   "plugins.connection.oauth.method.basic": "客户端密钥（基本认证）",
@@ -2768,6 +2773,7 @@ const app: Record<AppKey, string> = {
   "plugins.tools.retryNamed": "重试 {name}",
   "plugins.tools.signInNamed": "登录 {name}",
   "plugins.tools.title": "工具",
+  "plugins.tools.tokenPreferred": "请在上方的连接设置中使用访问令牌连接。",
   "plugins.tools.truncated": "工具列表已省略部分内容",
   "plugins.tools.unreachable": "无法访问此服务器。请检查地址后重试",
   "plugins.returnToChat.action": "返回与 {bot} 的对话",

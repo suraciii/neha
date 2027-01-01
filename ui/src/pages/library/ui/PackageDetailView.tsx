@@ -27,7 +27,7 @@ import { featuresForPackage } from "../model/features";
 import type { OAuthAuthMethod, ServerOAuthInfo } from "../model/library";
 import { ownedBots } from "../model/selectors";
 import { displayPackageDescription, displayPackageName } from "../model/text";
-import PluginConnection from "./PluginConnection";
+import PluginConnection, { oauthTokenPreferred } from "./PluginConnection";
 import SkillScriptView from "./SkillScriptView";
 
 export interface PackageDetailViewProps {
@@ -248,10 +248,26 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
     return parts.filter((part): part is string => part !== null).join(" · ");
   };
   const [openTools, setOpenTools] = createSignal<Record<string, boolean>>({});
+  const [probedOAuth, setProbedOAuth] = createSignal<Record<string, ServerOAuthInfo>>({});
 
   function toggleTools(server: string) {
     setOpenTools((current) => ({ ...current, [server]: current[server] !== true }));
   }
+
+  function rememberProbedOAuth(server: string, info: ServerOAuthInfo | null) {
+    setProbedOAuth((existing) => {
+      if (info === null) {
+        if (!(server in existing)) return existing;
+        const next = { ...existing };
+        delete next[server];
+        return next;
+      }
+      return { ...existing, [server]: info };
+    });
+  }
+
+  const toolsTokenPreferred = (server: McpServer) =>
+    oauthTokenPreferred(server, probedOAuth()[server.server]);
 
   // Summaries arrive with the package. Tools and Skill bodies are slower reads,
   // so only this open page asks for them, and asks again after a record change.
@@ -411,6 +427,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                   onOAuthInfo={props.onOAuthInfo}
                   onOAuthClientSet={props.onOAuthClientSet}
                   onOAuthClientClear={props.onOAuthClientClear}
+                  onOAuthProbe={rememberProbedOAuth}
                 />
               </section>
             </Show>
@@ -769,16 +786,20 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                         when={result()?.connected === false && result()?.reason === "auth_required"}
                       >
                         <p class="muted" role="status">
-                          {t("plugins.tools.authRequired")}
+                          {toolsTokenPreferred(server)
+                            ? t("plugins.tools.tokenPreferred")
+                            : t("plugins.tools.authRequired")}
                         </p>
-                        <Button
-                          variant="quiet"
-                          size="sm"
-                          ariaLabel={t("plugins.tools.signInNamed", { name: server.name })}
-                          onClick={signIn}
-                        >
-                          {t("integrations.signIn")}
-                        </Button>
+                        <Show when={!toolsTokenPreferred(server)}>
+                          <Button
+                            variant="quiet"
+                            size="sm"
+                            ariaLabel={t("plugins.tools.signInNamed", { name: server.name })}
+                            onClick={signIn}
+                          >
+                            {t("integrations.signIn")}
+                          </Button>
+                        </Show>
                       </Match>
                       <Match
                         when={result()?.connected === false && result()?.reason === "unreachable"}
@@ -837,15 +858,21 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                         </Banner>
                       </Match>
                       <Match when={result()?.connected === false}>
-                        <p class="muted">{t("plugins.tools.connect")}</p>
-                        <Button
-                          variant="quiet"
-                          size="sm"
-                          ariaLabel={t("plugins.tools.signInNamed", { name: server.name })}
-                          onClick={signIn}
-                        >
-                          {t("integrations.signIn")}
-                        </Button>
+                        <p class="muted">
+                          {toolsTokenPreferred(server)
+                            ? t("plugins.tools.tokenPreferred")
+                            : t("plugins.tools.connect")}
+                        </p>
+                        <Show when={!toolsTokenPreferred(server)}>
+                          <Button
+                            variant="quiet"
+                            size="sm"
+                            ariaLabel={t("plugins.tools.signInNamed", { name: server.name })}
+                            onClick={signIn}
+                          >
+                            {t("integrations.signIn")}
+                          </Button>
+                        </Show>
                       </Match>
                       <Match when={result() !== null && result()?.tools.length === 0}>
                         <p class="muted">{t("plugins.tools.empty")}</p>
