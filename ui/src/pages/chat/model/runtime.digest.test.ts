@@ -382,6 +382,12 @@ describe("digest runtime effect", () => {
       draft.attentionWaitingRequests = 0;
     });
     await settle(() => expect(world.chatState.digest).toBeNull());
+    // Returning to two while the stale read is still held must not reopen the
+    // withdrawn batch.
+    world.setChatState((draft) => {
+      draft.attentionWaitingRequests = 2;
+    });
+    await settle(() => expect(world.chatState.digest).toBeNull());
     release(
       snapshot({
         waiting: 3,
@@ -391,6 +397,7 @@ describe("digest runtime effect", () => {
       }),
     );
     await settle(() => expect(world.chatState.digest).toBeNull());
+    expect(calls).toBe(1);
     expect(command).not.toHaveBeenCalledWith(
       "digest_ack",
       expect.anything(),
@@ -493,6 +500,12 @@ describe("digest runtime effect", () => {
     await waiting;
     world.value.resetSession();
     await settle(() => expect(world.chatState.digest).toBeNull());
+    // Keep the post-reset state able to open a card if the stale answer were
+    // accepted, so this isolates the session-reset retire rather than a guard.
+    world.setChatState((draft) => {
+      draft.attentionLoaded = true;
+      draft.attentionWaitingRequests = 3;
+    });
     release(
       snapshot({
         waiting: 3,
@@ -502,5 +515,6 @@ describe("digest runtime effect", () => {
       }),
     );
     await settle(() => expect(world.chatState.digest).toBeNull());
+    expect(command.mock.calls.filter(([name]) => name === "digest_snapshot")).toHaveLength(1);
   });
 });

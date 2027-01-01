@@ -12,6 +12,7 @@ import type {
   Computer,
   Group,
   GroupApproval,
+  NotificationList,
   QuestionView,
   RecordEvent,
   SubscriptionHandlers,
@@ -368,6 +369,134 @@ describe("calibration", () => {
     await settle(() => expect(chatState.groups.map((known) => known.id)).toEqual(["g1"]));
     expect(value.digestWaiting()).toBe(1);
     expect(value.digestWaitingPreviews()).toEqual(["Live question"]);
+  });
+  it("withholds digest previews until a delayed mute table read succeeds", async () => {
+    let release!: (list: NotificationList) => void;
+    const list: NotificationList = {
+      mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }],
+    };
+    const mutedQuestion = {
+      kind: "question",
+      conversation: "g1",
+      conversation_kind: "group",
+      bot: "b2",
+      run: "r-g1",
+      id: "q1",
+      created_at: "2026-01-01T00:00:01.000Z",
+      waiting_on: "u1",
+      summary: "Muted question",
+      question: {
+        ...question,
+        question: "q1",
+        message: "m-g1",
+        run: "r-g1",
+        chat: "g1",
+        bot: "b2",
+        input: { text: "Muted question" },
+      },
+    } as AttentionItem;
+    const liveBase = chatQuestionItemFor("q2", "r2", "m2");
+    const liveQuestion = {
+      ...liveBase,
+      summary: "Live question",
+      question: {
+        ...(liveBase.question ?? question),
+        input: { text: "Live question" },
+      },
+    } as AttentionItem;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        return new Promise<NotificationList>((resolve) => {
+          release = resolve;
+        });
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        return {
+          items: [mutedQuestion, liveQuestion],
+          waiting_requests: 1,
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    const started = value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    // The authoritative count is available before the mute table; previews
+    // stay empty because neither scope is confirmed unmuted yet.
+    expect(value.digestWaiting()).toBe(1);
+    expect(value.digestWaitingPreviews()).toEqual([]);
+
+    release(list);
+    await started;
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Live question"]));
+    expect(value.digestWaiting()).toBe(1);
+  });
+  it("withholds digest previews when the mute read fails and restores on retry", async () => {
+    let fail = true;
+    const mutedQuestion = {
+      kind: "question",
+      conversation: "g1",
+      conversation_kind: "group",
+      bot: "b2",
+      run: "r-g1",
+      id: "q1",
+      created_at: "2026-01-01T00:00:01.000Z",
+      waiting_on: "u1",
+      summary: "Muted question",
+      question: {
+        ...question,
+        question: "q1",
+        message: "m-g1",
+        run: "r-g1",
+        chat: "g1",
+        bot: "b2",
+        input: { text: "Muted question" },
+      },
+    } as AttentionItem;
+    const liveBase = chatQuestionItemFor("q2", "r2", "m2");
+    const liveQuestion = {
+      ...liveBase,
+      summary: "Live question",
+      question: {
+        ...(liveBase.question ?? question),
+        input: { text: "Live question" },
+      },
+    } as AttentionItem;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        if (fail) throw new Error("notification_list unavailable");
+        return { mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }] };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        return {
+          items: [mutedQuestion, liveQuestion],
+          waiting_requests: 1,
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    expect(value.digestWaiting()).toBe(1);
+    expect(value.digestWaitingPreviews()).toEqual([]);
+
+    // A reconnect-style retry confirms the table and reveals only the live
+    // Chat question.
+    fail = false;
+    await value.loadMutes();
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Live question"]));
+    expect(value.digestWaiting()).toBe(1);
   });
   it("re-reads attention when another member's Group Question arrives", async () => {
     let include = false;

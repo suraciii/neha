@@ -315,6 +315,7 @@ describe("App triage coordination", () => {
     space.questions = [
       question("q-muted", "g1", "Muted question"),
       question("q-live", "h1", "Live question"),
+      question("q-z-live", "h1", "Second live question"),
     ];
     space.storedNotificationMutes = [{ scope: { kind: "group", group: "g1" }, muted: true }];
     space.refuse.group_list = new Error("group_list unavailable");
@@ -329,8 +330,9 @@ describe("App triage coordination", () => {
     flush(() => fireEvent.submit(form));
     await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
     const waiting = element<HTMLButtonElement>(view, "[data-digest-waiting]");
-    expect(waiting.textContent).toContain("1 waiting for you");
+    expect(waiting.textContent).toContain("2 waiting for you");
     expect(waiting.textContent).toContain("Live question");
+    expect(waiting.textContent).toContain("Second live question");
     expect(waiting.textContent).not.toContain("Muted question");
 
     // The folded accessible name carries the same authoritative count.
@@ -343,13 +345,13 @@ describe("App triage coordination", () => {
     );
     expect(
       within(element(view, "[data-digest-card]")).getByRole("button", {
-        name: "Expand digest · Latest updates · 1 waiting for you",
+        name: "Expand digest · Latest updates · 2 waiting for you",
       }),
     ).toBeTruthy();
     flush(() =>
       fireEvent.click(
         within(element(view, "[data-digest-card]")).getByRole("button", {
-          name: "Expand digest · Latest updates · 1 waiting for you",
+          name: "Expand digest · Latest updates · 2 waiting for you",
         }),
       ),
     );
@@ -359,8 +361,9 @@ describe("App triage coordination", () => {
     space.handlers?.onSnapshot?.([], "3", true);
     await waitFor(() => expect(groupReads()).toBeGreaterThan(initialGroups));
     await drain();
-    expect(waiting.textContent).toContain("1 waiting for you");
+    expect(waiting.textContent).toContain("2 waiting for you");
     expect(waiting.textContent).toContain("Live question");
+    expect(waiting.textContent).toContain("Second live question");
     expect(waiting.textContent).not.toContain("Muted question");
     expect(
       within(element(view, "[data-digest-card]")).getByRole("button", {
@@ -373,6 +376,274 @@ describe("App triage coordination", () => {
     await waitFor(() => expect(deckDialog()).toBeTruthy());
     await waitFor(() => expect(document.querySelector('[data-triage-card="q-live"]')).toBeTruthy());
     expect(document.querySelector('[data-triage-card="q-muted"]')).toBeNull();
+  });
+
+  it("withholds previews and deck content while the mute table is delayed", async () => {
+    space.boards = [boardFixture()];
+    space.groups = [groupOf("g1", "Launch")];
+    space.questions = [
+      question("q-muted", "g1", "Muted question"),
+      question("q-live", "h1", "Live question"),
+    ];
+    space.storedNotificationMutes = [{ scope: { kind: "group", group: "g1" }, muted: true }];
+    space.recentOutcomes = [outcome()];
+    const releaseMutes = space.holdCommand("notification_list");
+    away();
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
+    const waiting = () => element<HTMLButtonElement>(view, "[data-digest-waiting]");
+    // Throughout the delay the card keeps the trusted count and entry but no
+    // preview can be confirmed unmuted.
+    expect(waiting().textContent).toContain("1 waiting for you");
+    expect(waiting().textContent).not.toContain("Muted question");
+    expect(waiting().textContent).not.toContain("Live question");
+    flush(() =>
+      fireEvent.click(
+        within(element(view, "[data-digest-card]")).getByRole("button", {
+          name: "Collapse digest · While you were away",
+        }),
+      ),
+    );
+    expect(
+      within(element(view, "[data-digest-card]")).getByRole("button", {
+        name: "Expand digest · While you were away · 1 waiting for you",
+      }),
+    ).toBeTruthy();
+    flush(() =>
+      fireEvent.click(
+        within(element(view, "[data-digest-card]")).getByRole("button", {
+          name: "Expand digest · While you were away · 1 waiting for you",
+        }),
+      ),
+    );
+
+    // The deck must not fill in either unconfirmed scope, and it must not
+    // claim the round is cleared while a trusted wait still exists.
+    flush(() => fireEvent.click(waiting()));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    expect(document.querySelector('[data-triage-card="q-muted"]')).toBeNull();
+    expect(document.querySelector('[data-triage-card="q-live"]')).toBeNull();
+    expect(
+      document.querySelector("[data-triage-finish]")?.getAttribute("data-triage-finish-state"),
+    ).toBe("preview");
+    expect(document.querySelector("[data-triage-finish-title]")?.textContent).toBe(
+      "Waiting and progress",
+    );
+    expect(document.querySelector("[data-triage-finish]")?.textContent).not.toContain("All done");
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(queryDeckDialog()).toBeNull());
+
+    // Releasing the table confirms the Group mute; only the live Chat preview
+    // and deck card appear, and the folded name keeps the same trusted count.
+    flush(() => releaseMutes());
+    await waitFor(() => expect(waiting().textContent).toContain("Live question"));
+    expect(waiting().textContent).toContain("1 waiting for you");
+    expect(waiting().textContent).not.toContain("Muted question");
+    flush(() => fireEvent.click(waiting()));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q-live"]')).toBeTruthy());
+    expect(document.querySelector('[data-triage-card="q-muted"]')).toBeNull();
+  });
+
+  it("keeps previews and deck content withheld after a mute read failure and recovers on reconnect", async () => {
+    space.boards = [boardFixture()];
+    space.groups = [groupOf("g1", "Launch")];
+    space.questions = [
+      question("q-muted", "g1", "Muted question"),
+      question("q-live", "h1", "Live question"),
+    ];
+    space.storedNotificationMutes = [{ scope: { kind: "group", group: "g1" }, muted: true }];
+    space.recentOutcomes = [outcome()];
+    space.refuse.notification_list = new Error("notification_list unavailable");
+    away();
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
+    const waiting = () => element<HTMLButtonElement>(view, "[data-digest-waiting]");
+    expect(waiting().textContent).toContain("1 waiting for you");
+    expect(waiting().textContent).not.toContain("Muted question");
+    expect(waiting().textContent).not.toContain("Live question");
+    flush(() =>
+      fireEvent.click(
+        within(element(view, "[data-digest-card]")).getByRole("button", {
+          name: "Collapse digest · While you were away",
+        }),
+      ),
+    );
+    expect(
+      within(element(view, "[data-digest-card]")).getByRole("button", {
+        name: "Expand digest · While you were away · 1 waiting for you",
+      }),
+    ).toBeTruthy();
+    flush(() =>
+      fireEvent.click(
+        within(element(view, "[data-digest-card]")).getByRole("button", {
+          name: "Expand digest · While you were away · 1 waiting for you",
+        }),
+      ),
+    );
+    flush(() => fireEvent.click(waiting()));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    expect(document.querySelector('[data-triage-card="q-muted"]')).toBeNull();
+    expect(document.querySelector('[data-triage-card="q-live"]')).toBeNull();
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(queryDeckDialog()).toBeNull());
+
+    // A reconnect snapshot reloads the mute table and confirms the scope.
+    delete space.refuse.notification_list;
+    space.handlers?.onSnapshot?.([], "2", true);
+    await waitFor(() => expect(waiting().textContent).toContain("Live question"));
+    expect(waiting().textContent).toContain("1 waiting for you");
+    expect(waiting().textContent).not.toContain("Muted question");
+  });
+
+  it("does not qualify a batch that mounted behind the inbox and clears it when a wait is handled there", async () => {
+    space.boards = [boardFixture()];
+    space.questions = [
+      question("q1", "h1", "First question"),
+      question("q2", "h1", "Second question"),
+    ];
+    const releaseSnapshot = space.holdCommand("digest_snapshot");
+    away();
+    const view = await openChat();
+    view.container.id = "root";
+    expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull();
+
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    expect(view.container.inert).toBe(true);
+
+    // The snapshot lands while the deck covers an inert root: the card may
+    // mount behind it, but it is not reported shown.
+    flush(() => releaseSnapshot());
+    await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
+    expect(view.container.inert).toBe(true);
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: /Staging/ })));
+    await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+    await waitFor(() => expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull());
+
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(queryDeckDialog()).toBeNull());
+    expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull();
+  });
+
+  it("confirms a still-valid batch after the inbox uncovers it", async () => {
+    space.boards = [boardFixture()];
+    space.questions = [
+      question("q1", "h1", "First question"),
+      question("q2", "h1", "Second question"),
+    ];
+    const releaseSnapshot = space.holdCommand("digest_snapshot");
+    away();
+    const view = await openChat();
+    view.container.id = "root";
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    flush(() => releaseSnapshot());
+    await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(queryDeckDialog()).toBeNull());
+    await waitFor(() => expect(view.container.inert).toBe(false));
+    expect(element(view, "[data-digest-waiting]").textContent).toContain("2 waiting for you");
+
+    // The uncovered batch was reported shown; when it falls to one actionable
+    // wait it stays as the last item instead of first-opening or disappearing.
+    space.questions = [space.questions[0]!];
+    space.handlers?.onSnapshot?.([], "2", true);
+    await waitFor(() =>
+      expect(element(view, "[data-digest-waiting]").textContent).toContain("1 waiting for you"),
+    );
+    expect(element(view, "[data-digest-card]")).toBeTruthy();
+  });
+
+  it("does not insert a digest card when the first threshold is not met", async () => {
+    space.boards = [boardFixture()];
+    space.groups = [groupOf("g1", "Launch")];
+    space.questions = [
+      question("q-muted", "g1", "Muted question"),
+      question("q-live", "h1", "Live question"),
+    ];
+    space.storedNotificationMutes = [{ scope: { kind: "group", group: "g1" }, muted: true }];
+    const releaseAttention = space.holdCommand("attention_list");
+    away();
+    const view = await openChat();
+    await waitFor(() => expect(space.digestCalls).toBeGreaterThanOrEqual(1));
+    const seenCard: boolean[] = [];
+    const observer = new MutationObserver(() => {
+      if (document.querySelector("[data-digest-card]")) seenCard.push(true);
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    try {
+      flush(() => releaseAttention());
+      await waitFor(() => expect(space.asked).toContain("attention_list"));
+      await drain();
+      await drain();
+      // attention_list reports one unmuted wait with no outcomes (backlog 1):
+      // the snapshot's two waits included a muted one and must never mount.
+      expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull();
+      expect(seenCard).toEqual([]);
+    } finally {
+      observer.disconnect();
+    }
+  });
+
+  it("keeps a shown batch when folded but does not qualify a replacement batch", async () => {
+    space.boards = [boardFixture()];
+    space.questions = [question("q1", "h1", "Which environment?")];
+    space.recentOutcomes = [
+      outcome({ task: "t-fail", title: "Deploy failed", state: "failed", seq: "11" }),
+    ];
+    away();
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
+    const card = () => element<HTMLElement>(view, "[data-digest-card]");
+    expect(card().getAttribute("data-digest-fingerprint")).toBe("fake-2-t-fail");
+    flush(() =>
+      fireEvent.click(
+        within(card()).getByRole("button", {
+          name: "Collapse digest · While you were away",
+        }),
+      ),
+    );
+
+    // Same batch, folded: losing the wait leaves the retryable item, and the
+    // already-shown batch stays.
+    space.questions = [];
+    space.handlers?.onSnapshot?.([], "2", true);
+    await waitFor(() =>
+      expect(
+        within(card()).getByRole("button", {
+          name: "Expand digest · While you were away · 1 to retry",
+        }),
+      ).toBeTruthy(),
+    );
+
+    // A replacement batch that arrives while still folded is not shown until
+    // expanded; when only its retryable item remains it must clear.
+    space.questions = [question("q1", "h1", "Which environment?")];
+    space.recentOutcomes = [
+      outcome({ task: "t-fail", title: "Deploy failed", state: "failed", seq: "11" }),
+      outcome({ task: "t2", title: "Second task", seq: "12" }),
+    ];
+    space.handlers?.onSnapshot?.([], "3", true);
+    await waitFor(() =>
+      expect(card().getAttribute("data-digest-fingerprint")).toBe("fake-3-t-fail-t2"),
+    );
+    const foldedBody = document.getElementById(
+      within(card())
+        .getByRole("button", { name: "Expand digest · While you were away · 1 waiting for you" })
+        .getAttribute("aria-controls") ?? "",
+    );
+    expect(foldedBody?.hidden).toBe(true);
+    space.questions = [];
+    space.recentOutcomes = [
+      outcome({ task: "t-fail", title: "Deploy failed", state: "failed", seq: "11" }),
+    ];
+    space.handlers?.onSnapshot?.([], "4", true);
+    await waitFor(() => expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull());
   });
 
   it("does not first-open the digest for a retryable left after handling in the phone inbox", async () => {

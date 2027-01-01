@@ -937,6 +937,7 @@ export default function App() {
     mutesLoaded,
     notificationBusy,
     notificationMuted,
+    notificationMuteState,
     setNotificationMuted,
     openBotChat,
     pageEvents,
@@ -2250,6 +2251,21 @@ export default function App() {
       retryWorkspace: () => void retryWorkspace(),
       paneWidths,
     });
+    // Any shell dialog or the independent inbox covers the main Chat while
+    // open; a suspended deck has yielded the stage back to the conversation.
+    const chatCovered = () =>
+      (boardInbox.open() && !triageSuspended()) ||
+      settingsOpen() ||
+      searchOpen() ||
+      fileOverlay() !== null ||
+      taskCard.state() !== null ||
+      runDetails.run() !== null ||
+      strayPage() !== null ||
+      newBoardOpen() ||
+      boardSettings() !== null ||
+      boardInfo() !== null ||
+      boardConfirm() !== null ||
+      pendingDeleteBot() !== null;
     return {
       soloLocal,
       publicPagesEnabled,
@@ -2272,7 +2288,7 @@ export default function App() {
         refreshQuotaStatus: () => recordFeed.refreshQuotaStatus(),
         spaceSettings,
       },
-      frame: { chatView, showChat, chatSurface },
+      frame: { chatView, showChat, chatSurface, chatCovered },
       viewport: { isMobile: route.isMobile, isWide: route.isWide },
       pane: {
         layout: paneWidths.layout,
@@ -2645,6 +2661,7 @@ export default function App() {
                                 vaultEntries={settingsState.vault}
                                 attentionItems={chatState.attentionItems}
                                 notificationMuted={notificationMuted}
+                                notificationMuteState={notificationMuteState}
                                 tasks={boards.tasks()}
                                 pageEvents={pageEvents()}
                                 soloLocal={soloLocal()}

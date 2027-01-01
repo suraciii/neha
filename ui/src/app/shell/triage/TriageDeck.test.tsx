@@ -889,6 +889,99 @@ describe("the triage deck", () => {
     );
   });
 
+  it("drops a stale preview heading and returns focus when the target group disappears", async () => {
+    const world = makeCommands();
+    const [updates, setUpdates] = createSignal<ComputerUpdateNotice[]>([
+      {
+        computer_id: "p1",
+        name: "Workstation",
+        status: "update_required",
+        target_version: "2099.12.99",
+        target_build_id: "build-1",
+        missing_capabilities: ["computer_mcp"],
+      } as ComputerUpdateNotice,
+    ]);
+    render(() => (
+      <BoardRequestsSheet
+        entries={[questionEntry("q1", "h1")]}
+        outcomes={[
+          outcome({
+            task: "t-fail",
+            title: "Deploy failed",
+            state: "failed",
+            seq: "11",
+          }),
+        ]}
+        boards={[
+          {
+            board: "bd1",
+            owner: "u1",
+            name: "Launch Board",
+            claimants: ["b2"],
+            tags: [],
+            created: "2026-01-01T00:00:00.000Z",
+            standalone: true,
+            members: [
+              { member: { kind: "user", id: "u1" }, role: "manage" },
+              { member: { kind: "bot", id: "b2" }, added_by: "u1", role: "post" },
+            ],
+            archived: false,
+          } as never,
+        ]}
+        chats={[{ id: "h1", bot: "b1" } as never]}
+        users={[{ id: "u1", display_name: "Ada" } as never]}
+        bots={[BOT, BUILDER]}
+        computers={[]}
+        computerUpdates={updates()}
+        account={account}
+        commands={world.commands}
+        targetSection="computers"
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-triage-section")).toBe("computers"),
+    );
+    expect(document.querySelector("[data-triage-finish-title]")?.textContent).toBe("Computers");
+
+    // The computers group disappears while the reader is still in the preview.
+    flush(() => setUpdates([]));
+    await waitFor(() =>
+      expect(document.querySelector("[data-triage-finish-title]")?.textContent).toBe(
+        "Failed tasks",
+      ),
+    );
+    await waitFor(() =>
+      expect(document.activeElement?.hasAttribute("data-triage-finish-title")).toBe(true),
+    );
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("keeps a non-blocking computer update as an uncleared preview", async () => {
+    renderDeck({
+      computerUpdates: [
+        {
+          computer_id: "p1",
+          name: "Workstation",
+          status: "update_available",
+          target_version: "2099.12.99",
+          target_build_id: "build-1",
+          missing_capabilities: ["computer_mcp"],
+        } as ComputerUpdateNotice,
+      ],
+    });
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    const finish = document.querySelector<HTMLElement>("[data-triage-finish]");
+    expect(finish?.getAttribute("data-triage-finish-state")).toBe("preview");
+    expect(finish?.querySelector("[data-triage-finish-mark]")).toBeNull();
+    expect(document.querySelector("[data-triage-finish-title]")?.textContent).toBe("Computers");
+    expect(finish?.textContent).not.toContain("All done");
+  });
+
   it("keeps a waiting target on the waiting card and leaves history readers alone", async () => {
     renderDeck({
       entries: [questionEntry("q1", "h1")],

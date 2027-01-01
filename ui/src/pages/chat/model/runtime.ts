@@ -67,7 +67,7 @@ import { createControlRuntime } from "./controlRuntime";
 import { createConversationCache } from "./conversationCache";
 import { createConversationRuntime } from "./conversationRuntime";
 import { createDesktopNotifications } from "./desktopNotifications";
-import { createDigestRuntime, type DigestRuntime } from "./digest";
+import { createDigestRuntime, type DigestRuntime, digestCardShouldShow } from "./digest";
 import type { GroupEventHost } from "./groupEvents";
 import { createGroupRuntime } from "./groupRuntime";
 import { createNotificationMutes } from "./notifications";
@@ -357,7 +357,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   let digestSignature = "";
   // The fingerprint of the current card the view reported in the ready main
   // Chat stream; keep-last only preserves a batch the User has already seen.
-  let digestShownFingerprint: string | null = null;
+  const [digestShownFingerprint, setDigestShownFingerprint] = createSignal<string | null>(null, {
+    ownedWrite: true,
+  });
 
   // The Space's authoritative identity for one request: calibration writes the
   // whole table, a record event adds the one request the Space just sent, and
@@ -2272,7 +2274,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     runThreadOf: (run) => registry.threadOf(run),
     isRootRun: (run) => registry.isRootRun(run),
     workingPredecessor,
-    muted: (scope) => notifications.muted(scope),
+    muted: notifications.muteState,
+    boards: () => deps.boards?.() ?? [],
   });
 
   // An empty Work jobline with no Activity card and no waiting card is only a
@@ -2431,7 +2434,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (current === null || current.fingerprint !== fingerprint || !chatState.attentionLoaded) {
       return;
     }
-    digestShownFingerprint = fingerprint;
+    setDigestShownFingerprint(fingerprint);
   }
   // One card refreshes in place when the backlog it describes moves; an open
   // card keeps only its last actionable waiting request or retryable failure
@@ -2457,6 +2460,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         backlog,
         shown: current.waiting + current.unreadOutcomes,
         keepLast: keep,
+        shownFingerprint: digestShownFingerprint(),
         signature: [
           `wait:${waiting}`,
           `backlog:${backlog}`,
@@ -2480,22 +2484,30 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     (value) => {
       if (value === null) {
         digestSignature = "";
-        digestShownFingerprint = null;
+        setDigestShownFingerprint(null);
         return;
       }
-      if (digestShownFingerprint !== null && digestShownFingerprint !== value.fingerprint) {
-        digestShownFingerprint = null;
+      const shown = value.shownFingerprint;
+      if (shown !== null && shown !== value.fingerprint) {
+        setDigestShownFingerprint(null);
       }
-      const wasShown = digestShownFingerprint === value.fingerprint;
+      const wasShown = shown === value.fingerprint;
       const first = digestSignature === "";
-      if (value.backlog < 2) {
+      if (
+        !digestCardShouldShow({
+          backlog: value.backlog,
+          shown: wasShown,
+          keepLast: value.keepLast,
+        })
+      ) {
         digestSignature = value.signature;
-        if (wasShown && value.keepLast) {
-          return;
-        }
-        digestShownFingerprint = null;
+        setDigestShownFingerprint(null);
         digestRuntime?.retire();
         updateChat({ digest: null });
+        return;
+      }
+      if (value.backlog < 2) {
+        digestSignature = value.signature;
         return;
       }
       if (!first && value.signature === digestSignature) {
@@ -2545,7 +2557,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     digestRuntime?.retire();
     digestRuntime?.stop();
     digestSignature = "";
-    digestShownFingerprint = null;
+    setDigestShownFingerprint(null);
     updateChat({
       digest: null,
       recentOutcomes: [],
@@ -2771,6 +2783,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     computerUpdates,
     digestWaiting,
     digestWaitingPreviews,
+    digestShownFingerprint,
     digestReportShown,
     digestAck: () => digestRuntime?.ack() ?? Promise.resolve(),
     digestDismiss: () => digestRuntime?.dismiss(),
@@ -2855,6 +2868,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setBotTools: botPage.setBotTools,
     notificationBusy: notifications.busy,
     notificationMuted: notifications.muted,
+    notificationMuteState: notifications.muteState,
     mutesLoaded,
     setNotificationMuted: async (scope: NotificationScope, value: boolean) => {
       const saved = await notifications.setMuted(scope, value);

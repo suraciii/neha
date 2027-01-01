@@ -45,6 +45,7 @@ import type { ActionTarget } from "@/shared/lib/navigation";
 import type { TaskOpenWaitFocus, TaskRefCardReference } from "@/widgets/answer-cards";
 import type { ProviderPreviewInput } from "@/widgets/provider-connect";
 import type { BotTemplateImportResult } from "./botTemplate";
+import { digestCardShouldShow } from "./digest";
 import type { GroupMembersRequest } from "./groupView";
 import type { BotPanelEntry, BotPanelIntent } from "./panels";
 import type { PlanPeekSource } from "./planPeek";
@@ -126,6 +127,9 @@ export interface ChatShellPorts {
     chatView: Accessor<boolean>;
     showChat: Accessor<boolean>;
     chatSurface: Accessor<boolean>;
+    // Another shell surface (an overlay, dialog, or the independent inbox)
+    // covers the main stream, so the digest card cannot report itself shown.
+    chatCovered?: Accessor<boolean>;
   };
 
   viewport: {
@@ -496,6 +500,13 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
                 account,
               }));
         const waitingRequests = runtime.digestWaiting();
+        // The view exit uses the same first-opening/keep-last gate as the
+        // model effect, so a snapshot that does not qualify never inserts a
+        // card node only to withdraw it on the next microtask.
+        const backlog = waitingRequests + deps.chat.recentOutcomes.length;
+        const keepLast = waitingRequests > 0 || attention.retryable.length > 0;
+        const shown = runtime.digestShownFingerprint() === current.fingerprint;
+        if (!digestCardShouldShow({ backlog, shown, keepLast })) return null;
         // An empty projection never paints a shell card; a blocking Computer
         // update is only a row on a card another group already opened.
         if (

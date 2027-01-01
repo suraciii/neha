@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Account, Commands, ComputerUpdateNotice } from "@/shared/api";
+import type { Account, BoardTaskOutcome, Commands, ComputerUpdateNotice } from "@/shared/api";
 import { type AttentionGroups, EMPTY_ATTENTION_GROUPS } from "@/shared/lib/domain";
 import type { ChatRuntime } from "./runtime";
 import { type ChatState, type DigestCardState, emptyChatState } from "./store";
@@ -27,6 +27,7 @@ function surfaceFor(options: {
   attention?: AttentionGroups;
   waiting?: number;
   previews?: string[];
+  shownFingerprint?: string | null;
 }) {
   const chat = { ...emptyChatState(), ...options.chat } as ChatState;
   const noop = () => undefined;
@@ -35,6 +36,7 @@ function surfaceFor(options: {
       attentionEntries: () => [],
       digestWaiting: () => options.waiting ?? 0,
       digestWaitingPreviews: () => options.previews ?? [],
+      digestShownFingerprint: () => options.shownFingerprint ?? null,
       digestToggleCollapsed: noop,
       digestDismiss: noop,
     } as Record<PropertyKey, unknown>,
@@ -74,27 +76,26 @@ describe("digest card view guards", () => {
   });
 
   it("passes the unmuted waiting count and safe previews to the card", () => {
+    const done: BoardTaskOutcome = {
+      board: "bd1",
+      board_name: "Launch",
+      task: "t1",
+      thread: "th1",
+      title: "Done",
+      state: "completed",
+      result_hint: "",
+      files: [],
+      pages: [],
+      at: "2026-01-01T00:00:00.000Z",
+      seq: "1",
+    };
     const attention: AttentionGroups = {
       ...EMPTY_ATTENTION_GROUPS,
-      done: [
-        {
-          board: "bd1",
-          board_name: "Launch",
-          task: "t1",
-          thread: "th1",
-          title: "Done",
-          state: "completed",
-          result_hint: "",
-          files: [],
-          pages: [],
-          at: "2026-01-01T00:00:00.000Z",
-          seq: "1",
-        },
-      ],
+      done: [done],
       counts: { waiting: 0, retryable: 0, progress: 0, done: 1 },
     };
     const surface = surfaceFor({
-      chat: { digest: openDigest(), attentionLoaded: true },
+      chat: { digest: openDigest(), attentionLoaded: true, recentOutcomes: [done] },
       attention,
       waiting: 1,
       previews: ["Which environment?"],
@@ -103,5 +104,49 @@ describe("digest card view guards", () => {
     expect(card?.waitingRequests).toBe(1);
     expect(card?.waitingPreviews).toEqual(["Which environment?"]);
     expect(card?.attention.done).toHaveLength(1);
+  });
+
+  it("applies the shared first-opening and keep-last gate before mounting", () => {
+    const retryable: BoardTaskOutcome = {
+      board: "bd1",
+      board_name: "Launch",
+      task: "t-fail",
+      thread: "th1",
+      title: "Failed",
+      state: "failed",
+      result_hint: "",
+      files: [],
+      pages: [],
+      at: "2026-01-01T00:00:00.000Z",
+      seq: "1",
+    };
+    const attention: AttentionGroups = {
+      ...EMPTY_ATTENTION_GROUPS,
+      retryable: [retryable],
+      counts: { waiting: 0, retryable: 1, progress: 0, done: 0 },
+    };
+    // One waiting request with no shown batch is below the first threshold.
+    const unshown = surfaceFor({
+      chat: { digest: openDigest(), attentionLoaded: true },
+      attention: EMPTY_ATTENTION_GROUPS,
+      waiting: 1,
+    });
+    expect(unshown.digest.card()).toBeNull();
+    // The same batch after the view reported it shown stays for its last
+    // actionable retryable item.
+    const shown = surfaceFor({
+      chat: { digest: openDigest(), attentionLoaded: true },
+      attention,
+      waiting: 1,
+      shownFingerprint: "fp-1",
+    });
+    expect(shown.digest.card()?.fingerprint).toBe("fp-1");
+    // Two items open a fresh batch without any shown report.
+    const fresh = surfaceFor({
+      chat: { digest: openDigest(), attentionLoaded: true },
+      attention,
+      waiting: 2,
+    });
+    expect(fresh.digest.card()?.fingerprint).toBe("fp-1");
   });
 });

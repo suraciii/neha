@@ -56,27 +56,42 @@ export interface AttentionMuteScope {
   botId: string | null;
 }
 
-export function attentionScopeMuted(
-  muted: ((scope: NotificationScope) => boolean) | undefined,
+// Three states, not a default-false boolean: before the session has a mute
+// table (or when its read failed), a scope is unconfirmed rather than unmuted.
+// Callers keep authoritative counts but omit previews/content they cannot
+// prove unmuted, and a confirmed mute always wins over an unknown sibling.
+export type AttentionMuteState = "muted" | "unmuted" | "unknown";
+export type AttentionMuteLookup = (scope: NotificationScope) => AttentionMuteState;
+
+export function attentionScopeMuteState(
+  lookup: AttentionMuteLookup | undefined,
   scope: AttentionMuteScope,
-): boolean {
-  if (muted === undefined) return false;
-  if (muted({ kind: "space" })) return true;
+): AttentionMuteState {
+  if (lookup === undefined) return "unmuted";
+  const space = lookup({ kind: "space" });
+  if (space === "muted") return "muted";
+  let unknown = space === "unknown";
   if (scope.conversationId !== null) {
-    if (
-      scope.conversationKind === "group" &&
-      muted({ kind: "group", group: scope.conversationId })
-    ) {
-      return true;
-    }
-    if (
-      scope.conversationKind === "board" &&
-      muted({ kind: "board", board: scope.conversationId })
-    ) {
-      return true;
+    const kind = scope.conversationKind ?? null;
+    if (kind === "group" || kind === "board") {
+      const container =
+        kind === "group"
+          ? lookup({ kind: "group", group: scope.conversationId })
+          : lookup({ kind: "board", board: scope.conversationId });
+      if (container === "muted") return "muted";
+      if (container === "unknown") unknown = true;
+    } else if (kind === null) {
+      // The container kind is not confirmed: a Group or Board mute may still
+      // apply, so the scope stays unconfirmed instead of guessing "chat".
+      unknown = true;
     }
   }
-  return scope.botId !== null && muted({ kind: "bot", bot: scope.botId });
+  if (scope.botId !== null) {
+    const bot = lookup({ kind: "bot", bot: scope.botId });
+    if (bot === "muted") return "muted";
+    if (bot === "unknown") unknown = true;
+  }
+  return unknown ? "unknown" : "unmuted";
 }
 
 export interface AttentionGroups {

@@ -21,6 +21,7 @@ import {
   type TriageItem,
   triageBucket,
   triageProgress,
+  unconfirmedAttentionCount,
   uuidV7Time,
 } from "./triageQueue";
 
@@ -475,6 +476,7 @@ describe("the triage queue model", () => {
       ],
       boards,
       groups: [group("g1", "Launch")],
+      chats: [chat("h1")],
       bots,
     };
     const all = buildTriageItems(input);
@@ -510,6 +512,55 @@ describe("the triage queue model", () => {
     expect(botMuted.map((known) => known.key)).toEqual(
       expect.arrayContaining(["summon:s-board", "task:t-board", "task:t-open"]),
     );
+  });
+
+  it("withholds unconfirmed mute scopes from the deck without guessing their kind", () => {
+    const groups = [group("g1", "Launch")];
+    const chats = [chat("h1")];
+    const bots = [bot("b1", "Scout")];
+    const entries = [
+      questionEntry("q-live", "h1"),
+      questionEntry("q-quiet", "g1"),
+      questionEntry("q-unknown", "nowhere"),
+    ];
+    const input = { entries, chats, groups, bots };
+    const unconfirmed = buildTriageItems({
+      ...input,
+      notificationMuteState: (scope) => {
+        if (scope.kind === "group" && scope.group === "g1") return "unknown";
+        return "unmuted";
+      },
+    });
+    expect(unconfirmed.map((known) => known.key)).toEqual(["q-live"]);
+    expect(
+      unconfirmedAttentionCount({
+        ...input,
+        notificationMuteState: (scope) => {
+          if (scope.kind === "group" && scope.group === "g1") return "unknown";
+          return "unmuted";
+        },
+      }),
+    ).toBe(2);
+
+    // An old Space item with no raw metadata and no local list confirming its
+    // container kind is withheld too: a Group/Board mute could still apply.
+    const unknownKind = buildTriageItems({
+      entries: [questionEntry("q-old", "nowhere")],
+      chats,
+      groups: [],
+      boards: [],
+      notificationMuteState: () => "unmuted",
+    });
+    expect(unknownKind).toEqual([]);
+    expect(
+      unconfirmedAttentionCount({
+        entries: [questionEntry("q-old", "nowhere")],
+        chats,
+        groups: [],
+        boards: [],
+        notificationMuteState: () => "unmuted",
+      }),
+    ).toBe(1);
   });
 
   it("does not let a suppressed summon swallow another topic's Task or duplicate a topic", () => {

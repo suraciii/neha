@@ -19,6 +19,9 @@ import "./DigestCard.css";
 
 interface DigestCardProps {
   digest: DigestCardView;
+  // Whether the main stream is interactive and uncovered; a collapsed card or
+  // a card behind an overlay must not report its batch as shown.
+  interactive?: boolean;
   onToggle: () => void;
   onDismiss: () => void;
   onOpenWaiting: (target: AttentionSheetTarget) => void;
@@ -55,6 +58,7 @@ export default function DigestCard(props: DigestCardProps) {
   let pendingFoldHeight: number | null = null;
   let previousCollapsed = untrack(() => props.digest.collapsed);
   let foldAnimation: Animation | null = null;
+  let foldIconAnimation: Animation | null = null;
 
   const attention = () => props.digest.attention;
   const counts = () => attention().counts;
@@ -96,10 +100,12 @@ export default function DigestCard(props: DigestCardProps) {
   // header or on its own group row.
   const headerShowsGroup = () => props.digest.collapsed || quiet();
 
-  // The view confirms a batch as shown only once its card is painted in the
-  // ready main stream; the model keeps keep-last for that batch alone.
+  // The view confirms a batch as shown only once its expanded card is painted
+  // in the ready, interactive, uncovered main stream; the model keeps
+  // keep-last for that batch alone. Expanding or uncovering a still-valid
+  // batch reports it then.
   createTrackedEffect(() => {
-    if (!hasAttention()) return;
+    if (!hasAttention() || props.digest.collapsed || props.interactive === false) return;
     props.onShown?.(props.digest.fingerprint);
   });
 
@@ -196,30 +202,49 @@ export default function DigestCard(props: DigestCardProps) {
     if (collapsed === previousCollapsed) return;
     previousCollapsed = collapsed;
     if (collapsed) restoreFocusFromBody();
-    const oldHeight = pendingFoldHeight;
+    // Record the height currently painted before removing the old animation's
+    // size constraint; a rapid reversal must animate from what the reader
+    // sees, not from the previous animation's start or a constrained measure.
+    const oldHeight = pendingFoldHeight ?? cardEl?.getBoundingClientRect().height ?? null;
     pendingFoldHeight = null;
+    const previousAnimation = foldAnimation;
+    foldAnimation = null;
+    previousAnimation?.cancel();
+    const previousIcon = foldIconAnimation;
+    foldIconAnimation = null;
+    previousIcon?.cancel();
+    const settle = () => {
+      foldAnimation = null;
+      foldIconAnimation?.cancel();
+      foldIconAnimation = null;
+      setFolding(false);
+    };
     if (
       oldHeight === null ||
       cardEl === undefined ||
       typeof cardEl.animate !== "function" ||
       reducedMotion()
     ) {
-      setFolding(false);
+      settle();
       return;
     }
+    // With the old animation cancelled the card lays out naturally. For a
+    // collapse whose body is still painted, subtract the body height to get
+    // the settled folded height instead of the expanded height.
+    const naturalCardHeight = cardEl.getBoundingClientRect().height;
+    const bodyVisible = bodyEl !== undefined && !bodyEl.hidden;
+    const endHeight = collapsed
+      ? bodyVisible
+        ? naturalCardHeight - (bodyEl?.getBoundingClientRect().height ?? 0)
+        : naturalCardHeight
+      : naturalCardHeight;
     const style = getComputedStyle(cardEl);
     const duration = Number.parseInt(style.getPropertyValue("--dur-fast"), 10) || 140;
     const easing = style.getPropertyValue("--ease-soft").trim() || "cubic-bezier(0.2, 0.7, 0.3, 1)";
-    const targetHeight = collapsed ? cardEl.getBoundingClientRect().height : 0;
-    if (collapsed) setFolding(true);
-    const endHeight = collapsed ? targetHeight : cardEl.getBoundingClientRect().height;
     if (endHeight <= 0 || Math.abs(endHeight - oldHeight) < 0.5) {
-      setFolding(false);
+      settle();
       return;
     }
-    const previousAnimation = foldAnimation;
-    foldAnimation = null;
-    previousAnimation?.cancel();
     if (collapsed) setFolding(true);
     const animation = cardEl.animate(
       [
@@ -230,13 +255,16 @@ export default function DigestCard(props: DigestCardProps) {
     );
     foldAnimation = animation;
     const icon = cardEl.querySelector<SVGElement>(".digest-card__fold > .icon");
-    icon?.animate?.(
-      [{ transform: `rotate(${collapsed ? "-" : ""}180deg)` }, { transform: "rotate(0deg)" }],
-      { duration, easing },
-    );
+    const iconAnimation =
+      icon?.animate?.(
+        [{ transform: `rotate(${collapsed ? "-" : ""}180deg)` }, { transform: "rotate(0deg)" }],
+        { duration, easing },
+      ) ?? null;
+    foldIconAnimation = iconAnimation;
     const finish = () => {
       if (foldAnimation !== animation) return;
       foldAnimation = null;
+      if (foldIconAnimation === iconAnimation) foldIconAnimation = null;
       setFolding(false);
     };
     animation.onfinish = finish;
@@ -246,6 +274,9 @@ export default function DigestCard(props: DigestCardProps) {
     const animation = foldAnimation;
     foldAnimation = null;
     animation?.cancel();
+    const iconAnimation = foldIconAnimation;
+    foldIconAnimation = null;
+    iconAnimation?.cancel();
     props.onCardElement?.(null);
   });
 

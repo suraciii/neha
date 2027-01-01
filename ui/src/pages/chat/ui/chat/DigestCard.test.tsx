@@ -96,6 +96,7 @@ function makeDigest(overrides: Partial<DigestCardView> = {}): DigestCardView {
 function renderCard(
   digest: DigestCardView,
   handlers: Partial<{
+    interactive: boolean;
     onToggle: () => void;
     onDismiss: () => void;
     onOpenWaiting: (target: AttentionSheetTarget) => void;
@@ -106,6 +107,7 @@ function renderCard(
   return render(() => (
     <DigestCard
       digest={digest}
+      interactive={handlers.interactive}
       onToggle={handlers.onToggle ?? (() => {})}
       onDismiss={handlers.onDismiss ?? (() => {})}
       onOpenWaiting={handlers.onOpenWaiting ?? (() => {})}
@@ -225,6 +227,50 @@ describe("DigestCard blocking update notices", () => {
     flush();
     expect(empty.container.querySelector("[data-digest-card]")).toBeNull();
     expect(emptyOnShown).not.toHaveBeenCalled();
+  });
+
+  it("reports shown only while expanded and interactive, then after expanding or uncovering", () => {
+    const onShown = vi.fn();
+    const [interactive, setInteractive] = createSignal(false);
+    const [collapsed, setCollapsed] = createSignal(false);
+    const digest = () =>
+      makeDigest({
+        fingerprint: "fp-1",
+        collapsed: collapsed(),
+        attention: groups({ done: [outcome()] }),
+      });
+    const view = render(() => (
+      <DigestCard
+        digest={digest()}
+        interactive={interactive()}
+        onToggle={() => setCollapsed(!collapsed())}
+        onDismiss={() => {}}
+        onOpenWaiting={() => {}}
+        onOpenOutcome={() => {}}
+        onShown={onShown}
+      />
+    ));
+    flush();
+    expect(onShown).not.toHaveBeenCalled();
+
+    flush(() => setInteractive(true));
+    expect(onShown).toHaveBeenCalledWith("fp-1");
+    onShown.mockClear();
+
+    // Collapsing the same batch stops reporting without withdrawing it; a new
+    // batch while collapsed is not reported until it is expanded.
+    flush(() => setCollapsed(true));
+    expect(onShown).not.toHaveBeenCalled();
+    flush(() => setCollapsed(false));
+    expect(onShown).toHaveBeenCalledWith("fp-1");
+    onShown.mockClear();
+    flush(() => setCollapsed(true));
+    flush(() => setInteractive(false));
+    flush(() => setInteractive(true));
+    expect(onShown).not.toHaveBeenCalled();
+    flush(() => setCollapsed(false));
+    expect(onShown).toHaveBeenCalledWith("fp-1");
+    expect(view.container.querySelector("[data-digest-card]")).toBeTruthy();
   });
 });
 
@@ -616,6 +662,123 @@ describe("DigestCard actions and completed rows", () => {
       flush(() => setCurrent({ ...current(), collapsed: true }));
       expect(body.hasAttribute("inert")).toBe(true);
       expect(document.activeElement).toBe(fold);
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      HTMLElement.prototype.animate = originalAnimate;
+    }
+  });
+
+  it("keeps the body painted through a rapid collapse-expand-collapse sequence", () => {
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const originalAnimate = HTMLElement.prototype.animate;
+    const heights = [400, 52, 300, 400, 220, 400];
+    let cardCalls = 0;
+    const animations: Array<{
+      keyframes: Array<{ height?: string }>;
+      onfinish: (() => void) | null;
+      oncancel: (() => void) | null;
+      cancel(): void;
+    }> = [];
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.classList?.contains("digest-card__body")) {
+        return { height: 348, width: 358 } as DOMRect;
+      }
+      const height = heights[cardCalls] ?? 52;
+      cardCalls += 1;
+      return { height, width: 358 } as DOMRect;
+    };
+    HTMLElement.prototype.animate = ((keyframes: Array<{ height?: string }>) => {
+      const animation = {
+        keyframes,
+        onfinish: null as (() => void) | null,
+        oncancel: null as (() => void) | null,
+        cancel() {
+          this.oncancel?.();
+        },
+      };
+      animations.push(animation);
+      return animation;
+    }) as unknown as typeof HTMLElement.prototype.animate;
+    try {
+      const [current, setCurrent] = createSignal(
+        makeDigest({
+          attention: groups({ waiting: [questionEntry("Which environment?")] }),
+          waitingRequests: 1,
+          waitingPreviews: ["Which environment?"],
+        }),
+      );
+      const view = render(() => (
+        <DigestCard
+          digest={current()}
+          onToggle={() => setCurrent({ ...current(), collapsed: !current().collapsed })}
+          onDismiss={() => {}}
+          onOpenWaiting={() => {}}
+          onOpenOutcome={() => {}}
+        />
+      ));
+      flush();
+      const fold = view.getByRole<HTMLButtonElement>("button", {
+        name: "Collapse digest · While you were away",
+      });
+      const body = document.getElementById(fold.getAttribute("aria-controls") ?? "");
+      if (!body) throw new Error("missing card body");
+
+      // Collapse → expand → collapse within 140ms: each segment starts from
+      // the height currently painted and keeps the body visible while the
+      // final collapse animates.
+      flush(() => fold.click());
+      expect(body.hidden).toBe(false);
+      expect(body.hasAttribute("inert")).toBe(true);
+      flush(() => fold.click());
+      flush(() => fold.click());
+      expect(animations).toHaveLength(3);
+      expect(animations[2]?.keyframes[0]?.height).toBe("220px");
+      expect(animations[2]?.keyframes[1]?.height).toBe("52px");
+      expect(body.hidden).toBe(false);
+      expect(body.hasAttribute("inert")).toBe(true);
+
+      flush(() => animations[2]?.onfinish?.());
+      expect(body.hidden).toBe(true);
+      expect(body.hasAttribute("inert")).toBe(true);
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      HTMLElement.prototype.animate = originalAnimate;
+    }
+  });
+
+  it("settles hidden and inert when a collapse has no height to animate", () => {
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const originalAnimate = HTMLElement.prototype.animate;
+    const animate = vi.fn();
+    HTMLElement.prototype.getBoundingClientRect = () => ({ height: 52, width: 358 }) as DOMRect;
+    HTMLElement.prototype.animate = animate as unknown as typeof HTMLElement.prototype.animate;
+    try {
+      const [current, setCurrent] = createSignal(
+        makeDigest({
+          attention: groups({ waiting: [questionEntry("Which environment?")] }),
+          waitingRequests: 1,
+          waitingPreviews: ["Which environment?"],
+        }),
+      );
+      const view = render(() => (
+        <DigestCard
+          digest={current()}
+          onToggle={() => setCurrent({ ...current(), collapsed: !current().collapsed })}
+          onDismiss={() => {}}
+          onOpenWaiting={() => {}}
+          onOpenOutcome={() => {}}
+        />
+      ));
+      flush();
+      const fold = view.getByRole<HTMLButtonElement>("button", {
+        name: "Collapse digest · While you were away",
+      });
+      const body = document.getElementById(fold.getAttribute("aria-controls") ?? "");
+      if (!body) throw new Error("missing card body");
+      flush(() => fold.click());
+      expect(animate).not.toHaveBeenCalled();
+      expect(body.hidden).toBe(true);
+      expect(body.hasAttribute("inert")).toBe(true);
     } finally {
       HTMLElement.prototype.getBoundingClientRect = originalRect;
       HTMLElement.prototype.animate = originalAnimate;

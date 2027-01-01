@@ -481,6 +481,14 @@ export default function ChatPage(props: ChatPageProps) {
   });
   const fullDetail = () => paneLayout().panelPlacement === "full";
   const overlayDetail = () => paneLayout().panelPlacement === "overlay";
+  // The digest card may report a batch shown only while the main stream is
+  // really interactive: the Chat surface is visible, no detail or shell
+  // overlay covers it.
+  const digestSurfaceInteractive = () =>
+    props.shell.frame.chatSurface() &&
+    !(props.shell.frame.chatCovered?.() ?? false) &&
+    !fullDetail() &&
+    !overlayDetail();
   let focusAfterClose = false;
   // Crossing into the phone/tablet shell keeps a detail the reader already
   // chose open as a navigation step. The desktop preference is not rewritten.
@@ -709,6 +717,7 @@ export default function ChatPage(props: ChatPageProps) {
             return leaving !== null && leaving.id === pane.id ? leaving.frozen : null;
           };
           const retiring = () => frozen() !== null;
+          const digestInteractive = () => digestSurfaceInteractive() && !retiring();
           // One value the view renders: the page's live state while
           // the Chat is on screen, the frozen copy once it leaves.
           const shown = <T,>(live: () => T, fromFrozen: (values: FrozenChat) => T): (() => T) => {
@@ -1189,6 +1198,7 @@ export default function ChatPage(props: ChatPageProps) {
                 !overlayDetail()
                   ? digest.card()
                   : null,
+              digestInteractive,
               onDigestToggle: digest.toggle,
               onDigestDismiss: digest.dismiss,
               onDigestShown: digest.reportShown,

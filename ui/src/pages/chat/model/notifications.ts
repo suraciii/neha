@@ -11,6 +11,7 @@ import type {
   RecordEvent,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import type { AttentionMuteState } from "@/shared/lib/domain";
 
 function notificationScopeKey(scope: NotificationScope): string {
   if (scope.kind === "bot") return `bot:${scope.bot}`;
@@ -53,6 +54,14 @@ export function createNotificationMutes(deps: {
 }) {
   const [mutes, setMutes] = createSignal<Record<string, boolean>>({});
   const [busyScopes, setBusyScopes] = createSignal<Record<string, boolean>>({});
+  // True only after this session's notification_list read succeeded (including
+  // a valid empty list). A missing or failed read leaves every scope
+  // unconfirmed; incremental events and accepted writes still confirm their
+  // own scope.
+  const [muteTableLoaded, setMuteTableLoaded] = createSignal(false);
+  // Bumped whenever `confirmed` changes so muteState reacts to events and
+  // accepted writes even before the table read succeeds.
+  const [confirmedRevision, setConfirmedRevision] = createSignal(0);
   // Display values may be optimistic; confirmed values are the last record or
   // command answer. A failed write always rolls back to that confirmed value.
   const versions = new Map<string, number>();
@@ -64,6 +73,13 @@ export function createNotificationMutes(deps: {
 
   const muted = (scope: NotificationScope): boolean =>
     mutes()[notificationScopeKey(scope)] === true;
+  const muteState = (scope: NotificationScope): AttentionMuteState => {
+    confirmedRevision();
+    const key = notificationScopeKey(scope);
+    if (mutes()[key] === true || confirmed.get(key) === true) return "muted";
+    if (muteTableLoaded() || confirmed.has(key)) return "unmuted";
+    return "unknown";
+  };
   const busy = (scope: NotificationScope): boolean =>
     busyScopes()[notificationScopeKey(scope)] === true;
 
@@ -88,6 +104,7 @@ export function createNotificationMutes(deps: {
     const key = notificationScopeKey(scope);
     versions.set(key, (versions.get(key) ?? 0) + 1);
     confirmed.set(key, event.muted);
+    setConfirmedRevision((revision) => revision + 1);
     writeDisplay(scope, event.muted);
   }
 
@@ -96,8 +113,8 @@ export function createNotificationMutes(deps: {
   // or a local write always remains the newest word. The record keeps no
   // unmuted tombstones, so a scope the list omits was unmuted: clear a stale
   // local mute that missed the event while disconnected.
-  function mergeList(list: NotificationList, sent: Map<string, number>): void {
-    if (typeof list !== "object" || list === null || !Array.isArray(list.mutes)) return;
+  function mergeList(list: NotificationList, sent: Map<string, number>): boolean {
+    if (typeof list !== "object" || list === null || !Array.isArray(list.mutes)) return false;
     const listed = new Set<string>();
     for (const item of list.mutes) {
       if (typeof item !== "object" || item === null || typeof item.muted !== "boolean") continue;
@@ -108,6 +125,7 @@ export function createNotificationMutes(deps: {
       if (pending.has(key) || (versions.get(key) ?? 0) !== (sent.get(key) ?? 0)) continue;
       versions.set(key, (versions.get(key) ?? 0) + 1);
       confirmed.set(key, item.muted);
+      setConfirmedRevision((revision) => revision + 1);
       writeDisplay(scope, item.muted);
     }
     for (const key of new Set([...Object.keys(mutes()), ...confirmed.keys()])) {
@@ -116,8 +134,10 @@ export function createNotificationMutes(deps: {
       if (mutes()[key] !== true && confirmed.get(key) !== true) continue;
       versions.set(key, (versions.get(key) ?? 0) + 1);
       confirmed.set(key, false);
+      setConfirmedRevision((revision) => revision + 1);
       writeDisplayKey(key, false);
     }
+    return true;
   }
 
   async function loadMutes(): Promise<void> {
@@ -132,10 +152,12 @@ export function createNotificationMutes(deps: {
     const promise = (async () => {
       try {
         const list = await deps.listMutes!();
-        if (epoch === requested && untrack(() => deps.account()?.id) === account)
-          mergeList(list, sent);
+        if (epoch === requested && untrack(() => deps.account()?.id) === account) {
+          if (mergeList(list, sent)) setMuteTableLoaded(true);
+        }
       } catch {
-        // An older Space has no list command; incremental events still apply.
+        // An older Space has no list command, or the read failed: every scope
+        // without its own event/write confirmation stays unconfirmed.
       }
     })();
     inFlightLoad = { epoch: requested, account, promise };
@@ -184,6 +206,7 @@ export function createNotificationMutes(deps: {
         // accepted command is enough to confirm the value the User chose.
         if (queue.epoch === epoch && (versions.get(key) ?? 0) === version) {
           confirmed.set(key, write.value);
+          setConfirmedRevision((revision) => revision + 1);
           writeDisplay(scope, write.value);
         }
       } catch {
@@ -213,11 +236,13 @@ export function createNotificationMutes(deps: {
     versions.clear();
     pending.clear();
     confirmed.clear();
+    setMuteTableLoaded(false);
+    setConfirmedRevision((revision) => revision + 1);
     setBusyScopes({});
     setMutes({});
   }
 
-  return { muted, busy, setMuted, applyEvent, loadMutes, reset };
+  return { muted, muteState, busy, setMuted, applyEvent, loadMutes, reset };
 }
 
 // One mute control's pending and refused states. The caller owns the scope and

@@ -8,13 +8,13 @@ import {
   type Account,
   type AttentionConversationKind,
   type AttentionEntry,
+  type BoardView,
   type Chat,
   type ChatStatus,
   type Conversation,
   type Group,
   isGroup,
   type Message,
-  type NotificationScope,
   type PlanEntry,
   type PlanProgress,
   type RunActivity,
@@ -26,7 +26,8 @@ import {
 import { t } from "@/shared/i18n";
 import { approvalConversation, isAudienceApproval, isWaitingApproval } from "@/shared/lib/chat";
 import {
-  attentionScopeMuted,
+  type AttentionMuteLookup,
+  attentionScopeMuteState,
   type GroupWaiting,
   summonKindLabel,
   groupWaitingForMe as waitingForGroup,
@@ -262,8 +263,13 @@ export interface ChatSelectorInputs {
   isRootRun?: (run: string) => boolean;
   // The Run a queued follow works behind, when the Chat still has one.
   workingPredecessor: Accessor<string | null>;
-  // Whether one notification scope is muted for the signed-in User.
-  muted?: (scope: NotificationScope) => boolean;
+  // The notification mute state for one scope. "unknown" means the session
+  // has no confirmed mute table yet; callers keep authoritative counts but
+  // omit previews/content they cannot prove unmuted.
+  muted?: AttentionMuteLookup;
+  // The reader's visible Boards, so an older Space's item without raw
+  // metadata can confirm a Board container instead of guessing its kind.
+  boards?: () => readonly BoardView[];
 }
 
 export function createChatSelectors({
@@ -283,6 +289,7 @@ export function createChatSelectors({
   isRootRun,
   workingPredecessor,
   muted,
+  boards,
 }: ChatSelectorInputs) {
   const uncertain = connectionUncertain ?? (() => false);
   // While the page is out of touch, a local Run it cannot confirm must not be
@@ -530,16 +537,19 @@ export function createChatSelectors({
     entries: AttentionEntry[];
     previewableEntries: AttentionEntry[];
     summons: SummonAttentionItem[];
+    previewableSummons: SummonAttentionItem[];
     taskRequests: TaskRequestAttentionItem[];
+    previewableTaskRequests: TaskRequestAttentionItem[];
   }>(() => {
-    const isMuted = (scope: NotificationScope) => muted?.(scope) === true;
-    if (isMuted({ kind: "space" })) {
+    if (muted?.({ kind: "space" }) === "muted") {
       return {
         count: 0,
         entries: [],
         previewableEntries: [],
         summons: [],
+        previewableSummons: [],
         taskRequests: [],
+        previewableTaskRequests: [],
       };
     }
     // The raw attention_list item is the authority for a hard wait's
@@ -551,6 +561,7 @@ export function createChatSelectors({
     const seen = new Set<string>();
     const entries: AttentionEntry[] = [];
     const previewableEntries: AttentionEntry[] = [];
+    const localBoards = () => boards?.() ?? [];
     for (const entry of attentionEntries()) {
       const id = attentionId(entry);
       if (seen.has(id)) continue;
@@ -565,51 +576,54 @@ export function createChatSelectors({
             ? "group"
             : chatState.chats.some((chat) => chat.id === conversationId)
               ? "chat"
-              : null;
+              : localBoards().some((board) => board.board === conversationId)
+                ? "board"
+                : null;
       const conversationKind = raw?.conversation_kind ?? localKind;
       const botId = raw?.bot ?? entry.bot ?? null;
-      if (attentionScopeMuted(muted, { conversationId, conversationKind, botId })) continue;
+      const mute = attentionScopeMuteState(muted, { conversationId, conversationKind, botId });
+      if (mute === "muted") continue;
       entries.push(entry);
-      if (conversationKind !== null) previewableEntries.push(entry);
+      if (mute === "unmuted" && conversationKind !== null) previewableEntries.push(entry);
     }
     const summons: SummonAttentionItem[] = [];
+    const previewableSummons: SummonAttentionItem[] = [];
     for (const item of chatState.attentionSummons) {
       const id = `summon:${item.summon}`;
       if (seen.has(id)) continue;
       seen.add(id);
-      if (
-        attentionScopeMuted(muted, {
-          conversationId: item.conversation,
-          conversationKind: item.conversation_kind,
-          botId: item.bot,
-        })
-      ) {
-        continue;
-      }
+      const mute = attentionScopeMuteState(muted, {
+        conversationId: item.conversation,
+        conversationKind: item.conversation_kind,
+        botId: item.bot,
+      });
+      if (mute === "muted") continue;
       summons.push(item);
+      if (mute === "unmuted") previewableSummons.push(item);
     }
     const taskRequests: TaskRequestAttentionItem[] = [];
+    const previewableTaskRequests: TaskRequestAttentionItem[] = [];
     for (const item of chatState.attentionTaskRequests) {
       const id = `task:${item.task}`;
       if (seen.has(id)) continue;
       seen.add(id);
-      if (
-        attentionScopeMuted(muted, {
-          conversationId: item.board,
-          conversationKind: item.conversation_kind,
-          botId: item.bot ?? null,
-        })
-      ) {
-        continue;
-      }
+      const mute = attentionScopeMuteState(muted, {
+        conversationId: item.board,
+        conversationKind: item.conversation_kind,
+        botId: item.bot ?? null,
+      });
+      if (mute === "muted") continue;
       taskRequests.push(item);
+      if (mute === "unmuted") previewableTaskRequests.push(item);
     }
     return {
       count: entries.length + summons.length + taskRequests.length,
       entries,
       previewableEntries,
       summons,
+      previewableSummons,
       taskRequests,
+      previewableTaskRequests,
     };
   });
 
@@ -619,8 +633,7 @@ export function createChatSelectors({
   // are intentionally excluded: they appear in the Triage deck's Failed
   // section with Retry, and never light the Roster Inbox, title, or Dock count.
   const waitingRequests = createMemo(() => {
-    const isMuted = (scope: NotificationScope) => muted?.(scope) === true;
-    if (isMuted({ kind: "space" })) return 0;
+    if (muted?.({ kind: "space" }) === "muted") return 0;
     // The Space's attention_list answer is the authority: it already applies
     // visibility, dismissal, and mutes, and it counts summons and Task
     // requests the page may not have hydrated yet. Older Spaces omit the field
@@ -661,11 +674,11 @@ export function createChatSelectors({
         push(waitingKindActionLabel("control_request"));
       }
     }
-    for (const summon of items.summons) {
+    for (const summon of items.previewableSummons) {
       if (previews.length >= limit) break;
       push(summon.reason || summonKindLabel(summon.kind));
     }
-    for (const request of items.taskRequests) {
+    for (const request of items.previewableTaskRequests) {
       if (previews.length >= limit) break;
       push(request.title || request.board_name);
     }

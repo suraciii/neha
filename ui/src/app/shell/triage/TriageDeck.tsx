@@ -64,6 +64,7 @@ import {
 } from "@/shared/lib/computers";
 import {
   type AttentionGroups,
+  type AttentionMuteLookup,
   type AttentionSheetTarget,
   attentionId,
   outcomeDeliverables,
@@ -102,6 +103,7 @@ import {
   type TriageConversationTarget,
   type TriageItem,
   triageProgress,
+  unconfirmedAttentionCount,
 } from "./triageQueue";
 import { createTriageSliceReader } from "./useTriageSlice";
 import "./TriageDeck.css";
@@ -131,6 +133,7 @@ export interface BoardRequestsSheetProps {
   taskRequests?: TaskRequestAttentionItem[];
   attentionItems?: AttentionItem[];
   notificationMuted?: (scope: NotificationScope) => boolean;
+  notificationMuteState?: AttentionMuteLookup;
   tasks?: TaskView[];
   pageEvents?: number;
   soloLocal?: boolean;
@@ -226,7 +229,23 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       tasks: props.tasks,
       attentionItems: props.attentionItems,
       notificationMuted: props.notificationMuted,
+      notificationMuteState: props.notificationMuteState,
       now: now(),
+    }),
+  );
+  const unconfirmed = createMemo(() =>
+    unconfirmedAttentionCount({
+      entries: props.entries,
+      summons: props.summons,
+      taskRequests: props.taskRequests,
+      boards: props.boards,
+      groups: props.groups,
+      chats: props.chats,
+      bots: props.bots,
+      tasks: props.tasks,
+      attentionItems: props.attentionItems,
+      notificationMuted: props.notificationMuted,
+      notificationMuteState: props.notificationMuteState,
     }),
   );
   const itemsByKey = createMemo(() => new Map(items().map((item) => [item.key, item])));
@@ -279,6 +298,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   const [drag, setDrag] = createSignal<{ dx: number; dy: number } | null>(null);
 
   let panel: HTMLDivElement | undefined;
+  let finishTitle: HTMLElement | undefined;
   let advanceTimer: number | undefined;
   let noticeTimer: number | undefined;
   let flashTimer: number | undefined;
@@ -394,21 +414,35 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     done().length > 0 && projection().retryable.length === 0 && projection().progress.length === 0;
   const hasResults = () =>
     done().length > 0 || failedOutcomes().length > 0 || (props.computerUpdates?.length ?? 0) > 0;
+  const sectionAvailable = (section: AttentionSheetTarget): boolean => {
+    if (section === "waiting") return order().length > 0;
+    if (section === "retryable") return projection().retryable.length > 0;
+    if (section === "progress") return projection().progress.length > 0;
+    if (section === "computers") return (props.computerUpdates?.length ?? 0) > 0;
+    return false;
+  };
+  const activePreviewSection = (): AttentionSheetTarget | null => {
+    const section = previewSection();
+    if (section === null || section === "waiting") return null;
+    return sectionAvailable(section) ? section : null;
+  };
   // The finish card is a results preview while the queue still waits or a
   // failure/update remains unresolved; only a genuinely cleared round shows
   // the success title, check mark, and receipt.
   const finishCleared = () =>
     order().length === 0 &&
     failedOutcomes().length === 0 &&
-    (props.computerUpdates?.length ?? 0) === 0;
+    (props.computerUpdates?.length ?? 0) === 0 &&
+    unconfirmed() === 0;
   const finishNeutralTitle = () => {
-    const section = previewSection();
+    const section = activePreviewSection();
     if (section === "computers") return t("attention.section.computers");
     if (section === "retryable" || section === "progress") {
       return t("triage.finish.failedHeading");
     }
     if (failedOutcomes().length > 0) return t("triage.finish.failedHeading");
     if ((props.computerUpdates?.length ?? 0) > 0) return t("attention.section.computers");
+    if (unconfirmed() > 0) return t("attention.sheet.title");
     if (done().length > 0) return t("attention.section.done");
     return t("attention.sheet.title");
   };
@@ -611,8 +645,16 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       focusTarget(panel?.querySelector<HTMLElement>("[data-triage-card]") ?? panel);
       return;
     }
-    setPreviewSection(target);
     setFinishPreview(true);
+    if (!sectionAvailable(target)) {
+      setPreviewSection(null);
+      flush();
+      focusTarget(
+        finishTitle ?? panel?.querySelector<HTMLElement>("[data-triage-finish]") ?? panel,
+      );
+      return;
+    }
+    setPreviewSection(target);
     flush();
     const finish = panel?.querySelector<HTMLElement>("[data-triage-finish]");
     if (!finish) {
@@ -620,15 +662,42 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       return;
     }
     if (target === "computers") {
-      focusTarget(finish.querySelector<HTMLElement>('[data-triage-section="computers"]') ?? finish);
+      focusTarget(
+        finish.querySelector<HTMLElement>('[data-triage-section="computers"]') ??
+          finishTitle ??
+          finish,
+      );
       return;
     }
     focusTarget(
       finish.querySelector<HTMLElement>(`[data-outcome-group="${target}"]`) ??
         finish.querySelector<HTMLElement>('[data-triage-section="failed"]') ??
+        finishTitle ??
         finish,
     );
   }
+  // A preview target can disappear while the reader is still looking at it
+  // (another device resolved it). Drop the stale heading and return focus from
+  // the removed row to the remaining title/panel instead of BODY.
+  createTrackedEffect(() => {
+    const section = previewSection();
+    if (section === null || section === "waiting" || props.suspended === true) return;
+    if (!showFinish() || sectionAvailable(section)) return;
+    setPreviewSection(null);
+    const active = document.activeElement;
+    const lost =
+      active === null ||
+      active === document.body ||
+      !(active instanceof HTMLElement) ||
+      !panel?.contains(active);
+    if (!lost) return;
+    queueMicrotask(() => {
+      if (disposed || !showFinish()) return;
+      focusTarget(
+        finishTitle ?? panel?.querySelector<HTMLElement>("[data-triage-finish]") ?? panel,
+      );
+    });
+  });
   createTrackedEffect(() => {
     const target = props.targetSection ?? null;
     if (target === null) {
@@ -1556,7 +1625,13 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
           <Icon name="check" size="md" />
         </div>
       </Show>
-      <h2 class="triage__finish-title">
+      <h2
+        class="triage__finish-title"
+        data-triage-finish-title
+        ref={(element) => {
+          finishTitle = element;
+        }}
+      >
         {finishCleared()
           ? handledCount() > 0 && hasResults()
             ? t("triage.finish.cleared", { count: handledCount() })

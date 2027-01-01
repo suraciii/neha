@@ -1,3 +1,4 @@
+import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Account, Commands, NotificationList, RecordEvent } from "@/shared/api";
 import { createNotificationMutes } from "./notifications";
@@ -30,6 +31,44 @@ function mutedEvent(
 }
 
 describe("notification mute restoration", () => {
+  it("distinguishes an unconfirmed table, a failed read, and a loaded empty table", async () => {
+    let fail = true;
+    let answer: NotificationList = { mutes: [] };
+    const mutes = harness(async () => {
+      if (fail) throw new Error("notification_list unavailable");
+      return answer;
+    });
+    const group = { kind: "group", group: "g1" } as const;
+    const bot = { kind: "bot", bot: "b1" } as const;
+
+    // Before any read every scope is unconfirmed rather than unmuted.
+    expect(mutes.muteState(group)).toBe("unknown");
+    expect(mutes.muteState(bot)).toBe("unknown");
+
+    // A failed read keeps them unconfirmed; a live event still confirms its
+    // own scope.
+    await mutes.loadMutes();
+    expect(mutes.muteState(group)).toBe("unknown");
+    mutes.applyEvent(mutedEvent(bot, true));
+    expect(mutes.muteState(bot)).toBe("muted");
+    expect(mutes.muteState(group)).toBe("unknown");
+    mutes.applyEvent(mutedEvent(bot, false));
+    expect(mutes.muteState(bot)).toBe("unmuted");
+    expect(mutes.muteState(group)).toBe("unknown");
+
+    // A later successful read, including an empty list, confirms every scope.
+    fail = false;
+    answer = { mutes: [] };
+    await mutes.loadMutes();
+    expect(mutes.muteState(group)).toBe("unmuted");
+    expect(mutes.muteState(bot)).toBe("unmuted");
+
+    // Reset returns the session to unconfirmed.
+    mutes.reset();
+    flush();
+    expect(mutes.muteState(group)).toBe("unknown");
+  });
+
   it("merges every listed scope", async () => {
     const mutes = harness(async () => ({
       mutes: [

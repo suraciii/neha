@@ -2230,6 +2230,7 @@ export default function ChatView(props: ChatViewProps) {
             {(digest) => (
               <DigestCard
                 digest={digest()}
+                interactive={ports.chrome.digestInteractive?.() ?? true}
                 onToggle={() => ports.chrome.onDigestToggle?.()}
                 onDismiss={() => ports.chrome.onDigestDismiss?.()}
                 onShown={(fingerprint) => ports.chrome.onDigestShown?.(fingerprint)}

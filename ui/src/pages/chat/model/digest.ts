@@ -90,6 +90,17 @@ export interface DigestDeps {
   refreshAttention: () => void;
 }
 
+// One gate shared by the model effect and the page's view exit: a card shows
+// on its first opening only when at least two items wait, or for a batch the
+// view has already reported shown while only actionable items remain.
+export function digestCardShouldShow(input: {
+  backlog: number;
+  shown: boolean;
+  keepLast: boolean;
+}): boolean {
+  return input.backlog >= 2 || (input.shown && input.keepLast);
+}
+
 export interface DigestRuntime {
   // Reads the Space's snapshot and opens or refreshes the one card.
   refresh(trigger: DigestTrigger | "refresh"): Promise<void>;

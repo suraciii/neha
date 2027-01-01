@@ -371,6 +371,7 @@ export interface Overrides {
   onCreatedBot?: ChatViewProps["onCreatedBot"];
   openReadSeq?: ChatViewProps["openReadSeq"];
   digest?: ChatFlatProps["digest"] | Accessor<ChatFlatProps["digest"]>;
+  digestInteractive?: boolean | Accessor<boolean>;
   onDigestToggle?: () => void;
   onDigestDismiss?: () => void;
   onDigestShown?: (fingerprint: string) => void;
@@ -514,6 +515,11 @@ export function view(overrides: Overrides = {}) {
       return typeof overrides.digest === "function"
         ? overrides.digest()
         : (overrides.digest ?? null);
+    },
+    get digestInteractive() {
+      return typeof overrides.digestInteractive === "function"
+        ? overrides.digestInteractive()
+        : (overrides.digestInteractive ?? true);
     },
     onDigestToggle: overrides.onDigestToggle,
     onDigestDismiss: overrides.onDigestDismiss,

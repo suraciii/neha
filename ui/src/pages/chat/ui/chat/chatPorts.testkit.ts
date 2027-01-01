@@ -312,6 +312,7 @@ export interface ChatFlatProps {
   // carrying the shared action projection the roster and sheet also read. A
   // Group, a Board, and another Bot's Chat always receive null.
   digest?: DigestCardView | null;
+  digestInteractive?: boolean;
   onDigestToggle?: () => void;
   onDigestDismiss?: () => void;
   onDigestShown?: (fingerprint: string) => void;
@@ -752,6 +753,7 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
     chrome: {
       mobile: read("mobile"),
       digest: read("digest"),
+      digestInteractive: read("digestInteractive"),
       onDigestToggle: fn("onDigestToggle"),
       onDigestDismiss: fn("onDigestDismiss"),
       onDigestShown: fn("onDigestShown"),

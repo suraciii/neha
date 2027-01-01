@@ -556,6 +556,9 @@ export interface ChatChromePort {
   // carrying the shared action projection the roster and sheet also read. A
   // Group, a Board, and another Bot's Chat always receive null.
   digest: Accessor<DigestCardView | null | undefined>;
+  // Whether the main stream is interactive and uncovered, so the card may
+  // report its batch as shown. Covers full/overlay detail and shell overlays.
+  digestInteractive?: Accessor<boolean>;
   onDigestToggle?: () => void;
   onDigestDismiss?: () => void;
   onDigestShown?: (fingerprint: string) => void;

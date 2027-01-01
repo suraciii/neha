@@ -6,6 +6,7 @@ import type {
   AttentionEntry,
   AttentionItem,
   Author,
+  BoardView,
   Bot,
   Chat,
   Group,
@@ -16,6 +17,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import type { AttentionMuteLookup } from "@/shared/lib/domain";
 import { botUsageOf } from "@/test/builders";
 import { createRunRegistry } from "./runRegistry";
 import {
@@ -176,7 +178,8 @@ function setup(
   overrides: Partial<ChatState> = {},
   runsByChat: Record<string, string> = {},
   runBots: Record<string, string> = {},
-  muted?: (scope: import("@/shared/api").NotificationScope) => boolean,
+  muted?: AttentionMuteLookup,
+  boards: readonly BoardView[] = [],
 ) {
   const [chatState, setChatState] = createStore<ChatState>({ ...emptyChatState(), ...overrides });
   const [account] = createSignal<Account | null>({
@@ -209,6 +212,7 @@ function setup(
     runBotOf: (run) => runBots[run] ?? null,
     workingPredecessor: () => null,
     muted,
+    boards: () => boards,
   });
   return {
     selectors,
@@ -559,10 +563,15 @@ describe("chat selectors", () => {
           {},
           (scope) => {
             const current = muted();
-            if (scope.kind === "space") return current.has("space");
-            if (scope.kind === "group") return current.has(`group:${scope.group}`);
-            if (scope.kind === "board") return current.has(`board:${scope.board}`);
-            return current.has(`bot:${scope.bot}`);
+            const key =
+              scope.kind === "space"
+                ? "space"
+                : scope.kind === "group"
+                  ? `group:${scope.group}`
+                  : scope.kind === "board"
+                    ? `board:${scope.board}`
+                    : `bot:${scope.bot}`;
+            return current.has(key) ? "muted" : "unmuted";
           },
         ),
       ({ selectors }) => {
@@ -691,10 +700,15 @@ describe("chat selectors", () => {
           {},
           (scope) => {
             const current = muted();
-            if (scope.kind === "space") return current.has("space");
-            if (scope.kind === "group") return current.has(`group:${scope.group}`);
-            if (scope.kind === "board") return current.has(`board:${scope.board}`);
-            return current.has(`bot:${scope.bot}`);
+            const key =
+              scope.kind === "space"
+                ? "space"
+                : scope.kind === "group"
+                  ? `group:${scope.group}`
+                  : scope.kind === "board"
+                    ? `board:${scope.board}`
+                    : `bot:${scope.bot}`;
+            return current.has(key) ? "muted" : "unmuted";
           },
         ),
       ({ selectors }) => {
@@ -756,10 +770,15 @@ describe("chat selectors", () => {
           {},
           (scope) => {
             const current = muted();
-            if (scope.kind === "space") return current.has("space");
-            if (scope.kind === "group") return current.has(`group:${scope.group}`);
-            if (scope.kind === "board") return current.has(`board:${scope.board}`);
-            return current.has(`bot:${scope.bot}`);
+            const key =
+              scope.kind === "space"
+                ? "space"
+                : scope.kind === "group"
+                  ? `group:${scope.group}`
+                  : scope.kind === "board"
+                    ? `board:${scope.board}`
+                    : `bot:${scope.bot}`;
+            return current.has(key) ? "muted" : "unmuted";
           },
         ),
       ({ selectors, setChatState }) => {
@@ -801,10 +820,15 @@ describe("chat selectors", () => {
           {},
           (scope) => {
             const current = muted();
-            if (scope.kind === "space") return current.has("space");
-            if (scope.kind === "group") return current.has(`group:${scope.group}`);
-            if (scope.kind === "board") return current.has(`board:${scope.board}`);
-            return current.has(`bot:${scope.bot}`);
+            const key =
+              scope.kind === "space"
+                ? "space"
+                : scope.kind === "group"
+                  ? `group:${scope.group}`
+                  : scope.kind === "board"
+                    ? `board:${scope.board}`
+                    : `bot:${scope.bot}`;
+            return current.has(key) ? "muted" : "unmuted";
           },
         ),
       ({ selectors }) => {
@@ -818,6 +842,84 @@ describe("chat selectors", () => {
         flush();
         expect(selectors.digestWaiting()).toBe(0);
         expect(selectors.digestWaitingPreviews()).toEqual([]);
+      },
+    );
+  });
+
+  it("omits previews while the mute table is unconfirmed and restores them once confirmed", () => {
+    const [state, setState] = createSignal<"unknown" | "unmuted">("unknown");
+    inRoot(
+      () =>
+        setup(
+          {
+            chats: [chat("h1")],
+            questions: {
+              q1: question("q1", { chat: "h1", input: { text: "Live question" } }),
+            },
+            attention: {
+              questions: { q1: "h1" },
+              approvals: {},
+              requests: {},
+              takeovers: {},
+            },
+            attentionWaitingRequests: 1,
+          },
+          {},
+          {},
+          () => state(),
+        ),
+      ({ selectors }) => {
+        // The authoritative count stays visible while no scope is confirmed.
+        expect(selectors.digestWaiting()).toBe(1);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+        setState("unmuted");
+        flush();
+        expect(selectors.digestWaiting()).toBe(1);
+        expect(selectors.digestWaitingPreviews()).toEqual(["Live question"]);
+      },
+    );
+  });
+
+  it("uses the local Boards list to confirm a muted Board on an older Space", () => {
+    const [boardMuted, setBoardMuted] = createSignal(true);
+    const knownBoard = {
+      board: "bd1",
+      owner: "u1",
+      name: "Launch",
+      claimants: [],
+      tags: [],
+      created: at,
+      standalone: true,
+      members: [],
+      archived: false,
+    } as BoardView;
+    inRoot(
+      () =>
+        setup(
+          {
+            questions: {
+              q1: question("q1", { chat: "bd1", input: { text: "Board question" } }),
+            },
+            attention: {
+              questions: { q1: "bd1" },
+              approvals: {},
+              requests: {},
+              takeovers: {},
+            },
+          },
+          {},
+          {},
+          (scope) =>
+            scope.kind === "board" && scope.board === "bd1" && boardMuted() ? "muted" : "unmuted",
+          [knownBoard],
+        ),
+      ({ selectors }) => {
+        expect(selectors.digestWaiting()).toBe(0);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+        setBoardMuted(false);
+        flush();
+        expect(selectors.digestWaiting()).toBe(1);
+        expect(selectors.digestWaitingPreviews()).toEqual(["Board question"]);
       },
     );
   });
