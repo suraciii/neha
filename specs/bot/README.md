@@ -9,6 +9,7 @@ A Bot is an intimate teammate close to the human. It remembers how the User work
 ## Why this way
 
 - **Bot-scoped Memory**: Memory belongs to the Bot rather than a single Chat so preferences and context carry across conversations. Behavior evolves through conversation rather than heavy configuration forms.
+- **Bot Conversation outlives its Runs**: A Bot keeps one Bot Conversation in each Chat and Thread it takes part in. Its Runs share that conversation and its context, while each Run acts under one Acting User's authority; a Run's end never ends it, and the next Run continues from it.
 - **Primary and specialist memory**: A Primary Bot's Owner Memory applies only in the owner's solo containers, while a specialist Bot's Owner Memory is training that applies in every conversation. Current-container memory takes precedence on conflict.
 - **Fixed Kernel, extensible Skills**: Neha's built-in tool Kernel stays small and intentional (Run state, Computer primitives, Record operations). Flexible workflows and specialist tools live in Skills and MCP Plugins, and a coding agent is ordinary Computer software driven through the process tools.
 - **Primary Bot owns Space management**: Every User has one built-in Primary Bot that cannot be deleted, switched, or shared directly; it MAY still join Groups and Boards. Space management belongs to that Bot alone: it spans the owner's Bots, Computers, Groups, and Boards, routes stray ideas to the right Board, and coordinates work while specialist tools run.
@@ -26,6 +27,7 @@ A Bot is an intimate teammate close to the human. It remembers how the User work
 - **Protect human attention**: Pull the recorded context and proceed on a stated reasonable assumption. Interrupt the User only for a high-risk Approval, a critical decision that cannot be inferred, or a real failure.
 - **One digest, not a stream**: After an absence, the Primary Bot MAY summarize waiting requests and recent Task results in one collapsible card. It never writes per-event receipt Messages into the Chat, and fewer than two items stay silent.
 - **Per-Thread concurrency, exclusive Screen**: A Bot runs one active Run per Chat and per Thread, while different Chats and sibling Threads MAY run in parallel up to a per-Bot limit. Across concurrent Runs, a Screen MUST stay leased to one Run at a time.
+- **Stop pauses, it does not restart**: A User Stop ends the active Run, not the Bot Conversation. A Task-bound Run stopped by a User leaves the Task `paused` once no other Run remains active; the Task is never auto-claimed until the User resumes it.
 - **Templates are static, stripped snapshots**: A Bot template carries the Bot's instructions, Guidelines, Skills, recommended Plugins, setup notes, and starter prompts, never its Notes, Chats, Files, Pages, Vault, or authority. Importing it starts a fresh Bot without Grants, Approval rules, Automations, or script execution.
 - **Public Bot template links stay isolated**: A published link serves a read-only snapshot and reuses the Public Page isolation boundary without exposing the source Space. Its owner MAY update or revoke it, and fetching a template from a link follows the deployment's outbound access policy.
 - **Temporary chat links stay text-only and short-lived**: A Temporary chat link reuses the Public Page origin and expires after 24 hours without renewal. It exposes only the Bot's instructions and owner Guidelines, bills the owner, and revokes on owner action, deletion, or Personal Model use.
@@ -36,6 +38,7 @@ A Bot is an intimate teammate close to the human. It remembers how the User work
 
 ## Gaps
 
+- Bot Conversation continuity across Runs is specified but not yet implemented.
 - Uploading or generating custom Bot pictures is not yet specified.
 - A Watcher still compares output deterministically before waking the Bot; it cannot ask a Model to judge an unchanged check.
 - The Model cannot initiate a standalone Approval on its own; only built-in gates and Ask rules trigger Approvals.
