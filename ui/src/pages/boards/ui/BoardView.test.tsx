@@ -1,4 +1,4 @@
-import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -76,6 +76,8 @@ function renderBoard(
     tasks?: TaskView[];
     archivedTasks?: TaskView[];
     threads?: ThreadSummary[];
+    archivedThreads?: ThreadSummary[];
+    taskShow?: (task: string) => TaskView | null;
     onOpenTask?: (task: TaskView, options?: TaskOpenOptions) => void;
     focus?: BoardFocusRequest | null;
     onClearBoardFocus?: () => void;
@@ -91,8 +93,17 @@ function renderBoard(
           return options.archivedTasks ?? [];
         }
         return options.tasks ?? [];
+      case "task_show":
+        return (
+          options.taskShow?.(String((args as { task?: unknown } | undefined)?.task ?? "")) ?? null
+        );
       case "group_threads_list":
+        if ((args as { archived?: string } | undefined)?.archived === "only") {
+          return options.archivedThreads ?? [];
+        }
         return options.threads ?? [];
+      case "conversation_read":
+        return { messages: [], has_more: false };
       case "file_list":
       case "approval_list":
       case "question_list":
@@ -219,6 +230,77 @@ describe("BoardView archived entry", () => {
     await waitFor(() =>
       expect(view.container.querySelector('[data-archived-task="archived-1"]')).toBeTruthy(),
     );
+  });
+
+  it("opens an archived Task deep link through task_show and the archived list", async () => {
+    const archivedTask: TaskView = {
+      ...taskFixture("archived-1", "m-archived", []),
+      state: "completed",
+      archived_at: "2026-01-02T00:00:00.000Z",
+    };
+    const opened: TaskView[] = [];
+    renderBoard(false, account, {
+      board: { ...board, has_archived_tasks: true },
+      tasks: [],
+      archivedTasks: [archivedTask],
+      taskShow: (task) => (task === "archived-1" ? archivedTask : null),
+      focus: { request: 1, task: "archived-1" },
+      onOpenTask: (task) => opened.push(task),
+    });
+    await waitFor(() => expect(opened).toHaveLength(1));
+    expect(opened[0]?.task).toBe("archived-1");
+    cleanup();
+
+    const openedByThread: TaskView[] = [];
+    renderBoard(false, account, {
+      board: { ...board, has_archived_tasks: true },
+      tasks: [],
+      archivedTasks: [archivedTask],
+      taskShow: () => null,
+      focus: { request: 1, task: "m-archived" },
+      onOpenTask: (task) => openedByThread.push(task),
+    });
+    await waitFor(() => expect(openedByThread).toHaveLength(1));
+    expect(openedByThread[0]?.task).toBe("archived-1");
+    cleanup();
+
+    const openedByMessage: TaskView[] = [];
+    renderBoard(false, account, {
+      board: { ...board, has_archived_tasks: true },
+      tasks: [],
+      archivedTasks: [archivedTask],
+      focus: { request: 1, message: "m-archived" },
+      onOpenTask: (task) => openedByMessage.push(task),
+    });
+    await waitFor(() => expect(openedByMessage).toHaveLength(1));
+    expect(openedByMessage[0]?.task).toBe("archived-1");
+  });
+
+  it("names an archived Task without an explicit title from its archived Thread preview", async () => {
+    const archivedTask: TaskView = {
+      ...taskFixture("archived-1", "m-archived", []),
+      state: "completed",
+      archived_at: "2026-01-02T00:00:00.000Z",
+    };
+    const { view, command } = renderBoard(false, account, {
+      board: { ...board, has_archived_tasks: true },
+      tasks: [],
+      archivedTasks: [archivedTask],
+      archivedThreads: [threadFixture("m-archived", "Archived preview")],
+    });
+    const entry = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: "View archived" }),
+    );
+    flush(() => fireEvent.click(entry));
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-archived-task="archived-1"]')?.textContent,
+      ).toContain("Archived preview"),
+    );
+    expect(command).toHaveBeenCalledWith("group_threads_list", {
+      group: "board1",
+      archived: "only",
+    });
   });
 });
 

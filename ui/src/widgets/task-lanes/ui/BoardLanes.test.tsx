@@ -1643,6 +1643,68 @@ describe("BoardTaskLanes archive controls", () => {
     );
     expect(onTaskChanged).toHaveBeenCalled();
   });
+
+  it("resets archived and expanded done views when the container changes", async () => {
+    const rows = Array.from({ length: 12 }, (_, index) =>
+      task(`done-${index}`, "completed", { changed_seq: String(index + 1) }),
+    );
+    const [container, setContainer] = createSignal("board-a");
+    const onLoadArchived = vi.fn();
+    const view = render(() => (
+      <BoardTaskLanes
+        containerKey={container()}
+        tasks={rows}
+        archivedTasks={[]}
+        archivedTasksLoaded={true}
+        onLoadArchived={onLoadArchived}
+        titles={titlesFor(rows)}
+        bots={[]}
+        filter={noTaskFilter()}
+        onFilterChange={() => {}}
+        onOpen={() => {}}
+      />
+    ));
+    await waitFor(() => expect(cardsIn(view.container, "done")).toHaveLength(10));
+    flush(() =>
+      fireEvent.click(
+        view.getByRole<HTMLButtonElement>("button", { name: "Show 2 more completed" }),
+      ),
+    );
+    expect(cardsIn(view.container, "done")).toHaveLength(12);
+    flush(() =>
+      fireEvent.click(view.getByRole<HTMLButtonElement>("button", { name: "View archived" })),
+    );
+    await waitFor(() => expect(onLoadArchived).toHaveBeenCalledTimes(1));
+    expect(view.getByRole("heading", { name: "Archived" })).toBeTruthy();
+
+    flush(() => setContainer("board-b"));
+    await waitFor(() => expect(view.queryByRole("heading", { name: "Archived" })).toBeNull());
+    expect(cardsIn(view.container, "done")).toHaveLength(10);
+    expect(
+      view.getByRole<HTMLButtonElement>("button", { name: "Show 2 more completed" }),
+    ).toBeTruthy();
+  });
+
+  it("orders folded completed cards by numeric changed_seq", async () => {
+    const rows = Array.from({ length: 11 }, (_, index) =>
+      task(`done-${index}`, "completed", { changed_seq: String(90 + index) }),
+    );
+    const view = render(() => (
+      <BoardTaskLanes
+        tasks={rows}
+        titles={titlesFor(rows)}
+        bots={[]}
+        filter={noTaskFilter()}
+        onFilterChange={() => {}}
+        onOpen={() => {}}
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector('[data-task="done-10"]')).toBeTruthy());
+    expect(view.container.querySelector('[data-task="done-0"]')).toBeNull();
+    expect(
+      view.getByRole<HTMLButtonElement>("button", { name: "Show 1 more completed" }),
+    ).toBeTruthy();
+  });
 });
 
 describe("BoardTaskLanes Group reading variant", () => {

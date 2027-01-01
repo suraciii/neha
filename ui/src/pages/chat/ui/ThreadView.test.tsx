@@ -187,7 +187,7 @@ function threadView(
     parentMessages?: Message[];
     onRead?: (args?: Record<string, unknown>) => Promise<unknown>;
     tasks?: TaskView[];
-    summaries?: ThreadSummary[];
+    summaries?: ThreadSummary[] | (() => ThreadSummary[]);
     locateMessage?: () => { thread: string; message: string; seq: number } | null;
     onNoteThreads?: (messages: Message[]) => void;
     runThreadOf?: (run: string) => string | undefined;
@@ -378,7 +378,11 @@ function threadView(
       <ThreadView
         group={liveGroup()}
         thread={thread()}
-        summaries={options.summaries ?? [summary("t1", threadBackground()), summary("t2", [])]}
+        summaries={
+          typeof options.summaries === "function"
+            ? options.summaries()
+            : (options.summaries ?? [summary("t1", threadBackground()), summary("t2", [])])
+        }
         tasks={tasks()}
         onEditTask={options.onEditTask ?? (() => {})}
         onTaskChanged={options.onTaskChanged ?? (() => {})}
@@ -1716,6 +1720,55 @@ describe("ThreadView Task bar and archived Group", () => {
     );
   });
 
+  it("keeps a local archive while the server state is unknown and follows a remote restore", async () => {
+    const [summaries, setSummaries] = createSignal([summary("t1", []), summary("t2", [])]);
+    const view = threadView({ summaries });
+    view.command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "background_process_list") return { sessions: [] };
+      if (name === "conversation_read") return { messages: [root], has_more: false };
+      if (name === "thread_archive") {
+        return { chat: args?.chat, thread: args?.thread, archived: args?.archived };
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+    const archive = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: "Archive" }),
+    );
+    flush(() => fireEvent.click(archive));
+    await waitFor(() =>
+      expect(view.command).toHaveBeenCalledWith("thread_archive", {
+        chat: "g1",
+        thread: "t1",
+        archived: true,
+      }),
+    );
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "Archived · Sending a new message restores it to the list",
+      ),
+    );
+
+    // The active list drops the archived Thread before archivedThreads is
+    // loaded: the server state is unknown, so the local archive stays visible.
+    flush(() => setSummaries([summary("t2", [])]));
+    await Promise.resolve();
+    expect(view.container.textContent).toContain(
+      "Archived · Sending a new message restores it to the list",
+    );
+
+    // A remote restore brings it back into the active list; the known false
+    // state clears the local override.
+    flush(() => setSummaries([summary("t1", []), summary("t2", [])]));
+    await waitFor(() =>
+      expect(view.container.textContent).not.toContain(
+        "Archived · Sending a new message restores it to the list",
+      ),
+    );
+  });
+
   it("hides the archive action for a working or waiting ordinary Thread", async () => {
     for (const status of ["working", "waiting"] as const) {
       const view = threadView({
@@ -1727,6 +1780,22 @@ describe("ThreadView Task bar and archived Group", () => {
       expect(view.queryByRole("button", { name: "Archive" }), status).toBeNull();
       view.unmount();
     }
+  });
+
+  it("hides the archive action from a read-only member who initiated the Thread", async () => {
+    const readGroup: Group = {
+      ...group,
+      owner: "u2",
+      members: [{ member: { kind: "user", id: "u1" }, role: "read" }],
+    };
+    const view = threadView({
+      group: readGroup,
+      summaries: [summary("t1", []), summary("t2", [])],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+    expect(view.queryByRole("button", { name: "Archive" })).toBeNull();
   });
 
   it("derives one status in the desktop head for normal states, with no independent task bar", async () => {

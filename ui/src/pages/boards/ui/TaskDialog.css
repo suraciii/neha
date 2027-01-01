@@ -546,6 +546,10 @@
     margin: var(--sp-2) var(--task-pad) 0;
   }
 
+  .task-dialog__archived {
+    margin: var(--sp-3) var(--task-pad) 0;
+  }
+
   .task-dialog__confirm {
     padding: var(--sp-2) var(--task-pad) 0;
     background: var(--task-surface);

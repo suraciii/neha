@@ -407,7 +407,7 @@ async fn apply_offline_contract_with_role(
     ensure_pre_retirement_postgres_trust(connection).await?;
     let effective_space_min = space_min.unwrap_or(space_version).min(space_version);
     let effective_host_min = host_min.unwrap_or(host_version).min(host_version);
-    if effective_space_min < neha::schema::COMMAND_ACTOR_SCHEMA_VERSION {
+    if effective_space_min < neha::schema::THREAD_ARCHIVE_SCHEMA_VERSION {
         reconcile_space_rollouts(connection, true).await?;
     }
     if effective_space_min < neha::schema::BOT_USAGE_TOTALS_SCHEMA_VERSION {
@@ -764,9 +764,11 @@ async fn workspace_dir_table_lagging(
 /// 76 `memory_tombstones` rows while `min_reader_version < 76` and the schema
 /// 77 event-fact columns and `run_steers` rows from the retained events while
 /// `min_reader_version < 77`, and the schema 78 `commands.actor_id` column from
-/// the legacy `result["user"]` marker while `min_reader_version < 78`.
+/// the legacy `result["user"]` marker while `min_reader_version < 78`, and the
+/// schema 84 `tasks.state_changed_at` fallback from each bound Thread's last
+/// activity while `min_reader_version < 84`.
 ///
-/// Once `min_reader_version >= 78`, live writers own every table and column,
+/// Once `min_reader_version >= 84`, live writers own every table and column,
 /// so this helper is a strict no-op: otherwise a repeated `--expand`,
 /// offline run, or Host-only `--contract` would rebuild from stale/empty
 /// legacy metadata or rewrite post-contract facts.
@@ -790,7 +792,13 @@ async fn reconcile_space_rollouts(
         seed_rollout_backfills && effective_min < neha::schema::EVENT_FACTS_SCHEMA_VERSION;
     let backfill_command_actors =
         seed_rollout_backfills && effective_min < neha::schema::COMMAND_ACTOR_SCHEMA_VERSION;
-    if !reconcile_dirs && !backfill_tombstones && !backfill_event_facts && !backfill_command_actors
+    let backfill_task_state_changed_at =
+        seed_rollout_backfills && effective_min < neha::schema::THREAD_ARCHIVE_SCHEMA_VERSION;
+    if !reconcile_dirs
+        && !backfill_tombstones
+        && !backfill_event_facts
+        && !backfill_command_actors
+        && !backfill_task_state_changed_at
     {
         return Ok(());
     }
@@ -806,6 +814,7 @@ async fn reconcile_space_rollouts(
             && !backfill_tombstones
             && !backfill_event_facts
             && !backfill_command_actors
+            && !backfill_task_state_changed_at
             && !workspace_dir_table_lagging(connection, uuid).await?
         {
             continue;
@@ -867,6 +876,13 @@ async fn reconcile_space_rollouts(
                     SqlError::Database(error) => PostgresError::Database(error),
                     other => PostgresError::Schema(SchemaError::Database(other.to_string())),
                 })?;
+        }
+        if backfill_task_state_changed_at {
+            let mut exec = neha_sql::db::DbExec::Postgres {
+                conn: connection,
+                space_id: Some(uuid),
+            };
+            neha_record_sql::schema::backfill_task_state_changed_at(&mut exec).await?;
         }
     }
     Ok(())
@@ -1200,6 +1216,270 @@ mod tests {
     ) -> Result<SchemaMigrationReport, PostgresError> {
         super::run_migrate_schema_on_connection_with_role(connection, phase, Some("neha_runtime"))
             .await
+    }
+
+    struct OfflineRlsFixture {
+        schema: String,
+        owner_role: String,
+        owner: sqlx::PgPool,
+        admin: sqlx::PgPool,
+    }
+
+    impl OfflineRlsFixture {
+        async fn new(url: &str) -> Self {
+            let suffix = uuid::Uuid::new_v4().simple().to_string();
+            let schema = format!("neha_test_w19_offline_{suffix}");
+            let owner_role = format!("neha_w19_owner_{suffix}");
+            let mut superuser = sqlx::PgConnection::connect(url).await.unwrap();
+            neha_sql::postgres::ensure_test_runtime_role(url, &mut superuser)
+                .await
+                .unwrap();
+            // A NOSUPERUSER owner cannot install extensions; make the fixture
+            // independent of whichever parallel test initialized the database.
+            let mut extension_tx = superuser.begin().await.unwrap();
+            sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                .bind(neha_sql::advisory_locks::SEARCH_EXTENSIONS_LOCK)
+                .execute(&mut *extension_tx)
+                .await
+                .unwrap();
+            for extension in ["pg_trgm", "btree_gin"] {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "CREATE EXTENSION IF NOT EXISTS {extension} SCHEMA public"
+                )))
+                .execute(&mut *extension_tx)
+                .await
+                .unwrap();
+            }
+            extension_tx.commit().await.unwrap();
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "CREATE ROLE {owner_role} LOGIN PASSWORD 'w19-owner' \
+                 NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;\n\
+                 CREATE SCHEMA {schema} AUTHORIZATION {owner_role};\n"
+            )))
+            .execute(&mut superuser)
+            .await
+            .unwrap();
+            superuser.close().await.unwrap();
+            let owner_options = url
+                .parse::<sqlx::postgres::PgConnectOptions>()
+                .unwrap()
+                .username(&owner_role)
+                .password("w19-owner")
+                .options([("search_path", format!("{schema},public"))])
+                .statement_cache_capacity(0);
+            let owner = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(2)
+                .connect_with(owner_options)
+                .await
+                .unwrap();
+            let admin = test_admin_pool(url, &schema).await.unwrap();
+            crate::postgres::schema::initialize_with_role(&owner, Some("neha_runtime"))
+                .await
+                .unwrap();
+            let bypass: bool = sqlx::query_scalar(
+                "SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user",
+            )
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+            assert!(!bypass, "the offline owner role must remain NOBYPASSRLS");
+            Self {
+                schema,
+                owner_role,
+                owner,
+                admin,
+            }
+        }
+
+        async fn cleanup(self, url: &str) {
+            self.owner.close().await;
+            self.admin.close().await;
+            drop_test_schema(url, &self.schema).await.unwrap();
+            let mut connection = sqlx::PgConnection::connect(url).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP ROLE IF EXISTS {}",
+                self.owner_role
+            )))
+            .execute(&mut connection)
+            .await
+            .unwrap();
+            connection.close().await.unwrap();
+        }
+    }
+
+    /// Rewinds the fixture to `release`, seeds legacy rows whose
+    /// `state_changed_at` is absent, and proves the `--offline` migration
+    /// fills them under a NOBYPASSRLS owner role.
+    async fn assert_offline_backfills_task_state_changed_at(release: i64) {
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        let fixture = OfflineRlsFixture::new(&url).await;
+        let mut admin = fixture.admin.acquire().await.unwrap();
+        let mut statements = vec![
+            "DROP INDEX IF EXISTS threads_group_archived_activity".to_owned(),
+            "DROP INDEX IF EXISTS tasks_group_archived".to_owned(),
+            "ALTER TABLE threads DROP COLUMN IF EXISTS archived_at".to_owned(),
+            "ALTER TABLE tasks DROP COLUMN IF EXISTS archived_at".to_owned(),
+            "ALTER TABLE tasks DROP COLUMN IF EXISTS state_changed_at".to_owned(),
+        ];
+        if release < 79 {
+            statements.push(
+                "ALTER TABLE computer_workspace_archives \
+                 DROP COLUMN IF EXISTS multipart_upload_id"
+                    .to_owned(),
+            );
+        }
+        if release < 80 {
+            statements
+                .push("ALTER TABLE space_settings DROP COLUMN IF EXISTS limits_json".to_owned());
+        }
+        if release < 81 {
+            statements.push("ALTER TABLE tasks DROP COLUMN IF EXISTS state_reason".to_owned());
+            statements
+                .push("ALTER TABLE tasks DROP COLUMN IF EXISTS state_history_json".to_owned());
+        }
+        if release < 82 {
+            statements
+                .push("ALTER TABLE computers DROP COLUMN IF EXISTS app_grants_json".to_owned());
+            statements.push(
+                "ALTER TABLE computers DROP COLUMN IF EXISTS require_foreground_consent".to_owned(),
+            );
+        }
+        if release < 83 {
+            statements.push("DROP TABLE IF EXISTS deferred_wakes".to_owned());
+        }
+        for statement in statements {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&mut *admin)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(release)
+            .execute(&mut *admin)
+            .await
+            .unwrap();
+
+        let space = neha::id::Id::new();
+        let (with_thread, without_thread, thread) = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        sqlx::query(
+            "INSERT INTO host_spaces \
+             (id, address, name, owner_account_id, status, created_at) \
+             VALUES ($1, $2, 'Offline Archive', 'owner', 'active', 0)",
+        )
+        .bind(space.to_string())
+        .bind(format!("w19-offline-{release}"))
+        .execute(&mut *admin)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 4)")
+            .bind(*space.as_uuid())
+            .execute(&mut *admin)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', $2)",
+        )
+        .bind(*space.as_uuid())
+        .bind(release.to_string())
+        .execute(&mut *admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO threads \
+             (space_id, thread_id, group_id, author, preview, created, created_seq, \
+              reply_count, participants_json, last_activity, last_activity_seq, last_run_status) \
+             VALUES ($1, $2, 'g1', '{\"kind\":\"user\",\"id\":\"u1\"}', 'Legacy thread', \
+                     100, 1, 0, '[]', 555, 1, 'idle')",
+        )
+        .bind(*space.as_uuid())
+        .bind(thread.to_string())
+        .execute(&mut *admin)
+        .await
+        .unwrap();
+        for (task, thread_id, created) in [
+            (with_thread, thread.to_string(), 100_i64),
+            (without_thread, "missing-thread".to_owned(), 200_i64),
+        ] {
+            sqlx::query(
+                "INSERT INTO tasks \
+                 (space_id, task_id, group_id, root_message_id, thread_id, owner_id, state, \
+                  created, changed_seq, tags_json, needs_json) \
+                 VALUES ($1, $2, 'g1', $3, $3, 'u1', 'ready', $4, 1, '[]', '[]')",
+            )
+            .bind(*space.as_uuid())
+            .bind(task.to_string())
+            .bind(thread_id)
+            .bind(created)
+            .execute(&mut *admin)
+            .await
+            .unwrap();
+        }
+
+        let mut owner = fixture.owner.acquire().await.unwrap();
+        if release >= 82 {
+            run_migrate_schema(&mut owner, SchemaMigration::Expand)
+                .await
+                .unwrap();
+            assert!(
+                v84_schema_present(&mut owner).await.unwrap(),
+                "--expand installs the schema 84 columns"
+            );
+            let before: Option<i64> = sqlx::query_scalar(
+                "SELECT state_changed_at FROM tasks \
+                 WHERE space_id = $1::uuid AND task_id = $2",
+            )
+            .bind(*space.as_uuid())
+            .bind(with_thread.to_string())
+            .fetch_one(&mut *admin)
+            .await
+            .unwrap();
+            assert!(
+                before.is_none(),
+                "--expand must not run the unscoped state_changed_at backfill"
+            );
+        }
+        let report = run_migrate_schema(&mut owner, SchemaMigration::Offline)
+            .await
+            .unwrap();
+        assert_eq!(report.phase, "offline");
+        assert!(v84_schema_present(&mut owner).await.unwrap());
+        drop(owner);
+
+        let rows: Vec<(String, Option<i64>)> =
+            sqlx::query_as("SELECT task_id, state_changed_at FROM tasks WHERE space_id = $1::uuid")
+                .bind(*space.as_uuid())
+                .fetch_all(&mut *admin)
+                .await
+                .unwrap();
+        let values: BTreeMap<_, _> = rows.into_iter().collect();
+        assert_eq!(
+            values[&with_thread.to_string()],
+            Some(555),
+            "release {release}: the backfill inherits the Thread's last activity"
+        );
+        assert_eq!(
+            values[&without_thread.to_string()],
+            Some(200),
+            "release {release}: a Task without a Thread falls back to its creation time"
+        );
+        drop(admin);
+        fixture.cleanup(&url).await;
+    }
+
+    #[tokio::test]
+    async fn offline_migration_backfills_schema_84_task_state_changed_at_from_schema_83() {
+        assert_offline_backfills_task_state_changed_at(83).await;
+    }
+
+    #[tokio::test]
+    async fn offline_migration_backfills_schema_84_task_state_changed_at_from_schema_78() {
+        assert_offline_backfills_task_state_changed_at(78).await;
     }
 
     const PRE_V54_RETIRED_TABLES: [&str; 10] = [

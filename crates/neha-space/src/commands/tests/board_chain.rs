@@ -1437,6 +1437,170 @@ async fn archived_or_deleted_board_refuses_delivery_for_undelivered_subagent() {
 }
 
 #[tokio::test]
+async fn archived_thread_pauses_delivery_until_restored() {
+    let space = TestSpace::open().await;
+    let (owner, bot, computer, chat, group, root, child) = (
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+    );
+    space
+        .record(
+            Id::new(),
+            "thread-delivery:setup",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer, "owner": owner, "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot, "owner": owner, "name": "Scout",
+                        "computer": computer, "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group": group, "owner": owner, "name": "Delivery"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": root, "chat": group, "text": "thread root"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": child, "chat": group, "bot": bot, "command": child,
+                        "message": root, "settles_command": false, "origin": "user",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": child, "chat": group, "bot": bot, "command": child,
+                        "message": root,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": child, "status": "succeeded", "tainted": false,
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let child_view = space
+        .plane
+        .store
+        .reader()
+        .run_by_id(child)
+        .await
+        .unwrap()
+        .expect("child Run exists in projection");
+    assert_eq!(
+        crate::commands::board::delivery_decision_locked(&space.plane, bot, &child_view)
+            .await
+            .unwrap(),
+        crate::commands::DeliveryDecision::Ordinary {
+            excluded_runs: Vec::new()
+        },
+        "an active Thread accepts the delivery decision"
+    );
+
+    let owner_account = crate::identity::Account {
+        id: owner,
+        ..account(true)
+    };
+    let session = crate::identity::Session {
+        id: Id::new(),
+        kind: "web".to_owned(),
+        name: String::new(),
+        created_at: 0,
+        last_seen: 0,
+        credential_source: None,
+        channel_kind: None,
+    };
+    crate::commands::execute(
+        &space.context(),
+        &owner_account,
+        &session,
+        Id::new(),
+        CommandCall::ThreadArchive {
+            chat: group,
+            thread: root,
+            archived: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        crate::commands::board::delivery_decision_locked(&space.plane, bot, &child_view)
+            .await
+            .unwrap(),
+        crate::commands::DeliveryDecision::Wait,
+        "an archived Thread must not accept a deferred delivery"
+    );
+
+    crate::commands::execute(
+        &space.context(),
+        &owner_account,
+        &session,
+        Id::new(),
+        CommandCall::ThreadArchive {
+            chat: group,
+            thread: root,
+            archived: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        crate::commands::board::delivery_decision_locked(&space.plane, bot, &child_view)
+            .await
+            .unwrap(),
+        crate::commands::DeliveryDecision::Ordinary {
+            excluded_runs: Vec::new()
+        },
+        "restoring the Thread resumes the delivery decision"
+    );
+}
+
+#[tokio::test]
 async fn enqueue_delivery_resolves_evicted_claim_chain_before_suppressing_ordinary_child() {
     let (mut scope, first, second, _working, _delivered) = second_delivery().await;
     assert!(scope.evicted(scope.parent) && scope.evicted(first));

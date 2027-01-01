@@ -2197,4 +2197,174 @@ describe("Group Board reading surface", () => {
     expect(workingDraft.textContent).toContain("Draft");
     expect(workingDraft.querySelector('[data-thread-signal="working"]')).toBeNull();
   });
+
+  it("loads archived Thread and Task lists for a deep-linked archived Thread", async () => {
+    const group = testGroup();
+    const archivedSummary: ThreadSummary = {
+      thread: {
+        id: "t1",
+        chat: "g1",
+        author: { kind: "user", id: "u1" },
+        preview: "Archived work",
+        created: "2026-01-01T09:00:00.000Z",
+        created_seq: "1",
+        reply_count: 0,
+        participants: [{ kind: "user", id: "u1" }],
+        last_activity: "2026-01-01T09:00:00.000Z",
+        last_activity_seq: "1",
+        archived_at: "2026-01-02T00:00:00.000Z",
+      },
+      status: "idle",
+    };
+    const archivedTask: TaskView = {
+      task: "tk-t1",
+      group: "g1",
+      root_message: "t1",
+      thread: "t1",
+      owner: "u1",
+      assignee: null,
+      tags: [],
+      needs: [],
+      state: "completed",
+      active_run: null,
+      claimed_by: null,
+      created: "2026-01-01T09:00:00.000Z",
+      changed_seq: "1",
+      archived_at: "2026-01-02T00:00:00.000Z",
+    };
+    const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "group_threads_list") {
+        return args?.archived === "only" ? [archivedSummary] : [];
+      }
+      if (name === "task_list") return args?.archived === "only" ? [archivedTask] : [];
+      if (name === "conversation_read") return { messages: [], has_more: false };
+      if (name === "background_process_list") return { sessions: [] };
+      if (name === "quota_status") return null;
+      if (name === "group_show") return group;
+      return {};
+    });
+    const [threadRequest, setThreadRequest] = createSignal<{
+      group: string;
+      thread: string;
+      request: number;
+    } | null>({ group: "g1", thread: "t1", request: 1 });
+    const screen = view({
+      conversationId: "g1",
+      group,
+      messages: [],
+      commands: { command } as unknown as Commands,
+      threadRequest,
+      onClearThreadRequest: () => setThreadRequest(null),
+    });
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("group_threads_list", {
+        group: "g1",
+        archived: "only",
+      }),
+    );
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("task_list", {
+        group: "g1",
+        archived: "only",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.container.textContent).toContain(
+        "Archived · Sending a new message restores it to the list",
+      ),
+    );
+  });
+
+  it("hides the Group Board create action from a read-only member", async () => {
+    const readGroup: Group = {
+      ...testGroup(),
+      owner: "u2",
+      members: [{ member: { kind: "user", id: "u1" }, role: "read" }],
+    };
+    requestGroupView("g1", "board");
+    const screen = view({
+      conversationId: "g1",
+      group: readGroup,
+      messages: [],
+      commands: groupBoardCommands([], [], []),
+    });
+    await waitFor(() => expect(screen.container.querySelector("#group-board-panel")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(t("group.reading.noTasks"))).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "New Task" })).toBeNull();
+    cleanup();
+
+    const postGroup: Group = {
+      ...testGroup(),
+      owner: "u2",
+      members: [{ member: { kind: "user", id: "u1" }, role: "post" }],
+    };
+    requestGroupView("g1", "board");
+    const writable = view({
+      conversationId: "g1",
+      group: postGroup,
+      messages: [],
+      commands: groupBoardCommands([], [], []),
+    });
+    await waitFor(() => expect(writable.getByRole("button", { name: "New Task" })).toBeTruthy());
+  });
+
+  it("names an archived Task without an explicit title from its archived Thread preview", async () => {
+    const group = testGroup();
+    const archivedTask: TaskView = {
+      ...boardTask("m-archived", "completed"),
+      task: "tk-archived",
+      title: undefined,
+      archived_at: "2026-01-02T00:00:00.000Z",
+    };
+    const archivedThread: ThreadSummary = {
+      thread: {
+        id: "m-archived",
+        chat: "g1",
+        author: { kind: "user", id: "u1" },
+        preview: "Archived preview",
+        created: "2026-01-01T09:00:00.000Z",
+        created_seq: "1",
+        reply_count: 0,
+        participants: [{ kind: "user", id: "u1" }],
+        last_activity: "2026-01-01T09:00:00.000Z",
+        last_activity_seq: "1",
+        archived_at: "2026-01-02T00:00:00.000Z",
+      },
+      status: "idle",
+    };
+    const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "task_list") return args?.archived === "only" ? [archivedTask] : [];
+      if (name === "group_threads_list") {
+        return args?.archived === "only" ? [archivedThread] : [];
+      }
+      if (name === "conversation_read") return { messages: [], has_more: false };
+      if (name === "background_process_list") return { sessions: [] };
+      if (name === "quota_status") return null;
+      if (name === "group_show") return group;
+      return {};
+    });
+    requestGroupView("g1", "board");
+    const screen = view({
+      conversationId: "g1",
+      group,
+      messages: [],
+      commands: { command } as unknown as Commands,
+    });
+    await waitFor(() => expect(screen.container.querySelector("#group-board-panel")).toBeTruthy());
+    const entry = await waitFor(() => {
+      const found = screen.getAllByRole<HTMLButtonElement>("button", { name: "View archived" })[0];
+      if (!found) throw new Error("no archived entry");
+      return found;
+    });
+    flush(() => fireEvent.click(entry));
+    await waitFor(() =>
+      expect(
+        screen.container.querySelector('[data-archived-task="tk-archived"]')?.textContent,
+      ).toContain("Archived preview"),
+    );
+    expect(command).toHaveBeenCalledWith("group_threads_list", {
+      group: "g1",
+      archived: "only",
+    });
+  });
 });
