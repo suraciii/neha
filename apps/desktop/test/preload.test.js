@@ -89,6 +89,7 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "install",
     "onChanged",
     "openReleaseNotes",
+    "setAutoInstall",
     "setReceiveBeta",
     "state",
   ]);
@@ -303,12 +304,14 @@ test("a trusted page invokes only the narrow updater bridge", async () => {
   const { exposed, calls } = load("trusted", "neha:");
   await exposed.nehaUpdater.state();
   await exposed.nehaUpdater.check();
+  await exposed.nehaUpdater.setAutoInstall(true);
   await exposed.nehaUpdater.install(true);
   await exposed.nehaUpdater.dismiss();
   await exposed.nehaUpdater.openReleaseNotes();
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
     ["updater:state"],
     ["updater:check"],
+    ["updater:set-auto-install", true],
     ["updater:install", { confirmed: true }],
     ["updater:dismiss"],
     ["updater:release-notes"],

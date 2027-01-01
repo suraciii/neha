@@ -4517,6 +4517,27 @@ describe("design-system convergence invariants", () => {
     expect(forced).toBeTruthy();
   });
 
+  it("keeps the phone Thread WaitJump capsule raised and pointer-scoped to the button", () => {
+    const path = "pages/chat/ui/ThreadView.css";
+    const mobile = /max-width\s*:\s*900px/;
+    const slot = findFlatRules(".thread-view > .dock > .chat__offscreen-threads.wait-slot", {
+      path,
+      media: mobile,
+    }).flatMap((entry) => entry.declarations);
+    expect(slot.find((decl) => decl.prop === "min-height")?.value.trim()).toBe("auto");
+    expect(slot.find((decl) => decl.prop === "padding")?.value.trim()).toBe("0");
+    expect(slot.find((decl) => decl.prop === "pointer-events")?.value.trim()).toBe("none");
+    const jump = findFlatRules(
+      ".thread-view > .dock > .chat__offscreen-threads.wait-slot .wait-jump",
+      { path, media: mobile },
+    ).flatMap((entry) => entry.declarations);
+    expect(jump.find((decl) => decl.prop === "pointer-events")?.value.trim()).toBe("auto");
+    expect(jump.find((decl) => decl.prop === "background")?.value.trim()).toBe("var(--raised)");
+    expect(jump.find((decl) => decl.prop === "box-shadow")?.value.trim()).toBe(
+      "var(--elev-composer)",
+    );
+  });
+
   it('requires an explicit variant on every <Button type="submit">', () => {
     const violations: string[] = [];
     for (const file of productionTsx) {
@@ -4946,6 +4967,7 @@ describe("the single Primary Bot home styles", () => {
         "color",
       ),
     ).toBe("var(--ink-3)");
+    expect(soloDecl(".roster__row.is-muted .roster__solo-status", "color")).toBe("var(--ink-4)");
   });
 
   it("keeps forced-colors boundaries and reduced-motion press behavior", () => {

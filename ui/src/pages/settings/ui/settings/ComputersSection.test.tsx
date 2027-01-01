@@ -371,7 +371,6 @@ describe("ComputersSection confirmations", () => {
   });
 
   it("requests permission guidance for a denied Local Computer permission", async () => {
-    vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Win32");
     const onRequestPermission = vi.fn(async () => "opened the permission guide");
     const view = renderSection({
       computers: [
@@ -381,7 +380,7 @@ describe("ComputersSection confirmations", () => {
           kind: "local",
           screen: false,
           online: true,
-          path_style: "windows",
+          path_style: "posix",
           permissions: [
             { kind: "accessibility", state: "denied" },
             { kind: "screen_recording", state: "denied" },
@@ -393,9 +392,7 @@ describe("ComputersSection confirmations", () => {
     });
     const row = openDetail(view, "Local");
     press(within(row as HTMLElement).getByRole("button", { name: /Device permissions/ }));
-    expect(row.textContent).toContain(
-      "If permissions stay denied, sign in and keep the desktop active",
-    );
+    expect(row.textContent).not.toContain("The desktop is locked or inactive");
     const requestButtons = within(row as HTMLElement).getAllByRole("button", {
       name: "Request permission",
     });
@@ -447,19 +444,19 @@ describe("ComputersSection confirmations", () => {
 
     // A Windows browser inspecting a macOS/Linux Computer must not see the Windows hint.
     let rendered = openPermissions(makeComputer({ ...base, path_style: "posix" }));
-    expect(rendered.row.textContent).not.toContain("If permissions stay denied");
+    expect(rendered.row.textContent).not.toContain("The desktop is locked or inactive");
     cleanup();
 
     // A macOS browser inspecting a Windows Computer still sees the Windows hint.
     platform.mockReturnValue("MacIntel");
     agent.mockReturnValue("Mozilla/5.0 (Macintosh)");
     rendered = openPermissions(makeComputer({ ...base, path_style: "windows" }));
-    expect(rendered.row.textContent).toContain("If permissions stay denied");
+    expect(rendered.row.textContent).toContain("The desktop is locked or inactive");
     cleanup();
 
     // Older servers omitting path_style fall back to the viewer's platform.
     rendered = openPermissions(makeComputer({ ...base, path_style: undefined }));
-    expect(rendered.row.textContent).not.toContain("If permissions stay denied");
+    expect(rendered.row.textContent).not.toContain("The desktop is locked or inactive");
     cleanup();
 
     Object.defineProperty(window, "nehaDesktop", {
@@ -467,7 +464,7 @@ describe("ComputersSection confirmations", () => {
       value: { platform: "win32" },
     });
     rendered = openPermissions(makeComputer({ ...base, path_style: undefined }));
-    expect(rendered.row.textContent).toContain("If permissions stay denied");
+    expect(rendered.row.textContent).toContain("The desktop is locked or inactive");
   });
 
   it("names a restart, not a reconnect, after opening permission settings or the guide", async () => {

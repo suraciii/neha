@@ -140,7 +140,7 @@ function contextFor(commands: FakeCommands, runtime: FakeSpaceRuntime): FakeCont
     boardFor: (id) => boardFor(space, id),
     groupRole: (group) => groupRole(space, group),
     fakeAttentionItems: (viewerId) => fakeAttentionItems(space, botRegistry, viewerId),
-    fakeWaitingCount: () => fakeWaitingCount(space, botRegistry),
+    fakeWaitingCount: (options) => fakeWaitingCount(space, botRegistry, options),
     requireGroupPost: (group) => requireGroupPost(space, group),
     requireTask: (task) => requireTask(space, task),
     requireTaskManager: (task) => requireTaskManager(space, task),
@@ -593,12 +593,19 @@ export class FakeCommands {
         return messagesCommand(ctx, name, args);
       case "summon_dismiss": {
         const asked = args as { summon: string };
+        const item = space.attentionSummons.find((known) => known.summon === asked.summon);
+        const task = space.attentionTaskRequests.find((known) => known.task === asked.summon);
         space.attentionSummons = space.attentionSummons.filter(
-          (item) => item.summon !== asked.summon && !(item.tasks ?? []).includes(asked.summon),
+          (known) => known.summon !== asked.summon && !(known.tasks ?? []).includes(asked.summon),
         );
         space.attentionTaskRequests = space.attentionTaskRequests.filter(
-          (item) => item.task !== asked.summon,
+          (known) => known.task !== asked.summon,
         );
+        emit("neha.summon.dismissed", {
+          summon: asked.summon,
+          user: account.id,
+          chat: item?.conversation ?? task?.board ?? "",
+        });
         return { dismissed: asked.summon } satisfies CommandResultMap["summon_dismiss"];
       }
       case "computer_list":
@@ -1658,7 +1665,6 @@ export class FakeCommands {
           | "skill_draft_dismiss"
           | "skill_save_undo"
           | "task_complete"
-          | "summon_dismiss"
           | "task_status_refresh";
         const unsupported: UnsupportedCommandName = name;
         throw new Error(`the fake Space cannot answer ${unsupported}`);

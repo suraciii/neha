@@ -276,8 +276,8 @@ export interface ChatState {
   // placeholder fields, so a Conversation read cannot take a count away.
   attention: AttentionIdentities;
   // Soft summons and blocked/failed Task requests the Space's attention list
-  // last named for this User. They count toward the T1 title badge even though
-  // PR 1 does not render dedicated rows for them yet.
+  // last named for this User. They count toward the T1 title badge and render
+  // through the message stream, Roster summaries, and waiting sheet.
   attentionSummons: SummonAttentionItem[];
   attentionTaskRequests: TaskRequestAttentionItem[];
   // The raw authoritative attention items attention_list last named. The triage
@@ -289,6 +289,10 @@ export interface ChatState {
   // Whether this Space answers the new attention fields. New Spaces omit a zero
   // waiting_requests, so this tells that zero apart from an older Space.
   attentionWaitingRequestsSupported: boolean;
+  // Messages whose soft summon this client dismissed without replying. The
+  // Space drops the summon from the attention list; this map keeps the quiet
+  // "Handled" mark under the Message until a reply restores a plain bubble.
+  handledSummons: Record<string, true>;
   // The recent unread Board Task outcomes the Space's attention_list last
   // named for this User. Empty when the User is caught up.
   recentOutcomes: BoardTaskOutcome[];
@@ -405,6 +409,7 @@ export function emptyChatState(): ChatState {
     attentionItems: [],
     attentionWaitingRequests: null,
     attentionWaitingRequestsSupported: false,
+    handledSummons: {},
     recentOutcomes: [],
     computerUpdates: [],
     attentionLoaded: false,

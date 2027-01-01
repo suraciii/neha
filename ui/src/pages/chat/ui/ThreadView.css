@@ -1118,6 +1118,20 @@
       margin: 0;
     }
 
+    .thread-view > .dock > .chat__offscreen-threads.wait-slot {
+      min-height: auto;
+      padding: 0;
+      margin: 0 auto calc(var(--sp-2) + 2px);
+      pointer-events: none;
+    }
+
+    .thread-view > .dock > .chat__offscreen-threads.wait-slot .wait-jump {
+      pointer-events: auto;
+      background: var(--raised);
+      color: var(--ink);
+      box-shadow: var(--elev-composer);
+    }
+
     .thread-view > .dock > .thread-view__question-wait {
       width: 100%;
       margin: 0;
@@ -1146,6 +1160,19 @@
       .thread-view__head--mobile .thread-view__more,
       .thread-view__source {
         outline: 1px solid CanvasText;
+      }
+
+      .thread-view > .dock > .chat__offscreen-threads.wait-slot .wait-jump {
+        border: 0;
+        background: ButtonFace;
+        color: ButtonText;
+        outline: 1px solid ButtonText;
+        box-shadow: none;
+      }
+
+      .thread-view > .dock > .chat__offscreen-threads.wait-slot .wait-jump:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: 2px;
       }
     }
   }

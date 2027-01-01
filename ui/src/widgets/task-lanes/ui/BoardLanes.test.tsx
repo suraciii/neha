@@ -2051,7 +2051,7 @@ describe("BoardTaskLanes Group reading variant", () => {
     );
 
     const mixed = cardOf(view.container, "mixed");
-    expect(within(mixed).getByText("2 waiting for you")).toBeTruthy();
+    expect(within(mixed).getByText("2 pending")).toBeTruthy();
     expect(mixed.textContent).not.toContain("Which?");
     expect(mixed.textContent).toContain("Mixed requests");
 

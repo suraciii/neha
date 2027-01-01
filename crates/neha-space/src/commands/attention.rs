@@ -208,6 +208,7 @@ pub(crate) async fn summon_and_task_items(
                 .collect()
         };
 
+    let mut dismissed_tasks: HashMap<Id, Seq> = HashMap::new();
     let mut summons = Vec::new();
     for (event, data) in summon_added {
         if event.at.as_microseconds() < cutoff {
@@ -234,11 +235,22 @@ pub(crate) async fn summon_and_task_items(
         if !targets.contains(&account) {
             continue;
         }
-        if dismissals
+        if let Some(dismiss_seq) = dismissals
             .get(&data.summon)
             .and_then(|users| users.get(&account))
-            .is_some_and(|seq| *seq > event.seq)
+            .copied()
+            && dismiss_seq > event.seq
         {
+            for task in &data.tasks {
+                if tasks_map.get(task).is_some_and(|view| {
+                    view.state == TaskState::Blocked && dismiss_seq > view.changed_seq
+                }) {
+                    dismissed_tasks
+                        .entry(*task)
+                        .and_modify(|seq| *seq = (*seq).max(dismiss_seq))
+                        .or_insert(dismiss_seq);
+                }
+            }
             continue;
         }
         if !data.tasks.is_empty()
@@ -392,6 +404,12 @@ pub(crate) async fn summon_and_task_items(
                 continue;
             }
             if covered_blocked_tasks.contains(&task.task) {
+                continue;
+            }
+            if dismissed_tasks
+                .get(&task.task)
+                .is_some_and(|seq| *seq > task.changed_seq)
+            {
                 continue;
             }
             if task
@@ -618,7 +636,7 @@ pub(crate) async fn attention_list_command(
     }
 }
 
-/// Dismisses one active soft summon or blocked Task for the caller.
+/// Dismisses one active soft summon or blocked/failed Task for the caller.
 pub(crate) async fn summon_dismiss(
     context: &AttentionEnv<'_>,
     account: &Account,

@@ -17,6 +17,8 @@ export type DesktopUpdateReason =
   | "check-failed"
   | "download-failed"
   | "verification-failed"
+  | "update-in-progress"
+  | "auto-install-busy"
   | null;
 
 export interface DesktopUpdateState {
@@ -36,6 +38,12 @@ export interface DesktopUpdateState {
   nightlyRun: number | null;
   /** Legacy persisted Beta preference from the shell; the footer no longer shows a Beta switch. */
   receiveBeta: boolean;
+  /** Whether this computer installs updates automatically when idle. */
+  autoInstall: boolean;
+  /** The version whose automatic install failed, when the breaker holds one. */
+  autoInstallFailedVersion: string | null;
+  /** Why an automatic install is paused, when it is. */
+  autoInstallBlockedReason: "permission" | "failed" | null;
 }
 
 export interface DesktopUpdateResult {
@@ -46,6 +54,7 @@ export interface DesktopUpdateResult {
   confirmationRequired?: boolean;
   remoteSession?: boolean;
   reason?: DesktopUpdateReason;
+  autoInstall?: boolean;
   message?: string;
   error?: string;
 }
@@ -56,6 +65,7 @@ export interface DesktopUpdaterBridge {
   // A Beta is offered first; the User chooses when to download it.
   download(): Promise<DesktopUpdateResult>;
   setReceiveBeta(enabled: boolean): Promise<DesktopUpdateResult>;
+  setAutoInstall(enabled: boolean): Promise<DesktopUpdateResult>;
   // The first press can ask for confirmation when local services are running.
   install(confirmed?: boolean): Promise<DesktopUpdateResult>;
   dismiss(): Promise<DesktopUpdateResult>;

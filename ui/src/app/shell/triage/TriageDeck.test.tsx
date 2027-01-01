@@ -10,6 +10,7 @@ import type {
   Bot,
   Commands,
   Message,
+  NotificationScope,
   OutgoingDraft,
   QuestionView,
   SummonAttentionItem,
@@ -288,7 +289,7 @@ function renderDeck(
     computers?: never[];
     attentionItems?: AttentionItem[];
     offline?: boolean;
-    notificationMuted?: (scope: never) => boolean;
+    notificationMuted?: (scope: NotificationScope) => boolean;
     commands?: Commands;
     onChanged?: () => void;
     onMarkSeen?: () => void;
@@ -364,7 +365,7 @@ function renderDeck(
       bots={props.bots ?? [BOT, BUILDER]}
       computers={props.computers ?? []}
       offline={props.offline === true}
-      notificationMuted={props.notificationMuted as never}
+      notificationMuted={props.notificationMuted}
       account={account}
       commands={props.commands ?? makeCommands().commands}
       summons={props.summons ?? []}
@@ -1170,6 +1171,72 @@ describe("the triage deck", () => {
       ).toBeGreaterThan(0),
     );
     expect(onChanged).toHaveBeenCalled();
+  });
+
+  it("keeps refused summon dismissals in place with an alert and restored buttons", async () => {
+    const refuse = makeCommands({
+      summon_dismiss: () => {
+        throw "summon refused";
+      },
+    });
+    const summonProps = renderDeck({
+      summons: [summonItem()],
+      commands: refuse.commands,
+    });
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="summon:s1"]')).toBeTruthy(),
+    );
+    let dialog = deckDialog();
+    let ack = within(dialog).getByRole<HTMLButtonElement>("button", { name: t("triage.ack") });
+    flush(() => fireEvent.click(ack));
+    await waitFor(() => expect(within(dialog).getByRole("alert")).toBeTruthy());
+    expect(document.querySelector('[data-triage-card="summon:s1"]')).toBeTruthy();
+    expect(within(dialog).getByRole("alert").textContent).toBe("summon refused");
+    expect(ack.disabled).toBe(false);
+    expect(refuse.calls.filter((call) => call.name === "summon_dismiss")).toHaveLength(1);
+    expect(summonProps.onChanged).not.toHaveBeenCalled();
+
+    cleanup();
+    document.body.replaceChildren();
+    forgetShortcutLayers();
+    const refuseTask = makeCommands({
+      summon_dismiss: () => {
+        throw "task refused";
+      },
+    });
+    const taskProps = renderDeck({
+      taskRequests: [taskItem({ task: "t-block", kind: "blocked", state: "blocked" })],
+      commands: refuseTask.commands,
+    });
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="task:t-block"]')).toBeTruthy(),
+    );
+    dialog = deckDialog();
+    ack = within(dialog).getByRole<HTMLButtonElement>("button", { name: t("triage.ack") });
+    flush(() => fireEvent.click(ack));
+    await waitFor(() => expect(within(dialog).getByRole("alert")).toBeTruthy());
+    expect(document.querySelector('[data-triage-card="task:t-block"]')).toBeTruthy();
+    expect(within(dialog).getByRole("alert").textContent).toBe("task refused");
+    expect(ack.disabled).toBe(false);
+    expect(refuseTask.calls.find((call) => call.name === "summon_dismiss")?.args).toEqual({
+      summon: "t-block",
+    });
+    expect(taskProps.onChanged).not.toHaveBeenCalled();
+  });
+
+  it("filters muted summons and Task requests straight to the finish state", async () => {
+    const world = makeCommands();
+    renderDeck({
+      summons: [summonItem({ bot: "b1" })],
+      taskRequests: [taskItem({ task: "t-muted", board: "bd1", bot: "b2" })],
+      notificationMuted: (scope) =>
+        (scope.kind === "bot" && scope.bot === "b1") ||
+        (scope.kind === "board" && scope.board === "bd1"),
+      commands: world.commands,
+    });
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    expect(document.querySelector("[data-triage-card]")).toBeNull();
+    expect(world.calls.some((call) => call.name === "summon_dismiss")).toBe(false);
   });
 
   it("opens and saves outcome files through the desktop bridge", async () => {

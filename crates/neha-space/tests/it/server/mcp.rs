@@ -1163,6 +1163,7 @@ async fn connect_local_computer_with_mcp(
         capabilities: Vec::new(),
         max_background_processes: None,
         max_background_processes_pinned: None,
+        desktop_auto_install: None,
     };
     socket
         .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))

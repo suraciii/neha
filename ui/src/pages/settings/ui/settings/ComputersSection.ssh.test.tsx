@@ -339,6 +339,76 @@ describe("Computer update state details", () => {
     expect(detail.textContent).not.toContain("Neha on this computer is up to date.");
     expect(within(detail).queryByRole("button", { name: "Update" })).toBeNull();
   });
+
+  it("shows the read-only automatic desktop update state on and off", async () => {
+    for (const [desktop_auto_install, text] of [
+      [true, "Automatic desktop updates: On (changed on this computer)"],
+      [false, "Automatic desktop updates: Off (changed on this computer)"],
+    ] as const) {
+      const view = renderSection({
+        spaceName: "Acme",
+        computers: [
+          makeComputer({
+            id: "c1",
+            kind: "local",
+            name: "Studio",
+            online: true,
+            paired: true,
+            update_capability: { kind: "desktop_app" },
+            desktop_auto_install,
+          }),
+        ],
+      });
+      const detail = openDetail(view, "Studio");
+      await waitFor(() => expect(detail.textContent).toContain(text));
+      expect(within(detail).getByRole("region", { name: "Computer update" }).textContent).toContain(
+        text,
+      );
+      expect(within(detail).queryByRole("switch")).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("never shows automatic desktop update state when the channel did not report it", async () => {
+    const view = renderSection({
+      spaceName: "Acme",
+      computers: [
+        makeComputer({
+          id: "c1",
+          kind: "local",
+          name: "Studio",
+          online: true,
+          paired: true,
+          update_capability: { kind: "desktop_app" },
+          desktop_auto_install: undefined,
+        }),
+      ],
+    });
+    const detail = openDetail(view, "Studio");
+    expect(within(detail).queryByRole("region", { name: "Computer update" })).toBeNull();
+    expect(detail.textContent).not.toContain("Automatic desktop updates:");
+  });
+
+  it("hides the update section when only desktop_auto_install is reported without a Desktop app capability", () => {
+    const view = renderSection({
+      spaceName: "Acme",
+      computers: [
+        makeComputer({
+          id: "c1",
+          kind: "local",
+          name: "Studio",
+          online: true,
+          paired: true,
+          update_status: "up_to_date",
+          update_capability: { kind: "manual_only", reason: "legacy_daemon" },
+          desktop_auto_install: true,
+        }),
+      ],
+    });
+    const detail = openDetail(view, "Studio");
+    expect(within(detail).queryByRole("region", { name: "Computer update" })).toBeNull();
+    expect(detail.textContent).not.toContain("Automatic desktop updates:");
+  });
 });
 
 // A Hosted Computer its owner created bills like the Default Computer, and its

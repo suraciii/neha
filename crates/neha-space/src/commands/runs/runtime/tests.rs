@@ -74,6 +74,223 @@ async fn web_fetch_refuses_invalid_and_secret_bearing_urls_before_network_access
 }
 
 #[tokio::test]
+async fn list_computers_reports_a_locked_windows_desktop_and_recovers_after_unlock() {
+    let directory = tempfile::tempdir().unwrap();
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    {
+        let mut state = space.state.write().unwrap();
+        state.insert_labs_override(
+            (
+                neha::flags::LabsScope::User,
+                Some(owner),
+                "local_app_control".to_owned(),
+            ),
+            neha_record::state::LabsOverrideRecord {
+                enabled: true,
+                updated_seq: 1,
+            },
+        );
+        state.insert_attended_run(run);
+    }
+    let (frames, _outgoing) = tokio::sync::mpsc::channel(8);
+    let link = space.plane.links.connect_with_version(
+        computer,
+        frames,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        ScreenDeclaration {
+            has_app_driver: true,
+            os: Some(neha_computer::channel::PlatformOs::Windows),
+            permissions: vec![neha_computer::channel::PlatformPermission {
+                kind: "accessibility".to_owned(),
+                state: "denied".to_owned(),
+            }],
+            ..ScreenDeclaration::default()
+        },
+        neha_computer::channel::CHANNEL_VERSION,
+        None,
+    );
+    let groups = GroupLocks::default();
+    let inner = Arc::new(RunRuntime::Managed(
+        neha_computer::LocalRuntime::new(directory.path()).unwrap(),
+    ));
+    let mut runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    runtime.plane = Some(space.plane.as_ref());
+
+    let listed = runtime.list_computers();
+    assert_eq!(listed.status, neha_computer::ActionStatus::Succeeded);
+    let json: Value = serde_json::from_str(&listed.output.text).unwrap();
+    let entry = json["computers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == json!(computer))
+        .expect("the Windows Computer is listed");
+    assert_eq!(entry["capabilities"]["app_control"], json!(false));
+    assert_eq!(
+        entry["capabilities"]["app_control_reason"],
+        json!("desktop_locked")
+    );
+
+    space.plane.links.update_permissions(
+        &link,
+        vec![neha_computer::channel::PlatformPermission {
+            kind: "accessibility".to_owned(),
+            state: "granted".to_owned(),
+        }],
+    );
+    let listed = runtime.list_computers();
+    let json: Value = serde_json::from_str(&listed.output.text).unwrap();
+    let entry = json["computers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == json!(computer))
+        .expect("the Windows Computer is listed");
+    assert_eq!(entry["capabilities"]["app_control"], json!(true));
+    assert!(
+        entry["capabilities"].get("app_control_reason").is_none(),
+        "a ready Windows desktop has no unavailable reason"
+    );
+}
+
+#[tokio::test]
+async fn dispatch_refuses_a_locked_windows_desktop_with_the_lock_sentence() {
+    let directory = tempfile::tempdir().unwrap();
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    {
+        let mut state = space.state.write().unwrap();
+        state.insert_labs_override(
+            (
+                neha::flags::LabsScope::User,
+                Some(owner),
+                "local_app_control".to_owned(),
+            ),
+            neha_record::state::LabsOverrideRecord {
+                enabled: true,
+                updated_seq: 1,
+            },
+        );
+        state.insert_attended_run(run);
+    }
+    let name = space
+        .state
+        .read()
+        .unwrap()
+        .computers
+        .get(&computer)
+        .unwrap()
+        .name
+        .clone();
+    let (frames, _outgoing) = tokio::sync::mpsc::channel(8);
+    let _link = space.plane.links.connect_with_version(
+        computer,
+        frames,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        ScreenDeclaration {
+            has_app_driver: true,
+            os: Some(neha_computer::channel::PlatformOs::Windows),
+            permissions: vec![neha_computer::channel::PlatformPermission {
+                kind: "accessibility".to_owned(),
+                state: "denied".to_owned(),
+            }],
+            ..ScreenDeclaration::default()
+        },
+        neha_computer::channel::CHANNEL_VERSION,
+        None,
+    );
+    let groups = GroupLocks::default();
+    let inner = Arc::new(RunRuntime::Managed(
+        neha_computer::LocalRuntime::new(directory.path()).unwrap(),
+    ));
+    let mut runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    runtime.plane = Some(space.plane.as_ref());
+    let action = neha_computer::Action::Screen {
+        command: neha::computer::ScreenCommand::AppWindows { query: None },
+    };
+    assert_eq!(
+        runtime.app_control_denial(&action, computer),
+        Some(neha::computer::windows_desktop_locked_refusal(&name))
+    );
+
+    // An older Windows daemon that omits `os` is recognized by path style.
+    let (frames, _outgoing) = tokio::sync::mpsc::channel(8);
+    let _legacy_windows = space.plane.links.connect_with_version(
+        computer,
+        frames,
+        AccessCapabilities {
+            path_style: neha::folder::PathStyle::Windows,
+            ..AccessCapabilities::SUPPORTED
+        },
+        None,
+        None,
+        ScreenDeclaration {
+            has_app_driver: true,
+            ..ScreenDeclaration::default()
+        },
+        neha_computer::channel::CHANNEL_VERSION,
+        None,
+    );
+    assert_eq!(
+        runtime.app_control_denial(&action, computer),
+        Some(neha::computer::windows_desktop_locked_refusal(&name))
+    );
+
+    // macOS and Linux keep the permission-settings dispatch fallback.
+    let (frames, _outgoing) = tokio::sync::mpsc::channel(8);
+    let _macos = space.plane.links.connect_with_version(
+        computer,
+        frames,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        ScreenDeclaration {
+            has_app_driver: true,
+            os: Some(neha_computer::channel::PlatformOs::Macos),
+            permissions: vec![neha_computer::channel::PlatformPermission {
+                kind: "accessibility".to_owned(),
+                state: "denied".to_owned(),
+            }],
+            ..ScreenDeclaration::default()
+        },
+        neha_computer::channel::CHANNEL_VERSION,
+        None,
+    );
+    assert_eq!(
+        runtime.app_control_denial(&action, computer),
+        Some(neha::computer::APP_PERMISSION_REFUSAL.to_owned())
+    );
+
+    // Unlocking lets the same Windows app action pass dispatch.
+    let (frames, _outgoing) = tokio::sync::mpsc::channel(8);
+    let windows = space.plane.links.connect_with_version(
+        computer,
+        frames,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        ScreenDeclaration {
+            has_app_driver: true,
+            os: Some(neha_computer::channel::PlatformOs::Windows),
+            ..ScreenDeclaration::default()
+        },
+        neha_computer::channel::CHANNEL_VERSION,
+        None,
+    );
+    space.plane.links.update_permissions(
+        &windows,
+        vec![neha_computer::channel::PlatformPermission {
+            kind: "accessibility".to_owned(),
+            state: "granted".to_owned(),
+        }],
+    );
+    assert_eq!(runtime.app_control_denial(&action, computer), None);
+}
+
+#[tokio::test]
 async fn web_fetch_lets_the_fetcher_judge_a_new_host_in_an_externally_tainted_run() {
     let directory = tempfile::tempdir().unwrap();
     let (space, owner, computer, bot, chat, run) = protocol_space().await;
@@ -345,6 +562,7 @@ fn computer_view(id: Id, kind: &str) -> neha_record::state::ComputerView {
         update_progress: None,
         max_background_processes: None,
         max_background_processes_pinned: None,
+        desktop_auto_install: None,
     }
 }
 

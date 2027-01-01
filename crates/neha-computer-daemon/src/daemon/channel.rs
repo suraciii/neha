@@ -390,6 +390,18 @@ fn hello_capabilities(
     capabilities
 }
 
+/// The automatic-install fact a greeting declares.
+///
+/// Only a Desktop-managed Local Computer reports it, from the launch
+/// environment its shell set; a CLI Local Computer and a Hosted Worker omit it.
+fn desktop_auto_install_fact(
+    worker: bool,
+    desktop_managed: bool,
+    configured: Option<&str>,
+) -> Option<bool> {
+    (!worker && desktop_managed).then(|| configured == Some("1"))
+}
+
 /// Turns one session event into the frame the Space reads.
 fn event_frame(event: neha_computer::local::SessionEvent) -> DeviceFrame {
     match event {
@@ -1140,6 +1152,11 @@ pub(super) async fn connect_and_serve(
         capabilities: hello_capabilities(version, worker, &worker_tools, desktop_managed),
         max_background_processes: Some(processes.max_background_per_computer()),
         max_background_processes_pinned: Some(config.max_background_processes_pinned),
+        desktop_auto_install: desktop_auto_install_fact(
+            worker,
+            desktop_managed,
+            std::env::var("NEHA_DESKTOP_AUTO_INSTALL").ok().as_deref(),
+        ),
     };
     let hello_frame = build_hello(CHANNEL_VERSION);
     let hello = send(&mut socket, &hello_frame, timings.write_timeout);
@@ -8303,6 +8320,34 @@ for line in sys.stdin:
         assert!(
             super::capabilities_for_version(crate::CHANNEL_VERSION)
                 .contains(&crate::CODING_TRANSCRIPT_CAPABILITY.to_owned())
+        );
+    }
+
+    #[test]
+    fn desktop_auto_install_greeting_fact_reports_only_desktop_managed_local_computers() {
+        assert_eq!(
+            super::desktop_auto_install_fact(false, true, Some("1")),
+            Some(true)
+        );
+        assert_eq!(
+            super::desktop_auto_install_fact(false, true, Some("0")),
+            Some(false)
+        );
+        assert_eq!(
+            super::desktop_auto_install_fact(false, true, Some("true")),
+            Some(false)
+        );
+        assert_eq!(
+            super::desktop_auto_install_fact(false, true, None),
+            Some(false)
+        );
+        assert_eq!(
+            super::desktop_auto_install_fact(false, false, Some("1")),
+            None
+        );
+        assert_eq!(
+            super::desktop_auto_install_fact(true, true, Some("1")),
+            None
         );
     }
 

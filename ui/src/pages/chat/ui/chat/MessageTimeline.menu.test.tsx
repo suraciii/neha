@@ -13,6 +13,7 @@ import type {
   QuestionView,
   RunActivity,
   RunSummary,
+  SummonAttentionItem,
   TaskView,
   ThreadSummary,
   User,
@@ -163,6 +164,11 @@ interface TimelineOptions {
   questions?: Record<string, QuestionView>;
   groupApprovals?: ChatFlatProps["groupApprovals"];
   attentionEntries?: ChatFlatProps["attentionEntries"];
+  attentionSummons?: ChatFlatProps["attentionSummons"];
+  attentionTaskRequests?: ChatFlatProps["attentionTaskRequests"];
+  handledSummons?: ChatFlatProps["handledSummons"];
+  onSummonDismissed?: ChatFlatProps["onSummonDismissed"];
+  onRefreshAttention?: ChatFlatProps["onRefreshAttention"];
   canTrackFromChat?: boolean;
   messageInteraction?: DmInteractionController;
 }
@@ -261,6 +267,11 @@ function renderTimeline(options: TimelineOptions) {
       questions,
       groupApprovals,
       attentionEntries: options.attentionEntries ?? [],
+      attentionSummons: options.attentionSummons ?? [],
+      attentionTaskRequests: options.attentionTaskRequests ?? [],
+      handledSummons: options.handledSummons,
+      onSummonDismissed: options.onSummonDismissed,
+      onRefreshAttention: options.onRefreshAttention,
       submitting: false,
       inFlightMode: "steer" as const,
       queue: null,
@@ -3111,6 +3122,197 @@ describe("Group main-stream approval Thread attribution", () => {
     });
     await waitFor(() => expect(cross.getByRole("button", { name: "Next approval" })).toBeTruthy());
     expect(cross.queryByRole("button", { name: "Allow all" })).toBeNull();
+  });
+});
+
+describe("soft summons and human mentions in Message rows", () => {
+  const summon = (overrides: Partial<SummonAttentionItem> = {}): SummonAttentionItem => ({
+    summon: "s1",
+    message: "m1",
+    conversation: "h1",
+    conversation_kind: "chat",
+    thread: null,
+    bot: "b1",
+    run: "r1",
+    kind: "decision",
+    reason: "Pick a rollout",
+    users: [],
+    tasks: [],
+    waiting_on: "u1",
+    created_at: "2026-01-01T09:00:00.000Z",
+    seq: "1",
+    ...overrides,
+  });
+
+  it("renders a soft summon as a neutral bubble with one header and dismisses it", async () => {
+    const calls: { name: string; args: unknown }[] = [];
+    const commands = commandsOf({
+      command: async (name, args) => {
+        calls.push({ name, args });
+        return { dismissed: "s1" };
+      },
+    });
+    const onSummonDismissed = vi.fn();
+    const onRefreshAttention = vi.fn();
+    const view = renderTimeline({
+      messages: [botMessage("m1", "Choose the rollout")],
+      attentionSummons: [summon()],
+      commands,
+      onSummonDismissed,
+      onRefreshAttention,
+    });
+    const article = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('[data-wait-card="summon:s1"]');
+      if (!found) throw new Error("no summon article");
+      return found;
+    });
+    expect(article.querySelector("[data-summon-head]")).toBeTruthy();
+    expect(article.querySelector("[data-summon-bar]")).toBeTruthy();
+    expect(article.textContent).toContain("@you · Decision");
+    const dismiss = view.getByRole("button", { name: "Mark as handled" });
+    expect(dismiss.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-check");
+    flush(() => fireEvent.click(dismiss));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toEqual({ name: "summon_dismiss", args: { summon: "s1" } });
+    expect(onSummonDismissed).toHaveBeenCalledWith("m1");
+    expect(onRefreshAttention).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows Handled after a dismissal only until a later user reply", async () => {
+    const handled = renderTimeline({
+      messages: [botMessage("m1", "Choose the rollout")],
+      attentionSummons: [],
+      handledSummons: { m1: true },
+    });
+    const mark = await waitFor(() => {
+      const found = handled.container.querySelector<HTMLElement>("[data-summon-handled]");
+      if (!found) throw new Error("no handled mark");
+      return found;
+    });
+    expect(mark.textContent).toContain("Handled");
+    expect(handled.container.querySelector("[data-summon-head]")).toBeNull();
+    expect(handled.container.querySelector("[data-summon-bar]")).toBeNull();
+    expect(handled.container.querySelector("[data-wait-card]")).toBeNull();
+    expect(handled.container.querySelector('[class*="chat__bubble--summon"]')).toBeNull();
+    expect(handled.queryByRole("button", { name: "Mark as handled" })).toBeNull();
+
+    const replied = renderTimeline({
+      messages: [botMessage("m1", "Choose the rollout"), userMessage("m2", "Ship it")],
+      attentionSummons: [],
+      handledSummons: { m1: true },
+    });
+    await waitFor(() =>
+      expect(replied.container.querySelector('[data-message="m2"]')).toBeTruthy(),
+    );
+    expect(replied.container.querySelector("[data-summon-handled]")).toBeNull();
+    expect(replied.container.querySelector("[data-summon-head]")).toBeNull();
+    expect(replied.container.querySelector("[data-summon-bar]")).toBeNull();
+    expect(replied.container.querySelector("[data-wait-card]")).toBeNull();
+    expect(replied.container.querySelector('[class*="chat__bubble--summon"]')).toBeNull();
+  });
+
+  it("breaks a same-Bot short run at an active or handled soft summon", async () => {
+    const messages = [
+      botMessage("m1", "First short line", {
+        chat: "g1",
+        seq: "1",
+        at: "2026-01-01T09:00:00.000Z",
+      }),
+      botMessage("m2", "Second short line", {
+        chat: "g1",
+        seq: "2",
+        at: "2026-01-01T09:00:10.000Z",
+      }),
+    ];
+    const continued = (container: HTMLElement, id: string) =>
+      container
+        .querySelector<HTMLElement>(`article[data-message="${id}"]`)
+        ?.parentElement?.classList.contains("chat-row--continued") === true;
+    const showsByline = (container: HTMLElement, id: string) => {
+      const article = container.querySelector<HTMLElement>(`article[data-message="${id}"]`);
+      return (
+        article !== null &&
+        within(article).queryByText("Scout", { selector: "span[aria-hidden='true']" }) !== null
+      );
+    };
+
+    const active = renderTimeline({
+      group,
+      messages,
+      attentionSummons: [
+        summon({ message: "m2", conversation: "g1", conversation_kind: "group", thread: null }),
+      ],
+    });
+    await waitFor(() =>
+      expect(active.container.querySelectorAll("article[data-message]")).toHaveLength(2),
+    );
+    expect(continued(active.container, "m2")).toBe(false);
+    expect(showsByline(active.container, "m2")).toBe(true);
+    active.unmount();
+
+    const handled = renderTimeline({
+      group,
+      messages,
+      handledSummons: { m2: true },
+    });
+    await waitFor(() =>
+      expect(handled.container.querySelectorAll("article[data-message]")).toHaveLength(2),
+    );
+    expect(continued(handled.container, "m2")).toBe(false);
+    expect(showsByline(handled.container, "m2")).toBe(true);
+  });
+
+  it("rolls back a refused summon dismissal and keeps the error until the summon clears", async () => {
+    const onSummonDismissed = vi.fn();
+    const onRefreshAttention = vi.fn();
+    const commands = commandsOf({
+      command: async (name) => {
+        if (name === "summon_dismiss") throw "refused";
+        return { dismissed: "s1" };
+      },
+    });
+    const view = renderTimeline({
+      messages: [botMessage("m1", "Choose the rollout")],
+      attentionSummons: [summon()],
+      commands,
+      onSummonDismissed,
+      onRefreshAttention,
+    });
+    const dismiss = await waitFor(() => view.getByRole("button", { name: "Mark as handled" }));
+    flush(() => fireEvent.click(dismiss));
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toBe("refused"),
+    );
+    expect(view.container.querySelector("[data-wait-card='summon:s1']")).toBeTruthy();
+    expect(view.container.querySelector("[data-summon-bar]")).toBeTruthy();
+    expect(dismiss.hasAttribute("disabled")).toBe(false);
+    expect(onSummonDismissed).not.toHaveBeenCalled();
+    expect(onRefreshAttention).not.toHaveBeenCalled();
+  });
+
+  it("uses the phone Got it label for a soft summon on a narrow viewport", async () => {
+    stubMatchMedia({ width: 390 });
+    const view = renderTimeline({
+      messages: [botMessage("m1", "Choose the rollout")],
+      attentionSummons: [summon()],
+      mobile: true,
+    });
+    const dismiss = await waitFor(() => view.getByRole("button", { name: "Got it" }));
+    expect(dismiss.textContent).toBe("Got it");
+    expect(dismiss.querySelector("use")).toBeNull();
+  });
+
+  it("renders a verified human mention as a neutral chip inside a Group message", async () => {
+    const view = renderTimeline({
+      group,
+      messages: [userMessage("u1", "Hi @Ada, please review", { mentions: ["u1"] })],
+    });
+    const chip = await waitFor(() => {
+      const found = view.container.querySelector('[data-mention-kind="user"]');
+      if (!found) throw new Error("no human mention chip");
+      return found;
+    });
+    expect(chip.textContent).toBe("@Ada");
   });
 });
 

@@ -574,6 +574,7 @@ async fn connect_worker_channel(
                 capabilities: Vec::new(),
                 max_background_processes: None,
                 max_background_processes_pinned: None,
+                desktop_auto_install: None,
             })
             .unwrap()
             .into(),
@@ -2558,6 +2559,7 @@ async fn admin_inventory_lists_every_managed_computer() {
         ssh_status: None,
         max_background_processes: None,
         max_background_processes_pinned: None,
+        desktop_auto_install: None,
     };
     running
         .test_fields()
@@ -3061,6 +3063,7 @@ async fn desktops_can_be_renamed() {
         ssh_status: None,
         max_background_processes: None,
         max_background_processes_pinned: None,
+        desktop_auto_install: None,
     };
     running
         .test_fields()
@@ -3630,6 +3633,7 @@ fn hosted_view(computer: Id, owner: Id, name: &str) -> neha_space::ComputerView 
         ssh_status: None,
         max_background_processes: None,
         max_background_processes_pinned: None,
+        desktop_auto_install: None,
     }
 }
 
@@ -5643,6 +5647,7 @@ async fn connect_local_channel(
                 capabilities: Vec::new(),
                 max_background_processes: None,
                 max_background_processes_pinned: None,
+                desktop_auto_install: None,
             })
             .unwrap()
             .into(),

@@ -12,7 +12,7 @@ import {
   type RunActivity,
   type RunListItem,
 } from "@/shared/api";
-import { locale, permissionKind, permissionState, t } from "@/shared/i18n";
+import { hasLockedDesktopSession, locale, permissionKind, permissionState, t } from "@/shared/i18n";
 import {
   canAdjustBackgroundLimit,
   canEditComputerUpdatePolicy,
@@ -701,6 +701,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   };
   const canGuidePermission = (permission: { kind: string; state: string }) =>
     props.computer?.kind === "local" &&
+    !isWindowsComputer(props.computer) &&
     props.computer.owner === props.accountId &&
     props.computer.online === true &&
     permission.state !== "granted" &&
@@ -1595,11 +1596,19 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                               const settingsKey = () => `${permission.kind}:settings`;
                               return (
                                 <div class="computer__fact">
-                                  <dt>{permissionKind(permission.kind)}</dt>
+                                  <dt>
+                                    {permissionKind(
+                                      permission.kind,
+                                      isWindowsComputer(target.computer),
+                                    )}
+                                  </dt>
                                   <dd>
                                     <span class="computer__permission-line">
                                       <span class="computer__permission-state">
-                                        {permissionState(permission.state)}
+                                        {permissionState(
+                                          permission.state,
+                                          isWindowsComputer(target.computer),
+                                        )}
                                       </span>
                                       <Show when={canGuidePermission(permission)}>
                                         <span class="computer__permission-actions">
@@ -1639,9 +1648,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                         <Show
                           when={
                             isWindowsComputer(target.computer) &&
-                            (target.computer.permissions ?? []).some((permission) =>
-                              canGuidePermission(permission),
-                            )
+                            hasLockedDesktopSession(target.computer.permissions)
                           }
                         >
                           <p class="computer__note">{t("computer.permissions.windowsHint")}</p>

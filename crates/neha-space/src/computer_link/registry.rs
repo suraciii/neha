@@ -49,6 +49,7 @@ pub(super) struct RegistryState {
     pub(super) read_isolation: HashMap<Id, neha_computer::channel::ReadIsolationReport>,
     pub(super) max_background_processes: HashMap<Id, usize>,
     pub(super) max_background_processes_pinned: HashMap<Id, bool>,
+    pub(super) desktop_auto_install: HashMap<Id, bool>,
     pub(super) last_rejection: HashMap<Id, ComputerRejection>,
     pub(super) update_notices: UpdateNotices,
     pub(super) updates: HashMap<Id, TrackedUpdate>,
@@ -66,6 +67,7 @@ impl RegistryState {
         self.read_isolation.remove(&computer);
         self.max_background_processes.remove(&computer);
         self.max_background_processes_pinned.remove(&computer);
+        self.desktop_auto_install.remove(&computer);
         self.last_rejection.remove(&computer);
         self.update_notices.remove_computer(computer);
         self.updates.remove(&computer);
@@ -150,6 +152,26 @@ fn store_background_limit_metadata(
         }
         None => {
             state.max_background_processes_pinned.remove(&computer);
+        }
+    }
+}
+
+/// Stores or clears the Desktop auto-install preference a greeting declared.
+///
+/// A CLI Local Computer, a Hosted Worker, or an older Desktop omits the
+/// field, so any value cached from an earlier build of the same Computer is
+/// cleared instead of lingering.
+fn store_desktop_auto_install_metadata(
+    state: &mut RegistryState,
+    computer: Id,
+    auto_install: Option<bool>,
+) {
+    match auto_install {
+        Some(auto_install) => {
+            state.desktop_auto_install.insert(computer, auto_install);
+        }
+        None => {
+            state.desktop_auto_install.remove(&computer);
         }
     }
 }
@@ -566,8 +588,8 @@ impl ComputerLinks {
     }
 
     /// Why a Local Computer does not currently offer application control
-    /// (`"offline"`, `"unsupported"`, `"permission_required"`, or `"disabled"`
-    /// when the channel itself is ready).
+    /// (`"offline"`, `"unsupported"`, `"permission_required"`,
+    /// `"desktop_locked"`, or `"disabled"` when the channel itself is ready).
     #[must_use]
     pub(crate) fn app_control_unavailable_reason(&self, computer: Id) -> &'static str {
         self.app_control_state(computer).err().unwrap_or("disabled")
@@ -886,6 +908,21 @@ impl ComputerLinks {
             .copied()
     }
 
+    /// Returns the Desktop auto-install preference one Computer last declared.
+    ///
+    /// A transient disconnect preserves the last declared value; a revoked or
+    /// deleted Computer clears it, and a CLI Local Computer or an older
+    /// Desktop that never reported it answers `None`.
+    #[must_use]
+    pub fn desktop_auto_install(&self, computer: Id) -> Option<bool> {
+        self.state
+            .lock()
+            .expect("computer links lock")
+            .desktop_auto_install
+            .get(&computer)
+            .copied()
+    }
+
     /// Records a background-process limit the Computer acknowledged.
     pub(crate) fn set_max_background_processes(&self, computer: Id, limit: usize) {
         self.state
@@ -921,6 +958,7 @@ impl ComputerLinks {
     ) -> Option<Arc<MaintenanceLink>> {
         let declared_limit = metadata.max_background_processes;
         let declared_pinned = metadata.max_background_processes_pinned;
+        let declared_auto_install = metadata.desktop_auto_install;
         let link = Arc::new(MaintenanceLink::new(computer, version, metadata, frames));
         let info = update_required_info(&link.metadata, link.capabilities());
         let previous = {
@@ -930,6 +968,7 @@ impl ComputerLinks {
             }
             let previous = state.maintenance_links.insert(computer, Arc::clone(&link));
             store_background_limit_metadata(&mut state, computer, declared_limit, declared_pinned);
+            store_desktop_auto_install_metadata(&mut state, computer, declared_auto_install);
             // A live maintenance channel supersedes any older recorded refusal and
             // reconciles an in-flight update that restarted back onto this version.
             state.last_rejection.remove(&computer);
@@ -1408,6 +1447,7 @@ impl ComputerLinks {
     ) -> Arc<ComputerLink> {
         let declared_limit = metadata.max_background_processes;
         let declared_pinned = metadata.max_background_processes_pinned;
+        let declared_auto_install = metadata.desktop_auto_install;
         let link = Arc::new(ComputerLink::new(
             computer,
             version,
@@ -1425,6 +1465,7 @@ impl ComputerLinks {
             let mut state = self.state.lock().expect("computer links lock");
             state.access.insert(computer, access);
             store_background_limit_metadata(&mut state, computer, declared_limit, declared_pinned);
+            store_desktop_auto_install_metadata(&mut state, computer, declared_auto_install);
             match origin {
                 Some(origin) => {
                     state.origins.insert(computer, origin);

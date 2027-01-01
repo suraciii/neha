@@ -13,6 +13,7 @@ import type {
   BoardView,
   Message,
   QuestionView,
+  SummonAttentionItem,
   TaskView,
   ThreadSummary,
 } from "@/shared/api";
@@ -1033,6 +1034,110 @@ describe("standalone Board shell routing and coordination", () => {
     await waitFor(() => expect(document.querySelector('[role="dialog"][data-task]')).toBeNull());
     await waitFor(() => expect(deck()).toBeNull());
     expect(history.state?.nehaBoardInbox ?? null).toBeNull();
+  });
+
+  it("opens a Board soft summon's Task card and locates its message without the request queue", async () => {
+    space.boards = [boardFixture()];
+    space.groupMessages = [
+      messageFixture("m1", "Prep launch"),
+      messageFixture("m2", "Pick a rollout", "board1", {
+        thread_id: "m1",
+        author: { kind: "bot", id: "b2" },
+        seq: "m2",
+        at: "2026-01-01T09:05:00.000Z",
+      }),
+    ];
+    space.groupThreads = [threadFixture(space.groupMessages[0]!)];
+    space.tasks = [taskFixture("t1", "m1", "in_progress")];
+    const summon: SummonAttentionItem = {
+      summon: "s1",
+      message: "m2",
+      conversation: "board1",
+      conversation_kind: "board",
+      thread: "m1",
+      bot: "b2",
+      run: "r1",
+      kind: "decision",
+      reason: "Pick a rollout",
+      users: [],
+      tasks: [],
+      waiting_on: "u1",
+      created_at: "2026-01-01T09:05:00.000Z",
+      seq: "2",
+    };
+    space.attentionSummons = [summon];
+    const view = renderApp();
+    const inbox = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>("[data-attention-inbox]");
+      if (!found) throw new Error("no inbox trigger");
+      return found;
+    });
+    flush(() => fireEvent.click(inbox));
+    const full = await waitFor(() => {
+      const card = document.querySelector<HTMLElement>('[data-triage-card="summon:s1"]');
+      if (!card) throw new Error("no summon card");
+      const found = card.querySelector<HTMLButtonElement>("[data-triage-full-desktop]");
+      if (!found) throw new Error("no full conversation button");
+      return found;
+    });
+    flush(() => fireEvent.click(full));
+    await waitFor(() => expect(taskDialog()).toBeTruthy());
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-message")).toBe("m2"));
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(screen.queryByRole("dialog", { name: "Needs you" })).toBeNull();
+    expect(document.querySelector("[data-board-request]")).toBeNull();
+  });
+
+  it("opens a Board soft summon with a task through its Task card and locates the message", async () => {
+    space.boards = [boardFixture()];
+    space.groupMessages = [
+      messageFixture("m1", "Prep launch"),
+      messageFixture("m2", "Pick a rollout", "board1", {
+        thread_id: "m1",
+        author: { kind: "bot", id: "b2" },
+        seq: "m2",
+        at: "2026-01-01T09:05:00.000Z",
+      }),
+    ];
+    space.groupThreads = [threadFixture(space.groupMessages[0]!)];
+    space.tasks = [taskFixture("t1", "m1", "in_progress")];
+    space.attentionSummons = [
+      {
+        summon: "s1",
+        message: "m2",
+        conversation: "board1",
+        conversation_kind: "board",
+        thread: "m1",
+        bot: "b2",
+        run: "r1",
+        kind: "decision",
+        reason: "Pick a rollout",
+        users: [],
+        tasks: ["t1"],
+        waiting_on: "u1",
+        created_at: "2026-01-01T09:05:00.000Z",
+        seq: "2",
+      },
+    ];
+    const view = renderApp();
+    const inbox = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>("[data-attention-inbox]");
+      if (!found) throw new Error("no inbox trigger");
+      return found;
+    });
+    flush(() => fireEvent.click(inbox));
+    const full = await waitFor(() => {
+      const card = document.querySelector<HTMLElement>('[data-triage-card="summon:s1"]');
+      if (!card) throw new Error("no summon card");
+      const found = card.querySelector<HTMLButtonElement>("[data-triage-full-desktop]");
+      if (!found) throw new Error("no full conversation button");
+      return found;
+    });
+    flush(() => fireEvent.click(full));
+    await waitFor(() => expect(taskDialog()).toBeTruthy());
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-message")).toBe("m2"));
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(document.querySelector("[data-board-request]")).toBeNull();
   });
 
   it("makes a Board Task card its own phone history step and keeps related Tasks inside the same card", async () => {

@@ -150,7 +150,7 @@ describe("approvals", () => {
         chat: "h1",
         action: "act11",
         tool: "app_act",
-        summary: "要在「My MacBook」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。",
+        summary: "要在「My MacBook」上查看和操作桌面应用，请先在系统设置中开启辅助功能权限。",
         reason: "computer_permission",
         computer: "c2",
       },

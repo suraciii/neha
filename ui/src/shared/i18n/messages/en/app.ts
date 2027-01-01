@@ -100,7 +100,7 @@ const app = {
   "approval.outcome.firstUseOnce": "Allowed once",
   "approval.outcome.firstUseThisBot": "Allowed · {name} can use this computer",
   "approval.outcome.firstUseThisBotNamed": "Allowed · {name} can use {computer}",
-  "approval.permission.accessibility": "Accessibility permission",
+  "approval.permission.accessibility": "Accessibility",
   "approval.permission.body.accessibility":
     "Enable Accessibility permission on this computer to continue controlling desktop apps.",
   "approval.permission.body.accessibilityNamed":
@@ -112,9 +112,13 @@ const app = {
   "approval.permission.body.screenRecordingNamed":
     "Enable Screen recording permission on {computer} to capture desktop screenshots.",
   "approval.permission.body.windows":
-    "Desktop app control needs system permission on this Windows computer. Re-run Neha with sufficient permission, then continue.",
+    "This computer is locked. Unlock and sign in to its desktop; no permission setting is needed.",
   "approval.permission.body.windowsNamed":
-    "Desktop app control needs system permission on {computer}. Re-run Neha with sufficient permission, then continue.",
+    "{computer} is locked. Unlock and sign in to its desktop; no permission setting is needed.",
+  "approval.permission.body.windowsUnlocked":
+    "This computer is unlocked. Select Continue to proceed.",
+  "approval.permission.body.windowsUnlockedNamed":
+    "{computer} is unlocked. Select Continue to proceed.",
   "approval.permission.continue": "I've enabled it, continue",
   "approval.permission.granted": "Enabled",
   "approval.permission.guide": "Open system permission guide",
@@ -124,10 +128,16 @@ const app = {
     "Permission guidance cannot be opened from here. Open this Computer's settings to enable it.",
   "approval.permission.notGranted": "Not enabled",
   "approval.permission.notNow": "Not now",
-  "approval.permission.screenRecording": "Screen recording permission",
+  "approval.permission.screenRecording": "Screen Recording",
   "approval.permission.separator": ": ",
   "approval.permission.status": "Permission status",
   "approval.permission.title": "System permission needed",
+  "approval.permission.windowsCanceled": "Canceled",
+  "approval.permission.windowsContinue": "Continue",
+  "approval.permission.windowsContinued": "Continued",
+  "approval.permission.windowsLockedTitle": "{computer} is locked",
+  "approval.permission.windowsLockedTitleUnnamed": "This computer is locked",
+  "approval.permission.windowsNotNow": "Not now",
   "approval.scope": "Always allow covers: {scope}",
   "approval.scope.appControl": "app control on this Local Computer",
   "approval.scope.appGrant": "Operate {app_name}",
@@ -413,6 +423,18 @@ const app = {
   "attention.section.computers": "Computers",
   "attention.roster.waiting": "{count} waiting for you",
   "attention.roster.inboxWaiting": "Needs you: {count} waiting",
+  "attention.waiting.approval": "Approval needed",
+  "attention.summon.label": "@you · {kind}",
+  "attention.summon.decision": "Decision",
+  "attention.summon.advice": "Input",
+  "attention.summon.material": "Information",
+  "attention.summon.review": "Review",
+  "attention.summon.confirm": "Confirm",
+  "attention.summon.mention": "@you",
+  "attention.summon.markHandled": "Mark as handled",
+  "attention.summon.gotIt": "Got it",
+  "attention.summon.handled": "Handled",
+  "attention.request.dismiss": "Mark as handled",
   "attention.roster.retryable": "{count} to retry",
   "attention.roster.computerUpdate": "Computer needs an update",
   "attention.roster.spaceUpdate": "Space needs an update",
@@ -1475,7 +1497,7 @@ const app = {
   "chat.approval.onlyThisBot": "Only {name}",
   "chat.approval.reason.ambiguous": "This action has a form no rule can judge.",
   "chat.approval.reason.firstAppControl":
-    "This asks to use app control on this Local Computer (Accessibility/AT-SPI).",
+    "This request uses application control on this Local Computer.",
   "chat.approval.reason.firstMcp": "This MCP tool writes, and you have not allowed it for good.",
   "chat.approval.reason.firstScreen":
     "Allow {name} to use screen tools on its Hosted Computer for this run?",
@@ -2178,7 +2200,7 @@ const app = {
   "computer.permissions.settingsOpened":
     "Permission settings opened. If access does not take effect right away, restart Neha.",
   "computer.permissions.windowsHint":
-    "If permissions stay denied, sign in and keep the desktop active; if it still does not take effect, restart Neha.",
+    "The desktop is locked or inactive; commands and files still work. Unlock and sign in to this computer and it will recover automatically; if it still does not recover, restart Neha.",
   "computer.panel.retryWakeAction": "Retry wake",
   "computer.panel.screenClosed": "Screen ended",
   "computer.panel.screenOpen": "Screen is open",
@@ -2213,6 +2235,9 @@ const app = {
   "computer.panel.workspace.copy": "Copy working directory path",
   "computer.permission.accessibility": "Accessibility",
   "computer.permission.atspi": "AT-SPI",
+  "computer.permission.desktopActive": "Active",
+  "computer.permission.desktopLocked": "Locked",
+  "computer.permission.desktopSession": "Desktop session",
   "computer.permission.denied": "Denied",
   "computer.permission.granted": "Granted",
   "computer.permission.other": "Screen access",
@@ -2264,6 +2289,10 @@ const app = {
     "After this computer updates, these features will be available:",
   "computer.update.section.desktopElsewhere":
     "This computer updates through the Neha Desktop app on that machine. On a recent Desktop build, an update started here downloads, verifies, and installs automatically, and the app reconnects. On an older build or when the install folder needs administrator permission, choose Restart to Update on that computer.",
+  "computer.update.section.desktopAutoInstallOff":
+    "Automatic desktop updates: Off (changed on this computer)",
+  "computer.update.section.desktopAutoInstallOn":
+    "Automatic desktop updates: On (changed on this computer)",
   "computer.update.section.desktopGuidance":
     "This computer is managed by the Neha Desktop app. On a recent Desktop build, an update started here downloads, verifies, and installs automatically, and the app reconnects. On an older build or when the install folder needs administrator permission, choose Restart to Update on this computer.",
   "computer.update.section.title": "Computer update",
@@ -2559,9 +2588,8 @@ const app = {
   "group.waiting.question": "Question for you",
   "group.waiting.credential": "Credential needed",
   "group.waiting.controlRequest": "Take control requested",
-  "group.waiting.many": "{count} waiting for you",
-  "group.waiting.more": "{count} more waiting for you",
-  "group.waiting.jump": "View",
+  "group.waiting.many": "{count} pending",
+  "group.waiting.more": "{count} more pending",
   "folder.choose": "Choose folder…",
   "folder.placeholder": "Folder path",
   "integrations.add": "Add",
