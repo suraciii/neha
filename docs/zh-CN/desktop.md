@@ -73,7 +73,7 @@ Neha 桌面端在 macOS 与 Windows 上提供可选的桌面 Bot 图标、全局
 
 ## 更新与发布通道
 
-打包发布的正式版会自动检查 [GitHub Releases](https://github.com/suraciii/neha/releases) 的新版本，打包发布的每日构建则检查官方每日构建源。正式版在启动后不久检查一次，之后每 12 小时检查一次；每日构建在启动后不久检查一次，之后每 6 小时检查一次。发现新版本后会在后台差量下载，并在菜单与 **Spaces** 底部显示进度与就绪状态。
+打包发布的正式版会自动检查官方正式版更新 Feed（由 [GitHub Releases](https://github.com/suraciii/neha/releases) 发布、经官方 CDN `https://dl.neha.bot/releases` 提供）的新版本，打包发布的每日构建则检查官方每日构建 Feed（`https://dl.neha.bot/nightly/`）。正式版在启动后不久检查一次，之后每 12 小时检查一次；每日构建在启动后不久检查一次，之后每 6 小时检查一次。发现新版本后会在后台差量下载，并在菜单与 **Spaces** 底部显示进度与就绪状态。
 
 - 安装更新前，Neha 会平稳停止本地 Space 与本地电脑，并自动备份本地数据库。
 - 如果本地 Space 已经因恢复流程暂停，安装更新时会保留现有备份，而不会将其覆盖。

@@ -23,9 +23,9 @@ For multi-node Kubernetes deployments, see [Operate a Neha Cluster](cluster.md).
 
 The browser client also offers the installers: open **Get the app** in a Space's account menu, or **Add to Home Screen** on an iPhone, to install the desktop app, the Android app, or the web app itself. A self-hosted Deployment can serve its own copies; [Serve a Space on a domain](deploying.md#client-app-downloads) covers those settings.
 
-[GitHub Releases](https://github.com/suraciii/neha/releases) publishes Release builds (`YYYY.M.N`, such as `2026.12.3`). Container images use immutable Release tags and the rolling `:latest` tag.
+[GitHub Releases](https://github.com/suraciii/neha/releases) is the immutable source for Release builds (`YYYY.M.N`, such as `2026.12.3`). Official clients read Release updates from the official CDN at `https://dl.neha.bot/releases`, and container images use immutable Release tags and the rolling `:latest` tag.
 
-Nightly builds from `main` use desktop version `0.0.<N>-ci.g<sha7>` and publish `linux/amd64` container images under `:nightly` and immutable `:nightly-YYYYMMDD-g<sha7>` tags. Nightly desktop builds update from the official R2 Nightly feed at `/nightly/`; unsigned macOS builds do not update automatically. Linux `x86_64` archives, Android APKs, and desktop installers remain GitHub Actions artifacts for 5 days.
+Nightly builds from `main` use desktop version `0.0.<N>-ci.g<sha7>` and publish `linux/amd64` container images under `:nightly` and immutable `:nightly-YYYYMMDD-g<sha7>` tags. Nightly desktop builds update from the official Nightly feed at `https://dl.neha.bot/nightly/`; unsigned macOS builds do not update automatically. The Nightly feed has no directory listing: read `latest.yml` (Windows) or `latest-mac.yml` (macOS) at `https://dl.neha.bot/nightly/`, and download the installer named by `path` or `files[].url` under the same URL. Unsigned or unnotarized macOS Nightly builds publish no `latest-mac.yml`; download the DMG from the latest successful **Nightly** workflow run in Actions instead. Linux `x86_64` archives and Android APKs remain GitHub Actions artifacts for 5 days.
 
 Nightly builds test unreleased changes from `main` and stay on the Nightly track. To return to Release, install a compatible Release build or restore a backup.
 
@@ -129,7 +129,7 @@ See [Use Neha Desktop](desktop.md) for full desktop guidance.
 
 ## Self-hosting and update feeds
 
-Official clients and Spaces use official update feeds by default. Desktop and Android apps check GitHub Releases for Release updates, Nightly desktop builds check the official R2 Nightly feed at `/nightly/`, and Spaces pull `ghcr.io/suraciii` images. A self-hosted Deployment does not need to run its own update feed.
+Official clients and Spaces use official update feeds by default. Desktop and Android apps check the official release feed, published on GitHub Releases and served through the official CDN at `https://dl.neha.bot/releases`, for Release updates; Nightly desktop builds check the official Nightly feed at `https://dl.neha.bot/nightly/`; and Spaces pull `ghcr.io/suraciii` images. A self-hosted Deployment does not need to run its own update feed.
 
 - **Space installers.** [Serve a Space on a domain](deploying.md#client-app-downloads) covers `NEHA_CLIENT_DOWNLOADS_DIR`, `NEHA_CLIENT_DOWNLOADS_BASE_URL`, and `NEHA_CLIENT_DOWNLOADS_MODE`. `neha deployment downloads sync` mirrors Release installers only, not Nightly.
 - **Container registry.** For a private registry, set `NEHA_IMAGE_REGISTRY` and mirror every image the stack uses, including `neha-worker` and any `neha-worker-bin`, `neha-supervisor-k8s`, or `neha-relay` image you run. Keep all images on the same tag.
@@ -138,7 +138,7 @@ Official clients and Spaces use official update feeds by default. Desktop and An
 To run a Nightly deployment without hosting a feed:
 
 1. Set `NEHA_IMAGE_TAG=nightly` (or pin `nightly-YYYYMMDD-g<sha7>`) in `deploy/.env`; Nightly images support `linux/amd64` only. Back up first, pull `neha-worker:nightly` explicitly, and remove old Workers as [Upgrade](container.md#upgrade) describes.
-2. Install Neha Desktop from the official R2 Nightly feed at `/nightly/`. The desktop app follows that feed automatically; the self-hosted Space does not serve a Nightly feed.
+2. Install Neha Desktop from the official Nightly feed at `https://dl.neha.bot/nightly/` (see [Release channels](#release-channels) for how to find the current installer). The desktop app follows that feed automatically; the self-hosted Space does not serve a Nightly feed.
 3. For an independent CLI or Local Computer paired to a Nightly Space, set `NEHA_COMPUTER_ALLOW_TRUSTED_SPACE_BUILD=1` on the Space and opt in on the Computer with `neha update --trust-space-builds`, `NEHA_COMPUTER_TRUST_SPACE_BUILDS=1`, or `trust_space_builds: true` in its `computer.json` entry.
 
 Do not use Nightly in a fully offline intranet that cannot reach the official feeds. Use a Release deployment with `NEHA_CLIENT_DOWNLOADS_DIR`, `NEHA_COMPUTER_RELEASES_DIR`, and a private container registry instead.
@@ -181,7 +181,7 @@ Neha makes outbound network requests only for features you configure or opt into
 - **Email delivery**: called through `NEHA_MAIL_URL` or `NEHA_SMTP_URL` when email verification, invitations, password resets, or Email OTP are configured.
 - **External identity providers (OIDC)**: contacted only when configured under `[auth]` and used to sign in.
 - **Model catalog (`models.dev`)**: refreshed in the background every 24 hours by default. Set `refresh_hours = 0` under `[catalog]` in the Space's `config.toml` to disable automatic refreshes.
-- **Update checks**: packaged desktop and Android apps check GitHub Releases for newer versions without sending Account or Chat data.
+- **Update checks**: packaged desktop and Android apps check the official update feeds (GitHub Releases and `dl.neha.bot`) for newer versions without sending Account or Chat data.
 - **Local Computer runtimes and automation helpers**: when you enable or pair a Local Computer, Neha downloads the platform app-control helper (`dsh-cua` on macOS and Windows `x64`, or `agent-desktop` on other platforms and as fallback), verified against bundled checksums. Neha Desktop also downloads a managed local Python office runtime (`uv`, Python 3.12, and document/PDF/chart packages) into `~/.neha/runtime/` when preparing local office tools.
 - **Self-hosted Relay and P2P Relay**: contacted only when you configure a Relay URL for Remote Access or Direct Access.
 - **Push notifications**: reaches your browser vendor's Web Push service (or your chosen UnifiedPush distributor on Android) only after you enable notifications on a device. Payloads are end-to-end encrypted for the device.

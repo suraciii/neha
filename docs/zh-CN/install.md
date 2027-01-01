@@ -23,9 +23,9 @@ Neha 既可以在你的个人电脑上本地运行，也可以自托管部署到
 
 浏览器客户端也会提供安装包：在 Space 的账号菜单中打开「获取应用」，或在 iPhone 上选择「添加到主屏幕」，即可安装桌面应用、Android 应用或浏览器应用本身。自托管的部署也可以直接分发自己的副本，相关设置见英文版 [Serve a Space on a domain](../deploying.md#client-app-downloads)。
 
-[GitHub Releases](https://github.com/suraciii/neha/releases) 发布正式版（`YYYY.M.N`，如 `2026.12.3`）。容器镜像使用不可变正式版标签与滚动 `:latest` 标签。
+[GitHub Releases](https://github.com/suraciii/neha/releases) 是正式版（`YYYY.M.N`，如 `2026.12.3`）的不可变来源。官方客户端从官方 CDN（`https://dl.neha.bot/releases`）读取正式版更新；容器镜像使用不可变正式版标签与滚动 `:latest` 标签。
 
-Nightly 构建来自 `main`，桌面端版本为 `0.0.<N>-ci.g<sha7>`，并将 `linux/amd64` 容器镜像发布到 `:nightly` 与不可变的 `:nightly-YYYYMMDD-g<sha7>` 标签。Nightly 桌面端从官方 R2 Nightly Feed（`/nightly/`）更新；未签名的 macOS 构建不会自动更新。Linux `x86_64` 压缩包、Android APK 与桌面安装包仍作为 GitHub Actions 构建产物保留 5 天。
+Nightly 构建来自 `main`，桌面端版本为 `0.0.<N>-ci.g<sha7>`，并将 `linux/amd64` 容器镜像发布到 `:nightly` 与不可变的 `:nightly-YYYYMMDD-g<sha7>` 标签。Nightly 桌面端从官方 Nightly Feed（`https://dl.neha.bot/nightly/`）更新；未签名的 macOS 构建不会自动更新。Nightly Feed 不提供目录列表：请读取 `https://dl.neha.bot/nightly/` 下的 `latest.yml`（Windows）或 `latest-mac.yml`（macOS），将其中 `path` 或 `files[].url` 指定的安装包文件名拼在同一地址后面下载。未签名或未公证的 macOS 每日构建不发布 `latest-mac.yml`，请改为从 Actions 中最新一次成功的 **Nightly** 工作流运行下载 DMG 构建产物。Linux `x86_64` 压缩包与 Android APK 仍作为 GitHub Actions 构建产物保留 5 天。
 
 Nightly 构建用于测试 `main` 上尚未发布的改动，并停留在 Nightly 通道。如需回到正式版，请安装兼容的正式版或恢复备份。
 
@@ -122,7 +122,7 @@ Windows 桌面安装包打包了桌面客户端、本地 Space 运行时与本�
 
 ## 自托管与更新 Feed
 
-官方客户端与 Space 默认使用官方更新 Feed：桌面端与 Android 应用从 GitHub Releases 检查正式版更新，Nightly 桌面端从官方 R2 Nightly Feed（`/nightly/`）检查更新，Space 从 `ghcr.io/suraciii` 拉取镜像。自托管部署不需要自建更新 Feed。
+官方客户端与 Space 默认使用官方更新 Feed：桌面端与 Android 应用通过官方正式版 Feed（由 GitHub Releases 发布、经官方 CDN `https://dl.neha.bot/releases` 提供）检查正式版更新，Nightly 桌面端通过官方 Nightly Feed（`https://dl.neha.bot/nightly/`）检查更新，Space 从 `ghcr.io/suraciii` 拉取镜像。自托管部署不需要自建更新 Feed。
 
 - **Space 安装包。** [绑定域名对外提供服务](../deploying.md#client-app-downloads)介绍了 `NEHA_CLIENT_DOWNLOADS_DIR`、`NEHA_CLIENT_DOWNLOADS_BASE_URL` 与 `NEHA_CLIENT_DOWNLOADS_MODE`。`neha deployment downloads sync` 仅镜像正式版安装包，不镜像 Nightly。
 - **容器镜像仓库。** 使用私有仓库时，设置 `NEHA_IMAGE_REGISTRY`，并同步服务栈使用的全部镜像，包括 `neha-worker`，以及实际使用的 `neha-worker-bin`、`neha-supervisor-k8s`、`neha-relay`。所有镜像须保持同一标签。
@@ -131,7 +131,7 @@ Windows 桌面安装包打包了桌面客户端、本地 Space 运行时与本�
 如希望在自托管部署中使用 Nightly 且不自建 Feed：
 
 1. 在 `deploy/.env` 中设置 `NEHA_IMAGE_TAG=nightly`（或固定 `nightly-YYYYMMDD-g<sha7>`）；Nightly 镜像仅支持 `linux/amd64`。升级前先备份，按[升级](container.md#升级)步骤显式拉取 `neha-worker:nightly` 并清理旧 Worker。
-2. 从官方 R2 Nightly Feed（`/nightly/`）安装 Neha 桌面端。桌面端会自动跟随该 Feed 更新；自托管 Space 不提供 Nightly Feed。
+2. 从官方 Nightly Feed（`https://dl.neha.bot/nightly/`）安装 Neha 桌面端（如何找到当前安装包见[发布通道](#发布通道)）。桌面端会自动跟随该 Feed 更新；自托管 Space 不提供 Nightly Feed。
 3. 独立 CLI 或本地电脑连接 Nightly Space 时，在 Space 设置 `NEHA_COMPUTER_ALLOW_TRUSTED_SPACE_BUILD=1`，并在电脑端通过 `neha update --trust-space-builds`、`NEHA_COMPUTER_TRUST_SPACE_BUILDS=1` 或 `computer.json` 中的 `trust_space_builds: true` 显式信任。
 
 无法访问官方 Feed 的纯离线内网不建议使用 Nightly。此类环境请使用正式版部署，配合 `NEHA_CLIENT_DOWNLOADS_DIR`、`NEHA_COMPUTER_RELEASES_DIR` 与私有容器镜像仓库。
@@ -174,7 +174,7 @@ Neha 仅在你显式配置或启用对应功能时才会发起对外网络请求
 - **邮件发送**：仅在配置 `NEHA_MAIL_URL` 或 `NEHA_SMTP_URL` 用于邮箱验证、邀请、密码重置或邮箱 OTP 时调用。
 - **外部身份提供商（OIDC）**：仅在 `[auth]` 中配置并用于登录时连接。
 - **模型目录（`models.dev`）**：默认每 24 小时后台刷新一次。在 Space 的 `config.toml` 中将 `[catalog]` 下的 `refresh_hours = 0` 即可关闭自动刷新。
-- **更新检查**：打包发布的桌面端与 Android 应用会检查 GitHub Releases 是否有新版本，且不上传任何账号或聊天数据。
+- **更新检查**：打包发布的桌面端与 Android 应用会通过官方更新 Feed（GitHub Releases 与 `dl.neha.bot`）检查是否有新版本，且不上传任何账号或聊天数据。
 - **本地电脑运行时与自动化辅助工具**：启用或配对本地电脑时，Neha 会下载对应平台的应用控制助手（macOS 与 Windows `x64` 为 `dsh-cua`，其余平台及回退路径为 `agent-desktop`）并按内置校验和验证。Neha 桌面端在准备本地办公工具时，还会在 `~/.neha/runtime/` 中下载受管的本地 Python 办公运行时（`uv`、Python 3.12 及文档/PDF/图表依赖包）。
 - **自托管中继与 P2P 中继**：仅在你为远程访问或直连访问配置了中继地址时连接。
 - **推送通知**：仅在你于设备上开启通知后，才向浏览器厂商的 Web Push 服务（或 Android 上你选定的 UnifiedPush 分发器）发送端到端加密载荷。
