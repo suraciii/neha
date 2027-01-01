@@ -1,5 +1,6 @@
 //! The `neha run` command family.
 
+use std::collections::HashSet;
 use std::io::Write;
 
 use anyhow::{Context as _, Result, bail};
@@ -18,6 +19,8 @@ use serde_json::json;
 use super::automation::automation_local_time;
 use super::visible_text;
 use crate::client::{self, Credential};
+
+mod diag;
 
 #[derive(Subcommand)]
 pub(super) enum RunCommand {
@@ -79,6 +82,32 @@ pub(super) enum RunCommand {
         /// The run identifier.
         run: Id,
         /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Diagnose one Run or a Chat's recent Runs.
+    #[command(group(
+        ArgGroup::new("target")
+            .args(["run", "chat"])
+            .required(true)
+            .multiple(false)
+    ))]
+    Diag {
+        /// The run identifier.
+        run: Option<Id>,
+        /// The Chat or Group identifier.
+        #[arg(long, value_name = "CHAT")]
+        chat: Option<Id>,
+        /// How many recent Runs to read for a Chat; 10 by default and at most 50.
+        #[arg(
+            long,
+            value_name = "N",
+            requires = "chat",
+            conflicts_with = "run",
+            value_parser = clap::value_parser!(u32).range(1..=50)
+        )]
+        limit: Option<u32>,
+        /// Print the diagnostic document as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -221,6 +250,12 @@ pub(super) async fn run(command: RunCommand) -> Result<()> {
                 write_context(&mut stdout.lock(), &result)?;
             }
         }
+        RunCommand::Diag {
+            run,
+            chat,
+            limit,
+            json,
+        } => diag::run(&credential, run, chat, limit, json).await?,
     }
 
     Ok(())
@@ -341,6 +376,7 @@ struct Trace {
     approval: Option<Id>,
     question: Option<Id>,
     cwd: Option<String>,
+    step_count: u32,
     steps: Vec<TraceStep>,
     subagents: Vec<RunListItem>,
 }
@@ -360,7 +396,7 @@ where
 {
     let mut cursor = None;
     let mut action_cursor = None;
-    let mut asked = None;
+    let mut seen_cursors = HashSet::new();
     let mut trace: Option<Trace> = None;
     let mut steps: Vec<TraceStep> = Vec::new();
     loop {
@@ -383,6 +419,7 @@ where
                 approval: page.approval,
                 question: page.question,
                 cwd: page.cwd,
+                step_count: page.step_count,
                 steps: Vec::new(),
                 subagents: page.subagents,
             });
@@ -419,10 +456,9 @@ where
                 None,
             ),
         };
-        if asked == Some(next) {
+        if !seen_cursors.insert(next) {
             bail!("the Space repeated a trace cursor");
         }
-        asked = Some(next);
         (cursor, action_cursor) = next;
     }
 
@@ -841,6 +877,7 @@ mod tests {
             approval: None,
             question: None,
             cwd: None,
+            step_count: 0,
             steps,
             subagents: Vec::new(),
         }
@@ -1345,6 +1382,7 @@ mod tests {
         first.approval = Some(approval);
         first.question = Some(question);
         first.cwd = Some("/tmp/work".to_owned());
+        first.step_count = 2;
         first.has_later = true;
         first.subagents = vec![subagent];
         let mut traced = action(action_id, "shell", ActionStatus::Succeeded, "pwd");
@@ -1413,6 +1451,7 @@ mod tests {
         assert_eq!(trace.approval, Some(approval));
         assert_eq!(trace.question, Some(question));
         assert_eq!(trace.steps.len(), 2);
+        assert_eq!(trace.step_count, 2);
         assert_eq!(trace.subagents.len(), 1);
         assert_eq!(trace.subagents[0].run, subagent_id);
         let action = &trace.steps[1].actions[0];
@@ -1566,6 +1605,52 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.to_string(), format!("Run {run_id} has no step 9."));
+    }
+
+    #[tokio::test]
+    async fn trace_collection_rejects_a_looping_cursor_cycle() {
+        let run = run_item(RunStatus::Succeeded);
+        let run_id = run.run;
+        let action = action(Id::new(), "shell", ActionStatus::Succeeded, "true");
+        let mut page_a = page(run.clone(), vec![step(1, vec![action])]);
+        page_a.has_later = true;
+        page_a.next_action_cursor = Some(1);
+        let mut page_b = page(run.clone(), vec![step(1, Vec::new())]);
+        page_b.has_later = true;
+        page_b.next_action_cursor = Some(2);
+        let mut page_c = page(run, vec![step(1, Vec::new())]);
+        page_c.has_later = true;
+        page_c.next_action_cursor = Some(1);
+        let mut calls = 0;
+        let error = collect_trace(run_id, None, true, false, false, |command| {
+            calls += 1;
+            let answer = match &command {
+                CommandCall::RunTrace(request)
+                    if request.step_cursor.is_none() && request.action_cursor.is_none() =>
+                {
+                    Ok(TraceAnswer::Trace(Box::new(page_a.clone())))
+                }
+                CommandCall::RunTrace(request)
+                    if request.step_cursor == Some(1) && request.action_cursor == Some(1) =>
+                {
+                    Ok(TraceAnswer::Trace(Box::new(page_b.clone())))
+                }
+                CommandCall::RunTrace(request)
+                    if request.step_cursor == Some(1) && request.action_cursor == Some(2) =>
+                {
+                    Ok(TraceAnswer::Trace(Box::new(page_c.clone())))
+                }
+                other => panic!("unexpected command: {other:?}"),
+            };
+            async move { answer }
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("repeated a trace cursor"),
+            "{error}"
+        );
+        assert_eq!(calls, 3);
     }
 
     #[test]
