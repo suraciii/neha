@@ -13819,6 +13819,7 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
         &McpCatalog::default(),
         &HashMap::new(),
         None,
+        &[],
     )
     .await
     .expect("prepare_resume succeeds");
@@ -13860,6 +13861,7 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
         &McpCatalog::default(),
         &HashMap::new(),
         Some(r2),
+        &[],
     )
     .await
     .expect("prepare_resume with yielded_run succeeds");

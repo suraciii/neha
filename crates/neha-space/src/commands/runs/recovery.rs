@@ -16,6 +16,7 @@ use neha::record::Event;
 use neha_computer::Picture;
 use neha_loop::Resume;
 
+use super::execution::link_allowed_origins;
 use crate::commands::plane::CommandPlane;
 use crate::commands::store_error;
 use crate::computer_link::ComputerLinks;
@@ -613,15 +614,24 @@ async fn resume_run_inner(
         let yielded_run = plane.worker_runtime.as_deref().and_then(|worker| {
             worker.yielded_run_for_conversation(run.chat, run.bot, run.thread_id)
         });
-        let (history, history_cursors, resume, base_usage) =
-            match prepare_resume(store, state, run, &offered.mcp, &pictures, yielded_run).await {
-                Ok(plan) => plan,
-                Err(error) => {
-                    eprintln!("neha: cannot resume run {}: {error}", run.id);
-                    let events = fail_resume(store, state, run, runs).await?;
-                    return Ok(Finished::Completed(events));
-                }
-            };
+        let (history, history_cursors, resume, base_usage) = match prepare_resume(
+            store,
+            state,
+            run,
+            &offered.mcp,
+            &pictures,
+            yielded_run,
+            &link_allowed_origins(plane),
+        )
+        .await
+        {
+            Ok(plan) => plan,
+            Err(error) => {
+                eprintln!("neha: cannot resume run {}: {error}", run.id);
+                let events = fail_resume(store, state, run, runs).await?;
+                return Ok(Finished::Completed(events));
+            }
+        };
         let mut resume = Some(resume);
         load_resume_continuation(store.backend(), run.id, &mut resume).await?;
         let Some(resume) = resume else {
@@ -958,6 +968,7 @@ pub(crate) async fn prepare_resume(
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
     yielded_run: Option<Id>,
+    allowed_origins: &[String],
 ) -> Result<
     (
         Vec<neha_loop::Message>,
@@ -1014,6 +1025,17 @@ pub(crate) async fn prepare_resume(
         ))
         .await;
         neha_bot::run::append_task_context(&mut input.history, task_context.as_deref());
+        let referenced_threads = Box::pin(neha_bot::run::load_referenced_threads_note(
+            store.backend(),
+            state,
+            &input.snapshot,
+            allowed_origins,
+        ))
+        .await?;
+        neha_bot::run::append_referenced_threads_note(
+            &mut input.history,
+            referenced_threads.as_deref(),
+        );
     }
     let state_guard = state
         .read()

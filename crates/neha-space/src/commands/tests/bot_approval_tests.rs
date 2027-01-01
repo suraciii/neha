@@ -52,7 +52,7 @@ async fn a_lost_group_reads_no_recorded_result() {
         .await
         .unwrap();
 
-    assert_eq!(answer, group_refusal_for_test());
+    assert_eq!(answer.0, group_refusal_for_test());
     store.close().await.unwrap();
 }
 
@@ -166,7 +166,7 @@ async fn a_deleted_group_fails_closed_even_when_messages_remain_in_the_store() {
     });
     let mcp = McpCatalog::build(Vec::new());
 
-    let reply = answer(store.backend().as_ref(), &state, &scope, &mcp, &request)
+    let (reply, _) = answer(store.backend().as_ref(), &state, &scope, &mcp, &request)
         .await
         .unwrap();
     assert_eq!(reply, chat_closed_refusal_for_test());
@@ -391,7 +391,7 @@ async fn ask(space: &GroupSpace, request: MemoryCall) -> Value {
 
 async fn ask_at(space: &GroupSpace, scope: HistoryScope, request: MemoryCall) -> Value {
     let mcp = McpCatalog::build(Vec::new());
-    let answer = answer(
+    let (answer, _) = answer(
         space.projected.backend(),
         &space.state,
         &scope,
@@ -832,7 +832,7 @@ async fn the_group_tools_refuse_a_chat() {
             limit: 10,
         }),
     ] {
-        let answer = answer(
+        let (answer, _) = answer(
             space.projected.backend(),
             &space.state,
             &chat_scope,
