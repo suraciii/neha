@@ -158,6 +158,7 @@ function mountActionSlice(options: ActionHarnessOptions) {
       await options.selectGroupDelay();
     }
   });
+  const refreshGroups = vi.fn(async () => {});
 
   const routeChat: RouteChat = {
     openBotChat: vi.fn(async () => {}),
@@ -198,7 +199,9 @@ function mountActionSlice(options: ActionHarnessOptions) {
       shellState,
       settingsState,
       route,
-      chatRuntime: routeChat as unknown as ReturnType<typeof createChatRuntime>,
+      chatRuntime: { ...routeChat, refreshGroups } as unknown as ReturnType<
+        typeof createChatRuntime
+      >,
       allBoards: boards,
       taskCard: {
         state: () => null,
@@ -263,6 +266,7 @@ function mountActionSlice(options: ActionHarnessOptions) {
     chatState,
     setChatState,
     selectGroup,
+    refreshGroups,
   };
 }
 
@@ -624,6 +628,22 @@ describe("Shell action Card navigation slice", () => {
     flush(() => fireEvent.click(within(view.container).getByRole("button", { name: "Open" })));
     await waitFor(() => expect(selectGroup).toHaveBeenCalled());
     expect(route.groupMembersRequest()).toBeNull();
+  });
+
+  it("opens a Thread from an archived Group when group_list omits it and refresh fails", async () => {
+    const archived = groupFixture({ id: "g-archived", name: "Archive", archived: true });
+    const { navigation, selectGroup, refreshGroups } = mountActionSlice({
+      cards: [],
+      groups: [],
+      setup: (space) => {
+        space.groups.push(archived);
+      },
+    });
+    refreshGroups.mockRejectedValueOnce(new Error("offline"));
+    await navigation.openGroupThreadTarget(archived.id, "thread-archived");
+    expect(refreshGroups).toHaveBeenCalledTimes(1);
+    expect(selectGroup).toHaveBeenCalledTimes(1);
+    expect(selectGroup.mock.calls[0]?.[0]).toEqual(archived);
   });
 
   it("shows an honest hint for Remote Access without a desktop shell", async () => {

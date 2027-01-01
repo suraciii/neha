@@ -699,7 +699,7 @@
       color: var(--ink-3);
     }
 
-    .thread-view .chat__bubble--user button.md-ref:is(:hover, :focus-visible) {
+    .thread-view .chat__bubble--user button.md-ref:not(.md-ref--bot):is(:hover, :focus-visible) {
       background: var(--ink-hover);
       text-decoration: underline;
       text-decoration-color: var(--control-line);
@@ -708,12 +708,12 @@
 
     .thread-view
       .chat__bubble--user
-      button.md-ref:is(:hover, :focus-visible)
+      button.md-ref:not(.md-ref--bot):is(:hover, :focus-visible)
       :is(.md-ref__hash, .md-ref__icon) {
       color: var(--ink);
     }
 
-    .thread-view .chat__bubble--user button.md-ref:active {
+    .thread-view .chat__bubble--user button.md-ref:not(.md-ref--bot):active {
       background: var(--accent-soft);
     }
 
@@ -1029,6 +1029,19 @@
         calc(var(--dock-depth, 64px) + var(--sp-3));
       scroll-padding-block: calc(var(--top-depth, 52px) + var(--sp-3))
         calc(var(--dock-depth, 64px) + var(--sp-3));
+    }
+
+    /* The floating mobile header sits above the flow; reserve its height so
+       the copy receipt and failure Banner stay below it and remain clickable. */
+    .thread-view > .thread-view__copy-feedback {
+      position: relative;
+      z-index: 2;
+      flex: none;
+      margin-top: var(--top-depth, 52px);
+    }
+
+    .thread-view:has(> .thread-view__copy-feedback) .chat__stream.chat__stream {
+      padding-top: var(--sp-2);
     }
 
     .thread-view:has(> .chat__live) {

@@ -14,6 +14,7 @@ import type {
 } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { setSpaceExternalOrigin } from "@/shared/lib/domain";
+import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { stubMatchMedia } from "@/test/browserEnv";
 import GroupThreads, { type DirectoryFilter } from "./GroupThreads";
 
@@ -143,6 +144,7 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.useRealTimers();
+  forgetShortcutLayers();
   setSpaceExternalOrigin(null);
   Reflect.deleteProperty(navigator, "clipboard");
   setLocale("en-US");
@@ -1160,9 +1162,27 @@ describe("Group Thread directory", () => {
       waitingByThread: new Map(),
     });
     const row = view.getByRole<HTMLButtonElement>("button", { name: /Phone topic/ });
+    expect(row.getAttribute("aria-keyshortcuts")).toBeNull();
     flush(() => fireEvent.contextMenu(row, { bubbles: true, cancelable: true, button: 2 }));
     await Promise.resolve();
     expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it("returns focus to the desktop row when Escape closes its context menu", async () => {
+    viewport.setWidth(1024);
+    const view = directory({
+      threads: [summary("t1", "Topic one", "u2", "idle")],
+      waitingByThread: new Map(),
+    });
+    const row = view.getByRole<HTMLButtonElement>("button", { name: /Topic one/ });
+    expect(row.getAttribute("aria-keyshortcuts")).toBe("ContextMenu Shift+F10");
+    row.focus();
+    flush(() => fireEvent.keyDown(row, { key: "F10", shiftKey: true }));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    await waitFor(() => expect(document.activeElement).not.toBe(row));
+    expect(closeShortcutLayer()).toBe(true);
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(row));
   });
 
   it("marks sheet groups by filter enum and keeps mark-all-read quiet without a check", async () => {

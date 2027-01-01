@@ -141,6 +141,24 @@ describe("markdownToClipboard", () => {
     expect(plain.toLowerCase()).not.toContain("neha:");
   });
 
+  it("resolves bare neha entity URIs in copied prose without leaving a half prefix", () => {
+    const thread = "01a2badf-226b-7770-9c89-89afef9eaf16";
+    const page = "01a2bb11-90c4-7120-a118-50e1c9a00002";
+    const source = `See neha:thread/${thread} and neha:page/${page}.`;
+    const resolved = markdownToClipboard(source, (kind, target) =>
+      kind === "thread" && target === thread ? "Live title" : undefined,
+    );
+    expect(resolved.html).toBe("<p>See Live title and Page.</p>");
+    expect(resolved.plain).toBe("See Live title and Page.");
+    expect(resolved.html).not.toContain("neha:");
+    expect(resolved.plain).not.toContain("neha:");
+
+    const fallback = markdownToClipboard(`neha:thread/${thread}`);
+    expect(fallback.html).toBe("<p>Thread</p>");
+    expect(fallback.plain).toBe("Thread");
+    expect(fallback.plain).not.toContain("neha:thread/");
+  });
+
   it("scrubs internal neha and unsafe URIs from images while keeping safe image URLs", () => {
     const id = "01a2badf-226b-7770-9c89-89afef9eaf16";
 

@@ -8,7 +8,14 @@ import { canCreateBotWith, personalBotModel, requestGroupView } from "@/pages/ch
 import { requestPluginAddUrl, requestPluginFocus } from "@/pages/library";
 import type { SettingsState } from "@/pages/settings";
 import { requestComputerAdd, requestComputerDetail } from "@/pages/settings";
-import type { AttentionEntry, BoardView, Bot, DeploymentConfig, TaskView } from "@/shared/api";
+import type {
+  AttentionEntry,
+  BoardView,
+  Bot,
+  DeploymentConfig,
+  Group,
+  TaskView,
+} from "@/shared/api";
 import { type Commands, computerOffersScreen, consoleUrl } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
@@ -296,20 +303,25 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
       // Group list refreshes before the Thread opens.
       const token = beginNavigation();
       const baseline = navigationSnapshot();
+      let shownGroup: Group | null = null;
       try {
         const shown = await commands.command("group_show", { group: groupId });
         if (!navigationStillCurrent(token, baseline)) return;
-        if (!shown) return;
+        if (shown && typeof shown === "object" && "id" in shown) {
+          shownGroup = shown;
+        } else {
+          return;
+        }
       } catch {
         return;
       }
       try {
         await chatRuntime.refreshGroups();
       } catch {
-        return;
+        // The confirmed Group still opens even when the list refresh fails.
       }
       if (!navigationStillCurrent(token, baseline)) return;
-      group = chatState.groups.find((known) => known.id === groupId);
+      group = chatState.groups.find((known) => known.id === groupId) ?? shownGroup ?? undefined;
     }
     if (!group) return;
     const current = route.screen();

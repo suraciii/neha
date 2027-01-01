@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { type Accessor, createSignal, Show } from "solid-js";
+import { type Accessor, createSignal, getOwner, onCleanup, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import { createCopyFeedback } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
@@ -20,6 +20,19 @@ export interface CopyLinkFeedbackController {
   clear: () => void;
 }
 
+// One active host across the whole app: a newer copy clears the previous
+// host's receipt or failure so only one status region ever exists.
+let activeHostClear: (() => void) | null = null;
+
+function claimActiveHost(clearSelf: () => void): void {
+  if (activeHostClear !== null && activeHostClear !== clearSelf) activeHostClear();
+  activeHostClear = clearSelf;
+}
+
+function releaseActiveHost(clearSelf: () => void): void {
+  if (activeHostClear === clearSelf) activeHostClear = null;
+}
+
 /**
  * Shared copy-link feedback state: a same-frame clipboard write that leaves a
  * persistent receipt or failure banner until the host clears it. The receipt
@@ -27,11 +40,18 @@ export interface CopyLinkFeedbackController {
  * explicit dismissal or a successful retry.
  */
 export function createCopyLinkFeedback(): CopyLinkFeedbackController {
-  const [receipt, setReceipt] = createSignal(0);
-  const [failure, setFailure] = createSignal(false);
+  const [receipt, setReceipt] = createSignal(0, { ownedWrite: true });
+  const [failure, setFailure] = createSignal(false, { ownedWrite: true });
   let lastLink: string | null = null;
   const feedback = createCopyFeedback({ resetMs: 0, resetOnFail: false });
+  const clearSelf = () => {
+    lastLink = null;
+    setReceipt(0);
+    setFailure(false);
+    feedback.reset();
+  };
   const write = (link: string) => {
+    claimActiveHost(clearSelf);
     lastLink = link;
     void feedback.copy(link).then((outcome) => {
       if (outcome === "copied") {
@@ -43,6 +63,12 @@ export function createCopyLinkFeedback(): CopyLinkFeedbackController {
       }
     });
   };
+  if (getOwner() !== undefined) {
+    onCleanup(() => {
+      lastLink = null;
+      releaseActiveHost(clearSelf);
+    });
+  }
   return {
     receipt,
     failure,
@@ -50,12 +76,13 @@ export function createCopyLinkFeedback(): CopyLinkFeedbackController {
     retry: () => {
       if (lastLink !== null) write(lastLink);
     },
-    dismissFailure: () => setFailure(false),
+    dismissFailure: () => {
+      clearSelf();
+      releaseActiveHost(clearSelf);
+    },
     clear: () => {
-      lastLink = null;
-      setReceipt(0);
-      setFailure(false);
-      feedback.reset();
+      clearSelf();
+      releaseActiveHost(clearSelf);
     },
   };
 }

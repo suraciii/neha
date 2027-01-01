@@ -1,5 +1,5 @@
 import { createRoot, flush } from "solid-js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { createBoardsStore } from "@/pages/boards";
 import type { ChatState, createChatRuntime } from "@/pages/chat";
 import type { BoardView, ResolvedEntity, TaskView } from "@/shared/api";
@@ -63,6 +63,7 @@ function createHarness(tasks: TaskView[] = []) {
   const openedBoards: Array<{ board: string; options: unknown }> = [];
   const openedThreads: Array<{ group: string; thread: string }> = [];
   const overlays: EntityFileOverlay[] = [];
+  const suspendTriage = vi.fn();
   let taskCard!: TaskCardController;
   let entityNavigation!: ReturnType<typeof createEntityNavigation>;
   const dispose = createRoot((stop) => {
@@ -98,6 +99,7 @@ function createHarness(tasks: TaskView[] = []) {
       view: () => "chats",
       setStrayPage: () => {},
       setFileOverlay: (overlay) => overlays.push(overlay),
+      suspendTriage,
     };
     entityNavigation = createEntityNavigation(deps);
     flush();
@@ -109,6 +111,7 @@ function createHarness(tasks: TaskView[] = []) {
     openedBoards,
     openedThreads,
     overlays,
+    suspendTriage,
     dispose,
   };
 }
@@ -222,6 +225,18 @@ describe("entityNavigation", () => {
       await Promise.resolve();
       expect(harness.taskCard.state()).toBeNull();
       expect(harness.openedBoards).toEqual([{ board: "board2", options: { quiet: true } }]);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("suspends triage for non-file navigation but not for a file overlay", () => {
+    const harness = createHarness([]);
+    try {
+      harness.entityNavigation.openEntity(resolvedFile("f1", "diagram.png"));
+      expect(harness.suspendTriage).not.toHaveBeenCalled();
+      harness.entityNavigation.openEntity(resolvedBoard("board2"));
+      expect(harness.suspendTriage).toHaveBeenCalledTimes(1);
     } finally {
       harness.dispose();
     }

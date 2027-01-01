@@ -147,6 +147,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
     anchor: HTMLElement;
     point: { x: number; y: number } | null;
   } | null>(null);
+  const [rowMenuOpen, setRowMenuOpen] = createSignal(false);
   const copyLinkFeedback = createCopyLinkFeedback();
   const groupPhone = createMediaQuery("(max-width: 900px)");
   const now = createNowTicker();
@@ -162,11 +163,18 @@ export default function GroupThreads(props: GroupThreadsProps) {
       if (previous === undefined || id === previous) return;
       setFilter("all");
       setFilterOpen(false);
+      setRowMenuOpen(false);
       setRowMenu(null);
       copyLinkFeedback.clear();
       openOrder = [];
       savedScrollTop = 0;
       if (bodyEl) bodyEl.scrollTop = 0;
+    },
+  );
+  createEffect(
+    () => groupPhone(),
+    (phone) => {
+      if (phone) setRowMenuOpen(false);
     },
   );
 
@@ -176,6 +184,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
     point: { x: number; y: number } | null,
   ): void {
     setRowMenu({ threadId, anchor, point });
+    setRowMenuOpen(true);
   }
 
   function copyRowLink(threadId: string): void {
@@ -1095,6 +1104,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
           data-thread-unread={unread() ? "true" : undefined}
           data-thread-status={summary.status}
           data-thread-stalled={stalledTaskPill() ? "true" : undefined}
+          aria-keyshortcuts={!groupPhone() ? "ContextMenu Shift+F10" : undefined}
           aria-current={selected() ? "true" : undefined}
           aria-label={
             groupPhone() ? mobileAccessibleRowLabel(summary) : accessibleRowLabel(summary)
@@ -1141,7 +1151,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
       <Show keyed when={rowMenu()}>
         {(menu) => (
           <MenuPanel
-            open={true}
+            open={rowMenuOpen()}
             anchor={menu.anchor}
             point={menu.point}
             label={t("chat.more")}
@@ -1149,7 +1159,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
             minWidth={160}
             maxWidth={240}
             class="group-threads__row-menu"
-            onClose={() => setRowMenu(null)}
+            onClose={() => setRowMenuOpen(false)}
           >
             <MenuItem
               icon="link"

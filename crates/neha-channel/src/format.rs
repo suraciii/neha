@@ -13,8 +13,8 @@
 use std::collections::HashSet;
 
 use neha::entity_ref::{
-    EntityRefKind, MAX_BARE_ENTITY_REFS_PER_MESSAGE, extract_bare_uuidv7s,
-    extract_inline_entity_uris, parse_entity_uri, strip_bare_entity_uris,
+    EntityRefKind, MAX_BARE_ENTITY_REFS_PER_MESSAGE, bare_entity_uri_at, extract_bare_entity_uris,
+    extract_bare_uuidv7s, parse_entity_uri, strip_bare_entity_uris,
 };
 use neha::id::Id;
 use neha::surface::MAX_ENTITY_RESOLVE_ITEMS;
@@ -162,7 +162,7 @@ fn collect_line_entity_refs(line: &str, tokens: &mut EntityRefTokens) {
         }
     }
     if tokens.explicit.len() < MAX_ENTITY_RESOLVE_ITEMS {
-        for (kind, id) in extract_inline_entity_uris(&prose, MAX_ENTITY_RESOLVE_ITEMS) {
+        for (kind, id) in extract_bare_entity_uris(&prose, MAX_ENTITY_RESOLVE_ITEMS) {
             if tokens.explicit.len() >= MAX_ENTITY_RESOLVE_ITEMS {
                 break;
             }
@@ -848,38 +848,6 @@ fn replace_bare_entity_uris(text: &str, titles: &dyn EntityRefTitles) -> String 
     out
 }
 
-/// Parses one bare `neha:<kind>/<uuidv7>` starting exactly at `start`.
-///
-/// Returns the parsed kind and id, the byte offset just past the URI, and the
-/// URI slice. A preceding identifier character or a trailing identifier,
-/// path, query, or fragment character keeps an embedded token from matching.
-fn bare_entity_uri_at(text: &str, start: usize) -> Option<(EntityRefKind, Id, usize, &str)> {
-    let after_scheme = text.get(start..)?.strip_prefix("neha:")?;
-    if start > 0 {
-        let previous = text[..start].chars().next_back()?;
-        if previous.is_ascii_alphanumeric() || previous == '_' {
-            return None;
-        }
-    }
-    // Kinds are at most six bytes ("thread"); bound the slash search so a
-    // pathological line of `neha:` prefixes stays linear.
-    let slash = after_scheme
-        .as_bytes()
-        .iter()
-        .take(7)
-        .position(|byte| *byte == b'/')?;
-    let id_end = start.checked_add("neha:".len() + slash + 1 + 36)?;
-    let uri = text.get(start..id_end)?;
-    let after = text[id_end..].chars().next();
-    if after.is_some_and(|character| {
-        character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '/' | '?' | '#')
-    }) {
-        return None;
-    }
-    let (kind, id) = parse_entity_uri(uri)?;
-    Some((kind, id, id_end, uri))
-}
-
 /// Replaces bare canonical UUIDv7 tokens in `text` with resolved titles.
 ///
 /// Without a resolved title the token is kept as written. Adjacent hex
@@ -1186,13 +1154,17 @@ fn find_unescaped(chars: &[char], start: usize, target: char) -> Option<usize> {
 /// resolves a live title for an empty or raw-UUID label). Any other `neha:`
 /// target degrades to its readable label and never leaks the URI.
 fn push_link(out: &mut String, label: &str, target: &str, titles: &dyn EntityRefTitles) {
-    let label = replace_bare_entity_uris(&strip_emphasis_markers(label), titles)
-        .trim()
-        .to_owned();
+    let label = strip_emphasis_markers(label);
     if let Some((kind, id)) = parse_entity_uri(target) {
+        let label = if label.contains("neha:") {
+            replace_bare_entity_uris(&label, titles).trim().to_owned()
+        } else {
+            label.trim().to_owned()
+        };
         out.push_str(&entity_link_label(&label, kind, id, target, titles));
         return;
     }
+    let label = replace_bare_entity_uris(&label, titles).trim().to_owned();
     if has_neha_scheme(target) {
         if !label.is_empty() && label != target && !has_neha_scheme(&label) {
             out.push_str(&replace_bare_uuidv7s(&label, titles));
@@ -1857,6 +1829,17 @@ mod tests {
                 ids[MAX_ENTITY_RESOLVE_ITEMS - 1].parse().unwrap()
             )
         );
+    }
+
+    #[test]
+    fn collect_entity_ref_tokens_reads_escaped_backtick_bare_uris_as_prose() {
+        let text = format!("\\`neha:thread/{ID}\\`");
+        let tokens = collect_entity_ref_tokens(&text);
+        assert_eq!(
+            tokens.explicit,
+            vec![(EntityRefKind::Thread, ID.parse().unwrap())]
+        );
+        assert!(tokens.bare.is_empty());
     }
 
     #[test]

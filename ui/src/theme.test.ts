@@ -1032,6 +1032,8 @@ describe("the theme's palette", () => {
     expect(contrast(dark["--focus"]!, dark["--bg"]!)).toBeGreaterThanOrEqual(4.5);
     expect(contrast(dark["--focus"]!, dark["--ink"]!)).toBeLessThan(4.5);
     expect(contrast(light["--focus"]!, light["--ink"]!)).toBeGreaterThanOrEqual(4.5);
+    expect(customProps(":root")["--focus-inverted-backing"]).toBe("transparent");
+    expect(customProps(':root[data-theme="dark"]')["--focus-inverted-backing"]).toBe("var(--bg)");
   });
 
   it("keeps saturated colour for pictures, keyboard focus and semantic marks", () => {

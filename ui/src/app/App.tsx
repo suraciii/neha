@@ -1563,6 +1563,11 @@ export default function App() {
     view,
     setStrayPage,
     setFileOverlay: showFileOverlay,
+    suspendTriage: () => {
+      if (!boardInbox.open() || triageSuspended()) return;
+      setTriageSuspendMode("conversation");
+      setTriageSuspended(true);
+    },
   });
 
   const entityRefStore = createEntityRefStore({

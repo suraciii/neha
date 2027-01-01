@@ -1,19 +1,19 @@
 //! Thin pointers for Thread links pasted into the triggering User message.
 //!
-//! Only the triggering Message and the Steers this Run consumed are scanned.
-//! Each Thread reference becomes one compact line carrying the identifiers and
-//! sanitized names the acting User and Bot may both read; an unreadable or
-//! missing Thread gets a neutral line that still stops a web-capable Model
-//! from fetching the link. Earlier turns are never rewritten.
+//! Only the triggering Message is scanned for the Step-1 prefix; consumed
+//! Steers keep their own turns and never rewrite it. Each Thread reference
+//! becomes one compact line carrying the identifiers and sanitized names the
+//! acting User and Bot may both read; an unreadable or missing Thread gets a
+//! neutral line that still stops a web-capable Model from fetching the link.
 
 use std::collections::HashMap;
 
 use neha::entity_ref::{MAX_ENTITY_TITLE_CHARS, extract_thread_references, sanitize_display_text};
 use neha::id::Id;
+use neha::record::{Author, RunOrigin};
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 
 use crate::error::BotError;
-use crate::run::prompt::history::current_turn_user_messages;
 use neha_record::state::{StateRef, resolve_readable_target_container};
 use neha_record::store::RecordBackend;
 use neha_record::store::read::{HistorySnapshot, ThreadSnapshot};
@@ -32,7 +32,7 @@ fn unreadable_line(thread: Id) -> String {
 }
 
 /// Builds the trigger-turn Thread pointer note for one Run, or `None` when the
-/// triggering Messages carry no Thread references.
+/// triggering Message carries no Thread references.
 ///
 /// SQL reads happen without the State lock; the live Run and readability
 /// intersection are checked only after the rows arrive. Every reference keeps
@@ -44,26 +44,29 @@ pub async fn load_referenced_threads_note(
     snapshot: &HistorySnapshot,
     allowed_origins: &[String],
 ) -> Result<Option<String>, BotError> {
-    let Some(run_message) = snapshot
-        .run(snapshot.run)
-        .map(|run| run.message)
-        .or_else(|| {
-            state
-                .read()
-                .ok()
-                .and_then(|guard| guard.runs.get(&snapshot.run).map(|run| run.message))
-        })
-    else {
-        return Ok(None);
+    let run_message = {
+        let guard = state.read().map_err(|_| BotError::internal("state lock"))?;
+        let run = guard
+            .runs
+            .get(&snapshot.run)
+            .ok_or_else(|| BotError::internal("the Run is gone"))?;
+        if run.subagent.is_some()
+            || matches!(
+                run.origin,
+                RunOrigin::Subagent | RunOrigin::SubagentDelivery | RunOrigin::ProcessEvent
+            )
+        {
+            return Ok(None);
+        }
+        run.message
     };
     let origins: Vec<&str> = allowed_origins.iter().map(String::as_str).collect();
     let mut thread_ids: Vec<Id> = Vec::new();
-    for message in current_turn_user_messages(snapshot, run_message) {
-        let remaining = MAX_REFERENCED_THREADS.saturating_sub(thread_ids.len());
-        if remaining == 0 {
-            break;
-        }
-        for thread in extract_thread_references(&message.text, &origins, remaining) {
+    if let Some(message) = snapshot.message(run_message)
+        && (matches!(message.author, Author::User(_))
+            || (snapshot.group && message.thread_id == Some(message.id)))
+    {
+        for thread in extract_thread_references(&message.text, &origins, MAX_REFERENCED_THREADS) {
             if !thread_ids.contains(&thread) {
                 thread_ids.push(thread);
             }
@@ -112,7 +115,6 @@ pub async fn load_referenced_threads_note(
     let run = guard
         .runs
         .get(&snapshot.run)
-        .or_else(|| snapshot.run(snapshot.run))
         .ok_or_else(|| BotError::internal("the Run is gone"))?;
     let mut lines = Vec::with_capacity(thread_ids.len());
     for thread_id in &thread_ids {

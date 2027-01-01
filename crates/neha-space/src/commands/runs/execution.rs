@@ -823,7 +823,7 @@ fn build_run_usage_meter(
 }
 
 /// Origins accepted as this Space's own Thread deep links in a trigger turn.
-pub(super) fn link_allowed_origins(plane: &CommandPlane) -> Vec<String> {
+pub(crate) fn link_allowed_origins(plane: &CommandPlane) -> Vec<String> {
     let mut origins = vec![plane.browser_origin()];
     if let Some(external) = plane.external_origin.as_deref()
         && !origins.iter().any(|origin| origin == external)
@@ -836,8 +836,9 @@ pub(super) fn link_allowed_origins(plane: &CommandPlane) -> Vec<String> {
 pub(crate) async fn finish_run(
     plane: &CommandPlane,
     deps: &RunDeps,
-    pending: PendingRun,
+    mut pending: PendingRun,
 ) -> Result<Finished, ApiError> {
+    pending.allowed_origins = link_allowed_origins(plane);
     let store: &ProjectedStore = plane.store.as_ref();
     let state: neha_record::state::StateRef<'_> = &plane.state;
     let instructions_only: bool = plane.config.skills.instructions_only;
@@ -873,13 +874,23 @@ pub(crate) async fn finish_run(
         &history_snapshot,
     ))
     .await;
-    let referenced_threads = Box::pin(neha_bot::run::load_referenced_threads_note(
-        store.backend(),
-        state,
-        &history_snapshot,
-        &link_allowed_origins(plane),
-    ))
-    .await?;
+    let referenced_threads = if pending.subagent.is_none()
+        && !matches!(
+            pending.origin,
+            neha::record::RunOrigin::Subagent
+                | neha::record::RunOrigin::SubagentDelivery
+                | neha::record::RunOrigin::ProcessEvent
+        ) {
+        Box::pin(neha_bot::run::load_referenced_threads_note(
+            store.backend(),
+            state,
+            &history_snapshot,
+            &pending.allowed_origins,
+        ))
+        .await?
+    } else {
+        None
+    };
     let history_cursors =
         neha_bot::run::history_cursors_from_snapshot(&history_snapshot, Some(pending.message));
     let memory_window = if pending.subagent.is_some() {

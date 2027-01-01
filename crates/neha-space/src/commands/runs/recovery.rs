@@ -528,7 +528,7 @@ async fn resume_run_inner(
             )
             .await
         };
-        let pending = match pending {
+        let mut pending = match pending {
             Ok(pending) => pending,
             Err(error) => {
                 let events = fail_run(
@@ -543,6 +543,7 @@ async fn resume_run_inner(
                 return Ok(Finished::Completed(events));
             }
         };
+        pending.allowed_origins = link_allowed_origins(plane);
         let deployment_oauth_clients =
             super::execution::deployment_oauth_clients_for_run(plane, run.bot, run.acting).await?;
         let bot_links: &dyn neha_bot::ports::BotLinksPort = deps.plane.links.as_ref();
@@ -762,31 +763,39 @@ async fn resume_run_inner(
         recovered_offered.mcp.set_gateway_forced(true);
     }
     let pictures = replay_pictures(blobs_port, picture_computer, run).await;
-    let mut recovery =
-        match prepare_recovery(store, state, run, &recovered_offered.mcp, &pictures).await {
-            Ok(plan) => plan,
-            Err(error) => {
-                tracing::warn!(
-                    target: "neha::runs",
-                    event = "run.recover.failed",
-                    run_id = %run.id,
-                    error_message = scrub_error(&error.to_string()).as_str(),
-                    "cannot recover run"
-                );
-                let text = format!("I could not continue after the interruption: {error}");
-                let events = fail_run_with_code(
-                    store,
-                    state,
-                    run,
-                    &text,
-                    &text,
-                    Some(neha::model::RunFailureCode::Interrupted),
-                    runs,
-                )
-                .await?;
-                return Ok(Finished::Completed(events));
-            }
-        };
+    let mut recovery = match prepare_recovery(
+        store,
+        state,
+        run,
+        &recovered_offered.mcp,
+        &pictures,
+        &link_allowed_origins(plane),
+    )
+    .await
+    {
+        Ok(plan) => plan,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::runs",
+                event = "run.recover.failed",
+                run_id = %run.id,
+                error_message = scrub_error(&error.to_string()).as_str(),
+                "cannot recover run"
+            );
+            let text = format!("I could not continue after the interruption: {error}");
+            let events = fail_run_with_code(
+                store,
+                state,
+                run,
+                &text,
+                &text,
+                Some(neha::model::RunFailureCode::Interrupted),
+                runs,
+            )
+            .await?;
+            return Ok(Finished::Completed(events));
+        }
+    };
     loop {
         match recovery {
             RecoveryPlan::Final {
@@ -831,6 +840,7 @@ async fn resume_run_inner(
                             &current,
                             &recovered_offered.mcp,
                             &pictures,
+                            &link_allowed_origins(plane),
                         )
                         .await
                         {
@@ -888,7 +898,7 @@ async fn resume_run_inner(
                 {
                     continuation = Some(state);
                 }
-                let pending = match pending {
+                let mut pending = match pending {
                     Ok(pending) => pending,
                     Err(error) => {
                         let events = fail_run(
@@ -903,6 +913,7 @@ async fn resume_run_inner(
                         return Ok(Finished::Completed(events));
                     }
                 };
+                pending.allowed_origins = link_allowed_origins(plane);
                 return Box::pin(finish_run_with(
                     plane,
                     deps,
@@ -1057,8 +1068,9 @@ pub(crate) async fn prepare_recovery(
     run: &neha_record::state::RunView,
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
+    allowed_origins: &[String],
 ) -> Result<RecoveryPlan, String> {
-    prepare_recovery_snapshot(store, state, run, mcp, pictures).await
+    prepare_recovery_snapshot(store, state, run, mcp, pictures, allowed_origins).await
 }
 
 #[cfg(test)]

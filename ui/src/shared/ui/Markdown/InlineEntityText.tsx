@@ -1,12 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
 import { spaceLinkOrigins, splitInlineEntityTokens } from "@/shared/lib/domain";
-import {
-  BareEntityRef,
-  EntityRefLink,
-  type EntityRefResolver,
-  useEntityRefResolver,
-} from "./EntityRef";
+import { BareEntityRef, EntityRefLink, useEntityRefResolver } from "./EntityRef";
 
 export interface InlineEntityTextProps {
   text: string;
@@ -24,17 +19,12 @@ export function InlineEntityText(props: InlineEntityTextProps): JSX.Element {
   const resolver = useEntityRefResolver();
   return (
     <Show when={resolver !== null} fallback={props.text}>
-      <InlineEntityTextResolved
-        resolver={resolver as EntityRefResolver}
-        text={props.text}
-        allowedOrigins={props.allowedOrigins}
-      />
+      <InlineEntityTextResolved text={props.text} allowedOrigins={props.allowedOrigins} />
     </Show>
   );
 }
 
 function InlineEntityTextResolved(props: {
-  resolver: EntityRefResolver;
   text: string;
   allowedOrigins?: readonly string[];
 }): JSX.Element {

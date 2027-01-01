@@ -156,6 +156,8 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  Reflect.deleteProperty(navigator, "clipboard");
+  flush(() => setSpaceExternalOrigin(null));
   flush(() => setLocale("en-US"));
 });
 
@@ -1325,8 +1327,6 @@ describe("BoardTaskLanes quick menu", () => {
     await waitFor(() =>
       expect(document.querySelector("[data-chat-receipt]")?.textContent).toBe("Link copied"),
     );
-    Reflect.deleteProperty(navigator, "clipboard");
-    setSpaceExternalOrigin(null);
   });
 
   it("omits the source jump in a Board's own lanes and offers it when the page asks", async () => {

@@ -31,12 +31,12 @@ export function returnToFromLocation(): string {
   // A cold Thread link on the root path carries its target in the query; an
   // external OAuth round trip must return to it rather than dropping to `/`.
   const params = new URLSearchParams(window.location.search);
-  if (
-    window.location.pathname === "/" &&
-    (params.get("chat")?.trim() ?? "") !== "" &&
-    (params.get("thread")?.trim() ?? "") !== ""
-  ) {
-    return `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  const chat = params.get("chat")?.trim() ?? "";
+  const thread = params.get("thread")?.trim() ?? "";
+  if (window.location.pathname === "/" && chat !== "" && thread !== "") {
+    return safeReturnTo(
+      `/?${new URLSearchParams({ chat, thread }).toString()}${window.location.hash}`,
+    );
   }
   return "";
 }

@@ -2738,8 +2738,8 @@ export default function ThreadView(props: ThreadViewProps) {
                 {t("boards.task.archive")}
               </Button>
             </Show>
-            {/* The overflow trigger exists only while at least one Thread menu
-              action is available, so it never opens an empty MenuPanel. */}
+            {/* The overflow menu always offers Copy link, so its trigger is
+              always present. */}
             <Show when={threadMenuActions()}>
               <div class="thread-view__menu-wrap">
                 <IconButton

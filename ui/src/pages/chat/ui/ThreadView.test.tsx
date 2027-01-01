@@ -3941,6 +3941,25 @@ describe("ThreadView detail task menu", () => {
     expect(onTaskChanged).toHaveBeenCalled();
   });
 
+  it("offers exactly one Archive action on a phone bound Task", async () => {
+    const view = threadView({
+      mobile: true,
+      tasks: [taskOf({ state: "completed" })],
+      messages: [root],
+      background: [],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+    );
+    await openThreadMenu(view);
+    const archiveLabels = [...document.querySelectorAll('[role="menuitem"]')].filter(
+      (item) => item.textContent?.trim() === "Archive",
+    );
+    expect(archiveLabels).toHaveLength(1);
+    expect(document.querySelectorAll('[data-task-menu-action="archive"]')).toHaveLength(1);
+    expect(document.querySelector('[data-thread-action="archive"]')).toBeNull();
+  });
+
   it("keeps More on read-only and archived Tasks with history and optional coding only", async () => {
     const reader = {
       id: "u2",

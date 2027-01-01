@@ -1084,7 +1084,7 @@
     font-weight: 400;
   }
 
-  .chat__bubble--user {
+  .chat__bubble--user button.md-ref {
     --focus-ring:
       0 0 0 1px var(--focus-inverted-backing), 0 0 0 3px var(--focus),
       0 0 0 4px var(--focus-inverted-backing);
@@ -1741,7 +1741,9 @@
     color: var(--ink-3);
   }
 
-  .chat__stream--group .chat__bubble--user button.md-ref:is(:hover, :focus-visible) {
+  .chat__stream--group
+    .chat__bubble--user
+    button.md-ref:not(.md-ref--bot):is(:hover, :focus-visible) {
     background: var(--ink-hover);
     text-decoration: underline;
     text-decoration-color: var(--control-line);
@@ -1750,12 +1752,12 @@
 
   .chat__stream--group
     .chat__bubble--user
-    button.md-ref:is(:hover, :focus-visible)
+    button.md-ref:not(.md-ref--bot):is(:hover, :focus-visible)
     :is(.md-ref__hash, .md-ref__icon) {
     color: var(--ink);
   }
 
-  .chat__stream--group .chat__bubble--user button.md-ref:active {
+  .chat__stream--group .chat__bubble--user button.md-ref:not(.md-ref--bot):active {
     background: var(--accent-soft);
   }
 

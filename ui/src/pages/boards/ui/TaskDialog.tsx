@@ -185,13 +185,6 @@ export default function TaskDialog(props: TaskDialogProps) {
   const containerId = () => currentTarget().container;
   const currentContainer = createMemo(() => currentTarget().container);
   createEffect(
-    () => currentTarget().task,
-    () => {
-      copyLinkFeedback.clear();
-    },
-  );
-
-  createEffect(
     () => [task()?.thread ?? null, props.onActiveThreadChange] as const,
     ([thread, report]) => {
       if (!report) return;
@@ -300,6 +293,13 @@ export default function TaskDialog(props: TaskDialogProps) {
     }
     return snapshotFor(target);
   };
+  const shownTaskHidden = createMemo(() => shownTask() === null);
+  createEffect(
+    () => [currentTarget().task, shownTaskHidden()] as const,
+    () => {
+      copyLinkFeedback.clear();
+    },
+  );
   const permissions = createMemo(() => {
     const current = shownTask();
     const kindNow = resolvedKind();

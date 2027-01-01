@@ -32,6 +32,8 @@ export interface EntityNavigationDeps {
   view: () => string;
   setStrayPage: Setter<string | null>;
   setFileOverlay: (overlay: EntityFileOverlay) => void;
+  /** Hides the triage deck behind the shell's return bar before navigating away. */
+  suspendTriage?: () => void;
 }
 
 export function createEntityNavigation(deps: EntityNavigationDeps) {
@@ -143,6 +145,7 @@ export function createEntityNavigation(deps: EntityNavigationDeps) {
   }
 
   function openEntity(entity: ResolvedEntity): void {
+    if (entity.kind !== "file") deps.suspendTriage?.();
     const run = () => {
       try {
         void openResolvedEntity(entity).catch(() => {});

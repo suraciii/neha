@@ -133,6 +133,9 @@ describe("buildThreadLink", () => {
     // A non-HTTPS origin and the jsdom HTTP location cannot produce a stable
     // web link, so the internal URI is copied instead.
     expect(buildThreadLink("g1", ID, "http://localhost:7337")).toBe(`neha:thread/${ID}`);
+    expect(buildThreadLink("g1", ID, "https://localhost:8443")).toBe(`neha:thread/${ID}`);
+    expect(buildThreadLink("g1", ID, "https://127.0.0.1:8443")).toBe(`neha:thread/${ID}`);
+    expect(buildThreadLink("g1", ID, "https://[::1]:8443")).toBe(`neha:thread/${ID}`);
     expect(buildThreadLink("g1", ID)).toBe(`neha:thread/${ID}`);
   });
 });
@@ -170,6 +173,8 @@ describe("parseSameOriginSpaceLink", () => {
       `https://neha.example/?thread=${ID}`,
       `https://neha.example/?chat=${OTHER}&thread=${ID}&extra=1`,
       `https://neha.example/?chat=${OTHER}&chat=${OTHER}&thread=${ID}`,
+      `https://neha.example/?chat=evil&chat=${OTHER}&thread=${ID}`,
+      `https://neha.example/?chat=${OTHER}&thread=evil&thread=${ID}`,
       `https://neha.example/?chat=${OTHER}&thread=${ID.toUpperCase()}`,
       `https://neha.example/?chat=${OTHER}&thread=0190a5b0-1234-4abc-8def-1234567890ab`,
       `https://user@neha.example/?chat=${OTHER}&thread=${ID}`,
@@ -232,6 +237,65 @@ describe("splitInlineEntityTokens", () => {
       { type: "entityLink", kind: "thread", id: ID },
       { type: "text", value: "。" },
     ]);
+    expect(
+      splitInlineEntityTokens(`请看${sameOrigin}，帮我看看`, { allowedOrigins: allowed }),
+    ).toEqual([
+      { type: "text", value: "请看" },
+      { type: "entityLink", kind: "thread", id: ID },
+      { type: "text", value: "，帮我看看" },
+    ]);
+  });
+
+  it("skips Markdown syntax in already-parsed prose while keeping bare links", () => {
+    const sameOrigin = `https://neha.example/?chat=${OTHER}&thread=${ID}`;
+    const escapedCode = "`foo`";
+    const escapedLink = `[label](neha:thread/${ID})`;
+    const image = `![diagram](neha:thread/${ID})`;
+    const source = `${escapedCode} ${escapedLink} ${image} neha:thread/${ID} ${sameOrigin}`;
+    expect(
+      splitInlineEntityTokens(source, {
+        allowedOrigins: allowed,
+        parseMarkdownSyntax: false,
+      }),
+    ).toEqual([
+      { type: "text", value: `${escapedCode} ${escapedLink} ${image} ` },
+      { type: "entityLink", kind: "thread", id: ID },
+      { type: "text", value: " " },
+      { type: "entityLink", kind: "thread", id: ID },
+    ]);
+    expect(
+      splitInlineEntityTokens(escapedCode, {
+        allowedOrigins: allowed,
+        parseMarkdownSyntax: false,
+      }),
+    ).toEqual([{ type: "text", value: escapedCode }]);
+    expect(splitInlineEntityTokens(image, { allowedOrigins: allowed })).toEqual([
+      { type: "text", value: image },
+    ]);
+  });
+
+  it("does not let a multiline link target swallow a same-origin link on the next line", () => {
+    const sameOrigin = `https://neha.example/?chat=${OTHER}&thread=${ID}`;
+    const source = `[label](https://example.com\n${sameOrigin})`;
+    expect(splitInlineEntityTokens(source, { allowedOrigins: allowed })).toEqual([
+      { type: "text", value: `[label](https://example.com\n` },
+      { type: "entityLink", kind: "thread", id: ID },
+      { type: "text", value: ")" },
+    ]);
+  });
+
+  it("stays linear on pathological bare prefixes and link syntax", () => {
+    expect(splitInlineEntityTokens("neha:".repeat(20_000), { allowedOrigins: allowed })).toEqual([
+      { type: "text", value: "neha:".repeat(20_000) },
+    ]);
+    expect(
+      splitInlineEntityTokens(`${"[".repeat(10_000)}a](https://example.com)`, {
+        allowedOrigins: allowed,
+      }),
+    ).toEqual([{ type: "text", value: `${"[".repeat(10_000)}a](https://example.com)` }]);
+    expect(
+      splitInlineEntityTokens(`${"[a](x".repeat(5_000)})`, { allowedOrigins: allowed }),
+    ).toEqual([{ type: "text", value: `${"[a](x".repeat(5_000)})` }]);
   });
 
   it("caps bare UUIDv7 candidates, keeps repeated ones, and ignores malformed neha URIs", () => {

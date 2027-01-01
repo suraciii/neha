@@ -23,6 +23,7 @@ struct Fixture {
     primary: Id,
     specialist: Id,
     primary_chat: Id,
+    specialist_chat: Id,
     primary_run: Id,
     specialist_run: Id,
     guest_run: Id,
@@ -501,6 +502,7 @@ async fn fixture() -> Fixture {
         primary,
         specialist,
         primary_chat,
+        specialist_chat,
         primary_run,
         specialist_run,
         guest_run,
@@ -536,6 +538,10 @@ async fn ask(space: &TestSpace, run: Id, request: &MemoryCall) -> Value {
 }
 
 async fn note_for(fx: &Fixture, run: Id) -> Option<String> {
+    note_for_with_origins(fx, run, &origins()).await
+}
+
+async fn note_for_with_origins(fx: &Fixture, run: Id, origins: &[String]) -> Option<String> {
     let (snapshot, guard) = neha_bot::run::load_history_snapshot(
         fx.space.plane.store.as_ref(),
         &fx.space.plane.state,
@@ -548,7 +554,7 @@ async fn note_for(fx: &Fixture, run: Id) -> Option<String> {
         fx.space.plane.store.backend(),
         &fx.space.plane.state,
         &snapshot,
-        &origins(),
+        origins,
     )
     .await
     .unwrap()
@@ -942,5 +948,331 @@ async fn pre_run_compaction_reattaches_the_trigger_turn_thread_note() {
                 .is_some_and(|content| content.contains("title=\"Plain preview\""))
         }),
         "pre-run compaction must not lose the trigger-turn note: {history:?}"
+    );
+}
+
+#[tokio::test]
+async fn http_loopback_links_reach_primary_and_same_group_bot_notes_and_reads() {
+    let fx = fixture().await;
+    let origin = "http://neha-a1b2.localhost:54321";
+    let url = format!("{origin}/?chat={}&thread={}", fx.dev_group, fx.thread);
+    let primary_message = Id::new();
+    let specialist_message = Id::new();
+    let primary_http_run = Id::new();
+    let specialist_http_run = Id::new();
+    let drafts = vec![
+        draft(
+            EventKind::MessageAdded,
+            Author::User(fx.owner),
+            json!({
+                "message": primary_message,
+                "chat": fx.primary_chat,
+                "text": format!("请看{url}，帮我看看"),
+            }),
+        ),
+        draft(
+            EventKind::RunQueued,
+            Author::Bot(fx.primary),
+            json!({
+                "run": primary_http_run,
+                "chat": fx.primary_chat,
+                "bot": fx.primary,
+                "command": Id::new(),
+                "message": primary_message,
+            }),
+        )
+        .acting(fx.owner),
+        draft(
+            EventKind::RunStarted,
+            Author::Bot(fx.primary),
+            json!({
+                "run": primary_http_run,
+                "chat": fx.primary_chat,
+                "bot": fx.primary,
+                "command": Id::new(),
+                "message": primary_message,
+            }),
+        )
+        .acting(fx.owner),
+        draft(
+            EventKind::MessageAdded,
+            Author::User(fx.owner),
+            json!({
+                "message": specialist_message,
+                "chat": fx.specialist_chat,
+                "text": format!("看{url}这个话题"),
+            }),
+        ),
+        draft(
+            EventKind::RunQueued,
+            Author::Bot(fx.specialist),
+            json!({
+                "run": specialist_http_run,
+                "chat": fx.specialist_chat,
+                "bot": fx.specialist,
+                "command": Id::new(),
+                "message": specialist_message,
+            }),
+        )
+        .acting(fx.owner),
+        draft(
+            EventKind::RunStarted,
+            Author::Bot(fx.specialist),
+            json!({
+                "run": specialist_http_run,
+                "chat": fx.specialist_chat,
+                "bot": fx.specialist,
+                "command": Id::new(),
+                "message": specialist_message,
+            }),
+        )
+        .acting(fx.owner),
+    ];
+    fx.space
+        .record(Id::new(), "http-loopback-thread-links", drafts, json!({}))
+        .await;
+    {
+        let mut state = fx.space.plane.state.write().unwrap();
+        for run in [primary_http_run, specialist_http_run] {
+            state.runs.get_mut(&run).unwrap().origin_attended = true;
+        }
+    }
+    let http_origins = vec![origin.to_owned()];
+    for run in [primary_http_run, specialist_http_run] {
+        let note = note_for_with_origins(&fx, run, &http_origins)
+            .await
+            .expect("http loopback note");
+        assert!(note.contains("title=\"Ship release\""), "{note}");
+        let read = ask(&fx.space, run, &single_thread(fx.thread)).await;
+        assert!(
+            read["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| message["text"] == json!("Root preview")),
+            "{read}"
+        );
+    }
+    assert!(
+        note_for_with_origins(&fx, primary_http_run, &origins())
+            .await
+            .is_none(),
+        "an unconfigured origin stays unrecognized"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_thread_refuses_and_stays_refused_in_the_write_lock_recheck() {
+    let fx = fixture().await;
+    let missing = Id::new();
+    let scope = {
+        let state = fx.space.plane.state.read().unwrap();
+        neha_bot::run::HistoryScope::for_run(&state, fx.primary_run).unwrap()
+    };
+    let request = single_thread(missing);
+    let (answer, resolved_group) = neha_bot::run::answer(
+        fx.space.plane.store.backend(),
+        &fx.space.plane.state,
+        &scope,
+        &neha_bot::run::McpCatalog::default(),
+        &request,
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer, NO_SUCH_READABLE_CONTAINER);
+    assert_eq!(resolved_group, None);
+    let state = fx.space.plane.state.read().unwrap();
+    assert_eq!(
+        neha_bot::run::recheck_call(&state, &scope, &request, resolved_group),
+        Err(NO_SUCH_READABLE_CONTAINER.to_owned())
+    );
+}
+
+#[tokio::test]
+async fn subagent_delivery_and_process_event_runs_get_no_pointer_note() {
+    let fx = fixture().await;
+    let (snapshot, guard) = neha_bot::run::load_history_snapshot(
+        fx.space.plane.store.as_ref(),
+        &fx.space.plane.state,
+        fx.primary_run,
+    )
+    .await
+    .unwrap();
+    drop(guard);
+    for origin in [
+        neha::record::RunOrigin::ProcessEvent,
+        neha::record::RunOrigin::SubagentDelivery,
+        neha::record::RunOrigin::Subagent,
+    ] {
+        {
+            let mut state = fx.space.plane.state.write().unwrap();
+            state.runs.get_mut(&fx.primary_run).unwrap().origin = origin;
+        }
+        assert!(
+            neha_bot::run::load_referenced_threads_note(
+                fx.space.plane.store.backend(),
+                &fx.space.plane.state,
+                &snapshot,
+                &origins(),
+            )
+            .await
+            .unwrap()
+            .is_none(),
+            "{origin:?}"
+        );
+    }
+    {
+        let mut state = fx.space.plane.state.write().unwrap();
+        let run = state.runs.get_mut(&fx.primary_run).unwrap();
+        run.origin = neha::record::RunOrigin::User;
+        run.subagent = Some(Id::new());
+    }
+    assert!(
+        neha_bot::run::load_referenced_threads_note(
+            fx.space.plane.store.backend(),
+            &fx.space.plane.state,
+            &snapshot,
+            &origins(),
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+}
+
+#[tokio::test]
+async fn consumed_steers_do_not_enter_the_step_one_pointer_note() {
+    let fx = fixture().await;
+    let trigger_message = Id::new();
+    let steer_message = Id::new();
+    let run = Id::new();
+    let trigger_url = format!(
+        "https://neha.example/?chat={}&thread={}",
+        fx.dev_group, fx.plain_thread
+    );
+    let steer_url = format!(
+        "https://neha.example/?chat={}&thread={}",
+        fx.dev_group, fx.thread
+    );
+    let drafts = vec![
+        draft(
+            EventKind::MessageAdded,
+            Author::User(fx.owner),
+            json!({
+                "message": trigger_message,
+                "chat": fx.primary_chat,
+                "text": format!("look at {trigger_url}"),
+            }),
+        ),
+        draft(
+            EventKind::RunQueued,
+            Author::Bot(fx.primary),
+            json!({
+                "run": run,
+                "chat": fx.primary_chat,
+                "bot": fx.primary,
+                "command": Id::new(),
+                "message": trigger_message,
+            }),
+        )
+        .acting(fx.owner),
+        draft(
+            EventKind::RunStarted,
+            Author::Bot(fx.primary),
+            json!({
+                "run": run,
+                "chat": fx.primary_chat,
+                "bot": fx.primary,
+                "command": Id::new(),
+                "message": trigger_message,
+            }),
+        )
+        .acting(fx.owner),
+        draft(
+            EventKind::MessageAdded,
+            Author::User(fx.owner),
+            json!({
+                "message": steer_message,
+                "chat": fx.primary_chat,
+                "text": format!("also read {steer_url}"),
+            }),
+        ),
+        draft(
+            EventKind::RunSteered,
+            Author::User(fx.owner),
+            json!({"run": run, "message": steer_message}),
+        ),
+        draft(
+            EventKind::RunReply,
+            Author::Bot(fx.primary),
+            json!({
+                "run": run,
+                "step": 1,
+                "consumed_steers": [steer_message],
+                "content": "read",
+                "calls": [],
+                "usage": null,
+            }),
+        )
+        .acting(fx.owner),
+    ];
+    fx.space
+        .record(Id::new(), "steer-thread-links", drafts, json!({}))
+        .await;
+    {
+        let mut state = fx.space.plane.state.write().unwrap();
+        state.runs.get_mut(&run).unwrap().origin_attended = true;
+    }
+    let (snapshot, guard) = neha_bot::run::load_history_snapshot(
+        fx.space.plane.store.as_ref(),
+        &fx.space.plane.state,
+        run,
+    )
+    .await
+    .unwrap();
+    assert!(
+        snapshot.consumed_messages.contains(&steer_message),
+        "the consumed steer must be part of the snapshot"
+    );
+    drop(guard);
+    let note = note_for(&fx, run).await.expect("trigger-turn note");
+    assert!(note.contains("title=\"Plain preview\""), "{note}");
+    assert!(
+        !note.contains(&fx.thread.to_string()),
+        "a consumed steer must not rewrite the Step-1 pointer note: {note}"
+    );
+}
+
+#[tokio::test]
+async fn recovery_snapshot_reattaches_the_trigger_turn_pointer_note() {
+    let fx = fixture().await;
+    let run_view = {
+        let state = fx.space.plane.state.read().unwrap();
+        state.runs.get(&fx.resume_run).cloned().unwrap()
+    };
+    let plan = neha_bot::run::prepare_recovery_snapshot_with_memory_cutoff(
+        fx.space.plane.store.as_ref(),
+        &fx.space.plane.state,
+        &run_view,
+        &neha_bot::run::McpCatalog::default(),
+        &HashMap::new(),
+        None,
+        None,
+        &origins(),
+    )
+    .await
+    .expect("recovery snapshot succeeds");
+    let neha_bot::run::RecoveryPlan::Continue(plan) = plan else {
+        panic!("the interrupted run must continue");
+    };
+    assert!(
+        plan.history.iter().any(|message| {
+            message
+                .content
+                .as_deref()
+                .is_some_and(|content| content.contains("title=\"Plain preview\""))
+        }),
+        "recovery must keep the trigger-turn note: {:?}",
+        plan.history
     );
 }

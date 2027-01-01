@@ -14,6 +14,7 @@ import {
   isReadableEntityLabel,
   parseEntityLink,
   splitBareEntityIds,
+  splitInlineEntityTokens,
 } from "@/shared/lib/domain";
 import { collectBareEntityIds } from "../bareEntityIds";
 import { parseMarkdown } from "../parse";
@@ -121,23 +122,49 @@ function entityLinkTitle(
 }
 
 function textHtmlWithEntities(value: string, context: ClipboardContext): string {
-  const resolved = context.resolveBare;
-  return splitBareEntityIds(value, BARE_ENTITY_LIMIT, context.allowedBare)
+  return splitInlineEntityTokens(value, {
+    allowedOrigins: [],
+    bareLimit: 0,
+    parseMarkdownSyntax: false,
+  })
     .map((segment) => {
-      if (segment.type === "text") return textHtml(segment.value);
-      const title = resolved?.(segment.id)?.trim() ?? "";
-      return title === "" ? textHtml(segment.id) : escapeHtml(title);
+      if (segment.type === "entityLink") {
+        return escapeHtml(entityLinkTitle("", { kind: segment.kind, id: segment.id }, context));
+      }
+      if (segment.type === "code") return textHtml(segment.value);
+      if (segment.type === "bareEntityId") return textHtml(segment.id);
+      const resolved = context.resolveBare;
+      return splitBareEntityIds(segment.value, BARE_ENTITY_LIMIT, context.allowedBare)
+        .map((part) => {
+          if (part.type === "text") return textHtml(part.value);
+          const title = resolved?.(part.id)?.trim() ?? "";
+          return title === "" ? textHtml(part.id) : escapeHtml(title);
+        })
+        .join("");
     })
     .join("");
 }
 
 function textPlainWithEntities(value: string, context: ClipboardContext): string {
-  const resolved = context.resolveBare;
-  return splitBareEntityIds(value, BARE_ENTITY_LIMIT, context.allowedBare)
+  return splitInlineEntityTokens(value, {
+    allowedOrigins: [],
+    bareLimit: 0,
+    parseMarkdownSyntax: false,
+  })
     .map((segment) => {
-      if (segment.type === "text") return segment.value;
-      const title = resolved?.(segment.id)?.trim() ?? "";
-      return title === "" ? segment.id : title;
+      if (segment.type === "entityLink") {
+        return entityLinkTitle("", { kind: segment.kind, id: segment.id }, context);
+      }
+      if (segment.type === "code") return segment.value;
+      if (segment.type === "bareEntityId") return segment.id;
+      const resolved = context.resolveBare;
+      return splitBareEntityIds(segment.value, BARE_ENTITY_LIMIT, context.allowedBare)
+        .map((part) => {
+          if (part.type === "text") return part.value;
+          const title = resolved?.(part.id)?.trim() ?? "";
+          return title === "" ? part.id : title;
+        })
+        .join("");
     })
     .join("");
 }

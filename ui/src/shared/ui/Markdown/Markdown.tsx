@@ -219,7 +219,11 @@ function PlainText(props: { value: string }) {
 function InlineProse(props: { value: string }) {
   const allowed = useContext(BareEntityIds);
   const segments = createMemo(() =>
-    splitInlineEntityTokens(props.value, { allowedOrigins: spaceLinkOrigins(), bareLimit: 0 }),
+    splitInlineEntityTokens(props.value, {
+      allowedOrigins: spaceLinkOrigins(),
+      bareLimit: 0,
+      parseMarkdownSyntax: false,
+    }),
   );
   return (
     <For each={segments()}>
@@ -368,13 +372,23 @@ function MarkdownLink(props: { url: string; label: string; children: JSX.Element
     const space = parseSameOriginSpaceLink(props.url, spaceLinkOrigins());
     return space === null ? null : { kind: space.kind, id: space.id };
   });
+  const fallbackLabel = createMemo(() => {
+    const label = props.label.trim();
+    if (label === props.url.trim()) return undefined;
+    if (parseSameOriginSpaceLink(label, spaceLinkOrigins()) !== null) return undefined;
+    return props.label;
+  });
   return (
     <Show
       when={entity()}
       fallback={<ExternalMarkdownLink url={props.url}>{props.children}</ExternalMarkdownLink>}
     >
       {(reference) => (
-        <EntityRefLink kind={reference().kind} id={reference().id} fallbackLabel={props.label} />
+        <EntityRefLink
+          kind={reference().kind}
+          id={reference().id}
+          fallbackLabel={fallbackLabel()}
+        />
       )}
     </Show>
   );

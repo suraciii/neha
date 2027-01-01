@@ -25,8 +25,7 @@
   /* The persistent failure Banner stays in the document flow below the host's
      header instead of floating over content. */
   .copy-link-feedback__banner {
-    width: min(100% - 32px, 720px);
-    max-width: calc(100% - 2 * var(--sp-4));
+    width: min(calc(100% - 2 * var(--sp-4)), 720px);
     margin: var(--sp-2) auto 0;
   }
 

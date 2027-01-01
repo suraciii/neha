@@ -279,7 +279,7 @@ pub fn strip_bare_entity_uris(text: &str) -> Option<String> {
     let mut changed = false;
     let mut index = 0;
     while index < text.len() {
-        if let Some((_, _, end)) = parse_bare_entity_uri_at(text, index) {
+        if let Some((_, _, end, _)) = bare_entity_uri_at(text, index) {
             changed = true;
             index = end;
             continue;
@@ -353,8 +353,8 @@ pub fn parse_space_thread_url(raw: &str, allowed_origins: &[&str]) -> Option<(Id
     for pair in query.split('&') {
         let (key, value) = pair.split_once('=')?;
         match key {
-            "chat" if chat.is_none() => chat = parse_canonical_id(value),
-            "thread" if thread.is_none() => thread = parse_canonical_id(value),
+            "chat" if chat.is_none() => chat = Some(parse_canonical_id(value)?),
+            "thread" if thread.is_none() => thread = Some(parse_canonical_id(value)?),
             _ => return None,
         }
     }
@@ -474,6 +474,37 @@ pub fn extract_inline_entity_uris(text: &str, limit: usize) -> Vec<(EntityRefKin
     found
 }
 
+/// Extracts bare `neha:<kind>/<uuidv7>` URIs from already-plain text without
+/// interpreting Markdown code spans, links, or escapes.
+///
+/// Duplicate targets are returned once in first-seen order and `limit` bounds
+/// the result.
+#[must_use]
+pub fn extract_bare_entity_uris(text: &str, limit: usize) -> Vec<(EntityRefKind, Id)> {
+    let mut found = Vec::new();
+    if limit == 0 {
+        return found;
+    }
+    let mut index = 0;
+    while index < text.len() {
+        if let Some((kind, id, end, _)) = bare_entity_uri_at(text, index) {
+            if !found.contains(&(kind, id)) {
+                found.push((kind, id));
+                if found.len() >= limit {
+                    break;
+                }
+            }
+            index = end;
+            continue;
+        }
+        let Some(character) = text[index..].chars().next() else {
+            break;
+        };
+        index += character.len_utf8();
+    }
+    found
+}
+
 /// Extracts unique Thread identifiers referenced in prose by explicit
 /// `[label](neha:thread/<id>)` links, bare `neha:thread/<id>` URIs, or
 /// same-origin Space Thread deep links.
@@ -589,23 +620,24 @@ impl<'a> InlineScanner<'a> {
                     continue;
                 }
                 '!' if bytes.get(self.index + 1) == Some(&b'[') => {
-                    if let Some((target, end)) = self.parse_markdown_link(self.index + 1)
-                        && let Some(token) = self.classify_target(&target)
-                    {
+                    if let Some((_target, end, _close)) = self.parse_markdown_link(self.index + 1) {
                         self.index = end;
-                        return Some(token);
+                    } else {
+                        self.index += 1;
                     }
-                    self.index += 1;
                     continue;
                 }
                 '[' => {
-                    if let Some((target, end)) = self.parse_markdown_link(self.index)
-                        && let Some(token) = self.classify_target(&target)
-                    {
+                    if let Some((target, end, close)) = self.parse_markdown_link(self.index) {
+                        if let Some(token) = self.classify_target(target) {
+                            self.index = end;
+                            return Some(token);
+                        }
+                        self.skip_brackets_until = close + 1;
                         self.index = end;
-                        return Some(token);
+                    } else {
+                        self.index += 1;
                     }
-                    self.index += 1;
                     continue;
                 }
                 'h' | 'H' if self.is_url_start() => {
@@ -620,7 +652,7 @@ impl<'a> InlineScanner<'a> {
                     continue;
                 }
                 'n' if self.is_token_start() && self.text[self.index..].starts_with("neha:") => {
-                    if let Some((kind, id, end)) = parse_bare_entity_uri_at(self.text, self.index) {
+                    if let Some((kind, id, end, _)) = bare_entity_uri_at(self.text, self.index) {
                         self.index = end;
                         return Some(InlineToken::EntityUri(kind, id));
                     }
@@ -641,9 +673,8 @@ impl<'a> InlineScanner<'a> {
         }
         let rest = &self.text[self.index..];
         let bytes = rest.as_bytes();
-        bytes.len() >= 8
-            && (bytes[..8].eq_ignore_ascii_case(b"https://")
-                || bytes[..8].eq_ignore_ascii_case(b"http://"))
+        (bytes.len() >= 8 && bytes[..8].eq_ignore_ascii_case(b"https://"))
+            || (bytes.len() >= 7 && bytes[..7].eq_ignore_ascii_case(b"http://"))
     }
 
     fn is_token_start(&self) -> bool {
@@ -662,12 +693,13 @@ impl<'a> InlineScanner<'a> {
     }
 
     /// Parses `[label](target)` starting at `open` and returns the trimmed
-    /// target plus the byte index just past the closing `)`.
-    fn parse_markdown_link(&mut self, open: usize) -> Option<(String, usize)> {
+    /// target, the byte index just past the closing `)`, and the index of the
+    /// closing `]`.
+    fn parse_markdown_link(&mut self, open: usize) -> Option<(&'a str, usize, usize)> {
         if open < self.skip_brackets_until || self.text.as_bytes().get(open) != Some(&b'[') {
             return None;
         }
-        let Some(close) = find_unescaped_char(self.text, open + 1, ']') else {
+        let Some(close) = find_unescaped_char(self.text, open + 1, self.text.len(), ']') else {
             self.skip_brackets_until = self.text.len();
             return None;
         };
@@ -675,30 +707,43 @@ impl<'a> InlineScanner<'a> {
             self.skip_brackets_until = close + 1;
             return None;
         }
+        let search_end = close
+            .saturating_add(2)
+            .saturating_add(MAX_SPACE_URL_LEN + 2)
+            .min(self.text.len());
         let target_close = match self.next_paren {
-            Some(paren) if paren >= close + 2 => paren,
+            Some(paren) if paren >= close + 2 && paren <= search_end => paren,
             _ => {
-                let Some(paren) = find_unescaped_char(self.text, close + 2, ')') else {
-                    self.skip_brackets_until = self.text.len();
+                let Some(paren) = find_unescaped_char(self.text, close + 2, search_end, ')') else {
+                    self.skip_brackets_until = close + 1;
                     return None;
                 };
                 self.next_paren = Some(paren);
                 paren
             }
         };
-        let raw = self.text[close + 2..target_close].trim();
+        let raw_slice = &self.text[close + 2..target_close];
+        if raw_slice.contains('\n') {
+            self.skip_brackets_until = close + 1;
+            return None;
+        }
+        let raw = raw_slice.trim();
         let target = if let Some(inner) = raw.strip_prefix('<').and_then(|r| r.strip_suffix('>')) {
             inner
         } else {
             raw.split_whitespace().next().unwrap_or("")
         };
-        Some((target.to_owned(), target_close + 1))
+        Some((target, target_close + 1, close))
     }
 }
 
-fn find_unescaped_char(text: &str, start: usize, target: char) -> Option<usize> {
+fn find_unescaped_char(text: &str, start: usize, end: usize, target: char) -> Option<usize> {
     let mut index = start;
-    while index < text.len() {
+    let mut end = end.min(text.len());
+    while end > index && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    while index < end {
         let character = text[index..].chars().next()?;
         if character == '\\' {
             let next = text[index + 1..].chars().next();
@@ -744,6 +789,7 @@ fn url_candidate_end(text: &str, start: usize) -> usize {
         };
         if character.is_whitespace()
             || is_forbidden_display_char(character)
+            || !character.is_ascii()
             || matches!(character, '<' | '>' | '"' | '\'' | '\\')
         {
             break;
@@ -757,7 +803,13 @@ fn trim_trailing_url_punctuation(candidate: &str) -> &str {
     candidate.trim_end_matches(TRAILING_URL_PUNCTUATION)
 }
 
-fn parse_bare_entity_uri_at(text: &str, start: usize) -> Option<(EntityRefKind, Id, usize)> {
+/// Parses one bare `neha:<kind>/<uuidv7>` starting exactly at `start`.
+///
+/// Returns the parsed kind and id, the byte offset just past the URI, and the
+/// URI slice. A preceding identifier character or a trailing identifier,
+/// path, query, or fragment character keeps an embedded token from matching.
+#[must_use]
+pub fn bare_entity_uri_at(text: &str, start: usize) -> Option<(EntityRefKind, Id, usize, &str)> {
     if start > 0 {
         let previous = text[..start].chars().next_back()?;
         if previous.is_ascii_alphanumeric() || previous == '_' {
@@ -766,10 +818,15 @@ fn parse_bare_entity_uri_at(text: &str, start: usize) -> Option<(EntityRefKind, 
     }
     let rest = text.get(start..)?;
     let after_scheme = rest.strip_prefix("neha:")?;
-    let slash = after_scheme.find('/')?;
+    let slash = after_scheme
+        .as_bytes()
+        .iter()
+        .take(7)
+        .position(|byte| *byte == b'/')?;
     let kind = EntityRefKind::parse(after_scheme.get(..slash)?)?;
     let id_start = start + "neha:".len() + slash + 1;
     let id_end = id_start.checked_add(36)?;
+    let uri = text.get(start..id_end)?;
     let id_raw = text.get(id_start..id_end)?;
     let id: Id = id_raw.parse().ok()?;
     if id.to_string() != id_raw {
@@ -781,7 +838,7 @@ fn parse_bare_entity_uri_at(text: &str, start: usize) -> Option<(EntityRefKind, 
     }) {
         return None;
     }
-    Some((kind, id, id_end))
+    Some((kind, id, id_end, uri))
 }
 
 fn str_fence_opens(line: &str) -> Option<(char, usize)> {
@@ -1115,6 +1172,10 @@ fn parse_markdown_link(
         }
     };
     let raw = &chars[close + 2..target_close];
+    if raw.contains(&'\n') {
+        state.skip_brackets_until = close + 1;
+        return None;
+    }
     let start = raw
         .iter()
         .position(|character| !character.is_whitespace())
@@ -1458,5 +1519,97 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn extracts_http_and_chinese_adjacent_space_thread_urls() {
+        let chat: Id = OTHER.parse().unwrap();
+        let thread: Id = ID.parse().unwrap();
+        let local_origin = "http://neha-a1b2.localhost:54321";
+        let local = format!("{local_origin}/?chat={chat}&thread={thread}");
+        assert_eq!(
+            extract_thread_references(&local, &[local_origin], 8),
+            vec![thread]
+        );
+        let https_origin = "https://neha.example";
+        let url = format!("{https_origin}/?chat={chat}&thread={thread}");
+        for text in [
+            format!("请看{url}，帮我看看"),
+            format!("看{url}这个话题"),
+            format!("{url}，帮我看看"),
+        ] {
+            assert_eq!(
+                extract_thread_references(&text, &[https_origin], 8),
+                vec![thread],
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_repeated_malformed_space_thread_query_parameters() {
+        let chat: Id = OTHER.parse().unwrap();
+        let thread: Id = ID.parse().unwrap();
+        let allowed = ["https://neha.example"];
+        for raw in [
+            format!("https://neha.example/?chat=evil&chat={chat}&thread={thread}"),
+            format!("https://neha.example/?chat={chat}&thread=evil&thread={thread}"),
+        ] {
+            assert_eq!(parse_space_thread_url(&raw, &allowed), None, "{raw}");
+            assert!(
+                extract_thread_references(&raw, &allowed, 8).is_empty(),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn inline_extractors_stay_linear_on_pathological_inputs() {
+        let repeated_prefix = "neha:".repeat(50_000);
+        assert!(extract_inline_entity_uris(&repeated_prefix, 16).is_empty());
+        assert!(extract_thread_references(&repeated_prefix, &[], 8).is_empty());
+        assert!(extract_bare_entity_uris(&repeated_prefix, 16).is_empty());
+
+        let nested_before_external = format!("{}a](https://example.com)", "[".repeat(30_000));
+        assert!(
+            extract_thread_references(&nested_before_external, &["https://neha.example"], 8)
+                .is_empty()
+        );
+        assert!(extract_inline_entity_uris(&nested_before_external, 16).is_empty());
+
+        let repeated_open = format!("{})", "[a](x".repeat(10_000));
+        assert!(extract_thread_references(&repeated_open, &["https://neha.example"], 8).is_empty());
+        assert!(extract_inline_entity_uris(&repeated_open, 16).is_empty());
+    }
+
+    #[test]
+    fn skips_image_links_and_multiline_link_targets() {
+        let chat: Id = OTHER.parse().unwrap();
+        let thread: Id = ID.parse().unwrap();
+        let image = format!("![diagram](neha:thread/{ID})");
+        assert!(extract_thread_references(&image, &[], 8).is_empty());
+        assert!(extract_inline_entity_uris(&image, 16).is_empty());
+
+        let multiline = format!(
+            "[label](https://example.com\nhttps://neha.example/?chat={chat}&thread={thread})"
+        );
+        assert_eq!(
+            extract_thread_references(&multiline, &["https://neha.example"], 8),
+            vec![thread]
+        );
+    }
+
+    #[test]
+    fn extracts_bare_entity_uris_from_already_plain_text() {
+        let text = format!("`neha:thread/{ID}` and neha:page/{OTHER}");
+        assert_eq!(
+            extract_bare_entity_uris(&text, 16),
+            vec![
+                (EntityRefKind::Thread, ID.parse().unwrap()),
+                (EntityRefKind::Page, OTHER.parse().unwrap()),
+            ]
+        );
+        assert!(extract_inline_entity_uris(&format!("`neha:thread/{ID}`"), 16).is_empty());
+        assert!(extract_bare_entity_uris(&text, 0).is_empty());
     }
 }

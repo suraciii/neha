@@ -148,4 +148,63 @@ describe("InlineEntityText", () => {
     expect(plain.container.querySelectorAll("button")).toHaveLength(0);
     expect(plain.container.textContent).toContain(URL);
   });
+
+  it("recomputes same-origin links when the Space external origin arrives later", async () => {
+    const { resolver } = makeResolver({
+      [`thread:${ID}`]: { status: "resolved", entity: entity("thread", ID, "异步话题") },
+    });
+    const view = render(() => (
+      <EntityRefProvider value={resolver}>
+        <InlineEntityText text={URL} />
+      </EntityRefProvider>
+    ));
+    expect(view.container.querySelectorAll("button")).toHaveLength(0);
+    expect(view.container.textContent).toBe(URL);
+    flush(() => setSpaceExternalOrigin(ORIGIN));
+    const button = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: /异步话题/ }),
+    );
+    expect(button.textContent).toBe("#异步话题");
+  });
+
+  it("never leaks a bare same-origin Bot URL while loading or unavailable", async () => {
+    setSpaceExternalOrigin(ORIGIN);
+    const { resolver, setResolutions } = makeResolver({
+      [`thread:${ID}`]: { status: "loading" },
+    });
+    const view = render(() => (
+      <EntityRefProvider value={resolver}>
+        <Markdown text={`${URL} [标签](${URL})`} />
+      </EntityRefProvider>
+    ));
+    expect(view.getByText("Thread")).toBeTruthy();
+    expect(view.getByText("标签")).toBeTruthy();
+    expect(view.container.textContent).not.toContain(URL);
+    expect(view.container.textContent).not.toContain(ID);
+    flush(() =>
+      setResolutions({
+        [`thread:${ID}`]: { status: "missing" },
+      }),
+    );
+    expect(view.getByText("Unavailable content")).toBeTruthy();
+    expect(view.getByText("标签")).toBeTruthy();
+    expect(view.container.textContent).not.toContain(URL);
+    expect(view.container.textContent).not.toContain(ID);
+  });
+
+  it("keeps escaped Markdown text literal instead of re-parsing it", () => {
+    setSpaceExternalOrigin(ORIGIN);
+    const { resolver } = makeResolver({
+      [`thread:${ID}`]: { status: "resolved", entity: entity("thread", ID, "实时标题") },
+    });
+    const view = render(() => (
+      <EntityRefProvider value={resolver}>
+        <Markdown text={`\\\`foo\\\` and \\[label\\](neha:thread/${ID})`} />
+      </EntityRefProvider>
+    ));
+    expect(view.container.textContent).toContain("`foo`");
+    expect(view.container.textContent).toContain(`[label](neha:thread/${ID})`);
+    expect(view.container.querySelectorAll("p span")).toHaveLength(0);
+    expect(view.container.querySelectorAll("button")).toHaveLength(0);
+  });
 });

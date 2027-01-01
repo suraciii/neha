@@ -1,5 +1,6 @@
+import { createSignal } from "solid-js";
 import type { EntityRefKind } from "@/shared/api";
-import { httpsOrigin } from "@/shared/client-apps/model";
+import { httpsOrigin, isLoopbackUrl } from "@/shared/client-apps/model";
 
 // An inline entity link is a path-rootless `neha:<kind>/<uuidv7>` URI. The
 // scheme deliberately carries no `//` so it can never be confused with the OS
@@ -43,6 +44,8 @@ export type EntityLinkTextSegment = { type: "text"; value: string } | { type: "r
 export interface InlineEntitySplitOptions {
   allowedOrigins: readonly string[];
   bareLimit?: number;
+  /** Whether to interpret Markdown code, escapes, and explicit links. Defaults to true. */
+  parseMarkdownSyntax?: boolean;
 }
 
 export type InlineEntitySegment =
@@ -54,16 +57,19 @@ export type InlineEntitySegment =
 // The deployment's configured external HTTPS origin, recorded by the shell so
 // every surface builds and recognizes the same Space links without threading a
 // deployment prop through each page.
-let currentSpaceExternalOrigin: string | null = null;
+const [currentSpaceExternalOrigin, setCurrentSpaceExternalOrigin] = createSignal<string | null>(
+  null,
+  { ownedWrite: true },
+);
 
 /** Records the signed-in Space's configured external origin for Thread links. */
 export function setSpaceExternalOrigin(origin: string | null | undefined): void {
-  currentSpaceExternalOrigin = typeof origin === "string" && origin !== "" ? origin : null;
+  setCurrentSpaceExternalOrigin(typeof origin === "string" && origin !== "" ? origin : null);
 }
 
 /** The configured external origin of the current Space, if any. */
 export function spaceExternalOrigin(): string | null {
-  return currentSpaceExternalOrigin;
+  return currentSpaceExternalOrigin();
 }
 
 /** The origins accepted as this Space's own Thread deep links. */
@@ -76,7 +82,7 @@ export function spaceLinkOrigins(): string[] {
   ) {
     origins.add(window.location.origin);
   }
-  const external = httpsOrigin(currentSpaceExternalOrigin ?? undefined);
+  const external = httpsOrigin(currentSpaceExternalOrigin() ?? undefined);
   if (external !== null) origins.add(external);
   return [...origins];
 }
@@ -91,9 +97,13 @@ export function buildThreadLink(
   threadId: string,
   allowedOrigin?: string | null,
 ): string {
+  const stableHttpsOrigin = (value: string | null | undefined): string | null => {
+    const origin = httpsOrigin(value ?? undefined);
+    return origin !== null && !isLoopbackUrl(origin) ? origin : null;
+  };
   const origin =
-    httpsOrigin(allowedOrigin ?? undefined) ??
-    httpsOrigin(typeof window !== "undefined" ? window.location.origin : undefined);
+    stableHttpsOrigin(allowedOrigin) ??
+    stableHttpsOrigin(typeof window !== "undefined" ? window.location.origin : undefined);
   if (origin !== null) {
     return `${origin}/?chat=${encodeURIComponent(containerId)}&thread=${encodeURIComponent(threadId)}`;
   }
@@ -197,9 +207,14 @@ function isUuidBoundaryAfter(text: string, index: number): boolean {
   return !/[0-9a-fA-F-]/.test(next);
 }
 
-function findUnescaped(text: string, start: number, target: string): number | null {
+function findUnescaped(
+  text: string,
+  start: number,
+  target: string,
+  end = text.length,
+): number | null {
   let index = start;
-  while (index < text.length) {
+  while (index < end) {
     const character = text[index] ?? "";
     if (character === "\\") {
       const next = text[index + 1];
@@ -266,8 +281,11 @@ function urlCandidateEnd(text: string, start: number): number {
 }
 
 function isUrlStopCharacter(character: string): boolean {
+  const code = character.codePointAt(0);
   return (
     character === "" ||
+    code === undefined ||
+    code > 0x7e ||
     /\s/.test(character) ||
     /[<>"'\\]/.test(character) ||
     FORBIDDEN_LINK_CHARACTERS.test(character)
@@ -280,8 +298,14 @@ function parseBareNehaUriAt(
 ): { kind: EntityRefKind; id: string; end: number } | null {
   if (!isInlineTokenStart(text, index)) return null;
   if (!text.startsWith("neha:", index)) return null;
-  const slash = text.indexOf("/", index + 5);
-  if (slash < 0 || slash - (index + 5) > 6) return null;
+  let slash = -1;
+  for (let probe = index + 5; probe <= index + 11 && probe < text.length; probe += 1) {
+    if (text[probe] === "/") {
+      slash = probe;
+      break;
+    }
+  }
+  if (slash < 0) return null;
   const kindRaw = text.slice(index + 5, slash);
   if (!NEHA_KINDS.has(kindRaw as EntityRefKind)) return null;
   const idStart = slash + 1;
@@ -331,6 +355,7 @@ export function splitInlineEntityTokens(
 ): InlineEntitySegment[] {
   if (typeof text !== "string" || text.length === 0) return [{ type: "text", value: text }];
   const allowedOrigins = options.allowedOrigins;
+  const parseMarkdownSyntax = options.parseMarkdownSyntax !== false;
   const requestedLimit = Math.floor(options.bareLimit ?? BARE_ENTITY_LIMIT);
   const bareLimit = Number.isFinite(requestedLimit) && requestedLimit > 0 ? requestedLimit : 0;
   const segments: InlineEntitySegment[] = [];
@@ -363,26 +388,32 @@ export function splitInlineEntityTokens(
       skipBracketsUntil = close + 1;
       return null;
     }
+    const searchEnd = Math.min(text.length, close + 2 + 512 + 2);
     let targetClose: number;
-    if (nextParen !== null && nextParen >= close + 2) {
+    if (nextParen !== null && nextParen >= close + 2 && nextParen <= searchEnd) {
       targetClose = nextParen;
     } else {
-      const found = findUnescaped(text, close + 2, ")");
+      const found = findUnescaped(text, close + 2, ")", searchEnd);
       if (found === null) {
-        skipBracketsUntil = text.length;
+        skipBracketsUntil = close + 1;
         return null;
       }
       nextParen = found;
       targetClose = found;
     }
-    const raw = text.slice(close + 2, targetClose).trim();
+    const rawSlice = text.slice(close + 2, targetClose);
+    if (rawSlice.includes("\n")) {
+      skipBracketsUntil = close + 1;
+      return null;
+    }
+    const raw = rawSlice.trim();
     const target =
       raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1) : (raw.split(/\s+/)[0] ?? "");
     return { target, label: text.slice(open + 1, close), end: targetClose + 1 };
   };
 
   while (index < text.length) {
-    if (index === 0 || text[index - 1] === "\n") {
+    if (parseMarkdownSyntax && (index === 0 || text[index - 1] === "\n")) {
       const lineEnd = text.indexOf("\n", index);
       const end = lineEnd < 0 ? text.length : lineEnd;
       const line = text.slice(index, end);
@@ -408,7 +439,7 @@ export function splitInlineEntityTokens(
       }
     }
     const character = text[index] ?? "";
-    if (character === "\\") {
+    if (parseMarkdownSyntax && character === "\\") {
       const next = text[index + 1];
       if (next !== undefined && isAsciiPunctuation(next)) {
         pushText(text.slice(index, index + 2));
@@ -419,7 +450,7 @@ export function splitInlineEntityTokens(
       index += 1;
       continue;
     }
-    if (character === "`") {
+    if (parseMarkdownSyntax && character === "`") {
       let run = 0;
       while (text[index + run] === "`") run += 1;
       if (!unmatchedCodeRuns.has(run)) {
@@ -451,6 +482,11 @@ export function splitInlineEntityTokens(
     if (character === "[") {
       const link = parseMarkdownLink(index);
       if (link !== null) {
+        if (!parseMarkdownSyntax) {
+          pushText(text.slice(index, link.end));
+          index = link.end;
+          continue;
+        }
         const target = classifyMarkdownTarget(link.target, allowedOrigins);
         if (target !== null) {
           flushText();
