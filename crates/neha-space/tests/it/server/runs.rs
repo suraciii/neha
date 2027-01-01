@@ -491,8 +491,8 @@ async fn a_restart_answers_an_interrupted_run() {
         assert!(
             interrupted
                 .iter()
-                .any(|field| field == &format!("run={run}")),
-            "the single-run log names the Run: {interrupted:?}"
+                .any(|field| field == &format!("run_id={run}")),
+            "the single-run log names the Run ID: {interrupted:?}"
         );
         assert!(
             interrupted

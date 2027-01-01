@@ -1307,6 +1307,14 @@ mod cluster_node_prune_tests {
         .fetch_one(&*pool)
         .await
         .unwrap();
+        let recent: String = sqlx::query_scalar(
+            "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining) \
+             VALUES (gen_random_uuid(), '127.0.0.1:7340', now() - interval '59 minutes', false) \
+             RETURNING pod_id::text",
+        )
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
         for (addr, draining) in [("127.0.0.1:7338", false), ("127.0.0.1:7339", true)] {
             sqlx::query(
                 "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining) \
@@ -1320,11 +1328,15 @@ mod cluster_node_prune_tests {
         }
 
         assert_eq!(store.prune_stale_cluster_nodes().await.unwrap(), 2);
-        let remaining: Vec<String> = sqlx::query_scalar("SELECT pod_id::text FROM cluster_nodes")
-            .fetch_all(&*pool)
-            .await
-            .unwrap();
-        assert_eq!(remaining, [fresh]);
+        let mut remaining: Vec<String> =
+            sqlx::query_scalar("SELECT pod_id::text FROM cluster_nodes")
+                .fetch_all(&*pool)
+                .await
+                .unwrap();
+        remaining.sort();
+        let mut expected = vec![fresh, recent];
+        expected.sort();
+        assert_eq!(remaining, expected);
 
         store.close().await;
         control.close().await;

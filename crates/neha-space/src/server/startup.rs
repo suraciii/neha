@@ -3556,7 +3556,7 @@ async fn fail_interrupted(
     tracing::warn!(
         target: "neha::runs",
         event = "run.interrupted",
-        run = %run.id,
+        run_id = %run.id,
         reason = %reason,
         "a run could not continue after the interruption"
     );
