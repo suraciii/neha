@@ -114,6 +114,7 @@ mod mcp_discovery;
 mod mcp_tools;
 pub(crate) mod member_leave;
 pub(crate) mod memory;
+pub(crate) mod next_prompt;
 mod notifications;
 mod oauth_client;
 mod oauth_sign_in;
@@ -523,6 +524,7 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::ProviderTest(_)
         | CommandCall::ComputerSshProbe(_)
         | CommandCall::ChatSuggestions { .. }
+        | CommandCall::ChatNextPrompt(_)
         | CommandCall::DigestSnapshot { .. }
         | CommandCall::WebSearchTest { .. }
         | CommandCall::McpPreviewUrl(_)
@@ -600,6 +602,7 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::SpaceInfo
         | CommandCall::FeatureFlags
         | CommandCall::WebSearchGet
+        | CommandCall::ChatNextPromptCancel(_)
         | CommandCall::ReadStateList => DispatchClass::FastRead,
 
         CommandCall::SummonDismiss { .. }

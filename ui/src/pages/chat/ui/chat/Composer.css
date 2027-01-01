@@ -223,6 +223,125 @@
     display: contents;
   }
 
+  /* The textarea and the optional Ghost Text layer share one box so the
+     suggestion aligns with the draft without moving the pill. */
+  .composer__draft-layer {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .composer__draft-layer .composer__input {
+    width: 100%;
+  }
+
+  /* A single-line Ghost Text preview of the next message. It sits above the
+     empty field, keeps full --ink-time contrast, and never intercepts input. */
+  .composer__ghost {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    padding: 6px var(--sp-1);
+    overflow: hidden;
+    color: var(--ink-time);
+    font-size: var(--text-lg);
+    line-height: 1.5;
+    pointer-events: none;
+    white-space: nowrap;
+  }
+
+  .chat--single .composer__ghost {
+    padding: var(--sp-2) var(--sp-1);
+  }
+
+  .composer__ghost-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .composer__ghost-hint {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-1);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  /* The phone suggestion is one real button above the pill in normal flow,
+     never an overlay over the stream. Its 44px floor is the shared control
+     height and its label carries the full suggestion for assistive tech. */
+  .composer__next-suggestion {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    width: fit-content;
+    max-width: 100%;
+    min-width: var(--h-ctl-lg);
+    min-height: var(--h-ctl-lg);
+    margin: 0 0 var(--gap-cluster);
+    padding: var(--sp-1) var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    background: var(--raised);
+    color: var(--ink);
+    font-size: var(--text-md);
+    line-height: 1.4;
+    text-align: start;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .composer__next-suggestion:hover {
+    background: var(--sunken);
+  }
+
+  .composer__next-suggestion-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .composer__next-suggestion-action {
+    flex: none;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  @media (forced-colors: none) {
+    .composer__next-suggestion:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .composer__next-suggestion {
+      border: 1px solid ButtonText;
+    }
+
+    .composer__next-suggestion:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .composer__next-suggestion {
+      transition: none;
+    }
+  }
+
   .composer__pill {
     display: flex;
     align-items: flex-end;
@@ -997,6 +1116,12 @@
       display: contents;
     }
 
+    .composer:not(.composer--group) .composer__draft-layer {
+      grid-column: 1 / -1;
+      grid-row: 1;
+      min-width: 0;
+    }
+
     .composer:not(.composer--group) .composer__input {
       grid-column: 1 / -1;
       grid-row: 1;
@@ -1139,6 +1264,11 @@
 
     .chat--group .composer--measuring .composer__field {
       display: contents;
+    }
+
+    .chat--group .composer--measuring .composer__draft-layer {
+      flex: 1 1 auto;
+      order: 0;
     }
 
     .chat--group .composer--measuring .composer__input {

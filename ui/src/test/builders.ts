@@ -67,6 +67,7 @@ export function commandsOf(overrides: CommandHandler | CommandsStubOverrides = {
     supportsAutomations: () => true,
     supportsBackgroundProcesses: () => true,
     supportsChatSuggestions: () => true,
+    supportsChatNextPrompt: () => true,
     serverProtocolVersion: () => PROTOCOL_VERSION,
     supportsOutgoingDraftEdits: () => true,
     supportsMessageFiles: () => true,

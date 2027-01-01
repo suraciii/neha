@@ -1733,6 +1733,10 @@ const app = {
   "chat.quote.open": "Go to quoted text: {text}",
   "chat.quote.missing": "The original message is unavailable.",
   "chat.refreshFailed": "Messages may be out of date.",
+  "chat.nextPrompt.chipAria": "Insert suggestion: {text}. Does not send.",
+  "chat.nextPrompt.hintKey": "Tab",
+  "chat.nextPrompt.insert": "Insert",
+  "chat.nextPrompt.srHint": "Press Tab or Right Arrow to insert. Does not send.",
   "chat.offline": "Offline",
   "chat.online": "Online",
   "chat.onboarding.admin": "Connect a model and we can start chatting.",
@@ -2187,9 +2191,9 @@ const app = {
   "computer.update.section.availableMissingIntro":
     "After this computer updates, these features will be available:",
   "computer.update.section.desktopElsewhere":
-    "This computer updates through the Neha Desktop app on that machine. Download and restart progress stays in that app.",
+    "This computer updates through the Neha Desktop app on that machine. On a recent Desktop build, an update started here downloads, verifies, and installs automatically, and the app reconnects. On an older build or when the install folder needs administrator permission, choose Restart to Update on that computer.",
   "computer.update.section.desktopGuidance":
-    "This computer is managed by the Neha Desktop app. Check for updates from the Neha menu in your menu bar or system tray. Download and restart progress stays in the Desktop app.",
+    "This computer is managed by the Neha Desktop app. On a recent Desktop build, an update started here downloads, verifies, and installs automatically, and the app reconnects. On an older build or when the install folder needs administrator permission, choose Restart to Update on this computer.",
   "computer.update.section.title": "Computer update",
   "computer.update.guidance.spaceOutdated": "Update this Space, then reconnect that computer.",
   "computer.update.guidance.updateRequired": "Update Neha on that computer, then reconnect it.",
@@ -2214,7 +2218,7 @@ const app = {
     "The update was rolled back. The previous Neha is running again on this computer.",
   "computer.update.outcome.failed": "The update failed. Neha on this computer was not replaced.",
   "computer.update.outcome.handedOff":
-    "The update was handed to the Desktop app. Check the app for its outcome.",
+    "This computer runs an older Desktop app, so the update was only pre-downloaded. On that computer, choose Restart to Update from the menu bar or tray to finish this upgrade; future updates will then finish automatically.",
   "computer.update.outcome.unfinished":
     "The update stopped before it finished. This computer still needs the update.",
   "computer.update.outcome.timeout":
@@ -4404,6 +4408,9 @@ const app = {
   "settings.preferences.display.note": "Kept by this view alone; may reset when the app reopens.",
   "settings.preferences.language": "Language",
   "settings.preferences.language.system": "Follow system ({language})",
+  "settings.preferences.nextPrompt": "Suggest next message",
+  "settings.preferences.nextPrompt.note":
+    "Show a lightweight next-message suggestion after a reply. Uses a small amount of model allowance.",
   "settings.preferences.reload.action": "Reload",
   "settings.preferences.reload.note": "Clear local cache and resync. Keeps your sign-in and chats.",
   "settings.preferences.reload.title": "Reload app",

@@ -289,6 +289,8 @@ impl RouteCommand for CommandCall {
             CommandCall::AttentionList
             | CommandCall::SummonDismiss { .. }
             | CommandCall::ChatSuggestions { .. }
+            | CommandCall::ChatNextPrompt(_)
+            | CommandCall::ChatNextPromptCancel(_)
             | CommandCall::DigestSnapshot { .. }
             | CommandCall::DigestAck { .. } => Routed::Attention(self),
             CommandCall::SubagentList { .. }
@@ -609,6 +611,8 @@ mod tests {
         ("entity_resolve", "chats"),
         ("chat_read", "chats"),
         ("chat_suggestions", "attention"),
+        ("chat_next_prompt", "attention"),
+        ("chat_next_prompt_cancel", "attention"),
         ("computer_add", "computers"),
         ("computer_admin_inventory", "computers"),
         ("computer_admin_stop", "computers"),

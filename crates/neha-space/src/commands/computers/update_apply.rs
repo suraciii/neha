@@ -13,7 +13,6 @@ use neha::computer::{ComputerUpdateCapability, ComputerUpdateStatus, UpdateUnava
 use neha::record::ComputerUpdatePolicy;
 
 use crate::computer_channel::UpdateRequest;
-use crate::computer_link::UpdateDispatchRefusal;
 
 use super::*;
 
@@ -28,7 +27,7 @@ pub(crate) const AUTO_UPDATE_TICK: Duration = Duration::from_secs(30);
 
 /// How long a Bot tool call follows a dispatched update before it reports
 /// that the update is still running.
-pub(crate) const BOT_UPDATE_WATCH: Duration = Duration::from_secs(60);
+pub(crate) const BOT_UPDATE_WATCH: Duration = Duration::from_secs(120);
 
 /// Sets whether the Space may update one of the caller's Local Computers
 /// without asking.
@@ -286,17 +285,16 @@ pub(crate) async fn apply_update(
         desktop_feed_ticket,
     } = resolved;
     context.computers.links
-        .channel(computer)
-        .ok_or(UpdateDispatchRefusal::Offline)
-        .and_then(|channel| {
-            channel.apply_update(UpdateRequest {
+        .apply_update(
+            computer,
+            UpdateRequest {
                 request_id,
                 target_version,
                 target_build_id,
                 expected_sha256,
                 desktop_feed_ticket,
-            })
-        })
+            },
+        )
         .map_err(|refusal| match refusal {
             crate::computer_link::UpdateDispatchRefusal::Offline => ApiError::unavailable(
                 "this Local Computer is offline; open Neha on the machine, keep it connected, then try again",
@@ -497,6 +495,74 @@ mod tests {
             active_run: false,
             failed_before: false,
         }
+    }
+
+    #[test]
+    fn a_remote_install_desktop_reporting_failure_settles_as_failed() {
+        use neha::computer::{ComputerUpdateCapability, ComputerUpdateProgress, UpdateStage};
+
+        let links = crate::computer_link::ComputerLinks::new();
+        let computer = Id::new();
+        let (frames, _outgoing) = tokio::sync::mpsc::channel(8);
+        let _link = links.connect_with_hello(
+            computer,
+            frames,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration::default(),
+            neha_computer::channel::CHANNEL_VERSION,
+            None,
+            crate::computer_link::HelloMetadata {
+                app_version: Some("2026.11.1".to_owned()),
+                target_triple: Some(env!("NEHA_TARGET_TRIPLE").to_owned()),
+                update_capability: Some(ComputerUpdateCapability::DesktopApp),
+                capabilities: vec![neha::computer::DESKTOP_REMOTE_INSTALL_CAPABILITY.to_owned()],
+                ..crate::computer_link::HelloMetadata::default()
+            },
+        );
+        links
+            .apply_update(
+                computer,
+                UpdateRequest {
+                    request_id: "remote-fail".to_owned(),
+                    target_version: "2027.1.1".to_owned(),
+                    target_build_id: None,
+                    expected_sha256: None,
+                    desktop_feed_ticket: None,
+                },
+            )
+            .expect("the Desktop link accepts the update");
+        let tracked = links
+            .tracked_update(computer)
+            .expect("the update is tracked");
+        assert!(tracked.remote_install && !tracked.handed_off);
+
+        links.report_update_progress(
+            computer,
+            "remote-fail",
+            ComputerUpdateProgress {
+                stage: UpdateStage::Failed,
+                progress_pct: None,
+                message: Some(
+                    "installation directory requires administrator permission".to_owned(),
+                ),
+            },
+        );
+        let tracked = links
+            .tracked_update(computer)
+            .expect("the update is tracked");
+        assert!(
+            !tracked.handed_off,
+            "a remote-install Desktop shell is never handed off on failure"
+        );
+        assert!(tracked.is_settled());
+        assert_eq!(
+            update_outcome(&links, computer),
+            Some(UpdateOutcome::Failed(Some(
+                "installation directory requires administrator permission".to_owned()
+            )))
+        );
     }
 
     #[test]

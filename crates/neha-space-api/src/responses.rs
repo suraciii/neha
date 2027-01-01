@@ -55,11 +55,11 @@ pub use providers::{
 pub use review::{
     ApprovalCard, ApprovalCardFull, ApprovalDecisionResult, ApprovalDecisionStatus,
     ApprovalScopeDisplay, AttentionConversationKind, AttentionItem, AttentionKind,
-    AttentionListResult, BoardTaskOutcome, ChatSuggestionsResult, ControlDecision,
-    ControlDecisionStatus, ControlReleaseResult, DigestAckResult, DigestSnapshotResult,
-    DigestSummarySource, OutcomeFile, OutcomePage, QuestionDecideResult, QuestionDecideStatus,
-    Rule, RuleAddResult, RuleRemoveResult, SummonAttentionItem, SummonDismissResult,
-    TaskRequestAttentionItem, TaskRequestKind,
+    AttentionListResult, BoardTaskOutcome, ChatNextPromptCancelResult, ChatNextPromptResult,
+    ChatSuggestionsResult, ControlDecision, ControlDecisionStatus, ControlReleaseResult,
+    DigestAckResult, DigestSnapshotResult, DigestSummarySource, OutcomeFile, OutcomePage,
+    QuestionDecideResult, QuestionDecideStatus, Rule, RuleAddResult, RuleRemoveResult,
+    SummonAttentionItem, SummonDismissResult, TaskRequestAttentionItem, TaskRequestKind,
 };
 pub use runs::{
     MessagePage, RunShowAction, RunShowResult, RunStopResult, RunStopStatus, SubagentListItem,
@@ -265,6 +265,8 @@ macro_rules! with_command_results {
             "attention_list" => $crate::responses::AttentionListResult,
             "summon_dismiss" => $crate::responses::SummonDismissResult,
             "chat_suggestions" => $crate::responses::ChatSuggestionsResult,
+            "chat_next_prompt" => $crate::responses::ChatNextPromptResult,
+            "chat_next_prompt_cancel" => $crate::responses::ChatNextPromptCancelResult,
             "digest_snapshot" => $crate::responses::DigestSnapshotResult,
             "digest_ack" => $crate::responses::DigestAckResult,
             "approval_list" => ::std::vec::Vec<$crate::responses::ApprovalCard>,

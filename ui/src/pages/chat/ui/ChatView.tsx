@@ -83,6 +83,7 @@ import {
   showGroupViewSwitch,
   writeGroupViewPreference,
 } from "../model/groupView";
+import { createNextPromptController } from "../model/nextPrompt";
 import { createNotificationMuteToggle } from "../model/notifications";
 import { threadForEntry } from "../model/threadWaiting";
 import type { ModelPickerHandle } from "./BotModelPicker";
@@ -1186,6 +1187,30 @@ export default function ChatView(props: ChatViewProps) {
     modelChoice,
     () => modelBlockedPlaceholder() === undefined,
   );
+  const nextPrompt = createNextPromptController({
+    commands: ports.workspace.commands,
+    accountId: () => ports.workspace.account().id,
+    chatId: () => ports.team.chat()?.id ?? ports.team.group()?.id ?? null,
+    thread: () => null,
+    messages: () => ports.session.messages(),
+    group: () => ports.team.group() ?? null,
+    archived: () => ports.team.group()?.archived === true,
+    busy: () => ports.session.busy() || ports.session.submitting(),
+    approvals: () => ports.session.approvals(),
+    credentials: () => ports.session.credentials(),
+    questions: () => ports.session.questions(),
+    controlPending: () => status.controlRequest() !== null,
+    isBoard: () => {
+      const id = ports.team.chat()?.id ?? ports.team.group()?.id ?? null;
+      return (
+        id !== null && (ports.workspace.boards()?.some((board) => board.board === id) ?? false)
+      );
+    },
+    draft: () => ports.session.draft(),
+    attachmentsCount: () => composer.attachments().length,
+    mentionOpen: () => composer.mentionOpen(),
+    visible: () => ports.chrome.retiring() !== true,
+  });
   // Setup replaces only an unused composer. An unconfirmed first send can
   // leave both the draft and the stream empty while Check status is needed.
   const hideComposer = () =>
@@ -3014,6 +3039,7 @@ export default function ChatView(props: ChatViewProps) {
                       onComposerStopChange={(active) => setComposerStop(active)}
                       onVoiceWaitChange={(kind) => setVoiceWaitKind(kind)}
                       onComposingChange={(active) => setComposerComposing(active)}
+                      nextPrompt={nextPrompt}
                     />
                   </div>
                   <Show when={threadId() !== null && ports.team.group()}>

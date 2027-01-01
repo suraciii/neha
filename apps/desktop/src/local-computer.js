@@ -862,7 +862,8 @@ function killDaemonGroups(pid, log, hooks = {}) {
  *   | { type: "connect_failed", reason: string }
  *   | { type: "update_required", reason: string }
  *   | { type: "update_available" }
- *   | { type: "desktop_update", request: { request_id: string, target_version: string, manifest_path: string, expected_sha256: string | null, space_url: string | null, desktop_feed_ticket: string | null } }
+ *   | { type: "desktop_update", request: { request_id: string, target_version: string, manifest_path: string, expected_sha256: string | null, space_url: string | null, desktop_feed_ticket: string | null, auto_install: boolean } }
+ *   | { type: "desktop_update_ack", request_id: string }
  *   | null
  * }
  */
@@ -934,6 +935,9 @@ function parseDesktopControlEvent(line) {
       const request = desktopUpdateRequest(fields);
       return request === null ? null : { type: "desktop_update", request };
     }
+    case "desktop_update_ack":
+      if (typeof fields.request_id !== "string" || fields.request_id === "") return null;
+      return { type: "desktop_update_ack", request_id: fields.request_id };
     default:
       return null;
   }
@@ -955,7 +959,7 @@ function parseDesktopControlEvent(line) {
  * target version, or same-origin manifest path is not an answer to trust, and
  * the ticket is read only as a non-empty string.
  * @param {Record<string, unknown>} record
- * @returns {{ request_id: string, target_version: string, manifest_path: string, expected_sha256: string | null, space_url: string | null, desktop_feed_ticket: string | null } | null}
+ * @returns {{ request_id: string, target_version: string, manifest_path: string, expected_sha256: string | null, space_url: string | null, desktop_feed_ticket: string | null, auto_install: boolean } | null}
  */
 function desktopUpdateRequest(record) {
   const { request_id, target_version, manifest_path } = record;
@@ -980,7 +984,57 @@ function desktopUpdateRequest(record) {
     expected_sha256: text(record.expected_sha256),
     space_url: text(record.space_url),
     desktop_feed_ticket: text(record.desktop_feed_ticket),
+    auto_install: record.auto_install === true,
   };
+}
+
+/**
+ * Writes one `desktop_update_progress` NDJSON record to the originating
+ * daemon's stdin control pipe.
+ *
+ * The shell reports only the request id, stage, and optional progress detail:
+ * the feed ticket stays on the request it arrived with and never returns over
+ * this pipe. A closed or destroyed stdin, or a failed write, is not fatal to
+ * the update transaction; it is logged and the caller carries on.
+ * @param {{ stdin?: { writable?: boolean, destroyed?: boolean, write?: (chunk: string) => unknown } | null } | null | undefined} child
+ * @param {string} requestId
+ * @param {{ stage?: unknown, progress_pct?: unknown, message?: unknown }} update
+ * @param {(message: string, detail?: unknown) => void} [log]
+ * @returns {boolean}
+ */
+function sendDesktopUpdateProgress(child, requestId, update, log = () => {}) {
+  const stdin = child?.stdin;
+  if (!stdin?.writable || stdin.destroyed || typeof stdin.write !== "function") {
+    return false;
+  }
+  if (typeof requestId !== "string" || requestId === "") return false;
+  const stage = typeof update?.stage === "string" && update.stage !== "" ? update.stage : null;
+  if (stage === null) return false;
+  const rawPercent = update?.progress_pct;
+  const progressPct =
+    typeof rawPercent === "number" && Number.isFinite(rawPercent)
+      ? Math.max(0, Math.min(100, Math.round(rawPercent)))
+      : null;
+  const message =
+    typeof update?.message === "string" && update.message !== "" ? update.message : null;
+  try {
+    stdin.write(
+      `${JSON.stringify({
+        event: "desktop_update_progress",
+        request_id: requestId,
+        stage,
+        progress_pct: progressPct,
+        message,
+      })}\n`,
+    );
+    return true;
+  } catch (error) {
+    log(
+      "could not send Desktop update progress:",
+      /** @type {{ message?: unknown }} */ (error)?.message ?? String(error),
+    );
+    return false;
+  }
 }
 
 /**
@@ -1146,6 +1200,7 @@ module.exports = {
   redactLocalComputerLogLine,
   refreshPairing,
   removePairing,
+  sendDesktopUpdateProgress,
   shortDigest,
   spaceKey,
   startRemotePairing,

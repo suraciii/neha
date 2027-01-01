@@ -1648,6 +1648,10 @@ const app: Record<AppKey, string> = {
   "chat.quote.open": "回看原句：{text}",
   "chat.quote.missing": "暂时无法查看原消息。",
   "chat.refreshFailed": "消息可能不是最新的。",
+  "chat.nextPrompt.chipAria": "填入建议：{text}，不会发送",
+  "chat.nextPrompt.hintKey": "Tab",
+  "chat.nextPrompt.insert": "填入",
+  "chat.nextPrompt.srHint": "按 Tab 或向右键填入，不会发送。",
   "chat.offline": "离线",
   "chat.online": "在线",
   "chat.onboarding.admin": "先连接一个模型，我们就能开始聊天。",
@@ -2071,9 +2075,9 @@ const app: Record<AppKey, string> = {
   "computer.update.reason.updating": "正在为这台电脑应用更新。",
   "computer.update.section.availableMissingIntro": "更新这台电脑后可使用以下功能：",
   "computer.update.section.desktopElsewhere":
-    "这台电脑通过那台机器上的 Neha 桌面应用更新。下载和重启进度请以该应用为准。",
+    "这台电脑通过那台机器上的 Neha 桌面端更新。在较新的桌面端版本上，从这里发起的更新会自动下载、校验并安装，应用随后自动重新连接。旧版桌面端或安装目录需要管理员权限时，请在那台电脑上选择「重启并更新」。",
   "computer.update.section.desktopGuidance":
-    "这台电脑由 Neha 桌面应用管理。请从菜单栏或系统托盘的 Neha 菜单检查更新。下载和重启进度请以桌面应用为准。",
+    "这台电脑由 Neha 桌面端管理。在较新的桌面端版本上，从这里发起的更新会自动下载、校验并安装，应用随后自动重新连接。旧版桌面端或安装目录需要管理员权限时，请在这台电脑上选择「重启并更新」。",
   "computer.update.section.title": "电脑更新",
   "computer.update.guidance.spaceOutdated": "请先更新当前 Space，再重新连接这台电脑。",
   "computer.update.guidance.updateRequired": "请先在那台电脑上更新 Neha，再重新连接。",
@@ -2095,7 +2099,8 @@ const app: Record<AppKey, string> = {
   "computer.update.outcome.succeeded": "这台电脑上的 Neha 已是最新版本。",
   "computer.update.outcome.rolledBack": "更新已回滚，这台电脑已恢复运行之前的 Neha。",
   "computer.update.outcome.failed": "更新失败，这台电脑上的 Neha 未被替换。",
-  "computer.update.outcome.handedOff": "更新已交给桌面应用，请打开应用查看结果。",
+  "computer.update.outcome.handedOff":
+    "这台电脑运行旧版桌面端，本次更新仅已预下载。请在那台电脑上从菜单栏或托盘选择「重启并更新」完成本次升级；升级后即可自动完成后续远程更新。",
   "computer.update.outcome.unfinished": "更新未完成，这台电脑仍需要更新。",
   "computer.update.outcome.timeout":
     "更新已开始。本页已在一分钟后停止跟随，请稍后查看这台电脑的状态。",
@@ -4168,6 +4173,9 @@ const app: Record<AppKey, string> = {
   "settings.preferences.display.note": "仅由此视图保存，应用重开后可能重置。",
   "settings.preferences.language": "语言",
   "settings.preferences.language.system": "跟随系统（{language}）",
+  "settings.preferences.nextPrompt": "回复后建议下一句",
+  "settings.preferences.nextPrompt.note":
+    "回复完成后在输入框给出轻量下一步建议，会消耗少量模型额度。",
   "settings.preferences.reload.action": "重新加载",
   "settings.preferences.reload.note": "清除本机缓存并重新同步，保留登录和对话。",
   "settings.preferences.reload.title": "重新加载应用",

@@ -275,6 +275,8 @@ pub async fn serve_channel_with_timings(
         space_channel_version: Some(crate::CHANNEL_VERSION),
         timings,
         computer_home: None,
+        desktop_managed: false,
+        desktop_inbound: None,
     })
     .await
 }

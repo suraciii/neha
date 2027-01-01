@@ -88,6 +88,8 @@ pub(crate) struct TrackedUpdate {
     pub progress: ComputerUpdateProgress,
     /// Whether the daemon handed this update to the Desktop shell.
     pub desktop_app: bool,
+    /// Whether the Desktop shell accepted the request to install once ready.
+    pub remote_install: bool,
     /// Whether the Space stopped waiting for the Desktop shell to report back.
     pub handed_off: bool,
 }

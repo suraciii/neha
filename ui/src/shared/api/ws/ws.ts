@@ -168,6 +168,8 @@ const ARGUMENT_COMMAND_NAMES = [
   "bot_temp_chat_revoke",
   "chat_open",
   "chat_suggestions",
+  "chat_next_prompt",
+  "chat_next_prompt_cancel",
   "entity_resolve",
   "digest_ack",
   "digest_snapshot",
@@ -567,6 +569,15 @@ export class Commands {
    * not know the command.
    */
   supportsChatSuggestions(): boolean {
+    return this.serverVersion !== null;
+  }
+
+  /**
+   * Whether the Space's hello has landed and it can answer `chat_next_prompt`.
+   * Before the greeting the surface waits instead of asking a Space that may
+   * not know the command.
+   */
+  supportsChatNextPrompt(): boolean {
     return this.serverVersion !== null;
   }
 

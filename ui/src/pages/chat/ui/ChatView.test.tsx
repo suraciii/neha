@@ -1396,11 +1396,11 @@ describe("ChatView", () => {
     fireEvent.keyDown(input, { key: "Enter" });
 
     flush(() => fireEvent.input(input, { target: { value: "ni hao" } }));
-    fireEvent.compositionStart(input);
+    flush(() => fireEvent.compositionStart(input));
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
     fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
     fireEvent.pointerDown(action);
-    fireEvent.compositionEnd(input);
+    flush(() => fireEvent.compositionEnd(input));
     flush(() => fireEvent.click(action, { detail: 1 }));
     expect(onSend).not.toHaveBeenCalled();
     expect(onStop).not.toHaveBeenCalled();

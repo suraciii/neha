@@ -24,6 +24,12 @@ pub(super) async fn dispatch(
         CommandCall::ChatSuggestions { bot, locale } => {
             suggestions::chat_suggestions(context, account, bot, locale.as_deref()).await
         }
+        CommandCall::ChatNextPrompt(request) => {
+            next_prompt::chat_next_prompt(context, account, request).await
+        }
+        CommandCall::ChatNextPromptCancel(request) => {
+            next_prompt::chat_next_prompt_cancel(context, account, request).await
+        }
         CommandCall::DigestSnapshot { locale } => {
             attention::digest_snapshot(context, account, locale.as_deref()).await
         }
