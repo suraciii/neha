@@ -3249,3 +3249,137 @@
     }
   }
 }
+
+@layer pages {
+  /* A5 phone reading entry: one raised 44px circle above the composer, with a
+     single 7px ink dot for news. The previous-place action keeps priority and
+     never stacks a second arrow beside it. */
+  @media (max-width: 900px) {
+    .dock > .jump {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      min-width: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
+      margin: 0 auto calc(var(--sp-2) + 2px);
+    }
+
+    .chat__return.chat__return--jump {
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      min-width: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
+      padding: 0;
+      border: 0;
+      border-radius: var(--r-pill);
+      background: var(--raised);
+      color: var(--ink);
+      box-shadow: var(--elev-composer);
+      position: relative;
+      isolation: isolate;
+    }
+
+    .chat__return.chat__return--jump .icon {
+      width: 18px;
+      height: 18px;
+    }
+
+    .chat__return.chat__return--jump:hover {
+      background: var(--accent-wash);
+      color: var(--ink);
+    }
+
+    .chat__return.chat__return--jump:active {
+      background: var(--sunken);
+    }
+
+    .chat__return.chat__return--jump::before,
+    .dock > .chat__return--previous::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      border-radius: inherit;
+      outline: 3px solid color-mix(in srgb, var(--bg) 40%, transparent);
+      outline-offset: 1px;
+      pointer-events: none;
+    }
+
+    .chat__return-dot {
+      position: absolute;
+      top: 5px;
+      right: 6px;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ink);
+      pointer-events: none;
+    }
+
+    .dock > .chat__return--previous {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: var(--sp-1);
+      min-height: var(--h-ctl-lg);
+      margin: 0 auto calc(var(--sp-2) + 2px);
+      padding: 0 var(--sp-4);
+      border: 0;
+      border-radius: var(--r-pill);
+      background: var(--raised);
+      color: var(--ink);
+      box-shadow: var(--elev-composer);
+      font: inherit;
+      font-size: var(--text-sm);
+      font-weight: 500;
+      line-height: 1.4;
+      white-space: nowrap;
+      position: relative;
+      isolation: isolate;
+    }
+
+    .dock > .chat__return--previous:hover {
+      background: var(--accent-wash);
+    }
+
+    .dock > .chat__return--previous:active {
+      background: var(--sunken);
+    }
+
+    .dock > .chat__returns-note {
+      margin: 0 auto calc(var(--sp-2) + 2px);
+      color: var(--ink-3);
+      font-size: var(--text-sm);
+      text-align: center;
+      pointer-events: none;
+    }
+
+    @media (forced-colors: none) {
+      .chat__return.chat__return--jump:focus-visible,
+      .dock > .chat__return--previous:focus-visible {
+        outline: none;
+        box-shadow: var(--focus-ring);
+      }
+    }
+
+    @media (forced-colors: active) {
+      .chat__return.chat__return--jump,
+      .dock > .chat__return--previous {
+        outline: 1px solid ButtonText;
+        box-shadow: none;
+      }
+
+      .chat__return.chat__return--jump:focus-visible,
+      .dock > .chat__return--previous:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: 2px;
+      }
+
+      .chat__return-dot {
+        background: CanvasText;
+      }
+    }
+  }
+}

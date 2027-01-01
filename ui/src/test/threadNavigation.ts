@@ -372,7 +372,9 @@ export async function clickPageCard(view: View): Promise<void> {
 
 export async function waitForThreadHeading(view: View, name: string): Promise<void> {
   await waitFor(() => {
-    const heading = view.container.querySelector(".thread-view__head h2");
+    const heading = view.container.querySelector(
+      ".thread-view__head h2, .thread-view__identity-name, .thread-view__source-title",
+    );
     if (!heading?.textContent?.includes(name)) {
       throw new Error(`thread heading is ${heading?.textContent ?? "missing"}`);
     }
