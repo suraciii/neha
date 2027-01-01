@@ -296,6 +296,7 @@ impl StoreReader {
                 after_task: None,
                 limit: None,
                 archived: neha::surface::ArchiveFilter::Exclude,
+                completed_since: None,
             })
             .await?
             .tasks_without_history()
@@ -319,6 +320,7 @@ impl StoreReader {
                 after_task: None,
                 limit: None,
                 archived: neha::surface::ArchiveFilter::Exclude,
+                completed_since: None,
             })
             .await?
             .tasks_without_history()
@@ -340,6 +342,7 @@ impl StoreReader {
                 after_task: None,
                 limit: None,
                 archived: neha::surface::ArchiveFilter::Exclude,
+                completed_since: None,
             })
             .await?
             .tasks_without_history()
@@ -359,6 +362,7 @@ impl StoreReader {
                 after_task,
                 limit,
                 archived: neha::surface::ArchiveFilter::Exclude,
+                completed_since: None,
             })
             .await?
             .tasks_without_history()
@@ -373,6 +377,21 @@ impl StoreReader {
         limit: Option<usize>,
         archived: neha::surface::ArchiveFilter,
     ) -> Result<Vec<crate::state::TaskView>, StoreError> {
+        self.tasks_page_filtered_since(groups, after_task, limit, archived, None)
+            .await
+    }
+
+    /// Reads a keyset-bounded page of Tasks for the named Groups with the
+    /// requested archive filter and an optional completion-time floor for
+    /// completed Tasks.
+    pub async fn tasks_page_filtered_since(
+        &self,
+        groups: &[Id],
+        after_task: Option<Id>,
+        limit: Option<usize>,
+        archived: neha::surface::ArchiveFilter,
+        completed_since: Option<neha::time::Timestamp>,
+    ) -> Result<Vec<crate::state::TaskView>, StoreError> {
         self.backend
             .projection_read(read::ReadRequest::Tasks {
                 groups: groups.to_vec(),
@@ -380,6 +399,7 @@ impl StoreReader {
                 after_task,
                 limit,
                 archived,
+                completed_since,
             })
             .await?
             .tasks_without_history()

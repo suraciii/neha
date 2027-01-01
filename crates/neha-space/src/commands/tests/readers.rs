@@ -1229,12 +1229,15 @@ async fn board_readers_contract(fixture: &Fixture) {
             base.bot,
             None,
             false,
+            &[],
+            None,
+            20,
         )
         .await
         .unwrap()
     };
-    assert_eq!(bot_list[0]["tags"], json!(["ops"]));
-    assert_eq!(bot_list[0]["state"], "ready");
+    assert_eq!(bot_list["tasks"][0]["tags"], json!(["ops"]));
+    assert_eq!(bot_list["tasks"][0]["state"], "ready");
     let projected_task = fixture
         .reader()
         .task_by_id(promoted)

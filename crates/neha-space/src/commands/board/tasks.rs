@@ -1495,6 +1495,7 @@ pub(in crate::commands) async fn task_list(
         after_task,
         sql_limit,
         archived,
+        None,
     )
     .await?;
     if let Some(board) = board {

@@ -29,6 +29,31 @@ pub const TASK_FAIL: &str = "task_fail";
 /// The most Tasks one `task_plan` call creates.
 pub const MAX_TASK_PLAN_TASKS: usize = 50;
 
+/// The default number of Tasks one `task_list` call returns.
+pub(super) const DEFAULT_TASK_LIST_LIMIT: u32 = 20;
+
+/// The most Tasks one `task_list` call returns.
+pub(super) const MAX_TASK_LIST_LIMIT: u32 = 50;
+
+/// The longest completion window one `task_list` call accepts, in hours.
+pub(super) const MAX_TASK_LIST_COMPLETED_SINCE_HOURS: u32 = 720;
+
+/// The most lifecycle states one `task_list` call filters by.
+pub(super) const MAX_TASK_LIST_STATES: usize = 9;
+
+/// Every Task lifecycle state in wire order, for the `task_list` schema.
+const TASK_STATE_NAMES: [&str; MAX_TASK_LIST_STATES] = [
+    "draft",
+    "waiting",
+    "ready",
+    "claimed",
+    "in_progress",
+    "blocked",
+    "completed",
+    "failed",
+    "canceled",
+];
+
 /// The optional `assignee` property of the Task tools.
 fn task_assignee_schema() -> serde_json::Value {
     json!({
@@ -288,10 +313,11 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: TASK_LIST.to_owned(),
-            description: "List the Tasks in the current Group or Board that the User may read. \
-                          In a 1:1 Chat pass `group` (from `list_my_groups`). Optional \
-                          `activity` filters live state; `mine_only` keeps this Bot's Tasks; \
-                          rows may include `next_wake_at` and `next_wake_reason`."
+            description: "List Tasks in the current Group/Board; in a 1:1 Chat omit `group` \
+                          for all non-archived Groups/Boards the User and Bot both read. Filters \
+                          narrow rows; `counts_by_state` summarizes boards/daily reports \
+                          (`needs_you`: the User's own waits and summons). Truncation keeps the \
+                          newest Tasks."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -299,7 +325,7 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
                     "group": {
                         "type": "string",
                         "format": "uuid",
-                        "description": "Target Group or Board in a 1:1 Chat; omit in a Group or Board."
+                        "description": "Target Group or Board in a 1:1 Chat; omit in a Group or Board. In a 1:1 Chat omitting it queries every non-archived Group/Board the User and Bot both read."
                     },
                     "activity": {
                         "type": "string",
@@ -309,6 +335,27 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
                     "mine_only": {
                         "type": "boolean",
                         "description": "Only Tasks claimed by or assigned to this Bot."
+                    },
+                    "states": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": MAX_TASK_LIST_STATES,
+                        "uniqueItems": true,
+                        "items": {"type": "string", "enum": TASK_STATE_NAMES},
+                        "description": "Only Tasks whose lifecycle state is in this set."
+                    },
+                    "completed_since_hours": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_TASK_LIST_COMPLETED_SINCE_HOURS,
+                        "description": "Only completed Tasks whose terminal state is newer than this many hours."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_TASK_LIST_LIMIT,
+                        "default": DEFAULT_TASK_LIST_LIMIT,
+                        "description": "Maximum Tasks to return (default 20); when more match, the newest are kept."
                     }
                 },
                 "additionalProperties": false
@@ -423,6 +470,12 @@ pub enum TaskCall {
         activity: Option<String>,
         /// Only Tasks claimed by or assigned to this Bot.
         mine_only: bool,
+        /// Only Tasks in these lifecycle states; empty means every state.
+        states: Vec<TaskState>,
+        /// Only completed Tasks changed within this many hours, when named.
+        completed_since_hours: Option<u32>,
+        /// The most Tasks to return (1..=50, default 20).
+        limit: u32,
     },
     /// Returns this Run's Task to ready.
     Release {
@@ -560,4 +613,10 @@ pub(super) struct TaskListArguments {
     pub(super) activity: Option<String>,
     #[serde(default)]
     pub(super) mine_only: bool,
+    #[serde(default)]
+    pub(super) states: Option<Vec<TaskState>>,
+    #[serde(default)]
+    pub(super) completed_since_hours: Option<u32>,
+    #[serde(default)]
+    pub(super) limit: Option<u32>,
 }

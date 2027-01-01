@@ -13,6 +13,7 @@ import {
   parseTaskListCardInput,
   resolveTaskStatusRowReason,
   sanitizeTaskStatusText,
+  shouldShowArchivedTag,
   shouldShowAssignee,
   shouldShowListFooter,
   sortTaskStatusListItems,
@@ -444,6 +445,74 @@ describe("deriveTaskStatusPresentation", () => {
     expect(
       taskStatusWord(deriveTaskStatusPresentation(entry({ state: "blocked" }), "detail")),
     ).toBe(t("taskStatus.state.needsYou"));
+  });
+
+  it("keeps an in_progress idle Task in progress while a wake is still pending", () => {
+    const now = Date.parse("2026-01-02T12:00:00.000Z");
+    const stalled = "2026-01-02T11:50:00.000Z";
+    expect(
+      taskStatusWord(
+        deriveTaskStatusPresentation(
+          entry({
+            state: "in_progress",
+            activity: "idle",
+            last_activity: stalled,
+            next_wake_at: "2026-01-02T12:30:00.000Z",
+          }),
+          "compact",
+          now,
+        ),
+      ),
+    ).toBe(t("taskStatus.state.inProgress"));
+    expect(
+      taskStatusWord(
+        deriveTaskStatusPresentation(
+          entry({
+            state: "in_progress",
+            activity: "idle",
+            last_activity: stalled,
+            next_wake_at: "2026-01-02T11:59:00.000Z",
+          }),
+          "compact",
+          now,
+        ),
+      ),
+    ).toBe(t("taskStatus.state.notRunningAt", { time: "10m ago" }));
+  });
+
+  it("treats an active soft summon as needs you at top priority", () => {
+    const derived = deriveTaskStatusPresentation(
+      entry({ state: "in_progress", activity: "idle", has_active_summon: true }),
+      "list",
+    );
+    expect(taskStatusWord(derived)).toBe(t("taskStatus.state.needsYou"));
+    expect(derived.sortRank).toBe(0);
+  });
+
+  it("never lets a soft summon revive a terminal Task", () => {
+    const words: Array<[TaskState, string]> = [
+      ["completed", t("taskStatus.state.completed")],
+      ["failed", t("taskStatus.state.failed")],
+      ["canceled", t("taskStatus.state.canceled")],
+    ];
+    for (const [state, word] of words) {
+      for (const layout of ["compact", "list", "detail"] as const) {
+        const derived = deriveTaskStatusPresentation(
+          entry({ state, activity: "idle", has_active_summon: true }),
+          layout,
+        );
+        expect(taskStatusWord(derived), `${state}:${layout}`).toBe(word);
+        expect(derived.sortRank, `${state}:${layout}`).not.toBe(0);
+      }
+    }
+  });
+
+  it("marks only terminal archived Tasks", () => {
+    for (const state of ["completed", "failed", "canceled"] as const) {
+      expect(shouldShowArchivedTag(entry({ state, archived: true }))).toBe(true);
+    }
+    expect(shouldShowArchivedTag(entry({ state: "in_progress", archived: true }))).toBe(false);
+    expect(shouldShowArchivedTag(entry({ state: "completed", archived: false }))).toBe(false);
   });
 
   it("derives waiting titles, stale silence, and unanswered thread rows", () => {

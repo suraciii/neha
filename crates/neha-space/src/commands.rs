@@ -68,8 +68,8 @@ pub(crate) use board::{
     BoardCreateInput, BoardRun, BoardWrite, TaskCreateOptions, ThreadLiveSummary,
     apply_thread_live_fields, archive_blocker, attach_from_bot, board_archive, board_canvas_save,
     board_create, board_delete, board_grant, board_grant_landing, board_update, complete_from_bot,
-    create_from_bot, list_from_bot, list_tasks_with_live_from_bot, plan_from_bot,
-    require_thread_archive_writable, schedule_container, schedule_for_bot,
+    create_from_bot, list_from_bot, list_from_bot_cross_container, list_tasks_with_live_from_bot,
+    plan_from_bot, require_thread_archive_writable, schedule_container, schedule_for_bot,
     schedule_ready_containers, set_state_from_bot, settle_from_bot, task_create_from_bot,
     task_write_approval,
 };
@@ -94,6 +94,9 @@ mod bot_template_import;
 mod bot_template_link;
 pub(crate) mod bots;
 mod dispatch;
+/// The one soft-summon read that `board` and `task_status` share; domains
+/// reach it through the orchestration root.
+pub(crate) use attention::active_summons_for_account;
 pub(crate) use board::{DeliveryDecision, claim_cascade_drafts, resolve_claim};
 pub(crate) mod bot_ports;
 mod chats;
