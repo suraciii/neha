@@ -707,6 +707,22 @@
       max-width: 100%;
     }
 
+    .group-threads__row[data-thread-stalled="true"] .group-threads__byline {
+      flex-wrap: nowrap;
+    }
+
+    .group-threads__row[data-thread-stalled="true"] .group-threads__byline .group-threads__latest {
+      flex: 1 1 0;
+    }
+
+    @container (max-width: 367px) {
+      .group-threads__row[data-thread-stalled="true"]
+        .group-threads__byline
+        .group-threads__latest-author {
+        display: none;
+      }
+    }
+
     .group-threads__signal {
       display: inline-flex;
       align-items: center;

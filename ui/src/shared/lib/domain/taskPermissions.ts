@@ -90,7 +90,7 @@ export function taskPermissions(input: {
       task.state !== "failed" &&
       task.state !== "canceled",
     canReopen: post && !taskArchived && task.owner === account.id && reopenableState,
-    canArchive: containerManageTask && !taskArchived && terminal,
+    canArchive: containerManageTask && (post || manage) && !taskArchived && terminal,
     canUnarchive: !archived && taskArchived && (post || manage),
   };
 }

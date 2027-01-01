@@ -139,6 +139,7 @@ afterEach(() => {
   viewport?.restore();
   cleanup();
   vi.restoreAllMocks();
+  vi.useRealTimers();
   setLocale("en-US");
 });
 
@@ -698,34 +699,58 @@ describe("Group Thread directory", () => {
   });
 
   it("keeps scheduled and recent Tasks In progress and shows a stalled age", () => {
-    const now = Date.now();
-    const recent = new Date(now - 5 * 60_000).toISOString();
-    const stale = new Date(now - 2 * 3_600_000).toISOString();
-    const view = directory({
-      threads: [
-        {
-          ...summary("wake", "Scheduled task", "u2", "idle", { latest: { at: stale } }),
-          next_wake_at: new Date(now + 5 * 60_000).toISOString(),
-        },
-        summary("recent", "Recent task", "u2", "idle", { latest: { at: recent } }),
-        summary("stale", "Stale task", "u2", "idle", { latest: { at: stale } }),
-        summary("failed", "Failed task", "u2", "failed", { latest: { at: recent } }),
-      ],
-      tasks: [
-        taskOf("tk-wake", "wake", "in_progress"),
-        taskOf("tk-recent", "recent", "in_progress"),
-        taskOf("tk-stale", "stale", "in_progress"),
-        taskOf("tk-failed", "failed", "in_progress"),
-      ],
-      waitingByThread: new Map(),
-    });
-    expect(matching(view, "Scheduled task")?.textContent).toContain("Task · In progress");
-    expect(matching(view, "Scheduled task")?.textContent).not.toContain("Not running");
-    expect(matching(view, "Recent task")?.textContent).toContain("Task · In progress");
-    expect(matching(view, "Recent task")?.textContent).not.toContain("Not running");
-    expect(matching(view, "Stale task")?.textContent).toContain("Task · Not running · 2h ago");
-    expect(matching(view, "Failed task")?.textContent).toContain("Run failed");
-    expect(view.getByRole("button", { name: "Not running 2" })).toBeTruthy();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T10:00:00.000Z"));
+    try {
+      const now = Date.now();
+      const recent = new Date(now - 5 * 60_000).toISOString();
+      const edge = new Date(now - (9 * 60_000 + 59_000)).toISOString();
+      const stale = new Date(now - 2 * 3_600_000).toISOString();
+      const view = directory({
+        threads: [
+          {
+            ...summary("wake", "Scheduled task", "u2", "idle", { latest: { at: stale } }),
+            next_wake_at: new Date(now + 5 * 60_000).toISOString(),
+          },
+          summary("recent", "Recent task", "u2", "idle", { latest: { at: recent } }),
+          summary("edge", "Edge task", "u2", "idle", { latest: { at: edge } }),
+          summary("stale", "Stale task", "u2", "idle", { latest: { at: stale } }),
+          summary("failed", "Failed task", "u2", "failed", { latest: { at: recent } }),
+        ],
+        tasks: [
+          taskOf("tk-wake", "wake", "in_progress"),
+          taskOf("tk-recent", "recent", "in_progress"),
+          taskOf("tk-edge", "edge", "in_progress"),
+          taskOf("tk-stale", "stale", "in_progress"),
+          taskOf("tk-failed", "failed", "in_progress"),
+        ],
+        waitingByThread: new Map(),
+      });
+      expect(matching(view, "Scheduled task")?.textContent).toContain("Task · In progress");
+      expect(matching(view, "Scheduled task")?.textContent).not.toContain("Not running");
+      expect(matching(view, "Scheduled task")?.dataset.threadStalled).toBeUndefined();
+      expect(matching(view, "Recent task")?.textContent).toContain("Task · In progress");
+      expect(matching(view, "Recent task")?.textContent).not.toContain("Not running");
+      expect(matching(view, "Edge task")?.textContent).toContain("Task · In progress");
+      expect(matching(view, "Edge task")?.textContent).not.toContain("Not running");
+      expect(matching(view, "Edge task")?.dataset.threadStalled).toBeUndefined();
+      expect(matching(view, "Stale task")?.textContent).toContain("Task · Not running · 2h ago");
+      expect(matching(view, "Stale task")?.dataset.threadStalled).toBe("true");
+      expect(matching(view, "Failed task")?.textContent).toContain("Run failed");
+      expect(view.getByRole("button", { name: "Not running 2" })).toBeTruthy();
+
+      // 9m59s is still inside the grace period; the next 30s tick crosses 10m
+      // and the shared ticker refreshes the row without a reload.
+      vi.advanceTimersByTime(30_000);
+      flush();
+      expect(matching(view, "Edge task")?.textContent).toContain("Task · Not running · 10m ago");
+      expect(matching(view, "Edge task")?.getAttribute("aria-label")).toContain("Not running");
+      expect(matching(view, "Edge task")?.dataset.threadStalled).toBe("true");
+      expect(view.getByRole("button", { name: "Not running 3" })).toBeTruthy();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
   });
 
   it("shows the waiting shortcut only when there is a request for me and no filter is active", () => {

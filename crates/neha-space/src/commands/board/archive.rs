@@ -58,10 +58,11 @@ fn thread_archive_permission(
         .container_role(chat, account)
         .is_some_and(|role| role.includes(GroupRole::Post) || role.includes(GroupRole::Manage));
     if archived {
-        let allowed = match bound_task {
-            Some(task) => task.owner == account || may_manage,
-            None => matches!(thread.author, Author::User(id) if id == account) || may_manage,
+        let owner_or_author = match bound_task {
+            Some(task) => task.owner == account,
+            None => matches!(thread.author, Author::User(id) if id == account),
         };
+        let allowed = may_manage || (may_post && owner_or_author);
         if !allowed {
             return Err(ApiError::forbidden(
                 "only the Task owner, the Thread initiator, or a manager archives it",

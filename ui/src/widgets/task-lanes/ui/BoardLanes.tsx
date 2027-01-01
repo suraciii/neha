@@ -47,6 +47,7 @@ import {
   shouldYieldToNativeContextMenu,
   useReducedMotion,
 } from "@/shared/lib/interaction";
+import { compareSeq } from "@/shared/lib/primitives";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -71,6 +72,9 @@ export interface BoardTaskSource {
 }
 
 interface BoardTaskLanesProps {
+  // A container identity: when the reader switches Boards or Groups, the
+  // archived/done views reset instead of staying open over a fresh list.
+  containerKey?: string;
   // Every Task the Board can read. Dependency names resolve from this list
   // before the filter hides a lane, so one card never changes another's reason.
   tasks: TaskView[];
@@ -534,6 +538,16 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     frame = 0;
     jumpMenu = undefined;
   });
+
+  createEffect(
+    () => props.containerKey,
+    (key, previous) => {
+      if (previous === undefined || key === previous) return;
+      setShowArchived(false);
+      setDoneExpanded(false);
+      setConfirmArchiveCompleted(false);
+    },
+  );
 
   onSettled(() => {
     if (!root) return;
@@ -1098,7 +1112,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
 
   function doneOrdered(items: TaskView[]): TaskView[] {
     return [...items].sort((left, right) =>
-      String(right.changed_seq ?? "").localeCompare(String(left.changed_seq ?? "")),
+      compareSeq(String(right.changed_seq ?? ""), String(left.changed_seq ?? "")),
     );
   }
 

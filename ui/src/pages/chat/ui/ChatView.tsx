@@ -955,6 +955,7 @@ export default function ChatView(props: ChatViewProps) {
       // may not carry, so the Thread list reads again for it.
       backgroundKey,
       runsKey,
+      ports.workspace.taskEvents(),
     ].join("\0");
   });
   createEffect(groupThreadsKey, (key) => {
@@ -1005,6 +1006,9 @@ export default function ChatView(props: ChatViewProps) {
   const taskTitles = (): Record<string, string> => {
     const titles: Record<string, string> = {};
     for (const summary of summaries()) {
+      if (summary.thread.preview) titles[summary.thread.id] = summary.thread.preview;
+    }
+    for (const summary of archivedThreads()) {
       if (summary.thread.preview) titles[summary.thread.id] = summary.thread.preview;
     }
     for (const message of ports.session.messages()) {
@@ -1180,6 +1184,29 @@ export default function ChatView(props: ChatViewProps) {
   const openedThread = () => {
     return ports.team.group() && threadId() !== null ? threadId() : null;
   };
+  // A deep-linked archived Thread is absent from the active summaries; load
+  // the archived Thread and Task lists once so ThreadView knows its archive
+  // state instead of rendering a stale active Thread.
+  createEffect(
+    () => {
+      const group = ports.team.group();
+      const thread = openedThread();
+      if (!group || thread === null) return null;
+      const threadsView = threadView();
+      if (!threadsView.loaded) return null;
+      if (threadsView.threads.some((summary) => summary.thread.id === thread)) return null;
+      return group.id;
+    },
+    (groupId) => {
+      if (groupId === null) return;
+      if (!untrack(archivedThreadsLoaded) && !untrack(archivedThreadsLoading)) {
+        void loadArchivedThreads(groupId);
+      }
+      if (!untrack(archivedTasksLoaded) && !untrack(archivedTasksLoading)) {
+        void loadArchivedTasks(groupId);
+      }
+    },
+  );
   // A one-time request from the roster's write entry focuses the real editor
   // once it is mounted, then clears so it can never fire again later.
   createEffect(
@@ -2642,6 +2669,7 @@ export default function ChatView(props: ChatViewProps) {
                     <div class="chat__group-board-lanes">
                       <BoardTaskLanes
                         groupReading
+                        containerKey={group().id}
                         tasks={tasks()}
                         archivedTasks={archivedTasks()}
                         archivedTasksLoaded={archivedTasksLoaded()}
@@ -2654,7 +2682,11 @@ export default function ChatView(props: ChatViewProps) {
                           });
                           refreshGroupTasks(group().id);
                         }}
-                        onCreateTask={() => setTaskForm({ mode: "create" })}
+                        onCreateTask={
+                          canPostGroup(group(), ports.workspace.account())
+                            ? () => setTaskForm({ mode: "create" })
+                            : undefined
+                        }
                         titles={taskTitles()}
                         bots={ports.team.bots() ?? []}
                         deletedBots={group().deleted_bots}

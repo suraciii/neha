@@ -628,6 +628,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
       const lastActivity = summary.thread.latest?.at ?? summary.thread.last_activity;
       return isLiveInfoNotRunning(current, { activity: "idle", lastActivity }, now());
     };
+    const stalledTaskPill = () => trailing()?.kind === "task" && taskStalled();
     const taskText = () => {
       const current = task();
       if (current === null) return "";
@@ -866,6 +867,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
           data-thread-id={id()}
           data-thread-unread={unread() ? "true" : undefined}
           data-thread-status={summary.status}
+          data-thread-stalled={stalledTaskPill() ? "true" : undefined}
           aria-current={selected() ? "true" : undefined}
           aria-label={
             groupPhone() ? mobileAccessibleRowLabel(summary) : accessibleRowLabel(summary)

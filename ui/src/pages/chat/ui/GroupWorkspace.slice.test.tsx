@@ -301,7 +301,7 @@ async function mountGroupWorkspace(options: WorkspaceSliceOptions = {}) {
     } as unknown as RecordEvent);
   };
 
-  return { view, space, fake, runtime, chatState, emit };
+  return { view, space, fake, runtime, chatState, emit, setTaskEvents };
 }
 
 function mainComposerInput(container: HTMLElement): HTMLTextAreaElement {
@@ -316,6 +316,16 @@ function mainComposerForm(container: HTMLElement): HTMLFormElement {
 }
 
 describe("Group workspace messaging, mentions, files, handoffs, and composer slices", () => {
+  it("reloads active Group Thread summaries when taskEvents advances", async () => {
+    const { space, setTaskEvents } = await mountGroupWorkspace();
+    const threadReads = () => space.asked.filter((name) => name === "group_threads_list").length;
+    const before = threadReads();
+    flush(() => setTaskEvents((count) => count + 1));
+    await waitFor(() => expect(threadReads()).toBeGreaterThan(before));
+    await drain();
+    expect(threadReads()).toBe(before + 1);
+  });
+
   it("sends resolved all-Bots addresses and carries every queued Run", async () => {
     const { view, space } = await mountGroupWorkspace();
     const input = mainComposerInput(view.container);
