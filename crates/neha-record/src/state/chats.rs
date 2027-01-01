@@ -609,13 +609,20 @@ pub fn searchable_message_text(message: &MessageView) -> std::borrow::Cow<'_, st
 
 /// Renders one Message (text, any `view` or `widget` Card, and its File lines)
 /// as the Model reads it on later turns.
+///
+/// A `view` Card replays as one quoted single-line reference rather than an
+/// expanded `[Card]` label:value block, so history never looks like a template
+/// for hand-written Card prose. It falls back to the plain-text rendering when
+/// no summary is available.
 #[must_use]
 pub fn format_message_for_model<'a>(
     message: &MessageView,
     files: impl IntoIterator<Item = &'a FileView>,
 ) -> String {
     let base = format_message_text(&message.text, files);
-    let card_block = if let Some(card_text) = view_card_plain_text(message.card.as_ref()) {
+    let card_block = if let Some(summary) = view_card_summary(message.card.as_ref()) {
+        format!("[Card: {summary:?}]")
+    } else if let Some(card_text) = view_card_plain_text(message.card.as_ref()) {
         format!("[Card]\n{card_text}")
     } else if let Some(widget_line) = widget_card_model_line(message.card.as_ref()) {
         widget_line
@@ -714,9 +721,10 @@ mod tests {
         };
 
         let model_text = format_message_for_model(&message, std::iter::empty());
-        assert_eq!(
-            model_text,
-            "[Card]\nRelease Checklist\nv2.4\n- Tests: Green"
+        assert_eq!(model_text, "[Card: \"Release Checklist — v2.4\"]");
+        assert!(
+            !model_text.contains("- Tests: Green") && !model_text.contains('\n'),
+            "a view Card replays as one quoted line without expanded label:value rows: {model_text}"
         );
 
         let mut cold = ColdStore::complete();
