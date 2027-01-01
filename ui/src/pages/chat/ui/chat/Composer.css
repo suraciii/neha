@@ -1663,6 +1663,8 @@
       --a5-input-row: 2;
       --a5-tools-row: 2;
       --a5-model-row: 3;
+      display: grid;
+      row-gap: var(--gap-detail);
       align-items: center;
       border-radius: var(--r-sheet);
     }
@@ -1671,8 +1673,8 @@
       --a5-quote-row: 1;
       --a5-attach-row: 2;
       --a5-input-row: 3;
-      --a5-tools-row: 4;
-      --a5-model-row: 5;
+      --a5-tools-row: 3;
+      --a5-model-row: 4;
     }
 
     .composer.composer--a5.composer--split.composer--quoting .composer__pill,

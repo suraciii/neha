@@ -330,12 +330,18 @@ describe("A5 phone floating chrome", () => {
     );
     expect(declarations(composerCss, quotePill, "--a5-input-row", phoneMedia)).toContain("2");
     expect(declarations(composerCss, quotePill, "--a5-tools-row", phoneMedia)).toContain("2");
+    const attachPill = ".composer.composer--a5.composer--has-attachments .composer__pill";
+    expect(declarations(composerCss, attachPill, "display", phoneMedia)).toContain("grid");
+    expect(declarations(composerCss, attachPill, "row-gap", phoneMedia)).toContain(
+      "var(--gap-detail)",
+    );
     const bothPill =
       ".composer.composer--a5.composer--quoting.composer--has-attachments .composer__pill";
     expect(declarations(composerCss, bothPill, "--a5-quote-row", phoneMedia)).toContain("1");
     expect(declarations(composerCss, bothPill, "--a5-attach-row", phoneMedia)).toContain("2");
     expect(declarations(composerCss, bothPill, "--a5-input-row", phoneMedia)).toContain("3");
-    expect(declarations(composerCss, bothPill, "--a5-tools-row", phoneMedia)).toContain("4");
+    expect(declarations(composerCss, bothPill, "--a5-tools-row", phoneMedia)).toContain("3");
+    expect(declarations(composerCss, bothPill, "--a5-model-row", phoneMedia)).toContain("4");
     const measuringPill =
       ".composer.composer--a5.composer--measuring .composer__pill.composer__pill[data-drop]";
     expect(declarations(composerCss, measuringPill, "display", phoneMedia)).toContain("grid");
