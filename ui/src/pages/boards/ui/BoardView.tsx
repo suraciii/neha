@@ -43,6 +43,7 @@ import {
   type TaskOpenOrigin,
   type TaskPermissions,
   taskBotOwner,
+  taskDisplayTitle,
   taskFilterActive,
   taskFilterCount,
   taskMatchesFilter,
@@ -308,8 +309,7 @@ export default function BoardView(props: BoardViewProps) {
   // A Task's name is its Thread preview. Until that preview is readable, the
   // Thread keeps a neutral title instead of exposing the internal Task ID.
   function boardTaskTitle(task: TaskView): string {
-    const preview = titles()[task.root_message] ?? titles()[task.thread];
-    return preview !== undefined && preview.trim() !== "" ? preview : t("boards.task.untitled");
+    return taskDisplayTitle(task, titles(), t("boards.task.untitled"));
   }
 
   function commitBoardSnapshot(): void {

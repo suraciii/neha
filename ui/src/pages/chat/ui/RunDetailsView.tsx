@@ -30,14 +30,9 @@ import { locale, t } from "@/shared/i18n";
 import { computerNameOf } from "@/shared/lib/computers";
 import {
   budgetFailureCopy,
-  failureCodeOf,
-  failureKey,
-  failureLooksLikeLostComputer,
   failureLooksLikeModel,
-  failureLooksLikeQueueExhausted,
   failureLooksLikeWakeTimeout,
-  quotaFailureKey,
-  quotaFailureOf,
+  localizedFailureCopy,
 } from "@/shared/lib/errors";
 import {
   byteSize,
@@ -744,9 +739,6 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   const canLoadLater = () =>
     steps().length > 0 && (trace()?.has_later === true || laterActionCursor() !== undefined);
   const localizedRunError = (raw: string): string => {
-    if (failureLooksLikeQueueExhausted(raw)) {
-      return t("chat.activity.queueExhausted");
-    }
     if (failureLooksLikeWakeTimeout(raw)) {
       let failedComputer: { id: string; name: string } | null = null;
       const allSteps = steps();
@@ -765,21 +757,15 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
         ? t("chat.activity.wakeTimeoutNamed", { computer: target.name })
         : t("chat.activity.wakeTimeout");
     }
-    if (failureLooksLikeLostComputer(raw)) {
-      return t("chat.activity.lostComputer");
-    }
-    const quota = quotaFailureOf(undefined, raw);
-    if (quota !== null) {
-      return t(quotaFailureKey(quota, props.viewerIsAdmin === true));
-    }
-    const code = failureCodeOf(undefined, raw);
-    if (code === "budget_exceeded") {
-      const copy = budgetFailureCopy(raw, locale(), {
+    const copy = localizedFailureCopy(raw, undefined, locale(), props.viewerIsAdmin === true);
+    if (copy === null) return raw;
+    if (copy.key.startsWith("chat.failure.budget_exceeded")) {
+      const budget = budgetFailureCopy(raw, locale(), {
         subagent: run()?.origin === "subagent",
       });
-      return t(copy.key, copy.params);
+      return t(budget.key, budget.params);
     }
-    return code === null ? raw : t(failureKey(code));
+    return t(copy.key, copy.params);
   };
   const emptyStepsMessage = (): string => {
     const count = trace()?.step_count ?? 0;

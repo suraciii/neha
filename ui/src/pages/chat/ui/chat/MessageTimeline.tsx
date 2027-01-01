@@ -38,7 +38,7 @@ import {
   type MessageDocumentGroup,
 } from "@/shared/lib/chat";
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
-import { failureCodeOf } from "@/shared/lib/errors";
+import { localizedFailureCopy } from "@/shared/lib/errors";
 import {
   type AudioPlaybackController,
   attachLongPress,
@@ -94,6 +94,7 @@ import {
   type DmInteractionController,
   HOLD_SCROLL_DISTANCE_PX,
 } from "./dmInteraction";
+import { repeatedTransientFailureAt } from "./failureConvergence";
 import { groupDocumentMessages } from "./fileGroups";
 import type { GroupAvatar } from "./GroupThreadRootBar";
 import type { ChatIdentity } from "./identity";
@@ -1605,8 +1606,35 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             message.author.kind === "bot" &&
             (message.run === runId || message.run_summary?.run === runId) &&
             message.text !== activity().error &&
-            failureCodeOf(undefined, message.text) === null,
+            localizedFailureCopy(message.text, undefined, locale()) === null,
         );
+    const runReply = (runId: string) => {
+      const rows = props.timeline.rows();
+      for (let index = rows.length - 1; index >= 0; index -= 1) {
+        const message = rows[index]?.message;
+        if (
+          message?.author.kind === "bot" &&
+          (message.run === runId || message.run_summary?.run === runId)
+        ) {
+          return { message, index };
+        }
+      }
+      return null;
+    };
+    const repeatedFailure = () => {
+      const reply = runReply(run());
+      if (reply === null) return false;
+      const account = chat.workspace.account();
+      return repeatedTransientFailureAt(
+        reply.message,
+        activityIndex().get(run()),
+        props.timeline.rows(),
+        reply.index,
+        activityIndex(),
+        locale(),
+        account.role === "owner" || account.role === "admin",
+      );
+    };
     return (
       <ActivityCard
         activity={activity()}
@@ -1646,6 +1674,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         failed={!stopped && props.status.failed()}
         stopped={stopped}
         hasReply={hasReply(run())}
+        repeatedFailure={!stopped && props.status.failed() && repeatedFailure()}
         showBot={!!chat.team.group()}
         jobline={jobline}
         voiceJobline={voiceJobline()}
@@ -1665,6 +1694,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             ? () => props.actions.onSend(t("chat.activity.continuePrompt"), [])
             : !chat.chrome.retiring() &&
                 chat.team.group() &&
+                props.view.thread === undefined &&
                 !props.actions.onOpenThread &&
                 canPostGroup(chat.team.group(), chat.workspace.account()) &&
                 !props.status.questionWaiting() &&

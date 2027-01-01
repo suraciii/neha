@@ -157,6 +157,7 @@ interface RenderOptions {
   stopped?: boolean;
   paused?: boolean | (() => boolean);
   hasReply?: boolean;
+  repeatedFailure?: boolean;
   showBot?: boolean;
   jobline?: boolean;
   voiceJobline?: boolean;
@@ -198,6 +199,7 @@ function renderCard(activityValue: RunActivity, options: RenderOptions = {}) {
       stopped={options.stopped ?? false}
       paused={typeof options.paused === "function" ? options.paused() : options.paused}
       hasReply={options.hasReply}
+      repeatedFailure={options.repeatedFailure}
       showBot={options.showBot}
       jobline={options.jobline}
       voiceJobline={options.voiceJobline}
@@ -2701,7 +2703,7 @@ describe("ActivityCard failure codes", () => {
       t("chat.activity.reason", { reason: t("chat.failure.truncated.partial") }),
     );
     expect(t("chat.failure.truncated.partial")).toBe(
-      "回复达到当前模型的单次输出上限，以上为已生成的部分内容；你可以发送「继续」接着生成，或分批处理。",
+      "内容较长，先发到这里；点「接着写」补完后面的内容。",
     );
   });
 
@@ -2714,6 +2716,22 @@ describe("ActivityCard failure codes", () => {
     expect(view.container.querySelector(".activity__reason")?.textContent).toBe(
       t("chat.activity.reason", { reason: t("chat.failure.truncated") }),
     );
+  });
+
+  it("converges a repeated transient failure to the gentle copy and Retry label", () => {
+    useLocale("zh-CN");
+    const onContinue = vi.fn();
+    const { view } = renderCard(
+      activity({ error: "The Model returned an empty reply.", errorCode: "empty_reply" }),
+      { failed: true, expanded: true, onContinue, repeatedFailure: true },
+    );
+    expect(within(view.container).getByRole("alert").textContent).toBe(
+      t("chat.activity.reason", { reason: t("chat.failure.repeated") }),
+    );
+    const retry = view.getByRole("button", { name: t("chat.failure.retry") });
+    flush(() => fireEvent.click(retry));
+    expect(onContinue).toHaveBeenCalledTimes(1);
+    expect(view.queryByRole("button", { name: t("chat.activity.continue") })).toBeNull();
   });
 
   it("explains exhausted Deployment credit to an Owner without sending them to a Space Admin", () => {
@@ -2828,7 +2846,7 @@ describe("ActivityCard failure codes", () => {
       }),
       { failed: true, expanded: true, onContinue },
     );
-    const button = view.getByRole("button", { name: "继续" }) as HTMLButtonElement;
+    const button = view.getByRole("button", { name: "接着写" }) as HTMLButtonElement;
     flush(() => fireEvent.click(button));
     expect(button.disabled).toBe(true);
     // A second rapid click while the first continue send is in flight is ignored.
@@ -2852,7 +2870,7 @@ describe("ActivityCard failure codes", () => {
         thisComputerId: "p1",
       },
     );
-    expect(offline.view.queryByRole("button", { name: "继续" })).toBeNull();
+    expect(offline.view.queryByRole("button", { name: "接着写" })).toBeNull();
   });
 });
 

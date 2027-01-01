@@ -2548,6 +2548,40 @@ describe("ThreadView phone layout", () => {
     expect(bar.querySelector("use[href='/sprite.svg#i-chevron-up']")).toBeTruthy();
   });
 
+  it("localizes a failure preview in the phone origin bar and the desktop Thread title", async () => {
+    flush(() => setLocale("zh-CN"));
+    const failureRoot: Message = {
+      ...root,
+      text: "I could not answer: the Provider cut the reply at its output limit",
+    };
+    const phone = threadView({ mobile: true, messages: [failureRoot, reply] });
+    const bar = await waitFor(() => {
+      const found = phone.container.querySelector<HTMLElement>('section[data-thread-root="true"]');
+      if (!found) throw new Error("no phone Thread origin bar");
+      return found;
+    });
+    expect(bar.textContent).toContain(t("chat.failure.truncated"));
+    expect(bar.textContent).not.toContain("Provider cut");
+    expect(bar.textContent).not.toContain("I could not answer");
+    phone.unmount();
+
+    const failureSummary = summary("t1");
+    failureSummary.thread.preview = "The Model returned an empty reply.";
+    const desktop = threadView({ messages: [root, reply], summaries: [failureSummary] });
+    await waitFor(() =>
+      expect(desktop.container.querySelector("h2")?.textContent).toBe(
+        t("chat.failure.empty_reply"),
+      ),
+    );
+    expect(desktop.container.textContent).not.toContain("The Model returned an empty reply.");
+    desktop.unmount();
+
+    const normal = threadView({ messages: [root, reply] });
+    await waitFor(() =>
+      expect(normal.container.querySelector("h2")?.textContent).toBe("Research this"),
+    );
+  });
+
   it("chips a verified Bot mention in the folded origin bar", async () => {
     const mentionRoot: Message = { ...root, text: "Ask @Scout to verify", mentions: ["b1"] };
     const view = threadView({ mobile: true, messages: [mentionRoot, reply] });

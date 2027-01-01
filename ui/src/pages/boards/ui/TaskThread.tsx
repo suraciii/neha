@@ -55,7 +55,7 @@ import {
   type QueueHintKind,
   queueHintKind,
 } from "@/shared/lib/computers";
-import { type TaskSourceKind, taskExecutor } from "@/shared/lib/domain";
+import { type TaskSourceKind, taskDisplayTitle, taskExecutor } from "@/shared/lib/domain";
 import {
   failureLooksLikeLostComputer,
   failureLooksLikeQueueExhausted,
@@ -809,10 +809,7 @@ export default function TaskThread(props: TaskThreadProps) {
   });
 
   function taskLabel(task: TaskView): string {
-    const explicit = task.title?.trim();
-    if (explicit) return explicit;
-    const preview = props.titles[task.root_message] ?? props.titles[task.thread];
-    return preview !== undefined && preview.trim() !== "" ? preview : t("boards.task.untitled");
+    return taskDisplayTitle(task, props.titles, t("boards.task.untitled"));
   }
 
   function authorName(message: Message): string {

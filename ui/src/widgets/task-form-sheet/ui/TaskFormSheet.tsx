@@ -10,7 +10,7 @@ import type {
   TaskView,
   ThreadSummary,
 } from "@/shared/api";
-import { type MessageKey, t } from "@/shared/i18n";
+import { locale, type MessageKey, t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
 import {
   assignableBoardBots,
@@ -22,7 +22,7 @@ import {
   taskResultId,
   taskTags,
 } from "@/shared/lib/domain";
-import { messageFor } from "@/shared/lib/errors";
+import { localizedFailureCopy, messageFor } from "@/shared/lib/errors";
 import { plainPreview } from "@/shared/lib/format";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -330,8 +330,12 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
   function titleOf(task: TaskView, titles: Record<string, string> | undefined): string {
     return taskDisplayTitle(task, titles, t("boards.task.untitled"));
   }
-  const rootText = () =>
-    props.task ? titleOf(props.task, props.titles) : (props.rootMessage?.text ?? "");
+  const rootText = () => {
+    if (props.task) return titleOf(props.task, props.titles);
+    const raw = props.rootMessage?.text ?? "";
+    const copy = localizedFailureCopy(raw, undefined, locale());
+    return copy === null ? raw : t(copy.key, copy.params);
+  };
   const title = () =>
     props.mode === "create"
       ? t("task.create.title")

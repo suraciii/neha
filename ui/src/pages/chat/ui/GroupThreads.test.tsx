@@ -10,7 +10,7 @@ import type {
   UnreadThreadSummary,
   User,
 } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import { stubMatchMedia } from "@/test/browserEnv";
 import GroupThreads, { type DirectoryFilter } from "./GroupThreads";
 
@@ -974,5 +974,40 @@ describe("Group Thread directory", () => {
     expect(request.getAttribute("aria-label")).toContain("话题");
     expect(request.getAttribute("aria-label")).not.toContain("服务刚刚重启");
     expect(request.getAttribute("aria-label")).not.toContain("I could not continue");
+  });
+
+  it("localizes truncated and empty-reply latest previews without leaking English", () => {
+    setLocale("zh-CN");
+    const truncated = "I could not answer: the Provider cut the reply at its output limit";
+    const empty = "The Model returned an empty reply.";
+    const view = directory({
+      threads: [
+        summary("t-trunc", "Topic root", "u2", "idle", {
+          latest: { author: { kind: "bot", id: "b1" }, preview: truncated },
+        }),
+        summary("t-empty", "Another root", "u2", "idle", {
+          latest: { author: { kind: "bot", id: "b1" }, preview: empty },
+        }),
+        summary("t-normal", "Normal root", "u2", "idle", {
+          latest: { author: { kind: "user", id: "u2" }, preview: "Normal latest reply" },
+        }),
+      ],
+    });
+    const rows = rowButtons(view);
+    const truncRow = rows.find((row) => row.dataset.threadId === "t-trunc")!;
+    expect(truncRow.textContent).toContain(t("chat.failure.truncated"));
+    expect(truncRow.textContent).not.toContain("Provider cut");
+    expect(truncRow.textContent).not.toContain("I could not answer");
+    expect(truncRow.getAttribute("aria-label")).toContain(t("chat.failure.truncated"));
+    expect(truncRow.getAttribute("aria-label")).not.toContain("Provider cut");
+
+    const emptyRow = rows.find((row) => row.dataset.threadId === "t-empty")!;
+    expect(emptyRow.textContent).toContain(t("chat.failure.empty_reply"));
+    expect(emptyRow.textContent).not.toContain(empty);
+    expect(emptyRow.getAttribute("aria-label")).toContain(t("chat.failure.empty_reply"));
+    expect(emptyRow.getAttribute("aria-label")).not.toContain(empty);
+
+    const normalRow = rows.find((row) => row.dataset.threadId === "t-normal")!;
+    expect(normalRow.textContent).toContain("Normal latest reply");
   });
 });

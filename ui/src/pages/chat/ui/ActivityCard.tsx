@@ -35,17 +35,13 @@ import {
   queueHintKind,
 } from "@/shared/lib/computers";
 import {
-  budgetFailureCopy,
   failedActionComputer,
-  failureCodeOf,
-  failureKey,
-  failureLooksLikeLostComputer,
   failureLooksLikeModel,
   failureLooksLikeOfflineComputer,
   failureLooksLikeQueueExhausted,
   failureLooksLikeWakeTimeout,
+  localizedFailureCopy,
   offlineFailureBelongsToComputer,
-  quotaFailureKey,
   quotaFailureOf,
   quotaFailureOffersSupport,
   quotaSupportLabelKey,
@@ -95,6 +91,9 @@ export interface ActivityCardProps {
   // The Run's final Bot reply is in the stream. A truncated reply keeps its
   // generated portion as that Message, so the failure can point above it.
   hasReply?: boolean;
+  // The previous transient failure from this Bot is still the latest word in
+  // the stream, so the failure converges to the gentle repeated copy and Retry.
+  repeatedFailure?: boolean;
   // A Group holds several Bots' Runs, so each activity row names its own Bot.
   showBot?: boolean;
   // The single Chat's live jobline: the leading mark is the work's state, and
@@ -673,11 +672,11 @@ export default function ActivityCard(props: ActivityCardProps) {
   const reason = () => {
     const why = failure();
     if (!why) return null;
+    if (props.repeatedFailure === true) {
+      return t("chat.failure.repeated");
+    }
     if (isOfflineComputerFailure()) {
       return t("chat.computerOfflineReason");
-    }
-    if (failureLooksLikeQueueExhausted(why)) {
-      return t("chat.activity.queueExhausted");
     }
     if (failureLooksLikeWakeTimeout(why)) {
       const failedComputer = failedActionComputer(props.activity);
@@ -689,21 +688,17 @@ export default function ActivityCard(props: ActivityCardProps) {
         ? t("chat.activity.wakeTimeoutNamed", { computer: name })
         : t("chat.activity.wakeTimeout");
     }
-    if (failureLooksLikeLostComputer(why)) {
-      return t("chat.activity.lostComputer");
+    const copy = localizedFailureCopy(
+      why,
+      props.activity.errorCode,
+      locale(),
+      props.viewerIsAdmin === true,
+    );
+    if (copy === null) return why;
+    if (copy.key === "chat.failure.truncated" && props.hasReply) {
+      return t("chat.failure.truncated.partial");
     }
-    const quota = quotaFailureOf(props.activity.errorCode, why);
-    if (quota !== null) {
-      return t(quotaFailureKey(quota, props.viewerIsAdmin === true));
-    }
-    const code = failureCodeOf(props.activity.errorCode, why);
-    if (code === null) return why;
-    if (code === "truncated" && props.hasReply) return t("chat.failure.truncated.partial");
-    if (code === "budget_exceeded") {
-      const copy = budgetFailureCopy(why, locale());
-      return t(copy.key, copy.params);
-    }
-    return t(failureKey(code));
+    return t(copy.key, copy.params);
   };
   const quotaSupport = () => {
     const why = failure();
@@ -1492,7 +1487,9 @@ export default function ActivityCard(props: ActivityCardProps) {
               disabled={continuing() || props.continueDisabled === true}
               onClick={handleContinue}
             >
-              {t("chat.activity.continue")}
+              {props.repeatedFailure === true
+                ? t("chat.failure.retry")
+                : t("chat.activity.continue")}
             </Button>
           </Show>
           <Show when={props.failed && needsModelsSettings() && props.onOpenSettingsModels}>

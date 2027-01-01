@@ -44,7 +44,7 @@ import {
   groupWaitingForMe,
   projectAttentionGroups,
 } from "@/shared/lib/domain";
-import { budgetFailureCopy, failureCodeOf, failureKey } from "@/shared/lib/errors";
+import { localizedFailureCopy } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import {
   type BotModelReadiness,
@@ -569,13 +569,8 @@ export default function Roster(props: RosterPorts) {
     const recorded = props.data.previews()[chat.id];
     if (recorded && "text" in recorded) {
       if (recorded.text) {
-        const code = failureCodeOf(undefined, recorded.text);
-        if (code === "budget_exceeded") {
-          const copy = budgetFailureCopy(recorded.text, locale());
-          return plainPreview(t(copy.key, copy.params));
-        }
-        if (code !== null) return plainPreview(t(failureKey(code)));
-        return plainPreview(recorded.text);
+        const copy = localizedFailureCopy(recorded.text, undefined, locale());
+        return plainPreview(copy === null ? recorded.text : t(copy.key, copy.params));
       }
       if (recorded.card) return t("roster.app");
       return recorded.file ? t("roster.file") : t("roster.startChat", { name: bot.name });

@@ -45,7 +45,7 @@ import {
   taskExecutor,
   taskPermissions,
 } from "@/shared/lib/domain";
-import { isAccessLost, messageFor } from "@/shared/lib/errors";
+import { isAccessLost, localizedFailureCopy, messageFor } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { createMediaQuery, createNowTicker } from "@/shared/lib/interaction";
 import { type HistoryNavOrigin, readHistoryNavOrigin } from "@/shared/lib/navigation";
@@ -552,7 +552,8 @@ export default function ThreadView(props: ThreadViewProps) {
     if (explicit) return explicit;
     const preview = summary()?.thread.preview?.trim();
     if (preview) {
-      const cleaned = stripLeadingMentions(preview);
+      const copy = localizedFailureCopy(preview, undefined, locale());
+      const cleaned = stripLeadingMentions(copy === null ? preview : t(copy.key, copy.params));
       if (cleaned !== "") return cleaned;
     }
     const root = messages().find((message) => message.id === props.thread);
@@ -987,7 +988,11 @@ export default function ThreadView(props: ThreadViewProps) {
       return file !== undefined && isSafeRasterImage(file.media_type);
     });
   };
-  const rootPreview = () => plainPreview(threadRootMessage()?.text ?? "");
+  const rootPreview = () => {
+    const raw = threadRootMessage()?.text ?? "";
+    const copy = localizedFailureCopy(raw, undefined, locale());
+    return plainPreview(copy === null ? raw : t(copy.key, copy.params));
+  };
   const rootMentionBots = (root: Message) =>
     (root.mentions ?? []).flatMap((id) => {
       const bot = identity.botOf(id);

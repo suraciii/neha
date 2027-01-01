@@ -446,8 +446,12 @@ export default function TaskDialog(props: TaskDialogProps) {
     const known = tasks().find(
       (entry) => entry.task === target.task && entry.group === target.container,
     );
-    const preview = list[known?.root_message ?? target.thread] ?? list[target.thread];
-    if (preview !== undefined && preview.trim() !== "") return preview;
+    const preview = taskDisplayTitle(
+      { root_message: known?.root_message ?? target.thread, thread: target.thread },
+      list,
+      "",
+    );
+    if (preview !== "") return preview;
     if (taskTargetKey(target) === taskTargetKey(props.target)) {
       const initial = props.initialTitle?.trim();
       if (initial !== undefined && initial !== "") return initial;

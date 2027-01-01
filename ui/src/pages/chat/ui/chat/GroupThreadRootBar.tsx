@@ -7,8 +7,9 @@ import type {
   ThreadSummary,
   UnreadThreadSummary,
 } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { locale, t } from "@/shared/i18n";
 import { WAITING_KIND_KEYS } from "@/shared/lib/domain";
+import { localizedFailureCopy } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import Avatar from "@/shared/ui/Avatar";
 import Icon from "@/shared/ui/Icon";
@@ -80,12 +81,18 @@ export function GroupThreadRootBar(props: GroupThreadRootBarProps) {
   const state = (): "settled" | "running" | "waiting" | "failed" =>
     isWaiting() ? "waiting" : isRunning() ? "running" : isFailed() ? "failed" : "settled";
   const showRow = () => showReplies() || isWaiting() || isRunning() || isFailed();
+  const localizedPreview = (raw: string) => {
+    const copy = localizedFailureCopy(raw, undefined, locale());
+    return copy === null ? raw : t(copy.key, copy.params);
+  };
   const waitingPrompt = () => {
     if (!isWaiting()) return null;
     const entry = waiting();
     return (
-      (entry?.prompt || plainPreview(summary()?.thread.latest?.preview ?? "")).trim() ||
-      (entry ? t(WAITING_KIND_KEYS[entry.kind]) : t("group.directory.waiting"))
+      (
+        localizedPreview(entry?.prompt ?? "") ||
+        plainPreview(localizedPreview(summary()?.thread.latest?.preview ?? ""))
+      ).trim() || (entry ? t(WAITING_KIND_KEYS[entry.kind]) : t("group.directory.waiting"))
     );
   };
   const rowCountLabel = () => {
@@ -123,7 +130,8 @@ export function GroupThreadRootBar(props: GroupThreadRootBarProps) {
     if (!current) return "";
     return timeOfDay(current.thread.latest?.at ?? current.thread.last_activity);
   };
-  const preview = () => plainPreview(summary()?.thread.preview ?? props.message.text);
+  const preview = () =>
+    plainPreview(localizedPreview(summary()?.thread.preview ?? props.message.text));
   const rowLabel = () => {
     const openRow = t("group.threads.openRow", { preview: preview() });
     const prompt = waitingPrompt();
