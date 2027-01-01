@@ -51,6 +51,11 @@ export interface ChatGroupWorkspaceOptions {
 const EMPTY_UNREAD_THREADS: UnreadThreadSummary[] = [];
 const EMPTY_WAITING_IDS: ReadonlySet<string> = new Set();
 const EMPTY_WAITING_BY_THREAD: ReadonlyMap<string, ThreadWaiting> = new Map();
+// The Group directory loads one page at a time so a long-lived Group never
+// sends its whole Thread history to a single Chat.
+export const THREAD_DIRECTORY_PAGE_SIZE = 30;
+// The server bounds one `threads` read to this many ids.
+const THREAD_SUMMARY_ID_CHUNK = 200;
 
 // The Group workspace behind the Chat: its Thread summaries and unread state,
 // its Board Tasks and filter, the Threads/Board workbench reads, and the
@@ -75,7 +80,25 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
     threadCache,
   } = options;
 
-  const [summaries, setSummaries] = createSignal<ThreadSummary[]>([]);
+  const [directorySummaries, setDirectorySummaries] = createSignal<ThreadSummary[]>([]);
+  const [referencedSummaries, setReferencedSummaries] = createSignal<
+    ReadonlyMap<string, ThreadSummary>
+  >(new Map());
+  // The directory pages plus the Threads other surfaces named, deduped by
+  // Thread id. The directory's own copy wins while it holds the Thread.
+  const summaries = createMemo<ThreadSummary[]>(() => {
+    const directory = directorySummaries();
+    const referenced = referencedSummaries();
+    if (referenced.size === 0) return directory;
+    const seen = new Set(directory.map((item) => item.thread.id));
+    const merged = [...directory];
+    for (const item of referenced.values()) {
+      if (seen.has(item.thread.id)) continue;
+      seen.add(item.thread.id);
+      merged.push(item);
+    }
+    return merged;
+  });
   // The Group gate. A one-to-one Chat returns before any Thread, approval, or
   // credential read, so mounting it does no Group work and rebuilds nothing.
   const isGroup = () => ports.team.group() != null;
@@ -188,6 +211,8 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
   const [summariesLoaded, setSummariesLoaded] = createSignal(false);
   const [summariesLoading, setSummariesLoading] = createSignal(false);
   const [summariesError, setSummariesError] = createSignal<string | null>(null);
+  const [summariesHasMore, setSummariesHasMore] = createSignal(false);
+  const [summariesLoadingMore, setSummariesLoadingMore] = createSignal(false);
   const [tasks, setTasks] = createSignal<TaskView[]>([]);
   const [tasksError, setTasksError] = createSignal<string | null>(null);
   const [archivedTasks, setArchivedTasks] = createSignal<TaskView[]>([]);
@@ -206,6 +231,17 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
   let appliedSavedGroupViewFor: string | null = null;
   let hydratedGroup: string | null = null;
   let summaryGeneration = 0;
+  // Referenced Threads belong to the Group that named them; a switch drops
+  // both the map and any read still in flight for the previous Group.
+  let referencedGeneration = 0;
+  const referencedInFlight = new Set<string>();
+  let summariesCursor: { seq: string; thread: string } | null = null;
+  // A synchronous guard: a second click can land before the loading signal
+  // renders.
+  let loadingMoreThreads = false;
+  // Whether a first-page read is in flight. A synchronous guard like the one
+  // above, so an older page never races a refresh.
+  let loadingThreads = false;
   // The Group the held Threads belong to, so another Group never inherits them.
   const [summariesGroup, setSummariesGroup] = createSignal<string | null>(null);
   let taskGeneration = 0;
@@ -215,22 +251,44 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
   const [archivedThreadsGroup, setArchivedThreadsGroup] = createSignal<string | null>(null);
   onCleanup(() => {
     summaryGeneration += 1;
+    referencedGeneration += 1;
     taskGeneration += 1;
     archivedTaskGeneration += 1;
     archivedThreadGeneration += 1;
   });
+
+  function resetReferencedSummaries(): void {
+    referencedGeneration += 1;
+    referencedInFlight.clear();
+    setReferencedSummaries(new Map());
+  }
+
+  function cursorOf(list: readonly ThreadSummary[]): { seq: string; thread: string } | null {
+    const last = list.at(-1);
+    if (last === undefined) return null;
+    return { seq: last.thread.last_activity_seq, thread: last.thread.id };
+  }
+
   async function loadThreads(group: string): Promise<ThreadSummary[] | null> {
     const current = ++summaryGeneration;
+    loadingThreads = true;
     if (group !== untrack(summariesGroup)) {
       setSummariesGroup(group);
-      setSummaries([]);
+      setDirectorySummaries([]);
       setSummariesLoaded(false);
       setSummariesError(null);
+      setSummariesHasMore(false);
+      setSummariesLoadingMore(false);
+      loadingMoreThreads = false;
+      summariesCursor = null;
+      resetReferencedSummaries();
       const cached = threadCache?.getGroup(group);
       if (cached?.summariesLoaded) {
-        setSummaries(cached.summaries);
+        setDirectorySummaries(cached.summaries);
         setSummariesLoaded(true);
         setSummariesLoading(false);
+        setSummariesHasMore(cached.summaries.length >= THREAD_DIRECTORY_PAGE_SIZE);
+        summariesCursor = cursorOf(cached.summaries);
         untrack(() => ports.session.onGroupThreadsLoaded()?.(group, cached.summaries));
       }
     }
@@ -238,17 +296,26 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
     // the Threads the reader already sees.
     if (!untrack(summariesLoaded)) setSummariesLoading(true);
     setSummariesError(null);
+    // A first-page refresh supersedes an older page read still in flight.
+    setSummariesLoadingMore(false);
+    loadingMoreThreads = false;
     const token = threadCache?.beginGroupFetch(group, "summaries");
     try {
       const answer = await ports.workspace.commands.command("group_threads_list", {
         group,
+        limit: THREAD_DIRECTORY_PAGE_SIZE,
       });
       if (current !== summaryGeneration) return null;
       const list = Array.isArray(answer) ? answer : [];
-      setSummaries(list);
+      setDirectorySummaries(list);
+      setSummariesHasMore(list.length >= THREAD_DIRECTORY_PAGE_SIZE);
+      summariesCursor = cursorOf(list);
       ports.session.onGroupThreadsLoaded()?.(group, list);
       setSummariesLoaded(true);
       setSummariesLoading(false);
+      setSummariesLoadingMore(false);
+      loadingMoreThreads = false;
+      loadingThreads = false;
       if (token) threadCache?.commitGroup(group, token, { summaries: list });
       return list;
     } catch (reason) {
@@ -258,14 +325,108 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
       }
       if (current !== summaryGeneration) return null;
       if (isAccessLost(reason)) {
-        setSummaries([]);
+        setDirectorySummaries([]);
         setSummariesLoaded(false);
+        setSummariesHasMore(false);
+        summariesCursor = null;
+        resetReferencedSummaries();
       } else if (token) {
         threadCache?.markGroupDirty(group);
       }
       setSummariesError(messageFor(reason));
       setSummariesLoading(false);
+      setSummariesLoadingMore(false);
+      loadingMoreThreads = false;
+      loadingThreads = false;
       return null;
+    }
+  }
+
+  // Reads the next older page of the directory, appending only Threads the
+  // view does not already hold. A refresh or Group switch supersedes it.
+  async function loadMoreThreads(group: string): Promise<void> {
+    if (group !== untrack(summariesGroup)) return;
+    if (loadingMoreThreads || loadingThreads || !untrack(summariesHasMore)) return;
+    const cursor = summariesCursor;
+    if (cursor === null) return;
+    const current = summaryGeneration;
+    loadingMoreThreads = true;
+    setSummariesLoadingMore(true);
+    try {
+      const answer = await ports.workspace.commands.command("group_threads_list", {
+        group,
+        limit: THREAD_DIRECTORY_PAGE_SIZE,
+        before_seq: cursor.seq,
+        before_thread: cursor.thread,
+      });
+      if (current !== summaryGeneration) return;
+      const page = Array.isArray(answer) ? answer : [];
+      setDirectorySummaries((existing) => {
+        const seen = new Set(existing.map((item) => item.thread.id));
+        const next = [...existing];
+        for (const summary of page) {
+          if (seen.has(summary.thread.id)) continue;
+          seen.add(summary.thread.id);
+          next.push(summary);
+        }
+        return next;
+      });
+      const nextCursor = cursorOf(page);
+      if (nextCursor !== null) summariesCursor = nextCursor;
+      setSummariesHasMore(page.length >= THREAD_DIRECTORY_PAGE_SIZE);
+      ports.session.onGroupThreadsLoaded()?.(group, page);
+    } catch {
+      // An older page that cannot be read keeps the rows and cursor already
+      // shown, so the reader can try again.
+    } finally {
+      if (current === summaryGeneration) {
+        loadingMoreThreads = false;
+        setSummariesLoadingMore(false);
+      }
+    }
+  }
+
+  // Reads specific Threads by id for surfaces that name them (tasks, unread,
+  // waiting, drafts, processes, active runs, the "mine" filter). Best-effort:
+  // a failed read leaves the Thread out of the merged list.
+  async function loadThreadSummaries(group: string, ids: readonly string[]): Promise<void> {
+    const currentGroup = untrack(summariesGroup);
+    if (currentGroup !== null && currentGroup !== group) return;
+    const directory = new Set(untrack(directorySummaries).map((item) => item.thread.id));
+    const referenced = untrack(referencedSummaries);
+    const wanted = [...new Set(ids)].filter(
+      (id) => id !== "" && !directory.has(id) && !referenced.has(id) && !referencedInFlight.has(id),
+    );
+    if (wanted.length === 0) return;
+    const generation = referencedGeneration;
+    for (let start = 0; start < wanted.length; start += THREAD_SUMMARY_ID_CHUNK) {
+      if (generation !== referencedGeneration) return;
+      const chunk = wanted.slice(start, start + THREAD_SUMMARY_ID_CHUNK);
+      for (const id of chunk) referencedInFlight.add(id);
+      try {
+        const answer = await ports.workspace.commands.command("group_threads_list", {
+          group,
+          threads: chunk,
+        });
+        if (generation !== referencedGeneration) return;
+        const list = Array.isArray(answer) ? answer : [];
+        if (list.length === 0) continue;
+        setReferencedSummaries((existing) => {
+          const next = new Map(existing);
+          for (const summary of list) {
+            if (summary?.thread?.id !== undefined) next.set(summary.thread.id, summary);
+          }
+          return next;
+        });
+        ports.session.onGroupThreadsLoaded()?.(group, list);
+      } catch {
+        // A failed referenced read leaves its Threads absent; the next read
+        // that names them can try again.
+      } finally {
+        if (generation === referencedGeneration) {
+          for (const id of chunk) referencedInFlight.delete(id);
+        }
+      }
     }
   }
 
@@ -320,10 +481,12 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
     if (!cached) return;
     if (cached.summariesLoaded) {
       setSummariesGroup(group);
-      setSummaries(cached.summaries);
+      setDirectorySummaries(cached.summaries);
       setSummariesLoaded(true);
       setSummariesLoading(false);
       setSummariesError(null);
+      setSummariesHasMore(cached.summaries.length >= THREAD_DIRECTORY_PAGE_SIZE);
+      summariesCursor = cursorOf(cached.summaries);
       ports.session.onGroupThreadsLoaded()?.(group, cached.summaries);
     }
     if (cached.tasksLoaded) {
@@ -503,10 +666,16 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
         archivedTaskGeneration += 1;
         archivedThreadGeneration += 1;
         setSummariesGroup(null);
-        setSummaries([]);
+        setDirectorySummaries([]);
         setSummariesLoaded(false);
         setSummariesLoading(false);
         setSummariesError(null);
+        setSummariesHasMore(false);
+        setSummariesLoadingMore(false);
+        loadingMoreThreads = false;
+        loadingThreads = false;
+        summariesCursor = null;
+        resetReferencedSummaries();
         setTasks([]);
         setArchivedTasksGroup(null);
         setArchivedTasks([]);
@@ -574,6 +743,8 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
     boardFilterOpen,
     loadTasks,
     loadThreads,
+    loadMoreThreads,
+    loadThreadSummaries,
     loadArchivedTasks,
     loadArchivedThreads,
     offscreenHasWaiting,
@@ -587,6 +758,8 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
     setTaskForm,
     setTasksError,
     summaries,
+    summariesHasMore,
+    summariesLoadingMore,
     taskForm,
     tasks,
     tasksError,

@@ -2046,8 +2046,14 @@ describe("Group Board reading surface", () => {
       commands,
     });
     const calls = commands.command as unknown as ReturnType<typeof vi.fn>;
+    // Count directory pages only: the open Runs also name their Threads for
+    // id reads, which are separate from the directory reload.
     const threadListCount = () =>
-      calls.mock.calls.filter(([name]) => name === "group_threads_list").length;
+      calls.mock.calls.filter(
+        ([name, args]) =>
+          name === "group_threads_list" &&
+          (args as { threads?: unknown } | undefined)?.threads === undefined,
+      ).length;
 
     await waitFor(() => expect(threadListCount()).toBe(1));
 
@@ -2533,6 +2539,154 @@ describe("Group Board reading surface", () => {
       group: "g1",
       archived: "only",
     });
+  });
+
+  function directoryThread(id: string, seq: string, preview = `Thread ${id}`): ThreadSummary {
+    return {
+      thread: {
+        id,
+        chat: "g1",
+        author: { kind: "user", id: "u1" },
+        preview,
+        created: "2026-01-01T09:00:00.000Z",
+        created_seq: seq,
+        reply_count: 0,
+        participants: [{ kind: "user", id: "u1" }],
+        last_activity: "2026-01-01T09:00:00.000Z",
+        last_activity_seq: seq,
+      },
+      status: "idle",
+    };
+  }
+
+  it("pages the Thread directory, reads referenced Threads by id, and loads the older page on demand", async () => {
+    const group = testGroup();
+    const firstPage = Array.from({ length: 30 }, (_, index) =>
+      directoryThread(`t${index + 1}`, `${index + 1}`),
+    );
+    const older = directoryThread("t31", "31", "Older thread");
+    const task = boardTask("m-task");
+    const referenced = (id: string) => directoryThread(id, id, `Referenced ${id}`);
+    const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "task_list") return args?.archived === "only" ? [] : [task];
+      if (name === "group_threads_list") {
+        if (args?.archived === "only") return [];
+        if (Array.isArray(args?.threads)) {
+          return (args.threads as string[]).map(referenced);
+        }
+        if (args?.before_seq !== undefined) return [older];
+        return firstPage;
+      }
+      if (name === "conversation_read") return { messages: [], has_more: false };
+      if (name === "background_process_list") return { sessions: [] };
+      if (name === "quota_status") return null;
+      if (name === "group_show") return group;
+      return {};
+    });
+    requestGroupView("g1", "threads");
+    const screen = view({
+      conversationId: "g1",
+      group,
+      messages: [],
+      commands: { command } as unknown as Commands,
+      unreadThreads: {
+        "m-unread": {
+          thread: "m-unread",
+          root_preview: "Unread root",
+          reply_count: 1,
+          read_seq: "1",
+          latest_seq: "2",
+          latest_at: "2026-01-01T09:05:00.000Z",
+          latest_author: { kind: "bot", id: "b1" },
+          latest_preview: "Unread reply",
+          latest_file: false,
+          latest_card: false,
+          has_mention: false,
+        },
+      },
+      threadDrafts: { "m-draft": "Draft reply" },
+    });
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("group_threads_list", { group: "g1", limit: 30 }),
+    );
+    await waitFor(() => {
+      const requested = new Set(
+        command.mock.calls
+          .filter(
+            ([name, args]) =>
+              name === "group_threads_list" &&
+              Array.isArray((args as { threads?: unknown } | undefined)?.threads),
+          )
+          .flatMap(([, args]) => (args as { threads: string[] }).threads),
+      );
+      expect([...requested].sort()).toEqual(["m-draft", "m-task", "m-unread"]);
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('[data-thread-id="m-unread"]')).toBeTruthy(),
+    );
+    const more = await waitFor(() =>
+      screen.getByRole<HTMLButtonElement>("button", { name: "Load earlier threads" }),
+    );
+    flush(() => fireEvent.click(more));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("group_threads_list", {
+        group: "g1",
+        limit: 30,
+        before_seq: "30",
+        before_thread: "t30",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.container.querySelector('[data-thread-id="t31"]')).toBeTruthy(),
+    );
+    expect(screen.queryByRole("button", { name: "Load earlier threads" })).toBeNull();
+  });
+
+  it("reads the whole Group's participated Threads when the mine filter is chosen", async () => {
+    const group = testGroup();
+    const referenced = (id: string) => directoryThread(id, id, `Participated ${id}`);
+    const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "task_list") return [];
+      if (name === "group_threads_list") {
+        if (Array.isArray(args?.threads)) {
+          return (args.threads as string[]).map(referenced);
+        }
+        return [];
+      }
+      if (name === "conversation_read") return { messages: [], has_more: false };
+      if (name === "background_process_list") return { sessions: [] };
+      if (name === "quota_status") return null;
+      if (name === "group_show") return group;
+      return {};
+    });
+    requestGroupView("g1", "threads");
+    const screen = view({
+      conversationId: "g1",
+      group,
+      messages: [],
+      commands: { command } as unknown as Commands,
+      participatedThreadIds: ["p1", "p2"],
+    });
+    const filter = await waitFor(() =>
+      screen.getByRole<HTMLButtonElement>("button", { name: "Filter" }),
+    );
+    flush(() => fireEvent.click(filter));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    const mine = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+      (button) => button.textContent?.includes(t("group.directory.mine")),
+    );
+    if (!mine) throw new Error("no Mine filter option");
+    flush(() => fireEvent.click(mine));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("group_threads_list", {
+        group: "g1",
+        threads: ["p1", "p2"],
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.container.querySelector('[data-thread-id="p1"]')).toBeTruthy(),
+    );
+    expect(screen.container.querySelector('[data-thread-id="p2"]')).toBeTruthy();
   });
 });
 

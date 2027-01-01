@@ -271,6 +271,10 @@ export interface ChatSessionPort {
   ) => Promise<SendOutcome>;
   // Unread relevant Threads inside this Group, keyed by Thread root id.
   unreadThreads: Accessor<Record<string, UnreadThreadSummary> | undefined>;
+  // Threads of this Group the signed-in User authored or replied to, from the
+  // read-state snapshot. Completes the directory's "mine" filter beyond the
+  // loaded page.
+  participatedThreadIds: Accessor<string[] | undefined>;
   // Persisted read cursors by Conversation (`conv`) or Thread (`conv/thread`).
   readSeqs: Accessor<Record<string, string> | undefined>;
   // Cold-start baseline cursor from the Space.

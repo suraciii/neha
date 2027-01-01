@@ -98,6 +98,14 @@ interface GroupThreadsProps {
   loading: boolean;
   error: string | null;
   onRetry: () => void;
+  // Whether older directory pages exist, a read for one is in flight, and the
+  // read itself. The "load earlier" control only appears on the full list.
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
+  // Reports the chosen filter so the parent can complete a filter whose
+  // Threads live beyond the loaded directory page (e.g. "mine").
+  onFilterChange?: (kind: DirectoryFilter) => void;
   onOpen: (thread: string) => void;
   accountId?: string;
   // Draft text by Thread id, from the page's per-Thread composer drafts.
@@ -332,6 +340,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
   createEffect(
     () => filter(),
     (kind) => {
+      props.onFilterChange?.(kind);
       if (kind === "archived") void props.onLoadArchived?.();
     },
   );
@@ -1371,6 +1380,19 @@ export default function GroupThreads(props: GroupThreadsProps) {
           <ul class="group-threads__list">
             <For each={visibleThreads()}>{(summary) => <Row summary={summary} />}</For>
           </ul>
+        </Show>
+        <Show when={filter() === "all" && props.hasMore === true && props.onLoadMore !== undefined}>
+          <div class="group-threads__load-more">
+            <Button
+              variant="quiet"
+              size="sm"
+              disabled={props.loadingMore === true}
+              ariaBusy={props.loadingMore === true}
+              onClick={() => props.onLoadMore?.()}
+            >
+              {props.loadingMore === true ? t("common.working") : t("group.directory.loadMore")}
+            </Button>
+          </div>
         </Show>
       </div>
       <Show when={filterOpen()}>

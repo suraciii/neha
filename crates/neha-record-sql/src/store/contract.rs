@@ -12444,6 +12444,351 @@ async fn background_processes_round_trip_and_cascade_deletes<F: ContractFixture>
     );
 }
 
+/// `background_process_list` reads a bounded window: every running row plus the
+/// newest ended rows inside the caller's filter, and the acting-User predicate
+/// keeps another member's newer ended rows out of a Chat-scoped window.
+async fn background_processes_list_window_bounds_and_scopes<F: ContractFixture>() {
+    let (first, second) = F::open_pair().await;
+    let computer = Id::new();
+    let other_computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let other_chat = Id::new();
+    let thread = Id::new();
+    let acting = Id::new();
+    let other_acting = Id::new();
+
+    let mut running = background_row(computer, bot, chat, "running");
+    running.session_id = "running-1".to_owned();
+    running.acting_user_id = acting;
+    running.created_at = 500;
+    running.updated_at = 500;
+    running.conversation_snapshot = Some("{\"turns\":[]}".to_owned());
+    first
+        .store
+        .insert_background_process(running)
+        .await
+        .unwrap();
+    let mut running_thread = background_row(computer, bot, chat, "running-thread");
+    running_thread.session_id = "running-thread".to_owned();
+    running_thread.thread_id = Some(thread);
+    running_thread.acting_user_id = acting;
+    running_thread.created_at = 600;
+    running_thread.updated_at = 600;
+    first
+        .store
+        .insert_background_process(running_thread)
+        .await
+        .unwrap();
+    let mut running_elsewhere = background_row(other_computer, bot, chat, "running-elsewhere");
+    running_elsewhere.session_id = "running-elsewhere".to_owned();
+    running_elsewhere.acting_user_id = acting;
+    running_elsewhere.created_at = 700;
+    running_elsewhere.updated_at = 700;
+    first
+        .store
+        .insert_background_process(running_elsewhere)
+        .await
+        .unwrap();
+
+    // Ten ended rows of this member in `chat`, so the window must keep only
+    // the newest few. The newest one carries the Thread so a Thread-scoped
+    // window has an ended row to return too.
+    for index in 0..10_i64 {
+        let mut ended = background_row(computer, bot, chat, "ended");
+        ended.session_id = format!("ended-{index}");
+        ended.acting_user_id = acting;
+        ended.status = BackgroundProcessStatus::Exited;
+        ended.created_at = 1_000 + index;
+        ended.updated_at = ended.created_at;
+        ended.exited_at = Some(ended.created_at + 10);
+        if index == 9 {
+            ended.thread_id = Some(thread);
+        }
+        first.store.insert_background_process(ended).await.unwrap();
+    }
+    // A newer ended row by another member in the same Chat: a Chat-scoped
+    // window filters by the acting User, so it must not take a slot.
+    let mut other_ended = background_row(computer, bot, chat, "other-ended");
+    other_ended.session_id = "other-ended".to_owned();
+    other_ended.acting_user_id = other_acting;
+    other_ended.status = BackgroundProcessStatus::Exited;
+    other_ended.created_at = 5_000;
+    other_ended.updated_at = 5_000;
+    other_ended.exited_at = Some(5_010);
+    first
+        .store
+        .insert_background_process(other_ended)
+        .await
+        .unwrap();
+    let mut other_chat_ended = background_row(computer, bot, other_chat, "other-chat-ended");
+    other_chat_ended.session_id = "other-chat-ended".to_owned();
+    other_chat_ended.acting_user_id = acting;
+    other_chat_ended.status = BackgroundProcessStatus::Exited;
+    other_chat_ended.created_at = 6_000;
+    other_chat_ended.updated_at = 6_000;
+    first
+        .store
+        .insert_background_process(other_chat_ended)
+        .await
+        .unwrap();
+
+    // Chat-scoped window: every running row in `chat` of this member (across
+    // Computers) plus the newest three ended rows of this member.
+    let chat_window = first
+        .store
+        .background_processes_list_window(Some(chat), None, None, acting, Vec::new(), 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        chat_window
+            .iter()
+            .map(|summary| summary.row.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "running-elsewhere",
+            "running-thread",
+            "running-1",
+            "ended-9",
+            "ended-8",
+            "ended-7"
+        ],
+        "a Chat-scoped window keeps every running row and the newest ended rows of the acting User"
+    );
+    assert!(
+        chat_window
+            .iter()
+            .all(|summary| summary.row.conversation_snapshot.is_none()),
+        "the list window never transfers conversation_snapshot payloads"
+    );
+    let snapshot_flags: Vec<(&str, bool)> = chat_window
+        .iter()
+        .map(|summary| {
+            (
+                summary.row.session_id.as_str(),
+                summary.has_conversation_snapshot,
+            )
+        })
+        .collect();
+    assert!(
+        snapshot_flags.contains(&("running-1", true)),
+        "a row carrying a snapshot reports the flag: {snapshot_flags:?}"
+    );
+    assert!(
+        snapshot_flags.contains(&("running-thread", false)),
+        "a row without a snapshot reports false: {snapshot_flags:?}"
+    );
+
+    // Thread-scoped window: only rows of that Thread.
+    let thread_window = first
+        .store
+        .background_processes_list_window(Some(chat), Some(thread), None, acting, Vec::new(), 8)
+        .await
+        .unwrap();
+    assert_eq!(
+        thread_window
+            .iter()
+            .map(|summary| summary.row.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["running-thread", "ended-9"],
+        "a Thread-scoped window keeps only that Thread's rows"
+    );
+
+    // Computer-scoped window: the Computer's owner also sees other Users'
+    // resource rows, so the owner's own rows and the owned Computer's rows
+    // share the ended window.
+    let computer_window = first
+        .store
+        .background_processes_list_window(None, None, Some(computer), acting, vec![computer], 2)
+        .await
+        .unwrap();
+    assert_eq!(
+        computer_window
+            .iter()
+            .map(|summary| summary.row.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "running-thread",
+            "running-1",
+            "other-chat-ended",
+            "other-ended"
+        ],
+        "an owner's Computer-scoped window keeps the newest ended rows including resource lines"
+    );
+    // A caller who does not own the Computer sees only its own rows, so the
+    // other member's newer ended row cannot take a slot in its window.
+    let foreign_window = first
+        .store
+        .background_processes_list_window(None, None, Some(computer), other_acting, Vec::new(), 2)
+        .await
+        .unwrap();
+    assert_eq!(
+        foreign_window
+            .iter()
+            .map(|summary| summary.row.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["other-ended"],
+        "a non-owner's window keeps only its own rows"
+    );
+    // An unscoped window combines the caller's own rows across Computers with
+    // the resource rows of the Computers the caller owns.
+    let all_window = first
+        .store
+        .background_processes_list_window(None, None, None, acting, vec![computer], 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        all_window
+            .iter()
+            .map(|summary| summary.row.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "running-elsewhere",
+            "running-thread",
+            "running-1",
+            "other-chat-ended",
+            "other-ended",
+            "ended-9"
+        ],
+        "an unscoped window keeps the caller's own rows and owned-Computers resource lines"
+    );
+
+    // An ended limit of zero keeps only the running rows.
+    let running_only = first
+        .store
+        .background_processes_list_window(None, None, None, acting, vec![computer], 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        running_only
+            .iter()
+            .map(|summary| summary.row.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["running-elsewhere", "running-thread", "running-1"],
+        "an ended limit of zero returns only running rows"
+    );
+
+    // The window stays Space-scoped.
+    assert!(
+        second
+            .store
+            .background_processes_list_window(None, None, None, Id::new(), Vec::new(), 8)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// `threads_for_group_page` walks a Group's Threads newest-first with an
+/// activity cursor, applies the archive filter on every page, and still reads
+/// the whole directory for a caller that names no limit.
+async fn threads_for_group_page_walks_the_activity_cursor<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    append_keyset_scope(&fixture, owner, bot, computer, chat, group).await;
+
+    let thread_ids: Vec<Id> = (0..7).map(|_| Id::new()).collect();
+    let mut drafts: Vec<EventDraft> = thread_ids
+        .iter()
+        .enumerate()
+        .map(|(index, message)| {
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({
+                    "message": message,
+                    "chat": group,
+                    "text": format!("thread-{index}"),
+                }),
+            )
+        })
+        .collect();
+    // Archive the oldest root so paging still excludes it while the archive
+    // filter keeps working.
+    drafts.push(EventDraft::new(
+        EventKind::ThreadArchived,
+        Author::User(owner),
+        json!({"chat": group, "thread": thread_ids[0], "archived": true}),
+    ));
+    fixture
+        .store
+        .append(AppendRequest::new(Id::new(), "keyset:threads-page", drafts))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    let reader = fixture.store.reader();
+
+    let mut expected: Vec<Id> = thread_ids[1..].to_vec();
+    expected.reverse();
+    let mut walked = Vec::new();
+    let mut before: Option<(Seq, Id)> = None;
+    loop {
+        let page = reader
+            .threads_for_group_page(
+                group,
+                neha::surface::ArchiveFilter::Exclude,
+                before,
+                Some(2),
+            )
+            .await
+            .unwrap();
+        if page.is_empty() {
+            break;
+        }
+        assert!(page.len() <= 2, "a page never exceeds its limit");
+        let last = page.last().unwrap();
+        walked.extend(page.iter().map(|snapshot| snapshot.thread.id));
+        before = Some((last.thread.last_activity_seq, last.thread.id));
+        if page.len() < 2 {
+            break;
+        }
+    }
+    assert_eq!(
+        walked, expected,
+        "the activity cursor walks every active Thread once, newest first"
+    );
+    let beyond = reader
+        .threads_for_group_page(
+            group,
+            neha::surface::ArchiveFilter::Exclude,
+            Some((Seq::ZERO, Id::new())),
+            Some(2),
+        )
+        .await
+        .unwrap();
+    assert!(beyond.is_empty(), "a cursor at the oldest end reads no row");
+
+    let archived = reader
+        .threads_for_group_page(group, neha::surface::ArchiveFilter::Only, None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        archived
+            .iter()
+            .map(|snapshot| snapshot.thread.id)
+            .collect::<Vec<_>>(),
+        vec![thread_ids[0]],
+        "the archive filter still applies to a page"
+    );
+    let all = reader
+        .threads_for_group_page(group, neha::surface::ArchiveFilter::Include, None, None)
+        .await
+        .unwrap();
+    let mut all_expected = thread_ids.clone();
+    all_expected.reverse();
+    assert_eq!(
+        all.iter()
+            .map(|snapshot| snapshot.thread.id)
+            .collect::<Vec<_>>(),
+        all_expected,
+        "a caller with no limit still reads the whole directory newest-first"
+    );
+}
+
 /// The schema 71 conversation columns round-trip, normalize on write, and
 /// stitch only inside one permission domain.
 async fn background_conversation_round_trips_and_stitches_one_domain<F: ContractFixture>() {
@@ -17197,6 +17542,7 @@ macro_rules! contract_tests {
             contract_case!(channel_delivered_cards_missed_notices_and_user_locales_round_trip);
 
             contract_case!(background_processes_round_trip_and_cascade_deletes);
+            contract_case!(background_processes_list_window_bounds_and_scopes);
 
             contract_case!(background_conversation_round_trips_and_stitches_one_domain);
 
@@ -17277,6 +17623,7 @@ macro_rules! contract_tests {
             );
 
             contract_case!(threads_and_vault_requests_read_every_row_past_one_batch);
+            contract_case!(threads_for_group_page_walks_the_activity_cursor);
 
             contract_case!(vault_cold_read_never_returns_an_active_run_as_terminal);
 

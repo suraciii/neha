@@ -2919,6 +2919,10 @@ mod honest_lifecycle {
             .user(CommandCall::GroupThreadsList {
                 group: scope.group,
                 archived: None,
+                limit: None,
+                before_seq: None,
+                before_thread: None,
+                threads: None,
             })
             .await
             .unwrap();
@@ -2933,6 +2937,10 @@ mod honest_lifecycle {
             .user(CommandCall::GroupThreadsList {
                 group: scope.group,
                 archived: Some(neha::surface::ArchiveFilter::Only),
+                limit: None,
+                before_seq: None,
+                before_thread: None,
+                threads: None,
             })
             .await
             .unwrap();
@@ -3041,6 +3049,10 @@ mod honest_lifecycle {
             .user(CommandCall::GroupThreadsList {
                 group: scope.group,
                 archived: None,
+                limit: None,
+                before_seq: None,
+                before_thread: None,
+                threads: None,
             })
             .await
             .unwrap();
@@ -3073,6 +3085,10 @@ mod honest_lifecycle {
             .user(CommandCall::GroupThreadsList {
                 group: scope.group,
                 archived: None,
+                limit: None,
+                before_seq: None,
+                before_thread: None,
+                threads: None,
             })
             .await
             .unwrap();

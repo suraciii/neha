@@ -500,6 +500,10 @@ describe("TaskFormSheet overview create", () => {
     await waitFor(() =>
       expect(document.querySelector(".task-form__needs")?.textContent).toContain("Plan A task"),
     );
+    expect(command).toHaveBeenCalledWith("group_threads_list", {
+      group: "board-a",
+      threads: ["m-ta1"],
+    });
     expect(
       [...document.querySelectorAll<HTMLOptionElement>("#task-form-tags option")].map(
         (option) => option.value,

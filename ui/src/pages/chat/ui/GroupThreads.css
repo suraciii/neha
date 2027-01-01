@@ -443,6 +443,14 @@
     margin: var(--sp-2) auto;
   }
 
+  /* The directory pages one screenful at a time; the older page reads in
+     place at the end of the list. */
+  .group-threads__load-more {
+    display: flex;
+    justify-content: center;
+    padding: var(--sp-4) var(--gutter-page) 0;
+  }
+
   .group-reading__options {
     display: grid;
     gap: 0;

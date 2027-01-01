@@ -533,6 +533,10 @@ async fn a_group_thread_keeps_every_reply_under_its_root() {
             group: fixture.group,
 
             archived: None,
+            limit: None,
+            before_seq: None,
+            before_thread: None,
+            threads: None,
         },
     )
     .await;
@@ -573,6 +577,10 @@ async fn a_bot_reply_stays_in_the_thread_it_answers() {
             group: fixture.group,
 
             archived: None,
+            limit: None,
+            before_seq: None,
+            before_thread: None,
+            threads: None,
         },
     )
     .await;
@@ -636,6 +644,10 @@ async fn a_group_bot_hands_work_to_another_bot_by_name() {
             group: fixture.group,
 
             archived: None,
+            limit: None,
+            before_seq: None,
+            before_thread: None,
+            threads: None,
         },
     )
     .await;
@@ -768,6 +780,10 @@ async fn a_handoff_suppresses_the_source_bots_trailing_text() {
         CommandCall::GroupThreadsList {
             group: fixture.group,
             archived: None,
+            limit: None,
+            before_seq: None,
+            before_thread: None,
+            threads: None,
         },
     )
     .await;

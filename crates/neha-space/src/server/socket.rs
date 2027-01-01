@@ -370,14 +370,52 @@ async fn handle_socket(
     let close_server = Arc::clone(&server);
     let writer = tokio::spawn(async move {
         while let Some(frame) = pending.recv().await {
-            let text: Arc<str> = match frame {
-                OutboundFrame::Encoded(text) => text,
-                OutboundFrame::Frame(frame) => match serde_json::to_string(&frame) {
-                    Ok(text) => Arc::from(text),
-                    Err(_) => break,
-                },
+            let (text, confirmed_id): (Arc<str>, Option<neha::id::Id>) = match frame {
+                OutboundFrame::Encoded(text) => (text, None),
+                OutboundFrame::Frame(frame) => {
+                    let confirmed_id = match &frame {
+                        ServerFrame::Confirmed { id, .. } => Some(*id),
+                        _ => None,
+                    };
+                    match serde_json::to_string(&frame) {
+                        Ok(text) => (Arc::from(text), confirmed_id),
+                        Err(_) => break,
+                    }
+                }
             };
             if text.len() > MAX_FRAME_BYTES {
+                // A command answer that outgrows the frame budget fails that
+                // one command instead of taking the whole connection down:
+                // the client keeps its other reads and its subscription, and
+                // retries the failed read with a smaller page. A non-command
+                // frame that big is a protocol fault, so the connection still
+                // closes.
+                if let Some(id) = confirmed_id {
+                    tracing::warn!(
+                        target: "neha::ws",
+                        event = "ws.frame.oversized",
+                        command_id = %id,
+                        bytes = text.len(),
+                        "a command answer exceeded the frame limit and was refused"
+                    );
+                    let notice = ServerFrame::Error {
+                        id: Some(id),
+                        code: ErrorCode::Unavailable,
+                        message: "the answer is too large to send; read a smaller page".to_owned(),
+                    };
+                    if let Ok(text) = serde_json::to_string(&notice) {
+                        if sink.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                tracing::warn!(
+                    target: "neha::ws",
+                    event = "ws.frame.oversized",
+                    bytes = text.len(),
+                    "a frame exceeded the 1 MiB limit; closing the connection"
+                );
                 let notice = ServerFrame::ProtocolError {
                     message: "a frame exceeded the 1 MiB limit".to_owned(),
                     code: None,

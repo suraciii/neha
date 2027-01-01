@@ -93,6 +93,8 @@ pub enum ReadRequest {
     Threads {
         group: Id,
         archived: neha::surface::ArchiveFilter,
+        before: Option<(Seq, Id)>,
+        limit: Option<usize>,
     },
     ThreadsByIds {
         ids: Vec<Id>,

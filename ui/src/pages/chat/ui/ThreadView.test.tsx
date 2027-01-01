@@ -201,6 +201,7 @@ function threadView(
     onNoteThreads?: (messages: Message[]) => void;
     runThreadOf?: (run: string) => string | undefined;
     onRefreshThreads?: () => Promise<ThreadSummary[] | null>;
+    onThreads?: (args?: Record<string, unknown>) => Promise<ThreadSummary[]>;
     threadCache?: ThreadCache;
     bots?: Bot[];
     users?: User[];
@@ -245,6 +246,10 @@ function threadView(
     }
     if (name === "task_status_refresh") {
       return options.onTaskStatusRefresh?.(args) ?? { items: [] };
+    }
+    if (name === "group_threads_list") {
+      if (options.onThreads) return await options.onThreads(args);
+      return [summary("t1", threadBackground()), summary("t2", [])];
     }
     if (name === "task_promote") {
       return {
@@ -1009,7 +1014,7 @@ it("stops the Thread main Run and then any snapshot background work left after i
     active_runs: [{ run: "main-1", bot: "b1", thread_id: "t1", status: "running" as const }],
   };
   const refreshed = vi
-    .fn<() => Promise<ThreadSummary[]>>()
+    .fn<(args?: Record<string, unknown>) => Promise<ThreadSummary[]>>()
     .mockResolvedValueOnce([
       summary("t1", [
         {
@@ -1029,7 +1034,7 @@ it("stops the Thread main Run and then any snapshot background work left after i
     background: [
       { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
     ],
-    onRefreshThreads: refreshed,
+    onThreads: refreshed,
   });
   const stop = await waitFor(() => element<HTMLButtonElement>(view.container, ".chat__job-stop"));
   flush(() => fireEvent.click(stop));
@@ -1038,6 +1043,7 @@ it("stops the Thread main Run and then any snapshot background work left after i
     expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" }),
   );
   expect(refreshed).toHaveBeenCalled();
+  expect(refreshed).toHaveBeenCalledWith({ group: "g1", threads: ["t1"] });
 });
 
 it("does not offer or attempt to stop another member's main Run in a shared Thread", async () => {
@@ -1073,7 +1079,7 @@ it("does not offer or attempt to stop another member's main Run in a shared Thre
     background: [
       { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
     ],
-    onRefreshThreads: async () => [summary("t1", []), summary("t2", [])],
+    onThreads: async () => [summary("t1", []), summary("t2", [])],
   });
   const stop = await waitFor(() =>
     within(view.container).getByRole<HTMLButtonElement>("button", {
@@ -1225,18 +1231,18 @@ it("keeps a stop retryable when the Thread background refresh cannot confirm", a
     { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
   ]);
   const refresh = vi
-    .fn<() => Promise<ThreadSummary[] | null>>()
+    .fn<(args?: Record<string, unknown>) => Promise<ThreadSummary[]>>()
+    .mockRejectedValueOnce(new Error("offline"))
     .mockImplementationOnce(async () => {
       current.background = [];
-      return null;
-    })
-    .mockResolvedValueOnce([current, summary("t2", [])]);
+      return [current, summary("t2", [])];
+    });
   const view = threadView({
     background: [
       { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
     ],
     summaries: [current, summary("t2", [])],
-    onRefreshThreads: refresh,
+    onThreads: refresh,
   });
   const stop = await waitFor(() =>
     within(view.container).getByRole<HTMLButtonElement>("button", {
@@ -1252,6 +1258,7 @@ it("keeps a stop retryable when the Thread background refresh cannot confirm", a
   flush(() => fireEvent.click(retry));
   await waitFor(() => expect(within(view.container).queryByRole("alert")).toBeNull());
   expect(view.command.mock.calls.filter(([name]) => name === "subagent_stop")).toHaveLength(1);
+  expect(refresh).toHaveBeenCalledWith({ group: "g1", threads: ["t1"] });
 });
 
 it("turns the work row into a gray approval jump and keeps the card reachable", async () => {

@@ -424,3 +424,186 @@ describe("useGroupWorkspace in a one-to-one Chat", () => {
     }
   });
 });
+
+function threadSummary(id: string, seq = id, preview = `Preview ${id}`): ThreadSummary {
+  return {
+    thread: {
+      id,
+      chat: "g1",
+      author: { kind: "user", id: "u1" },
+      preview,
+      created: "2026-01-01T00:00:00.000Z",
+      created_seq: seq,
+      reply_count: 0,
+      participants: [{ kind: "user", id: "u1" }],
+      last_activity: "2026-01-01T00:00:00.000Z",
+      last_activity_seq: seq,
+    },
+    status: "idle",
+  } as ThreadSummary;
+}
+
+describe("useGroupWorkspace Thread directory paging", () => {
+  it("loads the first page and appends the older page with the last Thread cursor", async () => {
+    const firstPage = Array.from({ length: 30 }, (_, index) =>
+      threadSummary(`t${index + 1}`, `${index + 1}`),
+    );
+    const olderPage = [threadSummary("t31", "31"), threadSummary("t32", "32")];
+    const { ports, options } = fixture(group);
+    const command = ports.workspace.commands.command as ReturnType<typeof vi.fn>;
+    command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name !== "group_threads_list") return [];
+      if (args?.before_seq !== undefined) return olderPage;
+      if (args?.threads !== undefined) return [];
+      return firstPage;
+    });
+    let workspace!: ReturnType<typeof useGroupWorkspace>;
+    const dispose = createRoot((dispose) => {
+      workspace = useGroupWorkspace(ports, options);
+      return dispose;
+    });
+    flush();
+    try {
+      await workspace.loadThreads("g1");
+      expect(command).toHaveBeenCalledWith("group_threads_list", { group: "g1", limit: 30 });
+      expect(workspace.summaries()).toHaveLength(30);
+      expect(workspace.summariesHasMore()).toBe(true);
+
+      await workspace.loadMoreThreads("g1");
+      expect(command).toHaveBeenCalledWith("group_threads_list", {
+        group: "g1",
+        limit: 30,
+        before_seq: "30",
+        before_thread: "t30",
+      });
+      expect(workspace.summaries().map((item) => item.thread.id)).toEqual([
+        ...firstPage.map((item) => item.thread.id),
+        "t31",
+        "t32",
+      ]);
+      expect(workspace.summariesHasMore()).toBe(false);
+
+      const calls = command.mock.calls.length;
+      await workspace.loadMoreThreads("g1");
+      expect(command.mock.calls.length).toBe(calls);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("dedupes older page rows and guards concurrent load more calls", async () => {
+    const firstPage = Array.from({ length: 30 }, (_, index) =>
+      threadSummary(`t${index + 1}`, `${index + 1}`),
+    );
+    let releaseOlder!: (rows: ThreadSummary[]) => void;
+    const { ports, options } = fixture(group);
+    const command = ports.workspace.commands.command as ReturnType<typeof vi.fn>;
+    command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name !== "group_threads_list") return [];
+      if (args?.before_seq !== undefined) {
+        return new Promise<ThreadSummary[]>((resolve) => {
+          releaseOlder = resolve;
+        });
+      }
+      if (args?.threads !== undefined) return [];
+      return firstPage;
+    });
+    let workspace!: ReturnType<typeof useGroupWorkspace>;
+    const dispose = createRoot((dispose) => {
+      workspace = useGroupWorkspace(ports, options);
+      return dispose;
+    });
+    flush();
+    try {
+      await workspace.loadThreads("g1");
+      const firstMore = workspace.loadMoreThreads("g1");
+      const secondMore = workspace.loadMoreThreads("g1");
+      expect(
+        command.mock.calls.filter(
+          ([, args]) => (args as { before_seq?: unknown } | undefined)?.before_seq !== undefined,
+        ),
+      ).toHaveLength(1);
+      releaseOlder([threadSummary("t30", "30"), threadSummary("t31", "31")]);
+      await Promise.all([firstMore, secondMore]);
+      expect(workspace.summaries().map((item) => item.thread.id)).toHaveLength(31);
+      expect(workspace.summaries().at(-1)?.thread.id).toBe("t31");
+      expect(workspace.summariesHasMore()).toBe(false);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("reads referenced Threads by id in chunks and lets the directory copy win", async () => {
+    const referenced = Array.from({ length: 205 }, (_, index) =>
+      threadSummary(`r${index + 1}`, `r${index + 1}`),
+    );
+    const { ports, options } = fixture(group);
+    const command = ports.workspace.commands.command as ReturnType<typeof vi.fn>;
+    command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name !== "group_threads_list") return [];
+      if (Array.isArray(args?.threads)) {
+        const ids = args.threads as string[];
+        return referenced.filter((item) => ids.includes(item.thread.id));
+      }
+      return [];
+    });
+    let workspace!: ReturnType<typeof useGroupWorkspace>;
+    const dispose = createRoot((dispose) => {
+      workspace = useGroupWorkspace(ports, options);
+      return dispose;
+    });
+    flush();
+    try {
+      await workspace.loadThreads("g1");
+      await workspace.loadThreadSummaries(
+        "g1",
+        referenced.map((item) => item.thread.id),
+      );
+      const idCalls = command.mock.calls.filter(([, args]) =>
+        Array.isArray((args as { threads?: unknown } | undefined)?.threads),
+      );
+      expect(idCalls).toHaveLength(2);
+      const chunkOf = (call: unknown[] | undefined) =>
+        (call?.[1] as { threads?: string[] } | undefined)?.threads ?? [];
+      expect(chunkOf(idCalls[0])).toHaveLength(200);
+      expect(chunkOf(idCalls[1])).toEqual(["r201", "r202", "r203", "r204", "r205"]);
+      expect(workspace.summaries()).toHaveLength(205);
+
+      command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+        if (name !== "group_threads_list") return [];
+        if (Array.isArray(args?.threads)) return [threadSummary("r2", "r2", "Stale referenced")];
+        return [threadSummary("r1", "r1", "From directory")];
+      });
+      await workspace.loadThreads("g1");
+      const merged = workspace.summaries();
+      expect(merged.find((item) => item.thread.id === "r1")?.thread.preview).toBe("From directory");
+      expect(merged.find((item) => item.thread.id === "r2")?.thread.preview).toBe("Preview r2");
+      expect(merged).toHaveLength(205);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("ignores a failed referenced Thread read", async () => {
+    const { ports, options } = fixture(group);
+    const command = ports.workspace.commands.command as ReturnType<typeof vi.fn>;
+    command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name !== "group_threads_list") return [];
+      if (Array.isArray(args?.threads)) throw new Error("offline");
+      return [];
+    });
+    let workspace!: ReturnType<typeof useGroupWorkspace>;
+    const dispose = createRoot((dispose) => {
+      workspace = useGroupWorkspace(ports, options);
+      return dispose;
+    });
+    flush();
+    try {
+      await workspace.loadThreads("g1");
+      await expect(workspace.loadThreadSummaries("g1", ["r1"])).resolves.toBeUndefined();
+      expect(workspace.summaries()).toHaveLength(0);
+    } finally {
+      dispose();
+    }
+  });
+});
