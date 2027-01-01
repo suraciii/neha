@@ -1,5 +1,6 @@
 import type { Message } from "@/shared/api";
-import { effectiveTimeZone, zonedDayNumber } from "@/shared/lib/format";
+import { type Locale, locale, t } from "@/shared/i18n";
+import { effectiveTimeZone, timeOfDay, zonedDayNumber } from "@/shared/lib/format";
 
 // How long a silence may sit between two Messages before the stream opens a new
 // time group. The reference groups a span of turns under one centred time; a
@@ -107,4 +108,121 @@ export function startsAuthorRun(
     before.author.id !== message.author.id ||
     startsDay(before, message, tz)
   );
+}
+
+// A one-to-one Chat's silent divider. A day opens with its date and time
+// (`Today  14:22`, `Yesterday  18:06`, `Dec 27  09:10`, or the year when it is
+// not the reader's current year); a same-day lull after at least five minutes
+// opens with only its `HH:mm`.
+export interface DmTimeDivider {
+  kind: "day" | "time";
+  date: string | null;
+  time: string;
+}
+
+const dateParts = new Map<
+  string,
+  { year: number; month: number; day: number; monthShort: string }
+>();
+
+function readerDateParts(
+  date: Date,
+  tz: string,
+): { year: number; month: number; day: number; monthShort: string } {
+  const key = `${tz}|${date.getTime()}`;
+  const cached = dateParts.get(key);
+  if (cached !== undefined) return cached;
+  let parts: Intl.DateTimeFormatPart[] = [];
+  try {
+    parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+    }).formatToParts(date);
+  } catch {
+    parts = new Intl.DateTimeFormat("en-US", {
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+    }).formatToParts(date);
+  }
+  const pick = (type: Intl.DateTimeFormatPartTypes): string =>
+    parts.find((part) => part.type === type)?.value ?? "";
+  let monthShort = "";
+  try {
+    monthShort = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      month: "short",
+    }).format(date);
+  } catch {
+    monthShort = new Intl.DateTimeFormat("en-US", { month: "short" }).format(date);
+  }
+  const value = {
+    year: Number(pick("year")),
+    month: Number(pick("month")),
+    day: Number(pick("day")),
+    monthShort,
+  };
+  if (dateParts.size >= 4_096) {
+    const oldest = dateParts.keys().next().value;
+    if (oldest !== undefined) dateParts.delete(oldest);
+  }
+  dateParts.set(key, value);
+  return value;
+}
+
+/** The visible date for a one-to-one day divider (Today/Yesterday/month-day/year). */
+export function dmDayLabel(
+  value: string,
+  language: Locale = locale(),
+  tz: string = effectiveTimeZone(),
+  now: Date = new Date(),
+): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const dayNumber = zonedDayNumber(date, tz);
+  const nowNumber = zonedDayNumber(now, tz);
+  if (Object.is(dayNumber, nowNumber)) return t("chat.date.today", undefined, language);
+  if (Number.isFinite(dayNumber) && Number.isFinite(nowNumber) && dayNumber === nowNumber - 1) {
+    return t("chat.date.yesterday", undefined, language);
+  }
+  const current = readerDateParts(date, tz);
+  const today = readerDateParts(now, tz);
+  if (language === "zh-CN") {
+    return current.year === today.year
+      ? `${current.month} 月 ${current.day} 日`
+      : `${current.year} 年 ${current.month} 月 ${current.day} 日`;
+  }
+  return current.year === today.year
+    ? `${current.monthShort} ${current.day}`
+    : `${current.monthShort} ${current.day}, ${current.year}`;
+}
+
+/** The one-to-one divider a Message opens, or null when it starts no group. */
+export function dmTimeDivider(
+  before: Message | undefined,
+  message: Message,
+  language: Locale = locale(),
+  tz: string = effectiveTimeZone(),
+  now: Date = new Date(),
+): DmTimeDivider | null {
+  if (before === undefined) {
+    return {
+      kind: "day",
+      date: dmDayLabel(message.at, language, tz, now),
+      time: timeOfDay(message.at, tz),
+    };
+  }
+  if (startsDay(before, message, tz)) {
+    return {
+      kind: "day",
+      date: dmDayLabel(message.at, language, tz, now),
+      time: timeOfDay(message.at, tz),
+    };
+  }
+  if (startsTimeGroup(before, message, tz)) {
+    return { kind: "time", date: null, time: timeOfDay(message.at, tz) };
+  }
+  return null;
 }

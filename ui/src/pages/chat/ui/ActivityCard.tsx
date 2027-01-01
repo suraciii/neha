@@ -86,8 +86,8 @@ export interface ActivityCardProps {
   botId?: string | null;
   // The Chat's Files, so a produced File can name itself.
   files: Record<string, FileSummary>;
-  // The Run failed; the card opens itself, because the reason is why it failed
-  // and the User must not have to go looking for it.
+  // The Run failed; the summary and failure feedback stay visible while the
+  // Step log stays collapsed until the reader opens it.
   failed: boolean;
   // The acting User stopped the Run. The row says so and takes no answer: a
   // stop is a recorded end, not a silent reset.
@@ -886,8 +886,7 @@ export default function ActivityCard(props: ActivityCardProps) {
     props.activity.actions.length > 0 ||
     (props.activity.subagents?.length ?? 0) > 0 ||
     (props.activity.webActivities?.length ?? 0) > 0 ||
-    props.activity.files.length > 0 ||
-    !!reason();
+    props.activity.files.length > 0;
   const hasDetails = () => !observer() && (total() > 0 || inlineExtras());
 
   // A live plan-bearing jobline opens the plan quick look. The original inline
@@ -960,28 +959,6 @@ export default function ActivityCard(props: ActivityCardProps) {
     const step = props.activity.step;
     return working() && step > 0 ? t("chat.activity.step", { count: step }) : null;
   };
-
-  // A failed Run opens itself once when its details are first available,
-  // because its reason is what the User came to read. The parent still owns
-  // the expanded state: a later collapse (the reader closing the row, or a
-  // Group's accordion opening another Bot) never triggers a second open, and a
-  // fresh failure after a healthy phase can open once again.
-  let autoOpened = false;
-  createEffect(
-    () => {
-      if (!props.failed) return "idle";
-      return hasDetails() ? "open" : "waiting";
-    },
-    (state) => {
-      if (state === "idle") {
-        autoOpened = false;
-        return;
-      }
-      if (state !== "open" || autoOpened) return;
-      autoOpened = true;
-      if (!untrack(() => props.expanded)) props.onExpandChange?.(true);
-    },
-  );
 
   const subagentList = () => props.activity.subagents ?? [];
   const webSteps = () => props.activity.webActivities ?? [];
@@ -1483,6 +1460,52 @@ export default function ActivityCard(props: ActivityCardProps) {
           />
         )}
       </Show>
+      <Show when={props.failed && !observer() && failure() !== null}>
+        <div class="activity__failure">
+          <Show when={reason()}>
+            {(why) => (
+              <p class="activity__reason" role="alert">
+                {t("chat.activity.reason", { reason: why() })}
+              </p>
+            )}
+          </Show>
+          <Show when={failedQueueHint()}>
+            {(kind) => (
+              <QueueHint
+                class="activity__queue-hint activity__queue-hint--panel"
+                data-queue-hint={kind()}
+                live={false}
+                kind={kind()}
+                localComputer={localComputerName()}
+                onUseLocal={openBotComputerSettings}
+                onAddLocal={() => props.onOpenComputers?.()}
+              />
+            )}
+          </Show>
+          <Show when={quotaSupport()}>
+            {(support) => <CreditSupportLink href={support().href} label={support().label} />}
+          </Show>
+          <Show when={props.failed && props.onContinue && !isOfflineComputerFailure()}>
+            <Button
+              variant="ghost"
+              class="activity__details"
+              disabled={continuing() || props.continueDisabled === true}
+              onClick={handleContinue}
+            >
+              {t("chat.activity.continue")}
+            </Button>
+          </Show>
+          <Show when={props.failed && needsModelsSettings() && props.onOpenSettingsModels}>
+            <Button
+              variant="ghost"
+              class="activity__details"
+              onClick={() => props.onOpenSettingsModels?.()}
+            >
+              {t("runDetails.openModels")}
+            </Button>
+          </Show>
+        </div>
+      </Show>
       <Show when={props.expanded && hasDetails()}>
         <div
           id={panelId}
@@ -1560,48 +1583,6 @@ export default function ActivityCard(props: ActivityCardProps) {
                 {(id) => <FileCard id={id} file={props.files[id] ?? null} />}
               </For>
             </div>
-          </Show>
-          <Show when={reason()}>
-            {(why) => (
-              <p class="activity__reason" role="alert">
-                {t("chat.activity.reason", { reason: why() })}
-              </p>
-            )}
-          </Show>
-          <Show when={failedQueueHint()}>
-            {(kind) => (
-              <QueueHint
-                class="activity__queue-hint activity__queue-hint--panel"
-                data-queue-hint={kind()}
-                live={false}
-                kind={kind()}
-                localComputer={localComputerName()}
-                onUseLocal={openBotComputerSettings}
-                onAddLocal={() => props.onOpenComputers?.()}
-              />
-            )}
-          </Show>
-          <Show when={quotaSupport()}>
-            {(support) => <CreditSupportLink href={support().href} label={support().label} />}
-          </Show>
-          <Show when={props.failed && props.onContinue && !isOfflineComputerFailure()}>
-            <Button
-              variant="ghost"
-              class="activity__details"
-              disabled={continuing() || props.continueDisabled === true}
-              onClick={handleContinue}
-            >
-              {t("chat.activity.continue")}
-            </Button>
-          </Show>
-          <Show when={props.failed && needsModelsSettings() && props.onOpenSettingsModels}>
-            <Button
-              variant="ghost"
-              class="activity__details"
-              onClick={() => props.onOpenSettingsModels?.()}
-            >
-              {t("runDetails.openModels")}
-            </Button>
           </Show>
           <Show when={showLive()}>
             <p class="activity__live">

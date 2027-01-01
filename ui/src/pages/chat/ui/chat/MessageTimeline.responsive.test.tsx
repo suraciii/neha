@@ -446,9 +446,11 @@ describe("Message timeline responsiveness", () => {
     flush();
     expect(view.container.querySelectorAll("article[data-message]")).toHaveLength(4);
     expect(view.container.querySelector(".chat__stream-end")).toBeNull();
+    // One ResizeObserver measures the single stream's content box for the
+    // desktop columns' 640px container decision; audio adds none beyond it.
     expect(observerCounts()).toEqual({
-      resizeObservers: 0,
-      resizeObserved: 0,
+      resizeObservers: 1,
+      resizeObserved: 1,
       mutationObservers: 0,
       mutationSubtree: false,
       intersectionObservers: 0,

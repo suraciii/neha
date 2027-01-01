@@ -1,6 +1,6 @@
 // The Run details reader: reachable by default from a Bot reply, an activity
 // row, or Recent runs, and closed without losing the surface below.
-import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Group, Message } from "@/shared/api";
@@ -50,6 +50,14 @@ function inspectionFrames() {
   );
 }
 
+async function openReplyProcess(view: Awaited<ReturnType<typeof openChat>>) {
+  const trigger = await view.findByRole("button", { name: "Message actions" });
+  flush(() => fireEvent.click(trigger));
+  const item = await screen.findByRole("menuitem", { name: /View process/ });
+  flush(() => fireEvent.click(item));
+  return { trigger, item };
+}
+
 function groupFixture(): Group {
   return {
     id: "g1",
@@ -73,14 +81,14 @@ describe("App Run details", () => {
     space.messages = [reply()];
     space.runTraces.r1 = runTraceResult(runListItem());
     const view = await openChat();
-    expect(view.baseElement.querySelector(".chat__run-action")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Message actions" })).toBeTruthy();
     expect(inspectionFrames()).toEqual([]);
     await openSettingsSection(view, "Preferences", "preferences");
     expect(view.baseElement.querySelector('input[name="run_details"]')).toBeNull();
     expect(localStorage.getItem("neha.run_details")).toBeNull();
     expect(space.frames.some((frame) => frame.name === "preference_set")).toBe(false);
     flush(() => fireEvent.click(element(view, ".dialog__close")));
-    await waitFor(() => expect(view.baseElement.querySelector(".chat__run-action")).toBeTruthy());
+    await waitFor(() => expect(view.getByRole("button", { name: "Message actions" })).toBeTruthy());
   });
 
   it("shows the reply entry and Recent runs without reading a Run until asked", async () => {
@@ -88,7 +96,7 @@ describe("App Run details", () => {
     space.runList = [runListItem()];
     const view = await openChat();
 
-    expect(view.baseElement.querySelector(".chat__run-action")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Message actions" })).toBeTruthy();
     expect(inspectionFrames()).toEqual([]);
     await openBotPanel(view);
     await openBotTab(view, "activity");
@@ -114,30 +122,20 @@ describe("App Run details", () => {
     space.runTraces.r1 = runTraceResult(runListItem());
     const view = await openChat();
 
-    const entries = view.baseElement.querySelectorAll<HTMLButtonElement>(".chat__run-action");
-    expect(entries).toHaveLength(1);
-    expect(entries[0]?.getAttribute("aria-label")).toBe("View process · 1 action");
-    expect(entries[0]?.getAttribute("title")).toBeNull();
-    vi.useFakeTimers();
-    try {
-      const entry = entries[0];
-      if (!entry) throw new Error("no View process entry");
-      fireEvent.mouseEnter(entry);
-      vi.advanceTimersByTime(400);
-      flush();
-      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
-        "View process · 1 action",
-      );
-      fireEvent.mouseLeave(entry);
-      flush();
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(entries[0]?.closest("[data-message]")?.getAttribute("data-message")).toBe("m3");
-    const trigger = entries[0];
-    if (!trigger) throw new Error("no View process entry");
+    const withoutRun = element<HTMLElement>(view, '[data-message="m2"]');
+    const withRun = element<HTMLElement>(view, '[data-message="m3"]');
+    const withoutTrigger = within(withoutRun).getByRole("button", { name: "Message actions" });
+    flush(() => fireEvent.click(withoutTrigger));
+    expect(await screen.findByRole("menuitem", { name: "Copy Markdown" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: /View process/ })).toBeNull();
+    flush(() => fireEvent.click(withoutTrigger));
+
+    const trigger = within(withRun).getByRole("button", { name: "Message actions" });
     trigger.focus();
     flush(() => fireEvent.click(trigger));
+    const process = await screen.findByRole("menuitem", { name: "View process · 1 action" });
+    expect(process.getAttribute("title")).toBeNull();
+    flush(() => fireEvent.click(process));
     await waitFor(() =>
       expect(element(view, ".run-details__title").textContent).toBe("Work details"),
     );
@@ -289,10 +287,12 @@ describe("App Run details", () => {
     const view = await openChat();
     const stream = element<HTMLElement>(view, ".chat__stream");
     stream.scrollTop = 240;
-    const trigger = element<HTMLButtonElement>(view, ".chat__run-action");
+    const trigger = await view.findByRole("button", { name: "Message actions" });
     trigger.focus();
     const historyLength = history.length;
     flush(() => fireEvent.click(trigger));
+    const process = await screen.findByRole("menuitem", { name: /View process/ });
+    flush(() => fireEvent.click(process));
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
     expect(history.length).toBe(historyLength);
     flush(() => fireEvent.click(element(view, ".run-details__close")));
@@ -307,7 +307,7 @@ describe("App Run details", () => {
     space.runTraces.r1 = runTraceResult(runListItem());
     space.extraBots.push(space.otherBot);
     const view = await openChat();
-    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__run-action")));
+    await openReplyProcess(view);
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
     // The card is portaled over the whole app, with a full-window scrim; the
     // Chat and the Roster stay mounted beneath it but take no keyboard.
@@ -315,7 +315,7 @@ describe("App Run details", () => {
     expect(card.closest(".run-details-layer")).toBeTruthy();
     expect(element(view, ".main").contains(card)).toBe(false);
     expect(element(view, ".roster")).toBeTruthy();
-    expect(element(view, ".chat__run-action")).toBeTruthy();
+    expect(view.baseElement.querySelector("[data-speech-state]")).toBeTruthy();
     // The whole rendered app (Chat and Roster together) sits inside the inert
     // container beneath the portal layer.
     expect(view.container.inert).toBe(true);
@@ -330,7 +330,7 @@ describe("App Run details", () => {
     space.runTraces.r1 = runTraceResult(runListItem());
     space.extraBots.push(space.otherBot);
     const view = await openChat();
-    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__run-action")));
+    await openReplyProcess(view);
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeTruthy());
 
     // Another Bot is an explicit navigation beneath the reader: its Run belongs
@@ -388,8 +388,7 @@ describe("App Run details", () => {
     space.messages = [reply()];
     parentAndChildTraces();
     const view = await openChat();
-    const trigger = element<HTMLButtonElement>(view, ".chat__run-action");
-    flush(() => fireEvent.click(trigger));
+    const { trigger } = await openReplyProcess(view);
     await waitFor(() => expect(element(view, '[data-run-details-subagent="r2"]')).toBeTruthy());
     flush(() => fireEvent.click(element(view, '[data-run-details-subagent="r2"]')));
     await waitFor(() =>
@@ -419,8 +418,12 @@ describe("App Run details", () => {
     const view = renderApp();
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
-    const trigger = await view.findByRole("button", { name: "Message actions" });
+    await waitFor(() => expect(view.baseElement.querySelector('[data-message="m2"]')).toBeTruthy());
+    const article = element<HTMLElement>(view, '[data-message="m2"]');
+    const trigger = within(article).getByRole("button", { name: /message actions:/i });
     flush(() => fireEvent.click(trigger));
+    const more = await screen.findByRole("menuitem", { name: "More actions" });
+    flush(() => fireEvent.click(more));
     const process = await screen.findByRole("menuitem", { name: /View process/ });
     flush(() => fireEvent.click(process));
     await waitFor(() => expect(element(view, '[data-run-details-subagent="r2"]')).toBeTruthy());
@@ -447,9 +450,11 @@ describe("App Run details", () => {
     space.messages = [reply()];
     space.runTraces.r1 = runTraceResult(runListItem());
     const view = await openChat();
-    expect(element(view, ".chat__run-action").getAttribute("aria-label")).toBe(
-      "查看过程 · 1 个操作",
-    );
+    const trigger = await view.findByRole("button", { name: "消息操作" });
+    flush(() => fireEvent.click(trigger));
+    const process = await screen.findByRole("menuitem", { name: "查看过程 · 1 个操作" });
+    expect(process.getAttribute("aria-label")).toBe("查看过程 · 1 个操作");
+    flush(() => fireEvent.click(trigger));
     await openBotPanel(view);
     await openBotTab(view, "activity");
     await waitFor(() =>

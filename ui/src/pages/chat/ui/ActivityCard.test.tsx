@@ -2262,13 +2262,16 @@ describe("ActivityCard live row and recovery", () => {
     expect(stopped.view.container.querySelector(".activity--stopped")).not.toBeNull();
   });
 
-  it("expands itself when a failure arrives, shows the reason, and offers Models settings", () => {
+  it("keeps the Step log collapsed when a failure arrives while the reason and Models shortcut stay visible", () => {
     const [failed, setFailed] = createSignal(false);
     const [expanded, setExpanded] = createSignal(false);
     const onOpenSettingsModels = vi.fn();
     const view = render(() => (
       <ActivityCard
-        activity={activity({ error: "the provider rejected the model request" })}
+        activity={activity({
+          error: "the provider rejected the model request",
+          actions: [toolAction({ action: "a1", status: "failed" })],
+        })}
         expanded={expanded()}
         onExpandChange={(open) => setExpanded(open)}
         botName="Scout"
@@ -2283,15 +2286,44 @@ describe("ActivityCard live row and recovery", () => {
 
     setFailed(true);
     flush();
-    expect(expanded()).toBe(true);
+    expect(expanded()).toBe(false);
     const reason = view.container.querySelector('[role="alert"]');
     expect(reason?.textContent).toBe(
       t("chat.activity.reason", { reason: "the provider rejected the model request" }),
     );
-    const models = view.container.querySelector<HTMLButtonElement>(".activity__details");
-    expect(models?.textContent).toBe(t("runDetails.openModels"));
-    fireEvent.click(models as HTMLButtonElement);
+    const models = within(view.container).getByRole("button", {
+      name: t("runDetails.openModels"),
+    });
+    fireEvent.click(models);
     expect(onOpenSettingsModels).toHaveBeenCalledTimes(1);
+    const head = within(view.container).getByRole("button", { name: /Failed/ });
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+
+    // Opening the disclosure still shows the complete panel on request.
+    expect(view.container.querySelector(".activity__panel")).toBeNull();
+    flush(() => fireEvent.click(head));
+    expect(expanded()).toBe(true);
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    expect(view.container.querySelector(".activity__panel")).not.toBeNull();
+    expect(view.container.querySelector(".activity__panel .activity__flow-item")).not.toBeNull();
+  });
+
+  it("shows an error-only failed Run's alert and recovery actions without an empty expand button", () => {
+    const onContinue = vi.fn();
+    const view = renderCard(activity({ error: "the provider rejected the model request" }), {
+      failed: true,
+      onContinue,
+    });
+    expect(view.view.container.querySelector('[role="alert"]')?.textContent).toBe(
+      t("chat.activity.reason", { reason: "the provider rejected the model request" }),
+    );
+    const recovery = within(view.view.container).getByRole("button", {
+      name: t("chat.activity.continue"),
+    });
+    fireEvent.click(recovery);
+    expect(onContinue).toHaveBeenCalledTimes(1);
+    expect(view.view.container.querySelector("button.activity__head")).toBeNull();
+    expect(view.view.container.querySelector("[aria-expanded]")).toBeNull();
   });
 
   it("withholds the run-level failure reason while working, completed, or stopped after an intermediate tool error", () => {
@@ -2336,12 +2368,15 @@ describe("ActivityCard live row and recovery", () => {
     );
   });
 
-  it("opens a failure once and stays closed after the reader collapses it", () => {
+  it("keeps a failure collapsed until the reader opens it, then respects a manual close", () => {
     const [expanded, setExpanded] = createSignal(false);
     const onExpandChange = vi.fn((open: boolean) => setExpanded(open));
     const view = render(() => (
       <ActivityCard
-        activity={activity({ error: "the provider rejected the model request" })}
+        activity={activity({
+          error: "the provider rejected the model request",
+          actions: [toolAction({ action: "a1", status: "failed" })],
+        })}
         expanded={expanded()}
         onExpandChange={onExpandChange}
         botName="Scout"
@@ -2351,21 +2386,24 @@ describe("ActivityCard live row and recovery", () => {
       />
     ));
     flush();
-    expect(onExpandChange).toHaveBeenCalledTimes(1);
-    expect(onExpandChange).toHaveBeenCalledWith(true);
-    expect(expanded()).toBe(true);
-    expect(view.container.querySelector(".activity__panel")).not.toBeNull();
-
-    // The reader closes the row: the parent sets the controlled property back
-    // to false and the effect must not claim it open again.
-    setExpanded(false);
-    flush();
+    expect(onExpandChange).not.toHaveBeenCalled();
     expect(expanded()).toBe(false);
-    expect(onExpandChange).toHaveBeenCalledTimes(1);
-    expect(view.container.querySelector(".activity__panel")).toBeNull();
+    const head = within(view.container).getByRole("button", { name: /Failed/ });
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+
+    flush(() => fireEvent.click(head));
+    expect(expanded()).toBe(true);
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    expect(onExpandChange).toHaveBeenLastCalledWith(true);
+
+    // Closing returns to the collapsed state and stays there.
+    flush(() => fireEvent.click(head));
+    expect(expanded()).toBe(false);
+    expect(onExpandChange).toHaveBeenLastCalledWith(false);
+    expect(head.getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("does not reclaim the panel when a Group accordion opens another Bot's card", () => {
+  it("does not claim another Bot's panel when the Group accordion moves", () => {
     const [active, setActive] = createSignal<string | null>(null);
     const failedExpand = vi.fn((open: boolean) => setActive(open ? "run-A" : null));
     const otherExpand = vi.fn((open: boolean) => setActive(open ? "run-B" : null));
@@ -2376,6 +2414,7 @@ describe("ActivityCard live row and recovery", () => {
           activity={activity({
             run: "run-A",
             error: "the provider rejected the model request",
+            actions: [toolAction({ action: "a1", status: "failed" })],
           })}
           expanded={active() === "run-A"}
           onExpandChange={failedExpand}
@@ -2403,27 +2442,32 @@ describe("ActivityCard live row and recovery", () => {
       </>
     ));
     flush();
-    expect(failedExpand).toHaveBeenCalledTimes(1);
-    expect(active()).toBe("run-A");
+    expect(failedExpand).not.toHaveBeenCalled();
+    expect(active()).toBeNull();
+
+    // The reader or the Group accordion opens A, then moves to B.
+    setActive("run-A");
+    flush();
     expect(view.container.querySelector('[data-run="run-A"] .activity__panel')).not.toBeNull();
 
-    // The parent's accordion opens the other Bot's card, so A's controlled
-    // property turns false. A failed card must not steal the panel back.
     setActive("run-B");
     flush();
     expect(active()).toBe("run-B");
-    expect(failedExpand).toHaveBeenCalledTimes(1);
+    expect(failedExpand).not.toHaveBeenCalled();
     expect(view.container.querySelector('[data-run="run-A"] .activity__panel')).toBeNull();
     expect(view.container.querySelector('[data-run="run-B"] .activity__panel')).not.toBeNull();
   });
 
-  it("can open once again when a new failure follows a healthy phase", () => {
+  it("stays closed when a new failure follows a healthy phase until the reader opens it", () => {
     const [failed, setFailed] = createSignal(true);
     const [expanded, setExpanded] = createSignal(false);
     const onExpandChange = vi.fn((open: boolean) => setExpanded(open));
     const view = render(() => (
       <ActivityCard
-        activity={activity({ error: "the provider rejected the model request" })}
+        activity={activity({
+          error: "the provider rejected the model request",
+          actions: [toolAction({ action: "a1", status: "failed" })],
+        })}
         expanded={expanded()}
         onExpandChange={onExpandChange}
         botName="Scout"
@@ -2433,20 +2477,23 @@ describe("ActivityCard live row and recovery", () => {
       />
     ));
     flush();
-    expect(onExpandChange).toHaveBeenCalledTimes(1);
-    expect(expanded()).toBe(true);
+    expect(onExpandChange).not.toHaveBeenCalled();
+    expect(expanded()).toBe(false);
 
-    setExpanded(false);
     setFailed(false);
     flush();
-    expect(onExpandChange).toHaveBeenCalledTimes(1);
+    expect(onExpandChange).not.toHaveBeenCalled();
 
     setFailed(true);
     flush();
-    expect(onExpandChange).toHaveBeenCalledTimes(2);
-    expect(onExpandChange).toHaveBeenLastCalledWith(true);
+    expect(onExpandChange).not.toHaveBeenCalled();
+    expect(expanded()).toBe(false);
+    const head = within(view.container).getByRole("button", { name: /Failed/ });
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+
+    flush(() => fireEvent.click(head));
     expect(expanded()).toBe(true);
-    expect(view.container.querySelector(".activity__panel")).not.toBeNull();
+    expect(head.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("offers View full record only to a reader who can open the Run", () => {
@@ -2533,6 +2580,7 @@ describe("ActivityCard offline reason", () => {
   ) {
     const { view } = renderCard(value, {
       failed: true,
+      expanded: true,
       homeComputerView: { id: options.homeId ?? "p1" } as Computer,
       thisComputerOffline: options.thisComputerOffline ?? true,
       thisComputerId: options.thisComputerId ?? "p1",
