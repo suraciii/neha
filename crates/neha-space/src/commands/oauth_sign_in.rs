@@ -17,6 +17,7 @@ use neha::record::{Author, Event, EventDraft, EventKind, McpScope};
 use neha::surface::McpSignInStart;
 use rand::Rng as _;
 use serde_json::{Value, json};
+use subtle::ConstantTimeEq as _;
 
 use crate::commands::remote_mcp_url::check_mcp_allowed_domain;
 use crate::oauth::{OAuthClient, OAuthClientChoice, OAuthTokenResponse, SignInPlan};
@@ -34,6 +35,15 @@ use super::{
 /// The browser flow is a person's walk through an authorization server; ten
 /// minutes covers it without leaving a state token acceptable for long.
 pub(crate) const SIGN_IN_TTL: Duration = Duration::from_secs(600);
+
+/// How long a browser flow's bind ticket stays usable, in seconds.
+///
+/// The ticket lets a browser without the Space session cookie bind the flow:
+/// the Desktop shell's external browser and the Android app's Custom Tabs
+/// open the first-party bind URL from another cookie jar. It is short-lived
+/// so a copied bind URL is only useful briefly, and the bind route spends it
+/// on the first successful bind.
+pub(crate) const BIND_TICKET_TTL: Duration = Duration::from_secs(120);
 
 /// The fixed explanation a sign-in the person cancelled or the authority
 /// refused reports.
@@ -82,6 +92,13 @@ pub(crate) struct PendingSignIn {
     pub url: String,
     /// The first-party bind URL the start command answered with.
     pub bind_url: String,
+    /// The one-time ticket the bind URL carries for a browser flow.
+    ///
+    /// A browser without the Space session cookie proves it may bind this
+    /// flow with the ticket. It is spent by the first successful bind and
+    /// expires after [`BIND_TICKET_TTL`]. A command line flow owns no browser
+    /// binding and carries none.
+    pub bind_ticket: Option<BindTicket>,
     /// The browser origin that started the flow.
     ///
     /// A Space may serve more than one origin. The binding nonce is stored
@@ -102,7 +119,32 @@ pub(crate) struct PendingSignIn {
     pub status: SignInStatus,
 }
 
+/// A browser flow's one-time bind ticket.
+pub(crate) struct BindTicket {
+    /// The random value the bind URL carries.
+    pub(crate) value: String,
+    /// When the start issued it.
+    pub(crate) issued_at: Instant,
+}
+
 impl PendingSignIn {
+    /// Whether `candidate` is this flow's unspent, unexpired bind ticket.
+    ///
+    /// The comparison is constant time so a refusal does not reveal the
+    /// stored ticket byte by byte. A command line flow has no ticket.
+    pub(crate) fn bind_ticket_matches(&self, candidate: Option<&str>) -> bool {
+        let Some(candidate) = candidate.filter(|value| !value.is_empty()) else {
+            return false;
+        };
+        let Some(ticket) = self.bind_ticket.as_ref() else {
+            return false;
+        };
+        if ticket.issued_at.elapsed() >= BIND_TICKET_TTL {
+            return false;
+        }
+        bool::from(ticket.value.as_bytes().ct_eq(candidate.as_bytes()))
+    }
+
     /// Spends the flow's state and admits its one token exchange.
     ///
     /// The caller holds the sign-ins lock, so a replay cannot observe the
@@ -806,11 +848,23 @@ pub(super) async fn mcp_sign_in_start(
     // binds the same way, but its browser need not hold a Space session: the
     // command that started it is the authenticated initiator.
     let sign_in = Id::new();
-    let bind_url = format!(
-        "{}{}?sign_in={sign_in}",
-        context.browser_origin.trim_end_matches('/'),
-        ep::MCP_SIGNIN_BIND
-    );
+    let bind_ticket = (!cli).then(|| BindTicket {
+        value: random_nonce(),
+        issued_at: Instant::now(),
+    });
+    let bind_url = match bind_ticket.as_ref() {
+        Some(ticket) => format!(
+            "{}{}?sign_in={sign_in}&ticket={}",
+            context.browser_origin.trim_end_matches('/'),
+            ep::MCP_SIGNIN_BIND,
+            ticket.value
+        ),
+        None => format!(
+            "{}{}?sign_in={sign_in}",
+            context.browser_origin.trim_end_matches('/'),
+            ep::MCP_SIGNIN_BIND
+        ),
+    };
     let nonce = random_nonce();
     if let Err(error) = context
         .secrets
@@ -876,6 +930,7 @@ pub(super) async fn mcp_sign_in_start(
                 name,
                 url,
                 bind_url: bind_url.clone(),
+                bind_ticket,
                 origin: context.browser_origin.to_owned(),
                 scope,
                 plan,
@@ -1115,8 +1170,8 @@ pub(crate) fn client_metadata_origin(context: &McpEnv<'_>) -> Option<String> {
     crate::oauth::public_https_origin(context.browser_origin)
 }
 
-/// A fresh nonce for one browser flow: 32 random bytes, base64url without
-/// padding.
+/// A fresh random value for one browser flow's nonce or bind ticket: 32
+/// random bytes, base64url without padding.
 fn random_nonce() -> String {
     let mut bytes = [0_u8; 32];
     rand::rng().fill_bytes(&mut bytes);

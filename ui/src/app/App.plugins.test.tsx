@@ -663,6 +663,7 @@ describe("Plugins Added and Manual add", () => {
       click(button(view, "Sign in with the server"));
       await vi.advanceTimersByTimeAsync(0);
       expect(element(view, "[data-sign-in-fallback] a").getAttribute("href")).toBe(bindUrl("i1"));
+      expect(element(view, "[data-sign-in-fallback] a").getAttribute("href")).toContain("ticket=");
 
       space.signInState = "finished";
       await vi.advanceTimersByTimeAsync(1_500);

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path as PathParams, Query, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, SET_COOKIE};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, REFERRER_POLICY, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use neha::id::Id;
@@ -36,6 +36,14 @@ const SIGN_IN_COOKIE_PREFIX: &str = "neha_signin";
 pub(super) struct SignInBindQuery {
     /// The sign-in the start answered with.
     sign_in: Id,
+    /// The one-time ticket the start's bind URL carries.
+    ///
+    /// A browser without the Space session cookie (the Desktop shell's
+    /// external browser or Android's Custom Tabs) uses the ticket to bind
+    /// the flow. The route ignores it when the session cookie authenticates
+    /// the initiating account.
+    #[serde(default)]
+    ticket: Option<String>,
 }
 
 /// The query an authorization server returns the browser with.
@@ -150,6 +158,18 @@ fn binding_cookie_matches_nonce(cookie: Option<&str>, nonce: Option<&str>) -> bo
 /// cookie: a URL forwarded to another browser gets a generic failure page that
 /// names neither the sign-in nor the account, and nothing is set.
 ///
+/// A browser without the Space session (the Desktop shell's external browser
+/// or Android's Chrome Custom Tabs) may bind the same flow with the one-time
+/// ticket the start put on the bind URL. The ticket is at least 128 random
+/// bits, lasts at most 120 seconds, is spent by the
+/// first successful bind, and is checked under the sign-ins lock with the flow
+/// record: only a pending, unexpired flow on the origin that started it and
+/// with its binding nonce still stored binds. The answer sets the same nonce
+/// cookie and redirects to the provider with `Referrer-Policy: no-referrer`,
+/// so the ticket never leaves the first-party bind URL. A failed bind answers
+/// the same fixed page without the ticket or the sign-in id, and the ticket is
+/// never logged.
+///
 /// A command line flow is different: the authenticated command line is the
 /// initiator, and its finish is an authenticated command, so the browser that
 /// opens the bind URL need not be signed in to this Space (a fresh browser
@@ -209,10 +229,7 @@ pub(super) async fn mcp_sign_in_bind(
     let session = if cli {
         None
     } else {
-        match browser_session(&server, &headers).await {
-            Some(session) => Some(session),
-            None => return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE),
-        }
+        browser_session(&server, &headers).await
     };
     // Decide and build the whole answer under the lock, and await nothing after
     // releasing it: a second start cannot replace the flow between the checks
@@ -221,7 +238,7 @@ pub(super) async fn mcp_sign_in_bind(
     commands::sweep_sign_ins(&mut signins);
     // An unknown or expired sign-in and a foreign browser all read the same
     // page: it names neither the sign-in nor the account.
-    let Some(pending) = signins.get(&query.sign_in) else {
+    let Some(pending) = signins.get_mut(&query.sign_in) else {
         return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
     };
     // Only a flow still waiting for its browser may bind. A flow that is
@@ -239,12 +256,6 @@ pub(super) async fn mcp_sign_in_bind(
     // sign-in nor the account it belongs to. A command line flow's bind is
     // authenticated by the command that started it, not by this browser.
     if !pending.cli {
-        let Some(session) = session.as_ref() else {
-            return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
-        };
-        if pending.account != session.id {
-            return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
-        }
         // The browser must come back to the origin that started the flow and
         // to the nonce that origin stored. Redirecting without a binding
         // would hand the browser to the provider with no cookie and leave the
@@ -252,6 +263,19 @@ pub(super) async fn mcp_sign_in_bind(
         if pending.origin != browser_origin || nonce.is_none() {
             return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
         }
+        if let Some(session) = session.as_ref() {
+            if pending.account != session.id {
+                return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
+            }
+        } else if !pending.bind_ticket_matches(query.ticket.as_deref()) {
+            // A browser without the Space session binds only with the
+            // flow's short-lived one-time ticket.
+            return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
+        }
+        // The bind URL is a handle to the flow. Once a bind succeeds, its
+        // ticket is spent even when the session cookie authenticated this
+        // request: a copied URL cannot bind the flow from another browser.
+        pending.bind_ticket = None;
     }
     let secure = server.request_secure(&headers);
     let mut response = StatusCode::FOUND.into_response();
@@ -271,6 +295,9 @@ pub(super) async fn mcp_sign_in_bind(
     if let Ok(value) = HeaderValue::from_str("no-store") {
         response_headers.insert(CACHE_CONTROL, value);
     }
+    // The redirect target must not learn the first-party bind URL, whose
+    // ticket would otherwise travel in the Referer header.
+    response_headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     response
 }
 
