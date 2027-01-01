@@ -20,12 +20,14 @@ otherwise. You can also install the signed APK directly from a release in the
 repository's [GitHub Releases](https://github.com/suraciii/neha/releases)
 (`Neha-<version>-release.apk`). The same release publishes `android-latest.json`,
 the manifest the in-app updater reads: the version, the Android `versionCode`,
-the minimum SDK, the APK name, its size, and its SHA-256 digest. Alternatively,
-download the `neha-android-apk` artifact from the latest successful
-**Nightly** workflow run in Actions. Android asks you to allow
-installs from that source the first time. A nightly artifact is a signed
-release when the repository holds the signing secrets, and a debug preview
-otherwise.
+the minimum SDK, the APK name, its size, and its SHA-256 digest. Signed Nightly
+builds publish `Neha-<version>-release.apk` and `android-latest.json` to the
+official Nightly feed at `https://dl.neha.bot/nightly/`. The `neha-android-apk`
+artifact on the latest successful **Nightly** workflow run in Actions remains
+available for manual download. Android asks you to allow installs from that
+source the first time. A Nightly build is a signed release when the repository
+holds the signing secrets, and a debug build otherwise; only signed Nightly
+builds update automatically.
 
 The app needs Android 8.0 (API 26) or later with a current Android System
 WebView. The repository builds it with Platform 37 and Build-Tools 36.0.0.
@@ -190,30 +192,38 @@ reconnecting a direct Space in the foreground.
 
 ## Updates
 
-A Stable release checks for a Neha shell update five seconds after launch and
-then at most once every 12 hours. The check reads the official GitHub release
-manifest; it does not download an APK. When a newer compatible version exists,
-a one-line banner above the Space names its version, such as
+A Release build checks for a Neha shell update five seconds after launch and
+then at most once every 12 hours. The check reads the official Release manifest
+`android-latest.json`; it does not download an APK. When a newer compatible
+version exists, a one-line banner above the Space names its version, such as
 `Neha v2026.12.1`, and offers Update and Not now. Not now hides that version's
 banner. Tap the gear on the connection screen or the Spaces list to check
 manually. It opens **Version and updates** directly unless you can also
 configure notifications (you have a saved Space). In that case, choose
 **Version and updates** from the app settings menu.
 
-Release builds can also receive Beta previews. In **Version and updates**, the
-**Receive Beta previews** switch starts on in a Beta build and a Stable
-build starts with it off. While it is on, the shell reads the releases feed and
-offers the greatest published version, Beta or Stable. While it is off, it
-reads only the Stable `latest` manifest, and a missing first Stable release
-means no update. Turning the switch off never downgrades the app: the next
-Stable release brings it back to the Stable track.
+A signed Nightly build checks the official Nightly feed at
+`https://dl.neha.bot/nightly/android-latest.json` on the same schedule and shows
+updates in the same banner and **Version and updates** panel. It offers only a
+newer Nightly run (`0.0.<N>-ci.g<sha7>`) and never offers a Release build or
+switches tracks automatically. Nightly builds follow only the Nightly feed and
+do not read Beta update channels, and the app has no Beta switch. Only a signed
+release Nightly build with `NEHA_NIGHTLY_FEED_URL` configured updates
+automatically. Debug Nightly builds, unsigned Nightly builds, and Nightly builds
+without the feed do not update automatically; a manual check reports that
+automatic updates are unavailable.
 
 A release version maps to Android's `versionCode` as
-`(YYYY - 2000) * 10_000_000 + M * 100_000 + N * 100 + P`, where `P` is `1`
-through `98` for `beta.1` through `beta.98` and `99` for Stable. For example,
-`2026.12.0-beta.1` is `261_200_001` and `2026.12.0` is `261_200_099`. The single
-package `ai.neha.android` and one release key let a Beta install over an
-earlier Beta and the Stable release install over its Betas without uninstalling.
+`(YYYY - 2000) * 10_000_000 + M * 100_000 + N * 100 + 99`. For example,
+`2026.12.0` is `261_200_099`. A Nightly version `0.0.<N>-ci.g<sha7>` uses the CI
+run number `N` as its `versionCode`, which is far smaller than a Release
+`versionCode`. Android does not allow a downgrade install, so moving from a
+Release build to a Nightly build requires uninstalling the Release app first.
+Uninstalling removes the saved Spaces and sign-in state from the app, so connect
+them again after installing the Nightly build. Moving from a signed Nightly
+build back to a Release build needs no uninstall: install the signed Release APK
+directly because its `versionCode` is larger and Android accepts the update in
+place.
 
 Update downloads the APK into the app's private cache and verifies its size and
 SHA-256 digest. Android then asks you to allow installs from Neha when required
@@ -221,11 +231,10 @@ and shows its own installation confirmation. Cancelling Android's confirmation
 keeps the verified APK, so Install does not download it again. Saved Spaces and
 the sign-in cookie remain in the app.
 
-Development and nightly builds do not update themselves. A manual check opens
-the official Releases page instead. Release notes and the downloadable APK are
-on that page. A release uses a calendar version such as `2026.12.0` or
-`2026.12.0-beta.1`; a nightly build is `0.0.<N>-ci.g<sha7>` and a local
-development build is `0.0.0-dev`.
+Development builds do not update themselves; a manual check opens the official
+Releases page. Release notes and the downloadable APK are on that page. A
+Release uses a calendar version such as `2026.12.0`; a Nightly build is
+`0.0.<N>-ci.g<sha7>`, and a local development build is `0.0.0-dev`.
 
 ## Notifications
 

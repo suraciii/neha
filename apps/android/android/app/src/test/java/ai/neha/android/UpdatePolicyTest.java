@@ -334,6 +334,9 @@ public class UpdatePolicyTest {
         assertTrue(UpdatePolicy.shouldClean("Neha-2026.11.999-release.apk", 261200199));
         assertTrue(UpdatePolicy.shouldClean("Neha-2026.12.1-release.apk", 261200199));
         assertFalse(UpdatePolicy.shouldClean("Neha-2026.12.2-release.apk", 261200199));
+        assertTrue(UpdatePolicy.shouldClean("Neha-0.0.411-ci.gfe3c569-release.apk", 412));
+        assertTrue(UpdatePolicy.shouldClean("Neha-0.0.412-ci.gfe3c569-release.apk", 412));
+        assertFalse(UpdatePolicy.shouldClean("Neha-0.0.413-ci.gfe3c569-release.apk", 412));
         assertFalse(UpdatePolicy.shouldClean("unrelated.txt", 1));
         // Old pre-CalVer names are not interpreted as versions; prune removes them.
         assertFalse(UpdatePolicy.shouldClean("Neha-0.1.0-release.apk", 261200199));
@@ -378,13 +381,21 @@ public class UpdatePolicyTest {
     }
 
     @Test
-    public void onlyAStableOrBetaReleaseBuildChecksForUpdates() {
-        assertTrue(UpdatePolicy.supportsAutomaticUpdates(false, "stable"));
-        assertTrue(UpdatePolicy.supportsAutomaticUpdates(false, "beta"));
-        assertFalse(UpdatePolicy.supportsAutomaticUpdates(false, "nightly"));
-        assertFalse(UpdatePolicy.supportsAutomaticUpdates(false, "debug"));
-        assertFalse(UpdatePolicy.supportsAutomaticUpdates(true, "stable"));
-        assertFalse(UpdatePolicy.supportsAutomaticUpdates(true, "beta"));
+    public void releaseAndConfiguredNightlyBuildsCheckForUpdates() {
+        assertTrue(UpdatePolicy.supportsAutomaticUpdates(false, "stable", ""));
+        assertTrue(UpdatePolicy.supportsAutomaticUpdates(false, "beta", ""));
+        assertTrue(
+            UpdatePolicy.supportsAutomaticUpdates(false, "nightly", "https://dl.neha.bot/nightly")
+        );
+        assertFalse(UpdatePolicy.supportsAutomaticUpdates(false, "nightly", ""));
+        assertFalse(UpdatePolicy.supportsAutomaticUpdates(false, "nightly", "   "));
+        assertFalse(UpdatePolicy.supportsAutomaticUpdates(false, "nightly", null));
+        assertFalse(UpdatePolicy.supportsAutomaticUpdates(false, "debug", "https://dl.neha.bot/nightly"));
+        assertFalse(UpdatePolicy.supportsAutomaticUpdates(true, "stable", ""));
+        assertFalse(UpdatePolicy.supportsAutomaticUpdates(true, "beta", ""));
+        assertFalse(
+            UpdatePolicy.supportsAutomaticUpdates(true, "nightly", "https://dl.neha.bot/nightly")
+        );
     }
 
     @Test

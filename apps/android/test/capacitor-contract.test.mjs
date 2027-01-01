@@ -32,6 +32,10 @@ const CAPACITOR_BUILTIN_METHODS = new Set(["addListener", "removeAllListeners"])
 // (the UI shows the localized message without branching on `reason.code`).
 const MESSAGE_ONLY_ERROR_CODES = new Set(["NOTIFICATION_PERMISSION_DENIED"]);
 
+// Native bridge methods kept for the retired Beta preference after the UI
+// switch was hidden; the Beta backend and stored preference remain intact.
+const JAVA_ONLY_RETAINED_METHODS = new Set(["setReceiveBeta"]);
+
 /**
  * Strips `//` line comments and `/* ... *\/` block comments while preserving
  * string literals so commented-out code never satisfies or breaks a contract.
@@ -253,7 +257,8 @@ test("JS bridge calls match @PluginMethod declarations in NehaSpacePlugin.java",
 
   const missingInJava = [...jsMethods].filter((name) => !javaMethods.has(name)).sort();
   assert.deepEqual(missingInJava, [], "JS calls methods missing from NehaSpacePlugin.java");
-  assert.deepEqual([...jsMethods].sort(), [...javaMethods].sort());
+  const expectedJavaMethods = new Set([...jsMethods, ...JAVA_ONLY_RETAINED_METHODS]);
+  assert.deepEqual([...javaMethods].sort(), [...expectedJavaMethods].sort());
 });
 
 test("JS addListener events match notifyListeners calls in NehaSpacePlugin.java", () => {

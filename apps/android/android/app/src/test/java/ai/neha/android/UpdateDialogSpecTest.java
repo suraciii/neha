@@ -119,6 +119,18 @@ public class UpdateDialogSpecTest {
 
         UpdateDialogSpec unsupported = spec(UpdateState.ERROR, UpdateFailure.UNSUPPORTED);
         assertEquals(UpdateDialogSpec.Action.VIEW_RELEASES, unsupported.positiveAction);
+        assertTrue(unsupported.message.contains("Nightly"));
+        UpdateDialogSpec unsupportedZh = UpdateDialogSpec.forUpdate(
+            UpdateState.ERROR,
+            UpdateFailure.UNSUPPORTED,
+            null,
+            0,
+            0,
+            false,
+            true,
+            true
+        );
+        assertTrue(unsupportedZh.message.contains("每日构建"));
     }
 
     @Test

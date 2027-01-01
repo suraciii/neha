@@ -19,6 +19,12 @@ final class UpdateManifest {
         NUMBER + "\\." + NUMBER + "\\." + NUMBER + "(?:-beta\\.(" + NUMBER + "))?";
     private static final Pattern VERSION = Pattern.compile("^" + VERSION_BODY + "$");
     private static final Pattern APK = Pattern.compile("^Neha-(" + VERSION_BODY + ")-release\\.apk$");
+    private static final String NIGHTLY_VERSION_BODY =
+        "0\\.0\\.([1-9][0-9]*)-ci\\.g([0-9a-f]{7})";
+    private static final Pattern NIGHTLY_VERSION =
+        Pattern.compile("^" + NIGHTLY_VERSION_BODY + "$");
+    private static final Pattern NIGHTLY_APK =
+        Pattern.compile("^Neha-(" + NIGHTLY_VERSION_BODY + ")-release\\.apk$");
     private static final Pattern SHA256 = Pattern.compile("^[0-9a-f]{64}$");
     // The releases feed names each release's tag in its official alternate
     // link. Read only that element's href, with the closing quote as its end
@@ -32,12 +38,15 @@ final class UpdateManifest {
         "<content\\b[^>]*>.*?</content>",
         Pattern.DOTALL
     );
-    private static final String RELEASES = "https://github.com/suraciii/neha/releases";
+    private static final String REPOSITORY = "https://github.com/suraciii/neha";
+    private static final String RELEASES = REPOSITORY + "/releases";
+    private static final String COMMITS = REPOSITORY + "/commits/main";
     private static final int MIN_YEAR = 2026;
     private static final int MAX_YEAR = 2214;
     private static final int MAX_MONTH = 12;
     private static final int MAX_SEQUENCE = 999;
     private static final int MAX_BETA = 98;
+    private static final int MAX_NIGHTLY_RUN = 65535;
 
     private final String version;
     private final int versionCode;
@@ -45,17 +54,41 @@ final class UpdateManifest {
     private final String apk;
     private final long size;
     private final String sha256;
+    private final boolean nightly;
 
-    private UpdateManifest(String version, int versionCode, int minSdk, String apk, long size, String sha256) {
+    private UpdateManifest(
+        String version,
+        int versionCode,
+        int minSdk,
+        String apk,
+        long size,
+        String sha256,
+        boolean nightly
+    ) {
         this.version = version;
         this.versionCode = versionCode;
         this.minSdk = minSdk;
         this.apk = apk;
         this.size = size;
         this.sha256 = sha256;
+        this.nightly = nightly;
     }
 
     static UpdateManifest parse(String source) {
+        return parse(source, null);
+    }
+
+    /** Parses only a Release (Stable or Beta) manifest; Nightly manifests are rejected. */
+    static UpdateManifest parseRelease(String source) {
+        return parse(source, Boolean.FALSE);
+    }
+
+    /** Parses only a Nightly manifest; Release manifests are rejected. */
+    static UpdateManifest parseNightly(String source) {
+        return parse(source, Boolean.TRUE);
+    }
+
+    private static UpdateManifest parse(String source, Boolean requiredNightly) {
         if (source == null) throw invalid();
         JsonValues json = JsonValues.reader(source);
         json.expect('{');
@@ -111,16 +144,26 @@ final class UpdateManifest {
         if (!seenVersion || !seenVersionCode || !seenMinSdk || !seenApk || !seenSize || !seenSha256) {
             throw invalid();
         }
-        Matcher versionMatcher = VERSION.matcher(version);
-        if (!versionMatcher.matches()) throw invalid();
+        boolean releaseVersion = VERSION.matcher(version).matches();
+        boolean nightlyVersion = NIGHTLY_VERSION.matcher(version).matches();
+        if (requiredNightly != null && requiredNightly.booleanValue() != nightlyVersion) {
+            throw invalid();
+        }
+        if (!releaseVersion && !nightlyVersion) throw invalid();
         if (size <= 0 || size > MAX_APK_BYTES) throw invalid();
         if (!SHA256.matcher(sha256).matches()) throw invalid();
+        if (nightlyVersion) {
+            if (versionCode != nightlyRunOf(version)) throw invalid();
+            Matcher apkMatcher = NIGHTLY_APK.matcher(apk);
+            if (!apkMatcher.matches() || !version.equals(apkMatcher.group(1))) throw invalid();
+            return new UpdateManifest(version, versionCode, minSdk, apk, size, sha256, true);
+        }
         Matcher apkMatcher = APK.matcher(apk);
         // The APK pattern's outer group is the whole version, before its components.
         if (!apkMatcher.matches() || !version.equals(apkMatcher.group(1))) throw invalid();
         if (versionCode != versionCodeOf(version)) throw invalid();
 
-        return new UpdateManifest(version, versionCode, minSdk, apk, size, sha256);
+        return new UpdateManifest(version, versionCode, minSdk, apk, size, sha256, false);
     }
 
     String version() {
@@ -147,13 +190,30 @@ final class UpdateManifest {
         return sha256;
     }
 
+    boolean isNightly() {
+        return nightly;
+    }
+
+    int nightlyRun() {
+        if (!nightly) throw invalid();
+        return nightlyRunOf(version);
+    }
+
     boolean isCompatibleWith(int deviceSdk) {
         return minSdk <= deviceSdk;
     }
 
-    /** Both the deterministic code and the human-readable version must advance. */
+    /**
+     * Both the deterministic code and the human-readable version must advance
+     * within the same track; Release and Nightly manifests never cross tracks.
+     */
     boolean isNewerThan(int currentVersionCode, String currentVersionName) {
         if (currentVersionCode <= 0 || currentVersionName == null) return false;
+        if (nightly) {
+            if (!isNightlyVersion(currentVersionName)) return false;
+            if (versionCode <= currentVersionCode) return false;
+            return nightlyRunOf(version) > nightlyRunOf(currentVersionName);
+        }
         try {
             versionCodeOf(currentVersionName);
         } catch (IllegalArgumentException notStable) {
@@ -165,13 +225,22 @@ final class UpdateManifest {
     }
 
     String apkUrl() {
+        if (nightly) {
+            throw new IllegalArgumentException("Nightly updates need the Nightly feed URL.");
+        }
         return apkUrl(RELEASES);
     }
 
-    String apkUrl(String releaseBaseUrl) {
-        String base = (releaseBaseUrl == null || releaseBaseUrl.trim().isEmpty())
+    String apkUrl(String baseUrl) {
+        if (nightly) {
+            if (baseUrl == null || baseUrl.trim().isEmpty()) {
+                throw new IllegalArgumentException("Nightly updates need the Nightly feed URL.");
+            }
+            return baseUrl.trim().replaceAll("/+$", "") + "/" + apk;
+        }
+        String base = (baseUrl == null || baseUrl.trim().isEmpty())
             ? RELEASES
-            : releaseBaseUrl.trim().replaceAll("/+$", "");
+            : baseUrl.trim().replaceAll("/+$", "");
         return base + "/download/v" + version + "/" + apk;
     }
 
@@ -180,17 +249,43 @@ final class UpdateManifest {
     }
 
     static String releasePageUrl(String version) {
+        if (isNightlyVersion(version)) return COMMITS;
         return RELEASES + "/tag/v" + version;
     }
 
     static boolean isApkName(String value) {
-        return value != null && APK.matcher(value).matches();
+        return value != null
+            && (APK.matcher(value).matches() || NIGHTLY_APK.matcher(value).matches());
     }
 
     static String versionInApkName(String value) {
         if (value == null) return null;
         Matcher matcher = APK.matcher(value);
+        if (matcher.matches()) return matcher.group(1);
+        matcher = NIGHTLY_APK.matcher(value);
         return matcher.matches() ? matcher.group(1) : null;
+    }
+
+    /** Strict Nightly version parser: `0.0.<run>-ci.g<sha7>` with run 1..65535. */
+    static int nightlyRunOf(String version) {
+        if (version == null) throw invalid();
+        Matcher matcher = NIGHTLY_VERSION.matcher(version);
+        if (!matcher.matches()) throw invalid();
+        BigInteger run = new BigInteger(matcher.group(1));
+        if (run.signum() <= 0 || run.compareTo(BigInteger.valueOf(MAX_NIGHTLY_RUN)) > 0) {
+            throw invalid();
+        }
+        return run.intValue();
+    }
+
+    static boolean isNightlyVersion(String value) {
+        if (value == null) return false;
+        try {
+            nightlyRunOf(value);
+            return true;
+        } catch (IllegalArgumentException invalidOrOutOfRange) {
+            return false;
+        }
     }
 
     /**

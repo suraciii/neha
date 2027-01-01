@@ -76,8 +76,6 @@
     const settingsNotifications = doc.getElementById("settings-notifications");
 
     const updateVersion = doc.getElementById("update-version");
-    const updateChannel = doc.getElementById("update-channel");
-    const updateBeta = doc.getElementById("update-beta");
     const updateAction = doc.getElementById("update-action");
     const updateStatus = doc.getElementById("update-status");
 
@@ -166,8 +164,6 @@
           available: (version, size) => `更新到 v${version}（${size}）`,
           failed: "无法检查更新",
           upToDate: "已是最新版本。",
-          beta: "接收 Beta 预览版",
-          betaHint: "需要你确认后才会安装。关闭后会在下个正式版回到稳定通道，不会降级。",
           removeTitle: "从此设备移除？",
           removeThisSpace: "移除此 Space",
           remove: "移除",
@@ -270,9 +266,6 @@
           available: (version, size) => `Update to v${version} (${size})`,
           failed: "Could not check for updates",
           upToDate: "Neha is up to date.",
-          beta: "Receive Beta previews",
-          betaHint:
-            "Beta builds install only when you press Update. Turning this off returns to the Stable channel with the next Stable release; it never downgrades.",
           removeTitle: "Remove from this device?",
           removeThisSpace: "Remove this Space",
           remove: "Remove",
@@ -399,8 +392,6 @@
     writeText("help-manual-label", copy.helpManual);
     writeText("settings-version-title", copy.versionTitle);
     writeText("settings-notifications-title", copy.notificationsTitle);
-    writeText("update-beta-label", copy.beta);
-    writeText("update-beta-hint", copy.betaHint);
     writeText("push-distributor-label", copy.pushTransport);
     writeText("push-realtime-label", copy.pushRealtime);
     writeText("push-realtime-hint", copy.pushRealtimeHint);
@@ -887,11 +878,6 @@
       updateVersion.textContent = update?.currentVersion
         ? copy.versionValue(update.currentVersion)
         : "";
-      updateChannel.hidden = !update;
-      if (update) {
-        setSwitchState(updateBeta, update.receiveBeta === true);
-        updateBeta.disabled = updateBusy || !update.supported;
-      }
       const viewState = describeUpdate(update, copy, {
         busy: updateBusy,
         message: updateMessage,
@@ -960,29 +946,6 @@
       try {
         update = await bridge.checkUpdate();
       } catch {
-        updateMessage = copy.failed;
-      } finally {
-        updateBusy = false;
-        renderUpdate();
-      }
-    });
-
-    updateBeta.addEventListener("change", async () => {
-      if (updateBusy) return;
-      const enabled = updateBeta.checked === true;
-      setSwitchState(updateBeta, enabled);
-      const bridge = plugin();
-      if (!bridge) return;
-      updateBusy = true;
-      // Do not repaint from the stale `update` object before the native call
-      // returns: it would snap the checkbox back to its old value and flicker.
-      updateMessage = "";
-      updateBeta.disabled = true;
-      updateAction.disabled = true;
-      try {
-        update = await bridge.setReceiveBeta({ enabled });
-      } catch {
-        setSwitchState(updateBeta, !enabled);
         updateMessage = copy.failed;
       } finally {
         updateBusy = false;

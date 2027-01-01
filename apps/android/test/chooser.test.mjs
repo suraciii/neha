@@ -158,7 +158,6 @@ function seedFromHtml(document) {
       if ("disabled" in attributes) node.disabled = true;
       if (attributes.placeholder !== undefined) node.placeholder = attributes.placeholder;
       if (attributes.type !== undefined) node.type = attributes.type;
-      if (id === "update-beta") node.checked = "checked" in attributes;
     }
     match = tag.exec(chooserHtml);
   }
@@ -174,7 +173,6 @@ function openChooser(options = {}) {
     connect: [],
     forget: [],
     switch: [],
-    beta: [],
     push: [],
     distributor: [],
     transport: [],
@@ -254,12 +252,6 @@ function openChooser(options = {}) {
     startUpdate: async () => {
       calls.startUpdate += 1;
       if (options.startError) throw options.startError;
-    },
-    setReceiveBeta: async ({ enabled }) => {
-      calls.beta.push(enabled);
-      if (options.betaError) throw options.betaError;
-      update = { ...update, receiveBeta: enabled };
-      return update;
     },
     pushState: async () => {
       if (options.pushStateError) throw options.pushStateError;
@@ -1452,50 +1444,28 @@ test("the version panel follows native update events without polling", async () 
   assert.equal(action.textContent, "Install v2026.12.2");
 });
 
-test("the Beta switch persists its choice and rolls back when the shell refuses", async () => {
-  const beta = {
-    currentVersion: "2026.12.0-beta.1",
-    channel: "beta",
-    status: "idle",
-    supported: true,
-    availableVersion: null,
-    size: 0,
-    cached: false,
-    receiveBeta: true,
-    betaBuild: true,
-  };
-  const chooser = openChooser({ update: beta });
+test("the version panel hides the retired Beta switch", async () => {
+  const chooser = openChooser({
+    update: {
+      currentVersion: "2026.12.0-beta.1",
+      channel: "beta",
+      status: "idle",
+      supported: true,
+      availableVersion: null,
+      size: 0,
+      cached: false,
+      receiveBeta: true,
+      betaBuild: true,
+    },
+  });
   await settle();
   chooser.el("settings-open").fire("click");
 
-  const toggle = chooser.el("update-beta");
-  assert.equal(toggle.checked, true);
-  assert.equal(toggle.attributes["aria-checked"], "true");
-
-  toggle.checked = false;
-  toggle.fire("change");
-  assert.equal(toggle.attributes["aria-checked"], "false");
-  await settle();
-  assert.deepEqual(chooser.calls.beta, [false]);
-  assert.equal(toggle.checked, false);
-  assert.match(chooser.el("update-beta-hint").textContent, /never downgrades/);
-
-  const refused = openChooser({
-    update: beta,
-    betaError: new Error("The Beta preference could not be saved."),
-  });
-  await settle();
-  refused.el("settings-open").fire("click");
-  const rollback = refused.el("update-beta");
-  rollback.checked = false;
-  rollback.fire("change");
-  await settle();
-  assert.equal(rollback.checked, true);
-  assert.equal(rollback.attributes["aria-checked"], "true");
-  assert.equal(refused.el("update-status").hidden, false);
-  assert.equal(refused.el("update-status").textContent, "Could not check for updates");
-  assert.equal(refused.el("update-status").attributes.role, "alert");
-  assert.equal(refused.el("update-status").classList.contains("error-banner"), true);
+  assert.equal(chooser.panel(), "version");
+  assert.equal(chooser.el("update-version").textContent, "v2026.12.0-beta.1");
+  assert.equal(chooser.el("update-action").textContent, "Check for updates");
+  assert.doesNotMatch(chooserHtml, /id="update-beta"/);
+  assert.doesNotMatch(source, /setReceiveBeta|update-beta|update-channel/);
 });
 
 test("a switch failure keeps the row usable and shows the native words", async () => {
@@ -1657,8 +1627,6 @@ test("the Chinese chooser localizes the first screen, panels, and feedback", asy
   chooser.el("sheet-close").fire("click");
   chooser.el("settings-open").fire("click");
   assert.equal(chooser.el("sheet-title").textContent, "版本与更新");
-  assert.equal(chooser.el("update-beta-label").textContent, "接收 Beta 预览版");
-  assert.match(chooser.el("update-beta-hint").textContent, /不会降级/);
   assert.equal(chooser.el("update-action").textContent, "更新到 v2026.12.2（8.4 MB）");
 });
 
@@ -1792,10 +1760,8 @@ test("the Android shell assets avoid technical leaks and retired Chinese terms",
     );
   }
   assert.doesNotMatch(styles, /font-weight:\s*(?:550|650)\s*;/i);
-  const betaInput = chooserHtml.match(/<input\b[^>]*\bid="update-beta"[^>]*>/)?.[0];
-  assert.ok(betaInput, "index.html has the Beta checkbox");
-  assert.match(betaInput, /\brole="switch"/);
-  assert.match(betaInput, /\baria-checked="false"/);
+  assert.doesNotMatch(chooserHtml, /id="update-beta"/, "index.html hides the retired Beta switch");
+  assert.doesNotMatch(source, /setReceiveBeta|update-beta|update-channel/);
 });
 
 test("the error page follows the device language for its copy and actions", async () => {
