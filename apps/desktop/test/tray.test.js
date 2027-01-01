@@ -577,6 +577,61 @@ test("tray mirrors dynamic desktop updater states (ready, available, downloading
   );
 });
 
+test("tray shows the ready-to-restart tooltip in both locales and suppresses a dismissed version", () => {
+  const { options, instances } = fixture({ status: "Online" });
+  const tray = createTray(options);
+  const native = instances[0];
+
+  tray.update({ updaterState: { status: "ready", availableVersion: "2027.1.1", progress: 100 } });
+  assert.equal(native.tooltip, "Neha — v2027.1.1 ready, choose Restart to Update");
+  tray.update({
+    locale: "zh-CN",
+    updaterState: { status: "ready", availableVersion: "2027.1.1", progress: 100 },
+  });
+  assert.equal(native.tooltip, "Neha — v2027.1.1 已就绪，选择「重启并更新」");
+
+  const nightlyReady = {
+    status: "ready",
+    track: "nightly",
+    availableVersion: "0.0.71-ci.gc1ba459",
+    nightlyRun: 71,
+    progress: 100,
+  };
+  tray.update({ locale: "en-US", updaterState: nightlyReady });
+  assert.equal(native.tooltip, "Neha — Nightly #71 ready, choose Restart to Update");
+  tray.update({ locale: "zh-CN", updaterState: nightlyReady });
+  assert.equal(native.tooltip, "Neha — Nightly #71 已就绪，选择「重启并更新」");
+
+  // The ready notice wins over the status tooltip while the version is live.
+  tray.update({
+    locale: "en-US",
+    updaterState: { status: "ready", availableVersion: "2027.1.1", progress: 100 },
+    voiceCall: { active: true, botName: "Neha" },
+  });
+  assert.equal(native.tooltip, "Neha — v2027.1.1 ready, choose Restart to Update");
+
+  // A dismissed ready version keeps the existing voice/status tooltip.
+  tray.update({
+    updaterState: {
+      status: "ready",
+      availableVersion: "2027.1.1",
+      dismissedVersion: "2027.1.1",
+      progress: 100,
+    },
+  });
+  assert.equal(native.tooltip, "Neha — Local Computer: Online — Voice call with Neha");
+  tray.update({ voiceCall: null });
+  assert.equal(native.tooltip, "Neha — Local Computer: Online");
+
+  // Non-ready states and a ready state without a version keep the status tooltip.
+  tray.update({
+    updaterState: { status: "downloading", availableVersion: "2027.1.1", progress: 42 },
+  });
+  assert.equal(native.tooltip, "Neha — Local Computer: Online");
+  tray.update({ updaterState: { status: "ready", availableVersion: "", progress: 100 } });
+  assert.equal(native.tooltip, "Neha — Local Computer: Online");
+});
+
 test("tray and menu label Nightly states with the short run format", async () => {
   const { createTrayShell } = require("../src/tray");
   const actions = { check: 0, download: 0, install: 0 };

@@ -788,6 +788,13 @@ impl<'a> CommandContextBuilder<'a> {
         self
     }
 
+    /// The Space's Computer update distributor, when a test installs one.
+    #[cfg(test)]
+    pub(crate) fn updates(mut self, updates: Option<&'a Arc<ComputerUpdates>>) -> Self {
+        self.context.computers.updates = updates;
+        self
+    }
+
     /// The File store.
     #[cfg(test)]
     pub(crate) fn blobs(mut self, blobs: &'a Blobs) -> Self {

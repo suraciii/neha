@@ -2220,6 +2220,24 @@ fn metadata(
     }
 }
 
+fn desktop_metadata(
+    app_version: Option<&str>,
+    build_id: Option<&str>,
+    remote_install: bool,
+) -> HelloMetadata {
+    let mut metadata = metadata(
+        app_version,
+        build_id,
+        Some(ComputerUpdateCapability::DesktopApp),
+    );
+    if remote_install {
+        metadata
+            .capabilities
+            .push(neha::computer::DESKTOP_REMOTE_INSTALL_CAPABILITY.to_owned());
+    }
+    metadata
+}
+
 fn connect_full(
     links: &ComputerLinks,
     computer: Id,
@@ -2647,6 +2665,7 @@ fn apply_update_frame(request_id: &str) -> HostFrame {
         manifest_path: "/api/computer/update/manifest".to_owned(),
         expected_sha256: Some("abc".to_owned()),
         desktop_feed_ticket: None,
+        install_when_ready: false,
     }
 }
 
@@ -2745,6 +2764,7 @@ fn report_deadline_outlives_the_engine_and_uses_the_last_progress() {
             last_progress_at: now - std::time::Duration::from_secs(50 * 60),
             progress: progress(UpdateStage::Downloading, None),
             desktop_app: false,
+            remote_install: false,
             handed_off: false,
         },
     );
@@ -3245,6 +3265,191 @@ fn desktop_handoff_settles_on_installing_and_queued_timeout_fails() {
     assert_eq!(tracked.progress.stage, UpdateStage::Failed);
 }
 
+#[test]
+fn legacy_desktop_without_capability_stays_handed_off() {
+    let links = ComputerLinks::new();
+    let computer = Id::new();
+    let (_link, mut outgoing) = connect_full(
+        &links,
+        computer,
+        CHANNEL_VERSION,
+        desktop_metadata(Some("2026.11.1"), None, false),
+    );
+    links
+        .dispatch_update(computer, apply_update_frame("legacy-1"))
+        .expect("a legacy Desktop shell still receives the update");
+    match outgoing.try_recv().expect("the update frame") {
+        HostFrame::ApplyUpdate {
+            request_id,
+            install_when_ready,
+            ..
+        } => {
+            assert_eq!(request_id, "legacy-1");
+            assert!(
+                !install_when_ready,
+                "a legacy Desktop shell never receives the install-when-ready flag"
+            );
+        }
+        other => panic!("expected ApplyUpdate, got {other:?}"),
+    }
+    let tracked = links.tracked_update(computer).unwrap();
+    assert!(tracked.desktop_app);
+    assert!(!tracked.remote_install);
+    links.report_update_progress(
+        computer,
+        "legacy-1",
+        progress(UpdateStage::Installing, None),
+    );
+    let tracked = links.tracked_update(computer).unwrap();
+    assert!(tracked.handed_off && tracked.is_settled());
+    assert!(
+        tracked
+            .progress
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("Desktop shell")),
+        "the legacy fallback keeps its honest handoff note"
+    );
+}
+
+#[test]
+fn desktop_remote_install_capability_is_checked_on_maintenance_links() {
+    let links = ComputerLinks::new();
+    let computer = Id::new();
+    let (frames, mut outgoing) = mpsc::channel(FRAME_QUEUE);
+    links
+        .register_maintenance(
+            computer,
+            CHANNEL_VERSION,
+            desktop_metadata(None, None, true),
+            frames,
+        )
+        .expect("a maintenance link registers");
+    links
+        .dispatch_update(computer, apply_update_frame("maint-remote"))
+        .expect("the maintenance link carries the update");
+    match outgoing.try_recv().expect("the update frame") {
+        HostFrame::ApplyUpdate {
+            request_id,
+            install_when_ready,
+            ..
+        } => {
+            assert_eq!(request_id, "maint-remote");
+            assert!(
+                install_when_ready,
+                "a maintenance link with desktop_remote_install asks the shell to install when ready"
+            );
+        }
+        other => panic!("expected ApplyUpdate, got {other:?}"),
+    }
+    assert!(links.tracked_update(computer).unwrap().remote_install);
+}
+
+#[test]
+fn desktop_remote_install_tracks_until_reconnect_succeeded() {
+    let links = ComputerLinks::new();
+    let computer = Id::new();
+    let (link, mut outgoing) = connect_full(
+        &links,
+        computer,
+        CHANNEL_VERSION,
+        desktop_metadata(Some("2026.11.1"), None, true),
+    );
+    links
+        .dispatch_update(computer, apply_update_frame("remote-1"))
+        .expect("a current Desktop shell accepts the update");
+    match outgoing.try_recv().expect("the update frame") {
+        HostFrame::ApplyUpdate {
+            request_id,
+            install_when_ready,
+            ..
+        } => {
+            assert_eq!(request_id, "remote-1");
+            assert!(
+                install_when_ready,
+                "a shell that reported desktop_remote_install is asked to install when ready"
+            );
+        }
+        other => panic!("expected ApplyUpdate, got {other:?}"),
+    }
+    let tracked = links.tracked_update(computer).unwrap();
+    assert!(tracked.desktop_app && tracked.remote_install && !tracked.handed_off);
+
+    for stage in [
+        UpdateStage::Downloading,
+        UpdateStage::Verifying,
+        UpdateStage::Installing,
+        UpdateStage::Restarting,
+    ] {
+        assert!(links.report_update_progress(computer, "remote-1", progress(stage, None),));
+        let tracked = links.tracked_update(computer).unwrap();
+        assert!(
+            !tracked.handed_off && !tracked.is_settled(),
+            "a remote install keeps tracking through {stage:?}"
+        );
+    }
+    assert_eq!(
+        links.update_info(computer).unwrap().status,
+        ComputerUpdateStatus::Updating
+    );
+
+    assert!(links.disconnect(&link));
+    assert_eq!(
+        links.update_info(computer).unwrap().status,
+        ComputerUpdateStatus::Updating,
+        "a restarting remote install waits for the replacement channel"
+    );
+    let (_new, _outgoing) = connect_full(
+        &links,
+        computer,
+        CHANNEL_VERSION,
+        desktop_metadata(Some(neha::build_info::APP_VERSION), Some("build-a"), true),
+    );
+    let info = links.update_info(computer).unwrap();
+    assert_eq!(info.status, ComputerUpdateStatus::UpToDate);
+    assert_eq!(info.progress, None, "a success leaves no trace");
+    assert!(links.tracked_update(computer).is_none());
+}
+
+#[test]
+fn desktop_remote_install_reconciles_rolled_back_on_old_version() {
+    let links = ComputerLinks::new();
+    let computer = Id::new();
+    let (link, _outgoing) = connect_full(
+        &links,
+        computer,
+        CHANNEL_VERSION,
+        desktop_metadata(Some("2026.11.1"), None, true),
+    );
+    links
+        .dispatch_update(computer, apply_update_frame("remote-rollback"))
+        .unwrap();
+    links.report_update_progress(
+        computer,
+        "remote-rollback",
+        progress(UpdateStage::Restarting, None),
+    );
+    assert!(links.disconnect(&link));
+
+    // The installer failed and the old shell reconnected on its previous version.
+    let (_old, _outgoing) = connect_full(
+        &links,
+        computer,
+        CHANNEL_VERSION,
+        desktop_metadata(Some("2026.11.1"), None, true),
+    );
+    let tracked = links.tracked_update(computer).unwrap();
+    assert_eq!(tracked.progress.stage, UpdateStage::RolledBack);
+    assert!(tracked.is_settled());
+    assert!(
+        tracked
+            .progress
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("previous version after restarting"))
+    );
+}
+
 #[tokio::test]
 async fn sweep_timeouts_notice_release_missing_capability_and_forget_maintenance_writer() {
     let links = ComputerLinks::new();
@@ -3267,6 +3472,7 @@ async fn sweep_timeouts_notice_release_missing_capability_and_forget_maintenance
                     - std::time::Duration::from_secs(1),
                 progress: progress(UpdateStage::Queued, None),
                 desktop_app: false,
+                remote_install: false,
                 handed_off: false,
             },
         );

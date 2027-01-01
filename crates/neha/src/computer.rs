@@ -2009,6 +2009,9 @@ pub const WORKSPACE_MANAGEMENT_CAPABILITY: &str = "workspace_management";
 pub const APPEND_FILE_CAPABILITY: &str = "append_file";
 /// Capability name for remote updates (`ApplyUpdate` / `UpdateProgress`).
 pub const REMOTE_UPDATE_CAPABILITY: &str = "remote_update";
+/// Capability name reporting that a Desktop-managed daemon's shell can install
+/// a Space-triggered update itself and report its progress back.
+pub const DESKTOP_REMOTE_INSTALL_CAPABILITY: &str = "desktop_remote_install";
 /// Capability name for document tools (`WireAction::Document` /
 /// `DeviceFrame::DocumentResult`).
 pub const DOCUMENT_ENGINE_CAPABILITY: &str = "document_engine";
@@ -2076,17 +2079,21 @@ const KNOWN_CHANNEL_CAPABILITIES: [(&str, Option<u32>); 10] = [
     (APP_AUTH_CAPABILITY, Some(APP_AUTH_CHANNEL_VERSION)),
 ];
 
-/// The user-space tools a Hosted Worker's image reports in its Hello.
+/// Facts a Computer reports in its Hello without advertising a negotiated
+/// channel feature.
 ///
-/// These are image facts, not channel-version features: a missing name means
-/// either an older daemon or an image without the tool, and neither is a
-/// protocol defect. They stay out of [`KNOWN_CHANNEL_CAPABILITIES`] so they
-/// never count as a missing known capability or an advertised Space feature.
-const WORKER_TOOL_CAPABILITIES: [&str; 4] = [
+/// A Hosted Worker's user-space tools and a Desktop-managed shell's remote
+/// install support are facts, not channel-version features: a missing name
+/// means either an older daemon or an image/shell without the capability, and
+/// neither is a protocol defect. They stay out of
+/// [`KNOWN_CHANNEL_CAPABILITIES`] so they never count as a missing known
+/// capability or an advertised Space feature.
+const REPORTED_FACT_CAPABILITIES: [&str; 5] = [
     WORKER_HAS_SCREEN_CAPABILITY,
     WORKER_HAS_BROWSER_CAPABILITY,
     WORKER_HAS_LIBREOFFICE_CAPABILITY,
     WORKER_HAS_OFFICE_PYTHON_CAPABILITY,
+    DESKTOP_REMOTE_INSTALL_CAPABILITY,
 ];
 
 /// Human-facing refusal when a Space asks a Local Computer to install an older
@@ -2293,11 +2300,11 @@ impl ChannelCapabilities {
             {
                 supported.insert(*known);
             }
-            if let Some(tool) = WORKER_TOOL_CAPABILITIES
+            if let Some(fact) = REPORTED_FACT_CAPABILITIES
                 .iter()
-                .find(|tool| **tool == name.as_str())
+                .find(|fact| **fact == name.as_str())
             {
-                supported.insert(*tool);
+                supported.insert(*fact);
             }
         }
         Self { supported }
@@ -4545,6 +4552,39 @@ mod tests {
                 .any(|advertised| declared.contains(advertised)),
             "a tool fact is not a Space/Computer feature advertisement"
         );
+    }
+
+    #[test]
+    fn desktop_remote_install_is_a_reported_fact_not_a_negotiated_feature() {
+        let mut declared = super::ChannelCapabilities::advertised();
+        declared.push(super::DESKTOP_REMOTE_INSTALL_CAPABILITY.to_owned());
+        let with_desktop =
+            super::ChannelCapabilities::from_negotiated(super::CHANNEL_VERSION, &declared);
+        assert!(
+            with_desktop.supports(super::DESKTOP_REMOTE_INSTALL_CAPABILITY),
+            "the reported fact is retained for capability checks"
+        );
+        assert!(
+            !with_desktop.has_missing_known(),
+            "reporting the Desktop shell fact never makes a Computer look outdated"
+        );
+        let plain = super::ChannelCapabilities::from_negotiated(
+            super::CHANNEL_VERSION,
+            &super::ChannelCapabilities::advertised(),
+        );
+        assert!(!plain.supports(super::DESKTOP_REMOTE_INSTALL_CAPABILITY));
+        assert!(
+            !plain.has_missing_known(),
+            "a CLI Local Computer must never look outdated for lacking this fact"
+        );
+        assert_eq!(with_desktop.missing_features(), plain.missing_features());
+        assert!(
+            !super::ChannelCapabilities::advertised()
+                .iter()
+                .any(|name| name == super::DESKTOP_REMOTE_INSTALL_CAPABILITY),
+            "the Desktop shell fact is never advertised as a Space feature"
+        );
+        assert_eq!(super::KNOWN_CHANNEL_CAPABILITIES.len(), 10);
     }
 
     #[test]
