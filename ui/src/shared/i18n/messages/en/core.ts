@@ -696,10 +696,16 @@ const core = {
   "desktop.update.check": "Check for updates",
   "desktop.update.checking": "Checking for updates…",
   "desktop.update.available": "Neha v{version} is available",
+  "desktop.update.autoInstall.blockedBySpaceUpdate":
+    "Automatic updates cannot change while an update is in progress.",
   "desktop.update.autoInstall.blockedFailed":
     "Automatic update paused for v{version} after an error — restart manually to retry.",
+  "desktop.update.autoInstall.blockedFailedNoVersion":
+    "Automatic update paused after an error — restart manually to retry.",
   "desktop.update.autoInstall.blockedPermission":
     "Administrator permission needed — restart manually to update.",
+  "desktop.update.autoInstall.blockedWhileBusy":
+    "Automatic updates cannot change while an update is downloading or installing.",
   "desktop.update.autoInstall.hint":
     "Restarts when this computer is idle and no tasks or calls are active.",
   "desktop.update.autoInstall.title": "Install updates automatically",

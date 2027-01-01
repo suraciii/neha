@@ -772,6 +772,7 @@ describe("the Spaces picker", () => {
         dismissedVersion: null,
         receiveBeta: false,
         autoInstall: false,
+        autoInstallFailedVersion: null,
         autoInstallBlockedReason: null,
         manual: true,
         error: null,

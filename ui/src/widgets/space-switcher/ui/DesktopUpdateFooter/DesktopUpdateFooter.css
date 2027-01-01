@@ -78,6 +78,10 @@
     min-width: 0;
   }
 
+  .desktop-update__auto .switch {
+    flex: none;
+  }
+
   .desktop-update__auto-title {
     color: var(--ink-2);
     font-weight: 500;
@@ -95,6 +99,7 @@
     color: var(--warning);
     font-size: var(--text-sm);
     line-height: 1.45;
+    overflow-wrap: anywhere;
   }
 
   /* The Nightly info disclosure belongs to this shell, not to a Space's

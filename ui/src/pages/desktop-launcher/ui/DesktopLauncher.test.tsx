@@ -528,6 +528,7 @@ describe("DesktopLauncher", () => {
         dismissedVersion: null,
         receiveBeta: false,
         autoInstall: false,
+        autoInstallFailedVersion: null,
         autoInstallBlockedReason: null,
         manual: false,
         error: null,

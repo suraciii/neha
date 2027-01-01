@@ -627,7 +627,7 @@ export default function ComputerDetailView(props: {
       updateReason() !== null ||
       policyEditable() ||
       desktopHandedOff() ||
-      shown.desktop_auto_install !== undefined ||
+      desktopAutoInstallShown() ||
       updateFollow.starting() === shown.id ||
       (result !== null && result.computer === shown.id) ||
       (refusal !== null && refusal.computer === shown.id) ||

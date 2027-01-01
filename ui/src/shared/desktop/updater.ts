@@ -17,6 +17,8 @@ export type DesktopUpdateReason =
   | "check-failed"
   | "download-failed"
   | "verification-failed"
+  | "update-in-progress"
+  | "auto-install-busy"
   | null;
 
 export interface DesktopUpdateState {
@@ -38,6 +40,8 @@ export interface DesktopUpdateState {
   receiveBeta: boolean;
   /** Whether this computer installs updates automatically when idle. */
   autoInstall: boolean;
+  /** The version whose automatic install failed, when the breaker holds one. */
+  autoInstallFailedVersion: string | null;
   /** Why an automatic install is paused, when it is. */
   autoInstallBlockedReason: "permission" | "failed" | null;
 }
@@ -50,6 +54,7 @@ export interface DesktopUpdateResult {
   confirmationRequired?: boolean;
   remoteSession?: boolean;
   reason?: DesktopUpdateReason;
+  autoInstall?: boolean;
   message?: string;
   error?: string;
 }

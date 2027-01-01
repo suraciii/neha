@@ -26,6 +26,9 @@ export default function DesktopUpdateFooter() {
   const [armed, setArmed] = createSignal(false);
   const [remoteSession, setRemoteSession] = createSignal(false);
   const [actionError, setActionError] = createSignal<string | null>(null);
+  const [toggling, setToggling] = createSignal(false);
+  const [autoInstallPending, setAutoInstallPending] = createSignal<boolean | null>(null);
+  let autoInstallInput: HTMLInputElement | undefined;
   let mounted = true;
   let receivedChange = false;
 
@@ -34,6 +37,7 @@ export default function DesktopUpdateFooter() {
       if (!mounted) return;
       receivedChange = true;
       setState(next);
+      setAutoInstallPending(null);
       // A new state is the latest word: an error from an earlier action no
       // longer describes it.
       setActionError(null);
@@ -130,9 +134,18 @@ export default function DesktopUpdateFooter() {
         return t("desktop.update.error.verificationFailed");
       case "check-failed":
         return t("desktop.update.failed");
+      case "update-in-progress":
+        return t("desktop.update.autoInstall.blockedBySpaceUpdate");
+      case "auto-install-busy":
+        return t("desktop.update.autoInstall.blockedWhileBusy");
       default:
         return null;
     }
+  }
+
+  function failedVersion(current: DesktopUpdateState): string | null {
+    const version = current.availableVersion ?? current.autoInstallFailedVersion;
+    return typeof version === "string" && version !== "" ? version : null;
   }
 
   function errorText(current: DesktopUpdateState): string | null {
@@ -216,13 +229,28 @@ export default function DesktopUpdateFooter() {
 
   async function setAutoInstall(enabled: boolean) {
     setActionError(null);
+    setToggling(true);
     try {
       const result = await api.setAutoInstall(enabled);
       if (!result.ok) {
         setActionError(reasonText(result.reason) ?? t("desktop.update.failed"));
+        const checked =
+          typeof result.autoInstall === "boolean"
+            ? result.autoInstall
+            : state()?.autoInstall === true;
+        setAutoInstallPending(checked);
+        if (autoInstallInput) autoInstallInput.checked = checked;
+      } else {
+        const next = typeof result.autoInstall === "boolean" ? result.autoInstall : enabled;
+        setAutoInstallPending(state()?.autoInstall === next ? null : next);
       }
     } catch {
       setActionError(t("desktop.update.failed"));
+      const checked = state()?.autoInstall === true;
+      setAutoInstallPending(checked);
+      if (autoInstallInput) autoInstallInput.checked = checked;
+    } finally {
+      setToggling(false);
     }
   }
 
@@ -342,24 +370,35 @@ export default function DesktopUpdateFooter() {
                 </span>
               </div>
               <Switch
-                checked={current().autoInstall}
+                ref={(element) => {
+                  autoInstallInput = element;
+                }}
+                checked={autoInstallPending() ?? current().autoInstall}
+                disabled={
+                  toggling() ||
+                  current().status === "downloading" ||
+                  current().status === "installing"
+                }
                 ariaLabel={t("desktop.update.autoInstall.title")}
                 ariaDescribedBy={autoInstallHintId}
-                onChange={(checked) => void setAutoInstall(checked)}
+                onChange={(checked) => {
+                  setAutoInstallPending(checked);
+                  void setAutoInstall(checked);
+                }}
               />
             </div>
             <Show when={current().autoInstallBlockedReason === "permission"}>
               <p class="desktop-update__blocked" role="status">
-                {t("desktop.update.autoInstall.blockedPermission", {
-                  version: current().availableVersion ?? "",
-                })}
+                {t("desktop.update.autoInstall.blockedPermission")}
               </p>
             </Show>
             <Show when={current().autoInstallBlockedReason === "failed"}>
               <p class="desktop-update__blocked" role="status">
-                {t("desktop.update.autoInstall.blockedFailed", {
-                  version: current().availableVersion ?? "",
-                })}
+                {failedVersion(current()) !== null
+                  ? t("desktop.update.autoInstall.blockedFailed", {
+                      version: failedVersion(current()) ?? "",
+                    })
+                  : t("desktop.update.autoInstall.blockedFailedNoVersion")}
               </p>
             </Show>
           </Show>

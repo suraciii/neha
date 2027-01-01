@@ -364,6 +364,7 @@ describe("Computer update state details", () => {
       expect(within(detail).getByRole("region", { name: "Computer update" }).textContent).toContain(
         text,
       );
+      expect(within(detail).queryByRole("switch")).toBeNull();
       cleanup();
     }
   });
@@ -380,6 +381,27 @@ describe("Computer update state details", () => {
           paired: true,
           update_capability: { kind: "desktop_app" },
           desktop_auto_install: undefined,
+        }),
+      ],
+    });
+    const detail = openDetail(view, "Studio");
+    expect(within(detail).queryByRole("region", { name: "Computer update" })).toBeNull();
+    expect(detail.textContent).not.toContain("Automatic desktop updates:");
+  });
+
+  it("hides the update section when only desktop_auto_install is reported without a Desktop app capability", () => {
+    const view = renderSection({
+      spaceName: "Acme",
+      computers: [
+        makeComputer({
+          id: "c1",
+          kind: "local",
+          name: "Studio",
+          online: true,
+          paired: true,
+          update_status: "up_to_date",
+          update_capability: { kind: "manual_only", reason: "legacy_daemon" },
+          desktop_auto_install: true,
         }),
       ],
     });
