@@ -2303,6 +2303,8 @@ const app: Record<AppKey, string> = {
   "group.board.justCreated": "刚刚创建",
   "group.board.days.one": "{count} 天",
   "group.board.days.other": "{count} 天",
+  "group.board.replyShort": "等你回应",
+  "group.board.approvalShort": "等你审批",
   "group.board.replyCount": "待回应 {count}",
   "group.board.approvalCount": "待审批 {count}",
   "group.board.mixedRequests": "{replies} · {approvals}",

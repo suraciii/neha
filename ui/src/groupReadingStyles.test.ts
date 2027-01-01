@@ -188,4 +188,48 @@ describe("Group Threads and Board follow-up styles", () => {
     );
     expect(doneName).toEqual([]);
   });
+
+  it("keeps narrow separators paint-free, wide hover below focus, and compact focus rings outside", () => {
+    const board = sheet("widgets/task-lanes/ui/BoardLanes.css");
+    const narrow: postcss.AtRule[] = [];
+    board.root.walkAtRules("container", (atRule) => {
+      if (normalize(atRule.params).includes("width < 880px")) narrow.push(atRule);
+    });
+    const narrowRules = narrow.flatMap((container) => rulesIn(container));
+    const laneSeparator = narrowRules.filter((rule) =>
+      selectorsOf(rule).includes(
+        ".board-lanes--group-reading .board-lanes__lane + .board-lanes__lane",
+      ),
+    );
+    expect(laneSeparator.flatMap((rule) => declarations(rule, "margin-top"))).toEqual([
+      "var(--gap-cluster)",
+    ]);
+    expect(laneSeparator.flatMap((rule) => declarations(rule, "border-top"))).toEqual([]);
+
+    const rules = rulesIn(board.root);
+    const wide: postcss.AtRule[] = [];
+    board.root.walkAtRules("container", (atRule) => {
+      if (normalize(atRule.params).includes("min-width: 880px")) wide.push(atRule);
+    });
+    const wideRules = wide.flatMap((container) => rulesIn(container));
+    const selectors = wideRules.flatMap((rule) => selectorsOf(rule));
+    expect(selectors).toContain(".board-lanes--group-reading .board-lanes__card--decision:hover");
+    expect(selectors).toContain(
+      ".board-lanes--group-reading .board-lanes__card--compact:hover:not(:active)",
+    );
+    expect(rules.flatMap((rule) => selectorsOf(rule))).toContain(
+      ".board-lanes--group-reading .board-lanes__card--decision:hover:focus-visible",
+    );
+
+    const compact = rules.filter((rule) =>
+      selectorsOf(rule).includes(".board-lanes--group-reading .board-lanes__card--compact"),
+    );
+    expect(compact.flatMap((rule) => declarations(rule, "--focus-ring"))).toContain(
+      "0 0 0 2px var(--focus)",
+    );
+    const tag = rules.filter((rule) =>
+      selectorsOf(rule).includes(".board-lanes--group-reading .board-lanes__tag"),
+    );
+    expect(tag.flatMap((rule) => declarations(rule, "text-align"))).toContain("center");
+  });
 });

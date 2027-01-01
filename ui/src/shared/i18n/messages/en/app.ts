@@ -2429,6 +2429,8 @@ const app = {
   "group.board.justCreated": "Just created",
   "group.board.days.one": "{count} day",
   "group.board.days.other": "{count} days",
+  "group.board.replyShort": "Needs a reply",
+  "group.board.approvalShort": "Needs approval",
   "group.board.replyCount": "{count} to answer",
   "group.board.approvalCount": "{count} to approve",
   "group.board.mixedRequests": "{replies} · {approvals}",

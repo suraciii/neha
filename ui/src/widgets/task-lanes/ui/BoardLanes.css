@@ -1214,9 +1214,8 @@
   }
 
   .board-lanes--group-reading .board-lanes__canceled {
-    margin-top: 0;
+    margin-top: var(--gap-cluster);
     padding: var(--sp-2) var(--gutter-page) 0;
-    border-top: var(--gap-cluster) solid var(--sidebar);
   }
 
   .board-lanes--group-reading .board-lanes__canceled > summary {
@@ -1291,6 +1290,7 @@
   }
 
   .board-lanes--group-reading .board-lanes__card--compact {
+    --focus-ring: 0 0 0 2px var(--focus);
     justify-content: center;
     min-height: var(--h-composer);
     padding: var(--sp-3) 0;
@@ -1359,7 +1359,7 @@
     display: flex;
     flex: none;
     align-items: center;
-    gap: var(--gap-cluster);
+    gap: var(--gap-detail);
     min-width: 0;
     color: var(--ink-3);
     font-size: var(--text-sm);
@@ -1380,10 +1380,6 @@
   .board-lanes--group-reading .board-lanes__cue--danger,
   .board-lanes--group-reading .board-lanes__cue--failed {
     color: var(--danger);
-  }
-
-  .board-lanes--group-reading .board-lanes__cue--queued {
-    color: var(--ink-2);
   }
 
   .board-lanes--group-reading .board-lanes__cue--working {
@@ -1416,10 +1412,6 @@
     font-size: var(--text-sm);
     font-weight: 400;
     line-height: var(--sp-5);
-  }
-
-  .board-lanes--group-reading .board-lanes__person .bav {
-    --bav-size: var(--sp-5);
   }
 
   .board-lanes--group-reading .board-lanes__age {
@@ -1484,6 +1476,7 @@
     line-height: var(--sp-5);
     white-space: nowrap;
     text-overflow: ellipsis;
+    text-align: center;
     outline: 1px solid var(--ink-4);
     outline-offset: -1px;
   }
@@ -1555,12 +1548,14 @@
       box-shadow: var(--elev-card);
     }
 
-    .board-lanes--group-reading .board-lanes__card--compact:hover {
+    .board-lanes--group-reading .board-lanes__card--compact:hover:not(:active) {
       background: var(--accent-wash);
     }
+  }
 
-    .board-lanes--group-reading .board-lanes__card--compact:hover .board-lanes__cue {
-      color: var(--ink-2);
+  @media (forced-colors: none) {
+    .board-lanes--group-reading .board-lanes__card--decision:hover:focus-visible {
+      box-shadow: var(--focus-ring);
     }
   }
 
@@ -1577,10 +1572,6 @@
     .board-lanes--group-reading .board-lanes__lane-title,
     .board-lanes--group-reading .board-lanes__canceled > summary {
       min-height: calc(var(--h-ctl-lg) + var(--sp-2));
-    }
-
-    .board-lanes--group-reading .board-lanes__card--decision {
-      padding: var(--sp-3);
     }
   }
 
@@ -1643,7 +1634,7 @@
     }
 
     .board-lanes--group-reading .board-lanes__lane + .board-lanes__lane {
-      border-top: var(--gap-cluster) solid var(--sidebar);
+      margin-top: var(--gap-cluster);
     }
 
     .board-lanes--group-reading .board-lanes__lane-title {
@@ -1728,14 +1719,6 @@
       background: transparent;
     }
 
-    .board-lanes--group-reading .board-lanes__card--compact:hover {
-      background: transparent;
-    }
-
-    .board-lanes--group-reading .board-lanes__card:active {
-      background: var(--sunken);
-    }
-
     .board-lanes--group-reading .board-lanes__stack--compact > li + li::before {
       right: var(--gutter-page);
       left: var(--gutter-page);
@@ -1762,8 +1745,7 @@
   }
 
   @media (forced-colors: active) {
-    .board-lanes__dot,
-    .board-lanes--group-reading .board-lanes__unread-dot {
+    .board-lanes__dot {
       background: CanvasText;
       forced-color-adjust: none;
     }
