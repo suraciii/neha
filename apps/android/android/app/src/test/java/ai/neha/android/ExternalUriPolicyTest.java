@@ -68,4 +68,35 @@ public class ExternalUriPolicyTest {
             assertFalse("expected rejected: " + uri, ExternalUriPolicy.isAllowed(uri));
         }
     }
+
+    @Test
+    public void allowsWhatwgQueryFragmentAndUnderscoreHosts() {
+        assertTrue(ExternalUriPolicy.isAllowed("https://example.com/?query=a|b"));
+        assertTrue(ExternalUriPolicy.isAllowed("https://example.com/?left={%22a%22:1}"));
+        assertTrue(ExternalUriPolicy.isAllowed("https://example.com/?caret=^&filter[a]=1"));
+        assertTrue(ExternalUriPolicy.isAllowed("https://example.com/a|b/{c}/[d]#frag^"));
+        assertTrue(ExternalUriPolicy.isAllowed("https://grafana_prod.example.com/dashboard"));
+        assertTrue(ExternalUriPolicy.isAllowed("http://my_service:8080/path"));
+        assertTrue(ExternalUriPolicy.isAllowed("https://[2001:db8::1]:8443/status"));
+    }
+
+    @Test
+    public void rejectsBackslashUserinfoPortAndIpv6AuthorityAbuse() {
+        String[] malformed = new String[] {
+            "https://evil.com\\@good.com/",
+            "https://evil.com\\foo",
+            "https://a@b@example.com/",
+            "https://example.com:",
+            "https://example.com:0/",
+            "https://example.com:65536/",
+            "https://example.com:abc/",
+            "https://[]/",
+            "https://[::1/",
+            "https://[::1]foo/",
+            "https://[not-ipv6]/",
+        };
+        for (String uri : malformed) {
+            assertFalse("expected rejected: " + uri, ExternalUriPolicy.isAllowed(uri));
+        }
+    }
 }
