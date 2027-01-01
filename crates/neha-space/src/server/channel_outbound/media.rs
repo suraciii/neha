@@ -242,6 +242,7 @@ pub(super) struct FinishedRunCards {
     pub(super) action: Option<ActionCardInput>,
     pub(super) invitation: Option<Id>,
     pub(super) view_cards: Vec<ViewCardInput>,
+    pub(super) task_status_cards: Vec<FinishedTaskStatusCard>,
     pub(super) widget_cards: Vec<WidgetCardInput>,
     pub(super) app_cards: Vec<AppCardSummary>,
     pub(super) files: Vec<Id>,
@@ -255,6 +256,7 @@ pub(super) struct RunCardScan {
     action: Option<(Seq, ActionCardInput)>,
     invitation: Option<(Seq, InvitationCardReference)>,
     pub(super) view_cards: Vec<(Seq, ViewCardInput)>,
+    pub(super) task_status_cards: Vec<(Seq, FinishedTaskStatusCard)>,
     pub(super) widget_cards: Vec<(Seq, WidgetCardInput)>,
     pub(super) app_cards: Vec<(Seq, AppCardSummary)>,
     pub(super) files: Vec<(Seq, Id)>,
@@ -336,6 +338,14 @@ impl RunCardScan {
         {
             self.view_cards.push((message.seq, card));
         }
+        if let Some(card) = task_status_card(message)
+            && !self
+                .task_status_cards
+                .iter()
+                .any(|(seq, _)| *seq == message.seq)
+        {
+            self.task_status_cards.push((message.seq, card));
+        }
         if let Some(card) = widget_card_input(message)
             && !self.widget_cards.iter().any(|(seq, _)| *seq == message.seq)
         {
@@ -352,6 +362,89 @@ fn widget_card_input(message: &MessageView) -> Option<WidgetCardInput> {
     WidgetCardInput::from_json_value(card.input.as_ref()?).ok()
 }
 
+/// One Task Status Card collected from a finished Run's Messages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum FinishedTaskStatusCard {
+    /// A single cross-container Task reference.
+    Ref {
+        /// The persisted Card input.
+        reference: neha::record::TaskCardReference,
+        /// The live hydration entry, when the read path attached one.
+        hydration: Option<neha::surface::TaskStatusEntryHydration>,
+    },
+    /// A Task/Thread list.
+    List {
+        /// The persisted Card input.
+        input: neha::record::TaskListCardInput,
+        /// The live hydration, when the read path attached one.
+        hydration: Option<neha::surface::TaskStatusHydration>,
+    },
+    /// A bound Task's multi-item status.
+    Detail {
+        /// The persisted Card input.
+        input: neha::record::TaskDetailCardInput,
+        /// The live hydration entry, when the read path attached one.
+        hydration: Option<neha::surface::TaskStatusEntryHydration>,
+    },
+}
+
+fn task_status_card(message: &MessageView) -> Option<FinishedTaskStatusCard> {
+    let card = message.card.as_ref()?;
+    let input = card.input.as_ref()?;
+    let hydration = message.task_status.as_ref();
+    match card.kind.as_str() {
+        neha::record::TASK_CARD_KIND => {
+            let reference = neha::record::TaskCardReference::from_json_value(input).ok()?;
+            Some(FinishedTaskStatusCard::Ref {
+                reference,
+                hydration: hydration.and_then(|value| value.items.first().cloned()),
+            })
+        }
+        neha::record::TASK_LIST_CARD_KIND => {
+            let input = neha::record::TaskListCardInput::from_json_value(input).ok()?;
+            Some(FinishedTaskStatusCard::List {
+                input,
+                hydration: hydration.cloned(),
+            })
+        }
+        neha::record::TASK_DETAIL_CARD_KIND => {
+            let input = neha::record::TaskDetailCardInput::from_json_value(input).ok()?;
+            Some(FinishedTaskStatusCard::Detail {
+                input,
+                hydration: hydration.and_then(|value| value.items.first().cloned()),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Builds a hydrated Task Status Card for channel delivery. A pruned
+/// `task_list` may have one visible item, which the write-time parser refuses;
+/// keep the original list input and let the hydration carry the visible rows.
+/// A fully pruned (hidden) list renders nothing.
+fn hydrated_task_status_card(
+    message: &MessageView,
+    original_list: Option<&neha::record::TaskListCardInput>,
+) -> Option<FinishedTaskStatusCard> {
+    let card = message.card.as_ref()?;
+    if card.kind == neha::record::TASK_LIST_CARD_KIND {
+        let hydration = message.task_status.as_ref();
+        if hydration.is_some_and(|value| value.hidden) {
+            return None;
+        }
+        let input = original_list.cloned().or_else(|| {
+            card.input
+                .as_ref()
+                .and_then(|input| neha::record::TaskListCardInput::from_json_value(input).ok())
+        })?;
+        return Some(FinishedTaskStatusCard::List {
+            input,
+            hydration: hydration.cloned(),
+        });
+    }
+    task_status_card(message)
+}
+
 /// Finds the last Page, action, and invitation Card and every view Card, app
 /// Card, and intermediate File one finished Run carried.
 pub(super) async fn finished_run_cards(
@@ -360,6 +453,7 @@ pub(super) async fn finished_run_cards(
     upper: Option<Seq>,
 ) -> FinishedRunCards {
     let mut scan = RunCardScan::default();
+    let mut task_status_messages: Vec<MessageView> = Vec::new();
     let reader = server.store.reader();
     let mut cursor = run.seq;
     'pages: loop {
@@ -386,6 +480,21 @@ pub(super) async fn finished_run_cards(
                 break 'pages;
             }
             last = message.seq;
+            if message.run == Some(run.id)
+                && message.card.as_ref().is_some_and(|card| {
+                    matches!(
+                        card.kind.as_str(),
+                        neha::record::TASK_CARD_KIND
+                            | neha::record::TASK_LIST_CARD_KIND
+                            | neha::record::TASK_DETAIL_CARD_KIND
+                    )
+                })
+                && !task_status_messages
+                    .iter()
+                    .any(|existing| existing.seq == message.seq)
+            {
+                task_status_messages.push(message.clone());
+            }
             scan.observe_for_run(message, run.id, Some(run.bot), Some(run.acting));
         }
         if !page.has_more || last <= cursor {
@@ -393,12 +502,57 @@ pub(super) async fn finished_run_cards(
         }
         cursor = last;
     }
+    if !task_status_messages.is_empty() {
+        let original_lists: std::collections::HashMap<
+            neha::seq::Seq,
+            neha::record::TaskListCardInput,
+        > = task_status_messages
+            .iter()
+            .filter_map(|message| {
+                let card = message.card.as_ref()?;
+                if card.kind != neha::record::TASK_LIST_CARD_KIND {
+                    return None;
+                }
+                let input =
+                    neha::record::TaskListCardInput::from_json_value(card.input.as_ref()?).ok()?;
+                Some((message.seq, input))
+            })
+            .collect();
+        if let Err(error) = crate::commands::task_status::enrich_task_status_cards(
+            &server.store,
+            &server.state,
+            run.acting,
+            &mut task_status_messages,
+        )
+        .await
+        {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.task_status_enrich_failed",
+                error = %error,
+                "a finished Run's Task Status Cards could not be hydrated"
+            );
+        }
+        scan.task_status_cards.clear();
+        for message in &task_status_messages {
+            if let Some(card) = hydrated_task_status_card(message, original_lists.get(&message.seq))
+            {
+                scan.task_status_cards.push((message.seq, card));
+            }
+        }
+    }
     scan.view_cards.sort_by_key(|(seq, _)| *seq);
+    scan.task_status_cards.sort_by_key(|(seq, _)| *seq);
     scan.widget_cards.sort_by_key(|(seq, _)| *seq);
     scan.app_cards.sort_by_key(|(seq, _)| *seq);
     scan.files.sort_by_key(|(seq, _)| *seq);
     let view_cards: Vec<ViewCardInput> =
         scan.view_cards.into_iter().map(|(_, card)| card).collect();
+    let task_status_cards: Vec<FinishedTaskStatusCard> = scan
+        .task_status_cards
+        .into_iter()
+        .map(|(_, card)| card)
+        .collect();
     let widget_cards: Vec<WidgetCardInput> = scan
         .widget_cards
         .into_iter()
@@ -414,6 +568,7 @@ pub(super) async fn finished_run_cards(
             action,
             invitation,
             view_cards,
+            task_status_cards,
             widget_cards,
             app_cards,
             files,
@@ -439,6 +594,7 @@ pub(super) async fn finished_run_cards(
         action,
         invitation,
         view_cards,
+        task_status_cards,
         widget_cards,
         app_cards,
         files,

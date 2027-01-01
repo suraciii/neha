@@ -7,6 +7,7 @@ import {
   type Setter,
   untrack,
 } from "solid-js";
+import type { AttentionEntry } from "@/shared/api";
 import { createMediaQuery } from "@/shared/lib/interaction";
 import {
   type BoundedHistoryBackHandle,
@@ -88,6 +89,7 @@ export interface ChatOverlayOptions {
   // Board directory row), so the overlay does not focus the old trigger too.
   onThreadClosed?: (thread: string) => boolean | undefined;
   onRetiring: () => void;
+  onFocusWait?: (thread: string, id: string, kind: AttentionEntry["kind"]) => void;
 }
 
 // The Chat's overlay stack: the Page viewer, Members sheet, Thread, Group
@@ -113,6 +115,7 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     onCloseThread,
     onThreadClosed,
     onRetiring,
+    onFocusWait,
   } = options;
   let threadFocusSerial = 0;
 
@@ -791,6 +794,11 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
       }
       ports.team.onClearThreadRequest?.();
       untrack(() => openThread(request.thread));
+      if (request.waitFocus) {
+        untrack(() =>
+          onFocusWait?.(request.thread, request.waitFocus!.id, request.waitFocus!.kind),
+        );
+      }
     },
   );
 

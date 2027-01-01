@@ -51,7 +51,11 @@ import type {
 } from "@/shared/api";
 import type { ActionTarget } from "@/shared/lib/navigation";
 import type { CredentialActionOutcome, CredentialSubmission } from "@/shared/lib/vault";
-import type { QuestionDraft, TaskRefCardReference } from "@/widgets/answer-cards";
+import type {
+  QuestionDraft,
+  TaskOpenWaitFocus,
+  TaskRefCardReference,
+} from "@/widgets/answer-cards";
 import type {
   CustomProviderInput,
   ProviderConnectFormProps,
@@ -157,7 +161,12 @@ export interface ChatFlatProps {
   pageEvents: number;
   // Moves when a Task or Board changes.
   taskEvents?: number;
-  threadRequest?: { group: string; thread: string; request: number } | null;
+  threadRequest?: {
+    group: string;
+    thread: string;
+    request: number;
+    waitFocus?: { id: string; kind: AttentionEntry["kind"] };
+  } | null;
   onClearThreadRequest?: () => void;
   attentionEntries?: readonly AttentionEntry[];
   bot: Bot | null;
@@ -255,7 +264,12 @@ export interface ChatFlatProps {
   // Opens an action Card's target. Absent leaves the bar without a handler.
   onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
   // Opens a 1:1 `task_ref` Card's Thread or Board Task.
-  onOpenTaskRef?: (reference: TaskRefCardReference) => Promise<string | null> | string | null;
+  onOpenTaskRef?: (
+    reference: TaskRefCardReference,
+    waitFocus?: TaskOpenWaitFocus,
+  ) => Promise<string | null> | string | null;
+  onOpenAllTasks?: () => void;
+  onOpenGroupBoard?: (group: string) => Promise<string | null> | string | null;
   // Restores an archived Group directly from its read-only banner or header menu.
   onRestoreGroup?: () => Promise<string | null>;
   // A Group's Members sheet opened from outside the Chat.
@@ -704,6 +718,8 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
     actions: {
       onOpenAction: fn("onOpenAction"),
       onOpenTaskRef: fn("onOpenTaskRef"),
+      onOpenAllTasks: fn("onOpenAllTasks"),
+      onOpenGroupBoard: fn("onOpenGroupBoard"),
       onOpenRun: fn("onOpenRun"),
       onOpenPlan: read("onOpenPlan"),
       onOpenPlugins: fn("onOpenPlugins"),
@@ -768,7 +784,6 @@ const TIMELINE_VIEW_FIELDS = [
   "waitingThreadIds",
   "unreadAfterSeq",
   "canTrackFromChat",
-  "liveTaskOf",
   "codingAction",
   "codingThread",
   "waitingByThread",

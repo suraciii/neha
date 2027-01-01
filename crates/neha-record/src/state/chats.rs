@@ -13,7 +13,9 @@ use std::collections::BTreeSet;
 use neha::id::Id;
 use neha::record::{
     Author, ChatCreated, Compacted, Event, FileAdded, FileDeleted, MessageAdded, PAGE_CARD_KIND,
-    PageCardReference, VIEW_CARD_KIND, ViewCardInput, WIDGET_CARD_KIND, WidgetCardInput,
+    PageCardReference, TASK_CARD_KIND, TASK_DETAIL_CARD_KIND, TASK_LIST_CARD_KIND,
+    TaskCardReference, TaskDetailCardInput, TaskListCardInput, VIEW_CARD_KIND, ViewCardInput,
+    WIDGET_CARD_KIND, WidgetCardInput,
 };
 use neha::seq::Seq;
 use serde::{Deserialize, Serialize};
@@ -297,6 +299,7 @@ where
         file: files.first().copied(),
         files,
         card: data.card,
+        task_status: None,
         app_context: data.app_context,
         at: event.at,
         seq: event.seq,
@@ -586,10 +589,150 @@ pub fn widget_card_model_line(card: Option<&neha::record::CardData>) -> Option<S
     Some(input.model_history_line())
 }
 
+/// Returns the authoritative plain-text rendering of a Task Status Card, if present.
+#[must_use]
+pub fn task_status_card_plain_text(card: Option<&neha::record::CardData>) -> Option<String> {
+    let card = card?;
+    let input = card.input.as_ref()?;
+    let text = match card.kind.as_str() {
+        TASK_CARD_KIND => {
+            let reference = TaskCardReference::from_json_value(input).ok()?;
+            format!("{}\n{}", reference.title, reference.state.as_str())
+        }
+        TASK_LIST_CARD_KIND => {
+            let list = TaskListCardInput::from_json_value(input).ok()?;
+            let mut lines = vec![list.title];
+            for item in &list.items {
+                match item.state {
+                    Some(state) => {
+                        lines.push(format!("- {} ({})", item.title, state.as_str()));
+                    }
+                    None => lines.push(format!("- {}", item.title)),
+                }
+            }
+            lines.join("\n")
+        }
+        TASK_DETAIL_CARD_KIND => {
+            let detail = TaskDetailCardInput::from_json_value(input).ok()?;
+            let mut lines = Vec::new();
+            if let Some(failure) = &detail.failure {
+                lines.push(failure.reason.clone());
+            }
+            for item in &detail.completed {
+                lines.push(format!("- {}", item.text));
+            }
+            for step in &detail.next_steps {
+                lines.push(format!("- {}", step.text));
+            }
+            if lines.is_empty() {
+                return None;
+            }
+            lines.join("\n")
+        }
+        _ => return None,
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// Returns the single-line summary of a Task Status Card for previews.
+#[must_use]
+pub fn task_status_card_summary(card: Option<&neha::record::CardData>) -> Option<String> {
+    let card = card?;
+    let input = card.input.as_ref()?;
+    let summary = match card.kind.as_str() {
+        TASK_CARD_KIND => TaskCardReference::from_json_value(input).ok()?.title,
+        TASK_LIST_CARD_KIND => TaskListCardInput::from_json_value(input).ok()?.title,
+        TASK_DETAIL_CARD_KIND => {
+            let detail = TaskDetailCardInput::from_json_value(input).ok()?;
+            detail
+                .failure
+                .as_ref()
+                .map(|failure| failure.reason.clone())
+                .or_else(|| detail.completed.first().map(|item| item.text.clone()))
+                .or_else(|| detail.next_steps.first().map(|step| step.text.clone()))
+                .unwrap_or_default()
+        }
+        _ => return None,
+    };
+    let summary = preview_line(&summary);
+    (!summary.trim().is_empty()).then_some(summary)
+}
+
+/// Returns the compact history line for a Task Status Card replayed into later turns.
+#[must_use]
+pub fn task_status_card_model_line(card: Option<&neha::record::CardData>) -> Option<String> {
+    let card = card?;
+    let input = card.input.as_ref()?;
+    let line = match card.kind.as_str() {
+        TASK_CARD_KIND => {
+            let reference = TaskCardReference::from_json_value(input).ok()?;
+            format!(
+                "[Task status: {:?} ({})]",
+                reference.title,
+                reference.state.as_str()
+            )
+        }
+        TASK_LIST_CARD_KIND => {
+            let list = TaskListCardInput::from_json_value(input).ok()?;
+            let items = list
+                .items
+                .iter()
+                .map(|item| match item.state {
+                    Some(state) => format!("{} ({})", item.title, state.as_str()),
+                    None => item.title.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            format!("[Task list: {:?} — {items}]", list.title)
+        }
+        TASK_DETAIL_CARD_KIND => {
+            let detail = TaskDetailCardInput::from_json_value(input).ok()?;
+            let mut parts = Vec::new();
+            if let Some(failure) = &detail.failure {
+                parts.push(format!("failed: {}", failure.reason));
+            }
+            if !detail.completed.is_empty() {
+                parts.push(format!(
+                    "completed: {}",
+                    detail
+                        .completed
+                        .iter()
+                        .map(|item| item.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ));
+            }
+            if !detail.next_steps.is_empty() {
+                parts.push(format!(
+                    "next: {}",
+                    detail
+                        .next_steps
+                        .iter()
+                        .map(|step| step.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ));
+            }
+            if parts.is_empty() {
+                return None;
+            }
+            format!(
+                "[Task detail: {} — {}]",
+                detail.state.as_str(),
+                parts.join("; ")
+            )
+        }
+        _ => return None,
+    };
+    Some(line)
+}
+
 /// Returns the single-line summary of a `view` or `widget` Card for previews.
 #[must_use]
 pub fn card_summary(card: Option<&neha::record::CardData>) -> Option<String> {
-    view_card_summary(card).or_else(|| widget_card_summary(card))
+    view_card_summary(card)
+        .or_else(|| widget_card_summary(card))
+        .or_else(|| task_status_card_summary(card))
 }
 
 /// Returns one Message's searchable text: its prose plus any `view` or `widget` Card.
@@ -599,7 +742,8 @@ pub fn card_summary(card: Option<&neha::record::CardData>) -> Option<String> {
 #[must_use]
 pub fn searchable_message_text(message: &MessageView) -> std::borrow::Cow<'_, str> {
     let card_text = view_card_plain_text(message.card.as_ref())
-        .or_else(|| widget_card_plain_text(message.card.as_ref()));
+        .or_else(|| widget_card_plain_text(message.card.as_ref()))
+        .or_else(|| task_status_card_plain_text(message.card.as_ref()));
     match card_text {
         Some(card_text) if message.text.trim().is_empty() => std::borrow::Cow::Owned(card_text),
         Some(card_text) => std::borrow::Cow::Owned(format!("{}\n\n{card_text}", message.text)),
@@ -619,6 +763,8 @@ pub fn format_message_for_model<'a>(
         format!("[Card]\n{card_text}")
     } else if let Some(widget_line) = widget_card_model_line(message.card.as_ref()) {
         widget_line
+    } else if let Some(task_line) = task_status_card_model_line(message.card.as_ref()) {
+        task_line
     } else {
         return base;
     };
@@ -658,7 +804,10 @@ pub fn format_message_text<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_thread_message, format_message_for_model};
+    use super::{
+        apply_thread_message, card_summary, format_message_for_model, searchable_message_text,
+        task_status_card_model_line,
+    };
     use crate::state::{ColdAccess as _, ColdStore, MessageView};
     use neha::id::Id;
     use neha::record::{Author, CardData, VIEW_CARD_KIND};
@@ -696,6 +845,7 @@ mod tests {
             file: None,
             files: Vec::new(),
             card: Some(card),
+            task_status: None,
             app_context: Vec::new(),
             at: Timestamp::from_microseconds(1).unwrap(),
             seq: Seq::from_i64(1).unwrap(),
@@ -726,6 +876,115 @@ mod tests {
             other => panic!("expected loaded thread, got {other:?}"),
         };
         assert_eq!(thread.preview, "Release Checklist — v2.4");
+    }
+
+    #[test]
+    fn task_status_cards_enter_model_history_recall_and_preview() {
+        let group = Id::new();
+        let root_id = Id::new();
+        let task = Id::new();
+        let card = CardData {
+            kind: "task_list".to_owned(),
+            file: None,
+            input: Some(json!({
+                "title": "Release train",
+                "items": [
+                    {
+                        "kind": "task",
+                        "task": task,
+                        "group": group,
+                        "thread": root_id,
+                        "title": "Ship login",
+                        "state": "in_progress"
+                    },
+                    {
+                        "kind": "thread",
+                        "group": group,
+                        "thread": Id::new(),
+                        "title": "Check docs"
+                    }
+                ],
+                "preserve_order": true
+            })),
+            result: None,
+            csp: None,
+            server: None,
+            permissions: None,
+            question: None,
+        };
+        let message = MessageView {
+            id: root_id,
+            chat: group,
+            author: Author::Bot(Id::new()),
+            acting: None,
+            text: String::new(),
+            file: None,
+            files: Vec::new(),
+            card: Some(card.clone()),
+            task_status: None,
+            app_context: Vec::new(),
+            at: Timestamp::from_microseconds(1).unwrap(),
+            seq: Seq::from_i64(1).unwrap(),
+            run: None,
+            runs: Vec::new(),
+            mentions: Vec::new(),
+            all_bots: false,
+            thread_id: Some(root_id),
+            reply_to: None,
+            handoff: None,
+            compacted: None,
+            compacted_summary: None,
+            run_summary: None,
+            automation: None,
+            source_channel: None,
+        };
+        assert!(crate::state::speaks_to_the_model(&message));
+        assert_eq!(
+            format_message_for_model(&message, std::iter::empty()),
+            "[Task list: \"Release train\" — Ship login (in_progress); Check docs]"
+        );
+        assert!(searchable_message_text(&message).contains("Ship login"));
+        assert_eq!(
+            card_summary(message.card.as_ref()).as_deref(),
+            Some("Release train")
+        );
+        assert!(
+            task_status_card_model_line(message.card.as_ref())
+                .is_some_and(|line| line.contains("Release train"))
+        );
+        let mut cold = ColdStore::complete();
+        apply_thread_message(&mut cold, &message).unwrap();
+        let thread = match cold.group_thread(group, root_id) {
+            crate::state::Lookup::Loaded(view) => view,
+            other => panic!("expected loaded thread, got {other:?}"),
+        };
+        assert_eq!(thread.preview, "Release train");
+
+        let failed_detail = CardData {
+            kind: "task_detail".to_owned(),
+            file: None,
+            input: Some(json!({
+                "task": task,
+                "group": group,
+                "thread": root_id,
+                "state": "failed",
+                "completed": [{"text": "One"}, {"text": "Two"}],
+                "failure": {"reason": "Tests failed"}
+            })),
+            result: None,
+            csp: None,
+            server: None,
+            permissions: None,
+            question: None,
+        };
+        assert_eq!(
+            card_summary(Some(&failed_detail)).as_deref(),
+            Some("Tests failed")
+        );
+        assert!(
+            task_status_card_model_line(Some(&failed_detail))
+                .is_some_and(|line| line.contains("failed: Tests failed"))
+        );
     }
 
     #[test]
@@ -1026,6 +1285,18 @@ mod tests {
         assert!(
             empty_hot_state.view_may_end_silently(&detached_view),
             "view_may_end_silently must inspect view.actions even if view is absent from Hot runs"
+        );
+        // `present_task_status` is a declarative Card presentation too: a Run
+        // that ends after posting one is allowed to end without trailing prose.
+        let mut task_status_view = detached_view.clone();
+        task_status_view.actions[0].tool = neha::tool::PRESENT_TASK_STATUS.to_owned();
+        assert!(
+            state.view_may_end_silently(&task_status_view),
+            "detached RunView with succeeded present_task_status may end silently"
+        );
+        assert!(
+            empty_hot_state.view_may_end_silently(&task_status_view),
+            "present_task_status keeps silent completion on a cold Run view"
         );
 
         // Once a User steer arrives after step 1, silent completion is cleared.

@@ -318,6 +318,11 @@ function interpolate(template: string, params?: Record<string, string | number>)
   );
 }
 
+/** The locale currently rendered by the UI. */
+export function currentLocale(): Locale {
+  return locale();
+}
+
 export function t(
   key: MessageKey,
   params?: Record<string, string | number>,

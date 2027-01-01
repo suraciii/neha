@@ -8,6 +8,7 @@ import type {
   Bot,
   Commands,
   Computer,
+  Group,
   Message,
   TaskView,
   VaultEntry,
@@ -152,6 +153,12 @@ interface ThreadOptions {
   onVaultChanged?: () => void;
   onChanged?: () => void;
   runShow?: Record<string, unknown>;
+  focusWait?: { id: string; kind: "approval" | "credential" | "question" | "control" };
+  liveActivity?: "waiting" | "running" | "failed" | "idle";
+  onOpenGroupBoard?: (group: string) => void;
+  onOpenAllTasks?: () => void;
+  onOpenAction?: (target: unknown) => Promise<string | null> | string | null;
+  groups?: Group[];
 }
 
 function renderThread(list: Message[] = messages, options: ThreadOptions = {}) {
@@ -191,6 +198,12 @@ function renderThread(list: Message[] = messages, options: ThreadOptions = {}) {
       onOpenPage={() => {}}
       onOpenTask={() => {}}
       onChanged={options.onChanged ?? (() => {})}
+      focusWait={options.focusWait}
+      liveActivity={options.liveActivity}
+      onOpenGroupBoard={options.onOpenGroupBoard}
+      onOpenAllTasks={options.onOpenAllTasks}
+      onOpenAction={options.onOpenAction}
+      groups={options.groups}
     />
   ));
   return { view, commands, command, approvals };
@@ -1093,5 +1106,185 @@ describe("TaskThread queued concurrency", () => {
         "Waiting for Scout to free a parallel slot",
       ),
     );
+  });
+});
+
+describe("TaskThread Task Status focus and live cards", () => {
+  it("focuses a control wait card and switches to a non-first approval", async () => {
+    const control = renderThread(messages, {
+      task: claimedTask,
+      runShow: {
+        waiting: {
+          run: "r1",
+          reason: "control_request",
+          text: "Sign in to the bank",
+          request: "ctrl-1",
+        },
+      },
+      focusWait: { id: "ctrl-1", kind: "control" },
+    });
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-wait-card")).toBe("ctrl-1"),
+    );
+    control.view.unmount();
+    cleanup();
+
+    const approvals = renderThread(messages, {
+      task: claimedTask,
+      approvals: [approvalFixture("a1"), approvalFixture("a2")],
+      focusWait: { id: "a2", kind: "approval" },
+    });
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-wait-card")).toBe("a2"));
+    approvals.view.unmount();
+  });
+
+  it("sanitizes live detail state reasons and follows the live activity signal", async () => {
+    const TASK_ID = "0190a5b0-0000-7000-8000-000000000201";
+    const GROUP_ID = "0190a5b0-0000-7000-8000-000000000202";
+    const THREAD_ID = "0190a5b0-0000-7000-8000-000000000203";
+    const detailMessage: Message = {
+      ...message("m-card", ""),
+      card: {
+        kind: "task_detail",
+        input: {
+          task: TASK_ID,
+          group: GROUP_ID,
+          thread: THREAD_ID,
+          state: "in_progress",
+          completed: [{ text: "One" }, { text: "Two" }],
+          next_steps: [],
+        },
+      },
+    };
+    const longReason = `bad\u2028${"x".repeat(120)}`;
+    const failed = renderThread([message("m1", "The task"), detailMessage], {
+      task: {
+        ...task,
+        task: TASK_ID,
+        group: GROUP_ID,
+        thread: THREAD_ID,
+        root_message: THREAD_ID,
+        state: "failed",
+        state_reason: longReason,
+      },
+    });
+    const failureText = await waitFor(() => failed.view.getByText(/^bad/));
+    const text = failureText.textContent ?? "";
+    expect(text).not.toContain("\u2028");
+    expect(Array.from(text).length).toBeLessThanOrEqual(80);
+    expect(text.startsWith("bad")).toBe(true);
+    failed.view.unmount();
+    cleanup();
+
+    const running = renderThread([message("m1", "The task"), detailMessage], {
+      task: {
+        ...task,
+        task: TASK_ID,
+        group: GROUP_ID,
+        thread: THREAD_ID,
+        root_message: THREAD_ID,
+        state: "in_progress",
+      },
+      liveActivity: "running",
+    });
+    await waitFor(() =>
+      expect(
+        running.view.getByRole("heading", {
+          level: 2,
+          name: t("taskStatus.state.working"),
+        }),
+      ).toBeTruthy(),
+    );
+    running.view.unmount();
+  });
+
+  it("routes single-group and cross-group list footers to the matching target", async () => {
+    const GROUP_A = "0190a5b0-0000-7000-8000-000000000211";
+    const GROUP_B = "0190a5b0-0000-7000-8000-000000000212";
+    const THREAD_A = "0190a5b0-0000-7000-8000-000000000213";
+    const THREAD_B = "0190a5b0-0000-7000-8000-000000000214";
+    const group = {
+      id: GROUP_A,
+      name: "Launch",
+      owner: "u1",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [],
+      status: "idle",
+      active_runs: [],
+    } as unknown as Group;
+    const listMessage = (items: unknown[], hydrationItems: unknown[]): Message =>
+      ({
+        ...message("m-list", ""),
+        card: {
+          kind: "task_list",
+          input: { title: "Plan", items, preserve_order: true, total_count: 5 },
+        },
+        task_status: {
+          hidden: false,
+          items: hydrationItems,
+        },
+      }) as Message;
+    const threadEntry = (group: string, thread: string, title: string, groupName: string) => ({
+      kind: "thread",
+      group,
+      thread,
+      title,
+      group_name: groupName,
+      group_bot_count: 1,
+      activity: "idle",
+    });
+    const onOpenGroupBoard = vi.fn();
+    const onOpenAllTasks = vi.fn();
+    const onOpenAction = vi.fn();
+    const single = renderThread(
+      [
+        message("m1", "The task"),
+        listMessage(
+          [
+            { kind: "thread", group: GROUP_A, thread: THREAD_A, title: "One" },
+            { kind: "thread", group: GROUP_A, thread: THREAD_B, title: "Two" },
+          ],
+          [
+            threadEntry(GROUP_A, THREAD_A, "One", "Launch"),
+            threadEntry(GROUP_A, THREAD_B, "Two", "Launch"),
+          ],
+        ),
+      ],
+      { groups: [group], onOpenGroupBoard, onOpenAllTasks, onOpenAction },
+    );
+    const singleFooter = await waitFor(() =>
+      single.view.getByRole("button", {
+        name: t("taskStatus.footer.viewGroupBoard", { group: "Launch" }),
+      }),
+    );
+    flush(() => fireEvent.click(singleFooter));
+    await waitFor(() => expect(onOpenGroupBoard).toHaveBeenCalledWith(GROUP_A));
+    expect(onOpenAllTasks).not.toHaveBeenCalled();
+    expect(onOpenAction).not.toHaveBeenCalled();
+    single.view.unmount();
+    cleanup();
+
+    const cross = renderThread(
+      [
+        message("m1", "The task"),
+        listMessage(
+          [
+            { kind: "thread", group: GROUP_A, thread: THREAD_A, title: "One" },
+            { kind: "thread", group: GROUP_B, thread: THREAD_B, title: "Two" },
+          ],
+          [
+            threadEntry(GROUP_A, THREAD_A, "One", "Launch"),
+            threadEntry(GROUP_B, THREAD_B, "Two", "Design"),
+          ],
+        ),
+      ],
+      { groups: [group], onOpenGroupBoard, onOpenAllTasks, onOpenAction },
+    );
+    const crossFooter = await waitFor(() =>
+      cross.view.getByRole("button", { name: t("taskStatus.footer.viewAllTasks") }),
+    );
+    flush(() => fireEvent.click(crossFooter));
+    await waitFor(() => expect(onOpenAllTasks).toHaveBeenCalledTimes(1));
+    cross.view.unmount();
   });
 });

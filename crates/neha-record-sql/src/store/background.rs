@@ -4,7 +4,7 @@
 use neha::id::Id;
 use neha::time::Timestamp;
 
-use crate::db::{DbExec, DbRow};
+use crate::db::{DbExec, DbRow, batch_chunks};
 
 use super::sql_error::SqlError as StoreError;
 pub use neha_record::store::background::*;
@@ -303,6 +303,31 @@ pub async fn background_processes_for_chat(
         .bind(chat)
         .push(" ORDER BY created_at, session_id");
     let rows = exec.fetch_all(q).await?;
+    rows.iter().map(background_process_from_row).collect()
+}
+
+/// Returns every background process in any of `chats`, omitting
+/// `conversation_snapshot` payloads.
+pub async fn background_processes_for_chats(
+    exec: &mut DbExec<'_>,
+    chats: &[Id],
+) -> Result<Vec<BackgroundProcessRow>, StoreError> {
+    if chats.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut rows = Vec::new();
+    for chunk in batch_chunks(exec.dialect(), chats) {
+        let ids: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+        let mut q = exec.sql();
+        q.push("SELECT ")
+            .push(COLUMNS_WITHOUT_SNAPSHOT)
+            .push(" FROM background_processes WHERE ")
+            .where_space()
+            .push("chat_id ")
+            .in_strings(&ids)
+            .push(" ORDER BY chat_id, created_at, session_id");
+        rows.extend(exec.fetch_all(q).await?);
+    }
     rows.iter().map(background_process_from_row).collect()
 }
 

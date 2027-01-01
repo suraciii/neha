@@ -278,7 +278,7 @@ fn builtin_summary(
             skill_script_summary(skill, script)
         }
         tools::SKILL => single_line_summary(argument_str(arguments, "name")),
-        tools::PRESENT_CARD | tools::PRESENT_WIDGET => {
+        tools::PRESENT_CARD | tools::PRESENT_TASK_STATUS | tools::PRESENT_WIDGET => {
             single_line_summary(argument_str(arguments, "title"))
         }
         tools::SHELL => shell_summary(argument_str(arguments, "command")),

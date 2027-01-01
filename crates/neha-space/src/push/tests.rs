@@ -140,6 +140,7 @@ fn state() -> (ReplayState, Id, Id, Id, Id) {
         state
             .cold_mut()
             .push_message(neha_record::state::MessageView {
+                task_status: None,
                 id,
                 chat,
                 author,
@@ -1917,6 +1918,7 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
     state
         .cold_mut()
         .push_message(neha_record::state::MessageView {
+            task_status: None,
             id: source,
             chat: group,
             author: Author::User(owner),
@@ -2846,6 +2848,7 @@ fn group_task_state() -> (ReplayState, Id, Id, Id, Id, Id, Id) {
 
 fn board_message(id: Id, board: Id, author: Author, mentions: Vec<Id>) -> MessageView {
     MessageView {
+        task_status: None,
         id,
         chat: board,
         author,

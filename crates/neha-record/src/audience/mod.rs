@@ -962,6 +962,23 @@ impl Visibility {
                     conversations.insert(conversation);
                 }
             }
+            if event.kind == EventKind::MessageAdded
+                && let Some(items) = event
+                    .data
+                    .get("card")
+                    .filter(|card| card.get("kind").and_then(Value::as_str) == Some("task_list"))
+                    .and_then(|card| card.get("input"))
+                    .and_then(|input| input.get("items"))
+                    .and_then(Value::as_array)
+            {
+                for group in items
+                    .iter()
+                    .filter_map(|item| item.get("group").and_then(Value::as_str))
+                    .filter_map(|group| group.parse::<Id>().ok())
+                {
+                    conversations.insert(group);
+                }
+            }
             if let Some(groups) = event.data.get("groups").and_then(Value::as_array) {
                 for group in groups.iter().filter_map(Value::as_str) {
                     if let Ok(group) = group.parse() {
@@ -2239,6 +2256,38 @@ pub enum ProjectedEvent {
 /// carried, and a Group Approval is redacted for everyone but the Acting User.
 /// An event none of those rules change is [`ProjectedEvent::Unmodified`], so
 /// its serialized live frame may be shared between viewers.
+/// Whether one persisted `task_list` item names a container this viewer can read.
+fn task_list_item_readable(item: &Value, view: &Visibility) -> bool {
+    item.get("group")
+        .and_then(Value::as_str)
+        .and_then(|group| group.parse::<Id>().ok())
+        .is_some_and(|group| view.reads_threaded(group))
+}
+
+/// Whether a live `task_list` MessageAdded event contains any item the viewer
+/// cannot read and therefore needs a viewer-specific projection.
+fn task_list_needs_projection(event: &Event, view: &Visibility) -> bool {
+    if event.kind != EventKind::MessageAdded {
+        return false;
+    }
+    let Some(card) = event.data.get("card") else {
+        return false;
+    };
+    if card.get("kind").and_then(Value::as_str) != Some("task_list") {
+        return false;
+    }
+    let Some(items) = card
+        .get("input")
+        .and_then(|input| input.get("items"))
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    items
+        .iter()
+        .any(|item| !task_list_item_readable(item, view))
+}
+
 pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Option<ProjectedEvent> {
     if matches!(
         event.kind,
@@ -2302,6 +2351,7 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
         });
     let question_projection = event.kind == EventKind::QuestionRequested;
     let vault_projection = event.kind == EventKind::VaultRequested;
+    let task_list_projection = task_list_needs_projection(event, view);
     let message_thread = if event.kind == EventKind::MessageAdded
         && event.data.get("thread_id").is_none_or(Value::is_null)
     {
@@ -2319,6 +2369,7 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
         || group_approval
         || question_projection
         || vault_projection
+        || task_list_projection
         || message_thread.is_some())
     {
         return Some(ProjectedEvent::Unmodified);
@@ -2334,6 +2385,57 @@ pub fn project_for_viewer(account: Id, event: &Event, view: &Visibility) -> Opti
     }
     if vault_projection {
         modified |= project_event_in_place(&mut projected);
+    }
+    if task_list_projection {
+        let mut pruned = false;
+        let mut emptied = false;
+        if let Some(input) = projected
+            .data
+            .get_mut("card")
+            .and_then(|card| card.get_mut("input"))
+            .and_then(Value::as_object_mut)
+        {
+            if let Some(items) = input.get_mut("items").and_then(Value::as_array_mut) {
+                // Remove unreadable cross-group items before the live frame
+                // leaves the server; the persisted snapshot stays untouched.
+                let before = items.len();
+                items.retain(|item| task_list_item_readable(item, view));
+                pruned = items.len() < before;
+                emptied = items.is_empty();
+            }
+            if pruned {
+                // A pruned list no longer has the original total; keeping it
+                // would leak private cross-group counts and show a misleading
+                // truncation footer.
+                input.remove("total_count");
+            }
+        }
+        if emptied {
+            let has_text = projected
+                .data
+                .get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.trim().is_empty());
+            let has_files = projected
+                .data
+                .get("file")
+                .is_some_and(|file| !file.is_null())
+                || projected
+                    .data
+                    .get("files")
+                    .and_then(Value::as_array)
+                    .is_some_and(|files| !files.is_empty());
+            if !has_text && !has_files {
+                // A bare list Card whose every item was pruned carries no
+                // readable content; drop the live frame instead of sending an
+                // empty card that clients would show as a broken placeholder.
+                return None;
+            }
+            if let Some(data) = projected.data.as_object_mut() {
+                data.remove("card");
+            }
+        }
+        modified = true;
     }
     if run_context_hides && let Some(data) = projected.data.as_object_mut() {
         // A Run's working directory on a Local Computer belongs to the

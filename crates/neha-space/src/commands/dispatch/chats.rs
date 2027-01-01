@@ -136,6 +136,9 @@ pub(super) async fn dispatch(
             )
             .await
         }
+        CommandCall::TaskStatusRefresh { tasks, threads } => {
+            crate::commands::task_status::refresh(context.core, account, tasks, threads).await
+        }
         CommandCall::Search(arguments) => search::search_command(context, account, arguments).await,
         _other => Err(ApiError::internal("command routed to the wrong domain")),
     }

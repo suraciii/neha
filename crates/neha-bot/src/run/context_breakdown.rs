@@ -964,6 +964,7 @@ mod tests {
             file: None,
             files: Vec::new(),
             card: None,
+            task_status: None,
             app_context: Vec::new(),
             at: neha::time::Timestamp::UNIX_EPOCH,
             seq: Seq::from_i64(seq).expect("a positive sequence"),

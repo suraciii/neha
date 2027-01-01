@@ -12,6 +12,7 @@ import type {
   Model,
   ResolvedEntity,
   RunActivity,
+  TaskStatusEntryHydration,
 } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -1511,26 +1512,27 @@ describe("ChatView coding conversations", () => {
     expect(onClearThreadRequest).toHaveBeenCalledTimes(1);
   });
 
-  it("refreshes 1:1 task_ref Cards only when taskEvents advances after mount and coalesces rapid bursts", async () => {
+  it("refreshes embedded Task Status Cards once per taskEvents burst through task_status_refresh", async () => {
     vi.useFakeTimers();
     try {
       const command = vi.fn(async (name: string, _args?: unknown) => {
-        if (name === "task_show") {
+        if (name === "task_status_refresh") {
           return {
-            task: "t-live",
-            group: "g1",
-            root_message: "m-root",
-            thread: "m-root",
-            title: "Live title",
-            owner: "u1",
-            assignee: "b1",
-            tags: [],
-            needs: [],
-            state: "completed",
-            active_run: null,
-            claimed_by: null,
-            created: AT,
-            changed_seq: 10,
+            items: [
+              {
+                kind: "task",
+                task: "t-live",
+                group: "g1",
+                thread: "m-root",
+                title: "Live title",
+                group_name: "Launch",
+                group_bot_count: 1,
+                state: "completed",
+                activity: "idle",
+                assignee_id: "b1",
+                assignee_name: "Ada",
+              },
+            ],
           };
         }
         return {};
@@ -1548,6 +1550,22 @@ describe("ChatView coding conversations", () => {
             state: "draft",
           },
         },
+        task_status: {
+          hidden: false,
+          items: [
+            {
+              kind: "task",
+              task: "t-live",
+              group: "g1",
+              thread: "m-root",
+              title: "Initial title",
+              group_name: "Launch",
+              group_bot_count: 1,
+              state: "draft",
+              activity: "idle",
+            },
+          ],
+        },
       };
       const [taskEvents, setTaskEvents] = createSignal(3);
 
@@ -1558,20 +1576,140 @@ describe("ChatView coding conversations", () => {
         taskEvents,
       });
 
-      // Mounting with pre-existing taskEvents > 0 must NOT trigger N+1 task_show.
+      // Mounting with pre-existing taskEvents > 0 and hydrated cards must not
+      // trigger N+1 task_show calls.
       await vi.advanceTimersByTimeAsync(100);
-      expect(command).not.toHaveBeenCalledWith("task_show", expect.anything());
+      expect(command).not.toHaveBeenCalledWith("task_status_refresh", expect.anything());
       expect(screen.getByText("Initial title")).toBeTruthy();
 
-      // A rapid burst of taskEvents advances coalesces into a single task_show call.
+      // A rapid burst of taskEvents advances coalesces into a single batch call.
       flush(() => setTaskEvents(4));
       flush(() => setTaskEvents(5));
       flush(() => setTaskEvents(6));
       await vi.advanceTimersByTimeAsync(100);
 
-      const showCalls = command.mock.calls.filter(([name]) => name === "task_show");
-      expect(showCalls).toHaveLength(1);
-      expect(showCalls[0]?.[1]).toEqual({ task: "t-live" });
+      const refreshCalls = command.mock.calls.filter(([name]) => name === "task_status_refresh");
+      expect(refreshCalls).toHaveLength(1);
+      expect(refreshCalls[0]?.[1]).toEqual({ tasks: ["t-live"] });
+      await waitFor(() => expect(screen.getByText("Live title")).toBeTruthy());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("chunks task_status_refresh targets into bounded 40-target batches", async () => {
+    vi.useFakeTimers();
+    try {
+      const command = vi.fn(async (name: string, _args?: unknown) => {
+        if (name === "task_status_refresh") return { items: [] };
+        return {};
+      });
+      const commands = { command } as unknown as Commands;
+      const refs: Message[] = Array.from({ length: 41 }, (_, index) => {
+        const id = `0190a5b0-0000-7000-8000-${String(index + 1).padStart(12, "0")}`;
+        return {
+          ...message("", "bot", AT, `m-card-${index}`),
+          card: {
+            kind: "task_ref",
+            input: {
+              task: id,
+              group: "g1",
+              thread: "m-root",
+              title: `Task ${index}`,
+              state: "draft",
+            },
+          },
+        };
+      });
+      const [taskEvents, setTaskEvents] = createSignal(1);
+      view({
+        conversationId: "c1",
+        messages: refs,
+        commands,
+        taskEvents,
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      const initialCalls = command.mock.calls
+        .filter(([name]) => name === "task_status_refresh")
+        .map(([, args]) => args as { tasks?: string[] });
+      expect(initialCalls).toHaveLength(2);
+      expect(initialCalls[0]?.tasks).toHaveLength(40);
+      expect(initialCalls[1]?.tasks).toHaveLength(1);
+      command.mockClear();
+      flush(() => setTaskEvents(2));
+      await vi.advanceTimersByTimeAsync(100);
+      const calls = command.mock.calls
+        .filter(([name]) => name === "task_status_refresh")
+        .map(([, args]) => args as { tasks?: string[] });
+      expect(calls).toHaveLength(2);
+      expect(calls[0]?.tasks).toHaveLength(40);
+      expect(calls[1]?.tasks).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refreshes a newly arrived live task_list card and hides raw snapshot rows until hydrated", async () => {
+    vi.useFakeTimers();
+    try {
+      const liveTask = "0190a5b0-0000-7000-8000-000000000021";
+      const liveGroup = "0190a5b0-0000-7000-8000-000000000022";
+      const liveThread = "0190a5b0-0000-7000-8000-000000000023";
+      const command = vi.fn(async (name: string, _args?: unknown) => {
+        if (name === "task_status_refresh") {
+          return {
+            items: [
+              {
+                kind: "task",
+                task: liveTask,
+                group: liveGroup,
+                thread: liveThread,
+                title: "Live title",
+                group_name: "Launch",
+                group_bot_count: 1,
+                state: "in_progress",
+                activity: "idle",
+              },
+            ],
+          };
+        }
+        return {};
+      });
+      const commands = { command } as unknown as Commands;
+      const [messages, setMessages] = createSignal<Message[]>([message("", "user", AT, "m-root")]);
+      const [taskEvents] = createSignal(0);
+      const screen = view({
+        conversationId: "c1",
+        messages,
+        commands,
+        taskEvents,
+      });
+      const liveList: Message = {
+        ...message("", "bot", AT, "m-live"),
+        card: {
+          kind: "task_list",
+          input: {
+            title: "Live plan",
+            items: [
+              {
+                kind: "task",
+                task: liveTask,
+                group: liveGroup,
+                thread: liveThread,
+                title: "Raw title",
+                state: "in_progress",
+              },
+            ],
+            preserve_order: true,
+          },
+        },
+      };
+      flush(() => setMessages((current) => [...current, liveList]));
+      // Before hydration arrives the live list card is fail-closed hidden.
+      expect(screen.queryByText("Raw title")).toBeNull();
+      await vi.advanceTimersByTimeAsync(100);
+      const calls = command.mock.calls.filter(([name]) => name === "task_status_refresh");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.[1]).toEqual({ tasks: [liveTask] });
       await waitFor(() => expect(screen.getByText("Live title")).toBeTruthy());
     } finally {
       vi.useRealTimers();
@@ -1798,5 +1936,406 @@ describe("ChatView coding conversations", () => {
     expect(screen.container.textContent).toContain("Step 11");
     expect(screen.container.textContent).not.toContain("Step 22");
     expect(screen.container.textContent).not.toContain("Step 33");
+  });
+});
+
+describe("ChatView Task Status refresh boundaries", () => {
+  const AT = "2026-01-01T09:00:00.000Z";
+  const GROUP = "0190a5b0-0000-7000-8000-000000000003";
+  const THREAD = "0190a5b0-0000-7000-8000-000000000005";
+  const entry = (overrides: Partial<TaskStatusEntryHydration> = {}): TaskStatusEntryHydration => ({
+    kind: "task",
+    group: "0190a5b0-0000-7000-8000-000000000003",
+    thread: "0190a5b0-0000-7000-8000-000000000005",
+    title: "Ship login",
+    group_name: "Launch",
+    group_bot_count: 1,
+    state: "in_progress",
+    activity: "idle",
+    ...overrides,
+  });
+
+  it("does not refresh when async initial load or loadEarlier lands hydrated cards", async () => {
+    vi.useFakeTimers();
+    try {
+      const command = vi.fn(async () => ({}));
+      const commands = { command } as unknown as Commands;
+      const [messages, setMessages] = createSignal<Message[]>([message("", "user", AT, "m-root")]);
+      const [taskEvents] = createSignal(0);
+      const hydrated = (id: string, task: string, title: string): Message => ({
+        ...message("", "bot", AT, id),
+        card: {
+          kind: "task_ref",
+          input: { task, group: "g1", thread: "m-root", title: "Snapshot", state: "ready" },
+        },
+        task_status: {
+          hidden: false,
+          items: [entry({ task, title, state: "completed" })],
+        },
+      });
+      const screen = view({ conversationId: "c1", messages, commands, taskEvents });
+      flush(() =>
+        setMessages((current) => [...current, hydrated("m-ref", "t1", "Hydrated history")]),
+      );
+      await vi.advanceTimersByTimeAsync(100);
+      expect(command).not.toHaveBeenCalledWith("task_status_refresh", expect.anything());
+      expect(screen.getByText("Hydrated history")).toBeTruthy();
+
+      flush(() =>
+        setMessages((current) => [hydrated("m-earlier", "t2", "Earlier history"), ...current]),
+      );
+      await vi.advanceTimersByTimeAsync(100);
+      expect(command).not.toHaveBeenCalledWith("task_status_refresh", expect.anything());
+      expect(screen.getByText("Earlier history")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refreshes a cached unhydrated live task_list when switching back to its conversation", async () => {
+    vi.useFakeTimers();
+    try {
+      const taskId = "0190a5b0-0000-7000-8000-000000000021";
+      const command = vi.fn(async (name: string) =>
+        name === "task_status_refresh"
+          ? { items: [entry({ task: taskId, title: "Hydrated title" })] }
+          : {},
+      );
+      const commands = { command } as unknown as Commands;
+      const liveList: Message = {
+        ...message("", "bot", AT, "m-live"),
+        card: {
+          kind: "task_list",
+          input: {
+            title: "Live plan",
+            items: [
+              {
+                kind: "task",
+                task: taskId,
+                group: "0190a5b0-0000-7000-8000-000000000003",
+                thread: "0190a5b0-0000-7000-8000-000000000005",
+                title: "Raw title",
+                state: "in_progress",
+              },
+            ],
+            preserve_order: true,
+          },
+        },
+      };
+      const [conversationId, setConversationId] = createSignal("c1");
+      const [taskEvents] = createSignal(0);
+      const screen = view({
+        conversationId,
+        messages: () => (conversationId() === "c1" ? [liveList] : []),
+        commands,
+        taskEvents,
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(command).toHaveBeenCalledWith("task_status_refresh", { tasks: [taskId] });
+      command.mockClear();
+
+      flush(() => setConversationId("c2"));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(command).not.toHaveBeenCalledWith("task_status_refresh", expect.anything());
+
+      flush(() => setConversationId("c1"));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(command).toHaveBeenCalledWith("task_status_refresh", { tasks: [taskId] });
+      await waitFor(() => expect(screen.getByText("Hydrated title")).toBeTruthy());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refreshes an unhydrated live task_list on first mount", async () => {
+    vi.useFakeTimers();
+    try {
+      const taskId = "0190a5b0-0000-7000-8000-000000000022";
+      const command = vi.fn(async (name: string) =>
+        name === "task_status_refresh"
+          ? { items: [entry({ task: taskId, title: "Hydrated on mount" })] }
+          : {},
+      );
+      const commands = { command } as unknown as Commands;
+      const liveList: Message = {
+        ...message("", "bot", AT, "m-live-mount"),
+        card: {
+          kind: "task_list",
+          input: {
+            title: "Mounted plan",
+            items: [
+              {
+                kind: "task",
+                task: taskId,
+                group: "0190a5b0-0000-7000-8000-000000000003",
+                thread: "0190a5b0-0000-7000-8000-000000000005",
+                title: "Raw title",
+                state: "in_progress",
+              },
+            ],
+            preserve_order: true,
+          },
+        },
+      };
+      const screen = view({
+        conversationId: "c1",
+        messages: [liveList],
+        commands,
+        taskEvents: 0,
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(command).toHaveBeenCalledWith("task_status_refresh", { tasks: [taskId] });
+      await waitFor(() => expect(screen.getByText("Hydrated on mount")).toBeTruthy());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("chunks more than 40 thread targets into bounded task_status_refresh batches", async () => {
+    vi.useFakeTimers();
+    try {
+      const command = vi.fn(async (name: string, _args?: unknown) =>
+        name === "task_status_refresh" ? { items: [] } : {},
+      );
+      const commands = { command } as unknown as Commands;
+      const lists: Message[] = Array.from({ length: 41 }, (_, index) => {
+        const thread = `0190a5b0-0000-7000-8000-${String(index + 1).padStart(12, "0")}`;
+        return {
+          ...message("", "bot", AT, `m-list-${index}`),
+          card: {
+            kind: "task_list",
+            input: {
+              title: `List ${index}`,
+              items: [{ kind: "thread", group: GROUP, thread, title: `Thread ${index}` }],
+              preserve_order: true,
+            },
+          },
+        };
+      });
+      const [taskEvents, setTaskEvents] = createSignal(1);
+      view({ conversationId: "c1", messages: lists, commands, taskEvents });
+      await vi.advanceTimersByTimeAsync(100);
+      const initialCalls = command.mock.calls
+        .filter(([name]) => name === "task_status_refresh")
+        .map(([, args]) => args as { threads?: unknown[] });
+      expect(initialCalls).toHaveLength(2);
+      expect(initialCalls[0]?.threads).toHaveLength(40);
+      expect(initialCalls[1]?.threads).toHaveLength(1);
+      command.mockClear();
+      flush(() => setTaskEvents(2));
+      await vi.advanceTimersByTimeAsync(100);
+      const calls = command.mock.calls
+        .filter(([name]) => name === "task_status_refresh")
+        .map(([, args]) => args as { threads?: unknown[] });
+      expect(calls).toHaveLength(2);
+      expect(calls[0]?.threads).toHaveLength(40);
+      expect(calls[1]?.threads).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("prunes revoked list entries and hides a fully revoked card", async () => {
+    vi.useFakeTimers();
+    try {
+      const taskA = "0190a5b0-0000-7000-8000-000000000031";
+      const taskB = "0190a5b0-0000-7000-8000-000000000032";
+      const threadA = "0190a5b0-0000-7000-8000-000000000033";
+      const threadB = "0190a5b0-0000-7000-8000-000000000034";
+      let round = 0;
+      const command = vi.fn(async (name: string) => {
+        if (name !== "task_status_refresh") return {};
+        round += 1;
+        if (round === 1) {
+          return {
+            items: [
+              entry({ task: taskA, thread: threadA, title: "Task A live" }),
+              entry({ task: taskB, thread: threadB, title: "Task B live" }),
+            ],
+          };
+        }
+        if (round === 2) {
+          return {
+            items: [entry({ task: taskA, thread: threadA, title: "Task A live" })],
+          };
+        }
+        return { items: [] };
+      });
+      const commands = { command } as unknown as Commands;
+      const list: Message = {
+        ...message("", "bot", AT, "m-live"),
+        card: {
+          kind: "task_list",
+          input: {
+            title: "Plan",
+            items: [
+              {
+                kind: "task",
+                task: taskA,
+                group: GROUP,
+                thread: threadA,
+                title: "A",
+                state: "in_progress",
+              },
+              {
+                kind: "task",
+                task: taskB,
+                group: GROUP,
+                thread: threadB,
+                title: "B",
+                state: "in_progress",
+              },
+            ],
+            preserve_order: true,
+          },
+        },
+      };
+      const [taskEvents, setTaskEvents] = createSignal(1);
+      const screen = view({ conversationId: "c1", messages: [list], commands, taskEvents });
+      await vi.advanceTimersByTimeAsync(100);
+      await waitFor(() => expect(screen.getByText("Task A live")).toBeTruthy());
+      expect(screen.getByText("Task B live")).toBeTruthy();
+
+      flush(() => setTaskEvents(2));
+      await vi.advanceTimersByTimeAsync(100);
+      await waitFor(() => expect(screen.queryByText("Task B live")).toBeNull());
+      expect(screen.getByText("Task A live")).toBeTruthy();
+
+      flush(() => setTaskEvents(3));
+      await vi.advanceTimersByTimeAsync(100);
+      await waitFor(() => expect(screen.queryByText("Task A live")).toBeNull());
+      expect(screen.queryByRole("heading", { name: "Plan" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores a stale refresh response after a newer refresh starts", async () => {
+    vi.useFakeTimers();
+    try {
+      const taskId = "0190a5b0-0000-7000-8000-000000000041";
+      const resolvers: Array<(value: unknown) => void> = [];
+      const command = vi.fn((name: string) => {
+        if (name !== "task_status_refresh") return Promise.resolve({});
+        return new Promise((resolve) => resolvers.push(resolve));
+      });
+      const commands = { command } as unknown as Commands;
+      const list: Message = {
+        ...message("", "bot", AT, "m-live"),
+        card: {
+          kind: "task_list",
+          input: {
+            title: "Plan",
+            items: [
+              {
+                kind: "task",
+                task: taskId,
+                group: GROUP,
+                thread: THREAD,
+                title: "A",
+                state: "in_progress",
+              },
+            ],
+            preserve_order: true,
+          },
+        },
+      };
+      const [taskEvents, setTaskEvents] = createSignal(1);
+      const screen = view({ conversationId: "c1", messages: [list], commands, taskEvents });
+      await vi.advanceTimersByTimeAsync(100);
+      flush(() => setTaskEvents(2));
+      await vi.advanceTimersByTimeAsync(100);
+      flush(() => setTaskEvents(3));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(resolvers).toHaveLength(3);
+
+      resolvers[2]?.({
+        items: [entry({ task: taskId, thread: THREAD, title: "New title" })],
+      });
+      await waitFor(() => expect(screen.getByText("New title")).toBeTruthy());
+      resolvers[0]?.({
+        items: [entry({ task: taskId, thread: THREAD, title: "Stale title" })],
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(screen.queryByText("Stale title")).toBeNull();
+      expect(screen.getByText("New title")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("renders no empty card host for a hidden task_list in a 1:1 Chat", async () => {
+    vi.useFakeTimers();
+    try {
+      const command = vi.fn(async () => ({}));
+      const commands = { command } as unknown as Commands;
+      const hidden: Message = {
+        ...message("Reply text", "bot", AT, "m-reply"),
+        card: {
+          kind: "task_list",
+          input: {
+            title: "Hidden",
+            items: [
+              {
+                kind: "task",
+                task: "0190a5b0-0000-7000-8000-000000000001",
+                group: GROUP,
+                thread: THREAD,
+                title: "Raw",
+                state: "ready",
+              },
+            ],
+            preserve_order: true,
+          },
+        },
+      };
+      const screen = view({ conversationId: "c1", messages: [hidden], commands });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(screen.getByText("Reply text")).toBeTruthy();
+      expect(screen.queryByText("Raw")).toBeNull();
+      expect(screen.container.querySelector('[data-dm-last-block="card"]')).toBeNull();
+      expect(screen.container.querySelector('[data-dm-last-block="bubble"]')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("filters a bare hidden task_list row from the stream", async () => {
+    vi.useFakeTimers();
+    try {
+      const hidden: Message = {
+        ...message("", "bot", AT, "m-bare-hidden"),
+        task_status: { hidden: true, items: [] },
+        card: {
+          kind: "task_list",
+          input: {
+            title: "Hidden plan",
+            items: [
+              {
+                kind: "task",
+                task: "0190a5b0-0000-7000-8000-000000000001",
+                group: GROUP,
+                thread: THREAD,
+                title: "Raw item",
+                state: "ready",
+              },
+            ],
+            preserve_order: true,
+          },
+        },
+      };
+      const screen = view({
+        conversationId: "c1",
+        messages: [hidden],
+        commands: { command: vi.fn(async () => ({})) } as unknown as Commands,
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(screen.queryByText("Hidden plan")).toBeNull();
+      expect(screen.queryByText("Raw item")).toBeNull();
+      expect(screen.container.querySelector('article[data-message="m-bare-hidden"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

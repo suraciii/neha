@@ -2368,6 +2368,7 @@ mod tests {
 
     fn message(text: String) -> neha_record::state::MessageView {
         neha_record::state::MessageView {
+            task_status: None,
             id: Id::new(),
             chat: Id::new(),
             author: Author::User(Id::new()),
