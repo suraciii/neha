@@ -84,6 +84,8 @@ pub struct PendingRun {
     pub thinking: Option<ThinkingLevel>,
     /// The web tools this Run was planned to receive.
     pub web_search: RunWebSearchPlan,
+    /// Origins accepted as this Space's own Thread deep links in trigger notes.
+    pub allowed_origins: Vec<String>,
 }
 
 /// How one interrupted run continues from the record.
@@ -397,6 +399,7 @@ pub async fn resume_pending_with_billing(
         api_key,
         thinking,
         web_search,
+        allowed_origins: Vec::new(),
     })
 }
 
@@ -1058,6 +1061,7 @@ mod tests {
             api_key: String::new(),
             thinking: None,
             web_search: Default::default(),
+            allowed_origins: Vec::new(),
         }
     }
 

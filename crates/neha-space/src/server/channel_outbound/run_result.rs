@@ -1018,6 +1018,128 @@ fn render_task_status_ref(
     text
 }
 
+#[derive(Clone, Copy)]
+enum TaskSummaryBucket {
+    NeedsYou,
+    Failed,
+    InProgress,
+    Backlog,
+    Completed,
+}
+
+#[derive(Default)]
+struct TaskSummaryCounts {
+    needs_you: u32,
+    failed: u32,
+    in_progress: u32,
+    backlog: u32,
+    completed: u32,
+}
+
+impl TaskSummaryCounts {
+    fn add(&mut self, bucket: TaskSummaryBucket) {
+        let slot = match bucket {
+            TaskSummaryBucket::NeedsYou => &mut self.needs_you,
+            TaskSummaryBucket::Failed => &mut self.failed,
+            TaskSummaryBucket::InProgress => &mut self.in_progress,
+            TaskSummaryBucket::Backlog => &mut self.backlog,
+            TaskSummaryBucket::Completed => &mut self.completed,
+        };
+        *slot = slot.saturating_add(1);
+    }
+
+    fn summary_line(&self, locale: ChannelLocale) -> Option<String> {
+        let labels = match locale {
+            ChannelLocale::Zh => ["等你处理", "失败", "进行中", "待开始", "已完成"],
+            ChannelLocale::En => [
+                "Needs you",
+                "Failed",
+                "In progress",
+                "To start",
+                "Completed",
+            ],
+        };
+        let counts = [
+            self.needs_you,
+            self.failed,
+            self.in_progress,
+            self.backlog,
+            self.completed,
+        ];
+        let parts: Vec<String> = labels
+            .iter()
+            .zip(counts)
+            .filter(|(_, count)| *count > 0)
+            .map(|(label, count)| format!("{label} {count}"))
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+}
+
+/// Maps one rendered list row to its summary bucket, mirroring the frontend
+/// `deriveTaskStatusPresentation` / `taskSummaryBucket` derivation.
+#[allow(clippy::too_many_arguments)]
+fn task_summary_bucket(
+    entry: Option<&neha::surface::TaskStatusEntryHydration>,
+    kind: neha::surface::TaskStatusTargetKind,
+    state: Option<neha::record::TaskState>,
+    activity: neha::surface::LiveActivity,
+    last_activity: Option<Timestamp>,
+    no_replies_yet: Option<bool>,
+    now: Timestamp,
+) -> Option<TaskSummaryBucket> {
+    use neha::record::TaskState;
+    use neha::surface::{LiveActivity, TaskStatusTargetKind};
+    let terminal = matches!(
+        state,
+        Some(TaskState::Completed) | Some(TaskState::Failed) | Some(TaskState::Canceled)
+    );
+    let summoned = entry.is_some_and(|entry| entry.has_active_summon) && !terminal;
+    if activity == LiveActivity::Waiting || state == Some(TaskState::Blocked) || summoned {
+        return Some(TaskSummaryBucket::NeedsYou);
+    }
+    if state == Some(TaskState::Failed) {
+        return Some(TaskSummaryBucket::Failed);
+    }
+    if kind == TaskStatusTargetKind::Thread
+        && no_replies_yet == Some(true)
+        && activity != LiveActivity::Running
+    {
+        return Some(TaskSummaryBucket::InProgress);
+    }
+    if matches!(
+        state,
+        Some(TaskState::Claimed) | Some(TaskState::InProgress)
+    ) {
+        let has_unexpired_wake = entry
+            .and_then(|entry| entry.next_wake_at)
+            .is_some_and(|wake| wake.as_microseconds() > now.as_microseconds());
+        if activity == LiveActivity::Idle
+            && !has_unexpired_wake
+            && last_activity.is_some_and(|last| {
+                now.as_microseconds().saturating_sub(last.as_microseconds()) >= 600_000_000
+            })
+        {
+            return Some(TaskSummaryBucket::InProgress);
+        }
+    }
+    if activity == LiveActivity::Running {
+        return Some(TaskSummaryBucket::InProgress);
+    }
+    if matches!(
+        state,
+        Some(TaskState::Claimed) | Some(TaskState::InProgress)
+    ) {
+        return Some(TaskSummaryBucket::InProgress);
+    }
+    match state {
+        Some(TaskState::Waiting) | Some(TaskState::Ready) => Some(TaskSummaryBucket::Backlog),
+        Some(TaskState::Draft) | Some(TaskState::Canceled) => None,
+        Some(TaskState::Completed) => Some(TaskSummaryBucket::Completed),
+        _ => Some(TaskSummaryBucket::InProgress),
+    }
+}
+
 fn render_task_status_list(
     locale: ChannelLocale,
     input: &neha::record::TaskListCardInput,
@@ -1028,6 +1150,7 @@ fn render_task_status_list(
     }
     let now = Timestamp::now();
     let mut lines = Vec::new();
+    let mut counts = TaskSummaryCounts::default();
     for item in &input.items {
         let entry = hydration.and_then(|value| {
             value.items.iter().find(|entry| match item.kind {
@@ -1063,6 +1186,17 @@ fn render_task_status_list(
             .map(|entry| entry.activity)
             .unwrap_or(neha::surface::LiveActivity::Idle);
         let last_activity = entry.and_then(|entry| entry.last_activity);
+        if let Some(bucket) = task_summary_bucket(
+            entry,
+            kind,
+            state,
+            activity,
+            last_activity,
+            entry.and_then(|entry| entry.no_replies_yet),
+            now,
+        ) {
+            counts.add(bucket);
+        }
         let status = task_status_word(
             locale,
             "list",
@@ -1105,7 +1239,12 @@ fn render_task_status_list(
         input.total_count.unwrap_or(lines.len() as u32)
     };
     let shown = lines.len().min(8);
-    let mut out = Vec::with_capacity(shown + 2);
+    let mut out = Vec::with_capacity(shown + 3);
+    if input.summary_bar
+        && let Some(summary) = counts.summary_line(locale)
+    {
+        out.push(summary);
+    }
     out.push(input.title.clone());
     out.extend(lines.into_iter().take(8));
     if total > shown as u32 {
@@ -1144,10 +1283,24 @@ fn render_task_status_detail(
         None,
         now,
     );
-    let mut lines = vec![match locale {
+    let mut lines = Vec::with_capacity(6);
+    if let Some(entry) = hydration {
+        let title = entry.title.trim();
+        let group_name = entry.group_name.trim();
+        let header = match (title.is_empty(), group_name.is_empty()) {
+            (true, true) => None,
+            (false, true) => Some(format!("[{title}]")),
+            (true, false) => Some(format!("[{group_name}]")),
+            (false, false) => Some(format!("[{title} · {group_name}]")),
+        };
+        if let Some(header) = header {
+            lines.push(header);
+        }
+    }
+    lines.push(match locale {
         ChannelLocale::Zh => format!("状态：{status}"),
         ChannelLocale::En => format!("Status: {status}"),
-    }];
+    });
     if state == Some(TaskState::Failed) {
         let reason = input
             .failure

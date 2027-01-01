@@ -5,13 +5,15 @@ use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope};
 use neha::model::NON_VISION_PICTURE_NOTE;
 use neha::record::{
-    Author, BUILTIN_PAYMENTS_EXCEPTION_ID, MAX_APPROVAL_EXCEPTION_TEXT_CHARS, RuleEffect,
-    RunOrigin, RunStatus, TaskState,
+    ActionStatus, Author, BUILTIN_PAYMENTS_EXCEPTION_ID, MAX_APPROVAL_EXCEPTION_TEXT_CHARS,
+    RuleEffect, RunOrigin, RunStatus, TaskState,
 };
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 
 use crate::ports::BotLinksPort;
-use neha_record::state::{ComputerView, FileView, State, StateCollections as _};
+use neha_record::state::{
+    ActionView, ComputerView, FileView, RunView, State, StateCollections as _,
+};
 use neha_record::store::read::{HistoryRequest, HistorySnapshot};
 
 use neha::computer::Picture;
@@ -8646,4 +8648,510 @@ fn history_trigger_prompt_falls_back_to_the_snapshot_run() {
             .all(|content| !content.contains("Check the scheduled report.")),
         "without a Run view the trigger instruction is absent"
     );
+}
+
+/// Builds one prior Action of a trace.
+fn trace_action(
+    id: Id,
+    step: u32,
+    tool: &str,
+    status: ActionStatus,
+    output: &str,
+    error: Option<&str>,
+) -> ActionView {
+    ActionView {
+        id,
+        step,
+        tool: tool.to_owned(),
+        arguments: json!({"path": "/tmp/x"}),
+        server: None,
+        computer: None,
+        skill: None,
+        script: None,
+        script_sha256: None,
+        finished: true,
+        status,
+        output: output.to_owned(),
+        shell: None,
+        truncated: false,
+        omitted_bytes: 0,
+        error: error.map(str::to_owned),
+        image: None,
+        refused_reason: None,
+        refused_computer: None,
+    }
+}
+
+/// Builds a terminal Run view for trace tests.
+fn trace_run(
+    chat: Id,
+    bot: Id,
+    acting: Id,
+    message: Id,
+    seq: i64,
+    reply: Option<Id>,
+    usage_seq: i64,
+) -> RunView {
+    let mut run: RunView = serde_json::from_value(json!({
+        "id": Id::new(),
+        "chat": chat,
+        "bot": bot,
+        "acting": acting,
+        "command": Id::new(),
+        "message": message,
+        "seq": seq.to_string(),
+        "status": "running",
+        "reply": null,
+        "usage": null,
+        "error": null,
+        "approval": null,
+        "vault_request": null,
+        "question": null,
+        "cwd": null,
+        "cwd_writable": false,
+        "once_grant": null,
+        "steps": [],
+        "actions": [],
+        "plan": [],
+    }))
+    .expect("a Run view");
+    run.origin = RunOrigin::User;
+    run.status = RunStatus::Succeeded;
+    run.reply = reply;
+    run.usage_seq = Seq::from_i64(usage_seq).expect("a positive sequence");
+    run
+}
+
+/// Builds a snapshot carrying the current and prior Run views.
+fn trace_snapshot(
+    current: &RunView,
+    prior: Vec<RunView>,
+    messages: Vec<neha_record::state::MessageView>,
+) -> HistorySnapshot {
+    let mut runs = HashMap::new();
+    for run in prior.into_iter().chain(std::iter::once(current.clone())) {
+        runs.insert(run.id, run);
+    }
+    HistorySnapshot {
+        run: current.id,
+        chat: current.chat,
+        group: false,
+        bot: current.bot,
+        acting: current.acting,
+        cutoff: current.seq,
+        messages,
+        files: HashMap::new(),
+        compactions: Vec::new(),
+        runs,
+        consumed_messages: Vec::new(),
+    }
+}
+
+#[test]
+fn prior_tool_traces_replay_as_paired_calls_before_the_final_reply() {
+    let (chat, bot, owner) = (Id::new(), Id::new(), Id::new());
+    let (prior_message, reply, current_message) = (Id::new(), Id::new(), Id::new());
+    let (first_action, second_action, third_action) = (Id::new(), Id::new(), Id::new());
+    let mut prior = trace_run(chat, bot, owner, prior_message, 2, Some(reply), 4);
+    prior.actions = vec![
+        trace_action(
+            first_action,
+            1,
+            "read_file",
+            ActionStatus::Succeeded,
+            "alpha",
+            None,
+        ),
+        trace_action(
+            second_action,
+            1,
+            "shell",
+            ActionStatus::Failed,
+            "partial",
+            Some("boom"),
+        ),
+        trace_action(
+            third_action,
+            2,
+            "list_files",
+            ActionStatus::Succeeded,
+            "[]",
+            None,
+        ),
+    ];
+    let current = trace_run(chat, bot, owner, current_message, 7, None, 7);
+    let snapshot = trace_snapshot(
+        &current,
+        vec![prior.clone()],
+        vec![
+            message_view(prior_message, chat, Author::User(owner), "first", 1),
+            message_view(reply, chat, Author::Bot(bot), "done", 3),
+            message_view(current_message, chat, Author::User(owner), "next", 5),
+        ],
+    );
+    let mut history = vec![
+        LoopMessage::user("first"),
+        LoopMessage::assistant("done"),
+        LoopMessage::user("next"),
+    ];
+    let cursors = history_cursors_from_snapshot(&snapshot, Some(current_message));
+    insert_prior_tool_traces(
+        &mut history,
+        &cursors,
+        false,
+        &snapshot,
+        &[PriorRunToolTrace { run: prior }],
+    );
+
+    assert_eq!(history.len(), 8);
+    assert_eq!(history[0].role, LoopRole::User);
+    assert_eq!(history[1].role, LoopRole::Assistant);
+    assert_eq!(history[1].content, None);
+    assert_eq!(
+        history[1]
+            .tool_calls
+            .iter()
+            .map(|call| (call.id.as_str(), call.name.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (first_action.to_string().as_str(), "read_file"),
+            (second_action.to_string().as_str(), "shell"),
+        ]
+    );
+    assert_eq!(history[1].tool_calls[0].arguments, r#"{"path":"/tmp/x"}"#);
+    assert_eq!(
+        history[2].tool_call_id.as_deref(),
+        Some(first_action.to_string().as_str())
+    );
+    assert_eq!(history[2].content.as_deref(), Some("alpha"));
+    assert_eq!(
+        history[3].tool_call_id.as_deref(),
+        Some(second_action.to_string().as_str())
+    );
+    let failed = history[3].content.as_deref().expect("a failed result");
+    assert!(
+        failed.contains("boom") && failed.contains("partial"),
+        "{failed}"
+    );
+    assert_eq!(history[4].tool_calls.len(), 1);
+    assert_eq!(history[4].tool_calls[0].id, third_action.to_string());
+    assert_eq!(history[5].tool_call_id, Some(third_action.to_string()));
+    assert_eq!(history[6].content.as_deref(), Some("done"));
+    assert_eq!(history[7].content.as_deref(), Some("next"));
+}
+
+#[test]
+fn a_replyless_prior_run_inserts_before_the_next_visible_message() {
+    let (chat, bot, owner) = (Id::new(), Id::new(), Id::new());
+    let (prior_message, current_message, action) = (Id::new(), Id::new(), Id::new());
+    let mut prior = trace_run(chat, bot, owner, prior_message, 2, None, 4);
+    prior.actions = vec![trace_action(
+        action,
+        1,
+        "read_file",
+        ActionStatus::Succeeded,
+        "alpha",
+        None,
+    )];
+    let current = trace_run(chat, bot, owner, current_message, 7, None, 7);
+    let snapshot = trace_snapshot(
+        &current,
+        vec![prior.clone()],
+        vec![
+            message_view(prior_message, chat, Author::User(owner), "first", 1),
+            message_view(current_message, chat, Author::User(owner), "next", 5),
+        ],
+    );
+    let mut history = vec![LoopMessage::user("first"), LoopMessage::user("next")];
+    let cursors = history_cursors_from_snapshot(&snapshot, Some(current_message));
+    insert_prior_tool_traces(
+        &mut history,
+        &cursors,
+        false,
+        &snapshot,
+        &[PriorRunToolTrace { run: prior }],
+    );
+
+    assert_eq!(history.len(), 4);
+    assert_eq!(history[1].role, LoopRole::Assistant);
+    assert_eq!(history[2].role, LoopRole::Tool);
+    assert_eq!(history[3].content.as_deref(), Some("next"));
+}
+
+#[test]
+fn unknown_and_oversized_prior_results_are_marked_and_clipped() {
+    let (chat, bot, owner) = (Id::new(), Id::new(), Id::new());
+    let (prior_message, reply, current_message) = (Id::new(), Id::new(), Id::new());
+    let (unknown_action, long_action) = (Id::new(), Id::new());
+    let long_output = "x".repeat(super::context::MAX_PRIOR_ACTION_OUTPUT_CHARS + 100);
+    let mut prior = trace_run(chat, bot, owner, prior_message, 2, Some(reply), 4);
+    prior.actions = vec![
+        trace_action(
+            unknown_action,
+            1,
+            "shell",
+            ActionStatus::Unknown,
+            "partial",
+            Some("lost"),
+        ),
+        trace_action(
+            long_action,
+            1,
+            "read_file",
+            ActionStatus::Succeeded,
+            &long_output,
+            None,
+        ),
+    ];
+    let current = trace_run(chat, bot, owner, current_message, 7, None, 7);
+    let snapshot = trace_snapshot(
+        &current,
+        vec![prior.clone()],
+        vec![
+            message_view(prior_message, chat, Author::User(owner), "first", 1),
+            message_view(reply, chat, Author::Bot(bot), "done", 3),
+            message_view(current_message, chat, Author::User(owner), "next", 5),
+        ],
+    );
+    let mut history = vec![
+        LoopMessage::user("first"),
+        LoopMessage::assistant("done"),
+        LoopMessage::user("next"),
+    ];
+    let cursors = history_cursors_from_snapshot(&snapshot, Some(current_message));
+    insert_prior_tool_traces(
+        &mut history,
+        &cursors,
+        false,
+        &snapshot,
+        &[PriorRunToolTrace { run: prior }],
+    );
+
+    let unknown = history[2].content.as_deref().expect("an unknown result");
+    assert!(
+        unknown.contains("lost") && unknown.contains("partial"),
+        "{unknown}"
+    );
+    assert!(unknown.contains(PRIOR_UNKNOWN_ACTION_NOTE), "{unknown}");
+    let long = history[3].content.as_deref().expect("a clipped result");
+    assert!(long.contains("prior action output clipped"), "{long}");
+    assert!(
+        long.chars().count() <= super::context::MAX_PRIOR_ACTION_OUTPUT_CHARS + 100,
+        "the clipped result stays bounded"
+    );
+}
+
+#[test]
+fn trimming_prior_traces_keeps_the_latest_actions() {
+    let (chat, bot, owner) = (Id::new(), Id::new(), Id::new());
+    let (older_message, newer_message) = (Id::new(), Id::new());
+    let make = |message: Id, seq: i64, count: usize| {
+        let mut run = trace_run(chat, bot, owner, message, seq, None, seq);
+        run.actions = (0..count)
+            .map(|index| {
+                trace_action(
+                    Id::new(),
+                    1,
+                    "read_file",
+                    ActionStatus::Succeeded,
+                    &format!("{seq}-{index}"),
+                    None,
+                )
+            })
+            .collect();
+        PriorRunToolTrace { run }
+    };
+    let older = make(older_message, 2, 150);
+    let newer = make(newer_message, 5, 150);
+    let older_last = older.run.actions.last().expect("an action").id;
+    let older_first = older.run.actions.first().expect("an action").id;
+    let newer_first = newer.run.actions.first().expect("an action").id;
+    let trimmed = super::context::trim_prior_tool_traces(vec![older, newer]);
+
+    let total: usize = trimmed.iter().map(|trace| trace.run.actions.len()).sum();
+    assert_eq!(total, super::context::MAX_PRIOR_ACTIONS);
+    assert_eq!(trimmed.len(), 2);
+    assert_eq!(trimmed[1].run.actions.len(), 150);
+    assert_eq!(trimmed[1].run.actions[0].id, newer_first);
+    assert_eq!(trimmed[0].run.actions.len(), 106);
+    assert_ne!(trimmed[0].run.actions[0].id, older_first);
+    assert_eq!(
+        trimmed[0].run.actions.last().expect("an action").id,
+        older_last
+    );
+}
+
+#[tokio::test]
+async fn current_turn_pictures_follow_user_messages_past_replayed_tool_traces() {
+    let mut fixture = fixture(false, false);
+    let sha = test_sha("trace");
+    let file = add_file(&mut fixture, "trace.png", "image/png", &sha, 8);
+    let trigger = add_user_message(&mut fixture, "latest turn", &[file], 9);
+    fixture.state.runs.get_mut(&fixture.run).unwrap().message = trigger;
+    let snapshot = snapshot_of(&fixture, trigger, 20, Vec::new());
+    let mut history =
+        history_messages_from_snapshot(&snapshot, &fixture.state, Some(trigger), &HashMap::new());
+    let trigger_index = history.len() - 1;
+    history.insert(
+        trigger_index,
+        LoopMessage::assistant_with_calls(
+            None,
+            vec![neha_loop::model::ToolCall {
+                id: "a1".to_owned(),
+                name: "read_file".to_owned(),
+                arguments: "{}".to_owned(),
+            }],
+        ),
+    );
+    history.insert(trigger_index + 1, LoopMessage::tool_result("a1", "ok"));
+    let blobs = FakeVisionBlobs::new(&[(&sha, picture_of_len(8, 1))]);
+    let turn = super::current_turn_user_indices(&snapshot, &fixture.state, trigger, &history);
+
+    assert_eq!(
+        turn,
+        vec![(trigger, trigger_index + 2)],
+        "the trigger maps past the replayed tool block"
+    );
+    super::attach_current_turn_pictures(&mut history, &snapshot, &turn, true, &blobs).await;
+
+    assert_eq!(history[trigger_index + 2].pictures.len(), 1);
+    assert!(history[trigger_index].pictures.is_empty());
+    assert!(history[trigger_index + 1].pictures.is_empty());
+}
+
+#[test]
+fn oversized_prior_arguments_stay_valid_json_and_total_trace_size_is_bounded() {
+    let (chat, bot, owner) = (Id::new(), Id::new(), Id::new());
+    let (prior_message, reply, current_message, action) =
+        (Id::new(), Id::new(), Id::new(), Id::new());
+    let mut prior = trace_run(chat, bot, owner, prior_message, 2, Some(reply), 4);
+    let mut call = trace_action(action, 1, "write_file", ActionStatus::Succeeded, "ok", None);
+    call.arguments = json!({"content": "x".repeat(5_000)});
+    prior.actions = vec![call];
+    let current = trace_run(chat, bot, owner, current_message, 7, None, 7);
+    let snapshot = trace_snapshot(
+        &current,
+        vec![prior.clone()],
+        vec![
+            message_view(prior_message, chat, Author::User(owner), "first", 1),
+            message_view(reply, chat, Author::Bot(bot), "done", 3),
+            message_view(current_message, chat, Author::User(owner), "next", 5),
+        ],
+    );
+    let mut history = vec![
+        LoopMessage::user("first"),
+        LoopMessage::assistant("done"),
+        LoopMessage::user("next"),
+    ];
+    let cursors = history_cursors_from_snapshot(&snapshot, Some(current_message));
+    insert_prior_tool_traces(
+        &mut history,
+        &cursors,
+        false,
+        &snapshot,
+        &[PriorRunToolTrace { run: prior }],
+    );
+    let arguments = &history[1].tool_calls[0].arguments;
+    let parsed: serde_json::Value =
+        serde_json::from_str(arguments).expect("clipped arguments remain valid JSON");
+    assert!(parsed["_note"].is_string(), "the clip points at the Record");
+    assert!(arguments.chars().count() < 5_000);
+
+    let make = |message: Id, seq: i64| {
+        let mut run = trace_run(chat, bot, owner, message, seq, None, seq);
+        run.actions = (0..20)
+            .map(|_| {
+                trace_action(
+                    Id::new(),
+                    1,
+                    "read_file",
+                    ActionStatus::Succeeded,
+                    &"x".repeat(super::context::MAX_PRIOR_ACTION_OUTPUT_CHARS),
+                    None,
+                )
+            })
+            .collect();
+        PriorRunToolTrace { run }
+    };
+    let trimmed =
+        super::context::trim_prior_tool_traces(vec![make(Id::new(), 2), make(Id::new(), 5)]);
+    let actions: Vec<_> = trimmed
+        .iter()
+        .flat_map(|trace| &trace.run.actions)
+        .collect();
+    assert!(!actions.is_empty());
+    assert!(
+        actions.len() < 40,
+        "the total character budget trims actions"
+    );
+    let output: usize = actions
+        .iter()
+        .map(|action| action.output.chars().count())
+        .sum();
+    assert!(
+        output
+            <= super::context::MAX_PRIOR_TRACE_CHARS
+                + super::context::MAX_PRIOR_ACTION_OUTPUT_CHARS,
+        "the retained output stays within the total budget plus one newest action"
+    );
+}
+
+#[test]
+fn replyless_prior_traces_stay_before_a_current_turn_that_predates_their_end() {
+    let (chat, bot, owner) = (Id::new(), Id::new(), Id::new());
+    let (first_message, second_message, current_message) = (Id::new(), Id::new(), Id::new());
+    let (first_action, second_action) = (Id::new(), Id::new());
+    let mut first = trace_run(chat, bot, owner, first_message, 2, None, 4);
+    first.actions = vec![trace_action(
+        first_action,
+        1,
+        "read_file",
+        ActionStatus::Succeeded,
+        "alpha",
+        None,
+    )];
+    let mut second = trace_run(chat, bot, owner, second_message, 3, None, 5);
+    second.actions = vec![trace_action(
+        second_action,
+        1,
+        "read_file",
+        ActionStatus::Succeeded,
+        "beta",
+        None,
+    )];
+    // The current User Message was sent while the prior Runs were still
+    // running, so its seq precedes both Runs' ends and no cursor follows them.
+    let current = trace_run(chat, bot, owner, current_message, 6, None, 6);
+    let snapshot = trace_snapshot(
+        &current,
+        vec![first.clone(), second.clone()],
+        vec![
+            message_view(first_message, chat, Author::User(owner), "first", 1),
+            message_view(second_message, chat, Author::User(owner), "second", 2),
+            message_view(current_message, chat, Author::User(owner), "next", 4),
+        ],
+    );
+    let mut history = vec![
+        LoopMessage::user("first"),
+        LoopMessage::user("second"),
+        LoopMessage::user("next"),
+    ];
+    let cursors = history_cursors_from_snapshot(&snapshot, Some(current_message));
+    insert_prior_tool_traces(
+        &mut history,
+        &cursors,
+        false,
+        &snapshot,
+        &[
+            PriorRunToolTrace { run: first },
+            PriorRunToolTrace { run: second },
+        ],
+    );
+
+    assert_eq!(history.len(), 7);
+    assert_eq!(history[2].tool_calls[0].id, first_action.to_string());
+    assert_eq!(history[3].content.as_deref(), Some("alpha"));
+    assert_eq!(history[4].tool_calls[0].id, second_action.to_string());
+    assert_eq!(history[5].content.as_deref(), Some("beta"));
+    assert_eq!(history[6].content.as_deref(), Some("next"));
 }

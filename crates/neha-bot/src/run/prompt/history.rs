@@ -154,6 +154,17 @@ pub struct HistoryCursor {
     pub at: Timestamp,
 }
 
+/// Whether one prompt Message is a Chat-history Message rather than replayed
+/// tool work. Chat history holds User and Bot turns; replayed tool calls and
+/// results are Assistant-with-calls and Tool Messages.
+pub(crate) fn is_chat_history_message(message: &LoopMessage) -> bool {
+    match message.role {
+        LoopRole::User => true,
+        LoopRole::Assistant => message.tool_calls.is_empty(),
+        _ => false,
+    }
+}
+
 /// Prefix marking window-delta memories attached inside Chat history so new
 /// `remember` writes stay cache-friendly until the next compaction.
 pub(super) const WINDOW_MEMORY_PREFIX: &str = "[Memory updated during this conversation:";
@@ -739,10 +750,23 @@ pub(crate) fn current_turn_user_indices(
         .and_then(|message| message.thread_id);
     let (summary, messages) = history_parts(snapshot, thread);
     let offset = usize::from(summary.is_some());
-    let indices: HashMap<Id, usize> = messages
+    // The prompt may carry replayed tool traces between Chat Messages. Map
+    // each visible Message to its actual prompt index so picture attachment
+    // lands on the User turn, not on a replayed tool block.
+    let actual_indices: Vec<usize> = history
         .iter()
         .enumerate()
-        .map(|(position, message)| (message.id, position + offset))
+        .skip(offset)
+        .filter_map(|(index, message)| is_chat_history_message(message).then_some(index))
+        .take(messages.len())
+        .collect();
+    if actual_indices.len() != messages.len() {
+        return Vec::new();
+    }
+    let indices: HashMap<Id, usize> = messages
+        .iter()
+        .zip(actual_indices.iter())
+        .map(|(message, index)| (message.id, *index))
         .collect();
 
     let turn = current_turn_user_messages(snapshot, run_message);
@@ -755,8 +779,7 @@ pub(crate) fn current_turn_user_indices(
     // consumed Steers and deliveries before its assistant/tool turns. Include
     // deliveries in the match queue so identical User text cannot make a Steer
     // borrow a delivery's position.
-    let base_len =
-        history_messages_from_snapshot(snapshot, state, Some(run_message), &HashMap::new()).len();
+    let base_len = actual_indices.last().map_or(offset, |index| index + 1);
     let mut expected: Vec<(Option<Id>, String)> = Vec::new();
     let mut replies: Vec<_> = state.run_replies(snapshot.run).iter().collect();
     replies.sort_by_key(|reply| reply.step);

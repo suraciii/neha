@@ -8657,6 +8657,7 @@ mod lifecycle {
             thinking: None,
 
             web_search: Default::default(),
+            allowed_origins: Vec::new(),
         }
     }
 

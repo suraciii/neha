@@ -221,6 +221,28 @@ pub const DEFAULT_TASK_LIST_LIMIT: usize = 500;
 /// Maximum number of Tasks returned by one `task_list` call.
 pub const MAX_TASK_LIST_LIMIT: usize = 500;
 
+/// Default number of Threads returned by one `group_threads_list` call when the
+/// caller names no page size.
+///
+/// A client that pages names its own smaller page. This bound keeps a caller
+/// that asks for no size from receiving an unbounded Thread history.
+pub const DEFAULT_GROUP_THREAD_LIST_LIMIT: usize = 200;
+
+/// Maximum number of Threads returned by one `group_threads_list` call.
+pub const MAX_GROUP_THREAD_LIST_LIMIT: usize = 200;
+
+/// Maximum number of Thread ids one `group_threads_list` call may name to read
+/// those Threads by id.
+pub const MAX_GROUP_THREAD_IDS: usize = 200;
+
+/// Maximum number of ended background processes returned beside the running
+/// ones by one `background_process_list` call.
+///
+/// The client shows the newest few ended sessions beside every running one.
+/// Older ended rows stay recorded under the process retention policy but are
+/// not sent in the list.
+pub const BACKGROUND_PROCESS_LIST_ENDED_LIMIT: usize = 8;
+
 /// Default number of Subagent Runs scanned by one `subagent_list` call.
 pub const DEFAULT_SUBAGENT_LIST_LIMIT: usize = 100;
 

@@ -215,6 +215,39 @@ afterEach(() => {
 });
 
 describe("AllTasksView", () => {
+  it("reads only the Threads each container's Tasks reference", async () => {
+    const command = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name === "task_list") {
+        return [task("t1", "launch"), task("t2", "launch"), task("t3", "g1")];
+      }
+      if (name === "group_threads_list") {
+        if (args.group === "launch") return [threadSummary("m-t1", "Prep launch")];
+        if (args.group === "g1") return [threadSummary("m-t3", "Design review")];
+        throw new Error(`no such container ${String(args.group)}`);
+      }
+      throw new Error(`unexpected ${name}`);
+    });
+    const view = render(() => (
+      <AllTasksView
+        {...baseProps}
+        commands={{ command } as unknown as Commands}
+        attention={() => []}
+        events={() => 0}
+        openings={() => 0}
+        onOpenTask={() => {}}
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector('[data-task="t1"]')).toBeTruthy());
+    expect(command).toHaveBeenCalledWith("group_threads_list", {
+      group: "launch",
+      threads: ["m-t1", "m-t2"],
+    });
+    expect(command).toHaveBeenCalledWith("group_threads_list", {
+      group: "g1",
+      threads: ["m-t3"],
+    });
+  });
+
   it("lists Tasks from Boards and Groups with their source, title, filter, and Task card hand-off", async () => {
     const rows = [
       task("t1", "launch", { tags: ["design"] }),
@@ -1166,6 +1199,7 @@ describe("AllTasksView quick menu", () => {
     expect(command).toHaveBeenCalledWith("group_threads_list", {
       group: "launch",
       archived: "only",
+      threads: ["m-t-archived"],
     });
   });
 

@@ -2,6 +2,7 @@ import { For } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type { BotPicture } from "@/shared/api";
 import Icon from "@/shared/ui/Icon";
+import { InlineEntityText } from "@/shared/ui/Markdown";
 import {
   isMentionBoundaryAfter,
   isMentionBoundaryBefore,
@@ -31,6 +32,9 @@ export interface GroupMentionTextProps {
   // Only when the wire recorded `all_bots`, so a literal `@all` never becomes
   // a chip merely because the reader wrote it.
   allBots?: boolean;
+  // Linkify the non-mention prose segments as inline entity text. Off for
+  // banner callers that only want the verified mention chips.
+  linkify?: boolean;
 }
 
 type MentionPart =
@@ -117,7 +121,9 @@ export default function GroupMentionText(props: GroupMentionTextProps) {
   return (
     <For each={parts()}>
       {(part) => {
-        if (part.kind === "text") return part.value;
+        if (part.kind === "text") {
+          return props.linkify === true ? <InlineEntityText text={part.value} /> : part.value;
+        }
         if (part.kind === "all") {
           return (
             <span class="group-mention-chip group-mention-chip--all" data-mention-kind="all">

@@ -3723,6 +3723,7 @@ fn a_bot_shell_lists_threads_with_paging_flags() {
                 archived,
                 limit,
                 before_seq,
+                before_thread,
                 json,
             },
     } = parse(&[
@@ -3743,7 +3744,33 @@ fn a_bot_shell_lists_threads_with_paging_flags() {
     assert!(archived.is_none());
     assert_eq!(limit, Some(5));
     assert_eq!(before_seq, Some(Seq::from_i64(42).unwrap()));
+    assert!(before_thread.is_none());
     assert!(json);
+
+    // The tie-breaking Thread id travels with --before-seq.
+    let tie = Id::new();
+    let tie_text = tie.to_string();
+    assert!(matches!(
+        parse(&[
+            "thread",
+            "list",
+            "--before-seq",
+            "42",
+            "--before-thread",
+            &tie_text,
+        ]),
+        Top::Thread {
+            command: super::chats::ThreadCommand::List {
+                before_seq: Some(_),
+                before_thread: Some(thread),
+                ..
+            }
+        } if thread == tie
+    ));
+    assert!(
+        Cli::try_parse_from(["neha", "thread", "list", "--before-thread", &tie_text]).is_err(),
+        "--before-thread requires --before-seq"
+    );
 
     // The human form may omit the Group in clap and reports the missing
     // choice at execution time instead.

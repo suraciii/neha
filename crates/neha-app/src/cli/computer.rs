@@ -492,6 +492,17 @@ pub(super) enum ProcessCommand {
         /// Only processes in this Group Thread; pass its Group with --chat.
         #[arg(long)]
         thread: Option<Id>,
+        /// List ended processes started before this instant (from the previous
+        /// page's last ended row).
+        #[arg(long = "before-started-at", value_name = "TIME")]
+        before_started_at: Option<neha::time::Timestamp>,
+        /// The session id that breaks a tie at --before-started-at.
+        #[arg(
+            long = "before-session",
+            value_name = "SESSION",
+            requires = "before_started_at"
+        )]
+        before_session: Option<String>,
         /// Print the full result as JSON.
         #[arg(long)]
         json: bool,
@@ -1036,14 +1047,22 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                     computer,
                     chat,
                     thread,
+                    before_started_at,
+                    before_session,
                     json,
                 } => {
+                    if before_started_at.is_some() != before_session.is_some() {
+                        bail!("--before-started-at and --before-session travel together");
+                    }
                     let mut result: BackgroundProcessListResult = client::command_typed(
                         &credential,
                         CommandCall::BackgroundProcessList(BackgroundProcessList {
                             chat,
                             thread,
                             computer,
+                            session: None,
+                            before_started_at,
+                            before_session,
                         }),
                     )
                     .await?;
@@ -1055,6 +1074,20 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                         println!("{}", serde_json::to_string_pretty(&result)?);
                     } else {
                         print!("{}", process_list_text(&result));
+                        let ended: Vec<&BackgroundProcessItem> = result
+                            .sessions
+                            .iter()
+                            .filter(|item| item.status == BackgroundProcessStatus::Exited)
+                            .collect();
+                        if result.has_more_ended
+                            && let Some(last) = ended.last()
+                            && let Some(started_at) = last.started_at
+                        {
+                            println!(
+                                "more ended processes available; pass --before-started-at {started_at} --before-session {}",
+                                last.session_id
+                            );
+                        }
                     }
                 }
                 ProcessCommand::Show {
@@ -1351,8 +1384,9 @@ fn process_capabilities(item: &BackgroundProcessItem) -> &'static str {
 /// A process that runs a terminal has a rendered screen, while one that runs
 /// over pipes has only its raw stream. The list names which shape the target
 /// is, so an ordinary read never asks for a view the Computer cannot answer.
-/// A session the list does not name falls back to the screen; its answer tells
-/// the caller what is wrong instead of guessing twice.
+/// The lookup names the session, so an ended process older than the list's
+/// window is still found. A session the lookup does not name falls back to the
+/// screen; its answer tells the caller what is wrong instead of guessing twice.
 async fn default_process_view(
     credential: &Credential,
     computer: Id,
@@ -1361,9 +1395,9 @@ async fn default_process_view(
     let list: BackgroundProcessListResult = client::command_typed(
         credential,
         CommandCall::BackgroundProcessList(BackgroundProcessList {
-            chat: None,
-            thread: None,
             computer: Some(computer),
+            session: Some(session_id.to_owned()),
+            ..Default::default()
         }),
     )
     .await?;
@@ -2087,6 +2121,8 @@ mod tests {
                                 computer: shown,
                                 chat: shown_chat,
                                 thread: shown_thread,
+                                before_started_at,
+                                before_session,
                                 json,
                             },
                     },
@@ -2094,10 +2130,55 @@ mod tests {
                 assert_eq!(shown, Some(computer));
                 assert_eq!(shown_chat, Some(chat));
                 assert_eq!(shown_thread, Some(thread));
+                assert!(before_started_at.is_none());
+                assert!(before_session.is_none());
                 assert!(json);
             }
             _ => panic!("computer process list did not parse"),
         }
+
+        let started = neha::time::Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+        match Cli::try_parse_from([
+            "neha",
+            "computer",
+            "process",
+            "list",
+            "--before-started-at",
+            &started.to_string(),
+            "--before-session",
+            "pipe-1",
+        ])
+        .unwrap()
+        .command
+        {
+            Top::Computer {
+                command:
+                    ComputerCommand::Process {
+                        command:
+                            ProcessCommand::List {
+                                before_started_at: Some(shown_started),
+                                before_session: Some(shown_session),
+                                ..
+                            },
+                    },
+            } => {
+                assert_eq!(shown_started, started);
+                assert_eq!(shown_session, "pipe-1");
+            }
+            _ => panic!("computer process list cursor did not parse"),
+        }
+        assert!(
+            Cli::try_parse_from([
+                "neha",
+                "computer",
+                "process",
+                "list",
+                "--before-session",
+                "pipe-1"
+            ])
+            .is_err(),
+            "--before-session requires --before-started-at"
+        );
 
         match Cli::try_parse_from([
             "neha",
@@ -2226,6 +2307,7 @@ mod tests {
         );
         let listed = process_list_text(&neha::surface::BackgroundProcessListResult {
             sessions: vec![running],
+            has_more_ended: false,
             computer_background_limit: None,
         });
         assert_eq!(listed.lines().count(), 1, "{listed}");
@@ -2365,6 +2447,7 @@ mod tests {
 
         let mut list = BackgroundProcessListResult {
             sessions: vec![inspectable, pipe, redacted],
+            has_more_ended: false,
             computer_background_limit: None,
         };
         super::redact_process_list(&mut list);

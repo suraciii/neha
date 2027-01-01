@@ -12152,6 +12152,7 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
         &std::collections::HashMap::new(),
         None,
         None,
+        &[],
     )
     .await
     .expect("fresh recovery succeeds");
@@ -12251,6 +12252,7 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
         &std::collections::HashMap::new(),
         None,
         None,
+        &[],
     )
     .await
     .expect("stepped recovery succeeds");
@@ -12821,6 +12823,7 @@ async fn memory_cutoff_keeps_system_prompt_frozen_until_compaction_commits() {
         &std::collections::HashMap::new(),
         Some(trigger_msg_seq),
         None,
+        &[],
     )
     .await
     .expect("steered recovery snapshot succeeds");
@@ -13833,6 +13836,8 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
         &McpCatalog::default(),
         &HashMap::new(),
         None,
+        &[],
+        false,
     )
     .await
     .expect("prepare_resume succeeds");
@@ -13852,6 +13857,7 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
         &HashMap::new(),
         None,
         None,
+        &[],
     )
     .await
     .expect("recovery snapshot succeeds");
@@ -13874,6 +13880,8 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
         &McpCatalog::default(),
         &HashMap::new(),
         Some(r2),
+        &[],
+        false,
     )
     .await
     .expect("prepare_resume with yielded_run succeeds");
@@ -15828,5 +15836,830 @@ async fn resolve_subagent_automation_derived_handles_evicted_parents_two_hop_wat
     assert!(
         !neha_bot::run::resolve_subagent_automation_derived(store, state, handoff_subagent).await,
         "User-rooted Group Bot-to-Bot handoff Subagent must keep ordinary Subagent budget"
+    );
+}
+
+#[tokio::test]
+async fn prior_tool_traces_follow_the_bot_conversation_not_the_acting_user_or_thread() {
+    let (space, alice, bot, _chat, initial_run) = vault_recorder_space().await;
+    let bob = Id::new();
+    let bot2 = Id::new();
+    let computer2 = Id::new();
+    let chat2 = Id::new();
+    let group = Id::new();
+    let root = Id::new();
+    let sibling_root = Id::new();
+    let prior_anchor = Id::new();
+    let current_anchor = Id::new();
+    let sibling_anchor = Id::new();
+    let prior_run = Id::new();
+    let sibling_run = Id::new();
+    let other_bot_run = Id::new();
+    let current_run = Id::new();
+    let (prior_action, prior_action2) = (Id::new(), Id::new());
+    let sibling_action = Id::new();
+    let other_bot_action = Id::new();
+
+    space
+        .record(
+            Id::new(),
+            "trace-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": initial_run, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(bob),
+                    json!({"display_name": "Bob", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(alice),
+                    json!({
+                        "computer": computer2,
+                        "owner": alice,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace-2",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(alice),
+                    json!({
+                        "bot": bot2,
+                        "owner": alice,
+                        "name": "Other",
+                        "computer": computer2,
+                        "chat": chat2,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(alice),
+                    json!({"chat": chat2, "owner": alice, "bot": bot2}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(alice),
+                    json!({"group": group, "name": "Shared", "owner": alice}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(alice),
+                    json!({"group": group, "member": {"kind": "user", "id": bob}, "added_by": alice}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(alice),
+                    json!({"group": group, "member": {"kind": "bot", "id": bot}, "added_by": alice}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(alice),
+                    json!({"group": group, "member": {"kind": "bot", "id": bot2}, "added_by": alice}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(alice),
+                    json!({"message": root, "chat": group, "text": "thread root"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(alice),
+                    json!({"message": sibling_root, "chat": group, "text": "sibling root"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(alice),
+                    json!({
+                        "message": prior_anchor,
+                        "chat": group,
+                        "text": "alice asks",
+                        "reply_to": root,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(alice),
+                    json!({
+                        "message": sibling_anchor,
+                        "chat": group,
+                        "text": "sibling asks",
+                        "reply_to": sibling_root,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let mut events = vec![
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": prior_run,
+                "chat": group,
+                "bot": bot,
+                "command": Id::new(),
+                "message": prior_anchor,
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": prior_run,
+                "chat": group,
+                "bot": bot,
+                "command": Id::new(),
+                "message": prior_anchor,
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            json!({
+                "run": prior_run,
+                "step": 1,
+                "content": null,
+                "calls": [
+                    {"call": prior_action, "tool": "read_file", "arguments": {"path": "/ws/prior.md"}},
+                    {"call": prior_action2, "tool": "shell", "arguments": {"command": "ls"}},
+                ],
+                "usage": null,
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            json!({
+                "action": prior_action,
+                "run": prior_run,
+                "step": 1,
+                "tool": "read_file",
+                "arguments": {"path": "/ws/prior.md"},
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::ActionFinished,
+            Author::Bot(bot),
+            json!({
+                "action": prior_action,
+                "run": prior_run,
+                "step": 1,
+                "tool": "read_file",
+                "status": "succeeded",
+                "output": "prior-output",
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            json!({
+                "action": prior_action2,
+                "run": prior_run,
+                "step": 1,
+                "tool": "shell",
+                "arguments": {"command": "ls"},
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::ActionFinished,
+            Author::Bot(bot),
+            json!({
+                "action": prior_action2,
+                "run": prior_run,
+                "step": 1,
+                "tool": "shell",
+                "status": "failed",
+                "output": "partial",
+                "error": "boom",
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            json!({
+                "run": prior_run,
+                "status": "succeeded",
+                "reply": null,
+                "usage": null,
+                "error": null,
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": sibling_run,
+                "chat": group,
+                "bot": bot,
+                "command": Id::new(),
+                "message": sibling_anchor,
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": sibling_run,
+                "chat": group,
+                "bot": bot,
+                "command": Id::new(),
+                "message": sibling_anchor,
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            json!({
+                "action": sibling_action,
+                "run": sibling_run,
+                "step": 1,
+                "tool": "read_file",
+                "arguments": {"path": "/ws/sibling.md"},
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::ActionFinished,
+            Author::Bot(bot),
+            json!({
+                "action": sibling_action,
+                "run": sibling_run,
+                "step": 1,
+                "tool": "read_file",
+                "status": "succeeded",
+                "output": "sibling-output",
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            json!({
+                "run": sibling_run,
+                "status": "succeeded",
+                "reply": null,
+                "usage": null,
+                "error": null,
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot2),
+            json!({
+                "run": other_bot_run,
+                "chat": group,
+                "bot": bot2,
+                "command": Id::new(),
+                "message": prior_anchor,
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot2),
+            json!({
+                "run": other_bot_run,
+                "chat": group,
+                "bot": bot2,
+                "command": Id::new(),
+                "message": prior_anchor,
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(bot2),
+            json!({
+                "action": other_bot_action,
+                "run": other_bot_run,
+                "step": 1,
+                "tool": "read_file",
+                "arguments": {"path": "/ws/other.md"},
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::ActionFinished,
+            Author::Bot(bot2),
+            json!({
+                "action": other_bot_action,
+                "run": other_bot_run,
+                "step": 1,
+                "tool": "read_file",
+                "status": "succeeded",
+                "output": "other-bot-output",
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(bot2),
+            json!({
+                "run": other_bot_run,
+                "status": "succeeded",
+                "reply": null,
+                "usage": null,
+                "error": null,
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(bob),
+            json!({
+                "message": current_anchor,
+                "chat": group,
+                "text": "bob asks",
+                "reply_to": root,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": current_run,
+                "chat": group,
+                "bot": bot,
+                "command": Id::new(),
+                "message": current_anchor,
+            }),
+        )
+        .acting(bob),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": current_run,
+                "chat": group,
+                "bot": bot,
+                "command": Id::new(),
+                "message": current_anchor,
+            }),
+        )
+        .acting(bob),
+    ];
+    space
+        .record(
+            Id::new(),
+            "trace-runs",
+            std::mem::take(&mut events),
+            json!({}),
+        )
+        .await;
+
+    let store = space.plane.store.as_ref();
+    let state = &space.plane.state;
+    let (snapshot, guard) = neha_bot::run::load_history_snapshot(store, state, current_run)
+        .await
+        .unwrap();
+    drop(guard);
+    let traces = neha_bot::run::load_prior_tool_traces(store.backend(), &snapshot).await;
+
+    assert_eq!(
+        traces.len(),
+        1,
+        "only the same Bot Conversation is replayed"
+    );
+    let trace = &traces[0];
+    assert_eq!(trace.run.id, prior_run);
+    assert_eq!(trace.run.acting, alice);
+    assert_eq!(trace.run.actions.len(), 2);
+    assert_eq!(trace.run.actions[0].tool, "read_file");
+    assert_eq!(trace.run.actions[0].output, "prior-output");
+    assert_eq!(trace.run.actions[1].tool, "shell");
+    assert_eq!(
+        trace.run.actions[1].status,
+        neha::record::ActionStatus::Failed
+    );
+    assert_eq!(trace.run.actions[1].error.as_deref(), Some("boom"));
+    // The real recovery path attaches the trace only when the Wip flag is on.
+    let current = state
+        .read()
+        .expect("state read")
+        .runs
+        .get(&current_run)
+        .cloned()
+        .expect("the current run");
+    let pictures = HashMap::new();
+    let with_flag = crate::commands::runs::recovery::prepare_recovery(
+        store,
+        state,
+        &current,
+        &McpCatalog::default(),
+        &pictures,
+        &[],
+        true,
+    )
+    .await
+    .expect("the recovery plan");
+    let RecoveryPlan::Continue(plan) = with_flag else {
+        panic!("the active run continues");
+    };
+    assert!(
+        plan.history
+            .iter()
+            .any(|message| !message.tool_calls.is_empty()),
+        "the recovered history replays the prior tool calls"
+    );
+    assert!(
+        plan.history.iter().any(|message| {
+            message
+                .content
+                .as_deref()
+                .is_some_and(|content| content.contains("prior-output"))
+        }),
+        "the recovered history replays the prior tool results"
+    );
+    let last = plan.history.last().expect("the current User turn");
+    assert_eq!(last.role, neha_loop::model::Role::User);
+    assert!(
+        last.content
+            .as_deref()
+            .is_some_and(|content| content.contains("bob asks")),
+        "the current User turn still ends the history"
+    );
+
+    let without_flag = crate::commands::runs::recovery::prepare_recovery(
+        store,
+        state,
+        &current,
+        &McpCatalog::default(),
+        &pictures,
+        &[],
+        false,
+    )
+    .await
+    .expect("the recovery plan without the flag");
+    let RecoveryPlan::Continue(plan) = without_flag else {
+        panic!("the active run continues");
+    };
+    assert!(
+        plan.history
+            .iter()
+            .all(|message| message.tool_calls.is_empty()),
+        "the Wip flag gates prior tool traces"
+    );
+}
+
+#[tokio::test]
+async fn prior_tool_traces_skip_runs_covered_by_a_compaction_summary() {
+    let (space, owner, bot, chat, initial_run) = vault_recorder_space().await;
+    space
+        .record(
+            Id::new(),
+            "trace-compaction-close-initial",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": initial_run,
+                        "status": "succeeded",
+                        "reply": null,
+                        "usage": null,
+                        "error": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let (p1, m1, r1, a1) = (Id::new(), Id::new(), Id::new(), Id::new());
+    space
+        .record(
+            Id::new(),
+            "trace-compaction-p1",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": m1, "chat": chat, "text": "first"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": p1, "chat": chat, "bot": bot, "command": Id::new(), "message": m1}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": p1, "chat": chat, "bot": bot, "command": Id::new(), "message": m1}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(bot),
+                    json!({
+                        "run": p1,
+                        "step": 1,
+                        "content": null,
+                        "calls": [{"call": a1, "tool": "read_file", "arguments": {"path": "/ws/p1.md"}}],
+                        "usage": null,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "action": a1,
+                        "run": p1,
+                        "step": 1,
+                        "tool": "read_file",
+                        "arguments": {"path": "/ws/p1.md"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "action": a1,
+                        "run": p1,
+                        "step": 1,
+                        "tool": "read_file",
+                        "status": "succeeded",
+                        "output": "p1-output",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({"message": r1, "chat": chat, "text": "p1 done", "run": p1}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": p1,
+                        "status": "succeeded",
+                        "reply": r1,
+                        "usage": null,
+                        "error": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let r1_seq = space
+        .plane
+        .store
+        .reader()
+        .message_by_id(r1)
+        .await
+        .unwrap()
+        .expect("the prior reply")
+        .seq;
+    space
+        .record(
+            Id::new(),
+            "trace-compaction-summary",
+            vec![
+                EventDraft::new(
+                    EventKind::ChatCompacted,
+                    Author::Bot(bot),
+                    json!({
+                        "chat": chat,
+                        "bot": bot,
+                        "up_to_seq": r1_seq,
+                        "summary": "Earlier work summarized.",
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let (p2, m2, r2, a2) = (Id::new(), Id::new(), Id::new(), Id::new());
+    space
+        .record(
+            Id::new(),
+            "trace-compaction-p2",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": m2, "chat": chat, "text": "second"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": p2, "chat": chat, "bot": bot, "command": Id::new(), "message": m2}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": p2, "chat": chat, "bot": bot, "command": Id::new(), "message": m2}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(bot),
+                    json!({
+                        "run": p2,
+                        "step": 1,
+                        "content": null,
+                        "calls": [{"call": a2, "tool": "read_file", "arguments": {"path": "/ws/p2.md"}}],
+                        "usage": null,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "action": a2,
+                        "run": p2,
+                        "step": 1,
+                        "tool": "read_file",
+                        "arguments": {"path": "/ws/p2.md"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "action": a2,
+                        "run": p2,
+                        "step": 1,
+                        "tool": "read_file",
+                        "status": "succeeded",
+                        "output": "p2-output",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({"message": r2, "chat": chat, "text": "p2 done", "run": p2}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": p2,
+                        "status": "succeeded",
+                        "reply": r2,
+                        "usage": null,
+                        "error": null,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let (current_run, current_message) = (Id::new(), Id::new());
+    space
+        .record(
+            Id::new(),
+            "trace-compaction-current",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": current_message, "chat": chat, "text": "third"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": current_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": current_message,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": current_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": current_message,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let store = space.plane.store.as_ref();
+    let state = &space.plane.state;
+    let (snapshot, guard) = neha_bot::run::load_history_snapshot(store, state, current_run)
+        .await
+        .unwrap();
+    drop(guard);
+    let traces = neha_bot::run::load_prior_tool_traces(store.backend(), &snapshot).await;
+    assert_eq!(traces.len(), 1, "the summarized P1 trace is skipped");
+    assert_eq!(traces[0].run.id, p2);
+
+    let current = state
+        .read()
+        .expect("state read")
+        .runs
+        .get(&current_run)
+        .cloned()
+        .expect("the current run");
+    let plan = crate::commands::runs::recovery::prepare_recovery(
+        store,
+        state,
+        &current,
+        &McpCatalog::default(),
+        &HashMap::new(),
+        &[],
+        true,
+    )
+    .await
+    .expect("the recovery plan");
+    let RecoveryPlan::Continue(plan) = plan else {
+        panic!("the active run continues");
+    };
+    assert!(
+        plan.history[0]
+            .content
+            .as_deref()
+            .is_some_and(|content| content.contains("Earlier work summarized.")),
+        "the summary leads the history"
+    );
+    assert!(
+        plan.history.iter().all(|message| {
+            !message
+                .content
+                .as_deref()
+                .unwrap_or_default()
+                .contains("p1-output")
+        }),
+        "the summarized Run's tool result is not replayed"
+    );
+    let trace_index = plan
+        .history
+        .iter()
+        .position(|message| !message.tool_calls.is_empty())
+        .expect("the P2 tool call");
+    let reply_index = plan
+        .history
+        .iter()
+        .position(|message| {
+            message
+                .content
+                .as_deref()
+                .is_some_and(|content| content.contains("p2 done"))
+        })
+        .expect("the P2 reply");
+    assert!(
+        trace_index < reply_index,
+        "the P2 trace stays before its reply after the summary"
+    );
+    assert!(
+        plan.history.iter().any(|message| {
+            message.role == neha_loop::model::Role::Tool
+                && message.content.as_deref() == Some("p2-output")
+        }),
+        "the P2 tool result is replayed"
+    );
+    let last = plan.history.last().expect("the current User turn");
+    assert_eq!(last.role, neha_loop::model::Role::User);
+    assert!(
+        last.content
+            .as_deref()
+            .is_some_and(|content| content.contains("third"))
     );
 }

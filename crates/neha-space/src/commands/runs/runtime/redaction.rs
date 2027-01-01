@@ -466,6 +466,7 @@ pub(super) async fn scrub_present_task_status_call_for_run(
             }
         }
         neha_loop::tools::PresentTaskStatusCall::Detail {
+            task: _,
             completed,
             next_steps,
             failure_reason,

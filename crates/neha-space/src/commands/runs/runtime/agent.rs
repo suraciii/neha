@@ -1473,9 +1473,9 @@ impl RedactingRuntime<'_> {
     /// Stages one validated, secret-scrubbed Task Status Card for this Run.
     ///
     /// Enforces the v5 red lines (no Subagent, no self-ref, no read-only card
-    /// while a native wait is pending, no detail outside a bound Task Thread,
-    /// no single simple item, state-dependent failure/next-step rules) and
-    /// caps each Run at two Cards and at most one `detail` Card.
+    /// while a native wait is pending, no unreadable or non-five-state detail
+    /// target, no single simple item, state-dependent failure/next-step rules)
+    /// and caps each Run at two Cards and at most one `detail` Card.
     async fn present_task_status(
         &self,
         plane: &CommandPlane,
@@ -1688,6 +1688,7 @@ impl RedactingRuntime<'_> {
                 items,
                 preserve_order,
                 total_count,
+                summary_bar,
             } => {
                 let mut task_ids: Vec<Id> = Vec::new();
                 let mut thread_pairs: Vec<(Id, Id)> = Vec::new();
@@ -1907,6 +1908,7 @@ impl RedactingRuntime<'_> {
                     items: deduped,
                     preserve_order,
                     total_count,
+                    summary_bar,
                 };
                 match serde_json::to_value(input) {
                     Ok(value) => value,
@@ -1914,27 +1916,72 @@ impl RedactingRuntime<'_> {
                 }
             }
             neha_loop::tools::PresentTaskStatusCall::Detail {
+                task: requested_task,
                 completed,
                 next_steps,
                 failure_reason,
                 failure_link,
             } => {
-                let Some(thread) = run_thread else {
-                    return ActionResult::failed(
-                        "mode=detail is only available inside a Thread bound to a Task".to_owned(),
-                    );
+                let own_thread_task = match run_thread {
+                    Some(thread) => {
+                        match plane.store.reader().task_for_thread(log.chat, thread).await {
+                            Ok(task) => task,
+                            Err(_) => {
+                                return ActionResult::failed(
+                                    "the record could not be read".to_owned(),
+                                );
+                            }
+                        }
+                    }
+                    None => None,
                 };
-                let task = match plane.store.reader().task_for_thread(log.chat, thread).await {
-                    Ok(Some(task)) => task,
-                    Ok(None) => {
-                        return ActionResult::failed(
-                            "mode=detail is only available inside a Thread bound to a Task"
-                                .to_owned(),
-                        );
+                let task = match requested_task {
+                    Some(task_id) => {
+                        if let Some(bound) = own_thread_task.filter(|task| task.task == task_id) {
+                            bound
+                        } else {
+                            let target = match plane.store.reader().task_by_id(task_id).await {
+                                Ok(Some(task)) => task,
+                                Ok(None) | Err(_) => {
+                                    return ActionResult::failed(
+                                        "no such readable Task".to_owned(),
+                                    );
+                                }
+                            };
+                            {
+                                let Ok(state) = plane.state.read() else {
+                                    return ActionResult::failed(
+                                        "the Space state is locked".to_owned(),
+                                    );
+                                };
+                                let Some(run) = state.runs.get(&log.run) else {
+                                    return ActionResult::failed("the run is gone".to_owned());
+                                };
+                                if neha_record::state::resolve_readable_target_container(
+                                    &state,
+                                    run,
+                                    Some(target.group),
+                                    false,
+                                )
+                                .is_err()
+                                {
+                                    return ActionResult::failed(
+                                        "no such readable Task".to_owned(),
+                                    );
+                                }
+                            }
+                            target
+                        }
                     }
-                    Err(_) => {
-                        return ActionResult::failed("the record could not be read".to_owned());
-                    }
+                    None => match own_thread_task {
+                        Some(task) => task,
+                        None => {
+                            return ActionResult::failed(
+                                "mode=detail is only available inside a Thread bound to a Task"
+                                    .to_owned(),
+                            );
+                        }
+                    },
                 };
                 let mut failure_reason = failure_reason;
                 if task.state == neha::record::TaskState::Failed && failure_reason.is_none() {
@@ -1956,8 +2003,8 @@ impl RedactingRuntime<'_> {
                 match crate::commands::task_status::thread_activity(
                     &plane.store,
                     &plane.state,
-                    log.chat,
-                    thread,
+                    task.group,
+                    task.thread,
                 )
                 .await
                 {

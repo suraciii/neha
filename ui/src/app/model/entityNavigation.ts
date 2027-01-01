@@ -32,6 +32,8 @@ export interface EntityNavigationDeps {
   view: () => string;
   setStrayPage: Setter<string | null>;
   setFileOverlay: (overlay: EntityFileOverlay) => void;
+  /** Hides the triage deck behind the shell's return bar before navigating away. */
+  suspendTriage?: () => void;
 }
 
 export function createEntityNavigation(deps: EntityNavigationDeps) {
@@ -94,11 +96,9 @@ export function createEntityNavigation(deps: EntityNavigationDeps) {
           await navigation.openBoardTarget(containerId, { quiet: true });
           return;
         }
-        if (chatState.groups.some((group) => group.id === containerId)) {
-          await navigation.openGroupThreadTarget(containerId, entity.id);
-        } else {
-          await navigation.openGroupTarget(containerId, { quiet: true });
-        }
+        // Keep the Thread id even when the Group is archived or not loaded in
+        // memory: openGroupThreadTarget resolves it through group_show first.
+        await navigation.openGroupThreadTarget(containerId, entity.id);
         return;
       }
       case "task": {
@@ -145,6 +145,7 @@ export function createEntityNavigation(deps: EntityNavigationDeps) {
   }
 
   function openEntity(entity: ResolvedEntity): void {
+    if (entity.kind !== "file") deps.suspendTriage?.();
     const run = () => {
       try {
         void openResolvedEntity(entity).catch(() => {});

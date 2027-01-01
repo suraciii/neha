@@ -149,6 +149,36 @@
     transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
+  .coding-dir__earlier {
+    display: flex;
+    justify-content: center;
+    padding-top: var(--sp-3);
+  }
+
+  .coding-dir__load-earlier {
+    min-height: calc(var(--h-ctl-lg) + var(--sp-1));
+    padding: 0 var(--sp-3);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    color: var(--ink);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .coding-dir__load-earlier:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+
+  @media (hover: hover) {
+    .coding-dir__load-earlier:hover:not(:disabled) {
+      background: var(--ink-hover-soft);
+    }
+  }
+
   .coding-dir__empty {
     margin: 0;
     padding: var(--sp-4) 0;

@@ -450,28 +450,52 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   let readStateRefreshTimer: number | null = null;
   const participatedThreads = new Set<string>();
   let participatedThreadsComplete = false;
+  // Bumped whenever the participated set changes, so views that derive the
+  // "mine" directory filter recompute after a read-state snapshot lands.
+  const [participatedVersion, setParticipatedVersion] = createSignal(0);
   const lastSentReadSeq = new Map<string, string>();
 
   function noteParticipatedThread(conversationId: string, threadId: string): void {
-    participatedThreads.add(threadScopeKey(conversationId, threadId));
+    const key = threadScopeKey(conversationId, threadId);
+    if (participatedThreads.has(key)) return;
+    participatedThreads.add(key);
+    setParticipatedVersion((value) => value + 1);
   }
 
   function participatesInThread(conversationId: string, threadId: string): boolean {
     return participatedThreads.has(threadScopeKey(conversationId, threadId));
   }
 
+  // The Threads of one Conversation the signed-in User authored or replied to.
+  // The server bounds the snapshot these come from.
+  function participatedThreadIds(conversationId: string): string[] {
+    participatedVersion();
+    const prefix = `${conversationId}/`;
+    const ids: string[] = [];
+    for (const key of participatedThreads) {
+      if (key.startsWith(prefix)) ids.push(key.slice(prefix.length));
+    }
+    return ids;
+  }
+
   function noteGroupThreadsLoaded(groupId: string, summaries: readonly ThreadSummary[]): void {
     const selfId = account()?.id ?? null;
     if (selfId === null) return;
+    let added = false;
     for (const summary of summaries) {
       const authored = summary.thread.author.kind === "user" && summary.thread.author.id === selfId;
       const replied = summary.thread.participants.some(
         (participant) => participant.kind === "user" && participant.id === selfId,
       );
       if (authored || replied) {
-        noteParticipatedThread(groupId, summary.thread.id);
+        const key = threadScopeKey(groupId, summary.thread.id);
+        if (!participatedThreads.has(key)) {
+          participatedThreads.add(key);
+          added = true;
+        }
       }
     }
+    if (added) setParticipatedVersion((value) => value + 1);
   }
 
   async function loadReadState(): Promise<void> {
@@ -509,6 +533,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           }
         }
         participatedThreadsComplete = snapshot.participated_threads_complete === true;
+        setParticipatedVersion((value) => value + 1);
       } catch {
         // Read state is additive; an older Space or transient error leaves
         // live-event unread tracking working cleanly.
@@ -1697,6 +1722,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     for (const key of [...participatedThreads]) {
       if (key.startsWith(prefix)) participatedThreads.delete(key);
     }
+    setParticipatedVersion((value) => value + 1);
     const runs = new Set([
       ...Object.keys(chatState.runs[group]?.active ?? {}),
       ...registry
@@ -2482,6 +2508,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     inFlightReadState = null;
     participatedThreads.clear();
     participatedThreadsComplete = false;
+    setParticipatedVersion((value) => value + 1);
     lastSentReadSeq.clear();
     setActiveThreadIdSignal(null);
     groupStreamVisible = true;
@@ -2785,6 +2812,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setActiveThreadId,
     onGroupStreamVisibleChange: setGroupStreamVisible,
     noteGroupThreadsLoaded,
+    participatedThreadIds,
     openReadSeq,
     hasDirectUnread,
     markConversationRead,

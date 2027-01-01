@@ -139,6 +139,13 @@ macro_rules! common_process_methods {
         })
     }
 
+    fn background_processes_list_window( &self, query: background::BackgroundProcessListQuery, ) -> BoxFuture<'_, Result<background::BackgroundProcessListWindow, StoreError>> {
+        Box::pin(async move {
+            self.read_op(move |mut exec| Box::pin(async move { background::background_processes_list_window(&mut exec, &query).await }))
+                .await
+                .map_err(StoreError::from)
+        })
+    }
 
     fn background_processes_for_bot( &self, bot: Id, ) -> BoxFuture<'_, Result<Vec<background::BackgroundProcessRow>, StoreError>> {
         Box::pin(async move {

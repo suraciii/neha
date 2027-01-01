@@ -75,7 +75,11 @@ import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
-import Markdown, { markdownToClipboard, useEntityRefResolver } from "@/shared/ui/Markdown";
+import Markdown, {
+  InlineEntityText,
+  markdownToClipboard,
+  useEntityRefResolver,
+} from "@/shared/ui/Markdown";
 import QueueHint from "@/shared/ui/QueueHint";
 import { LoadingState } from "@/shared/ui/Spinner";
 import {
@@ -1963,7 +1967,9 @@ export default function TaskThread(props: TaskThreadProps) {
             >
               <h2 class="task-dialog__section-title">{t("boards.dialog.instructions")}</h2>
               <div class="task-dialog__surface task-dialog__surface--plain">
-                <p class="task-dialog__plain">{shownRootText()}</p>
+                <p class="task-dialog__plain">
+                  <InlineEntityText text={shownRootText()} />
+                </p>
               </div>
             </section>
           </Show>
@@ -2018,7 +2024,9 @@ export default function TaskThread(props: TaskThreadProps) {
                           when={message.author.kind === "bot"}
                           fallback={
                             <Show when={message.text.trim() !== ""}>
-                              <p class="task-dialog__text">{message.text}</p>
+                              <p class="task-dialog__text">
+                                <InlineEntityText text={message.text} />
+                              </p>
                             </Show>
                           }
                         >
@@ -2046,8 +2054,11 @@ export default function TaskThread(props: TaskThreadProps) {
                                   taskStatus={
                                     taskStatusForMessage(message) ?? message.task_status ?? null
                                   }
+                                  messageAt={message.at}
                                   currentChatBotId={null}
                                   currentGroupId={props.task.group}
+                                  currentThreadId={props.task.thread}
+                                  onOpenTaskDetail={props.onOpenTaskRef}
                                   onOpenPage={props.onOpenPage}
                                   onOpenAction={props.onOpenAction}
                                   peopleEvents={props.peopleEvents}

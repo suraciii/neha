@@ -5,7 +5,7 @@
 // tier 2 keeps the display awake while its owner explicitly asks and power is
 // connected. Both pause on battery. The same powerMonitor session events are
 // forwarded to every live daemon so the Space learns about a lock or unlock
-// within a second instead of waiting for its heartbeat.
+// without waiting for the next heartbeat.
 
 const { sendDesktopInboundEvent } = require("./local-computer");
 const { CHANNELS } = require("./ipc-channels");

@@ -19,7 +19,9 @@ mod summary;
 // The surface this module offered before its split: `crate::commands` and the
 // command tests import these through `runs`.
 pub(crate) use self::context::run_context;
-pub(crate) use self::execution::{finish_quiet_run, finish_run, offered_tools};
+pub(crate) use self::execution::{
+    finish_quiet_run, finish_run, link_allowed_origins, offered_tools,
+};
 #[cfg(test)]
 pub(crate) use self::mcp::{
     append_recorded_space_management, discover_computer_mcp, run_may_manage_space,

@@ -15,10 +15,12 @@ import type {
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import {
+  buildThreadLink,
   deriveTaskLiveActivity,
   groupThreadRunSignals,
   isActiveTaskState,
   isLiveInfoNotRunning,
+  spaceExternalOrigin,
   summonActionLabel,
   type TaskLiveActivity,
   taskStalledAge,
@@ -26,12 +28,19 @@ import {
 } from "@/shared/lib/domain";
 import { localizedFailureCopy } from "@/shared/lib/errors";
 import { dateTimeLabel, dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
-import { createMediaQuery, createNowTicker } from "@/shared/lib/interaction";
+import {
+  createMediaQuery,
+  createNowTicker,
+  isContextMenuKey,
+  shouldYieldToNativeContextMenu,
+} from "@/shared/lib/interaction";
 import Avatar from "@/shared/ui/Avatar";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import CopyLinkFeedback, { createCopyLinkFeedback } from "@/shared/ui/CopyLinkFeedback";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon, { type IconName } from "@/shared/ui/Icon";
+import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import Spinner from "@/shared/ui/Spinner";
 import type { ThreadWaiting } from "../model/threadWaiting";
 import {
@@ -89,6 +98,19 @@ interface GroupThreadsProps {
   loading: boolean;
   error: string | null;
   onRetry: () => void;
+  // Whether older directory pages exist, a read for one is in flight, and the
+  // read itself. The "load earlier" control only appears on the full list.
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
+  // The archived directory pages the same way, so its own filter loads more
+  // without leaving the archive view.
+  archivedHasMore?: boolean;
+  archivedLoadingMore?: boolean;
+  onLoadArchivedMore?: () => void;
+  // Reports the chosen filter so the parent can complete a filter whose
+  // Threads live beyond the loaded directory page (e.g. "mine").
+  onFilterChange?: (kind: DirectoryFilter) => void;
   onOpen: (thread: string) => void;
   accountId?: string;
   // Draft text by Thread id, from the page's per-Thread composer drafts.
@@ -133,6 +155,13 @@ interface GroupThreadsProps {
 export default function GroupThreads(props: GroupThreadsProps) {
   const [filter, setFilter] = createSignal<DirectoryFilter>("all");
   const [filterOpen, setFilterOpen] = createSignal(false);
+  const [rowMenu, setRowMenu] = createSignal<{
+    threadId: string;
+    anchor: HTMLElement;
+    point: { x: number; y: number } | null;
+  } | null>(null);
+  const [rowMenuOpen, setRowMenuOpen] = createSignal(false);
+  const copyLinkFeedback = createCopyLinkFeedback();
   const groupPhone = createMediaQuery("(max-width: 900px)");
   const now = createNowTicker();
   let bodyEl: HTMLDivElement | undefined;
@@ -147,11 +176,33 @@ export default function GroupThreads(props: GroupThreadsProps) {
       if (previous === undefined || id === previous) return;
       setFilter("all");
       setFilterOpen(false);
+      setRowMenuOpen(false);
+      setRowMenu(null);
+      copyLinkFeedback.clear();
       openOrder = [];
       savedScrollTop = 0;
       if (bodyEl) bodyEl.scrollTop = 0;
     },
   );
+  createEffect(
+    () => groupPhone(),
+    (phone) => {
+      if (phone) setRowMenuOpen(false);
+    },
+  );
+
+  function openRowMenu(
+    threadId: string,
+    anchor: HTMLElement,
+    point: { x: number; y: number } | null,
+  ): void {
+    setRowMenu({ threadId, anchor, point });
+    setRowMenuOpen(true);
+  }
+
+  function copyRowLink(threadId: string): void {
+    copyLinkFeedback.copy(buildThreadLink(props.group.id, threadId, spaceExternalOrigin()));
+  }
 
   createEffect(
     () => filter(),
@@ -294,6 +345,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
   createEffect(
     () => filter(),
     (kind) => {
+      props.onFilterChange?.(kind);
       if (kind === "archived") void props.onLoadArchived?.();
     },
   );
@@ -1066,6 +1118,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
           data-thread-unread={unread() ? "true" : undefined}
           data-thread-status={summary.status}
           data-thread-stalled={stalledTaskPill() ? "true" : undefined}
+          aria-keyshortcuts={!groupPhone() ? "ContextMenu Shift+F10" : undefined}
           aria-current={selected() ? "true" : undefined}
           aria-label={
             groupPhone() ? mobileAccessibleRowLabel(summary) : accessibleRowLabel(summary)
@@ -1073,6 +1126,21 @@ export default function GroupThreads(props: GroupThreadsProps) {
           onClick={() => {
             rememberOpen();
             props.onOpen(id());
+          }}
+          onContextMenu={(event) => {
+            if (groupPhone()) return;
+            if (shouldYieldToNativeContextMenu(event)) return;
+            event.preventDefault();
+            openRowMenu(id(), event.currentTarget, {
+              x: event.clientX,
+              y: event.clientY,
+            });
+          }}
+          onKeyDown={(event) => {
+            if (groupPhone()) return;
+            if (!isContextMenuKey(event)) return;
+            event.preventDefault();
+            openRowMenu(id(), event.currentTarget, null);
           }}
         >
           <Show when={groupPhone()} fallback={legacyBody()}>
@@ -1089,6 +1157,33 @@ export default function GroupThreads(props: GroupThreadsProps) {
       tabindex="-1"
       aria-label={t("group.threads.title", { name: props.group.name })}
     >
+      <CopyLinkFeedback
+        controller={copyLinkFeedback}
+        copiedLabel={t("page.link.copied")}
+        class="group-threads__copy-feedback"
+      />
+      <Show keyed when={rowMenu()}>
+        {(menu) => (
+          <MenuPanel
+            open={rowMenuOpen()}
+            anchor={menu.anchor}
+            point={menu.point}
+            label={t("chat.more")}
+            align="start"
+            minWidth={160}
+            maxWidth={240}
+            class="group-threads__row-menu"
+            onClose={() => setRowMenuOpen(false)}
+          >
+            <MenuItem
+              icon="link"
+              label={t("page.link.copy")}
+              data-thread-action="copy-link"
+              onSelect={() => copyRowLink(menu.threadId)}
+            />
+          </MenuPanel>
+        )}
+      </Show>
       <Show when={props.loaded}>
         <Show
           when={groupPhone()}
@@ -1290,6 +1385,43 @@ export default function GroupThreads(props: GroupThreadsProps) {
           <ul class="group-threads__list">
             <For each={visibleThreads()}>{(summary) => <Row summary={summary} />}</For>
           </ul>
+        </Show>
+        <Show
+          when={
+            (filter() === "all" && props.hasMore === true && props.onLoadMore !== undefined) ||
+            (filter() === "archived" &&
+              props.archivedHasMore === true &&
+              props.onLoadArchivedMore !== undefined)
+          }
+        >
+          <div class="group-threads__load-more">
+            <Button
+              variant="quiet"
+              size="sm"
+              disabled={
+                filter() === "archived"
+                  ? props.archivedLoadingMore === true
+                  : props.loadingMore === true
+              }
+              ariaBusy={
+                filter() === "archived"
+                  ? props.archivedLoadingMore === true
+                  : props.loadingMore === true
+              }
+              onClick={() => {
+                if (filter() === "archived") props.onLoadArchivedMore?.();
+                else props.onLoadMore?.();
+              }}
+            >
+              {(
+                filter() === "archived"
+                  ? props.archivedLoadingMore === true
+                  : props.loadingMore === true
+              )
+                ? t("common.working")
+                : t("group.directory.loadMore")}
+            </Button>
+          </div>
         </Show>
       </div>
       <Show when={filterOpen()}>

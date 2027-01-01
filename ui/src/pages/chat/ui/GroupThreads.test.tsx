@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -13,6 +13,8 @@ import type {
   User,
 } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
+import { setSpaceExternalOrigin } from "@/shared/lib/domain";
+import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { stubMatchMedia } from "@/test/browserEnv";
 import GroupThreads, { type DirectoryFilter } from "./GroupThreads";
 
@@ -142,6 +144,9 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.useRealTimers();
+  forgetShortcutLayers();
+  setSpaceExternalOrigin(null);
+  Reflect.deleteProperty(navigator, "clipboard");
   setLocale("en-US");
 });
 
@@ -1116,6 +1121,101 @@ describe("Group Thread directory", () => {
     expect(view.container.querySelector("[data-reading-bar]")).toBeNull();
   });
 
+  it("copies a desktop Thread link from the row context menu and yields a text selection", async () => {
+    viewport.setWidth(1024);
+    setSpaceExternalOrigin("https://neha.example");
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const view = directory({
+      threads: [summary("t1", "Topic one", "u2", "idle")],
+      waitingByThread: new Map(),
+    });
+    const row = view.getByRole<HTMLButtonElement>("button", { name: /Topic one/ });
+    expect(row.dataset.threadId).toBe("t1");
+    flush(() =>
+      fireEvent.contextMenu(row, {
+        bubbles: true,
+        cancelable: true,
+        button: 2,
+        clientX: 40,
+        clientY: 60,
+      }),
+    );
+    const menu = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="menu"]');
+      if (!found) throw new Error("no row menu");
+      return found;
+    });
+    expect(menu.querySelectorAll('[role="menuitem"]')).toHaveLength(1);
+    flush(() =>
+      fireEvent.click(within(document.body).getByRole("menuitem", { name: "Copy link" })),
+    );
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("https://neha.example/?chat=g1&thread=t1"),
+    );
+    await waitFor(() =>
+      expect(document.querySelector("[data-chat-receipt]")?.textContent).toBe("Link copied"),
+    );
+    expect(view.getAllByRole("status")).toHaveLength(1);
+    expect(view.getByRole("status").textContent).toBe("Link copied");
+
+    // A selected row text hands the right-click to the native menu.
+    vi.spyOn(window, "getSelection").mockReturnValue({
+      toString: () => "Topic one",
+      rangeCount: 1,
+      getRangeAt: () => ({ intersectsNode: () => true }),
+      anchorNode: row,
+      focusNode: row,
+    } as unknown as Selection);
+    const selected = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+    });
+    flush(() => row.dispatchEvent(selected));
+    expect(selected.defaultPrevented).toBe(false);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+
+    // Keyboard Shift+F10 opens the same single-item menu.
+    vi.restoreAllMocks();
+    flush(() => fireEvent.keyDown(row, { key: "F10", shiftKey: true }));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    expect(within(document.body).getByRole("menuitem", { name: "Copy link" })).toBeTruthy();
+  });
+
+  it("keeps the phone row free of the desktop context menu", async () => {
+    viewport.setWidth(390);
+    const view = directory({
+      threads: [summary("t1", "Phone topic", "u2", "idle")],
+      waitingByThread: new Map(),
+    });
+    const row = view.getByRole<HTMLButtonElement>("button", { name: /Phone topic/ });
+    expect(row.getAttribute("aria-keyshortcuts")).toBeNull();
+    flush(() => fireEvent.contextMenu(row, { bubbles: true, cancelable: true, button: 2 }));
+    await Promise.resolve();
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it("returns focus to the desktop row when Escape closes its context menu", async () => {
+    viewport.setWidth(1024);
+    const view = directory({
+      threads: [summary("t1", "Topic one", "u2", "idle")],
+      waitingByThread: new Map(),
+    });
+    const row = view.getByRole<HTMLButtonElement>("button", { name: /Topic one/ });
+    expect(row.getAttribute("aria-keyshortcuts")).toBe("ContextMenu Shift+F10");
+    row.focus();
+    flush(() => fireEvent.keyDown(row, { key: "F10", shiftKey: true }));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    await waitFor(() => expect(document.activeElement).not.toBe(row));
+    expect(closeShortcutLayer()).toBe(true);
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(row));
+  });
+
   it("marks sheet groups by filter enum and keeps mark-all-read quiet without a check", async () => {
     const view = directory({
       threads: [summary("t1", "Waiting", "u1", "idle"), summary("t2", "Unread", "u2", "idle")],
@@ -1316,5 +1416,46 @@ describe("Group Thread directory", () => {
     const row = rowButtons(view).find((entry) => entry.dataset.threadId === "t-wait")!;
     expect(row.textContent).toContain(t("chat.failure.truncated"));
     expect(row.textContent).not.toContain("Provider cut");
+  });
+
+  it("renders Load earlier threads at the end of All and reports filter changes", async () => {
+    const onLoadMore = vi.fn();
+    const onFilterChange = vi.fn();
+    const view = directory({ hasMore: true, onLoadMore, onFilterChange });
+    const more = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: "Load earlier threads" }),
+    );
+    expect(onFilterChange).toHaveBeenLastCalledWith("all");
+    flush(() => fireEvent.click(more));
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
+
+    await chooseFilter(view, "Mine");
+    expect(onFilterChange).toHaveBeenLastCalledWith("mine");
+    expect(view.queryByRole("button", { name: "Load earlier threads" })).toBeNull();
+  });
+
+  it("pages the archived Threads from their own filter", async () => {
+    const onLoadArchivedMore = vi.fn();
+    const view = directory({
+      archivedThreads: [summary("a1", "Archived one", "u1", "idle")],
+      archivedLoaded: true,
+      archivedHasMore: true,
+      onLoadArchivedMore,
+    });
+    await chooseFilter(view, "Archived");
+    const more = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: "Load earlier threads" }),
+    );
+    flush(() => fireEvent.click(more));
+    expect(onLoadArchivedMore).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides Load earlier threads without an older page and disables it while loading", () => {
+    const withoutMore = directory({ hasMore: false, onLoadMore: vi.fn() });
+    expect(withoutMore.queryByRole("button", { name: "Load earlier threads" })).toBeNull();
+    cleanup();
+    const loading = directory({ hasMore: true, loadingMore: true, onLoadMore: vi.fn() });
+    const button = loading.getByRole<HTMLButtonElement>("button", { name: "Working…" });
+    expect(button.disabled).toBe(true);
   });
 });

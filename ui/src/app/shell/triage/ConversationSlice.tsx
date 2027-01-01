@@ -43,7 +43,7 @@ import type { ActionTarget } from "@/shared/lib/navigation";
 import type { CredentialSubmission } from "@/shared/lib/vault";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
-import Markdown from "@/shared/ui/Markdown";
+import Markdown, { InlineEntityText } from "@/shared/ui/Markdown";
 import { LoadingState } from "@/shared/ui/Spinner";
 import {
   createDictation,
@@ -849,7 +849,9 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                             when={isBot()}
                             fallback={
                               <Show when={message.text.trim() !== ""}>
-                                <p class="triage__message-text">{message.text}</p>
+                                <p class="triage__message-text">
+                                  <InlineEntityText text={message.text} />
+                                </p>
                               </Show>
                             }
                           >
@@ -870,8 +872,12 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                                     files={slice()?.files ?? {}}
                                     tasks={props.tasks}
                                     taskStatus={message.task_status ?? null}
+                                    messageAt={message.at}
                                     groups={props.groups}
                                     boards={props.boards}
+                                    currentGroupId={props.item.conversationId}
+                                    currentThreadId={props.item.threadId ?? null}
+                                    onOpenTaskDetail={props.actions.openTaskRef}
                                     canPromote={false}
                                     onOpenTaskRef={props.actions.openTaskRef}
                                     onOpenAction={props.actions.openAction}

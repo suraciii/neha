@@ -51,9 +51,14 @@ pub enum PresentTaskStatusCall {
         preserve_order: bool,
         /// The true total when truncated.
         total_count: Option<u32>,
+        /// Whether the client shows a compact summary count bar above the list.
+        summary_bar: bool,
     },
-    /// A multi-item status for the Task bound to the current Thread.
+    /// A multi-item status for the Task bound to the current Thread, or for
+    /// an explicitly named readable Task in another container.
     Detail {
+        /// The target Task, when presenting outside its own Thread.
+        task: Option<Id>,
         /// The delivered facts.
         completed: Vec<TaskDetailCompletedItem>,
         /// The next steps.
@@ -86,6 +91,7 @@ impl PresentTaskStatusCall {
                 items,
                 preserve_order,
                 total_count,
+                summary_bar,
             } => {
                 let items: Vec<Value> = items
                     .iter()
@@ -114,9 +120,13 @@ impl PresentTaskStatusCall {
                 if let Some(total) = total_count {
                     object.insert("total_count".to_owned(), json!(total));
                 }
+                if *summary_bar {
+                    object.insert("summary_bar".to_owned(), json!(true));
+                }
                 Value::Object(object)
             }
             Self::Detail {
+                task,
                 completed,
                 next_steps,
                 failure_reason,
@@ -124,6 +134,9 @@ impl PresentTaskStatusCall {
             } => {
                 let mut object = serde_json::Map::new();
                 object.insert("mode".to_owned(), json!("detail"));
+                if let Some(task) = task {
+                    object.insert("task".to_owned(), json!(task));
+                }
                 if !completed.is_empty() {
                     let completed: Vec<Value> = completed
                         .iter()
@@ -218,8 +231,8 @@ pub fn present_task_status_spec() -> ToolSpec {
     ToolSpec {
         name: PRESENT_TASK_STATUS.to_owned(),
         description:
-            "Task Status Card: ref one Task; list 2-20 Tasks/Threads; detail current Task \
-                      Thread status. Never repeat items. Max 2/Run (detail 1)."
+            "Task Status Card: ref one Task; list 2-20 Tasks/Threads (summary_bar); detail a \
+                      Task. Never repeat items. Max 2/Run (detail 1)."
                 .to_owned(),
         parameters: json!({
             "type": "object",
@@ -233,41 +246,45 @@ pub fn present_task_status_spec() -> ToolSpec {
                     "type": "string",
                     "minLength": 36,
                     "maxLength": 36,
-                    "description": "mode=ref Task UUIDv7."
+                    "description": "mode=ref Task UUIDv7; mode=detail optional in own Thread, else required."
                 },
                 "title": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": MAX_TASK_LIST_TITLE_CHARS,
-                    "description": "mode=list heading."
+                    "description": "list heading."
                 },
                 "items": {
                     "type": "array",
                     "minItems": MIN_TASK_LIST_ITEMS,
                     "maxItems": MAX_TASK_LIST_ITEMS,
-                    "description": "task OR thread+group, note<=80.",
+                    "description": "task|thread+group, note<=80.",
                     "items": item_schema
                 },
                 "preserve_order": {
                     "type": "boolean",
-                    "description": "mode=list dependency order."
+                    "description": "list order."
                 },
                 "total_count": {
                     "type": "integer",
                     "minimum": 3,
                     "maximum": MAX_TASK_LIST_TOTAL_COUNT,
-                    "description": "mode=list true total."
+                    "description": "list true total."
+                },
+                "summary_bar": {
+                    "type": "boolean",
+                    "description": "list count bar."
                 },
                 "completed": {
                     "type": "array",
                     "maxItems": MAX_TASK_DETAIL_COMPLETED,
-                    "description": "delivered facts with optional evidence link.",
+                    "description": "delivered facts; optional link.",
                     "items": completed_schema
                 },
                 "next_steps": {
                     "type": "array",
                     "maxItems": MAX_TASK_DETAIL_NEXT_STEPS,
-                    "description": "omit owner=bot when blocked.",
+                    "description": "blocked: no owner=bot.",
                     "items": next_step_schema
                 },
                 "failure_reason": {
@@ -371,6 +388,7 @@ pub fn parse_value(value: &Value) -> Result<PresentTaskStatusCall, String> {
             "items",
             "preserve_order",
             "total_count",
+            "summary_bar",
             "completed",
             "next_steps",
             "failure_reason",
@@ -406,7 +424,7 @@ fn parse_list(object: &serde_json::Map<String, Value>) -> Result<PresentTaskStat
     ] {
         if object.contains_key(forbidden) {
             return Err(fixed_error(
-                "mode=list takes only title, items, preserve_order, and total_count",
+                "mode=list takes only title, items, preserve_order, summary_bar, and total_count",
             ));
         }
     }
@@ -479,22 +497,38 @@ fn parse_list(object: &serde_json::Map<String, Value>) -> Result<PresentTaskStat
             Some(total as u32)
         }
     };
+    let summary_bar = match object.get("summary_bar") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err(fixed_error("summary_bar must be a boolean")),
+    };
     Ok(PresentTaskStatusCall::List {
         title,
         items,
         preserve_order,
         total_count,
+        summary_bar,
     })
 }
 
 fn parse_detail(object: &serde_json::Map<String, Value>) -> Result<PresentTaskStatusCall, String> {
-    for forbidden in ["task", "title", "items", "preserve_order", "total_count"] {
+    for forbidden in [
+        "title",
+        "items",
+        "preserve_order",
+        "total_count",
+        "summary_bar",
+    ] {
         if object.contains_key(forbidden) {
             return Err(fixed_error(
-                "mode=detail takes only completed, next_steps, and failure fields",
+                "mode=detail takes only task, completed, next_steps, and failure fields",
             ));
         }
     }
+    let task = object
+        .get("task")
+        .map(|value| parse_id(value, "task"))
+        .transpose()?;
     let mut completed = Vec::new();
     if let Some(raw) = object.get("completed") {
         let Some(raw_items) = raw.as_array() else {
@@ -567,6 +601,7 @@ fn parse_detail(object: &serde_json::Map<String, Value>) -> Result<PresentTaskSt
         object.get("failure_link_url"),
     )?;
     Ok(PresentTaskStatusCall::Detail {
+        task,
         completed,
         next_steps,
         failure_reason,
@@ -692,13 +727,137 @@ mod tests {
             json!({"mode": "list", "title": "T", "items": [{"thread": thread}]}),
             json!({"mode": "list", "title": "T", "items": [{"task": task, "thread": thread, "group": group}]}),
             json!({"mode": "list", "title": "T", "items": [{"task": task}, {"task": task}], "total_count": 2}),
+            json!({"mode": "list", "title": "T", "items": [{"task": task}, {"thread": thread, "group": group}], "summary_bar": "yes"}),
+            json!({"mode": "list", "title": "T", "items": [{"task": task}, {"thread": thread, "group": group}], "summary_bar": 1}),
+            json!({"mode": "list", "title": "T", "items": [{"task": task}, {"thread": thread, "group": group}], "summary_bar": null}),
             json!({"mode": "detail", "completed": [{"text": "x", "link_label": "x"}]}),
             json!({"mode": "detail", "completed": [{"text": "x"}], "next_steps": [{"owner": "bot", "text": "y", "link_label": "L", "link_url": "https://example.com"}]}),
             json!({"mode": "detail", "completed": [{"text": "x", "link_label": "x", "link_url": "javascript:alert(1)"}]}),
             json!({"mode": "detail", "completed": [{"text": "x", "link_label": "x", "link_url": "neha://page/x"}]}),
+            json!({"mode": "detail", "task": null, "completed": [{"text": "x"}, {"text": "y"}]}),
+            json!({"mode": "detail", "task": "not-a-uuid", "completed": [{"text": "x"}, {"text": "y"}]}),
+            json!({"mode": "detail", "task": 1, "completed": [{"text": "x"}, {"text": "y"}]}),
+            json!({"mode": "detail", "summary_bar": true, "completed": [{"text": "x"}, {"text": "y"}]}),
             json!({"mode": "ref", "task": task, "title": null}),
         ] {
             assert!(parse(&bad.to_string()).is_err(), "accepted {bad}");
         }
+    }
+
+    #[test]
+    fn parse_roundtrips_list_summary_bar_and_detail_task() {
+        let task = Id::new();
+        let group = Id::new();
+        let thread = Id::new();
+        let items = json!([{"task": task}, {"thread": thread, "group": group}]);
+
+        let list = parse(
+            &json!({
+                "mode": "list",
+                "title": "Daily",
+                "items": items,
+                "summary_bar": true
+            })
+            .to_string(),
+        )
+        .expect("list with summary_bar parses");
+        assert_eq!(
+            list,
+            PresentTaskStatusCall::List {
+                title: "Daily".to_owned(),
+                items: vec![
+                    PresentTaskStatusListItem {
+                        task: Some(task),
+                        thread: None,
+                        group: None,
+                        note: None,
+                    },
+                    PresentTaskStatusListItem {
+                        task: None,
+                        thread: Some(thread),
+                        group: Some(group),
+                        note: None,
+                    },
+                ],
+                preserve_order: false,
+                total_count: None,
+                summary_bar: true,
+            }
+        );
+        let value = list.to_value();
+        assert_eq!(value["summary_bar"], json!(true));
+        assert_eq!(parse_value(&value).unwrap(), list);
+
+        let list_default =
+            parse(&json!({"mode": "list", "title": "Daily", "items": items}).to_string())
+                .expect("list without summary_bar parses");
+        assert!(matches!(
+            list_default,
+            PresentTaskStatusCall::List {
+                summary_bar: false,
+                ..
+            }
+        ));
+        assert!(list_default.to_value().get("summary_bar").is_none());
+
+        let list_false = parse(
+            &json!({
+                "mode": "list",
+                "title": "Daily",
+                "items": items,
+                "summary_bar": false
+            })
+            .to_string(),
+        )
+        .expect("list with false summary_bar parses");
+        assert!(matches!(
+            list_false,
+            PresentTaskStatusCall::List {
+                summary_bar: false,
+                ..
+            }
+        ));
+        assert!(list_false.to_value().get("summary_bar").is_none());
+
+        let detail = parse(
+            &json!({
+                "mode": "detail",
+                "task": task,
+                "completed": [{"text": "One"}, {"text": "Two"}]
+            })
+            .to_string(),
+        )
+        .expect("detail with task parses");
+        assert_eq!(
+            detail,
+            PresentTaskStatusCall::Detail {
+                task: Some(task),
+                completed: vec![
+                    TaskDetailCompletedItem {
+                        text: "One".to_owned(),
+                        link: None,
+                    },
+                    TaskDetailCompletedItem {
+                        text: "Two".to_owned(),
+                        link: None,
+                    },
+                ],
+                next_steps: Vec::new(),
+                failure_reason: None,
+                failure_link: None,
+            }
+        );
+        assert_eq!(detail.to_value()["task"], json!(task));
+        assert_eq!(parse_value(&detail.to_value()).unwrap(), detail);
+
+        let detail_default = parse(
+            &json!({"mode": "detail", "completed": [{"text": "One"}, {"text": "Two"}]}).to_string(),
+        )
+        .expect("detail without task parses");
+        assert!(matches!(
+            detail_default,
+            PresentTaskStatusCall::Detail { task: None, .. }
+        ));
+        assert!(detail_default.to_value().get("task").is_none());
     }
 }

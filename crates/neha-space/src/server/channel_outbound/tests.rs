@@ -4368,6 +4368,7 @@ fn task_status_cards_degrade_to_plain_text_without_ids_or_entity_uris() {
         items: list_items,
         preserve_order: false,
         total_count: Some(12),
+        summary_bar: false,
     };
     let mut hydration_items = vec![
         TaskStatusEntryHydration {
@@ -4508,7 +4509,12 @@ fn task_status_cards_degrade_to_plain_text_without_ids_or_entity_uris() {
         None,
         ChannelLocale::Zh,
     );
-    assert!(detail_zh.starts_with("状态：等你处理\n已完成：\n- Merged the action bar（PR #1785: https://github.com/example/repo/pull/1785）"), "{detail_zh}");
+    assert!(
+        detail_zh.starts_with(
+            "[Update image · Launch]\n状态：等你处理\n已完成：\n- Merged the action bar（PR #1785: https://github.com/example/repo/pull/1785）"
+        ),
+        "{detail_zh}"
+    );
     assert!(
         detail_zh.contains("- Fixed the accidental tap（Acceptance page）"),
         "{detail_zh}"
@@ -4599,12 +4605,58 @@ fn task_status_cards_degrade_to_plain_text_without_ids_or_entity_uris() {
     );
     assert!(!completed_en.contains("Should hide"), "{completed_en}");
 
+    for (title, group_name, expected_prefix) in [
+        ("Only title", "", "[Only title]\nStatus: "),
+        ("", "Only group", "[Only group]\nStatus: "),
+        ("", "", "Status: "),
+    ] {
+        let header_card = FinishedTaskStatusCard::Detail {
+            input: TaskDetailCardInput {
+                task,
+                group,
+                thread,
+                state: TaskState::Blocked,
+                completed: vec![
+                    TaskDetailCompletedItem {
+                        text: "One fact".to_owned(),
+                        link: None,
+                    },
+                    TaskDetailCompletedItem {
+                        text: "Two fact".to_owned(),
+                        link: None,
+                    },
+                ],
+                next_steps: vec![],
+                failure: None,
+            },
+            hydration: Some(TaskStatusEntryHydration {
+                title: title.to_owned(),
+                group_name: group_name.to_owned(),
+                ..entry(Some(task), "Update image")
+            }),
+        };
+        let header_en = compose_finished_reply_text_with_widgets(
+            None,
+            &[],
+            &[header_card],
+            &[],
+            &[],
+            None,
+            ChannelLocale::En,
+        );
+        assert!(
+            header_en.starts_with(expected_prefix),
+            "{title:?}/{group_name:?}: {header_en}"
+        );
+    }
+
     let pruned_list = FinishedTaskStatusCard::List {
         input: TaskListCardInput {
             title: "Pruned list".to_owned(),
             items: items[..3].to_vec(),
             preserve_order: false,
             total_count: Some(12),
+            summary_bar: false,
         },
         hydration: Some(TaskStatusHydration {
             items: hydration_items[..2].to_vec(),
@@ -4626,6 +4678,117 @@ fn task_status_cards_degrade_to_plain_text_without_ids_or_entity_uris() {
     );
     assert!(!pruned_en.contains("View "), "{pruned_en}");
     assert!(!pruned_en.contains("Task 2"), "{pruned_en}");
+
+    // summary_bar prepends one compact line of non-zero buckets in fixed order;
+    // drafts and canceled rows stay outside the five buckets.
+    let summary_tasks: Vec<Id> = (0..7).map(|_| Id::new()).collect();
+    let summary_items: Vec<TaskListCardItem> = summary_tasks
+        .iter()
+        .enumerate()
+        .map(|(index, task)| TaskListCardItem {
+            kind: TaskListCardItemKind::Task,
+            task: Some(*task),
+            group,
+            thread,
+            title: format!("Summary {index}"),
+            state: Some(TaskState::InProgress),
+            note: None,
+            note_state: None,
+        })
+        .collect();
+    let summary_hydration: Vec<TaskStatusEntryHydration> = summary_tasks
+        .iter()
+        .enumerate()
+        .map(|(index, task)| {
+            let mut entry = entry(Some(*task), &format!("Summary {index}"));
+            entry.state = Some(match index {
+                0 => TaskState::Blocked,
+                1 => TaskState::Failed,
+                2 => TaskState::InProgress,
+                3 => TaskState::Ready,
+                4 => TaskState::Completed,
+                5 => TaskState::Draft,
+                6 => TaskState::Canceled,
+                _ => unreachable!(),
+            });
+            entry
+        })
+        .collect();
+    let quiet_items = summary_items[5..].to_vec();
+    let quiet_hydration = summary_hydration[5..].to_vec();
+    let summary_card = FinishedTaskStatusCard::List {
+        input: TaskListCardInput {
+            title: "Board overview".to_owned(),
+            items: summary_items,
+            preserve_order: true,
+            total_count: None,
+            summary_bar: true,
+        },
+        hydration: Some(TaskStatusHydration {
+            items: summary_hydration,
+            hidden: false,
+        }),
+    };
+    let summary_zh = compose_finished_reply_text_with_widgets(
+        None,
+        &[],
+        std::slice::from_ref(&summary_card),
+        &[],
+        &[],
+        None,
+        ChannelLocale::Zh,
+    );
+    assert_eq!(
+        summary_zh.lines().next(),
+        Some("等你处理 1 · 失败 1 · 进行中 1 · 待开始 1 · 已完成 1"),
+        "{summary_zh}"
+    );
+    assert_eq!(summary_zh.lines().nth(1), Some("Board overview"));
+    let summary_en = compose_finished_reply_text_with_widgets(
+        None,
+        &[],
+        std::slice::from_ref(&summary_card),
+        &[],
+        &[],
+        None,
+        ChannelLocale::En,
+    );
+    assert_eq!(
+        summary_en.lines().next(),
+        Some("Needs you 1 · Failed 1 · In progress 1 · To start 1 · Completed 1"),
+        "{summary_en}"
+    );
+    assert_eq!(summary_en.lines().nth(1), Some("Board overview"));
+
+    let quiet_card = FinishedTaskStatusCard::List {
+        input: TaskListCardInput {
+            title: "Quiet board".to_owned(),
+            items: quiet_items,
+            preserve_order: true,
+            total_count: None,
+            summary_bar: true,
+        },
+        hydration: Some(TaskStatusHydration {
+            items: quiet_hydration,
+            hidden: false,
+        }),
+    };
+    let quiet_zh = compose_finished_reply_text_with_widgets(
+        None,
+        &[],
+        std::slice::from_ref(&quiet_card),
+        &[],
+        &[],
+        None,
+        ChannelLocale::Zh,
+    );
+    assert_eq!(
+        quiet_zh.lines().next(),
+        Some("Quiet board"),
+        "drafts and canceled rows emit no count line: {quiet_zh}"
+    );
+    assert!(quiet_zh.contains("- Summary 5（草稿）"), "{quiet_zh}");
+    assert!(quiet_zh.contains("- Summary 6（已取消）"), "{quiet_zh}");
 
     for text in [zh, en, detail_zh, failed_en, completed_en] {
         assert!(!text.contains("neha:"), "internal URI leaked: {text}");

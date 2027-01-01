@@ -267,6 +267,7 @@ pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRu
         thinking: None,
 
         web_search: Default::default(),
+        allowed_origins: Vec::new(),
     }
 }
 

@@ -36,6 +36,8 @@ export interface TaskCardMenuProps {
   onClose: (reason: MenuCloseReason) => void;
   onOpen?: (task: TaskView) => void;
   onEdit?: (task: TaskView) => void;
+  // Copies the Task's Thread link; always offered as the first menu item.
+  onCopyLink: (task: TaskView) => void;
   // Optional override for Draft -> Ready transitions (e.g. guiding assignee
   // selection on plain Groups before releasing a Draft Task). A Promise keeps
   // the menu's busy state held until the host finishes the transition.
@@ -254,6 +256,15 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
 
   function menuItem(id: TaskMenuActionId): JSX.Element {
     switch (id) {
+      case "copyLink":
+        return (
+          <MenuItem
+            label={t("page.link.copy")}
+            icon="link"
+            data-task-menu-action="copy-link"
+            onSelect={() => props.onCopyLink(props.task)}
+          />
+        );
       case "complete":
         return (
           <MenuItem
