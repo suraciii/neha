@@ -1391,7 +1391,8 @@ describe("Thread back navigation across containers", () => {
     await waitForChatName(second, "Scout");
     await clickThreadLink(second, "Explicit task title");
     await waitForThreadHeading(second, "Explicit task title");
-    expect(second.queryByRole("button", { name: "Go to Launch" })).toBeNull();
+    const sourceGroupLink = second.getByRole("button", { name: "Go to Launch" });
+    expect(sourceGroupLink.closest("[data-thread-source]")).toBeTruthy();
     flush(() => fireEvent.click(second.getByRole("button", { name: "More actions" })));
     const groupItem = await waitFor(() => {
       const found = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(

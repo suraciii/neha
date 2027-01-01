@@ -129,6 +129,8 @@ interface BotModelPickerProps {
   variant?: BotModelPickerVariant;
   // Filled with this chooser's opener while it is mounted.
   handle?: ModelPickerHandle;
+  // Fallback focus target when the opener capsule is hidden (A5 phone menu).
+  returnFocus?: () => HTMLElement | null | undefined;
 }
 
 export default function BotModelPicker(props: BotModelPickerProps) {
@@ -170,7 +172,12 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     setQuery("");
     setForceSearch(false);
     setView("models");
-    if (restoreFocus) queueMicrotask(() => trigger?.focus());
+    if (restoreFocus) {
+      queueMicrotask(() => {
+        const fallback = props.returnFocus?.();
+        (fallback ?? trigger)?.focus();
+      });
+    }
   }
 
   function openPicker(openedByKeyboard = false): boolean {

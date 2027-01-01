@@ -62,6 +62,9 @@ export default function ChatModelValue(props: {
   // The composer shows a refused save above its pill instead of inside the
   // capsule; a standalone mount keeps the quiet inline alert.
   onError?: (message: string | null) => void;
+  // Where the chooser returns keyboard focus when its trigger is hidden on
+  // the A5 phone composer; desktop keeps the trigger itself.
+  returnFocus?: () => HTMLElement | null | undefined;
   // Opens Settings → Models from an empty Model chooser.
   onOpenModelsSettings?: () => void;
   // Opens Settings → Personal Models from an empty Model chooser.
@@ -442,6 +445,7 @@ export default function ChatModelValue(props: {
           isAdmin={props.account.is_admin}
           onOpenModelsSettings={props.onOpenModelsSettings}
           onOpenPersonalModelsSettings={props.onOpenPersonalModelsSettings}
+          returnFocus={props.returnFocus}
         />
       </Show>
       <Show when={refused() && props.onError === undefined}>

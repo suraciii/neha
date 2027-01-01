@@ -160,9 +160,10 @@ export function stubMatchMedia(input: string | MatchMediaStubOptions = {}): Matc
       return typeof customMatcher === "function" ? customMatcher(query) : customMatcher;
     }
     if (query === THEME_MEDIA_QUERY) return currentTheme === "dark";
-    if (query.includes("max-width: 900px")) return currentWidth <= 900;
-    if (query.includes("min-width: 1080px")) return currentWidth >= 1080;
-    if (query.includes("min-width: 1280px")) return currentWidth >= 1280;
+    const maxWidth = /max-width:\s*(\d+)px/.exec(query);
+    if (maxWidth) return currentWidth <= Number(maxWidth[1]);
+    const minWidth = /min-width:\s*(\d+)px/.exec(query);
+    if (minWidth) return currentWidth >= Number(minWidth[1]);
     return false;
   };
 

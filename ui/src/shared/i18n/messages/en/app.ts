@@ -1548,6 +1548,8 @@ const app = {
   "chat.composer.queue": "Queue",
   "chat.composer.queued": "Sending a Message queues another request for {name}.",
   "chat.composer.retry": "Resend",
+  "chat.composer.tools": "Message tools",
+  "chat.composer.voice": "Voice conversation",
   "chat.composer.controlRequest": "{name} waits for you to take control of its screen.",
   "chat.composer.unknown": "No delivery receipt yet. The message may have been delivered.",
   "chat.composer.unknown.checking": "Checking…",
