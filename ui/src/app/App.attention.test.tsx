@@ -404,9 +404,11 @@ describe("App triage coordination", () => {
       },
     ];
     const view = await openChat();
+    view.container.id = "root";
     await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
     flush(() => fireEvent.click(inbox(view)));
     await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    expect(view.container.inert).toBe(true);
     const sheet = deckDialog();
     const required = sheet.querySelector<HTMLElement>('[data-computer-update="p1"]');
     const available = sheet.querySelector<HTMLElement>('[data-computer-update="p9"]');
@@ -425,6 +427,12 @@ describe("App triage coordination", () => {
     await waitFor(() => expect(queryDeckDialog()).toBeTruthy());
     expect(document.querySelector("[data-triage-finish]")).toBeTruthy();
     expect(returnBar(view)).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+    expect(view.baseElement.querySelector('[data-computer="p1"]')).toBeNull();
+    expect(deckDialog().hasAttribute("inert")).toBe(false);
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(queryDeckDialog()).toBeNull());
+    expect(view.container.inert).toBe(false);
   });
 
   it("previews a completed Page over the finish card without losing the deck state", async () => {
@@ -492,7 +500,7 @@ describe("App triage coordination", () => {
     expect(returnBar(view)).toBeNull();
   });
 
-  it("folds and dismisses the digest card without acknowledging outcomes", async () => {
+  it("folds without acknowledging and dismisses with the shown watermark", async () => {
     space.boards = [boardFixture()];
     space.questions = [question("q1", "h1")];
     space.recentOutcomes = [outcome()];

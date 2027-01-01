@@ -329,7 +329,7 @@ function renderDeck(
           summary: entry.detail,
         }) as AttentionItem,
     );
-  render(() => (
+  const view = render(() => (
     <BoardRequestsSheet
       entries={entries}
       outcomes={props.outcomes ?? []}
@@ -376,7 +376,7 @@ function renderDeck(
       onClose={onClose}
     />
   ));
-  return { onChanged, onMarkSeen, onClose, onOpen, onOpenOutcome };
+  return { onChanged, onMarkSeen, onClose, onOpen, onOpenOutcome, view };
 }
 
 function deckDialog(): HTMLElement {
@@ -1365,5 +1365,61 @@ describe("the triage deck", () => {
     await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy(), {
       timeout: 2_000,
     });
+  });
+  it("keeps #root inert while a PageViewer opens and closes inside the deck", async () => {
+    const root = document.createElement("div");
+    root.id = "root";
+    document.body.appendChild(root);
+    const props = renderDeck({
+      outcomes: [outcome({ pages: [{ id: "pg1", title: "Launch Report" } as never] })],
+    });
+    try {
+      await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+      expect(root.inert).toBe(true);
+      flush(() =>
+        fireEvent.click(document.querySelector<HTMLButtonElement>('[data-outcome-page="pg1"]')!),
+      );
+      await waitFor(() => expect(document.querySelector('[data-page-viewer="pg1"]')).toBeTruthy());
+      flush(() => closeShortcutLayer());
+      await waitFor(() => expect(document.querySelector('[data-page-viewer="pg1"]')).toBeNull());
+      expect(root.inert).toBe(true);
+      expect(document.querySelector("[data-triage-finish]")).toBeTruthy();
+      props.view.unmount();
+      expect(root.inert).toBe(false);
+    } finally {
+      root.remove();
+    }
+  });
+
+  it("declines a control request with Not now without claiming the screen", async () => {
+    const world = makeCommands({
+      control_decide: () => ({ run: "r1", request: "req-1", status: "declined" }),
+    });
+    const computer = {
+      id: "c1",
+      name: "Desk",
+      owner: "u1",
+      kind: "hosted",
+      screen: true,
+    } as never;
+    renderDeck({
+      entries: [controlEntry()],
+      commands: world.commands,
+      bots: [{ ...BOT, computer: "c1" } as never],
+      computers: [computer],
+    });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="req-1"]')).toBeTruthy());
+    const notNow = within(deckDialog()).getByRole<HTMLButtonElement>("button", {
+      name: t("chat.controlRequest.notNow"),
+    });
+    await waitFor(() => expect(notNow.disabled).toBe(false));
+    flush(() => fireEvent.click(notNow));
+    await waitFor(() =>
+      expect(world.calls.find((call) => call.name === "control_decide")?.args).toEqual({
+        run: "r1",
+        request: "req-1",
+        take_control: false,
+      }),
+    );
   });
 });

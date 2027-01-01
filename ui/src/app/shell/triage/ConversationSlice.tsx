@@ -304,7 +304,8 @@ function TriageReply(props: {
   onCleanup(() => {
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("neha:window-hidden", onHidden);
-    queueMicrotask(() => props.onFocusChange?.(false));
+    props.onBusyChange?.(false);
+    props.onFocusChange?.(false);
     dictation.dispose();
   });
 
@@ -512,6 +513,7 @@ export default function ConversationSlice(props: ConversationSliceProps) {
   let sliceEl: HTMLDivElement | undefined;
   let earlierAnchor: { height: number; top: number } | null = null;
   let anchoredKey = "";
+  let anchoredMessages: readonly Message[] | null = null;
 
   const entry = () => (props.item.entry?.kind === "approval" ? props.item.entry : null);
   const approval = createMemo(() => entry()?.approval ?? null);
@@ -605,13 +607,23 @@ export default function ConversationSlice(props: ConversationSliceProps) {
     return lastBot?.id ?? null;
   };
 
+  const activeQuestionId = () =>
+    props.item.entry?.kind === "question" ? props.item.entry.question.question : null;
+  const isActiveQuestionMessage = (message: Message): boolean => {
+    if (message.card?.kind !== "question") return false;
+    const active = activeQuestionId();
+    if (active === null) return false;
+    return (
+      message.card.question === active ||
+      (props.item.focusMessageId !== null && message.id === props.item.focusMessageId)
+    );
+  };
   const visibleMessages = () => {
     const messages = slice()?.messages ?? [];
     return messages.filter((message) => {
-      // The native QuestionCard below shows the question text itself.
-      if (message.card?.kind === "question") return false;
-      if (message.text.trim() !== "") return true;
       if (messageFiles(message).length > 0) return true;
+      if (isActiveQuestionMessage(message)) return false;
+      if (message.text.trim() !== "") return true;
       return message.card !== null && message.card !== undefined;
     });
   };
@@ -640,13 +652,17 @@ export default function ConversationSlice(props: ConversationSliceProps) {
       key: props.item.key,
       loaded: slice()?.loaded === true,
       loading: slice()?.loading === true,
+      loadingEarlier: slice()?.loadingEarlier === true,
       messages: slice()?.messages,
     }),
-    ({ key, loaded, loading, messages }) => {
-      if (!loaded || loading || messages === undefined) return;
-      const count = messages.length;
+    ({ key, loaded, loading, loadingEarlier, messages }) => {
+      if (!loaded || messages === undefined) return;
       if (anchoredKey !== key) {
+        // A cached tail paints immediately even while its background refresh
+        // runs; an empty loading state waits for its first real page.
+        if (loading && messages.length === 0) return;
         anchoredKey = key;
+        anchoredMessages = messages;
         earlierAnchor = null;
         setScrolled(false);
         queueMicrotask(() => {
@@ -657,11 +673,17 @@ export default function ConversationSlice(props: ConversationSliceProps) {
         });
         return;
       }
-      if (count >= 0 && earlierAnchor !== null && sliceEl) {
+      // Loading an earlier page changes loadingEarlier before the merged
+      // messages arrive; keep the saved scroll anchor until they do.
+      if (loadingEarlier) return;
+      if (earlierAnchor !== null && sliceEl && messages !== anchoredMessages) {
         const anchor = earlierAnchor;
         earlierAnchor = null;
         sliceEl.scrollTop = anchor.top + (sliceEl.scrollHeight - anchor.height);
+        anchoredMessages = messages;
+        return;
       }
+      anchoredMessages = messages;
     },
   );
 
@@ -831,7 +853,9 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                               </Show>
                             }
                           >
-                            <Show when={message.text.trim() !== ""}>
+                            <Show
+                              when={message.text.trim() !== "" && !isActiveQuestionMessage(message)}
+                            >
                               <Markdown text={message.text} />
                             </Show>
                           </Show>

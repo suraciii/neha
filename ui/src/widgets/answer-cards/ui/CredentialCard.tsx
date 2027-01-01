@@ -750,6 +750,15 @@ export default function CredentialCard(props: CredentialCardProps) {
       setDeclineError(null);
     },
   );
+  createEffect(
+    () => ({ id: props.request.request, readOnly: props.readOnly === true }),
+    ({ id, readOnly }, previous) => {
+      if (readOnly || (previous !== undefined && previous.id !== id)) {
+        setDeclining(false);
+        setDeclineError(null);
+      }
+    },
+  );
 
   function openModal(): void {
     if (!waiting() || props.readOnly || props.offline === true || props.pending || declining())
@@ -881,7 +890,7 @@ export default function CredentialCard(props: CredentialCardProps) {
             </Show>
           </div>
         </div>
-        <Show when={declineError() && waiting()}>
+        <Show when={declineError() && waiting() && !props.readOnly}>
           {(said) => (
             <p class="credential__decline-error" role="alert">
               {said()}

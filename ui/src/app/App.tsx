@@ -1011,6 +1011,11 @@ export default function App() {
     }
     boardInbox.show();
   }
+  function closeTriageCoveringOverlays(): void {
+    if (searchOpen()) closeSearch();
+    if (settingsOpen()) closeSettings();
+    if (fileOverlay() !== null) closeFileOverlay();
+  }
   // The return bar brings the deck back. On a phone the full-conversation
   // step sits above the deck's own history step, so stepping back restores
   // both the screen and the sheet marker; the fallback pushes a fresh step.
@@ -1021,9 +1026,11 @@ export default function App() {
     // tell us we are back on the deck.
     const onTaskCardStep =
       (history.state as { nehaTaskCard?: unknown } | null)?.nehaTaskCard === true;
+    const coveringOverlay = settingsOpen() || searchOpen() || fileOverlay() !== null;
     if (
       isMobile() &&
       triageSuspendMode() === "conversation" &&
+      !coveringOverlay &&
       (!boardInbox.recorded() || onTaskCardStep)
     ) {
       pendingTriageResume?.cancel();
@@ -1034,14 +1041,27 @@ export default function App() {
       });
       return;
     }
+    closeTriageCoveringOverlays();
     if (taskCard.state() !== null) taskCard.close();
     setTriageSuspended(false);
     if (isMobile() && !boardInbox.recorded()) boardInbox.show();
   }
   function onTriagePopState(): void {
     if (!triageSuspended()) return;
+    if (isMobile()) {
+      const state = history.state as {
+        nehaTaskCard?: unknown;
+        nehaOverlay?: unknown;
+        nehaBoardInbox?: unknown;
+      } | null;
+      // A Task card or a child overlay inside the suspended conversation
+      // consumed this Back; wait for the deck's own step before resuming.
+      if (state?.nehaTaskCard === true || state?.nehaOverlay != null) return;
+      if (!boardInbox.recorded() && state?.nehaBoardInbox !== true) return;
+    }
     pendingTriageResume?.cancel();
     pendingTriageResume = null;
+    closeTriageCoveringOverlays();
     if (taskCard.state() !== null) taskCard.close();
     setTriageSuspended(false);
     if (isMobile() && !boardInbox.recorded()) boardInbox.show();
@@ -3350,7 +3370,7 @@ export default function App() {
                           <div
                             class="triage-return"
                             data-triage-return
-                            data-keep-inert
+                            data-inert-exempt
                             role="status"
                           >
                             <button

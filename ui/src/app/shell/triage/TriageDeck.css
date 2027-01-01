@@ -1332,6 +1332,10 @@
     .triage__reply {
       padding-top: var(--sp-2);
     }
+
+    body:has(.app--triage-return) .dialog-layer {
+      padding-top: calc(var(--safe-top) + var(--h-composer) + 8px);
+    }
   }
 
   @media (max-width: 360px) {

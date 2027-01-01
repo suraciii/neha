@@ -217,6 +217,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       groups: props.groups,
       chats: props.chats,
       bots: props.bots,
+      tasks: props.tasks,
       attentionItems: props.attentionItems,
       notificationMuted: props.notificationMuted,
       now: now(),
@@ -256,8 +257,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   const [finishPreview, setFinishPreview] = createSignal(false);
   const [previewPage, setPreviewPage] = createSignal<string | null>(null);
   const [replyFocusToken, setReplyFocusToken] = createSignal(0);
-  const [replyBusy, setReplyBusy] = createSignal(false);
-  const [replyFocused, setReplyFocused] = createSignal(false);
+  const [replyBusy, setReplyBusy] = createSignal(false, { ownedWrite: true });
+  const [replyFocused, setReplyFocused] = createSignal(false, { ownedWrite: true });
   const [fileBusy, setFileBusy] = createSignal<string | null>(null);
   const [fileNotice, setFileNotice] = createSignal<string | null>(null);
   const [finishError, setFinishError] = createSignal<string | null>(null);
@@ -496,7 +497,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       if (result.currentRemoved && previousCurrent !== null) {
         const failedError = untrack(error);
         if (failedError?.key === previousCurrent) {
-          setFinishError(failedError.message);
+          if (result.order.length === 0) setFinishError(failedError.message);
+          else flashNotice(failedError.message);
           setError(null);
         }
         const snapshot = untrack(itemSnapshots).get(previousCurrent) ?? map.get(previousCurrent);
@@ -529,6 +531,14 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
           }, NOTICE_MS);
         }
       }
+    },
+  );
+
+  createEffect(
+    () => currentKey(),
+    () => {
+      setReplyBusy(false);
+      setReplyFocused(false);
     },
   );
 
@@ -957,6 +967,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   function undoMove(): void {
     const state = moved();
     if (state === null) return;
+    if (busyKey() !== null || settling() !== null || moving()) return;
     const live = new Set(liveKeys());
     const restored = state.previousOrder.filter((key) => live.has(key) && key !== state.key);
     for (const key of order()) {
@@ -1116,11 +1127,10 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     (suspended) => {
       if (suspended) return;
       const root = document.getElementById("root");
-      if (root === null) return;
-      const wasInert = root.inert;
+      if (root === null || root.inert) return;
       root.inert = true;
       return () => {
-        root.inert = wasInert;
+        root.inert = false;
       };
     },
   );

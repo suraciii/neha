@@ -1000,7 +1000,7 @@ describe("standalone Board shell routing and coordination", () => {
       ),
     );
     await waitFor(() => expect(returnBar()).toBeTruthy());
-    expect(returnBar()?.hasAttribute("data-keep-inert")).toBe(true);
+    expect(returnBar()?.hasAttribute("data-inert-exempt")).toBe(true);
     flush(() => fireEvent.click(within(returnBar()!).getByRole("button")));
     await waitFor(() => expect(deck()).toBeTruthy());
     expect(document.querySelector("[role='dialog'][data-task]")).toBeNull();

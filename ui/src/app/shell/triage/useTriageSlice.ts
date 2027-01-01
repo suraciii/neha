@@ -151,8 +151,10 @@ export function createTriageSliceReader(options: TriageSliceReaderOptions): Tria
   );
   const generations = new Map<string, number>();
   const inFlight = new Set<string>();
+  let disposed = false;
 
   function patchEntry(key: string, patch: Partial<TriageSliceEntry>): void {
+    if (disposed) return;
     setEntries((current) => {
       const existing = current[key] ?? emptyEntry(key, false);
       return { ...current, [key]: { ...existing, ...patch } };
@@ -209,12 +211,12 @@ export function createTriageSliceReader(options: TriageSliceReaderOptions): Tria
       const page = await readPage(options.commands, ref, {
         limit: TRIAGE_TAIL_LIMIT,
       });
-      if (generations.get(key) !== generation) return;
+      if (disposed || generations.get(key) !== generation) return;
       let latest: Message[] = [...page.messages];
       let focusDetached = false;
       if (ref.focusMessageId && !latest.some((message) => message.id === ref.focusMessageId)) {
         const focused = await readFocusMessage(options.commands, ref);
-        if (generations.get(key) !== generation) return;
+        if (disposed || generations.get(key) !== generation) return;
         if (focused !== null) {
           latest = mergeMessages(latest, [focused]);
           focusDetached = true;
@@ -223,7 +225,7 @@ export function createTriageSliceReader(options: TriageSliceReaderOptions): Tria
       const previous = untrack(entries)[key];
       const messages = mergeMessages(previous?.messages ?? [], latest);
       const files = await loadFiles(ref, messages, previous?.files ?? {});
-      if (generations.get(key) !== generation) return;
+      if (disposed || generations.get(key) !== generation) return;
       const previousHadEarlier = previous?.hasEarlier === true && previous.olderCursor !== null;
       const hasEarlier = page.has_more || focusDetached || previousHadEarlier;
       const olderCursor = previousHadEarlier
@@ -241,7 +243,7 @@ export function createTriageSliceReader(options: TriageSliceReaderOptions): Tria
         error: null,
       });
     } catch (reason) {
-      if (generations.get(key) !== generation) return;
+      if (disposed || generations.get(key) !== generation) return;
       patchEntry(key, {
         loading: false,
         error: messageFor(reason),
@@ -255,6 +257,7 @@ export function createTriageSliceReader(options: TriageSliceReaderOptions): Tria
     ref: TriageSliceRef,
     ensureOptions: { silent?: boolean; force?: boolean } = {},
   ): void {
+    if (disposed) return;
     const key = triageSliceKey(ref);
     const existing = untrack(entries)[key];
     if (inFlight.has(key)) return;
@@ -276,6 +279,7 @@ export function createTriageSliceReader(options: TriageSliceReaderOptions): Tria
   }
 
   async function loadEarlier(ref: TriageSliceRef): Promise<boolean> {
+    if (disposed) return false;
     const key = triageSliceKey(ref);
     const entry = untrack(entries)[key];
     if (
@@ -293,11 +297,11 @@ export function createTriageSliceReader(options: TriageSliceReaderOptions): Tria
         beforeSeq: entry.olderCursor,
         limit: TRIAGE_EARLIER_LIMIT,
       });
-      if (generations.get(key) !== generation) return false;
+      if (disposed || generations.get(key) !== generation) return false;
       const current = untrack(entries)[key] ?? entry;
       const messages = mergeMessages(current.messages, page.messages);
       const files = await loadFiles(ref, messages, current.files);
-      if (generations.get(key) !== generation) return false;
+      if (disposed || generations.get(key) !== generation) return false;
       const hasEarlier = page.has_more;
       const olderCursor = page.has_more
         ? (page.older_cursor ?? page.messages[0]?.seq ?? null)
@@ -312,7 +316,7 @@ export function createTriageSliceReader(options: TriageSliceReaderOptions): Tria
       });
       return page.messages.length > 0;
     } catch (reason) {
-      if (generations.get(key) !== generation) return false;
+      if (disposed || generations.get(key) !== generation) return false;
       patchEntry(key, {
         loadingEarlier: false,
         error: messageFor(reason),
@@ -332,6 +336,7 @@ export function createTriageSliceReader(options: TriageSliceReaderOptions): Tria
   }
 
   function dispose(): void {
+    disposed = true;
     for (const key of inFlight) {
       generations.set(key, (generations.get(key) ?? 0) + 1);
     }

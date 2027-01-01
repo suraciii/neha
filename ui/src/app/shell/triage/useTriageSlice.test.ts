@@ -364,4 +364,36 @@ describe("the triage slice reader", () => {
     reader.dispose();
     await vi.waitFor(() => expect(reader.peek(ref)).toBeUndefined());
   });
+  it("drops an in-flight earlier page after dispose", async () => {
+    let releaseEarlier!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseEarlier = resolve;
+    });
+    const { commands } = commandsWith(async (name, args) => {
+      if (name !== "chat_read") return [];
+      const asked = args as { before_seq?: string };
+      if (asked.before_seq !== undefined) {
+        await gate;
+        return { messages: [message("m-old", "s1", "old")], has_more: false };
+      }
+      return {
+        messages: [message("m-new", "s3", "new")],
+        has_more: true,
+        older_cursor: "s2",
+      };
+    });
+    const reader = createTriageSliceReader({ commands });
+    const ref: TriageSliceRef = {
+      conversationId: "h1",
+      conversationKind: "chat",
+      threadId: null,
+    };
+    reader.ensure(ref);
+    await vi.waitFor(() => expect(reader.peek(ref)?.loaded).toBe(true));
+    const earlier = reader.loadEarlier(ref);
+    reader.dispose();
+    releaseEarlier();
+    await expect(earlier).resolves.toBe(false);
+    await vi.waitFor(() => expect(reader.peek(ref)).toBeUndefined());
+  });
 });

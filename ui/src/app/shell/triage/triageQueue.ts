@@ -14,6 +14,7 @@ import type {
   NotificationScope,
   SummonAttentionItem,
   TaskRequestAttentionItem,
+  TaskView,
 } from "@/shared/api";
 import { isGroup } from "@/shared/api";
 import { attentionId, isSoloOwnerBoard, isSoloOwnerContainer } from "@/shared/lib/domain";
@@ -89,6 +90,8 @@ export interface TriageQueueInput {
   // The User's notification mutes. The Space applies them to its authoritative
   // waiting count, so the queue drops the same muted containers.
   notificationMuted?: (scope: NotificationScope) => boolean;
+  // Board Tasks, so a Board question resolves its Task Thread root.
+  tasks?: readonly TaskView[];
   // The current instant used to classify expiring items.
   now?: number;
 }
@@ -172,7 +175,18 @@ function threadOfEntry(
     if (entry.kind === "question") return null;
   }
   if (entry.kind === "question" && conversationKind === "board") {
-    return entry.question.message || null;
+    const tasks = input.tasks ?? [];
+    const task =
+      tasks.find(
+        (known) => known.group === conversationId && known.active_run === entry.question.run,
+      ) ??
+      tasks.find(
+        (known) =>
+          known.group === conversationId &&
+          (known.thread === entry.question.message ||
+            known.root_message === entry.question.message),
+      );
+    return task?.thread ?? null;
   }
   return null;
 }
@@ -273,8 +287,8 @@ export function triageBucket(
 }
 
 // Bucket 0 (expiring) leads by deadline; the remaining buckets keep their
-// priority (1 one-tap decisions, 2 failed/blocked, 3 soft summons/thinking)
-// and only group one container's items adjacent inside the same bucket.
+// priority (1 one-tap decisions, 2 failed tasks, 3 blocked/soft summons and
+// thinking) and only group one container's items adjacent inside the same bucket.
 export function sortTriageItems(
   items: readonly TriageItem[],
   now: number = Date.now(),

@@ -1429,6 +1429,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     // RunFinished carries no Chat, so the page looks up the Chat it remembered
     // for the Run. Only the followed Run may settle the Chat on screen.
     if (!run) return;
+    host.scheduler.queueAttentionRefresh?.();
     host.activity.forgetRunIntents(run);
     host.registry?.forgetExternalPageReads?.(run);
     // A Subagent's end retires its background line and nothing else. The
@@ -1533,9 +1534,9 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       }
       return;
     }
-    // The acting User's own request is answerable now. Only a Group or Board
-    // needs the authoritative read to confirm it for the other readers; a
-    // private Chat request would spend three reads to confirm what the event said.
+    // The acting User's own request is answerable now. The event already queued
+    // a refresh for the authoritative waiting count; a Group or Board also
+    // confirms it for the other readers.
     if (host.isGroupConversation(question.chat) || host.isBoardConversation(question.chat)) {
       host.scheduler.queueAttentionRefresh();
     }
@@ -1870,6 +1871,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   // not need the screen's own event to clear the Card.
   if (event.kind === "neha.run.resumed") {
     if (!run) return;
+    host.scheduler.queueAttentionRefresh?.();
     host.forgetAnswerable("takeovers", run);
     host.resumeScreenWait(run);
     return;
@@ -1897,6 +1899,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (reason === null) return;
     if (event.data.answer === "not_now") {
       // The User declined: the Run continues without them.
+      host.scheduler.queueAttentionRefresh?.();
       host.forgetAnswerable("takeovers", run);
       host.resumeScreenWait(run);
       return;
@@ -1912,9 +1915,9 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         : { reason: "control_request", text, answer, request };
     setWait(host.setChatState, run, wait);
     // The Space's attention list decides whether this takeover request is
-    // answerable; the record event names it now, and a Group or Board's
-    // debounced read confirms or withdraws the identity. A private Chat's
-    // event already owns the answer, so it does not spend a whole calibration on it.
+    // answerable; the record event names it now and queues a waiting-count
+    // refresh, while a Group or Board's debounced read confirms or withdraws
+    // the identity.
     if (reason === "control_request") host.rememberAnswerable("takeovers", run, owner);
     else host.forgetAnswerable("takeovers", run);
     if (reason === "control_request") host.scheduler.queueAttentionRefresh?.();

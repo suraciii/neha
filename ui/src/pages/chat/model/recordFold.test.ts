@@ -1979,6 +1979,7 @@ describe("Group Thread live message routing", () => {
   });
 
   it("bumps boardContentEvents once per non-quiet Board run transition and skips quiet runs", () => {
+    const queueAttentionRefresh = vi.fn();
     let boardContentEvents = 0;
     const registry = createRunRegistry();
     const quietRuns = new Set<string>();
@@ -2034,7 +2035,7 @@ describe("Group Thread live message routing", () => {
       rememberAnswerable: vi.fn(),
       forgetAnswerable: vi.fn(),
       resumeScreenWait: vi.fn(),
-      scheduler: { queueRefresh: vi.fn(), queueAttentionRefresh: vi.fn() },
+      scheduler: { queueRefresh: vi.fn(), queueAttentionRefresh },
     } as unknown as RecordHost;
 
     const fire = (kind: RecordEvent["kind"], data: Record<string, unknown>, seq: string) => {
@@ -2056,14 +2057,19 @@ describe("Group Thread live message routing", () => {
     expect(boardContentEvents).toBe(3);
     fire("neha.run.resumed", { run: "br-1" }, "4");
     expect(boardContentEvents).toBe(4);
-    fire("neha.run.finished", { run: "br-1", status: "succeeded", error: null }, "5");
+    expect(queueAttentionRefresh).toHaveBeenCalledTimes(1);
+    fire("neha.run.waiting", { run: "br-1", reason: "control_request", answer: "not_now" }, "41");
     expect(boardContentEvents).toBe(5);
+    expect(queueAttentionRefresh).toHaveBeenCalledTimes(2);
+    fire("neha.run.finished", { run: "br-1", status: "succeeded", error: null }, "5");
+    expect(boardContentEvents).toBe(6);
+    expect(queueAttentionRefresh).toHaveBeenCalledTimes(3);
 
     // Quiet Watcher checks must not trigger Board content refreshes.
     fire("neha.run.queued", { run: "br-quiet", chat: "board-1", bot: "b1", quiet: true }, "6");
     fire("neha.run.started", { run: "br-quiet", chat: "board-1", bot: "b1" }, "7");
     fire("neha.run.finished", { run: "br-quiet", status: "succeeded", error: null }, "8");
-    expect(boardContentEvents).toBe(5);
+    expect(boardContentEvents).toBe(6);
   });
 });
 

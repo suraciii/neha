@@ -175,16 +175,20 @@ export function openShortcutLayer(layer: ShortcutLayer): () => void {
  * restores the siblings.
  */
 export function coverSiblingsOf(root: Element | null | undefined): () => void {
-  const main = root?.closest(".main");
+  const boundary =
+    root?.closest(".main") ??
+    root?.parentElement?.closest("[data-focus-owner]") ??
+    (typeof document !== "undefined" ? document.body : null);
   const covered: Element[] = [];
   let node: Element | null = root ?? null;
   while (node) {
     const parent = node.parentElement;
     if (!parent) break;
     for (const sibling of [...parent.children]) {
-      if (sibling !== node) covered.push(sibling);
+      if (sibling === node || sibling.hasAttribute("inert")) continue;
+      covered.push(sibling);
     }
-    if (parent === main) break;
+    if (parent === boundary) break;
     node = parent;
   }
   for (const element of covered) element.setAttribute("inert", "");

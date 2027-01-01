@@ -501,4 +501,23 @@ describe("the triage queue model", () => {
     });
     expect(items.map((known) => known.key)).toEqual(["q1"]);
   });
+  it("resolves a Board question's Thread from the Task rather than its reply Message", () => {
+    const items = buildTriageItems({
+      entries: [questionEntry("q1", "bd1")],
+      boards: [board("bd1", "Launch Board")],
+      tasks: [
+        {
+          task: "t1",
+          group: "bd1",
+          root_message: "m-root",
+          thread: "m-root",
+          active_run: "r-q1",
+          state: "in_progress",
+          claimed_by: "b1",
+        } as never,
+      ],
+    });
+    expect(items[0]?.threadId).toBe("m-root");
+    expect(items[0]?.containerKey).toBe("bd1\u0000m-root");
+  });
 });
