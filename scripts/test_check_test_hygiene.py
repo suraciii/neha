@@ -4,7 +4,8 @@
 Builds tiny synthetic workspaces in temporary directories to verify detection,
 exemptions (`thread_local!`, `tokio::task_local!`, immutable `OnceLock`,
 ID-keyed `HashMap`/`HashSet`, benign no-op pause stubs, comments/strings),
-and shrinking exact-match allowlists (including stale-entry failures).
+shrinking exact-match allowlists (including stale-entry failures), and the
+`[dev-dependencies]` PostgreSQL/SQLx leak guard.
 
 Run with: PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_check_test_hygiene.py
 """
@@ -534,6 +535,143 @@ def test_detects_raw_advisory_lock_literals_and_exempts_registry_and_comments() 
         assert all("advisory_locks.rs" in p for p in problems), problems
 
 
+def test_detects_dev_dependency_postgres_and_sqlx_leaks() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write(
+            root,
+            "crates/demo/Cargo.toml",
+            """
+            [package]
+            name = "demo"
+            version = "0.0.0"
+
+            [features]
+            postgres = ["sqlx/postgres"]
+
+            [dependencies]
+            sqlx = { version = "0.9", features = ["postgres"] }
+            neha-host = { path = "../neha-host", features = ["postgres"] }
+
+            [dev-dependencies]
+            neha-gateway = { path = "../neha-gateway", features = ["postgres", "test-support"] }
+            sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
+            pg = { package = "sqlx", version = "0.9" }
+            serde = { version = "1", features = ["derive"] }
+
+            [dev-dependencies.extra]
+            path = "../extra"
+            features = ["postgres"]
+
+            [target.'cfg(unix)'.dependencies]
+            sqlx = { version = "0.9", features = ["postgres"] }
+
+            [target.'cfg(unix)'.dev-dependencies]
+            neha-host = { path = "../neha-host", features = ["postgres"] }
+            """,
+        )
+        findings = check_test_hygiene.find_dev_dependency_leaks(root)
+        assert findings == [
+            ("crates/demo/Cargo.toml", "[dev-dependencies]", "extra", "postgres"),
+            ("crates/demo/Cargo.toml", "[dev-dependencies]", "neha-gateway", "postgres"),
+            ("crates/demo/Cargo.toml", "[dev-dependencies]", "pg", "sqlx"),
+            ("crates/demo/Cargo.toml", "[dev-dependencies]", "sqlx", "sqlx"),
+            (
+                "crates/demo/Cargo.toml",
+                "[target.'cfg(unix)'.dev-dependencies]",
+                "neha-host",
+                "postgres",
+            ),
+        ], findings
+
+
+def test_exempts_normal_and_non_postgres_dev_dependencies() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write(
+            root,
+            "crates/demo/Cargo.toml",
+            """
+            [package]
+            name = "demo"
+            version = "0.0.0"
+
+            [dependencies]
+            sqlx = { version = "0.9", features = ["postgres"] }
+            neha-host = { path = "../neha-host", features = ["postgres"] }
+
+            [dev-dependencies]
+            neha-gateway = { path = "../neha-gateway", features = ["test-support"] }
+            serde = { version = "1", features = ["derive"] }
+
+            [target.'cfg(unix)'.dependencies]
+            sqlx = { version = "0.9", features = ["postgres"] }
+
+            [target.'cfg(unix)'.dev-dependencies]
+            x11rb = "0.13"
+            """,
+        )
+        assert check_test_hygiene.find_dev_dependency_leaks(root) == []
+        assert check_test_hygiene.check_dev_dependency_leaks(root) == []
+
+
+def test_dev_sqlx_allowlist_matches_and_rejects_stale_entries() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write(
+            root,
+            "crates/neha-app/Cargo.toml",
+            """
+            [package]
+            name = "neha-app"
+            version = "0.0.0"
+
+            [dev-dependencies]
+            sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
+            """,
+        )
+        write(
+            root,
+            "crates/demo/Cargo.toml",
+            """
+            [package]
+            name = "demo"
+            version = "0.0.0"
+
+            [dev-dependencies]
+            sqlx = { workspace = true, features = ["sqlite"] }
+            """,
+        )
+        allow = frozenset({("crates/neha-app/Cargo.toml", "sqlx")})
+        problems = check_test_hygiene.check_dev_dependency_leaks(root, allow)
+        assert len(problems) == 1, problems
+        assert "crates/demo/Cargo.toml" in problems[0]
+
+        stale = allow | {("crates/neha-app/Cargo.toml", "removed_sqlx")}
+        problems = check_test_hygiene.check_dev_dependency_leaks(root, stale)
+        joined = "\n".join(problems)
+        assert len(problems) == 2, problems
+        assert "stale DEV_DEP_SQLX_ALLOWLIST entry" in joined, joined
+        assert "removed_sqlx" in joined, joined
+
+        write(
+            root,
+            "crates/neha-app/Cargo.toml",
+            """
+            [package]
+            name = "neha-app"
+            version = "0.0.0"
+
+            [dev-dependencies]
+            sqlx = { workspace = true, features = ["runtime-tokio", "postgres"] }
+            """,
+        )
+        problems = check_test_hygiene.check_dev_dependency_leaks(root, allow)
+        joined = "\n".join(problems)
+        assert "enables the `postgres` feature" in joined, joined
+        assert len(problems) == 2, problems
+
+
 def main() -> int:
     tests = (
         test_detects_unkeyed_mutable_test_statics,
@@ -543,6 +681,9 @@ def main() -> int:
         test_shrinking_allowlists_pass_matching_and_reject_stale_entries,
         test_detects_dropped_watch_sends_and_exempts_safe_uses,
         test_detects_raw_advisory_lock_literals_and_exempts_registry_and_comments,
+        test_detects_dev_dependency_postgres_and_sqlx_leaks,
+        test_exempts_normal_and_non_postgres_dev_dependencies,
+        test_dev_sqlx_allowlist_matches_and_rejects_stale_entries,
         test_cli_entry_passes_on_clean_repo_and_fails_on_violation,
     )
     for test in tests:

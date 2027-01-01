@@ -342,7 +342,8 @@ check-arch-tests:
 
 # Enforce Rust test-hygiene and watch-channel invariants: no new unkeyed
 # mutable global test statics, production test-cfg timing/durability/security
-# splits, or `.send(...)` on dropped-receiver `watch::channel` senders.
+# splits, `.send(...)` on dropped-receiver `watch::channel` senders, raw
+# advisory lock literals, or PostgreSQL/SQLx `[dev-dependencies]`.
 [group('check')]
 check-test-hygiene: check-test-hygiene-tests
     PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_test_hygiene.py
