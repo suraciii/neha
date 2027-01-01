@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Card, FileSummary } from "@/shared/api";
@@ -393,6 +393,7 @@ describe("ViewCard images", () => {
       `/api/files/${FIRST_IMAGE}?inline=1`,
     );
     expect(dialog.querySelector(".file-lightbox__counter")?.textContent).toBe("1 of 2");
+    expect(within(dialog).getByText("Before ordering")).toBeTruthy();
 
     await fireEvent.click(screen.getByRole("button", { name: "Close image" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

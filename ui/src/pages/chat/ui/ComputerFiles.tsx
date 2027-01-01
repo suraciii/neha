@@ -4,7 +4,7 @@
 // so the heading names them honestly. A missing or empty index is an empty
 // list, not an error.
 import { createMemo, For, Show } from "solid-js";
-import { FileCard } from "@/entities/file";
+import { FileCard, type FileLightboxImage, isSafeRasterImage } from "@/entities/file";
 import type { FileSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import "./ComputerFiles.css";
@@ -32,6 +32,10 @@ export function computerFileRows(
 
 export default function ComputerFiles(props: { files?: Record<string, FileSummary> | null }) {
   const rows = createMemo(() => computerFileRows(props.files));
+  const gallery = (): FileLightboxImage[] =>
+    rows()
+      .filter((row) => row.file !== null && isSafeRasterImage(row.file.media_type))
+      .map((row) => ({ id: row.id, name: row.file?.name ?? row.id }));
   return (
     <div class="computer-files">
       <header class="computer-files__head">
@@ -47,7 +51,9 @@ export default function ComputerFiles(props: { files?: Record<string, FileSummar
         }
       >
         <div class="computer-files__list">
-          <For each={rows()}>{(row) => <FileCard id={row.id} file={row.file} />}</For>
+          <For each={rows()}>
+            {(row) => <FileCard id={row.id} file={row.file} images={gallery()} />}
+          </For>
         </div>
       </Show>
     </div>

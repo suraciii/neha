@@ -143,7 +143,7 @@ describe("ordinary document classification and message segmentation", () => {
     expect(isOrdinaryDocumentMediaType("application/octet-stream")).toBe(false);
   });
 
-  it("segments consecutive images and documents, and keeps audio, unknown, missing, and failed images alone", () => {
+  it("segments consecutive images and documents, and keeps audio, unknown, and missing Files alone", () => {
     const files = records(
       pdf("d1", "a.pdf"),
       pdf("d2", "b.pdf"),
@@ -159,7 +159,7 @@ describe("ordinary document classification and message segmentation", () => {
       fileOf("h1", "page.html", "text/html"),
     );
     const ids = ["d1", "d2", "i1", "i2", "a1", "w1", "d3", "h1", "missing"];
-    const segments = segmentMessageFiles(ids, files, { i2: true });
+    const segments = segmentMessageFiles(ids, files);
     expect(
       segments.map((segment) =>
         segment.kind === "images" || segment.kind === "documents"
@@ -168,8 +168,7 @@ describe("ordinary document classification and message segmentation", () => {
       ),
     ).toEqual([
       ["documents", ["d1", "d2"]],
-      ["images", ["i1"]],
-      ["other", "i2"],
+      ["images", ["i1", "i2"]],
       ["audio", "a1"],
       ["documents", ["w1", "d3"]],
       ["other", "h1"],

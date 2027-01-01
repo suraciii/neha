@@ -17,6 +17,7 @@ import {
   Switch,
   untrack,
 } from "solid-js";
+import { createDiagramLightbox } from "@/entities/file";
 import { type Commands, ProtocolError } from "@/shared/api";
 import { type Locale, locale, t } from "@/shared/i18n";
 import {
@@ -529,6 +530,7 @@ function ConversationTurn(props: {
   conversationRunning: boolean;
 }) {
   const promptId = createUniqueId();
+  const diagramLightbox = createDiagramLightbox();
   const [expanded, setExpanded] = createSignal(false);
   // A refresh replaces the turn value in place, keeping this slot and the
   // reader's fold. When a trimmed history shifts a different process session
@@ -646,7 +648,7 @@ function ConversationTurn(props: {
               <p class="coding-conv__stamp">{replyStamp()}</p>
             </Show>
             <div class="coding-conv__reply-markdown">
-              <Markdown text={reply} headingBase={3} />
+              <Markdown text={reply} headingBase={3} onExpandDiagram={diagramLightbox.open} />
             </div>
           </div>
         )}
@@ -665,6 +667,7 @@ function ConversationTurn(props: {
           </p>
         )}
       </Show>
+      {diagramLightbox.host()}
     </div>
   );
 }

@@ -317,6 +317,7 @@ const core: Record<CoreKey, string> = {
   "chat.markdown.copyCode": "复制代码",
   "chat.markdown.copyFailed": "代码复制失败，请手动选择复制。",
   "chat.markdown.diagram": "示意图",
+  "chat.markdown.expandDiagram": "放大查看图表",
   "chat.markdown.image": "图片未显示",
   "chat.markdown.showSource": "查看源码",
   "chat.markdown.showVisual": "查看图形",

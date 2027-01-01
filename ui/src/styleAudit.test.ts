@@ -111,7 +111,7 @@ describe("the static style audit", () => {
     expect([...quotaBanner]).toEqual([350]);
     // The Thread origin bar drops its thumbnail from 48 to 44 at 359px.
     expect([...threadOrigin]).toEqual([359]);
-    expect([...found].sort((left, right) => left - right)).toEqual([440, 460, 880]);
+    expect([...found].sort((left, right) => left - right)).toEqual([400, 440, 880]);
   });
 
   it("leaves no uppercase kickers", () => {

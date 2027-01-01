@@ -59,18 +59,20 @@ const entries = {
   console: entryCatalogs("console.tsx"),
   spaces: entryCatalogs("spaces.tsx"),
   desktop: entryCatalogs("desktop.tsx"),
+  companionBar: entryCatalogs("companion-bar.tsx"),
 } as const;
 
 type EntryName = keyof typeof entries;
 
 // Every production source belongs to the entry that ships and loads it. The
 // main entry owns the app, shared layers, entities, widgets, and every page
-// except the three separate entries: the Console (its own copy and no app
-// catalog), the Spaces picker, and the desktop launcher.
+// except the separate entries: the Console (its own copy and no app catalog),
+// the Spaces picker, the desktop launcher, and the core-only Companion Bar.
 function entryFor(rel: string): EntryName | null {
   if (rel.startsWith("pages/console/")) return "console";
   if (rel.startsWith("pages/spaces/")) return "spaces";
   if (rel.startsWith("pages/desktop-launcher/")) return "desktop";
+  if (rel.startsWith("pages/companion-bar/")) return "companionBar";
   if (
     rel.startsWith("pages/") ||
     rel.startsWith("widgets/") ||
@@ -303,6 +305,7 @@ describe("catalog ownership", () => {
     expect(entries.desktop).toContain("core");
     expect(entries.desktop).not.toContain("app");
     expect(entries.desktop).not.toContain("console");
+    expect(entries.companionBar).toEqual(["core"]);
   });
 
   it("assigns every production source to one entry", () => {
@@ -402,11 +405,17 @@ describe("catalog ownership", () => {
     const nonAppSources = [
       ...scanned.filter(({ rel }) => {
         const entry = entryFor(rel);
-        return entry === "console" || entry === "spaces" || entry === "desktop";
+        return (
+          entry === "console" ||
+          entry === "spaces" ||
+          entry === "desktop" ||
+          entry === "companionBar"
+        );
       }),
       { rel: "app/console.tsx" },
       { rel: "app/spaces.tsx" },
       { rel: "app/desktop.tsx" },
+      { rel: "app/companion-bar.tsx" },
     ];
     const leaks: string[] = [];
     for (const { rel } of nonAppSources) {

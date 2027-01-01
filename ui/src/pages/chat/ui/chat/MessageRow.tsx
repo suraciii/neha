@@ -1,6 +1,7 @@
 import type { Accessor } from "solid-js";
 import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
+import { createDiagramLightbox } from "@/entities/file";
 import { canReadRun } from "@/pages/chat/model/runAccess";
 import type { QuestionView } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
@@ -115,6 +116,7 @@ export default function MessageRow(props: {
   const row = props.row;
   const index = props.index;
   const message = row.message;
+  const diagramLightbox = createDiagramLightbox();
   const position = () => rowPositions().get(message.id) ?? -1;
   // The row directly above this visible one: a hidden terminal
   // Skill save row is not drawn, so the day/time grouping and
@@ -887,7 +889,7 @@ export default function MessageRow(props: {
                         </Show>
                       }
                     >
-                      <Markdown text={shownText()} />
+                      <Markdown text={shownText()} onExpandDiagram={diagramLightbox.open} />
                     </Show>
                     {/* A Message sent with text and Files is one
                                   bubble: the Files follow the prose inside it
@@ -1234,6 +1236,7 @@ export default function MessageRow(props: {
           <CompactionMarker summary={message.compacted_summary ?? null} />
         </Show>
       </div>
+      {diagramLightbox.host()}
     </>
   );
 }

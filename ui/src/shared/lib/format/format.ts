@@ -327,3 +327,16 @@ export function byteSize(bytes: number): string {
   }
   return `${rounded.toFixed(1).replace(/\.0$/, "")} ${units[index]}`;
 }
+
+// A human-readable decimal SI size: 20 B, 1.5 KB, 100 MB, 1.5 GB.
+export function formatBytes(size: number): string {
+  if (size < 1000) return `${size} B`;
+  const units = ["KB", "MB", "GB"];
+  let value = size / 1000;
+  let unit = 0;
+  while (value >= 1000 && unit < units.length - 1) {
+    value /= 1000;
+    unit += 1;
+  }
+  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+}

@@ -1,6 +1,12 @@
 import type { Accessor, Setter } from "solid-js";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import { FileCard, FileLightbox, type FileLightboxImage, fileThumbUrl } from "@/entities/file";
+import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import {
+  FileCard,
+  FileLightbox,
+  type FileLightboxImage,
+  fileDownloadUrl,
+  fileThumbUrl,
+} from "@/entities/file";
 import type { FileSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
@@ -9,7 +15,7 @@ import {
   type MessageDocumentGroup,
   sharedTitle,
 } from "@/shared/lib/chat";
-import type { AudioPlaybackController } from "@/shared/lib/interaction";
+import { type AudioPlaybackController, useReducedMotion } from "@/shared/lib/interaction";
 import Icon from "@/shared/ui/Icon";
 import AudioPlayer from "./AudioPlayer";
 import {
@@ -24,9 +30,8 @@ import "./MessageFiles.css";
 interface MessageFilesProps {
   ids: string[];
   files: Record<string, FileSummary>;
-  // The single-Chat reading enhancements (foldable image groups and document
-  // lists). Group Chats, Threads, and TaskThreads leave this off and keep the
-  // original rendering.
+  // The single-Chat document-list grouping. Image groups follow the same
+  // unified rules in every surface (see the component comment below).
   enhanced?: boolean;
   // Message and Conversation identity: keeps group open/closed state stable by
   // identity rather than by position or count.
@@ -73,9 +78,25 @@ type SingleBlockModel = {
 
 type FileBlock = ImageBlockModel | DocumentBlockModel | SingleBlockModel;
 
+type ImageShape = "unknown" | "normal" | "tall" | "wide";
+type FoldTier = 3 | 4 | 5;
+
 function imageGroupLayout(count: number): "single" | "two" | "three" {
   if (count <= 1) return "single";
   return count <= 4 ? "two" : "three";
+}
+
+function foldTier(count: number): FoldTier {
+  return Math.min(Math.max(count, 3), 5) as FoldTier;
+}
+
+// Paint order for the v4 micro-fan: rear exposures first, outer to inner,
+// then the upright 0° cover last so DOM order keeps it on top without a
+// stacking tier. Angles are listed by source-image order in the visual spec.
+function foldAngles(tier: FoldTier): number[] {
+  if (tier === 3) return [0, -6, 6];
+  if (tier === 4) return [0, -3.5, 7, -7];
+  return [0, -4, 4, -8, 8];
 }
 
 function sameEntryList(left: readonly FileEntry[], right: readonly FileEntry[]): boolean {
@@ -86,8 +107,9 @@ function sameIdList(left: readonly string[], right: readonly string[]): boolean 
   return left.length === right.length && left.every((id, index) => id === right[index]);
 }
 
-function imageSrc(id: string): string {
-  return fileThumbUrl(id, "md");
+function imageSrc(id: string, retrySeed = 0): string {
+  const base = fileThumbUrl(id, "md");
+  return retrySeed > 0 ? `${base}&retry=${retrySeed}` : base;
 }
 
 function localDocumentGroup(
@@ -126,120 +148,275 @@ function ImageGroup(props: {
   chatId: string;
   messageId: string;
   pointerReturnId: () => string | null;
+  failed: () => Readonly<Record<string, boolean>>;
+  retrySeeds: () => Readonly<Record<string, number>>;
+  imageShape: (id: string) => ImageShape;
   onTriggerBlur: (id: string) => void;
   onTriggerKey: (id: string) => void;
   onOpen: (event: MouseEvent, id: string) => void;
-  onError: (id: string) => void;
+  onImageError: (id: string) => void;
+  onImageLoad: (id: string, image: HTMLImageElement) => void;
+  onRetry: (id: string) => void;
   registerTrigger: (id: string, element: HTMLButtonElement) => void;
   registerRow: (id: string, element: HTMLElement) => void;
 }) {
   const entries = () => props.block.entries();
   const count = () => entries().length;
+  const layout = () => imageGroupLayout(count());
   const foldKey = () => imageGroupKey(props.chatId, props.messageId, entries()[0]?.id ?? "");
-  const foldable = () => count() > 1;
+  const foldable = () => count() >= 3;
   const open = () => props.fold.isOpen(foldKey(), foldable());
+  const printsId = createUniqueId();
+  const reduced = useReducedMotion();
+  let foldEl: HTMLDivElement | undefined;
+  let toggleButton: HTMLButtonElement | undefined;
   const displayName = (entry: FileEntry) => entry.file?.name ?? t("chat.files.unknown");
-  const toggle = () => props.fold.toggle(foldKey(), true);
+  const firstEntry = () => entries()[0]!;
+  const failed = (id: string) => props.failed()[id] === true;
+  const retrySeed = (id: string) => props.retrySeeds()[id] ?? 0;
+  const shape = () => (layout() === "single" ? props.imageShape(firstEntry().id) : "normal");
+
+  const foldLeaves = createMemo(() => {
+    const list = entries();
+    if (list.length < 3) return [];
+    const tier = foldTier(list.length);
+    return foldAngles(tier)
+      .map((angle, index) => ({
+        entry: list[index]!,
+        angle,
+        layer: tier - index,
+        cover: index === 0,
+      }))
+      .sort((left, right) => left.layer - right.layer);
+  });
+
+  function toggleGroup() {
+    const nextOpen = !open();
+    const before = foldEl?.getBoundingClientRect().height ?? 0;
+    props.fold.toggle(foldKey(), true);
+    if (toggleButton?.isConnected && document.activeElement !== toggleButton) {
+      toggleButton.focus({ preventScroll: true });
+    }
+    if (reduced() || typeof foldEl?.animate !== "function" || before <= 0) return;
+    queueMicrotask(() => {
+      if (!foldEl?.isConnected) return;
+      const after = foldEl.getBoundingClientRect().height;
+      if (Math.abs(after - before) < 0.5) return;
+      foldEl.animate(
+        [
+          { height: `${before}px`, overflow: "clip" },
+          { height: `${after}px`, overflow: "clip" },
+        ],
+        { duration: 200, easing: "cubic-bezier(0.2, 0.7, 0.3, 1)" },
+      );
+      const face = foldEl.querySelector<HTMLElement>(
+        nextOpen ? ".message-images__prints" : ".message-images__stack",
+      );
+      face?.animate(
+        [
+          { opacity: 0.68, transform: "scale(0.96)" },
+          { opacity: 1, transform: "none" },
+        ],
+        { duration: 180, easing: "cubic-bezier(0.2, 0.7, 0.3, 1)" },
+      );
+    });
+  }
+
+  const failureBox = (entry: FileEntry) => (
+    <span class="message-images__failure" role="status" data-image-failure="">
+      <Icon name="image" size="sm" class="message-images__failure-icon" />
+      <span class="message-images__failure-text" data-image-failure-text="">
+        {t("chat.images.failed")}
+      </span>
+      <span class="message-images__failure-actions">
+        <button
+          type="button"
+          class="message-images__retry"
+          data-image-retry=""
+          onClick={() => props.onRetry(entry.id)}
+        >
+          {t("chat.file.retry")}
+        </button>
+        <a
+          class="message-images__download"
+          data-image-download=""
+          href={fileDownloadUrl(entry.id)}
+          download={displayName(entry)}
+          aria-label={t("chat.file.download", { name: displayName(entry) })}
+        >
+          <Icon name="download" size="sm" />
+        </a>
+      </span>
+    </span>
+  );
 
   return (
     <div
       class="message-images"
       data-enhanced="true"
-      data-layout={imageGroupLayout(count())}
+      data-layout={layout()}
       data-open={open() ? "true" : "false"}
       data-fold-key={foldKey()}
       data-foldable={foldable() ? "true" : "false"}
+      data-fold-tier={foldable() ? String(foldTier(count())) : undefined}
+      data-image-shape={layout() === "single" ? shape() : undefined}
     >
-      <Show when={foldable()}>
-        <button
-          class="message-images__stack"
-          type="button"
-          data-stack={count() === 2 ? "two" : "three"}
-          aria-label={
-            count() === 2
-              ? t("chat.images.compareStack")
-              : t("chat.images.expand", { count: count() })
-          }
-          onClick={toggle}
-        >
-          <For each={entries().slice(0, count() === 2 ? 2 : 3)}>
-            {(entry) => (
-              <img
-                class="message-images__stack-img"
-                src={imageSrc(entry.id)}
-                alt=""
-                aria-hidden="true"
-                loading="lazy"
-                decoding="async"
-                onError={() => props.onError(entry.id)}
-              />
+      <div class="message-images__fold" ref={foldEl} data-image-fold="">
+        <Show when={foldable()}>
+          <button
+            class="message-images__stack"
+            type="button"
+            data-image-stack=""
+            aria-label={t("chat.file.viewIndexed", {
+              index: 1,
+              count: count(),
+              name: displayName(firstEntry()),
+            })}
+            data-pointer-return={props.pointerReturnId() === firstEntry().id ? "true" : undefined}
+            onBlur={() => props.onTriggerBlur(firstEntry().id)}
+            onKeyDown={() => props.onTriggerKey(firstEntry().id)}
+            onClick={(event) => props.onOpen(event, firstEntry().id)}
+          >
+            <For each={foldLeaves()}>
+              {(leaf) => (
+                <span
+                  class={`message-images__stack-leaf${
+                    leaf.cover ? " message-images__stack-leaf--cover" : ""
+                  }`}
+                  data-image-leaf=""
+                  data-cover={leaf.cover ? "true" : undefined}
+                  style={{ "--fold-tilt": `${leaf.angle}deg` }}
+                >
+                  <Show
+                    when={!failed(leaf.entry.id)}
+                    fallback={
+                      <span
+                        class="message-images__stack-placeholder"
+                        aria-hidden="true"
+                        data-image-placeholder=""
+                      >
+                        <Icon name="image" size="sm" />
+                      </span>
+                    }
+                  >
+                    <img
+                      class="message-images__stack-img"
+                      data-image-thumb=""
+                      src={imageSrc(leaf.entry.id, retrySeed(leaf.entry.id))}
+                      alt=""
+                      aria-hidden="true"
+                      loading="lazy"
+                      decoding="async"
+                      onLoad={(event) => props.onImageLoad(leaf.entry.id, event.currentTarget)}
+                      onError={() => props.onImageError(leaf.entry.id)}
+                    />
+                  </Show>
+                  <Show when={leaf.cover}>
+                    <span class="message-images__stack-count" data-image-count="">
+                      {t("chat.images.stackCount", { count: count() })}
+                    </span>
+                  </Show>
+                </span>
+              )}
+            </For>
+          </button>
+        </Show>
+        <div class="message-images__prints" id={printsId} data-image-grid="">
+          <For each={entries()}>
+            {(entry, index) => (
+              <Show when={count() <= 9 || index() < 9}>
+                <Show
+                  when={!failed(entry.id)}
+                  fallback={
+                    <div
+                      class="message-image message-image--failed"
+                      data-image-failed="true"
+                      data-file={entry.id}
+                      data-source-message={props.messageId}
+                      ref={(element) => {
+                        props.registerRow(entry.id, element);
+                      }}
+                    >
+                      {failureBox(entry)}
+                    </div>
+                  }
+                >
+                  <button
+                    class="message-image"
+                    type="button"
+                    data-file={entry.id}
+                    data-source-message={props.messageId}
+                    ref={(element) => {
+                      props.registerTrigger(entry.id, element);
+                      props.registerRow(entry.id, element);
+                    }}
+                    aria-label={
+                      count() === 1
+                        ? t("chat.file.view", { name: displayName(entry) })
+                        : t("chat.file.viewIndexed", {
+                            name: displayName(entry),
+                            index: index() + 1,
+                            count: count(),
+                          })
+                    }
+                    data-pointer-return={props.pointerReturnId() === entry.id ? "true" : undefined}
+                    onBlur={() => props.onTriggerBlur(entry.id)}
+                    onKeyDown={() => props.onTriggerKey(entry.id)}
+                    onClick={(event) => props.onOpen(event, entry.id)}
+                  >
+                    <img
+                      class="message-image__img"
+                      data-image-thumb=""
+                      src={imageSrc(entry.id, retrySeed(entry.id))}
+                      alt={displayName(entry)}
+                      loading="lazy"
+                      decoding="async"
+                      onLoad={(event) => props.onImageLoad(entry.id, event.currentTarget)}
+                      onError={() => props.onImageError(entry.id)}
+                    />
+                    <Show when={count() > 9 && index() === 8}>
+                      <span class="message-images__more" aria-hidden="true" data-image-more="">
+                        {`+${count() - 9}`}
+                      </span>
+                    </Show>
+                    <Show when={layout() === "single" && shape() === "tall"}>
+                      <span class="message-images__long-badge" data-image-long-badge="">
+                        {t("chat.images.longBadge")}
+                      </span>
+                    </Show>
+                  </button>
+                </Show>
+              </Show>
             )}
           </For>
-        </button>
-      </Show>
-      <div class="message-images__prints">
-        <For each={entries()}>
-          {(entry, index) => (
-            <button
-              class="message-image"
-              type="button"
-              data-file={entry.id}
-              data-source-message={props.messageId}
-              ref={(element) => {
-                props.registerTrigger(entry.id, element);
-                props.registerRow(entry.id, element);
-              }}
-              aria-label={
-                count() === 1
-                  ? t("chat.file.view", { name: displayName(entry) })
-                  : t("chat.file.viewIndexed", {
-                      name: displayName(entry),
-                      index: index() + 1,
-                      count: count(),
-                    })
-              }
-              data-pointer-return={props.pointerReturnId() === entry.id ? "true" : undefined}
-              onBlur={() => props.onTriggerBlur(entry.id)}
-              onKeyDown={() => props.onTriggerKey(entry.id)}
-              onClick={(event) => props.onOpen(event, entry.id)}
-            >
-              <img
-                class="message-image__img"
-                src={imageSrc(entry.id)}
-                alt={displayName(entry)}
-                loading="lazy"
-                decoding="async"
-                onError={() => props.onError(entry.id)}
-              />
-            </button>
-          )}
-        </For>
-      </div>
-      <Show when={foldable()}>
-        <button
-          class="message-images__toggle"
-          type="button"
-          aria-expanded={open() ? "true" : "false"}
-          onClick={toggle}
-        >
-          <Show
-            when={open()}
-            fallback={
-              <>
-                <Icon name={count() === 2 ? "columns" : "layers"} size="sm" />
-                <span>
-                  {count() === 2
-                    ? t("chat.images.compare")
-                    : t("chat.images.viewAll", { count: count() })}
-                </span>
-              </>
-            }
+        </div>
+        <Show when={foldable()}>
+          <button
+            ref={(element) => {
+              toggleButton = element;
+            }}
+            class="message-images__toggle"
+            type="button"
+            data-image-toggle=""
+            aria-expanded={open() ? "true" : "false"}
+            aria-controls={printsId}
+            onClick={toggleGroup}
           >
-            <Icon name="collapse" size="sm" />
-            <span>{t("chat.images.collapse")}</span>
-          </Show>
-        </button>
-      </Show>
+            <Show
+              when={open()}
+              fallback={
+                <>
+                  <Icon name="layers" size="sm" />
+                  <span>{t("chat.images.expandAll", { count: count() })}</span>
+                </>
+              }
+            >
+              <Icon name="collapse" size="sm" />
+              <span>{t("chat.images.collapse")}</span>
+            </Show>
+          </button>
+        </Show>
+      </div>
     </div>
   );
 }
@@ -422,16 +599,17 @@ function DocumentSheet(props: {
   );
 }
 
-// A Message's Files in their recorded order. Without `enhanced`, this keeps
-// the original group-Chat and TaskThread rendering exactly: one natural image,
-// 2–4 in two grid columns, 5–10 in three; audio plays inline; PDFs open the
-// isolated reader; other types keep the download card. With `enhanced`, the
-// single Chat folds image groups by their own content width and groups
-// consecutive ordinary documents into one paper list with a foldable header.
+// A Message's Files in their recorded order. Image groups follow the same
+// rules in every surface (one-to-one, Group, Thread, and TaskThread): one
+// natural image, two in a square grid, three to ten in the unified grid that
+// folds into the v4 micro-fan under a narrow image container. `enhanced`
+// keeps its original document-list role for the single Chat only; audio,
+// PDFs, and other Files keep their existing presentations.
 export default function MessageFiles(props: MessageFilesProps) {
   const [failedImages, setFailedImages] = createSignal<Record<string, boolean>>({});
-  const [imageOrientations, setImageOrientations] = createSignal<
-    Record<string, "portrait" | "landscape">
+  const [retrySeeds, setRetrySeeds] = createSignal<Record<string, number>>({});
+  const [imageSizes, setImageSizes] = createSignal<
+    Record<string, { width: number; height: number }>
   >({});
   const [pointerReturnId, setPointerReturnId] = createSignal<string | null>(null);
   const [lightbox, setLightbox] = createSignal<{
@@ -445,23 +623,20 @@ export default function MessageFiles(props: MessageFilesProps) {
   const rowRefs = new Map<string, HTMLElement>();
   let entryCache = new Map<string, FileEntry>();
   let blockCache = new Map<string, FileBlock>();
+  let lastOpener: HTMLElement | undefined;
 
   const entries = createMemo<FileEntry[]>(() => {
-    const failed = failedImages();
+    const files = props.files;
     const next = new Map<string, FileEntry>();
     const list: FileEntry[] = [];
     for (const id of props.ids) {
-      const file = props.files[id] ?? null;
-      const failedImage = failed[id] === true;
-      const kind = messageFileKind(file, failedImage);
+      const file = files[id] ?? null;
+      const kind = messageFileKind(file);
       const previous = entryCache.get(id);
       const entry =
-        previous &&
-        previous.file === file &&
-        previous.kind === kind &&
-        previous.failedImage === failedImage
+        previous && previous.file === file && previous.kind === kind
           ? previous
-          : { id, file, kind, failedImage };
+          : { id, file, kind };
       next.set(id, entry);
       list.push(entry);
     }
@@ -471,32 +646,25 @@ export default function MessageFiles(props: MessageFilesProps) {
 
   const imageEntries = createMemo(() => entries().filter((entry) => entry.kind === "image"));
 
-  // The original grouping: consecutive images share one grid; everything else
-  // stands alone.
-  const defaultGroups = createMemo(() => {
-    const result: Array<
-      { kind: "images"; entries: FileEntry[] } | { kind: "single"; entry: FileEntry }
-    > = [];
-    for (const entry of entries()) {
-      if (entry.kind !== "image") {
-        result.push({ kind: "single", entry });
-        continue;
-      }
-      const last = result[result.length - 1];
-      if (last?.kind === "images") last.entries.push(entry);
-      else result.push({ kind: "images", entries: [entry] });
-    }
-    return result;
-  });
-
-  const enhancedBlocks = createMemo<FileBlock[]>(() => {
-    if (props.enhanced !== true) return [];
+  const blocks = createMemo<FileBlock[]>(() => {
     const segments = segmentEntries(entries());
     const descriptors = props.documentGroups ?? [];
     const messageId = props.messageId ?? "";
     const chatId = props.chatId ?? "";
     const nextCache = new Map<string, FileBlock>();
     const blocks: FileBlock[] = [];
+    const pushSingle = (entry: FileEntry) => {
+      const key = `single:${entry.id}:${entry.kind}`;
+      let block = blockCache.get(key);
+      if (!block || block.kind !== "single") {
+        const [entrySignal, setEntry] = createSignal(entry, { ownedWrite: true });
+        block = { kind: "single", key, entry: entrySignal, setEntry };
+      } else if (block.entry() !== entry) {
+        block.setEntry(entry);
+      }
+      nextCache.set(key, block);
+      blocks.push(block);
+    };
     for (const segment of segments) {
       if (segment.kind === "images") {
         const key = `images:${chatId}:${messageId}:${segment.entries[0]?.id ?? ""}`;
@@ -511,7 +679,7 @@ export default function MessageFiles(props: MessageFilesProps) {
         blocks.push(block);
         continue;
       }
-      if (segment.kind === "documents") {
+      if (segment.kind === "documents" && props.enhanced === true) {
         const segmentIds = segment.entries.map((entry) => entry.id);
         const external = descriptors.find((group) =>
           group.parts.some(
@@ -538,32 +706,46 @@ export default function MessageFiles(props: MessageFilesProps) {
         blocks.push(block);
         continue;
       }
-      const entry = segment.entry;
-      const key = `single:${entry.id}:${entry.kind}`;
-      let block = blockCache.get(key);
-      if (!block || block.kind !== "single") {
-        const [entrySignal, setEntry] = createSignal(entry, { ownedWrite: true });
-        block = { kind: "single", key, entry: entrySignal, setEntry };
-      } else if (block.entry() !== entry) {
-        block.setEntry(entry);
+      if (segment.kind === "documents") {
+        for (const entry of segment.entries) pushSingle(entry);
+        continue;
       }
-      nextCache.set(key, block);
-      blocks.push(block);
+      pushSingle(segment.entry);
     }
     blockCache = nextCache;
     return blocks;
   });
 
-  function markFailed(id: string) {
-    setFailedImages((current) => ({ ...current, [id]: true }));
+  function markImageFailed(id: string) {
+    setFailedImages((current) => (current[id] === true ? current : { ...current, [id]: true }));
+  }
+
+  function retryImage(id: string) {
+    setFailedImages((current) => {
+      if (current[id] !== true) return current;
+      const { [id]: _removed, ...rest } = current;
+      return rest;
+    });
+    setRetrySeeds((current) => ({ ...current, [id]: (current[id] ?? 0) + 1 }));
   }
 
   function noteImageSize(id: string, image: HTMLImageElement) {
-    const orientation: "portrait" | "landscape" =
-      image.naturalWidth > image.naturalHeight ? "landscape" : "portrait";
-    setImageOrientations((current) =>
-      current[id] === orientation ? current : { ...current, [id]: orientation },
-    );
+    const width = image.naturalWidth;
+    const height = image.naturalHeight;
+    if (width <= 0 || height <= 0) return;
+    setImageSizes((current) => {
+      const previous = current[id];
+      if (previous?.width === width && previous.height === height) return current;
+      return { ...current, [id]: { width, height } };
+    });
+  }
+
+  function imageShape(id: string): ImageShape {
+    const size = imageSizes()[id];
+    if (!size) return "unknown";
+    if (size.height / size.width > 2.6) return "tall";
+    if (size.width / size.height > 3.0) return "wide";
+    return "normal";
   }
 
   function registerTrigger(id: string, element: HTMLButtonElement) {
@@ -575,23 +757,26 @@ export default function MessageFiles(props: MessageFilesProps) {
   }
 
   function focusTargetFor(id: string): HTMLElement | undefined {
-    const trigger = triggers.get(id);
-    if (trigger?.isConnected && trigger.closest("[hidden]") === null) return trigger;
+    if (lastOpener?.isConnected) return lastOpener;
     const row = rowRefs.get(id);
-    if (row?.isConnected && row.closest("[hidden]") === null) {
+    if (row?.isConnected) {
       if (row.matches("button:not([disabled]), a[href]")) return row;
       const control = row.querySelector<HTMLElement>(
         'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
       );
-      if (control && control.closest("[hidden]") === null) return control;
+      if (control) return control;
       return row;
     }
+    const trigger = triggers.get(id);
+    if (trigger?.isConnected) return trigger;
     return undefined;
   }
 
   function openImage(event: MouseEvent, id: string) {
-    const trigger = triggers.get(id);
+    const current = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined;
+    const trigger = current ?? triggers.get(id);
     trigger?.focus();
+    lastOpener = trigger;
     setPointerReturnId(event.detail > 0 ? id : null);
     // Snapshot the set at open time: a thumbnail that fails while the viewer
     // is open must not reshuffle the viewer onto the first image.
@@ -618,146 +803,80 @@ export default function MessageFiles(props: MessageFilesProps) {
     if (pointerReturnId() === id) setPointerReturnId(null);
   }
 
-  const defaultView = () => (
-    <For each={defaultGroups()}>
-      {(group) => (
-        <Show
-          when={group.kind === "images"}
-          fallback={
-            <Show when={group.kind === "single" ? group.entry : null}>
-              {(entry) => (
-                <Show
-                  when={entry().kind === "audio"}
-                  fallback={
-                    <FileCard id={entry().id} file={entry().file} preview={!entry().failedImage} />
-                  }
-                >
-                  <AudioPlayer id={entry().id} file={entry().file} />
-                </Show>
-              )}
-            </Show>
-          }
-        >
-          <div
-            class="message-images"
-            data-layout={imageGroupLayout(group.kind === "images" ? group.entries.length : 0)}
-            data-image-orientation={
-              group.kind === "images" && group.entries.length === 1
-                ? (imageOrientations()[group.entries[0]?.id ?? ""] ?? "portrait")
-                : undefined
-            }
-          >
-            <For each={group.kind === "images" ? group.entries : []}>
-              {(entry) => (
-                <button
-                  class="message-image"
-                  type="button"
-                  ref={(element) => {
-                    registerTrigger(entry.id, element);
-                  }}
-                  aria-label={t("chat.file.view", {
-                    name: entry.file?.name ?? entry.id,
-                  })}
-                  data-pointer-return={pointerReturnId() === entry.id ? "true" : undefined}
-                  onBlur={() => onTriggerBlur(entry.id)}
-                  onKeyDown={() => onTriggerKey(entry.id)}
-                  onClick={(event) => openImage(event, entry.id)}
-                >
-                  <img
-                    class="message-image__img"
-                    src={imageSrc(entry.id)}
-                    alt={entry.file?.name ?? entry.id}
-                    loading="lazy"
-                    decoding="async"
-                    onLoad={(event) => noteImageSize(entry.id, event.currentTarget)}
-                    onError={() => markFailed(entry.id)}
-                  />
-                </button>
-              )}
-            </For>
-          </div>
-        </Show>
-      )}
-    </For>
-  );
-
-  const enhancedView = () => (
-    <For each={enhancedBlocks()}>
-      {(block) => {
-        if (block.kind === "images") {
-          return (
-            <ImageGroup
-              block={block}
-              fold={fold()}
-              chatId={props.chatId ?? ""}
-              messageId={props.messageId ?? ""}
-              pointerReturnId={() => pointerReturnId()}
-              onTriggerBlur={onTriggerBlur}
-              onTriggerKey={onTriggerKey}
-              onOpen={openImage}
-              onError={markFailed}
-              registerTrigger={registerTrigger}
-              registerRow={registerRow}
-            />
-          );
-        }
-        if (block.kind === "documents") {
-          return <DocumentSheet block={block} fold={fold()} files={() => props.files} />;
-        }
-        const entry = () => block.entry();
-        return (
-          <Show
-            when={entry().kind === "audio"}
-            fallback={
-              <div
-                class="message-file-item"
-                data-file={entry().id}
-                data-source-message={props.messageId ?? ""}
-                ref={(element) => registerRow(entry().id, element)}
-              >
-                <FileCard
-                  id={entry().id}
-                  file={entry().file}
-                  preview={!entry().failedImage}
-                  placeholderName={entry().file === null ? t("chat.files.unknown") : undefined}
-                />
-              </div>
-            }
-          >
-            <div
-              class="message-file-item"
-              data-file={entry().id}
-              data-source-message={props.messageId ?? ""}
-              ref={(element) => registerRow(entry().id, element)}
-            >
-              <AudioPlayer
-                id={entry().id}
-                file={entry().file}
-                chatId={props.chatId}
-                playback={props.playback}
-              />
-            </div>
-          </Show>
-        );
-      }}
-    </For>
-  );
-
-  const hasContent = () =>
-    props.enhanced === true ? enhancedBlocks().length > 0 : props.ids.length > 0;
+  const hasContent = () => blocks().length > 0;
 
   return (
     <Show when={hasContent()}>
       <div class="message-files">
-        <Show when={props.enhanced === true} fallback={defaultView()}>
-          {enhancedView()}
-        </Show>
+        <For each={blocks()}>
+          {(block) => {
+            if (block.kind === "images") {
+              return (
+                <ImageGroup
+                  block={block}
+                  fold={fold()}
+                  chatId={props.chatId ?? ""}
+                  messageId={props.messageId ?? ""}
+                  pointerReturnId={() => pointerReturnId()}
+                  failed={() => failedImages()}
+                  retrySeeds={() => retrySeeds()}
+                  imageShape={imageShape}
+                  onTriggerBlur={onTriggerBlur}
+                  onTriggerKey={onTriggerKey}
+                  onOpen={openImage}
+                  onImageError={markImageFailed}
+                  onImageLoad={noteImageSize}
+                  onRetry={retryImage}
+                  registerTrigger={registerTrigger}
+                  registerRow={registerRow}
+                />
+              );
+            }
+            if (block.kind === "documents") {
+              return <DocumentSheet block={block} fold={fold()} files={() => props.files} />;
+            }
+            const entry = () => block.entry();
+            return (
+              <Show
+                when={entry().kind === "audio"}
+                fallback={
+                  <div
+                    class="message-file-item"
+                    data-file={entry().id}
+                    data-source-message={props.messageId ?? ""}
+                    ref={(element) => registerRow(entry().id, element)}
+                  >
+                    <FileCard
+                      id={entry().id}
+                      file={entry().file}
+                      placeholderName={entry().file === null ? t("chat.files.unknown") : undefined}
+                    />
+                  </div>
+                }
+              >
+                <div
+                  class="message-file-item"
+                  data-file={entry().id}
+                  data-source-message={props.messageId ?? ""}
+                  ref={(element) => registerRow(entry().id, element)}
+                >
+                  <AudioPlayer
+                    id={entry().id}
+                    file={entry().file}
+                    chatId={props.chatId}
+                    playback={props.playback}
+                  />
+                </div>
+              </Show>
+            );
+          }}
+        </For>
         <Show when={lightbox()} keyed>
           {(current) => (
             <FileLightbox
               images={current.images}
               index={current.index}
-              restoreFocus={props.enhanced === true ? () => focusTargetFor(current.id) : undefined}
+              restoreFocus={() => focusTargetFor(current.id)}
               onClose={closeImage}
             />
           )}

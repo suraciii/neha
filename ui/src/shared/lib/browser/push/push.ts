@@ -1,6 +1,9 @@
 import type { PushSubscriptionBody } from "@/shared/api";
 import { api } from "@/shared/http";
+import { isAndroidWebView, isDesktopShell } from "@/shared/lib/domain";
 import { shouldRegisterServiceWorker } from "../pwa/pwa";
+
+export { isAndroidWebView, isDesktopShell } from "@/shared/lib/domain";
 
 // What this client can do with Web Push. A phone that has not installed the
 // web app cannot receive it on iOS, the Electron shell shows native
@@ -71,12 +74,6 @@ export function isStandalone(): boolean {
   return navigatorWithStandalone.standalone === true;
 }
 
-/** Whether this window is the Electron shell rather than a plain browser. */
-export function isDesktopShell(): boolean {
-  if (typeof window === "undefined") return false;
-  return (window as Window & { nehaDesktop?: unknown }).nehaDesktop !== undefined;
-}
-
 /** Whether this is a third-party in-app browser (WeChat, QQ, DingTalk, Feishu, Weibo, Alipay, Line). */
 export function isInAppBrowser(userAgent: string): boolean {
   return IN_APP_BROWSER.test(userAgent);
@@ -89,15 +86,6 @@ export function isInAppBrowser(userAgent: string): boolean {
  */
 export function isAndroidInAppBrowser(userAgent: string): boolean {
   return /Android/i.test(userAgent) && isInAppBrowser(userAgent);
-}
-
-/**
- * Whether this is an Android system WebView, the shell the APK runs the
- * client in. The WebView marks itself with `wv` in the user agent; the Space
- * page gets no native bridge to ask.
- */
-export function isAndroidWebView(userAgent: string): boolean {
-  return /Android/i.test(userAgent) && /(?:^|[;\s])wv[;)]/i.test(userAgent);
 }
 
 /** Classifies what the current browser can offer. */

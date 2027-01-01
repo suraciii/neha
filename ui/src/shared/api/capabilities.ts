@@ -4,8 +4,10 @@
 // Office preview that must fail.
 import { createSignal } from "solid-js";
 import type { SpaceBootstrap, WebhookReachability } from "@/generated/space";
+import { setDocumentPreviewEnabled } from "@/shared/lib/domain";
 
 export type { WebhookReachability } from "@/generated/space";
+export { documentPreviewEnabled } from "@/shared/lib/domain";
 
 // The bootstrap's `document_preview` field, read through an intersection so
 // the client also compiles against a bootstrap type generated before the
@@ -20,15 +22,6 @@ type BootstrapWithDocumentPreview = SpaceBootstrap & { document_preview?: boolea
  */
 export function spaceAllowsDocumentPreview(bootstrap: SpaceBootstrap | null | undefined): boolean {
   return (bootstrap as BootstrapWithDocumentPreview | null | undefined)?.document_preview !== false;
-}
-
-// Allowed until the Space's bootstrap says otherwise: a Space that predates
-// the field never says so.
-const [documentPreview, setDocumentPreview] = createSignal(true);
-
-// Whether this Space converts Office documents for the in-app preview.
-export function documentPreviewEnabled(): boolean {
-  return documentPreview();
 }
 
 /** Where an external service can reach this Space's Webhook ingress. */
@@ -86,7 +79,7 @@ export function webhookCapability(): WebhookCapability {
  * the defaults.
  */
 export function applySpaceBootstrap(bootstrap: SpaceBootstrap | null | undefined): void {
-  setDocumentPreview(spaceAllowsDocumentPreview(bootstrap));
+  setDocumentPreviewEnabled(spaceAllowsDocumentPreview(bootstrap));
   const webhook = spaceWebhookCapability(bootstrap);
   setWebhookReachability(webhook.reachability);
   setWebhookBaseOrigin(webhook.baseOrigin);

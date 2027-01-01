@@ -7,6 +7,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { createDiagramLightbox } from "@/entities/file";
 import type { Card, Commands } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Banner from "@/shared/ui/Banner";
@@ -67,13 +68,18 @@ interface SkillSaveContentDetailProps {
 
 function SkillSaveContentDetail(props: SkillSaveContentDetailProps) {
   const description = () => props.content.description?.trim() ?? "";
+  const diagramLightbox = createDiagramLightbox();
   return (
     <div class="skill-save-card__content">
       <Show when={props.showDescription && description() !== ""}>
         <p class="skill-save-card__description">{description()}</p>
       </Show>
       <div class="skill-save-card__body">
-        <Markdown text={props.content.body} headingBase={4} />
+        <Markdown
+          text={props.content.body}
+          headingBase={4}
+          onExpandDiagram={diagramLightbox.open}
+        />
       </div>
       <Show when={props.content.scripts.length > 0}>
         <div class="skill-save-card__scripts">
@@ -88,6 +94,7 @@ function SkillSaveContentDetail(props: SkillSaveContentDetailProps) {
           </For>
         </div>
       </Show>
+      {diagramLightbox.host()}
     </div>
   );
 }

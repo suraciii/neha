@@ -25,3 +25,4 @@ export {
 export { default as FileCard, type FileCardMenuExtras } from "./ui/FileCard";
 export { default as PdfPreview } from "./ui/FileCard/PdfPreview";
 export { default as FileLightbox, type FileLightboxImage } from "./ui/FileLightbox";
+export { createDiagramLightbox, type DiagramPreview } from "./ui/FileLightbox/diagramLightbox";

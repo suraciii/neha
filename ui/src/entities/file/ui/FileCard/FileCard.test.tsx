@@ -933,6 +933,28 @@ describe("FileCard context menus", () => {
     expect(shellRow.container.querySelector('[role="status"]')).not.toBeNull();
   });
 
+  it("steps through the visible image list its surface passes", async () => {
+    const view = renderFile(() => (
+      <FileCard
+        id="f1"
+        file={image()}
+        variant="row"
+        images={[
+          { id: "f1", name: "photo.png" },
+          { id: "f2", name: "next.png" },
+        ]}
+      />
+    ));
+    const named = view.getAllByRole("button", { name: "View image photo.png" })[0]!;
+    flush(() => fireEvent.click(named, { detail: 1 }));
+    const dialog = await waitFor(() => screen.getByRole("dialog"));
+    expect(within(dialog).getByText("1 of 2")).toBeTruthy();
+    flush(() => fireEvent.keyDown(document, { key: "ArrowRight" }));
+    expect(dialog.querySelector("img")?.getAttribute("src")).toBe("/api/files/f2?inline=1");
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(document.activeElement).toBe(named));
+  });
+
   it("runs preview, open, save, and download through the visible controls' handlers", async () => {
     const shell = desktopShell();
     const view = renderFile(() => <FileCard id="f1" file={pdf()} />);

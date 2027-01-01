@@ -335,6 +335,7 @@ const core = {
   "chat.markdown.copyCode": "Copy code",
   "chat.markdown.copyFailed": "Code could not be copied. Select it and copy it yourself.",
   "chat.markdown.diagram": "Diagram",
+  "chat.markdown.expandDiagram": "View diagram larger",
   "chat.markdown.image": "Image not shown",
   "chat.markdown.showSource": "View source",
   "chat.markdown.showVisual": "View visual",

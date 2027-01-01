@@ -279,6 +279,43 @@ describe("the Board Library's row menus", () => {
       author: { kind: "user", id: "u1" },
     });
 
+  it("steps through the visible image rows in one lightbox", async () => {
+    setLocale("en-US");
+    const first = fileOf({
+      id: "img1",
+      chat: "board1",
+      name: "one.png",
+      media_type: "image/png",
+      author: { kind: "user", id: "u1" },
+    });
+    const second = fileOf({
+      id: "img2",
+      chat: "board1",
+      name: "two.png",
+      media_type: "image/png",
+      author: { kind: "user", id: "u1" },
+    });
+    const command = vi.fn(async (name: string, args: { board?: string }) => {
+      if (name === "board_library") {
+        return { board: args.board, pages: [], files: [first, second], pins: [] };
+      }
+      throw new Error(`unexpected ${name}`);
+    });
+    const view = renderLibrary({ command } as unknown as Commands, [], [first, second]);
+    await waitFor(() => expect(view.container.querySelector('[data-file="img1"]')).toBeTruthy());
+    const firstRow = view.container.querySelector<HTMLElement>('[data-file="img1"]');
+    const preview = firstRow?.querySelector<HTMLButtonElement>(
+      'button[aria-label="View image one.png"]',
+    );
+    flush(() => fireEvent.click(preview!, { detail: 1 }));
+    const dialog = await waitFor(() => screen.getByRole("dialog"));
+    expect(within(dialog).getByText("1 of 2")).toBeTruthy();
+    flush(() => fireEvent.keyDown(document, { key: "ArrowRight" }));
+    expect(dialog.querySelector("img")?.getAttribute("src")).toBe("/api/files/img2?inline=1");
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Close image" })));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("offers preview, download, pin, and a confirmed remove on a browser File row", async () => {
     setLocale("en-US");
     const pdf = pdfFile();

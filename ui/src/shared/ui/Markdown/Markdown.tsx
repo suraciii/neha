@@ -34,7 +34,7 @@ import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import { collectBareEntityIds } from "./bareEntityIds";
 import CodeBlock from "./CodeBlock";
 import { BareEntityRef, EntityRefLink } from "./EntityRef";
-import MermaidBlock from "./MermaidBlock";
+import MermaidBlock, { type MarkdownDiagram } from "./MermaidBlock";
 import { parseMarkdown } from "./parse";
 import VegaChartBlock from "./VegaChartBlock";
 import "./Markdown.css";
@@ -43,11 +43,16 @@ interface MarkdownProps {
   text: string;
   /** Minimum HTML heading level (`h2`..`h4`) for `#` headings; defaults to `2`. */
   headingBase?: 2 | 3 | 4;
+  /** Opens a rendered diagram in the host's image viewer. */
+  onExpandDiagram?: (diagram: MarkdownDiagram) => void;
 }
 
 const LinkDefinitions = createContext<Accessor<Map<string, string>>>(() => new Map());
 const HeadingBase = createContext<Accessor<2 | 3 | 4>>(() => 2);
 const BareEntityIds = createContext<Accessor<ReadonlySet<string>>>(() => new Set());
+const DiagramExpand = createContext<Accessor<((diagram: MarkdownDiagram) => void) | undefined>>(
+  () => undefined,
+);
 
 /**
  * Renders a Bot Message's text as the supported GFM subset. The renderer walks
@@ -63,39 +68,41 @@ export default function Markdown(props: MarkdownProps) {
   const bareEntityIds = createMemo(() => collectBareEntityIds(parsed()?.tree));
   return (
     <BareEntityIds value={bareEntityIds}>
-      <Switch>
-        <Match when={!parsed()}>
-          <p class="chat__text">{text()}</p>
-        </Match>
-        <Match when={parsed()?.rich === false}>
-          <p class="chat__text">
-            <PlainText value={plainText(parsed()?.tree)} />
-          </p>
-        </Match>
-        <Match when={parsed()?.rich === true}>
-          <div class="chat__text chat__text--markdown">
-            <HeadingBase value={() => props.headingBase ?? 2}>
-              <LinkDefinitions value={() => parsed()?.definitions ?? new Map()}>
-                {renderBlocks(parsed()?.tree.children ?? [])}
-                <Show when={footnotes().length > 0}>
-                  <div class="md-footnotes">
-                    <For each={footnotes()}>
-                      {(definition) => (
-                        <div class="md-footnote-item">
-                          <span class="md-footnote">
-                            [{definition.label ?? definition.identifier}]
-                          </span>
-                          {renderBlocks(definition.children)}
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </Show>
-              </LinkDefinitions>
-            </HeadingBase>
-          </div>
-        </Match>
-      </Switch>
+      <DiagramExpand value={() => props.onExpandDiagram}>
+        <Switch>
+          <Match when={!parsed()}>
+            <p class="chat__text">{text()}</p>
+          </Match>
+          <Match when={parsed()?.rich === false}>
+            <p class="chat__text">
+              <PlainText value={plainText(parsed()?.tree)} />
+            </p>
+          </Match>
+          <Match when={parsed()?.rich === true}>
+            <div class="chat__text chat__text--markdown">
+              <HeadingBase value={() => props.headingBase ?? 2}>
+                <LinkDefinitions value={() => parsed()?.definitions ?? new Map()}>
+                  {renderBlocks(parsed()?.tree.children ?? [])}
+                  <Show when={footnotes().length > 0}>
+                    <div class="md-footnotes">
+                      <For each={footnotes()}>
+                        {(definition) => (
+                          <div class="md-footnote-item">
+                            <span class="md-footnote">
+                              [{definition.label ?? definition.identifier}]
+                            </span>
+                            {renderBlocks(definition.children)}
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </LinkDefinitions>
+              </HeadingBase>
+            </div>
+          </Match>
+        </Switch>
+      </DiagramExpand>
     </BareEntityIds>
   );
 }
@@ -444,9 +451,10 @@ function renderCell(cell: TableCell, align: AlignType, header: boolean) {
 }
 
 function renderCodeBlock(code: string, lang?: string | null): JSX.Element {
+  const onExpandDiagram = useContext(DiagramExpand);
   const normalized = lang?.trim().toLowerCase() ?? "";
   if (normalized === "mermaid") {
-    return <MermaidBlock code={code} lang={lang} />;
+    return <MermaidBlock code={code} lang={lang} onExpandDiagram={onExpandDiagram()} />;
   }
   if (normalized === "vega-lite" || normalized === "vegalite") {
     return <VegaChartBlock code={code} lang={lang} />;

@@ -1,4 +1,5 @@
 import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
+import { createDiagramLightbox } from "@/entities/file";
 import type { Account, Author, Bot, Commands, Group, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { canPostGroup } from "@/shared/lib/domain";
@@ -53,6 +54,7 @@ function conflictedRevision(reason: unknown): number | null {
 // save events. The list value is a presence hint, never the read view; an
 // already-read body is never blanked by a list update with no body.
 export default function GroupCanvas(props: GroupCanvasProps) {
+  const diagramLightbox = createDiagramLightbox();
   const [confirmed, setConfirmed] = createSignal<Canvas | null>(null);
   const [editing, setEditing] = createSignal(false);
   const [draft, setDraft] = createSignal("");
@@ -305,153 +307,162 @@ export default function GroupCanvas(props: GroupCanvasProps) {
 
   return (
     <Show when={props.open}>
-      <DialogShell
-        title={t("canvas.title")}
-        ariaLabel={t("canvas.title")}
-        closeLabel={t("common.close")}
-        size="md"
-        class={`group-canvas-dialog${editing() ? " group-canvas-dialog--editing" : ""}`}
-        rawBody
-        expandable
-        onClose={props.onClose}
-        headerContent={() => (
-          <div class="group-canvas__heading">
-            <Icon name="book" size="sm" />
-            <h2 class="group-canvas__title">{t("canvas.title")}</h2>
-            <span class="group-canvas__group">{props.group.name}</span>
-          </div>
-        )}
-      >
-        <section class="group-canvas">
-          <div class="group-canvas__body">
-            <Show when={loadError()}>
-              {(said) => (
-                <div class="group-canvas__state">
-                  <p role="alert">{t("canvas.loadFailed")}</p>
-                  <p class="group-canvas__detail">{said()}</p>
-                  <Button onClick={() => void reload()}>{t("canvas.retry")}</Button>
-                </div>
-              )}
-            </Show>
-            <Show when={!loadError() && loading()}>
-              <p class="group-canvas__state" role="status">
-                {t("common.loading")}
-              </p>
-            </Show>
-            <Show when={!loadError() && !loading()}>
-              <Show
-                when={editing()}
-                fallback={
-                  <Show when={content() !== ""} fallback={emptyState()}>
-                    <Show
-                      when={canEdit()}
-                      fallback={
-                        <div class="group-canvas__read">
-                          <Markdown text={confirmed()?.content ?? ""} />
-                        </div>
-                      }
-                    >
-                      {/* biome-ignore lint/a11y/noStaticElementInteractions: The document body is a pointer shortcut; the Edit button stays the keyboard control. */}
-                      {/* biome-ignore lint/a11y/useKeyWithClickEvents: The footer Edit button provides the keyboard action without nesting it inside Markdown. */}
-                      <div
-                        class="group-canvas__read group-canvas__read--editable"
-                        onClick={(event) => {
-                          if ((event.target as HTMLElement).closest("a, button")) return;
-                          startEdit();
-                        }}
-                      >
-                        <Markdown text={confirmed()?.content ?? ""} />
-                      </div>
-                    </Show>
-                  </Show>
-                }
-              >
-                <div class="group-canvas__editor">
-                  <textarea
-                    ref={(element) => {
-                      editor = element;
-                    }}
-                    class="group-canvas__textarea"
-                    aria-label={t("canvas.editor")}
-                    value={draft()}
-                    disabled={saving()}
-                    onInput={(event) => setDraft(event.currentTarget.value)}
-                  />
-                  <Show when={conflict()}>
-                    {(current) => (
-                      <div class="group-canvas__conflict" role="alert">
-                        <p>{t("canvas.conflict")}</p>
-                        <Show when={current().revision !== null}>
-                          <p class="group-canvas__detail">
-                            {t("canvas.conflict.revision", {
-                              revision: current().revision ?? 0,
-                            })}
-                          </p>
-                        </Show>
-                        <Button onClick={() => void reload()}>{t("canvas.reload")}</Button>
-                      </div>
-                    )}
-                  </Show>
-                  <Show when={saveError()}>
-                    {(said) => (
-                      <div class="group-canvas__error" role="alert">
-                        <p>{t("canvas.saveFailed")}</p>
-                        <p class="group-canvas__detail">{said()}</p>
-                      </div>
-                    )}
-                  </Show>
-                </div>
+      <>
+        <DialogShell
+          title={t("canvas.title")}
+          ariaLabel={t("canvas.title")}
+          closeLabel={t("common.close")}
+          size="md"
+          class={`group-canvas-dialog${editing() ? " group-canvas-dialog--editing" : ""}`}
+          rawBody
+          expandable
+          onClose={props.onClose}
+          headerContent={() => (
+            <div class="group-canvas__heading">
+              <Icon name="book" size="sm" />
+              <h2 class="group-canvas__title">{t("canvas.title")}</h2>
+              <span class="group-canvas__group">{props.group.name}</span>
+            </div>
+          )}
+        >
+          <section class="group-canvas">
+            <div class="group-canvas__body">
+              <Show when={loadError()}>
+                {(said) => (
+                  <div class="group-canvas__state">
+                    <p role="alert">{t("canvas.loadFailed")}</p>
+                    <p class="group-canvas__detail">{said()}</p>
+                    <Button onClick={() => void reload()}>{t("canvas.retry")}</Button>
+                  </div>
+                )}
               </Show>
-            </Show>
-          </div>
-          <footer class="group-canvas__foot">
-            <div class="group-canvas__meta">
-              <Show when={!editing()}>
-                <Show when={headCanvas()}>
-                  {(current) => (
-                    <>
-                      <span class="group-canvas__updated">{updatedLabel(current())}</span>
-                      <span class="group-canvas__revision">
-                        {t("canvas.version", { revision: current().revision })}
-                      </span>
-                    </>
-                  )}
+              <Show when={!loadError() && loading()}>
+                <p class="group-canvas__state" role="status">
+                  {t("common.loading")}
+                </p>
+              </Show>
+              <Show when={!loadError() && !loading()}>
+                <Show
+                  when={editing()}
+                  fallback={
+                    <Show when={content() !== ""} fallback={emptyState()}>
+                      <Show
+                        when={canEdit()}
+                        fallback={
+                          <div class="group-canvas__read">
+                            <Markdown
+                              text={confirmed()?.content ?? ""}
+                              onExpandDiagram={diagramLightbox.open}
+                            />
+                          </div>
+                        }
+                      >
+                        {/* biome-ignore lint/a11y/noStaticElementInteractions: The document body is a pointer shortcut; the Edit button stays the keyboard control. */}
+                        {/* biome-ignore lint/a11y/useKeyWithClickEvents: The footer Edit button provides the keyboard action without nesting it inside Markdown. */}
+                        <div
+                          class="group-canvas__read group-canvas__read--editable"
+                          onClick={(event) => {
+                            if ((event.target as HTMLElement).closest("a, button")) return;
+                            startEdit();
+                          }}
+                        >
+                          <Markdown
+                            text={confirmed()?.content ?? ""}
+                            onExpandDiagram={diagramLightbox.open}
+                          />
+                        </div>
+                      </Show>
+                    </Show>
+                  }
+                >
+                  <div class="group-canvas__editor">
+                    <textarea
+                      ref={(element) => {
+                        editor = element;
+                      }}
+                      class="group-canvas__textarea"
+                      aria-label={t("canvas.editor")}
+                      value={draft()}
+                      disabled={saving()}
+                      onInput={(event) => setDraft(event.currentTarget.value)}
+                    />
+                    <Show when={conflict()}>
+                      {(current) => (
+                        <div class="group-canvas__conflict" role="alert">
+                          <p>{t("canvas.conflict")}</p>
+                          <Show when={current().revision !== null}>
+                            <p class="group-canvas__detail">
+                              {t("canvas.conflict.revision", {
+                                revision: current().revision ?? 0,
+                              })}
+                            </p>
+                          </Show>
+                          <Button onClick={() => void reload()}>{t("canvas.reload")}</Button>
+                        </div>
+                      )}
+                    </Show>
+                    <Show when={saveError()}>
+                      {(said) => (
+                        <div class="group-canvas__error" role="alert">
+                          <p>{t("canvas.saveFailed")}</p>
+                          <p class="group-canvas__detail">{said()}</p>
+                        </div>
+                      )}
+                    </Show>
+                  </div>
                 </Show>
               </Show>
-              <Show when={editing() && (saving() || dirty())}>
-                <span role="status">{saving() ? t("canvas.saving") : t("canvas.unsaved")}</span>
-              </Show>
             </div>
-            <div class="group-canvas__actions">
-              <Show when={editing()}>
-                <Button disabled={saving()} onClick={cancelEdit}>
-                  {dirty() ? t("canvas.discard") : t("canvas.cancel")}
-                </Button>
-                <Button
-                  variant="primary"
-                  disabled={saving() || !dirty()}
-                  onClick={() => void save()}
-                >
-                  {saving() ? t("canvas.saving") : t("canvas.save")}
-                </Button>
-              </Show>
-              <Show when={!editing()}>
-                <Show when={canEdit() && !loading() && !loadError()}>
+            <footer class="group-canvas__foot">
+              <div class="group-canvas__meta">
+                <Show when={!editing()}>
+                  <Show when={headCanvas()}>
+                    {(current) => (
+                      <>
+                        <span class="group-canvas__updated">{updatedLabel(current())}</span>
+                        <span class="group-canvas__revision">
+                          {t("canvas.version", { revision: current().revision })}
+                        </span>
+                      </>
+                    )}
+                  </Show>
+                </Show>
+                <Show when={editing() && (saving() || dirty())}>
+                  <span role="status">{saving() ? t("canvas.saving") : t("canvas.unsaved")}</span>
+                </Show>
+              </div>
+              <div class="group-canvas__actions">
+                <Show when={editing()}>
+                  <Button disabled={saving()} onClick={cancelEdit}>
+                    {dirty() ? t("canvas.discard") : t("canvas.cancel")}
+                  </Button>
                   <Button
-                    ref={(element) => {
-                      editButton = element;
-                    }}
                     variant="primary"
-                    onClick={startEdit}
+                    disabled={saving() || !dirty()}
+                    onClick={() => void save()}
                   >
-                    {t("canvas.edit")}
+                    {saving() ? t("canvas.saving") : t("canvas.save")}
                   </Button>
                 </Show>
-              </Show>
-            </div>
-          </footer>
-        </section>
-      </DialogShell>
+                <Show when={!editing()}>
+                  <Show when={canEdit() && !loading() && !loadError()}>
+                    <Button
+                      ref={(element) => {
+                        editButton = element;
+                      }}
+                      variant="primary"
+                      onClick={startEdit}
+                    >
+                      {t("canvas.edit")}
+                    </Button>
+                  </Show>
+                </Show>
+              </div>
+            </footer>
+          </section>
+        </DialogShell>
+        {diagramLightbox.host()}
+      </>
     </Show>
   );
 }

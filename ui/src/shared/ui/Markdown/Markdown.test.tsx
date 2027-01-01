@@ -395,6 +395,29 @@ echo hi
     expect(screen.container.querySelector(".md-code")?.textContent).toContain("title Roadmap");
   });
 
+  it("offers the same diagram expansion from the image surface and the expand button", async () => {
+    const onExpand = vi.fn();
+    const screen = render(() => (
+      <Markdown
+        text={"```mermaid\ngraph LR\n  A[Start] --> B[Done]\n```"}
+        onExpandDiagram={onExpand}
+      />
+    ));
+    await waitFor(() => expect(screen.container.querySelector("img")).toBeTruthy());
+    const expandButtons = screen.getAllByRole("button", { name: "View diagram larger" });
+    expect(expandButtons).toHaveLength(2);
+    const image = screen.container.querySelector<HTMLImageElement>("img");
+    flush(() => fireEvent.click(expandButtons[0]!));
+    flush(() => fireEvent.click(expandButtons[1]!));
+    expect(onExpand).toHaveBeenCalledTimes(2);
+    expect(onExpand.mock.calls[0]?.[0]).toMatchObject({
+      src: image?.getAttribute("src"),
+      title: "Diagram",
+    });
+    expect(onExpand.mock.calls[0]?.[0].width).toBeGreaterThan(0);
+    expect(onExpand.mock.calls[0]?.[0].height).toBeGreaterThan(0);
+  });
+
   it("renders a fenced vega-lite spec via AST interpreter into SVG, lifts title, and toggles source", async () => {
     const spec = JSON.stringify({
       title: "Monthly Revenue",

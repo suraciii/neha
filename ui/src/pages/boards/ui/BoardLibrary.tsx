@@ -1,5 +1,11 @@
 import { createEffect, createSignal, For, Loading, onCleanup, Show, untrack } from "solid-js";
-import { FileCard, type FileCardMenuExtras, type FileMenuAction } from "@/entities/file";
+import {
+  FileCard,
+  type FileCardMenuExtras,
+  type FileLightboxImage,
+  type FileMenuAction,
+  isSafeRasterImage,
+} from "@/entities/file";
 import type {
   Account,
   BoardLibraryResult,
@@ -756,6 +762,10 @@ export default function BoardLibrary(props: BoardLibraryProps) {
   }
 
   function fileRow(file: FileSummary) {
+    const gallery = (): FileLightboxImage[] =>
+      [...pinnedFiles(), ...files()]
+        .filter((entry) => isSafeRasterImage(entry.media_type))
+        .map((entry) => ({ id: entry.id, name: entry.name }));
     const fileMenu = (): FileCardMenuExtras => {
       const pinned = isPinned("file", file.id);
       const canRemove = canDeleteBoardFile(props.board, props.account, file);
@@ -791,7 +801,7 @@ export default function BoardLibrary(props: BoardLibraryProps) {
         data-file={file.id}
       >
         <div class="board-library__file-main">
-          <FileCard id={file.id} file={file} variant="row" menu={fileMenu()} />
+          <FileCard id={file.id} file={file} variant="row" menu={fileMenu()} images={gallery()} />
         </div>
         <div class="board-library__file-actions">
           {pinButton("file", file.id, file.name)}
