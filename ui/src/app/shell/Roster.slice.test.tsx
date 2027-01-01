@@ -730,6 +730,33 @@ describe("Roster Bot rows, states, and Primary Bot peek", () => {
     expect(muted.view.container.querySelector("[data-attention-inbox]")).toBeNull();
   });
 
+  it("hides the Inbox when the Space is muted and waitingRequests is omitted", () => {
+    const { view } = mountRoster({
+      groups: [groupFixture()],
+      attentionSummons: [
+        {
+          summon: "s1",
+          message: "m1",
+          conversation: "g1",
+          conversation_kind: "group",
+          thread: "t1",
+          bot: "b1",
+          run: "r1",
+          kind: "decision",
+          reason: "Pick",
+          users: [],
+          tasks: [],
+          waiting_on: "u1",
+          created_at: "2026-01-01T09:00:00.000Z",
+          seq: "1",
+        },
+      ],
+      notificationMuted: (scope) => scope.kind === "space",
+    });
+    expect(view.container.querySelector("[data-attention-inbox]")).toBeNull();
+    expect(view.container.querySelector("[data-attention-count]")).toBeNull();
+  });
+
   it("lights a Bot row for a soft summon in its own private Chat only", () => {
     const fake = createFakeSpace();
     const space = fake.space;
