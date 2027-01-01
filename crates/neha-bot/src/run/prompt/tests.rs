@@ -159,6 +159,11 @@ fn presentation_guidance_is_static_and_scoped_to_main_runs() {
         "presentation guidance anchors the single-fact counterexample and the 3+ label:value bullet replacement"
     );
     assert!(
+        hosted.contains("never write `[Card]` text or a Card-like list")
+            && hosted.contains("plain text never renders as a Card"),
+        "presentation guidance requires calling `present_card` and forbids literal [Card] prose: {hosted}"
+    );
+    assert!(
         hosted.find(&hosted_section) < hosted.find("Tool labels:"),
         "presentation guidance stays ahead of locale-varying tool labels"
     );
@@ -5370,8 +5375,8 @@ fn hosted_computer_availability_adds_guidance_only_while_unavailable() {
 #[test]
 fn trigger_turn_attaches_deterministic_date_and_timezone() {
     let mut fixture = fixture(false, false);
-    // 2026-12-22T15:30:00Z -> 2026-12-22 (Tuesday) in UTC,
-    // 2026-12-23 (Wednesday) in Asia/Tokyo (+09:00).
+    // 2026-12-22T15:30:00Z -> 2026-12-22 (Tuesday) 15:30 in UTC,
+    // 2026-12-23 (Wednesday) 00:30 in Asia/Tokyo (+09:00).
     let at: Timestamp = "2026-12-22T15:30:00Z".parse().unwrap();
     let message_id = Id::new();
     fixture
@@ -5427,7 +5432,9 @@ fn trigger_turn_attaches_deterministic_date_and_timezone() {
     assert_eq!(history.len(), 1);
     assert_eq!(
         history[0].content.as_deref(),
-        Some("What day is today?\n\n[Current date: 2026-12-23 (Wednesday), timezone: Asia/Tokyo]")
+        Some(
+            "What day is today?\n\n[Current date: 2026-12-23 (Wednesday) 00:30, timezone: Asia/Tokyo]"
+        )
     );
 
     // Without a session timezone, the cue falls back deterministically to UTC.
@@ -5445,7 +5452,7 @@ fn trigger_turn_attaches_deterministic_date_and_timezone() {
     );
     assert_eq!(
         utc_history[0].content.as_deref(),
-        Some("What day is today?\n\n[Current date: 2026-12-22 (Tuesday), timezone: UTC]")
+        Some("What day is today?\n\n[Current date: 2026-12-22 (Tuesday) 15:30, timezone: UTC]")
     );
 
     // An invalid timezone falls back deterministically to UTC.
@@ -5463,7 +5470,7 @@ fn trigger_turn_attaches_deterministic_date_and_timezone() {
     );
     assert_eq!(
         invalid_tz_history[0].content.as_deref(),
-        Some("What day is today?\n\n[Current date: 2026-12-22 (Tuesday), timezone: UTC]")
+        Some("What day is today?\n\n[Current date: 2026-12-22 (Tuesday) 15:30, timezone: UTC]")
     );
 
     // Automation already carries its own scheduled/current timestamp cue.
@@ -6005,6 +6012,12 @@ fn reply_style_accuracy_channel_and_ui_priority_respect_scope_isolation() {
     assert!(hosted_browser.contains("as a Page or File"));
     assert!(hosted_browser.contains("Accuracy & boundaries:"));
     assert!(hosted_browser.contains("reading that same public page in the browser"));
+    assert!(
+        hosted_browser.contains(
+            "Write a clock time or timestamp only from the [Current date: …] cue or a tool result; never guess the current time or infer it from older timestamps."
+        ),
+        "accuracy guidance forbids guessing clock times or inferring them from older timestamps"
+    );
     assert!(hosted_browser.contains(&presentation_prompt(false, false)));
     assert!(!hosted_browser.contains(CHANNEL_PLAIN_TEXT_PROMPT));
     assert!(hosted_browser.contains("Tool priority:"));

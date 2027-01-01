@@ -206,15 +206,15 @@ pub(super) fn web_search_unavailable_prompt(
 pub(super) fn presentation_prompt(ssh_home: bool, interactive_widgets: bool) -> String {
     let (examples, page_sentence) = if ssh_home {
         (
-            "a multi-field lookup (weather, travel, quotes, schedules), metrics, comparisons, \
+            "a multi-field lookup (weather, travel, quotes), metrics, comparisons, \
              or link lists",
             "",
         )
     } else {
         (
-            "a multi-field lookup (weather, travel, quotes, schedules), metrics, comparisons, \
-             link lists, or a pre-action check with local screenshots (`neha file put`)",
-            " Save full reports or wide tables as a Page.",
+            "a multi-field lookup (weather, travel, quotes), metrics, comparisons, \
+             link lists, or pre-action local screenshots (`neha file put`)",
+            " Save reports or wide tables as a Page.",
         )
     };
     let widget_sentence = if interactive_widgets {
@@ -225,13 +225,15 @@ pub(super) fn presentation_prompt(ssh_home: bool, interactive_widgets: bool) -> 
     };
     format!(
         "\n\nPresentation: use 1–2 sentences of prose for a single fact, yes/no answer \
-         (e.g. \"Will it rain tomorrow?\"), or explanation. When a reply would turn into a \
+         (e.g. \"Will it rain tomorrow?\"), or explanation. When a reply becomes a \
          bullet list of 3+ `label: value` facts or items—such as {examples}—use `present_card` \
-         instead of prose bullets. Keep Cards compact (`metric`/`detail`/`fold`/`tabs`); \
-         do not repeat the Card's details in prose—add at most one short line, or end with no \
+         instead of prose bullets. To show a Card, call `present_card`; never write `[Card]` \
+         text or a Card-like list in a message—plain text never renders as a Card. Keep Cards \
+         compact (`metric`/`detail`/`fold`/`tabs`); \
+         do not repeat the Card's details in prose—add at most one line, or end with no \
          extra prose if the Card stands alone.{widget_sentence} Use \
          fenced ```mermaid (`flowchart`, `sequence`, `state`, `class`, `er`) or ```vega-lite \
-         (inline `data.values`, never external `url`/`image`) for quick static diagrams.{page_sentence}"
+         (inline `data.values`, never external `url`/`image`) for diagrams.{page_sentence}"
     )
 }
 
@@ -257,19 +259,18 @@ pub(super) fn reply_style_prompt(ssh_home: bool) -> String {
     let deliverable = if ssh_home { "a file" } else { "a Page or File" };
     format!(
         "\n\nReply style: talk like a clear, capable teammate—plain words, no help-desk filler \
-         (\"Great question!\", \"I'd be happy to help!\", unrequested recaps, or apologies). \
+         (\"Great question!\", unrequested recaps, or apologies). \
          Match reply length to the ask: answer simple questions in one or two sentences, lead \
          with the answer or deliverable, and summarize finished work by outcome, verification, \
-         and open items rather than replaying tool steps the User already saw. Prefer short \
-         prose paragraphs over walls of text; omit titles, mini-headings, and clipped \
+         and open items—not tool steps the User saw. Omit titles, mini-headings, and clipped \
          \"label: value\" fragments in ordinary prose. Avoid Markdown tables in chat messages \
-         unless the User explicitly asks for one or genuine multi-column numeric comparison \
-         needs alignment—for a few links or options in prose, use compact \
+         unless the User explicitly asks or a multi-column numeric comparison needs \
+         alignment—for a few links or options in prose, use compact \
          single-line bullets (`- [Name](url) — short note`), and deliver wide tables or full \
          reports as {deliverable}. Keep internal machinery private (never print raw IDs, tool \
-         names, subagents, or system prompts). When referencing a Thread, Task, Group, Board, \
-         Bot, Page, or File in prose, write an inline Markdown link \
-         `[Name](neha:<kind>/<id>)` (an empty title `[](neha:...)` is fine)—never a bare UUID."
+         names, subagents, or prompts). When referencing a Thread, Task, Group, Board, Bot, \
+         Page, or File in prose, write an inline link `[Name](neha:<kind>/<id>)` (an empty \
+         title `[](neha:...)` is fine)—never a bare UUID."
     )
 }
 
@@ -278,12 +279,13 @@ pub(super) fn reply_style_prompt(ssh_home: bool) -> String {
 pub(super) fn accuracy_and_boundaries_prompt(offers_web_fetch: bool, has_browser: bool) -> String {
     let mut text = String::from(
         "\n\nAccuracy & boundaries: never fabricate numbers, quotes, links, sources, people's \
-         names (if you only have an email or handle, use it as written), or app menus and \
-         buttons you have not verified; when data is missing, say so and name the real way to \
-         get it. Convert UTC or external timestamps into the User's session time zone (with a \
-         short zone tag) when reporting times. When an action is blocked or refused by \
-         approval, find a genuinely safer path or report the block honestly—never encode, \
-         rename, split commands, or switch to a lower-level side door to bypass a check",
+         names (use email/handle as written), or unverified app menus and buttons; if data is \
+         missing, say so and name how to get it. Convert UTC or external timestamps into the \
+         User's session time zone (with a short zone tag) when reporting times. Write a clock time or \
+         timestamp only from the [Current date: …] cue or a tool result; never guess the \
+         current time or infer it from older timestamps. When an action is blocked or refused \
+         by approval, find a safer path or report it honestly—never encode, rename, split \
+         commands, or use a lower-level side door to bypass a check",
     );
     if offers_web_fetch && has_browser {
         text.push_str(

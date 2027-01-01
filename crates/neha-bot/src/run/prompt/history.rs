@@ -436,13 +436,13 @@ pub fn history_messages_for_run(
     history_messages_from_snapshot(&snapshot, state.hot(), run_message, &HashMap::new())
 }
 
-/// Returns the deterministic date and timezone cue for an ordinary Run's
-/// trigger Message, derived strictly from the recorded Message timestamp and
-/// the Run's recorded session timezone (never wall-clock time).
+/// Returns the deterministic date, local clock time, and timezone cue for an
+/// ordinary Run's trigger Message, derived strictly from the recorded Message
+/// timestamp and the Run's recorded session timezone (never wall-clock time).
 ///
 /// Automation Runs already carry their full scheduled and current timestamp,
 /// ProcessEvent Runs append an independent wake turn, and placeholder epoch
-/// timestamps (`UNIX_EPOCH`) emit no date cue.
+/// timestamps (`UNIX_EPOCH`) emit no date/time cue.
 pub(super) fn trigger_date_note(
     snapshot: &HistorySnapshot,
     state: &State,
@@ -464,14 +464,14 @@ pub(super) fn trigger_date_note(
         && let Some(local) = trigger.at.local_datetime(tz)
     {
         return Some(format!(
-            "[Current date: {} ({}), timezone: {tz}]",
-            local.date, local.weekday
+            "[Current date: {} ({}) {}, timezone: {tz}]",
+            local.date, local.weekday, local.time
         ));
     }
     let local = trigger.at.local_datetime("UTC")?;
     Some(format!(
-        "[Current date: {} ({}), timezone: UTC]",
-        local.date, local.weekday
+        "[Current date: {} ({}) {}, timezone: UTC]",
+        local.date, local.weekday, local.time
     ))
 }
 
