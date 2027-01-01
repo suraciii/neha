@@ -1135,8 +1135,10 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
         setConversationItem(cached);
         return;
       }
+      // Name the session so an ended coding process older than the list's
+      // window still resolves; the list answers only recent ended rows.
       void props.commands
-        .command("background_process_list", { computer })
+        .command("background_process_list", { computer, session: sessionId })
         .then((answer) => {
           if (gen !== conversationGeneration) return;
           const match =

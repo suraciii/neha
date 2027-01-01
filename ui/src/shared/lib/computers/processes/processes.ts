@@ -10,6 +10,7 @@ import {
   createStore,
   onCleanup,
   reconcile,
+  untrack,
 } from "solid-js";
 import type { CommandResultMap, Commands, Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -736,6 +737,16 @@ export interface ProcessList {
   computerBackgroundLimit: Accessor<number | null>;
   /** Reads the list again, after a stop or when its popover opens. */
   refresh: () => void;
+  /**
+   * Whether ended processes older than the rows held exist. The Space sends
+   * every running process plus only the newest few ended ones, so a history
+   * surface pages the rest with this flag and `loadEarlier`.
+   */
+  hasEarlier: Accessor<boolean>;
+  /** Whether a read for older ended processes is in flight. */
+  loadingEarlier: Accessor<boolean>;
+  /** Reads the next older page of ended processes, when one exists. */
+  loadEarlier: () => void;
   /** Whether the current filter has had at least one successful read. */
   loaded: Accessor<boolean>;
   /**
@@ -821,6 +832,8 @@ export function createProcessList(
   const [loaded, setLoaded] = createSignal(false);
   const [readyKey, setReadyKey] = createSignal<string | null>(null);
   const [loading, setLoading] = createSignal(false);
+  const [hasEarlier, setHasEarlier] = createSignal(false);
+  const [loadingEarlier, setLoadingEarlier] = createSignal(false);
   const [failure, setFailure] = createSignal<"offline" | "denied" | null>(null);
   const ready = (): boolean => {
     const current = filter();
@@ -832,6 +845,9 @@ export function createProcessList(
   let generation = 0;
   let listed: string | null = null;
   let pending: number | undefined;
+  // A synchronous guard so a second click cannot land before the loading
+  // signal renders.
+  let readingEarlier = false;
   function refresh() {
     if (pending !== undefined) {
       window.clearTimeout(pending);
@@ -860,6 +876,9 @@ export function createProcessList(
         listed = key;
         setSessions(reconcile([], processRowKey));
         setComputerBackgroundLimit(null);
+        setHasEarlier(false);
+        setLoadingEarlier(false);
+        readingEarlier = false;
         setLoaded(false);
         setReadyKey(null);
         setFailure(null);
@@ -874,6 +893,9 @@ export function createProcessList(
         setLoading(false);
         setSessions(reconcile([], processRowKey));
         setComputerBackgroundLimit(null);
+        setHasEarlier(false);
+        setLoadingEarlier(false);
+        readingEarlier = false;
         setLoaded(false);
         setReadyKey(null);
         setFailure(null);
@@ -890,6 +912,11 @@ export function createProcessList(
               ? (snapshot as { computer_background_limit?: unknown }).computer_background_limit
               : undefined;
           setComputerBackgroundLimit(typeof limit === "number" ? limit : null);
+          setHasEarlier(
+            (snapshot as { has_more_ended?: unknown } | null)?.has_more_ended === true,
+          );
+          setLoadingEarlier(false);
+          readingEarlier = false;
           setLoaded(true);
           setReadyKey(key);
           setFailure(null);
@@ -904,6 +931,9 @@ export function createProcessList(
             // `loaded` still records that this scope once answered readably.
             setSessions(reconcile([], processRowKey));
             setComputerBackgroundLimit(null);
+            setHasEarlier(false);
+            setLoadingEarlier(false);
+            readingEarlier = false;
             setReadyKey(null);
             setFailure("denied");
             return;
@@ -911,10 +941,45 @@ export function createProcessList(
           // A failed read is not an empty Space. Keep the last same-scope list
           // on screen; a first failure leaves it empty and unloaded, but a
           // transient one never erases a running process or its Stop control.
-          setFailure("offline");
+      setFailure("offline");
         });
     },
   );
+  // Reads the next older page of ended rows. The Space answers the same
+  // running rows plus the ended rows older than the cursor; only the new ended
+  // rows join the held list, in the Space's newest-first order.
+  function loadEarlier() {
+    const current = filter();
+    if (current === null || readingEarlier || !untrack(hasEarlier)) return;
+    const oldest = untrack(items)
+      .filter((item) => item.status !== "running")
+      .at(-1);
+    if (oldest === undefined || oldest.started_at === undefined) return;
+    const answer = generation;
+    readingEarlier = true;
+    setLoadingEarlier(true);
+    void commands
+      .command("background_process_list", {
+        ...listArguments(current),
+        before_started_at: oldest.started_at,
+        before_session: oldest.session_id,
+      })
+      .then((snapshot) => {
+        if (answer !== generation) return;
+        const older = sessionsOf(snapshot).filter((item) => item.status !== "running");
+        setSessions(reconcile([...untrack(items), ...older], processRowKey));
+        setHasEarlier(
+          (snapshot as { has_more_ended?: unknown } | null)?.has_more_ended === true,
+        );
+        readingEarlier = false;
+        setLoadingEarlier(false);
+      })
+      .catch(() => {
+        if (answer !== generation) return;
+        readingEarlier = false;
+        setLoadingEarlier(false);
+      });
+  }
   const stop = watchProcessChanges(commands, (computer) => {
     // A wake names the Computer that changed. A surface watching one Computer
     // leaves another machine's wake alone; the empty id is the transport's
@@ -943,6 +1008,9 @@ export function createProcessList(
     running: () => runningProcesses(items()),
     computerBackgroundLimit,
     refresh,
+    hasEarlier,
+    loadingEarlier,
+    loadEarlier,
     loaded,
     ready,
     loading,

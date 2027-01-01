@@ -614,13 +614,17 @@ export default function ChatView(props: ChatViewProps) {
     archivedTasksLoading,
     archivedThreads,
     archivedThreadsError,
+    archivedThreadsHasMore,
     archivedThreadsLoaded,
     archivedThreadsLoading,
+    archivedThreadsLoadingMore,
     boardFilter,
     boardFilterOpen,
     loadArchivedTasks,
     loadArchivedThreads,
+    loadMoreArchivedThreads,
     loadMoreThreads,
+    loadMineThreadSummaries,
     loadTasks,
     loadThreadSummaries,
     loadThreads,
@@ -1692,19 +1696,15 @@ export default function ChatView(props: ChatViewProps) {
       if (item.thread && (item.chat === undefined || item.chat === group.id)) add(item.thread);
     }
     for (const run of group.active_runs ?? []) add(run.thread_id);
-    if (threadDirectoryFilter() === "mine") {
-      for (const id of ports.session.participatedThreadIds() ?? []) add(id);
-    }
     return [...ids].sort().slice(0, MAX_REFERENCED_THREAD_IDS);
   });
   const referencedThreadRequest = createMemo(() => {
     const group = ports.team.group();
     if (!group) return null;
-    const known = new Set(summaries().map((summary) => summary.thread.id));
-    const ids = referencedThreadIds().filter((id) => !known.has(id));
-    if (ids.length === 0) return null;
+    const ids = referencedThreadIds();
     // The first-page read settling is part of the key: before it lands, the
-    // missing set can name Threads its page is about to bring.
+    // referenced set can name Threads its page is about to bring, and after
+    // it lands the page's rows are no longer read by id.
     return {
       group: group.id,
       ids,
@@ -1716,7 +1716,25 @@ export default function ChatView(props: ChatViewProps) {
     if (key === null) return;
     const request = untrack(referencedThreadRequest);
     if (request === null) return;
+    // The hook keeps only the Threads this set names and reads the missing
+    // ones, so a reference that went away leaves the list with it.
     void loadThreadSummaries(request.group, request.ids);
+  });
+  const mineThreadIds = createMemo<string[]>(() => {
+    const group = ports.team.group();
+    if (!group || threadDirectoryFilter() !== "mine") return [];
+    return [...new Set(ports.session.participatedThreadIds() ?? [])].sort();
+  });
+  const mineThreadKey = createMemo(() => {
+    const group = ports.team.group();
+    if (!group) return null;
+    return `${group.id}\0${threadView().loading ? "1" : "0"}\0${mineThreadIds().join("\0")}`;
+  });
+  createEffect(mineThreadKey, (key) => {
+    if (key === null) return;
+    const groupId = untrack(() => ports.team.group()?.id ?? null);
+    if (groupId === null) return;
+    void loadMineThreadSummaries(groupId, untrack(mineThreadIds));
   });
   const groupTaskLiveOf = (task: TaskView): TaskLiveInfo | null => {
     const summary = summaryByThread().get(task.thread) ?? summaryByThread().get(task.root_message);
@@ -3179,12 +3197,19 @@ export default function ChatView(props: ChatViewProps) {
                     group={group()}
                     users={ports.workspace.users()}
                     bots={ports.team.bots() ?? []}
-                    threads={threadView().threads}
+                    threads={
+                      threadDirectoryFilter() === "mine"
+                        ? threadView().threads
+                        : threadView().directoryThreads
+                    }
                     tasks={tasks()}
                     archivedThreads={archivedThreads()}
                     archivedLoaded={archivedThreadsLoaded()}
                     archivedLoading={archivedThreadsLoading()}
                     archivedError={archivedThreadsError()}
+                    archivedHasMore={archivedThreadsHasMore()}
+                    archivedLoadingMore={archivedThreadsLoadingMore()}
+                    onLoadArchivedMore={() => void loadMoreArchivedThreads(group().id)}
                     onLoadArchived={(force) => loadArchivedThreads(group().id, force)}
                     loaded={threadView().loaded}
                     loading={threadView().loading}
@@ -3507,6 +3532,9 @@ export default function ChatView(props: ChatViewProps) {
           loading={processList.loading}
           failure={processList.failure}
           onRetry={processList.refresh}
+          hasEarlier={processList.hasEarlier}
+          loadingEarlier={processList.loadingEarlier}
+          onLoadEarlier={processList.loadEarlier}
           onChanged={processList.refresh}
           fallbackFocus={focusChatControl}
         />

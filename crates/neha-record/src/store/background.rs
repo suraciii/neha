@@ -150,3 +150,39 @@ pub struct BackgroundProcessSummary {
     /// Whether a scrubbed `conversation_snapshot` is stored for this row.
     pub has_conversation_snapshot: bool,
 }
+
+/// One bounded window of the background-process list.
+///
+/// The list answers every running row plus the newest `ended_limit` ended rows
+/// that match the filter and the caller's visibility predicate. `before` walks
+/// older ended rows, so a history consumer (the coding-conversation directory)
+/// pages instead of asking for the whole table.
+#[derive(Clone, Debug)]
+pub struct BackgroundProcessListQuery {
+    /// Only rows in this Conversation, when named.
+    pub chat: Option<Id>,
+    /// Only rows in this Thread, when named.
+    pub thread: Option<Id>,
+    /// Only rows on this Computer, when named.
+    pub computer: Option<Id>,
+    /// The caller whose own rows are visible.
+    pub acting_user: Id,
+    /// The Computers whose owner also sees other Users' resource rows.
+    pub resource_computers: Vec<Id>,
+    /// Only the row with this session id, when named.
+    pub session: Option<String>,
+    /// Keyset cursor for older ended rows: `(created_at, session_id)`.
+    pub before: Option<(i64, String)>,
+    /// How many ended rows to return.
+    pub ended_limit: usize,
+}
+
+/// One bounded window of the background-process list: the rows and whether
+/// older ended rows exist beyond them.
+#[derive(Clone, Debug, Default)]
+pub struct BackgroundProcessListWindow {
+    /// Every running row plus the newest ended rows inside the window.
+    pub summaries: Vec<BackgroundProcessSummary>,
+    /// Whether older ended rows exist beyond this window.
+    pub has_more_ended: bool,
+}

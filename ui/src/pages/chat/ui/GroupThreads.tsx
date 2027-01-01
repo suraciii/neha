@@ -103,6 +103,11 @@ interface GroupThreadsProps {
   hasMore?: boolean;
   loadingMore?: boolean;
   onLoadMore?: () => void;
+  // The archived directory pages the same way, so its own filter loads more
+  // without leaving the archive view.
+  archivedHasMore?: boolean;
+  archivedLoadingMore?: boolean;
+  onLoadArchivedMore?: () => void;
   // Reports the chosen filter so the parent can complete a filter whose
   // Threads live beyond the loaded directory page (e.g. "mine").
   onFilterChange?: (kind: DirectoryFilter) => void;
@@ -1381,16 +1386,38 @@ export default function GroupThreads(props: GroupThreadsProps) {
             <For each={visibleThreads()}>{(summary) => <Row summary={summary} />}</For>
           </ul>
         </Show>
-        <Show when={filter() === "all" && props.hasMore === true && props.onLoadMore !== undefined}>
+        <Show
+          when={
+            (filter() === "all" && props.hasMore === true && props.onLoadMore !== undefined) ||
+            (filter() === "archived" &&
+              props.archivedHasMore === true &&
+              props.onLoadArchivedMore !== undefined)
+          }
+        >
           <div class="group-threads__load-more">
             <Button
               variant="quiet"
               size="sm"
-              disabled={props.loadingMore === true}
-              ariaBusy={props.loadingMore === true}
-              onClick={() => props.onLoadMore?.()}
+              disabled={
+                filter() === "archived"
+                  ? props.archivedLoadingMore === true
+                  : props.loadingMore === true
+              }
+              ariaBusy={
+                filter() === "archived"
+                  ? props.archivedLoadingMore === true
+                  : props.loadingMore === true
+              }
+              onClick={() => {
+                if (filter() === "archived") props.onLoadArchivedMore?.();
+                else props.onLoadMore?.();
+              }}
             >
-              {props.loadingMore === true ? t("common.working") : t("group.directory.loadMore")}
+              {(filter() === "archived"
+                ? props.archivedLoadingMore === true
+                : props.loadingMore === true)
+                ? t("common.working")
+                : t("group.directory.loadMore")}
             </Button>
           </div>
         </Show>

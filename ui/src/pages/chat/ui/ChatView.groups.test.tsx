@@ -2433,6 +2433,7 @@ describe("Group Board reading surface", () => {
       expect(command).toHaveBeenCalledWith("group_threads_list", {
         group: "g1",
         archived: "only",
+        limit: 30,
       }),
     );
     await waitFor(() =>
@@ -2538,6 +2539,7 @@ describe("Group Board reading surface", () => {
     expect(command).toHaveBeenCalledWith("group_threads_list", {
       group: "g1",
       archived: "only",
+      limit: 30,
     });
   });
 
@@ -2687,6 +2689,23 @@ describe("Group Board reading surface", () => {
       expect(screen.container.querySelector('[data-thread-id="p1"]')).toBeTruthy(),
     );
     expect(screen.container.querySelector('[data-thread-id="p2"]')).toBeTruthy();
+
+    // Choosing All again leaves the mine-only Threads behind: they complete
+    // that filter without becoming extra directory pages.
+    const again = await waitFor(() =>
+      screen.getByRole<HTMLButtonElement>("button", { name: "Filter" }),
+    );
+    flush(() => fireEvent.click(again));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    const all = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+      (button) => button.textContent?.includes(t("group.directory.all")),
+    );
+    if (!all) throw new Error("no All filter option");
+    flush(() => fireEvent.click(all));
+    await waitFor(() =>
+      expect(screen.container.querySelector('[data-thread-id="p1"]')).toBeNull(),
+    );
+    expect(screen.container.querySelector('[data-thread-id="p2"]')).toBeNull();
   });
 });
 

@@ -1834,6 +1834,7 @@ const app: Record<AppKey, string> = {
   "chat.coding.recentEnded": "最近结束",
   "chat.coding.resumeHint": "在「…」中复制恢复命令",
   "chat.coding.retry": "重新读取",
+  "chat.coding.loadEarlier": "加载更早的编程对话",
   "chat.coding.running": "进行中",
   "chat.coding.runningFor": "已运行 {duration}",
   "chat.coding.selected": "正在查看",

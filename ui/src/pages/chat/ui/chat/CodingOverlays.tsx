@@ -17,6 +17,12 @@ export interface CodingOverlaysProps {
   loading: Accessor<boolean>;
   failure: Accessor<"offline" | "denied" | null>;
   onRetry: () => void;
+  /** Older ended processes exist beyond the rows the host holds. */
+  hasEarlier?: Accessor<boolean>;
+  /** A read for older ended processes is in flight. */
+  loadingEarlier?: Accessor<boolean>;
+  /** Reads the next older page of ended processes. */
+  onLoadEarlier?: () => void;
   onChanged?: () => void;
   /** A stable control in the host Chat when the original trigger is gone. */
   fallbackFocus: () => HTMLElement | undefined;
@@ -36,6 +42,9 @@ export default function CodingOverlays(props: CodingOverlaysProps) {
               loading={props.loading()}
               failure={props.failure()}
               onRetry={props.onRetry}
+              hasEarlier={props.hasEarlier?.() === true}
+              loadingEarlier={props.loadingEarlier?.() === true}
+              onLoadEarlier={props.onLoadEarlier}
               onSelect={(entry) => props.state.selectFromDirectory(entry)}
               onClose={() => props.state.closeDirectory()}
               mobile={props.mobile}
@@ -58,6 +67,9 @@ export default function CodingOverlays(props: CodingOverlaysProps) {
                 loading={props.loading()}
                 failure={props.failure()}
                 onRetry={props.onRetry}
+                hasEarlier={props.hasEarlier?.() === true}
+                loadingEarlier={props.loadingEarlier?.() === true}
+                onLoadEarlier={props.onLoadEarlier}
                 onSelect={(entry) => props.state.selectFromSwitcher(entry)}
                 onClose={() => props.state.closeSwitcher()}
                 mobile={props.mobile}

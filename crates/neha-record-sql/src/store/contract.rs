@@ -18,7 +18,9 @@ use serde_json::json;
 use tempfile::TempDir;
 
 use crate::store::archive::{ARCHIVE_RESUME_MICROS, WorkspaceArchiveRow, WorkspaceArchiveState};
-use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+use crate::store::background::{
+    BackgroundProcessListQuery, BackgroundProcessRow, BackgroundProcessStatus,
+};
 use crate::store::deferred_wake::{DeferredWakeRow, DeferredWakeStatus};
 use crate::store::read::{
     AutomationBaselineRequest, BotReplyQuery, ConversationUserRunsQuery, HandoffBudgetRequest,
@@ -12444,6 +12446,28 @@ async fn background_processes_round_trip_and_cascade_deletes<F: ContractFixture>
     );
 }
 
+/// Builds one Chat/Thread/Computer-scoped list window query for the contract
+/// tests; session and cursor reads are built inline.
+fn list_window_query(
+    chat: Option<Id>,
+    thread: Option<Id>,
+    computer: Option<Id>,
+    acting_user: Id,
+    resource_computers: Vec<Id>,
+    ended_limit: usize,
+) -> BackgroundProcessListQuery {
+    BackgroundProcessListQuery {
+        chat,
+        thread,
+        computer,
+        acting_user,
+        resource_computers,
+        session: None,
+        before: None,
+        ended_limit,
+    }
+}
+
 /// `background_process_list` reads a bounded window: every running row plus the
 /// newest ended rows inside the caller's filter, and the acting-User predicate
 /// keeps another member's newer ended rows out of a Chat-scoped window.
@@ -12537,9 +12561,17 @@ async fn background_processes_list_window_bounds_and_scopes<F: ContractFixture>(
     // Computers) plus the newest three ended rows of this member.
     let chat_window = first
         .store
-        .background_processes_list_window(Some(chat), None, None, acting, Vec::new(), 3)
+        .background_processes_list_window(list_window_query(
+            Some(chat),
+            None,
+            None,
+            acting,
+            Vec::new(),
+            3,
+        ))
         .await
-        .unwrap();
+        .unwrap()
+        .summaries;
     assert_eq!(
         chat_window
             .iter()
@@ -12582,9 +12614,17 @@ async fn background_processes_list_window_bounds_and_scopes<F: ContractFixture>(
     // Thread-scoped window: only rows of that Thread.
     let thread_window = first
         .store
-        .background_processes_list_window(Some(chat), Some(thread), None, acting, Vec::new(), 8)
+        .background_processes_list_window(list_window_query(
+            Some(chat),
+            Some(thread),
+            None,
+            acting,
+            Vec::new(),
+            8,
+        ))
         .await
-        .unwrap();
+        .unwrap()
+        .summaries;
     assert_eq!(
         thread_window
             .iter()
@@ -12599,9 +12639,17 @@ async fn background_processes_list_window_bounds_and_scopes<F: ContractFixture>(
     // share the ended window.
     let computer_window = first
         .store
-        .background_processes_list_window(None, None, Some(computer), acting, vec![computer], 2)
+        .background_processes_list_window(list_window_query(
+            None,
+            None,
+            Some(computer),
+            acting,
+            vec![computer],
+            2,
+        ))
         .await
-        .unwrap();
+        .unwrap()
+        .summaries;
     assert_eq!(
         computer_window
             .iter()
@@ -12619,9 +12667,17 @@ async fn background_processes_list_window_bounds_and_scopes<F: ContractFixture>(
     // other member's newer ended row cannot take a slot in its window.
     let foreign_window = first
         .store
-        .background_processes_list_window(None, None, Some(computer), other_acting, Vec::new(), 2)
+        .background_processes_list_window(list_window_query(
+            None,
+            None,
+            Some(computer),
+            other_acting,
+            Vec::new(),
+            2,
+        ))
         .await
-        .unwrap();
+        .unwrap()
+        .summaries;
     assert_eq!(
         foreign_window
             .iter()
@@ -12634,9 +12690,17 @@ async fn background_processes_list_window_bounds_and_scopes<F: ContractFixture>(
     // the resource rows of the Computers the caller owns.
     let all_window = first
         .store
-        .background_processes_list_window(None, None, None, acting, vec![computer], 3)
+        .background_processes_list_window(list_window_query(
+            None,
+            None,
+            None,
+            acting,
+            vec![computer],
+            3,
+        ))
         .await
-        .unwrap();
+        .unwrap()
+        .summaries;
     assert_eq!(
         all_window
             .iter()
@@ -12656,9 +12720,17 @@ async fn background_processes_list_window_bounds_and_scopes<F: ContractFixture>(
     // An ended limit of zero keeps only the running rows.
     let running_only = first
         .store
-        .background_processes_list_window(None, None, None, acting, vec![computer], 0)
+        .background_processes_list_window(list_window_query(
+            None,
+            None,
+            None,
+            acting,
+            vec![computer],
+            0,
+        ))
         .await
-        .unwrap();
+        .unwrap()
+        .summaries;
     assert_eq!(
         running_only
             .iter()
@@ -12668,13 +12740,80 @@ async fn background_processes_list_window_bounds_and_scopes<F: ContractFixture>(
         "an ended limit of zero returns only running rows"
     );
 
+    // A single-session lookup finds an ended row outside the ended window.
+    let session_lookup = first
+        .store
+        .background_processes_list_window(BackgroundProcessListQuery {
+            chat: Some(chat),
+            thread: None,
+            computer: None,
+            acting_user: acting,
+            resource_computers: Vec::new(),
+            session: Some("ended-0".to_owned()),
+            before: None,
+            ended_limit: 8,
+        })
+        .await
+        .unwrap()
+        .summaries;
+    assert_eq!(
+        session_lookup
+            .iter()
+            .map(|summary| summary.row.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ended-0"],
+        "a named session is read even when it is older than the ended window"
+    );
+
+    // The history cursor walks ended rows strictly older than the last one
+    // already held, newest first.
+    let older = first
+        .store
+        .background_processes_list_window(BackgroundProcessListQuery {
+            chat: Some(chat),
+            thread: None,
+            computer: None,
+            acting_user: acting,
+            resource_computers: Vec::new(),
+            session: None,
+            before: Some((1_004, "ended-4".to_owned())),
+            ended_limit: 8,
+        })
+        .await
+        .unwrap()
+        .summaries;
+    assert_eq!(
+        older
+            .iter()
+            .map(|summary| summary.row.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "running-elsewhere",
+            "running-thread",
+            "running-1",
+            "ended-3",
+            "ended-2",
+            "ended-1",
+            "ended-0"
+        ],
+        "the history cursor keeps every running row and only older ended rows"
+    );
+
     // The window stays Space-scoped.
     assert!(
         second
             .store
-            .background_processes_list_window(None, None, None, Id::new(), Vec::new(), 8)
+            .background_processes_list_window(list_window_query(
+                None,
+                None,
+                None,
+                Id::new(),
+                Vec::new(),
+                8
+            ))
             .await
             .unwrap()
+            .summaries
             .is_empty()
     );
 }

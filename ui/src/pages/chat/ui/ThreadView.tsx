@@ -3072,6 +3072,9 @@ export default function ThreadView(props: ThreadViewProps) {
           loading={processList.loading}
           failure={processList.failure}
           onRetry={processList.refresh}
+          hasEarlier={processList.hasEarlier}
+          loadingEarlier={processList.loadingEarlier}
+          onLoadEarlier={processList.loadEarlier}
           onChanged={processList.refresh}
           fallbackFocus={focusThreadControl}
         />

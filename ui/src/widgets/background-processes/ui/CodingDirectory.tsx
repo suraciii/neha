@@ -41,6 +41,12 @@ export interface CodingDirectoryProps {
   loading?: boolean;
   failure?: "offline" | "denied" | null;
   onRetry?: () => void;
+  /** Whether the Space holds older ended processes than the rows shown. */
+  hasEarlier?: boolean;
+  /** Whether a read for older ended processes is in flight. */
+  loadingEarlier?: boolean;
+  /** Reads the next older page of ended processes. */
+  onLoadEarlier?: () => void;
   onSelect: (entry: CodingEntry) => void;
   onClose: () => void;
   restoreFocus?: HTMLElement | null | (() => HTMLElement | undefined);
@@ -620,6 +626,21 @@ export default function CodingDirectory(props: CodingDirectoryProps): JSX.Elemen
                   />
                 )}
               </For>
+            </div>
+          </Show>
+          <Show when={props.hasEarlier === true && props.onLoadEarlier !== undefined}>
+            <div class="coding-dir__earlier">
+              <button
+                type="button"
+                class="coding-dir__load-earlier"
+                disabled={props.loadingEarlier === true}
+                aria-busy={props.loadingEarlier === true ? "true" : "false"}
+                onClick={() => props.onLoadEarlier?.()}
+              >
+                {props.loadingEarlier === true
+                  ? t("common.working")
+                  : t("chat.coding.loadEarlier")}
+              </button>
             </div>
           </Show>
           <Show when={entryCount() === 0 && !offline()}>

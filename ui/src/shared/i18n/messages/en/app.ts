@@ -1924,6 +1924,7 @@ const app = {
   "chat.coding.recentEnded": "Recently ended",
   "chat.coding.resumeHint": "Copy the resume command from “…”",
   "chat.coding.retry": "Read again",
+  "chat.coding.loadEarlier": "Load earlier coding chats",
   "chat.coding.running": "Running",
   "chat.coding.runningFor": "Running {duration}",
   "chat.coding.selected": "Currently reading",
