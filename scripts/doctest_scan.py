@@ -2,12 +2,13 @@
 """Detect whether any library crate may contain a runnable Rust doc test.
 
 Exit 0 when at least one runnable doc test may exist (so `just test` runs the
-workspace rustdoc pass), and 1 otherwise. The scan ignores binary-only crates,
+workspace rustdoc pass), 10 when the scan completed and found none, and any
+other non-zero status for errors. The scan ignores binary-only crates,
 `main.rs`, and `src/bin/`, skips doc-like tokens inside string literals, and
 stays fail-closed on block doc comments, `#[doc = ...]` attributes, indented
-code blocks, and real fenced examples. A fence only opens when its info string
-is empty or a single language token, so prose that mentions a fence inline is
-not mistaken for one.
+code blocks, and real fenced examples. Fences follow CommonMark: indented
+lines are code blocks, and a backtick fence's info string cannot contain a
+backtick, so prose that mentions a fence inline is not mistaken for one.
 """
 
 from __future__ import annotations
@@ -29,9 +30,9 @@ TOK = re.compile(
     r'(?<![A-Za-z0-9_])[bc]?r(#*)"|"(?:\\(?:\r\n|[\s\S])|[^"\\])*"|\'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^\'\\\n])\'|//[^\n]*|/\*|#!?\[\s*(?:doc\s*=|cfg_attr\b[^\]]*\bdoc\s*=)'
 )
 FENCE = re.compile(r'^\s*(?:[>\-\*]\s*)*(`{3,}|~{3,})(.*)$')
-FENCE_INFO = re.compile(r'^[A-Za-z0-9_+.#-]+$')
 ATTR_DOC_CODE = re.compile(r'```|~~~|include_str!|(?:^|[\n\\]n|")(?: {4,}|\t)\S', re.MULTILINE)
 INDENTED = re.compile(r'^(?: {5,}|\t)\S')
+NO_DOCTEST_EXIT = 10
 
 
 def has_doctest(text: str) -> bool:
@@ -60,20 +61,19 @@ def has_doctest(text: str) -> bool:
                 in_fence = None
             last_doc_end = pos
             body = tok[3:]
+            if in_fence is None and INDENTED.match(body):
+                return True
             fm = FENCE.match(body)
             if fm:
                 marker, info = fm.group(1), fm.group(2)
-                stripped = info.strip()
-                if not stripped or FENCE_INFO.match(stripped):
-                    if in_fence is not None:
-                        if marker[0] == in_fence[0] and len(marker) >= len(in_fence) and not stripped:
-                            in_fence = None
-                    else:
-                        in_fence = marker
-                        if stripped.lower() not in SKIP:
-                            return True
-            elif in_fence is None and INDENTED.match(body):
-                return True
+                if in_fence is not None:
+                    if marker[0] == in_fence[0] and len(marker) >= len(in_fence) and not info.strip():
+                        in_fence = None
+                elif marker[0] != '`' or '`' not in info:
+                    in_fence = marker
+                    tags = {t.strip().lower() for t in info.replace(',', ' ').split() if t.strip()}
+                    if not ("ignore" in tags or (tags and tags <= SKIP)):
+                        return True
         elif tok == '/*':
             start = m.start()
             if (
@@ -143,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     args = parser.parse_args(argv)
-    return 0 if scan(args.root) is not None else 1
+    return 0 if scan(args.root) is not None else NO_DOCTEST_EXIT
 
 
 if __name__ == "__main__":

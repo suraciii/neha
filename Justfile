@@ -471,8 +471,14 @@ test:
     # runnable Rust doc test may exist (skips binary-only crates/main.rs,
     # ignores doc-like tokens inside string literals, and stays fail-closed on
     # real block/attr/fenced/indented doc tests).
-    if python3 scripts/doctest_scan.py; then
+    # Exit 10 means the scan completed and found no runnable doc test; any
+    # other non-zero status is a scanner failure and must fail the gate.
+    doctest_status=0
+    PYTHONDONTWRITEBYTECODE=1 python3 scripts/doctest_scan.py || doctest_status=$?
+    if [ "$doctest_status" -eq 0 ]; then
         cargo test --locked --workspace --all-features --doc
+    elif [ "$doctest_status" -ne 10 ]; then
+        exit "$doctest_status"
     fi
     leaked="$(find "$tmp" -mindepth 1 -maxdepth 1 ! -name 'neha-test-sqlite-template-*.sqlite3' ! -name 'neha-test-pg-verified-*.stamp' -print)"
     if [ -n "$leaked" ]; then
