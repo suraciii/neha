@@ -822,7 +822,13 @@ fn web_fetch_gate(
 /// The refusal a resumed hard-boundary answer reads when replanning still
 /// waits for a card. The reason chooses the domain-specific wording; a different
 /// reason means the original answer cannot stand in for the new confirmation.
-fn replan_refusal(approval_reason: ApprovalReason, card_reason: ApprovalReason) -> String {
+fn replan_refusal(
+    approval_reason: ApprovalReason,
+    card_reason: ApprovalReason,
+    platform_os: Option<&str>,
+    is_windows: bool,
+    computer_name: &str,
+) -> String {
     if card_reason != approval_reason {
         return if matches!(
             approval_reason,
@@ -835,7 +841,7 @@ fn replan_refusal(approval_reason: ApprovalReason, card_reason: ApprovalReason) 
     }
     match approval_reason {
         ApprovalReason::ComputerPermission => {
-            approval::COMPUTER_PERMISSION_STILL_MISSING.to_owned()
+            approval::computer_permission_still_missing(platform_os, is_windows, computer_name)
         }
         ApprovalReason::AppAccess => approval::APP_ACCESS_STILL_MISSING.to_owned(),
         ApprovalReason::AppForeground => approval::APP_FOREGROUND_STILL_MISSING.to_owned(),
@@ -2125,9 +2131,31 @@ impl Recorder for RunRecorder<'_, '_> {
                             approval::COMPUTER_PERMISSION_TARGET_CHANGED.to_owned(),
                         ));
                     }
+                    let links = self.log.links();
+                    let platform_os = links.platform_os(approval.computer);
+                    let is_windows = neha::computer::is_windows_platform(
+                        platform_os,
+                        links.path_style(approval.computer),
+                    );
+                    let computer_name = self
+                        .log
+                        .state()
+                        .read()
+                        .ok()
+                        .and_then(|state| {
+                            state
+                                .computers
+                                .get(&approval.computer)
+                                .map(|view| view.name.clone())
+                        })
+                        .filter(|name| !name.trim().is_empty())
+                        .unwrap_or_else(|| "This computer".to_owned());
                     Ok(neha_loop::Authorization::Refuse(replan_refusal(
                         approval.reason,
                         card.reason,
+                        platform_os,
+                        is_windows,
+                        &computer_name,
                     )))
                 }
             };
@@ -3694,10 +3722,10 @@ mod tests {
             ApprovalReason::AppForeground,
         ] {
             assert_eq!(
-                replan_refusal(reason, reason),
+                replan_refusal(reason, reason, Some("macos"), false, "Desk Mac"),
                 match reason {
                     ApprovalReason::ComputerPermission => {
-                        approval::COMPUTER_PERMISSION_STILL_MISSING
+                        approval::COMPUTER_PERMISSION_STILL_MISSING_MACOS
                     }
                     ApprovalReason::AppAccess => approval::APP_ACCESS_STILL_MISSING,
                     ApprovalReason::AppForeground => approval::APP_FOREGROUND_STILL_MISSING,
@@ -3705,7 +3733,13 @@ mod tests {
                 }
             );
             assert_eq!(
-                replan_refusal(reason, ApprovalReason::Rule),
+                replan_refusal(
+                    reason,
+                    ApprovalReason::Rule,
+                    Some("macos"),
+                    false,
+                    "Desk Mac"
+                ),
                 if matches!(
                     reason,
                     ApprovalReason::AppAccess | ApprovalReason::AppForeground
@@ -3716,6 +3750,66 @@ mod tests {
                 }
             );
         }
+        assert_eq!(
+            replan_refusal(
+                ApprovalReason::ComputerPermission,
+                ApprovalReason::ComputerPermission,
+                Some("linux"),
+                false,
+                "Desk Linux",
+            ),
+            approval::COMPUTER_PERMISSION_STILL_MISSING_LINUX
+        );
+        assert_eq!(
+            replan_refusal(
+                ApprovalReason::ComputerPermission,
+                ApprovalReason::ComputerPermission,
+                Some("windows"),
+                false,
+                "IO",
+            ),
+            "IO is currently locked (no active interactive Windows desktop session), so desktop apps cannot be viewed or operated right now. Commands and files on IO still work. Do not ask the user to open permission settings or change the execution policy, do not send a settings action card, and do not suggest remote desktop tools. If the task can be done via shell or files, do it directly; if it is a public web page and a Hosted Computer browser is available, offer to use that instead; otherwise briefly ask the user to unlock and sign in to IO and tell you when ready."
+        );
+        assert_eq!(
+            replan_refusal(
+                ApprovalReason::ComputerPermission,
+                ApprovalReason::ComputerPermission,
+                Some("macos"),
+                false,
+                "IO",
+            ),
+            "The required macOS permission (Accessibility or Screen Recording) is still not granted, so the action did not run. Ask the user to enable it in macOS System Settings, then try again."
+        );
+        assert_eq!(
+            replan_refusal(
+                ApprovalReason::ComputerPermission,
+                ApprovalReason::ComputerPermission,
+                Some("linux"),
+                false,
+                "IO",
+            ),
+            "Desktop accessibility (AT-SPI) is still not enabled on this Linux computer, so the action did not run. Ask the user to enable AT-SPI in desktop settings (and restart the daemon if needed), then try again."
+        );
+        assert_eq!(
+            replan_refusal(
+                ApprovalReason::ComputerPermission,
+                ApprovalReason::ComputerPermission,
+                None,
+                false,
+                "IO",
+            ),
+            approval::COMPUTER_PERMISSION_STILL_MISSING_UNKNOWN
+        );
+        assert_eq!(
+            replan_refusal(
+                ApprovalReason::ComputerPermission,
+                ApprovalReason::ComputerPermission,
+                None,
+                true,
+                "IO",
+            ),
+            neha::computer::windows_desktop_locked_refusal("IO")
+        );
     }
 
     /// One Run of `bot` acting for `owner` in `chat`, in a given origin.

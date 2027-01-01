@@ -1517,6 +1517,144 @@ fn app_control_reason_order_is_offline_unsupported_permission_then_ready() {
 }
 
 #[test]
+fn windows_without_accessibility_reports_desktop_locked() {
+    use neha_computer::channel::{PlatformOs, PlatformPermission};
+
+    let links = ComputerLinks::new();
+    let computer = Id::new();
+
+    // A Windows machine without a driver stays unsupported, never locked.
+    let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+    let _no_driver = links.connect_with_version(
+        computer,
+        frames,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        ScreenDeclaration {
+            has_app_driver: false,
+            os: Some(PlatformOs::Windows),
+            ..ScreenDeclaration::default()
+        },
+        24,
+        None,
+    );
+    assert_eq!(
+        links.app_control_unavailable_reason(computer),
+        "unsupported"
+    );
+
+    // Windows declared by `os`: a driver with no accessibility grant is locked.
+    let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+    let link = links.connect_with_version(
+        computer,
+        frames,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        ScreenDeclaration {
+            has_app_driver: true,
+            os: Some(PlatformOs::Windows),
+            ..ScreenDeclaration::default()
+        },
+        24,
+        None,
+    );
+    assert_eq!(
+        links.app_control_unavailable_reason(computer),
+        "desktop_locked"
+    );
+    assert!(!links.app_control(computer, "local"));
+
+    // Unlocking restores readiness on the same connection.
+    assert!(link.update_permissions(vec![PlatformPermission {
+        kind: "accessibility".to_owned(),
+        state: "granted".to_owned(),
+    }]));
+    assert_eq!(links.app_control_unavailable_reason(computer), "disabled");
+    assert!(links.app_control(computer, "local"));
+
+    // An older Windows daemon that omits `os` is recognized by path style.
+    let legacy = Id::new();
+    let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+    let _legacy_windows = links.connect_with_version(
+        legacy,
+        frames,
+        AccessCapabilities {
+            path_style: neha::folder::PathStyle::Windows,
+            ..AccessCapabilities::SUPPORTED
+        },
+        None,
+        None,
+        ScreenDeclaration {
+            has_app_driver: true,
+            permissions: vec![PlatformPermission {
+                kind: "accessibility".to_owned(),
+                state: "denied".to_owned(),
+            }],
+            ..ScreenDeclaration::default()
+        },
+        24,
+        None,
+    );
+    assert_eq!(
+        links.app_control_unavailable_reason(legacy),
+        "desktop_locked"
+    );
+
+    // macOS and Linux still report a missing permission, not a lock.
+    let macos = Id::new();
+    let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+    let _macos = links.connect_with_version(
+        macos,
+        frames,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        ScreenDeclaration {
+            has_app_driver: true,
+            os: Some(PlatformOs::Macos),
+            permissions: vec![PlatformPermission {
+                kind: "accessibility".to_owned(),
+                state: "denied".to_owned(),
+            }],
+            ..ScreenDeclaration::default()
+        },
+        24,
+        None,
+    );
+    assert_eq!(
+        links.app_control_unavailable_reason(macos),
+        "permission_required"
+    );
+
+    let linux = Id::new();
+    let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+    let _linux = links.connect_with_version(
+        linux,
+        frames,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        ScreenDeclaration {
+            has_app_driver: true,
+            os: Some(PlatformOs::Linux),
+            permissions: vec![PlatformPermission {
+                kind: "atspi".to_owned(),
+                state: "denied".to_owned(),
+            }],
+            ..ScreenDeclaration::default()
+        },
+        24,
+        None,
+    );
+    assert_eq!(
+        links.app_control_unavailable_reason(linux),
+        "permission_required"
+    );
+}
+
+#[test]
 fn offers_apps_follows_owner_local_and_driver_not_permission() {
     use neha_computer::channel::PlatformPermission;
 

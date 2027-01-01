@@ -1273,7 +1273,7 @@ impl ApprovalCard {
         } else if self.reason == neha::record::ApprovalReason::FirstScreenUse {
             "the Bot asks to use the screen".to_owned()
         } else if self.reason == neha::record::ApprovalReason::ComputerPermission {
-            "the operating system has not granted the app-control permission yet".to_owned()
+            "the computer needs attention before app control can run".to_owned()
         } else if self.reason == neha::record::ApprovalReason::AppAccess {
             "this application has not been allowed on this Computer yet".to_owned()
         } else if self.reason == neha::record::ApprovalReason::AppForeground {

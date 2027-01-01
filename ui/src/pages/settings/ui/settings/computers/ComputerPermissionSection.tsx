@@ -2,7 +2,7 @@
 // each permission currently holds, and the native guides the shell can open.
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { Computer } from "@/shared/api";
-import { permissionKind, permissionState, t } from "@/shared/i18n";
+import { hasLockedDesktopSession, permissionKind, permissionState, t } from "@/shared/i18n";
 import { isWindowsComputer } from "@/shared/lib/computers";
 import { invalidArgumentReason } from "@/shared/lib/errors";
 import Icon from "@/shared/ui/Icon";
@@ -36,6 +36,7 @@ export default function ComputerPermissionSection(props: ComputerPermissionSecti
   const canGuidePermission = (computer: Computer, permission: { kind: string; state: string }) =>
     props.onRequestPermission !== undefined &&
     computer.kind === "local" &&
+    !isWindowsComputer(computer) &&
     computer.online === true &&
     permission.state !== "granted" &&
     (permission.kind === "accessibility" || permission.kind === "screen_recording");
@@ -165,7 +166,8 @@ export default function ComputerPermissionSection(props: ComputerPermissionSecti
                       return (
                         <li class="computer-device__permission-row">
                           <span>
-                            {permissionKind(permission.kind)} · {permissionState(permission.state)}
+                            {permissionKind(permission.kind, isWindowsComputer(computer()))} ·{" "}
+                            {permissionState(permission.state, isWindowsComputer(computer()))}
                           </span>
                           <Show when={canGuidePermission(computer(), permission)}>
                             <span class="computer-device__permission-actions">
@@ -202,10 +204,7 @@ export default function ComputerPermissionSection(props: ComputerPermissionSecti
                 </ul>
                 <Show
                   when={
-                    isWindowsComputer(computer()) &&
-                    (computer().permissions ?? []).some((permission) =>
-                      canGuidePermission(computer(), permission),
-                    )
+                    isWindowsComputer(computer()) && hasLockedDesktopSession(computer().permissions)
                   }
                 >
                   <p class="computer-device__permission-hint">
