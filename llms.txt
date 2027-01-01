@@ -57,5 +57,5 @@ Release builds are published on GitHub Releases; see [Install Neha](docs/install
 - [Operate a Neha Cluster](docs/cluster.md): Multi-node Kubernetes deployments, compute pools, and HA Supervisors.
 - [Storage](docs/storage.md): Local storage, S3-compatible object stores, PostgreSQL, and encryption keys.
 - [Upgrade a Space](docs/upgrading.md): Backup, verification, upgrades, rollbacks, and release channels.
-- [Diagnostics](docs/diagnostics.md): Structured logs, `neha deployment doctor --json`, `503 setup_required` handling, Prometheus metrics, `neha diag` Run and Chat diagnostics, and redacted support reports.
+- [Diagnostics](docs/diagnostics.md): Structured logs, `neha deployment doctor --json`, `503 setup_required` handling, Prometheus metrics, `neha run diag` Run and Chat diagnostics, and redacted support reports.
 - [All documentation](docs/README.md): Complete guide index.

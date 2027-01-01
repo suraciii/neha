@@ -87,7 +87,6 @@ pub(super) const TOP_COMMAND_GROUPS: &[(&str, &[&str])] = &[
             "update",
             "connect-qr",
             "diagnostics",
-            "diag",
             "guide",
         ],
     ),
