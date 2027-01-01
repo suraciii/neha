@@ -4959,3 +4959,70 @@ describe("the single Primary Bot home styles", () => {
     ).toBe("none");
   });
 });
+
+describe("phone sheets keep touch scrolling on the outer scroll container", () => {
+  // A nested `overflow-y: auto` box with `overscroll-behavior: contain` stops
+  // touch scroll chaining even when it has no scroll range of its own (a
+  // short code block, or a pane that only lays out the real scroller), so the
+  // phone sheet cannot be dragged from that area. Keep containment on the
+  // modal shell and let inner scroll regions chain up to their page.
+  function rulesFor(selector: string, path: string) {
+    const rules = findRules(selector, { path });
+    if (rules.length === 0) throw new Error(`${path} has no ${selector}`);
+    return rules;
+  }
+
+  function firstRule(selector: string, path: string) {
+    const [first] = rulesFor(selector, path);
+    if (!first) throw new Error(`${path} has no ${selector}`);
+    return first;
+  }
+
+  it("leaves the plugin detail with one touch scroll target and no nested containment", () => {
+    const scroll = rulesFor(".library-scroll", "pages/library/ui/LibraryPage.css");
+    expect(
+      declValue(firstRule(".library-scroll", "pages/library/ui/LibraryPage.css"), "overflow-y"),
+    ).toBe("auto");
+    for (const rule of scroll) {
+      expect(declValue(rule, "overscroll-behavior")).not.toBe("contain");
+    }
+
+    const pane = firstRule(
+      ".settings__pane.settings__pane--plugins",
+      "pages/settings/ui/SettingsDialog.css",
+    );
+    expect(declValue(pane, "overflow")).toBe("clip");
+
+    const dialog = firstRule(".dialog", "shared/ui/DialogShell/DialogShell.css");
+    expect(declValue(dialog, "overscroll-behavior")).toBe("contain");
+  });
+
+  it("lets nested code blocks, provider lists, and group sheets chain to their scroller", () => {
+    const code = rulesFor(".code-block__pre", "shared/ui/CodeBlock/CodeBlock.css");
+    expect(code.some((rule) => declValue(rule, "overflow") === "auto")).toBe(true);
+    for (const rule of code) {
+      expect(declValue(rule, "overscroll-behavior")).not.toBe("contain");
+    }
+
+    for (const selector of [
+      ".provider-preview__list",
+      ".provider-catalog__grid",
+      ".provider-directory__rows",
+    ]) {
+      const rules = rulesFor(selector, "widgets/provider-connect/ui/ProviderConnectForm.css");
+      expect(
+        declValue(
+          firstRule(selector, "widgets/provider-connect/ui/ProviderConnectForm.css"),
+          "overflow-y",
+        ),
+      ).toBe("auto");
+      for (const rule of rules) {
+        expect(declValue(rule, "overscroll-behavior")).not.toBe("contain");
+      }
+    }
+
+    const form = firstRule(".group-sheet__form", "app/shell/Groups.css");
+    expect(declValue(form, "overflow-y")).toBeUndefined();
+    expect(declValue(form, "overscroll-behavior")).toBeUndefined();
+  });
+});

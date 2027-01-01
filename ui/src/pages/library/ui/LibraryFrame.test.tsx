@@ -27,6 +27,18 @@ describe("LibraryFrame", () => {
     expect(scrollRef).toHaveBeenCalled();
   });
 
+  it("keeps its one scroll column out of a second dialog body", () => {
+    const view = render(() => (
+      <LibraryFrame>
+        <p>Body</p>
+      </LibraryFrame>
+    ));
+    expect(view.container.querySelector(".dialog__body")).toBeNull();
+    const scrolls = view.container.querySelectorAll(".library-scroll");
+    expect(scrolls).toHaveLength(1);
+    expect(scrolls[0]?.textContent).toContain("Body");
+  });
+
   it("shows an optional standalone header and marks the reading measure", () => {
     const view = render(() => (
       <LibraryFrame nested header={<h1>Plugins</h1>}>
