@@ -412,6 +412,7 @@ const app = {
   "attention.section.done": "Completed",
   "attention.section.computers": "Computers",
   "attention.roster.waiting": "{count} waiting for you",
+  "attention.roster.inboxWaiting": "Needs you: {count} waiting",
   "attention.roster.retryable": "{count} to retry",
   "attention.roster.computerUpdate": "Computer needs an update",
   "attention.roster.spaceUpdate": "Space needs an update",

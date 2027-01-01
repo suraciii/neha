@@ -167,6 +167,7 @@ import {
 } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
 import FaultBoundary from "@/shared/ui/FaultBoundary";
+import Icon from "@/shared/ui/Icon";
 import { EntityRefProvider } from "@/shared/ui/Markdown";
 import PushPromptBanner, {
   createPushPromptAttempt,
@@ -2252,6 +2253,7 @@ export default function App() {
                               class="triage-return__button"
                               onClick={resumeTriage}
                             >
+                              <Icon name="arrow-left" size="sm" />
                               <span>
                                 {triageReturn()?.currentHandled
                                   ? (triageReturn()?.remaining ?? 0) > 0

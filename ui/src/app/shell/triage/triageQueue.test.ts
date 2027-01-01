@@ -11,17 +11,17 @@ import type {
 } from "@/shared/api";
 import {
   buildTriageItems,
-  evaluateVerticalSwipe,
   EXPIRY_SOON_MS,
+  evaluateVerticalSwipe,
   moveKeyToEnd,
   partitionQueue,
   reconcileTriageOrder,
   sortTriageItems,
   summarizeHandled,
+  type TriageItem,
   triageBucket,
   triageProgress,
   uuidV7Time,
-  type TriageItem,
 } from "./triageQueue";
 
 const BASE = Date.UTC(2026, 0, 1, 9, 0, 0);
@@ -47,7 +47,11 @@ function board(id: string, name: string): BoardView {
   return { board: id, name, members: [] } as unknown as BoardView;
 }
 
-function approvalEntry(id: string, conversationId: string, overrides: Record<string, unknown> = {}) {
+function approvalEntry(
+  id: string,
+  conversationId: string,
+  overrides: Record<string, unknown> = {},
+) {
   return {
     kind: "approval",
     approval: {
@@ -260,17 +264,18 @@ describe("the triage queue model", () => {
     const ordered = sortTriageItems(items, BASE);
     expect(ordered.map((known) => known.key)).toEqual(["later", "b-early", "a-quick", "a-failed"]);
     expect(ordered[0]?.bucket).toBe(0);
-    expect(triageBucket({ expiresAt: new Date(BASE + 5_000).toISOString(), quick: false, kind: "summon" }, BASE)).toBe(0);
+    expect(
+      triageBucket(
+        { expiresAt: new Date(BASE + 5_000).toISOString(), quick: false, kind: "summon" },
+        BASE,
+      ),
+    ).toBe(0);
     expect(triageBucket({ expiresAt: null, quick: true, kind: "approval" }, BASE)).toBe(1);
     expect(triageBucket({ expiresAt: null, quick: false, kind: "failed" }, BASE)).toBe(2);
     expect(triageBucket({ expiresAt: null, quick: false, kind: "summon" }, BASE)).toBe(3);
     const partition = partitionQueue(ordered);
     expect(partition.expiring.map((known) => known.key)).toEqual(["later"]);
-    expect(partition.pending.map((known) => known.key)).toEqual([
-      "b-early",
-      "a-quick",
-      "a-failed",
-    ]);
+    expect(partition.pending.map((known) => known.key)).toEqual(["b-early", "a-quick", "a-failed"]);
   });
 
   it("counts progress against remaining plus handled", () => {

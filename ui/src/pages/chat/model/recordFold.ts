@@ -1548,6 +1548,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const id = typeof event.data.question === "string" ? event.data.question : null;
     const decision = questionDecision(event.data.decision);
     if (!id || !decision || !run) return;
+    host.scheduler.queueAttentionRefresh();
     const target = chat ?? host.registry.chatOf(run) ?? host.chat.questions[id]?.chat ?? null;
     if (target !== null && host.isBoardConversation(target)) {
       host.setBoardContentEvents((count) => count + 1);
@@ -1565,6 +1566,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   if (event.kind === "neha.question.expired") {
     const id = typeof event.data.question === "string" ? event.data.question : null;
     if (!id || !run) return;
+    host.scheduler.queueAttentionRefresh();
     const target = chat ?? host.registry.chatOf(run) ?? host.chat.questions[id]?.chat ?? null;
     if (target !== null && host.isBoardConversation(target)) {
       host.setBoardContentEvents((count) => count + 1);
@@ -1585,6 +1587,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         ? event.data.conversation
         : null;
     if (!id) return;
+    host.scheduler.queueAttentionRefresh();
     const waitedRun = run ?? approvalRunOf(host, id, conversation);
     host.forgetAnswerable("approvals", id);
     host.attention.noteApprovalEvent(id, { seq: event.seq, expired: true });
@@ -1630,6 +1633,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   if (event.kind === "neha.credential.expired") {
     const id = typeof event.data.request === "string" ? event.data.request : null;
     if (!id) return;
+    host.scheduler.queueAttentionRefresh();
     const waitedRun = run ?? host.chat.requests[id]?.run ?? null;
     const target =
       chat ?? host.chat.requests[id]?.chat ?? (run ? host.registry.chatOf(run) : undefined) ?? null;
@@ -1729,6 +1733,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   }
   if (event.kind === "neha.approval.decided") {
     const approval = typeof event.data.approval === "string" ? event.data.approval : null;
+    host.scheduler.queueAttentionRefresh();
     host.forgetAnswerable("approvals", approval);
     const audience = "conversation" in event.data ? event.data : null;
     const lasting =

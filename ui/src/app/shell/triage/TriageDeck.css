@@ -1363,3 +1363,19 @@
     }
   }
 }
+
+@layer pages {
+  @media (max-width: 900px) {
+    .triage-panel button.btn,
+    .triage-panel a.btn,
+    .triage-panel .approval__actions .btn {
+      min-height: var(--h-ctl-lg);
+    }
+
+    .triage-panel .icon-btn,
+    .triage-panel button[aria-label],
+    .triage-panel .triage__full-link {
+      min-width: var(--h-ctl-lg);
+    }
+  }
+}

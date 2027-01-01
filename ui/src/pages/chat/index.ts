@@ -66,12 +66,11 @@ export {
   newBotComputerAvailable,
   newBotComputers,
 } from "./model/computer";
+export type { ConversationCache } from "./model/conversationCache";
 export { type GroupMembersRequest, requestGroupView } from "./model/groupView";
 export { PAGE_OPEN_REQUEST_TTL_MS, requestPageOpen } from "./model/pageOpen";
 export { liveRetained } from "./model/reads";
 export { ended } from "./model/runs";
-export type { ConversationCache } from "./model/conversationCache";
-export type { ThreadCache } from "./model/threadCache";
 export type { ChatRuntime } from "./model/runtime";
 export { createChatRuntime } from "./model/runtime";
 export type { ChatState } from "./model/store";
@@ -88,6 +87,7 @@ export {
   type TemplateLinks,
   type TemplateLinksDeps,
 } from "./model/templateLinks";
+export type { ThreadCache } from "./model/threadCache";
 // The cold surfaces below load their views and styles when first opened.
 export const AutomationsPage = lazy(() => import("./ui/AutomationsPage"));
 export type { BotPanelIntent } from "./model/panels";

@@ -307,7 +307,7 @@ export default function Roster(props: RosterPorts) {
   // with zero waiting requests shows a quiet dot instead of a count.
   const attentionLabel = () => {
     const waiting = waitingCount();
-    if (waiting > 0) return t("attention.roster.waiting", { count: waiting });
+    if (waiting > 0) return t("attention.roster.inboxWaiting", { count: waiting });
     const updates = blockingUpdates();
     if (updates.length === 0) return null;
     const hasComputerUpdate = updates.some((notice) => notice.status === "update_required");

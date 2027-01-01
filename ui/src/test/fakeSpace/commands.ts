@@ -590,8 +590,7 @@ export class FakeCommands {
       case "summon_dismiss": {
         const asked = args as { summon: string };
         space.attentionSummons = space.attentionSummons.filter(
-          (item) =>
-            item.summon !== asked.summon && !(item.tasks ?? []).includes(asked.summon),
+          (item) => item.summon !== asked.summon && !(item.tasks ?? []).includes(asked.summon),
         );
         space.attentionTaskRequests = space.attentionTaskRequests.filter(
           (item) => item.task !== asked.summon,

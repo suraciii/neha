@@ -264,7 +264,7 @@ describe("standalone Board shell routing and coordination", () => {
         "Launch Board",
       ),
     );
-    expect(history.state?.nehaTaskCard).toBe(true);
+    expect(history.state?.view).toBe("board");
     expect(history.state?.board).toBe("board1");
     expect(view.getByRole("tab", { name: "Tasks" })).toBeTruthy();
     expect(view.getByRole("tab", { name: "Canvas" })).toBeTruthy();
@@ -963,7 +963,7 @@ describe("standalone Board shell routing and coordination", () => {
       if (!found) throw new Error("no inbox trigger");
       return found;
     });
-    expect(inboxTrigger.getAttribute("aria-label")).toBe("2 waiting for you");
+    expect(inboxTrigger.getAttribute("aria-label")).toBe("Needs you: 2 waiting");
 
     // 1. The deck opens as a phone history step over the Chat.
     flush(() => fireEvent.click(inboxTrigger));

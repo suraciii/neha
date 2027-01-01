@@ -154,7 +154,7 @@ describe("App triage coordination", () => {
     space.waitingRequestsOverride = 7;
     const view = await openChat();
     await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
-    expect(inbox(view).getAttribute("aria-label")).toBe("7 waiting for you");
+    expect(inbox(view).getAttribute("aria-label")).toBe("Needs you: 7 waiting");
     expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("7");
     expect(inbox(view).querySelector("[data-attention-dot]")).toBeNull();
   });
@@ -163,7 +163,7 @@ describe("App triage coordination", () => {
     space.waitingRequestsOverride = 120;
     const view = await openChat();
     await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
-    expect(inbox(view).getAttribute("aria-label")).toBe("120 waiting for you");
+    expect(inbox(view).getAttribute("aria-label")).toBe("Needs you: 120 waiting");
     expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("99+");
   });
 
