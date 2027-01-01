@@ -8,6 +8,7 @@ import type {
   TaskView,
   ThreadSummary,
 } from "@/shared/api";
+import { setLocale, t } from "@/shared/i18n";
 import { messageOf } from "@/test/builders";
 import {
   resolveApprovalThread,
@@ -231,6 +232,26 @@ describe("resolveApprovalThreadTitle", () => {
         messages: [messageOf({ id: "t1", text: "Plan\u202e txt" })],
       }),
     ).toBe("Plan\\u{202e} txt");
+  });
+
+  it("localizes a recognizable failure preview while keeping ordinary titles", () => {
+    setLocale("zh-CN");
+    try {
+      expect(
+        resolveApprovalThreadTitle("t1", {
+          summaries: [
+            summary("t1", "I could not answer: the Provider cut the reply at its output limit"),
+          ],
+        }),
+      ).toBe(t("chat.failure.truncated"));
+      expect(
+        resolveApprovalThreadTitle("t1", {
+          messages: [messageOf({ id: "t1", text: "Root preview" })],
+        }),
+      ).toBe("Root preview");
+    } finally {
+      setLocale("en-US");
+    }
   });
 
   it("falls back to a null title for an archived Thread with no loaded preview or attachment-only root", () => {

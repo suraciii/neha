@@ -38,7 +38,7 @@ import {
   type MessageDocumentGroup,
 } from "@/shared/lib/chat";
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
-import { failureCodeOf } from "@/shared/lib/errors";
+import { isTransientRunFailure, localizedFailureCopy } from "@/shared/lib/errors";
 import {
   type AudioPlaybackController,
   attachLongPress,
@@ -48,7 +48,6 @@ import {
 import type { BotModelReadiness } from "@/shared/lib/models";
 import { compareSeq } from "@/shared/lib/primitives";
 import Button from "@/shared/ui/Button";
-import Icon from "@/shared/ui/Icon";
 import {
   ApprovalCard,
   type ApprovalThreadSource,
@@ -79,7 +78,7 @@ import ActivityCard, { WindowPreviewLightbox } from "../ActivityCard";
 import { useChatView } from "./context";
 import MessageCardSlot, { type TimelineCard } from "./MessageCardSlot";
 import MessageRow from "./MessageRow";
-import { TimelineTooltipButton } from "./TimelineBits";
+import TimelineReturns from "./TimelineReturns";
 
 // A fast read must not flash "Loading…". Only a read that is still pending
 // after this delay earns the calm waiting state.
@@ -94,11 +93,19 @@ import {
   type DmInteractionController,
   HOLD_SCROLL_DISTANCE_PX,
 } from "./dmInteraction";
+import { repeatedTransientFailureAt } from "./failureConvergence";
 import { groupDocumentMessages } from "./fileGroups";
 import type { GroupAvatar } from "./GroupThreadRootBar";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import QuoteSelection from "./QuoteSelection";
+import {
+  activityFailureCode,
+  bubbleFailureCode,
+  bubbleTransientRetryEligible,
+  canRetryPreviousUserMessage,
+  failedActivityCarriesErrorFor,
+} from "./recoveryActions";
 import { type ChatRow, startsTimeGroup } from "./rows";
 import type { ChatStatusView } from "./status";
 import {
@@ -206,6 +213,9 @@ export interface MessageTimelineView {
   // Called when the live work row disappears and the keyboard was left on
   // the removed control; returns focus to the composer without clearing it.
   onWorkRowDismissed?: () => void;
+  // The A5 phone composer owns Stop in its own row; the ordinary working
+  // jobline is folded away unless it carries extra content.
+  a5Phone?: boolean;
 }
 
 // What this stream instance can do: send through its own path, open a Page or
@@ -237,8 +247,11 @@ export interface MessageTimelineProps {
   view: MessageTimelineView;
   actions: MessageTimelineActions;
   // Content pinned at the stream's leading edge, such as a phone Thread's
-  // expanded origin while the keyboard is open so it scrolls with the replies.
+  // source block so it scrolls with the replies.
   leading?: () => JSX.Element;
+  // The A5 phone dock renders the reading entries above the composer; desktop
+  // keeps the in-flow row inside the timeline.
+  inlineReturns?: boolean;
 }
 
 // What one rendered Message row reads from the stream around it. The row
@@ -1594,6 +1607,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       chat.team.group() ? props.identity.botOf(activity().bot ?? "") : chat.team.bot();
     const homeId = () => bot()?.computer ?? null;
     const run = () => activity().run;
+    const accountOf = () => chat.workspace.account();
+    const viewerIsAdmin = () => {
+      const account = accountOf();
+      return account.role === "owner" || account.role === "admin";
+    };
     // A truncated reply keeps its generated text as the Run's Bot Message. A
     // Run with no generated text leaves its failure sentence there instead, so
     // that sentence must not count as kept content for the activity card.
@@ -1605,8 +1623,175 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             message.author.kind === "bot" &&
             (message.run === runId || message.run_summary?.run === runId) &&
             message.text !== activity().error &&
-            failureCodeOf(undefined, message.text) === null,
+            localizedFailureCopy(message.text, undefined, locale(), viewerIsAdmin()) === null,
         );
+    const runReply = (runId: string) => {
+      const rows = props.timeline.rows();
+      for (let index = rows.length - 1; index >= 0; index -= 1) {
+        const message = rows[index]?.message;
+        if (
+          message?.author.kind === "bot" &&
+          (message.run === runId || message.run_summary?.run === runId)
+        ) {
+          return { message, index };
+        }
+      }
+      return null;
+    };
+    const createdBotsFor = (message: Message) =>
+      message.author.kind === "bot" && chat.team.onCreatedBot
+        ? (message.run_summary?.created_bots ?? []).some(
+            (result) => props.identity.botOf(result.bot) !== undefined,
+          )
+        : false;
+    const replyCarriesError = (reply: { message: Message; index: number }) =>
+      failedActivityCarriesErrorFor({
+        group: chat.team.group(),
+        message: reply.message,
+        activity: activityIndex().get(run()),
+        rowIndex: reply.index,
+        rowCount: props.timeline.rows().length,
+        failed: props.status.failed(),
+        hasFilesOrCardOrCreatedBots:
+          messageFiles(reply.message).length > 0 ||
+          Boolean(reply.message.card) ||
+          createdBotsFor(reply.message),
+        loc: locale(),
+        viewerIsAdmin: viewerIsAdmin(),
+      });
+    const replyCode = () => {
+      const reply = runReply(run());
+      if (reply === null) return activityFailureCode(activityIndex().get(run()));
+      return bubbleFailureCode(reply.message, activityIndex().get(run()));
+    };
+    const repeatedFailure = () => {
+      const reply = runReply(run());
+      if (reply === null) return false;
+      return repeatedTransientFailureAt(
+        reply.message,
+        activityIndex().get(run()),
+        props.timeline.rows(),
+        reply.index,
+        activityIndex(),
+        locale(),
+        viewerIsAdmin(),
+      );
+    };
+    const hasPriorWork = () => {
+      const reply = runReply(run());
+      return (
+        (activity()?.actions.length ?? 0) > 0 || (reply?.message.run_summary?.action_count ?? 0) > 0
+      );
+    };
+    const previousVisibleMessage = (messageId: string) => {
+      const rows = visibleRows();
+      const at = rows.findIndex((row) => row.message.id === messageId);
+      return at > 0 ? rows[at - 1]?.message : undefined;
+    };
+    const retryPreviousMessage = () => {
+      const reply = runReply(run());
+      if (reply === null) return undefined;
+      const previous = previousVisibleMessage(reply.message.id);
+      const account = accountOf();
+      if (
+        !canRetryPreviousUserMessage({
+          message: reply.message,
+          previous,
+          accountId: account.id,
+          group: Boolean(chat.team.group()),
+          thread: props.view.thread !== undefined,
+        })
+      ) {
+        return undefined;
+      }
+      const code = bubbleFailureCode(reply.message, activityIndex().get(run()));
+      const retryable =
+        repeatedFailure() ||
+        (!hasPriorWork() &&
+          isTransientRunFailure(code) &&
+          code !== "truncated" &&
+          code !== "interrupted");
+      return retryable ? previous : undefined;
+    };
+    const bubbleOffersRecovery = () => {
+      const reply = runReply(run());
+      if (reply === null) return false;
+      const activity = activityIndex().get(run());
+      return bubbleTransientRetryEligible({
+        message: reply.message,
+        activity,
+        rows: props.timeline.rows(),
+        rowIndex: reply.index,
+        group: chat.team.group(),
+        account: accountOf(),
+        unavailable: unavailable(),
+        submitting: false,
+        busy: chat.session.busy(),
+        retiring: chat.chrome.retiring() === true,
+        retrying: false,
+        waiting:
+          props.status.waitingForAnswer() ||
+          props.status.questionWaiting() ||
+          props.status.approvalWaiting() ||
+          props.status.credentialWaiting() ||
+          props.status.controlRequest() !== null ||
+          props.status.queueLabel() !== null,
+        anyActivityNotFailed: activities().some((entry) => !entry.failed),
+        failedActivityCarriesError: replyCarriesError(reply),
+      });
+    };
+    const continueAction = () => {
+      if (bubbleOffersRecovery()) return undefined;
+      if (
+        !chat.chrome.retiring() &&
+        !chat.team.group() &&
+        !unavailable() &&
+        chat.team.bot() &&
+        !props.status.questionWaiting() &&
+        (props.view.modelReadiness === undefined || props.view.modelReadiness === "ready")
+      ) {
+        return () => {
+          const code = replyCode();
+          if (code === "truncated" && !repeatedFailure()) {
+            return props.actions.onSend(t("chat.failure.continuePrompt"), []);
+          }
+          if (code === "interrupted" && !repeatedFailure()) {
+            return props.actions.onSend(t("chat.failure.interrupted.continuePrompt"), []);
+          }
+          const retry = retryPreviousMessage();
+          if (retry !== undefined) return props.actions.onSend(retry.text, []);
+          return props.actions.onSend(t("chat.activity.continuePrompt"), []);
+        };
+      }
+      if (
+        !chat.chrome.retiring() &&
+        chat.team.group() &&
+        !props.actions.onOpenThread &&
+        canPostGroup(chat.team.group(), chat.workspace.account()) &&
+        !props.status.questionWaiting() &&
+        bot()
+      ) {
+        return () => {
+          const target = bot();
+          if (!target) return;
+          const code = replyCode();
+          const prompt =
+            code === "truncated" && !repeatedFailure()
+              ? t("chat.failure.continuePrompt")
+              : code === "interrupted" && !repeatedFailure()
+                ? t("chat.failure.interrupted.continuePrompt")
+                : t("chat.activity.continuePrompt");
+          return props.actions.onSend(`@${target.name} ${prompt}`, [], {
+            mentions: [target.id],
+          });
+        };
+      }
+      return undefined;
+    };
+    const continueLabel = () => {
+      if (chat.team.group() || bubbleOffersRecovery()) return undefined;
+      return retryPreviousMessage() !== undefined ? t("chat.failure.retry") : undefined;
+    };
     return (
       <ActivityCard
         activity={activity()}
@@ -1639,13 +1824,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         botName={bot()?.name ?? props.status.botName()}
         botPicture={bot()?.picture ?? chat.team.bot()?.picture}
         files={chat.session.files()}
-        viewerIsAdmin={
-          chat.workspace.account().role === "owner" || chat.workspace.account().role === "admin"
-        }
+        viewerIsAdmin={viewerIsAdmin()}
         billingSupportUrl={props.view.billingSupportUrl}
         failed={!stopped && props.status.failed()}
         stopped={stopped}
         hasReply={hasReply(run())}
+        repeatedFailure={!stopped && props.status.failed() && repeatedFailure()}
         showBot={!!chat.team.group()}
         jobline={jobline}
         voiceJobline={voiceJobline()}
@@ -1655,33 +1839,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             ? () => chat.actions.onOpenModelsSettings?.(bot()?.model ?? "__default__")
             : undefined
         }
-        onContinue={
-          !chat.chrome.retiring() &&
-          !chat.team.group() &&
-          !unavailable() &&
-          chat.team.bot() &&
-          !props.status.questionWaiting() &&
-          (props.view.modelReadiness === undefined || props.view.modelReadiness === "ready")
-            ? () => props.actions.onSend(t("chat.activity.continuePrompt"), [])
-            : !chat.chrome.retiring() &&
-                chat.team.group() &&
-                !props.actions.onOpenThread &&
-                canPostGroup(chat.team.group(), chat.workspace.account()) &&
-                !props.status.questionWaiting() &&
-                bot()
-              ? () => {
-                  const target = bot();
-                  if (!target) return;
-                  return props.actions.onSend(
-                    `@${target.name} ${t("chat.activity.continuePrompt")}`,
-                    [],
-                    {
-                      mentions: [target.id],
-                    },
-                  );
-                }
-              : undefined
-        }
+        onContinue={continueAction()}
+        continueLabel={continueLabel()}
         continueDisabled={chat.session.submitting()}
         onOpenRun={
           canReadRun(chat.session.messages(), chat.workspace.account().id, run())
@@ -2188,11 +2347,29 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     backgroundTone() === null;
   const workTone = () =>
     backgroundTone() ?? (otherMemberMainRunning() ? ("running" as const) : null);
+  // Extra live-strip content that must stay visible even while the A5 phone
+  // composer owns the one Stop control: multi-work selection, an expanded
+  // activity, a stop failure, a waiting Card, or a live voice wait.
+  const liveHasExtra = () =>
+    workStopError() !== null ||
+    waitingApproval() !== null ||
+    oldVoiceWait() ||
+    dockedWait() ||
+    expandedActivityRun() !== null ||
+    liveActivities().length > 1 ||
+    workTone() !== null;
   // Only work in progress stays above the composer while the reader scrolls.
   // A failure or stop belongs with the Messages, not the next draft.
   const liveShown = () => {
     if (!chat.session.conversationLoaded()) return false;
-    if (!singleChat()) return liveActivities().length > 0;
+    if (!singleChat()) {
+      // The Group main stream keeps its own Stop in the live strip now that
+      // the header carries only navigation and identity.
+      return liveActivities().length > 0 || chat.session.canStop();
+    }
+    if (props.view.a5Phone === true && props.view.composerStop === true && !liveHasExtra()) {
+      return false;
+    }
     if (oldVoiceWait()) return true;
     if (waitingApproval() !== null) return true;
     if (liveActivities().length > 0) return true;
@@ -2277,11 +2454,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       if (!focus()) window.setTimeout(focus, 25);
     });
   }
-  const returnsShown = () =>
-    props.timeline.returnPoint() !== null ||
-    props.timeline.showLatest() ||
-    props.timeline.readingNote() !== null;
-
   // Only a Group keeps its foot by content height. One end mark at the
   // end of its stream is watched by one IntersectionObserver rooted at the
   // stream: any row that grows - an image group opening, a chart painting, a
@@ -2354,70 +2526,42 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     <>
       <Stream />
       <WindowPreviewLightbox />
-      <Show when={!chat.team.group() && returnsShown()}>
-        <div class="chat__returns">
-          <Show
-            when={props.timeline.returnPoint() !== null}
-            fallback={
-              <Show when={props.timeline.showLatest()}>
-                <TimelineTooltipButton
-                  class="chat__return"
-                  data-chat-return={props.timeline.hasNew() ? "new" : "latest"}
-                  data-chat-return-state={props.timeline.hasNew() ? "new" : undefined}
-                  label={
-                    props.timeline.hasNew()
-                      ? t("chat.follow.newMessagesAria")
-                      : t("chat.follow.backToLatest")
-                  }
-                  onClick={() => props.timeline.goLatest()}
-                >
-                  <Icon name="arrow-down" size="sm" />
-                  <span>
-                    {props.timeline.hasNew()
-                      ? t("chat.follow.newMessages")
-                      : t("chat.follow.backToLatest")}
-                  </span>
-                </TimelineTooltipButton>
-              </Show>
-            }
-          >
-            <TimelineTooltipButton
-              class="chat__return"
-              data-chat-return="previous"
-              label={t("chat.return.previous")}
-              onClick={(event) => void props.timeline.returnToPlace(event.currentTarget)}
-            >
-              <Icon name="arrow-left" size="sm" />
-              <span>{t("chat.return.previous")}</span>
-            </TimelineTooltipButton>
-            <Show when={props.timeline.hasNew()}>
-              <span class="chat__returns-note" data-chat-return-state="new">
-                {t("chat.follow.newMessages")}
-              </span>
-            </Show>
-          </Show>
-          <Show when={props.timeline.readingNote()}>
-            {(note) => (
-              <span class="chat__returns-note" role="status">
-                {t(note())}
-              </span>
-            )}
-          </Show>
-        </div>
-      </Show>
-      <Show when={!chat.team.group()}>
-        <span class="sr-only" role="status" aria-live="polite">
-          {props.timeline.hasNew() ? t("chat.follow.newMessages") : ""}
-        </span>
+      <Show when={props.inlineReturns !== false && props.timeline.returnsEnabled()}>
+        <TimelineReturns timeline={props.timeline} />
       </Show>
       <Show when={liveShown()}>
         <div class="chat__live" data-chat-live ref={(element) => (liveEl = element)}>
           <Show
             when={singleChat()}
             fallback={
-              <For each={liveActivities()} keyed={(entry) => entry.run}>
-                {(entry) => activityRow(entry)}
-              </For>
+              <>
+                <For each={liveActivities()} keyed={(entry) => entry.run}>
+                  {(entry) => (
+                    <Show when={liveActivities().length === 1} fallback={activityRow(entry)}>
+                      <div class="chat__jobline chat__jobline--activity">
+                        {activityRow(entry, false, true)}
+                        <Show when={chat.session.canStop()}>
+                          <JobStop
+                            status={props.status}
+                            composerStop={props.view.composerStop}
+                            thread={false}
+                          />
+                        </Show>
+                      </div>
+                    </Show>
+                  )}
+                </For>
+                <Show when={liveActivities().length !== 1 && chat.session.canStop()}>
+                  <div class="chat__jobline chat__jobline--stop-only" data-jobline="stop">
+                    <JobStop
+                      status={props.status}
+                      composerStop={props.view.composerStop}
+                      thread={false}
+                      pipe={false}
+                    />
+                  </div>
+                </Show>
+              </>
             }
           >
             <Show when={workStopError()}>
@@ -2444,13 +2588,20 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               fallback={
                                 <Show when={workTone()}>
                                   {(tone) => (
-                                    <BackgroundWorkJobline tone={tone()} thread={isThread()} />
+                                    <BackgroundWorkJobline
+                                      tone={tone()}
+                                      thread={isThread()}
+                                      composerStop={props.view.composerStop}
+                                    />
                                   )}
                                 </Show>
                               }
                             >
                               <Show when={stopAvailable()}>
-                                <StopOnlyJobline thread={isThread()} />
+                                <StopOnlyJobline
+                                  thread={isThread()}
+                                  composerStop={props.view.composerStop}
+                                />
                               </Show>
                             </Show>
                           }
@@ -2480,7 +2631,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     </Show>
                   }
                 >
-                  <ApprovalWaitJobline thread={isThread()} onJump={jumpToApproval} />
+                  <ApprovalWaitJobline
+                    thread={isThread()}
+                    composerStop={props.view.composerStop}
+                    onJump={jumpToApproval}
+                  />
                 </Show>
               }
             >

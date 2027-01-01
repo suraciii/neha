@@ -282,13 +282,7 @@ describe("the mobile client", () => {
 
     await waitFor(() => expect(querySettingsDialog(view)).toBeNull());
     await waitFor(() => expect(chatHeaderButton(view, "Scout")).toBeTruthy());
-    await waitFor(() =>
-      expect(
-        within(within(view.container).getByRole("main"))
-          .getByRole("button", { name: /screen/i })
-          .getAttribute("aria-pressed"),
-      ).toBe("true"),
-    );
+    await waitFor(() => expect(view.baseElement.querySelector("[data-mock-screen]")).toBeTruthy());
     expect(history.state?.settings).toBe(false);
 
     history.back();
@@ -491,11 +485,15 @@ describe("the mobile client", () => {
     const view = renderApp();
 
     await waitFor(() => expect(chatHeaderButton(view, "Scout")).toBeTruthy());
-    const toggle = await waitFor(() =>
-      within(within(view.container).getByRole("main")).getByRole<HTMLButtonElement>("button", {
-        name: /screen/i,
-      }),
+    const main = within(view.container).getByRole("main");
+    fireEvent.click(
+      await waitFor(() => within(main).getByRole("button", { name: "More actions" })),
     );
+    const toggle = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>('[data-phone-action="screen"]');
+      if (!found) throw new Error("no screen menu item");
+      return found;
+    });
     fireEvent.click(toggle);
 
     await waitFor(() => expect(view.baseElement.querySelector("[data-mock-screen]")).toBeTruthy());
@@ -819,13 +817,14 @@ describe("the mobile client", () => {
     expect(form.classList.contains("composer--idle")).toBe(true);
 
     const textarea = within(form).getByRole<HTMLTextAreaElement>("textbox");
-    expect(within(form).getByRole("button", { name: t("chat.send") })).toBeTruthy();
-    expect(within(form).getByRole("button", { name: t("chat.attach") })).toBeTruthy();
+    expect(within(form).getByRole("button", { name: t("chat.composer.tools") })).toBeTruthy();
+    expect(within(form).queryByRole("button", { name: t("chat.send") })).toBeNull();
     expect(textarea.placeholder).toBe("Ask Scout");
     setViewWidth(1024);
     await waitFor(() => expect(textarea.placeholder).toBe("Message Scout…"));
 
     flush(() => fireEvent.input(textarea, { target: { value: "plan the release" } }));
+    expect(within(form).getByRole("button", { name: t("chat.send") })).toBeTruthy();
     fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true });
     expect(space.sent).toHaveLength(0);
 

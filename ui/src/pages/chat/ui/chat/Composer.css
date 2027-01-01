@@ -1322,3 +1322,479 @@
     }
   }
 }
+
+@layer pages {
+  /* A5 phone composer: balanced 44 / field / 44 rails inside a 4px inset
+     pill. The viewport query keeps a narrow desktop split pane on its own
+     layout; `.composer--a5` is set only for a single Chat or a Group Thread
+     at the phone breakpoint. */
+  @media (max-width: 560px) {
+    .composer.composer--a5 {
+      width: 100%;
+      margin: 0;
+    }
+
+    .composer.composer--a5 .composer__pill {
+      --a5-quote-row: 1;
+      --a5-attach-row: 1;
+      --a5-input-col: 2;
+      --a5-input-row: 1;
+      --a5-tools-row: 1;
+      --a5-model-row: 2;
+      position: relative;
+      isolation: isolate;
+      display: grid;
+      grid-template-columns: var(--h-ctl-lg) minmax(0, 1fr) var(--h-ctl-lg);
+      column-gap: var(--gap-detail);
+      row-gap: var(--gap-detail);
+      align-items: center;
+      width: 100%;
+      min-height: calc(var(--h-ctl-lg) + 2 * var(--sp-1));
+      padding: var(--sp-1);
+      border-radius: var(--r-pill);
+      background: var(--raised);
+      box-shadow: var(--elev-composer);
+    }
+
+    .composer.composer--a5 .composer__pill::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      border-radius: inherit;
+      outline: 3px solid color-mix(in srgb, var(--bg) 40%, transparent);
+      outline-offset: 1px;
+      pointer-events: none;
+    }
+
+    .composer.composer--a5 .composer__field {
+      display: contents;
+    }
+
+    .composer.composer--a5 .composer__input {
+      grid-column: var(--a5-input-col);
+      grid-row: var(--a5-input-row);
+      min-height: var(--h-ctl-lg);
+      padding: calc(var(--sp-2) + 2px) var(--sp-1);
+      border-radius: 6px;
+      background: var(--raised);
+      font-size: var(--text-lg);
+      line-height: 1.5;
+      field-sizing: content;
+    }
+
+    .composer.composer--a5 .composer__input::placeholder {
+      color: var(--ink-4);
+      opacity: 1;
+      text-align: center;
+    }
+
+    .composer.composer--a5 .composer__attach,
+    .composer.composer--a5 .composer__mic,
+    .composer.composer--a5 .composer__voice {
+      display: grid;
+      place-items: center;
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      min-width: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
+      padding: var(--sp-1);
+      border: 0;
+      border-radius: 50%;
+      background-color: var(--sunken);
+      background-clip: content-box;
+      color: var(--ink);
+    }
+
+    .composer.composer--a5 .composer__attach {
+      grid-column: 1;
+      grid-row: var(--a5-tools-row);
+      justify-self: start;
+    }
+
+    .composer.composer--a5 .composer__attach .icon {
+      width: 24px;
+      height: 24px;
+      stroke-width: 2.25;
+    }
+
+    .composer.composer--a5 .composer__mic {
+      grid-column: 3;
+      grid-row: var(--a5-tools-row);
+      justify-self: end;
+    }
+
+    .composer.composer--a5 .composer__mic .icon {
+      width: 18px;
+      height: 18px;
+    }
+
+    .composer.composer--a5 .composer__voice {
+      grid-column: 3;
+      grid-row: var(--a5-tools-row);
+      justify-self: end;
+    }
+
+    .composer.composer--a5 .composer__voice .icon {
+      width: 18px;
+      height: 18px;
+    }
+
+    .composer.composer--a5 .composer__attach:hover:not(:disabled),
+    .composer.composer--a5 .composer__mic:hover:not(:disabled),
+    .composer.composer--a5 .composer__voice:hover:not(:disabled) {
+      background-color: var(--line);
+    }
+
+    .composer.composer--a5 .composer__attach:active:not(:disabled),
+    .composer.composer--a5 .composer__mic:active:not(:disabled),
+    .composer.composer--a5 .composer__voice:active:not(:disabled) {
+      background-color: var(--accent);
+      color: var(--attention-ink);
+    }
+
+    .composer.composer--a5 .btn.composer__send {
+      display: inline-flex;
+      grid-column: 3;
+      grid-row: var(--a5-tools-row);
+      justify-self: end;
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      min-width: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
+      padding: var(--sp-1);
+      border: 0;
+      border-radius: 50%;
+      background-color: var(--sunken);
+      background-clip: content-box;
+      color: var(--ink);
+    }
+
+    .composer.composer--a5 .btn.composer__send:hover:not(:disabled) {
+      background-color: var(--line);
+    }
+
+    .composer.composer--a5 .btn.composer__send:active:not(:disabled) {
+      background-color: var(--accent);
+      color: var(--attention-ink);
+    }
+
+    .composer.composer--a5 .btn.composer__send:disabled {
+      opacity: 1;
+      background-color: var(--sunken);
+      color: var(--ink-4);
+    }
+
+    .composer.composer--a5 .btn.composer__send .icon {
+      width: 24px;
+      height: 24px;
+      stroke-width: 2.35;
+    }
+
+    .composer.composer--a5 .btn.composer__send.composer__send--word {
+      width: auto;
+      min-width: var(--h-ctl-lg);
+      padding: 0 var(--sp-2);
+      gap: var(--sp-1);
+      border-radius: var(--r-pill);
+      background: var(--sunken);
+      font-size: var(--text-sm);
+    }
+
+    .composer.composer--a5 .btn.composer__send.composer__send--word .icon {
+      width: 18px;
+      height: 18px;
+    }
+
+    .composer.composer--a5 .composer__stop {
+      display: inline-flex;
+      grid-column: 3;
+      grid-row: var(--a5-tools-row);
+      justify-self: end;
+      align-items: center;
+      justify-content: center;
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      min-width: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      background: transparent;
+      color: var(--ink);
+      gap: var(--sp-1);
+    }
+
+    .composer.composer--a5 .composer__stop:disabled {
+      color: var(--ink-3);
+    }
+
+    .composer.composer--a5 .composer__orbit {
+      position: relative;
+      display: grid;
+      place-items: center;
+      width: calc(var(--h-ctl-lg) - var(--sp-2));
+      height: calc(var(--h-ctl-lg) - var(--sp-2));
+      border-radius: 50%;
+      background: var(--accent-wash);
+      color: var(--ink);
+    }
+
+    .composer.composer--a5 .composer__orbit-spinner {
+      grid-area: 1 / 1;
+      width: 25px;
+      height: 25px;
+      color: var(--ink-2);
+    }
+
+    .composer.composer--a5 .composer__orbit-spinner .spinner__track {
+      stroke: var(--line-strong);
+      stroke-width: 1.8;
+    }
+
+    .composer.composer--a5 .composer__orbit-spinner .spinner__arc {
+      stroke: currentColor;
+      stroke-width: 1.8;
+    }
+
+    .composer.composer--a5 .composer__orbit-stop {
+      grid-area: 1 / 1;
+      width: 18px;
+      height: 18px;
+      fill: currentColor;
+      stroke-width: 0;
+    }
+
+    .composer.composer--a5 .composer__stop-label {
+      font-size: var(--text-sm);
+      font-weight: 500;
+      line-height: 1.4;
+      color: var(--ink-2);
+      white-space: nowrap;
+    }
+
+    .composer.composer--a5 .composer__stop:not(.composer__stop--split) .composer__stop-label {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    .composer.composer--a5 .composer__stop--split {
+      grid-column: 2;
+      grid-row: var(--a5-tools-row);
+      width: fit-content;
+      min-width: 0;
+      justify-self: center;
+      padding: 0 var(--sp-2) 0 var(--sp-1);
+      border-radius: var(--r-pill);
+      gap: var(--sp-1);
+    }
+
+    .composer.composer--a5 .composer__stop--split .composer__orbit {
+      background: transparent;
+    }
+
+    .composer.composer--a5 .composer__stop--split:hover:not(:disabled) {
+      background: var(--accent-wash);
+    }
+
+    /* The A5 split row: one valid draft while work can be stopped takes the
+       tool row early (+48px), leaving Send and Stop as separate controls. */
+    .composer.composer--a5.composer--split .composer__pill,
+    .composer.composer--a5.composer--multiline .composer__pill {
+      --a5-input-col: 1 / -1;
+      --a5-input-row: 1;
+      --a5-tools-row: 2;
+      --a5-model-row: 3;
+      align-items: center;
+      border-radius: var(--r-sheet);
+    }
+
+    .composer.composer--a5.composer--split .composer__input,
+    .composer.composer--a5.composer--multiline .composer__input {
+      padding: var(--sp-2) var(--sp-3);
+      border-radius: var(--r-card-phone) var(--r-card-phone) 6px 6px;
+    }
+
+    /* A worded send action (Queue / Answer / Retry) needs room beyond the
+       44px icon rail without moving the symmetric rails in ordinary states. */
+    .composer.composer--a5 .composer__pill:has(.composer__send--word) {
+      grid-template-columns: var(--h-ctl-lg) minmax(0, 1fr) minmax(var(--h-ctl-lg), auto);
+    }
+
+    .composer.composer--a5 .chat-model {
+      display: none;
+    }
+
+    .composer.composer--a5 .composer__pill:has(.bot-model__trigger--choose) .chat-model {
+      display: flex;
+      grid-column: 1 / -1;
+      grid-row: var(--a5-model-row);
+      justify-self: start;
+      max-width: 100%;
+      min-height: var(--h-ctl-lg);
+      padding-inline: var(--sp-1);
+    }
+
+    .composer.composer--a5 .composer__quote {
+      grid-column: 1 / -1;
+      grid-row: var(--a5-quote-row);
+      margin-bottom: 0;
+    }
+
+    .composer.composer--a5 .composer-attachments-wrap {
+      grid-column: 1 / -1;
+      grid-row: var(--a5-attach-row);
+    }
+
+    .composer.composer--a5.composer--quoting .composer__pill {
+      --a5-quote-row: 1;
+      --a5-input-row: 2;
+      --a5-tools-row: 2;
+      --a5-model-row: 3;
+      border-radius: var(--r-sheet);
+    }
+
+    .composer.composer--a5.composer--has-attachments .composer__pill {
+      --a5-attach-row: 1;
+      --a5-input-row: 2;
+      --a5-tools-row: 2;
+      --a5-model-row: 3;
+      display: grid;
+      row-gap: var(--gap-detail);
+      align-items: center;
+      border-radius: var(--r-sheet);
+    }
+
+    .composer.composer--a5.composer--quoting.composer--has-attachments .composer__pill {
+      --a5-quote-row: 1;
+      --a5-attach-row: 2;
+      --a5-input-row: 3;
+      --a5-tools-row: 3;
+      --a5-model-row: 4;
+    }
+
+    .composer.composer--a5.composer--split.composer--quoting .composer__pill,
+    .composer.composer--a5.composer--multiline.composer--quoting .composer__pill {
+      --a5-quote-row: 1;
+      --a5-input-row: 2;
+      --a5-tools-row: 3;
+      --a5-model-row: 4;
+    }
+
+    .composer.composer--a5.composer--split.composer--has-attachments .composer__pill,
+    .composer.composer--a5.composer--multiline.composer--has-attachments .composer__pill {
+      --a5-attach-row: 1;
+      --a5-input-row: 2;
+      --a5-tools-row: 3;
+      --a5-model-row: 4;
+    }
+
+    .composer.composer--a5.composer--split.composer--quoting.composer--has-attachments
+      .composer__pill,
+    .composer.composer--a5.composer--multiline.composer--quoting.composer--has-attachments
+      .composer__pill {
+      --a5-quote-row: 1;
+      --a5-attach-row: 2;
+      --a5-input-row: 3;
+      --a5-tools-row: 4;
+      --a5-model-row: 5;
+    }
+
+    /* The same-node measurement restores the compact row for one synchronous
+       read, even while a busy draft shows the split tool row. */
+    .composer.composer--a5.composer--measuring .composer__pill.composer__pill[data-drop] {
+      --a5-quote-row: 1;
+      --a5-attach-row: 2;
+      --a5-input-col: 2;
+      --a5-input-row: 1;
+      --a5-tools-row: 1;
+      --a5-model-row: 3;
+      display: grid;
+      grid-template-columns: var(--h-ctl-lg) minmax(0, 1fr) var(--h-ctl-lg);
+    }
+
+    .composer.composer--a5.composer--measuring
+      .composer__pill.composer__pill[data-drop]
+      .composer__input {
+      grid-column: 2;
+      grid-row: 1;
+      padding: calc(var(--sp-2) + 2px) var(--sp-1);
+      border-radius: 6px;
+      field-sizing: fixed;
+      height: var(--h-ctl-lg);
+    }
+
+    .composer.composer--a5.composer--measuring .composer__stop {
+      grid-column: 3;
+      width: var(--h-ctl-lg);
+      min-width: var(--h-ctl-lg);
+      padding: 0;
+    }
+
+    .composer.composer--a5.composer--measuring .composer__stop-label {
+      display: none;
+    }
+
+    .composer.composer--a5 .composer__pill:has(.composer__input:focus-visible) {
+      box-shadow: var(--focus-ring);
+    }
+
+    @media (forced-colors: none) {
+      .composer.composer--a5 .composer__attach:focus-visible,
+      .composer.composer--a5 .composer__mic:focus-visible,
+      .composer.composer--a5 .composer__voice:focus-visible,
+      .composer.composer--a5 .composer__stop:focus-visible,
+      .composer.composer--a5 .btn.composer__send:focus-visible {
+        outline: none;
+        box-shadow: var(--focus-ring);
+      }
+    }
+
+    @media (forced-colors: active) {
+      .composer.composer--a5 .composer__attach,
+      .composer.composer--a5 .composer__mic,
+      .composer.composer--a5 .composer__voice,
+      .composer.composer--a5 .composer__stop,
+      .composer.composer--a5 .btn.composer__send {
+        outline: 1px solid ButtonText;
+      }
+
+      .composer.composer--a5 .composer__attach:focus-visible,
+      .composer.composer--a5 .composer__mic:focus-visible,
+      .composer.composer--a5 .composer__voice:focus-visible,
+      .composer.composer--a5 .composer__stop:focus-visible,
+      .composer.composer--a5 .btn.composer__send:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: 2px;
+        box-shadow: none;
+      }
+    }
+  }
+
+  .composer-tools .action-menu__item {
+    min-height: calc(var(--h-ctl-lg) + var(--sp-1));
+    gap: var(--gap-item);
+    padding-inline: var(--sp-3);
+  }
+
+  .composer-tools .action-menu__head {
+    padding: var(--sp-3) var(--sp-3) var(--sp-2);
+  }
+
+  .composer-tools .action-menu__name {
+    font-size: var(--text-lg);
+    font-weight: 600;
+  }
+
+  .composer-tools .action-menu__item[data-composer-tool="close"] {
+    justify-content: center;
+    margin-top: var(--sp-1);
+    border-top: 1px solid var(--line-soft);
+    border-radius: 0 0 var(--r-sm) var(--r-sm);
+    color: var(--ink-3);
+  }
+}

@@ -3140,4 +3140,26 @@ describe("TaskDialog", () => {
       ]),
     );
   });
+
+  it("localizes a failure sentence passed as initialTitle", async () => {
+    flush(() => setLocale("zh-CN"));
+    try {
+      const raw = "I could not answer: the Provider cut the reply at its output limit";
+      const fixture = renderDialog({
+        tasks: [],
+        titles: {},
+        initialTask: null,
+        initialTitle: raw,
+      });
+      await waitFor(() =>
+        expect(
+          within(document.body).getByRole<HTMLHeadingElement>("heading", { level: 1 }).textContent,
+        ).toBe(t("chat.failure.truncated")),
+      );
+      expect(document.body.textContent).not.toContain("Provider cut");
+      fixture.view.unmount();
+    } finally {
+      flush(() => setLocale("en-US"));
+    }
+  });
 });

@@ -10,7 +10,7 @@ import type {
   RunListItem,
   RunListResult,
 } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { usageOf } from "@/test/builders";
 import { declValue, findRules, flatten, readAllSheets } from "@/test/cssAudit";
@@ -145,6 +145,14 @@ afterEach(() => {
 });
 
 describe("ActivityTab current work", () => {
+  it("localizes a Run failure reason", () => {
+    setLocale("zh-CN");
+    const raw = "I could not answer: the Provider cut the reply at its output limit";
+    const view = renderTab([], activityOf({ error: raw, errorCode: "truncated" }));
+    expect(view.container.textContent).toContain(t("chat.failure.truncated"));
+    expect(view.container.textContent).not.toContain("Provider cut");
+  });
+
   it("names a built-in tool in the reader's language", () => {
     const view = renderTab([], {
       ...activityOf(),
