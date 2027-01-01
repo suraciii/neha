@@ -1,5 +1,6 @@
 use super::*;
 use neha::coding_transcript::{MAX_TRANSCRIPT_TURN_BYTES, merge_stream_and_transcript};
+use std::time::UNIX_EPOCH;
 
 fn managed_runtime() -> (tempfile::TempDir, LocalRuntime) {
     let directory = tempfile::tempdir().expect("a temporary directory");
@@ -106,7 +107,7 @@ async fn resume_watermark_reads_only_bytes_after_the_spawn_offset() {
     let slice = observed.slice.expect("a readable increment");
     assert_eq!(slice.prompt.as_deref(), Some("Fresh transcript prompt."));
     assert_eq!(slice.replies, vec!["Fresh transcript reply.".to_owned()]);
-    assert!(observed.last_activity_at.is_some());
+    assert_eq!(slice.reply_times, vec![Some(at("2026-12-30T12:00:05Z"))]);
     let rendered = format!("{slice:?}");
     assert!(!rendered.contains("PRIVATE_OLD"));
     tracker.mark_ended();
@@ -143,7 +144,6 @@ async fn empty_increment_sets_no_turn_recorded_only_when_transcript_is_readable(
         false,
         &stream,
         observed.slice.as_ref(),
-        observed.last_activity_at,
     );
     assert!(turn.no_turn_recorded);
     assert_eq!(turn.prompt, None);
@@ -170,7 +170,6 @@ async fn empty_increment_sets_no_turn_recorded_only_when_transcript_is_readable(
         false,
         &stream,
         observed.slice.as_ref(),
-        observed.last_activity_at,
     );
     assert!(!turn.no_turn_recorded);
 }
@@ -573,7 +572,7 @@ async fn dsh_reads_only_new_zstd_frames_and_uses_the_projection_cache() {
         slice.status,
         Some(neha::coding_conversation::CodingTurnStatus::Completed)
     );
-    assert_eq!(slice.live_status, None);
+    assert_eq!(slice.reply_times, vec![Some(at("2026-12-30T12:00:02Z"))]);
     assert!(!format!("{slice:?}").contains("PRIVATE_OLD"));
 }
 
@@ -721,7 +720,6 @@ async fn huge_transcript_reduces_to_a_bounded_turn() {
         false,
         &stream,
         Some(&slice),
-        observed.last_activity_at,
     );
     assert!(
         serde_json::to_string(&turn).expect("serialized turn").len() <= MAX_TRANSCRIPT_TURN_BYTES
@@ -1309,7 +1307,7 @@ async fn local_runtime_coding_transcript_slice_applies_the_window_and_refuses_sy
 }
 
 #[tokio::test]
-async fn dsh_projcache_live_state_requires_a_fresh_cache_and_respects_exit() {
+async fn dsh_projcache_cwd_requires_a_fresh_cache_and_respects_exit() {
     let (_directory, runtime) = managed_runtime();
     let root = runtime.workspace().to_path_buf();
     let dsh_root = root.join(".dsh");
@@ -1352,8 +1350,8 @@ async fn dsh_projcache_live_state_requires_a_fresh_cache_and_respects_exit() {
         .await;
     let stale_slice = stale.slice.expect("a readable incremental slice");
     assert_eq!(
-        stale_slice.live_status, None,
-        "a stale projection cache must not report an open turn"
+        stale_slice.cwd, None,
+        "a stale projection cache must not supply a directory"
     );
 
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1362,17 +1360,17 @@ async fn dsh_projcache_live_state_requires_a_fresh_cache_and_respects_exit() {
         .observe(&CodingConversationTurn::default(), true)
         .await;
     let fresh_slice = fresh.slice.expect("a fresh projection slice");
-    assert_eq!(
-        fresh_slice.live_status,
-        Some(neha::coding_conversation::CodingLiveStatus::Working)
-    );
+    assert_eq!(fresh_slice.cwd.as_deref(), Some("/workspace/demo"));
+    assert!(fresh_slice.replies.is_empty());
+    assert!(fresh_slice.reply_times.is_empty());
+    assert_eq!(fresh_slice.status, None);
 
     let exited = tracker
         .observe(&CodingConversationTurn::default(), false)
         .await;
     let exited_slice = exited.slice.as_ref().expect("an exited empty slice");
-    assert_eq!(exited_slice.live_status, None);
     assert!(exited_slice.replies.is_empty());
+    assert!(exited_slice.reply_times.is_empty());
     assert_eq!(exited_slice.prompt, None);
     let stream = CodingConversationTurn {
         status: neha::coding_conversation::CodingTurnStatus::Completed,
@@ -1385,7 +1383,6 @@ async fn dsh_projcache_live_state_requires_a_fresh_cache_and_respects_exit() {
         false,
         &stream,
         exited.slice.as_ref(),
-        exited.last_activity_at,
     );
     assert!(merged.no_turn_recorded);
 }

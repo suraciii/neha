@@ -195,6 +195,40 @@
     gap: var(--gap-group);
   }
 
+  .coding-conv__turn:has(> .coding-conv__absence) {
+    gap: var(--gap-group);
+  }
+
+  .coding-conv__absence {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gap-cluster);
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+    overflow-wrap: anywhere;
+  }
+
+  .coding-conv__absence-mark {
+    display: grid;
+    place-items: center;
+    flex: 0 0 18px;
+    height: 1lh;
+  }
+
+  .coding-conv__absence-mark .icon {
+    width: 18px;
+    height: 18px;
+  }
+
+  .coding-conv__absence-mark:empty::before {
+    content: "";
+    width: 12px;
+    height: 1px;
+    background: currentColor;
+  }
+
   /* A Bot instruction sits on the right on a calm neutral surface rather than
      the human user's ink bubble from Chat, keeping the two roles distinct. */
   .coding-conv__user {
@@ -294,8 +328,7 @@
     overflow-wrap: anywhere;
   }
 
-  .coding-conv__filename,
-  .coding-conv__phrase {
+  .coding-conv__filename {
     display: inline-block;
     max-width: 100%;
     vertical-align: top;
@@ -373,8 +406,8 @@
     margin: 0;
   }
 
-  /* The single activity line while the agent works: neutral ink and a moving
-     ring, never a success or failure word. */
+  /* The single running line while the agent works: neutral ink, a moving ring,
+     and the real elapsed time, never a success or failure word. */
   .coding-conv__live {
     display: flex;
     align-items: flex-start;
@@ -450,8 +483,11 @@
     overflow-wrap: anywhere;
   }
 
-  .coding-conv__quiet:has(.coding-conv__phrase) {
-    text-wrap: wrap;
+  .coding-conv__quiet--empty {
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: var(--lh-base);
   }
 
   .coding-conv__error {
@@ -555,6 +591,10 @@
 
     .coding-conv__live .spinner__arc {
       stroke: CanvasText;
+    }
+
+    .coding-conv__absence-mark:empty::before {
+      background: CanvasText;
     }
   }
 

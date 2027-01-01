@@ -863,7 +863,6 @@ describe("ChatView coding conversations", () => {
             status: "running",
             prompt: "Please fix the layout.",
             replies: ["Working."],
-            live_status: "reading",
           },
         ],
       },

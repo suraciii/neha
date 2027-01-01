@@ -1229,6 +1229,14 @@ mod tests {
         assert!(!WIDGET_SANDBOX_PAGE.contains(r#"parentWindow.postMessage(message, "*")"#));
         assert!(WIDGET_SANDBOX_PAGE.contains(r#"parentOrigin === "null""#));
         assert!(WIDGET_SANDBOX_PAGE.contains("event.origin !== parentOrigin"));
+        assert!(WIDGET_SANDBOX_PAGE.contains(
+            r#"    document.documentElement.style.colorScheme =
+      data.resolvedTheme === "dark" ? "dark" : "light";"#
+        ));
+        assert!(WIDGET_SANDBOX_PAGE.contains(
+            r#"        document.documentElement.style.colorScheme =
+          data.theme === "dark" ? "dark" : "light";"#
+        ));
         assert!(STANDALONE_NEHA_SHIM.contains("page-open-link"));
         assert!(STANDALONE_NEHA_SHIM.contains("window.parent !== window"));
         assert!(STANDALONE_NEHA_SHIM.contains("event.defaultPrevented"));
