@@ -274,6 +274,20 @@ describe("splitInlineEntityTokens", () => {
     ]);
   });
 
+  it("does not treat backslashes as Markdown escapes in already-parsed prose", () => {
+    const oneBackslash = `[a\\](neha:thread/${ID})`;
+    const twoBackslashes = `[a\\\\](neha:thread/${ID})`;
+    for (const source of [oneBackslash, twoBackslashes]) {
+      expect(
+        splitInlineEntityTokens(source, {
+          allowedOrigins: allowed,
+          parseMarkdownSyntax: false,
+        }),
+        source,
+      ).toEqual([{ type: "text", value: source }]);
+    }
+  });
+
   it("does not let a multiline link target swallow a same-origin link on the next line", () => {
     const sameOrigin = `https://neha.example/?chat=${OTHER}&thread=${ID}`;
     const source = `[label](https://example.com\n${sameOrigin})`;

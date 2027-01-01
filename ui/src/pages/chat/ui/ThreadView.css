@@ -691,6 +691,10 @@
 
     /* The phone Thread bubble is paper, so inline entity references restore
        the paper ink tokens here; the desktop Thread keeps the inverted bubble. */
+    .thread-view .chat__bubble--user {
+      --focus-ring: 0 0 0 2px var(--focus);
+    }
+
     .thread-view .chat__bubble--user .md-ref {
       color: var(--md-ref-bot-ink, var(--ink));
     }
@@ -715,6 +719,22 @@
 
     .thread-view .chat__bubble--user button.md-ref:not(.md-ref--bot):active {
       background: var(--accent-soft);
+    }
+
+    .thread-view .chat__bubble--user button.md-ref--bot:is(:hover, :focus-visible) {
+      background-color: color-mix(in srgb, currentColor 9%, transparent);
+      text-decoration: none;
+    }
+
+    .thread-view
+      .chat__bubble--user
+      button.md-ref--bot:is(:hover, :focus-visible)
+      :is(.md-ref__hash, .md-ref__icon) {
+      color: var(--ink);
+    }
+
+    .thread-view .chat__bubble--user button.md-ref--bot:active {
+      background-color: color-mix(in srgb, currentColor 14%, transparent);
     }
 
     .thread-view .chat__bubble--user :is(.md-ref--pending, .md-ref--unavailable) {

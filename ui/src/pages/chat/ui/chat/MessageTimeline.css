@@ -1084,7 +1084,10 @@
     font-weight: 400;
   }
 
-  .chat__bubble--user button.md-ref {
+  /* Every focusable child of the ink bubble (entity refs, File cards, image
+     controls) needs the dark ground backing around the focus blue. The paper
+     fallbacks below reset this token to the plain ring. */
+  .chat__bubble--user {
     --focus-ring:
       0 0 0 1px var(--focus-inverted-backing), 0 0 0 3px var(--focus),
       0 0 0 4px var(--focus-inverted-backing);
@@ -1729,6 +1732,7 @@
   .chat__stream--group .chat__bubble--user {
     background: var(--sunken);
     color: var(--ink);
+    --focus-ring: 0 0 0 2px var(--focus);
   }
 
   /* Paper fallback for the Group stream's User bubble: restore the paper ink
@@ -1759,6 +1763,22 @@
 
   .chat__stream--group .chat__bubble--user button.md-ref:not(.md-ref--bot):active {
     background: var(--accent-soft);
+  }
+
+  .chat__stream--group .chat__bubble--user button.md-ref--bot:is(:hover, :focus-visible) {
+    background-color: color-mix(in srgb, currentColor 9%, transparent);
+    text-decoration: none;
+  }
+
+  .chat__stream--group
+    .chat__bubble--user
+    button.md-ref--bot:is(:hover, :focus-visible)
+    :is(.md-ref__hash, .md-ref__icon) {
+    color: var(--ink);
+  }
+
+  .chat__stream--group .chat__bubble--user button.md-ref--bot:active {
+    background-color: color-mix(in srgb, currentColor 14%, transparent);
   }
 
   .chat__stream--group .chat__bubble--user :is(.md-ref--pending, .md-ref--unavailable) {

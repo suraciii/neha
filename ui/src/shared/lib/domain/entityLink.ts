@@ -229,6 +229,11 @@ function findUnescaped(
   return null;
 }
 
+function findPlain(text: string, start: number, target: string, end = text.length): number | null {
+  const found = text.indexOf(target, start);
+  return found < 0 || found >= end ? null : found;
+}
+
 function findCodeSpanClose(text: string, start: number, run: number): number | null {
   let index = start;
   while (index < text.length) {
@@ -379,7 +384,9 @@ export function splitInlineEntityTokens(
     open: number,
   ): { target: string; label: string; end: number } | null => {
     if (open < skipBracketsUntil || text[open] !== "[") return null;
-    const close = findUnescaped(text, open + 1, "]");
+    const close = parseMarkdownSyntax
+      ? findUnescaped(text, open + 1, "]")
+      : findPlain(text, open + 1, "]");
     if (close === null) {
       skipBracketsUntil = text.length;
       return null;
@@ -393,7 +400,9 @@ export function splitInlineEntityTokens(
     if (nextParen !== null && nextParen >= close + 2 && nextParen <= searchEnd) {
       targetClose = nextParen;
     } else {
-      const found = findUnescaped(text, close + 2, ")", searchEnd);
+      const found = parseMarkdownSyntax
+        ? findUnescaped(text, close + 2, ")", searchEnd)
+        : findPlain(text, close + 2, ")", searchEnd);
       if (found === null) {
         skipBracketsUntil = close + 1;
         return null;
