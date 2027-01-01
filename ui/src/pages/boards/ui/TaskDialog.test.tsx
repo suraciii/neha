@@ -254,6 +254,7 @@ interface Fixture {
   threadStatus?: ThreadSummary["status"];
   threadLastActivity?: string;
   threadNextWakeAt?: string;
+  connectionUncertain?: boolean;
   messages?: Message[] | ((args: Record<string, unknown>) => Message[]);
   approvals?:
     | Array<Approval | ApprovalAudienceView>
@@ -420,6 +421,7 @@ function renderDialog(options: Fixture = {}) {
     },
     nextRequest: options.nextRequest ?? null,
     outsideFilter: options.outsideFilter,
+    connectionUncertain: options.connectionUncertain,
   };
   const view = render(() => <TaskDialog {...props} />);
   return {
@@ -509,6 +511,7 @@ describe("TaskDialog", () => {
     await waitFor(() => expect(element(failed.view, "[data-task-recovery]")).toBeTruthy());
     const failedRow = element<HTMLElement>(failed.view, "[data-task-recovery]");
     expect(failedRow.textContent).toContain(t("boards.task.failed"));
+    expect(failedRow.hasAttribute("role")).toBe(false);
     expect(element(failed.view, "[data-task-byline]").textContent).not.toContain(
       t("boards.task.failed"),
     );
@@ -552,6 +555,38 @@ describe("TaskDialog", () => {
       ),
     );
     expect(waking.view.container.querySelector("[data-task-recovery]")).toBeNull();
+  });
+
+  it("uses Group run signals and hides live state while the connection is uncertain", async () => {
+    const runningGroup = {
+      ...group,
+      id: "g1",
+      active_runs: [{ run: "r1", bot: "b1", status: "running", thread_id: "m1" }],
+    } as unknown as Group;
+    const active = renderDialog({
+      target: { kind: "group", container: "g1", task: "t1", thread: "m1" },
+      groups: [runningGroup],
+      tasks: [taskOf({ group: "g1", state: "in_progress" })],
+    });
+    await waitFor(() =>
+      expect(element(active.view, "[data-task-byline]").textContent).toContain(
+        t("group.directory.working"),
+      ),
+    );
+    expect(active.view.container.querySelector("[data-task-recovery]")).toBeNull();
+    active.view.unmount();
+
+    const uncertain = renderDialog({
+      tasks: [taskOf({ state: "in_progress" })],
+      threadStatus: "failed",
+      connectionUncertain: true,
+    });
+    await waitFor(() =>
+      expect(element(uncertain.view, "[data-task-byline]").textContent).toContain(
+        t("task.state.in_progress"),
+      ),
+    );
+    expect(uncertain.view.container.querySelector("[data-task-recovery]")).toBeNull();
   });
 
   it("folds the Task state timeline into the byline and reuses the loaded task_show data", async () => {

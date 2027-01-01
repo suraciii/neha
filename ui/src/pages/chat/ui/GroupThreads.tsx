@@ -637,10 +637,9 @@ export default function GroupThreads(props: GroupThreadsProps) {
     const taskStalled = () => {
       const current = task();
       if (current === null) return false;
-      const activity = liveActivity(summary);
-      if (activity !== "idle") return false;
+      if (activity() !== "idle") return false;
       const lastActivity = summary.thread.latest?.at ?? summary.thread.last_activity;
-      return isLiveInfoNotRunning(current, { activity, lastActivity }, now());
+      return isLiveInfoNotRunning(current, { activity: "idle", lastActivity }, now());
     };
     const taskText = () => {
       const current = task();
@@ -737,7 +736,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
                       <span
                         class={`group-threads__task${taskDanger(current()) ? " group-threads__task--danger" : ""}`}
                       >
-                        <Icon name="tasks" size="sm" />
+                        <Icon name={taskStalled() ? "clock" : "tasks"} size="sm" />
                         <span>{taskText()}</span>
                       </span>
                     )}

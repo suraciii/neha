@@ -468,7 +468,7 @@ const app: Record<AppKey, string> = {
   "boards.task.draft": "草稿 · 讨论中",
   "boards.task.draftReplies": "草稿 · {count} 条回复",
   "boards.task.draftWorking": "草稿 · 讨论中…",
-  "boards.task.failed": "执行失败",
+  "boards.task.failed": "运行失败",
   "boards.task.notRunning": "未运行",
   "boards.task.notRunningAt": "未运行 · {time}",
   "boards.task.ready": "待领取",

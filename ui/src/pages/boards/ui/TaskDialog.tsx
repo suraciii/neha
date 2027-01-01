@@ -32,6 +32,7 @@ import { locale, t } from "@/shared/i18n";
 import { botDisplayName, createProcessList } from "@/shared/lib/computers";
 import {
   canReadBoard,
+  groupThreadRunSignals,
   isActiveTaskState,
   isLiveInfoNotRunning,
   planPlainGroupReady,
@@ -303,16 +304,24 @@ export default function TaskDialog(props: TaskDialogProps) {
     const current = shownTask();
     return current === null ? null : { chat: containerId(), thread: current.thread };
   });
+  const taskRunSignals = createMemo(() => {
+    const current = shownTask();
+    if (current === null) return { waiting: false, running: false };
+    return groupThreadRunSignals(group(), [current.thread, current.root_message]);
+  });
   const taskLive = createMemo(() => {
     const current = shownTask();
     if (current === null) return null;
     const summary = taskSummary();
+    const runSignals = taskRunSignals();
     return resolveTaskLiveInfo({
       task: current,
       summary,
-      waiting: false,
+      waiting: runSignals.waiting,
+      groupActiveRun: runSignals.running,
       runningProcesses: taskProcesses.running().length,
       liveSourcesReady: summary !== undefined && taskProcesses.ready(),
+      connectionUncertain: props.connectionUncertain === true,
     });
   });
   const taskHasActiveExecution = () => {
@@ -321,6 +330,7 @@ export default function TaskDialog(props: TaskDialogProps) {
     const summary = taskSummary();
     return (
       current.active_run !== null ||
+      taskRunSignals().running ||
       summary?.status === "working" ||
       taskProcesses.running().length > 0 ||
       (summary?.background ?? []).some(
@@ -1843,7 +1853,6 @@ export default function TaskDialog(props: TaskDialogProps) {
                 class="task-dialog__recovery"
                 data-kind="notice"
                 data-task-recovery={recovery().tone}
-                role="status"
               >
                 <span
                   class={`task-dialog__recovery-status${

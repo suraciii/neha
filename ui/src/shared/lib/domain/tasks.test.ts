@@ -354,6 +354,8 @@ describe("task live activity projection", () => {
     const now = Date.parse("2027-01-01T10:00:00.000Z");
     const age = (minutesAgo: number, language: "zh-CN" | "en-US") =>
       taskStalledAge(new Date(now - minutesAgo * 60_000).toISOString(), now, language);
+    const ago = (ms: number, language: "zh-CN" | "en-US") =>
+      taskStalledAge(new Date(now - ms).toISOString(), now, language);
     expect(age(40, "zh-CN")).toBe("40分钟前");
     expect(age(120, "zh-CN")).toBe("2小时前");
     expect(age(2 * 24 * 60, "zh-CN")).toBe("2天前");
@@ -361,6 +363,16 @@ describe("task live activity projection", () => {
     expect(age(120, "en-US")).toBe("2h ago");
     expect(age(2 * 24 * 60, "en-US")).toBe("2d ago");
     expect(taskStalledAge(null, now, "en-US")).toBe("");
+    expect(taskStalledAge("not-a-date", now, "zh-CN")).toBe("");
+    expect(taskStalledAge("not-a-date", now, "en-US")).toBe("");
+    expect(ago(59 * 60_000 + 59_000, "zh-CN")).toBe("59分钟前");
+    expect(ago(60 * 60_000, "zh-CN")).toBe("1小时前");
+    expect(ago(23 * 3_600_000 + 59 * 60_000, "zh-CN")).toBe("23小时前");
+    expect(ago(24 * 3_600_000, "zh-CN")).toBe("1天前");
+    expect(ago(59 * 60_000 + 59_000, "en-US")).toBe("59m ago");
+    expect(ago(60 * 60_000, "en-US")).toBe("1h ago");
+    expect(ago(23 * 3_600_000 + 59 * 60_000, "en-US")).toBe("23h ago");
+    expect(ago(24 * 3_600_000, "en-US")).toBe("1d ago");
   });
 
   it("holds idle status while live sources are still loading and surfaces running immediately", () => {
