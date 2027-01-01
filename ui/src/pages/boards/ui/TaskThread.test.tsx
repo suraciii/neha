@@ -850,6 +850,64 @@ describe("TaskThread queued Hosted Computer", () => {
     expect(view.queryByText("Loading…")).toBeNull();
   });
 
+  it("focuses a cached Thread's focus Message when the hot refresh brings it in", async () => {
+    const cache = createThreadCache();
+    cache.saveThread("g1", "m1", {
+      messages: [message("m1", "The task")],
+      hasEarlierMessages: false,
+      olderCursor: null,
+    });
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "conversation_read") {
+          return {
+            messages: [message("m1", "The task"), message("m2", "Late follow-up", "u2")],
+            has_more: false,
+          };
+        }
+        if (name === "approval_list" || name === "question_list") return [];
+        return {};
+      }),
+    } as unknown as Commands;
+    const view = render(() => (
+      <TaskThread
+        kind="group"
+        containerId="g1"
+        task={task}
+        threadCache={cache}
+        focusMessage="m2"
+        scrollContainer={() => document.body}
+        account={account}
+        users={[]}
+        bots={[]}
+        computers={[]}
+        deletedBots={[]}
+        files={{}}
+        credentials={[]}
+        vaultEntries={[]}
+        commands={commands}
+        events={() => 0}
+        pageEvents={0}
+        soloLocal
+        soloOwner
+        archived={false}
+        canPost
+        tasks={[]}
+        titles={{}}
+        tasksError={null}
+        onRetryTasks={() => {}}
+        refreshKey={0}
+        onVaultChanged={() => {}}
+        onOpenBotChat={() => {}}
+        onOpenPage={() => {}}
+        onOpenTask={() => {}}
+        onChanged={() => {}}
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector('[data-message="m2"]')).toBeTruthy());
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-message")).toBe("m2"));
+  });
+
   it("evicts a cached Task Thread when access is lost", async () => {
     const cache = createThreadCache();
     cache.saveThread("g1", "m1", {

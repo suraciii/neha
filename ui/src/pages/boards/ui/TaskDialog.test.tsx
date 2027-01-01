@@ -293,6 +293,7 @@ interface Fixture {
   supportsVoice?: boolean;
   deferredWakes?: DeferredWakeItem[];
   onOpenModelsSettings?: () => void;
+  focusMessage?: TaskDialogProps["focusMessage"];
 }
 
 function renderDialog(options: Fixture = {}) {
@@ -448,6 +449,7 @@ function renderDialog(options: Fixture = {}) {
     nextRequest: options.nextRequest ?? null,
     outsideFilter: options.outsideFilter,
     connectionUncertain: options.connectionUncertain,
+    focusMessage: options.focusMessage,
   };
   const view = render(() => <TaskDialog {...props} />);
   return {
@@ -1344,6 +1346,44 @@ describe("TaskDialog", () => {
       expect((active as HTMLElement).classList.contains("task-dialog__task-link")).toBe(true);
     });
     expect(scroll.scrollTop).toBe(120);
+  });
+
+  it("does not let the root focus Message steal focus again after returning from a related Task", async () => {
+    const related = taskOf({
+      task: "t2",
+      thread: "m2",
+      root_message: "m2",
+      state: "canceled",
+      assignee: "b1",
+    });
+    const root = taskOf({ task: "t1", thread: "m1", root_message: "m1", needs: ["t2"], tags: [] });
+    const messagesByThread: Record<string, Message[]> = {
+      m1: [messageOf("m1", "Root message"), messageOf("m-focus", "Focus me")],
+      m2: [messageOf("m2", "Related task")],
+    };
+    const fixture = renderDialog({
+      tasks: [related, root],
+      titles: { m1: "Root task", m2: "Related task" },
+      messages: (args) => messagesByThread[String(args.thread)] ?? [],
+      focusMessage: "m-focus",
+    });
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-message")).toBe("m-focus"),
+    );
+    const link = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>('[data-task-id="t2"]');
+      if (!found) throw new Error("no related task link");
+      return found;
+    });
+    flush(() => fireEvent.click(link));
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Related task" })).toBeTruthy());
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Back to Root task" })));
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Root task" })).toBeTruthy());
+    await waitFor(() => {
+      const active = document.activeElement;
+      expect(active?.getAttribute("data-task-id")).toBe("t2");
+      expect(active?.getAttribute("data-message")).not.toBe("m-focus");
+    });
   });
 
   it("explains unresolved prerequisites honestly", async () => {

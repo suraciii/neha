@@ -5,9 +5,10 @@
 import type { Accessor } from "solid-js";
 import { createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
-import type { AttentionEntry, Bot, Chat } from "@/shared/api";
+import type { AttentionEntry, Bot, Chat, SummonAttentionItem } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { botStateOf } from "@/shared/lib/bots";
+import { summonActionLabel } from "@/shared/lib/domain";
 import type { BotModelReadiness } from "@/shared/lib/models";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
@@ -61,11 +62,15 @@ function soloWaitingText(entry: AttentionEntry): string {
 // row menu/peek state and the helpers that name a row's state and preview.
 export interface RosterBotsRows {
   attentionByConversation: Accessor<Map<string, AttentionEntry>>;
-  attentionByBotGroup: Accessor<Map<string, AttentionEntry>>;
   unavailableChats: Accessor<Chat[]>;
   chatOf: (bot: Bot) => Chat | null;
   ownerOf: (bot: Bot) => string | null;
-  stateOf: (bot: Bot, chat: Chat | null, entry: AttentionEntry | undefined) => RowState;
+  stateOf: (
+    bot: Bot,
+    chat: Chat | null,
+    entry: AttentionEntry | undefined,
+    summon?: SummonAttentionItem,
+  ) => RowState;
   modelReadinessOf: (bot: Bot, chat: Chat | null) => BotModelReadiness | null;
   previewOf: (bot: Bot, chat: Chat | null) => string;
   draftOf: (conversationId: string | null) => string;
@@ -156,15 +161,21 @@ export default function RosterBotsSection(props: RosterBotsSectionProps) {
             };
             const entry = () => {
               const known = chat();
-              const own = known ? props.rows.attentionByConversation().get(known.id) : undefined;
-              if (own) return own;
-              // A request may wait in a Group this Bot works in. The
-              // authoritative entry's bot names the row, so a Group
-              // Question, credential request, or takeover still marks it.
-              return props.rows.attentionByBotGroup().get(bot.id);
+              // A Bot row only ever marks its own private Chat. A Group or
+              // Board request lights that container's row, never this 1:1 row.
+              return known ? props.rows.attentionByConversation().get(known.id) : undefined;
             };
-            const state = () => props.rows.stateOf(bot, chat(), entry());
-            const muted = () => props.chrome.notifications.muted({ kind: "bot", bot: bot.id });
+            const ownSummon = () => {
+              const known = chat();
+              if (known === null) return undefined;
+              return (props.data.attentionSummons?.() ?? []).find(
+                (item) => item.conversation_kind === "chat" && item.conversation === known.id,
+              );
+            };
+            const state = () => props.rows.stateOf(bot, chat(), entry(), ownSummon());
+            const muted = () =>
+              props.chrome.notifications.muted({ kind: "space" }) ||
+              props.chrome.notifications.muted({ kind: "bot", bot: bot.id });
             // A working Bot's answer can also be unread; the row still
             // reads as working and keeps its running pulse.
             const stateKey = () => (state().tone === "running" ? "working" : state().mark);
@@ -176,7 +187,13 @@ export default function RosterBotsSection(props: RosterBotsSectionProps) {
             const draft = () => props.rows.draftOf(chat()?.id ?? null);
             const time = () => props.rows.timeOf(chat());
             const trailDot = () =>
-              state().mark === "waiting" ? "waiting" : state().mark === "unread" ? "unread" : null;
+              muted()
+                ? null
+                : state().mark === "waiting"
+                  ? "waiting"
+                  : state().mark === "unread"
+                    ? "unread"
+                    : null;
             const press = props.rows.rowPressHandlers(
               "bot",
               () => bot.id,
@@ -197,6 +214,16 @@ export default function RosterBotsSection(props: RosterBotsSectionProps) {
               const waitingEntry = entry();
               if (waitingEntry !== undefined) {
                 const reason = soloWaitingText(waitingEntry);
+                return {
+                  kind: "waiting",
+                  mark: "waiting",
+                  text: reason,
+                  description: reason,
+                };
+              }
+              const waitingSummon = ownSummon();
+              if (waitingSummon !== undefined) {
+                const reason = waitingSummon.reason.trim() || summonActionLabel(waitingSummon.kind);
                 return {
                   kind: "waiting",
                   mark: "waiting",
@@ -517,7 +544,7 @@ export default function RosterBotsSection(props: RosterBotsSectionProps) {
                       size={isPrimary() ? "lg" : "md"}
                       state={rowMark()}
                       motion={rosterMotion()}
-                      showDot={isPrimary() || !props.chrome.mobile()}
+                      showDot={!muted() && (isPrimary() || !props.chrome.mobile())}
                       picture={bot.picture}
                     />
                     <Show when={isPrimary()}>
@@ -691,8 +718,7 @@ export default function RosterBotsSection(props: RosterBotsSectionProps) {
                       aria-label={t("chat.createdBot.open", { name: bot.name })}
                       onClick={() => {
                         props.rows.closePeek();
-                        // The preview shows the private Chat, even when
-                        // the row itself leads to a waiting Group card.
+                        // The preview opens the Bot's private Chat.
                         props.rows.open(bot, chat());
                       }}
                     >
@@ -702,6 +728,7 @@ export default function RosterBotsSection(props: RosterBotsSectionProps) {
                             name={bot.name}
                             size="sm"
                             state={state().mark}
+                            showDot={!muted()}
                             picture={bot.picture}
                           />
                         </span>

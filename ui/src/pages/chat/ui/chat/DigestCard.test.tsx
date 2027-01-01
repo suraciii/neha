@@ -20,6 +20,8 @@ function makeDigest(computerUpdates: ComputerUpdateNotice[], collapsed = false):
     attention: {
       counts: { waiting: 0, retryable: 0, progress: 0, done: 0 },
       waiting: [],
+      summons: [],
+      taskRequests: [],
       retryable: [],
       progress: [],
       done: [],
@@ -118,6 +120,8 @@ describe("DigestCard actions and deliverables", () => {
       attention: {
         counts: { waiting: 1, retryable: 1, progress: 0, done: 1 },
         waiting: [],
+        summons: [],
+        taskRequests: [],
         retryable: [failed],
         progress: [],
         done: [done],

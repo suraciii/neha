@@ -3996,6 +3996,66 @@ async fn attention_dismissing_a_merged_summon_hides_its_blocked_task() {
 }
 
 #[tokio::test]
+async fn attention_multi_target_summon_dismissal_is_per_account() {
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+    let (group, root, bot) = seed_attention_group(&space, &owner, Some(&other), "Dismiss").await;
+    let task = Id::new();
+    let summon = Id::new();
+    space
+        .record(
+            Id::new(),
+            "multi-target-summon",
+            blocked_task_summon_drafts(
+                owner.id,
+                bot,
+                group,
+                root,
+                task,
+                summon,
+                vec![owner.id, other.id],
+                None,
+            ),
+            json!({}),
+        )
+        .await;
+
+    for account in [&owner, &other] {
+        let listed = command(&space, account, CommandCall::AttentionList).await;
+        let summons = list(&listed, "summons");
+        assert_eq!(summons.len(), 1, "{account:?}: {listed}");
+        assert_eq!(summons[0]["summon"], json!(summon), "{listed}");
+    }
+
+    let dismissed = command(&space, &owner, CommandCall::SummonDismiss { summon }).await;
+    assert_eq!(dismissed, json!({"dismissed": summon}));
+    let owner_listed = command(&space, &owner, CommandCall::AttentionList).await;
+    assert!(list(&owner_listed, "summons").is_empty(), "{owner_listed}");
+    assert!(
+        list(&owner_listed, "task_requests").is_empty(),
+        "the owner's dismissal also hides the merged blocked Task: {owner_listed}"
+    );
+    let other_listed = command(&space, &other, CommandCall::AttentionList).await;
+    let other_summons = list(&other_listed, "summons");
+    assert_eq!(
+        other_summons.len(),
+        1,
+        "another target still sees the summon: {other_listed}"
+    );
+    assert_eq!(other_summons[0]["summon"], json!(summon), "{other_listed}");
+
+    command(&space, &other, CommandCall::SummonDismiss { summon }).await;
+    let other_listed = command(&space, &other, CommandCall::AttentionList).await;
+    assert!(list(&other_listed, "summons").is_empty(), "{other_listed}");
+    assert!(
+        list(&other_listed, "task_requests").is_empty(),
+        "{other_listed}"
+    );
+}
+
+#[tokio::test]
 async fn attention_ages_a_failed_task_by_its_latest_failed_run() {
     let space = TestSpace::open().await;
     let owner = super::super::fixtures::account(true);

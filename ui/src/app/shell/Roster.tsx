@@ -17,9 +17,9 @@ import type {
   Chat,
   Group,
   NotificationScope,
+  SummonAttentionItem,
   User,
 } from "@/shared/api";
-import { isGroup } from "@/shared/api";
 import {
   type AppGuide,
   appDownloadStateFrom,
@@ -40,9 +40,11 @@ import { computerUpdateBlocksConnection } from "@/shared/lib/computers";
 import {
   compareBotIds,
   compareWaitingEntries,
+  conversationWaitingForMe,
   type GroupWaiting,
   groupWaitingForMe,
   projectAttentionGroups,
+  summonActionLabel,
 } from "@/shared/lib/domain";
 import { localizedFailureCopy } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
@@ -204,16 +206,6 @@ export default function Roster(props: RosterPorts) {
     }
     return map;
   });
-  const attentionByBotGroup = createMemo(() => {
-    const map = new Map<string, AttentionEntry>();
-    for (const entry of props.data.attention()) {
-      if (entry.bot === null || entry.conversation === null) continue;
-      if (!isGroup(entry.conversation)) continue;
-      const existing = map.get(entry.bot);
-      if (!existing || compareWaitingEntries(entry, existing) < 0) map.set(entry.bot, entry);
-    }
-    return map;
-  });
   const groupWaitingByConversation = createMemo(() => {
     const map = new Map<string, GroupWaiting>();
     for (const group of props.data.groups() ?? []) {
@@ -230,10 +222,15 @@ export default function Roster(props: RosterPorts) {
     return map;
   });
   const boardWaiting = createMemo(() => {
-    const waiting: Record<string, boolean> = {};
-    for (const entry of props.data.attention()) {
-      const id = entry.conversationId ?? entry.conversation?.id;
-      if (id && boardsById().has(id)) waiting[id] = true;
+    const waiting: Record<string, NonNullable<ReturnType<typeof conversationWaitingForMe>>> = {};
+    for (const board of boardsById().values()) {
+      const summary = conversationWaitingForMe(
+        board.board,
+        props.data.attention(),
+        props.data.attentionSummons?.() ?? [],
+        props.data.attentionTaskRequests?.() ?? [],
+      );
+      if (summary) waiting[board.board] = summary;
     }
     return waiting;
   });
@@ -285,6 +282,8 @@ export default function Roster(props: RosterPorts) {
     if (groups !== undefined) return groups.counts;
     return projectAttentionGroups({
       entries: props.data.attention(),
+      summons: props.data.attentionSummons?.() ?? [],
+      taskRequests: props.data.attentionTaskRequests?.() ?? [],
       outcomes: [],
       boards: [...(props.data.boards() ?? []), ...(props.data.archivedBoards() ?? [])],
       groups: props.data.groups() ?? [],
@@ -531,14 +530,24 @@ export default function Roster(props: RosterPorts) {
   // The one state a row says, from the client's shared precedence: an unanswered
   // Approval or Question first, then a working Run, then the unread answer, then
   // a Bot that lacks a usable Model, and otherwise no state (the row shows the
-  // preview). A waiting approval or credential request in the notification list
-  // makes its Chat wait even when the Space's own projection has not caught up yet.
-  function stateOf(bot: Bot, chat: Chat | null, entry: AttentionEntry | undefined) {
+  // preview). A waiting approval or credential request, or a soft summon, in
+  // this private Chat makes its Bot row wait even when the Space's own
+  // projection has not caught up yet.
+  function stateOf(
+    bot: Bot,
+    chat: Chat | null,
+    entry: AttentionEntry | undefined,
+    summon?: SummonAttentionItem,
+  ) {
+    const summonDetail =
+      summon === undefined ? null : summon.reason.trim() || summonActionLabel(summon.kind);
     const base = (() => {
       if (chat === null) {
-        // A Bot with no private Chat can still wait in a Group: the authoritative
-        // entry, not the Chat's own status, is what the row reads.
-        return botStateOf(entry === undefined ? {} : { waiting: true, detail: entry.detail });
+        return botStateOf(
+          entry === undefined && summon === undefined
+            ? {}
+            : { waiting: true, detail: entry?.detail ?? summonDetail },
+        );
       }
       const connectionUncertain = props.data.connectionUncertain?.() === true;
       const recorded = props.data.statuses()[chat.id] ?? null;
@@ -548,9 +557,9 @@ export default function Roster(props: RosterPorts) {
         // status also reflects another member's shared wait and must not tint
         // this list.
         status: status === "waiting" ? null : status,
-        waiting: entry !== undefined,
+        waiting: entry !== undefined || summon !== undefined,
         unread: props.data.unread()[chat.id] === true,
-        detail: entry?.detail ?? null,
+        detail: entry?.detail ?? summonDetail,
         progress: props.data.progress()[chat.id] ?? null,
       });
     })();
@@ -735,11 +744,9 @@ export default function Roster(props: RosterPorts) {
   }
 
   function open(bot: Bot, chat: Chat | null, waiting?: AttentionEntry) {
-    // A Bot can be waiting for this reader in a Group even if they have never
-    // opened a private Chat. Follow the row's request, not a new empty Chat.
-    if (waiting?.conversation && isGroup(waiting.conversation) && props.actions.onGroup) {
-      props.actions.onGroup(waiting.conversation, waiting);
-    } else if (chat === null) props.actions.onStart(bot);
+    // A Bot row follows its own private Chat; a Group or Board wait lights
+    // that container's row instead of mirroring here.
+    if (chat === null) props.actions.onStart(bot);
     else props.actions.onChat(chat, waiting);
   }
 
@@ -969,7 +976,6 @@ export default function Roster(props: RosterPorts) {
   // state, and the helpers that name a row's state and preview.
   const botsRows: RosterBotsRows = {
     attentionByConversation,
-    attentionByBotGroup,
     unavailableChats,
     chatOf,
     ownerOf,
@@ -1264,8 +1270,9 @@ export default function Roster(props: RosterPorts) {
                     <RosterBoardsSection
                       boards={props.data.boards()}
                       unread={props.data.unread()}
-                      waiting={boardWaiting()}
+                      waitingSummary={boardWaiting()}
                       muted={(board) =>
+                        props.chrome.notifications.muted({ kind: "space" }) ||
                         props.chrome.notifications.muted({ kind: "board", board: board.board })
                       }
                       archivedBoards={props.data.archivedBoards()}
@@ -1309,8 +1316,9 @@ export default function Roster(props: RosterPorts) {
                   <RosterBoardsSection
                     boards={props.data.boards()}
                     unread={props.data.unread()}
-                    waiting={boardWaiting()}
+                    waitingSummary={boardWaiting()}
                     muted={(board) =>
+                      props.chrome.notifications.muted({ kind: "space" }) ||
                       props.chrome.notifications.muted({ kind: "board", board: board.board })
                     }
                     archivedBoards={props.data.archivedBoards()}

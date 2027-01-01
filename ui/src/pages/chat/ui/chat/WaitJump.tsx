@@ -32,6 +32,10 @@ export function waitJumpLabel(summary: WaitJumpSummary): string {
   return t("group.waiting.more", { count: summary.offscreen });
 }
 
+export function waitJumpBarLabel(summary: WaitJumpSummary): string {
+  return t("group.waiting.more", { count: summary.offscreen });
+}
+
 interface WaitJumpButtonProps {
   summary: WaitJumpSummary;
   compact?: boolean;
@@ -40,12 +44,13 @@ interface WaitJumpButtonProps {
   class?: string;
 }
 
-// The one jump-to-wait control: a warm-orange semantic capsule whose icon and
-// copy name the L1 request it finds. The compact form (1:1 Chat) keeps the
-// whole action in its accessible name and hover/focus tip.
+// The one jump-to-wait control. The off-screen bar is a frameless ink link
+// with a trailing chevron; the compact 1:1 Chat form keeps its semantic icon
+// and puts the whole action in its accessible name and hover/focus tip.
 export function WaitJumpButton(props: WaitJumpButtonProps) {
   const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
   const label = () => waitJumpLabel(props.summary);
+  const barLabel = () => waitJumpBarLabel(props.summary);
   const tip = useTooltip({
     content: label,
     anchor,
@@ -67,9 +72,7 @@ export function WaitJumpButton(props: WaitJumpButtonProps) {
         ref={setAnchor}
         type="button"
         class={classes()}
-        aria-label={
-          props.compact ? label() : props.bar ? `${label()} ${t("group.waiting.jump")}` : undefined
-        }
+        aria-label={props.compact ? label() : undefined}
         onMouseEnter={tip.onMouseEnter}
         onMouseLeave={tip.onMouseLeave}
         onPointerDown={tip.onPointerDown}
@@ -77,18 +80,17 @@ export function WaitJumpButton(props: WaitJumpButtonProps) {
         onBlur={tip.onFocusOut}
         onClick={props.onJump}
       >
-        <Icon name={waitJumpIcon(props.summary)} size="sm" />
         {props.compact ? (
-          <span class="sr-only">{label()}</span>
+          <>
+            <Icon name={waitJumpIcon(props.summary)} size="sm" />
+            <span class="sr-only">{label()}</span>
+          </>
         ) : (
-          <span class="wait-jump__label">{label()}</span>
-        )}
-        {props.bar ? (
-          <span class="wait-jump__action">
-            {t("group.waiting.jump")}
+          <>
+            <span class="wait-jump__label">{barLabel()}</span>
             <Icon name="chevron-right" size="sm" />
-          </span>
-        ) : null}
+          </>
+        )}
       </button>
       <TooltipPopover
         anchor={anchor()}

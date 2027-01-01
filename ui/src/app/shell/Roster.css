@@ -522,6 +522,10 @@
     color: var(--warning);
   }
 
+  .roster__state--danger {
+    color: var(--danger);
+  }
+
   .roster__state--working {
     color: var(--ink-3);
   }
@@ -563,23 +567,46 @@
     background: var(--warning-bar);
   }
 
+  .roster__dot--danger {
+    background: var(--danger);
+  }
+
   .roster__dot--unread {
     background: var(--ink);
   }
 
   .roster__row.is-muted .roster__dot--unread,
+  .roster__row.is-muted .roster__dot--waiting,
+  .roster__row.is-muted .roster__dot--danger,
   .roster__row.is-muted .bav--unread .bav__dot {
     background: var(--ink-4);
   }
 
+  .roster__row.is-muted .roster__name,
+  .roster__row.is-muted .roster__state,
+  .roster__row.is-muted .roster__preview {
+    color: var(--ink-4);
+  }
+
   @media (forced-colors: active) {
+    .roster__inbox-dot {
+      background: Highlight;
+      forced-color-adjust: none;
+    }
+
     .roster__dot {
       background: CanvasText;
       forced-color-adjust: none;
     }
 
-    .roster__dot--waiting {
+    .roster__dot--waiting,
+    .roster__dot--danger {
       background: Highlight;
+    }
+
+    .roster__row.is-muted .roster__dot {
+      background: CanvasText;
+      forced-color-adjust: none;
     }
   }
 
@@ -1445,6 +1472,10 @@
     gap: var(--sp-1);
     color: var(--ink-3);
     white-space: nowrap;
+  }
+
+  .roster__row.is-muted .roster__solo-status {
+    color: var(--ink-4);
   }
 
   .roster--solo-primary .roster__row--primary .bav,

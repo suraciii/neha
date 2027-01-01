@@ -545,7 +545,7 @@ describe("App with approvals", () => {
     });
     const view = await openChat();
 
-    expect(header(view)).toContain("2 waiting for you");
+    expect(header(view)).toContain("2 pending");
     // One card at a time, and its place among the two that wait.
     expect(view.container.querySelectorAll(".approval")).toHaveLength(1);
     expect(place(view)).toBe("1 of 2");

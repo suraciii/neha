@@ -16,7 +16,8 @@ import { canReadRun } from "@/pages/chat/model/runAccess";
 import type { Message, QuestionView } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { cardPlainText } from "@/shared/lib/chat";
-import { localizedFailureCopy } from "@/shared/lib/errors";
+import { summonActionLabel } from "@/shared/lib/domain";
+import { localizedFailureCopy, messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel, dayLabel, escapeControls, isToday, timeOfDay } from "@/shared/lib/format";
 import {
   isContextMenuKey,
@@ -113,6 +114,7 @@ export default function MessageRow(props: {
     foldController,
     groupAvatar,
     groupMentionBots,
+    groupMentionUsers,
     groupNarrow,
     groupPhone,
     groupStream,
@@ -143,6 +145,44 @@ export default function MessageRow(props: {
   const row = props.row;
   const index = props.index;
   const message = row.message;
+  // A soft summon is attached to the Bot's final Message. The attention list
+  // owns whether it still waits; this session's handled map keeps the quiet
+  // "Handled" mark after a silent dismissal until a reply restores the bubble.
+  const [summonDismissing, setSummonDismissing] = createSignal(false);
+  const [summonError, setSummonError] = createSignal<string | null>(null);
+  const summon = () => {
+    if (!isBot()) return undefined;
+    return (chat.workspace.attentionSummons?.() ?? []).find((item) => item.message === message.id);
+  };
+  const summonHandled = () => chat.workspace.handledSummons?.()?.[message.id] === true;
+  const replyAfter = () => {
+    const rows = visibleRows();
+    const position = rows.findIndex((candidate) => candidate.message.id === message.id);
+    if (position < 0) return false;
+    const thread = message.thread_id ?? (props.view.thread === message.id ? message.id : undefined);
+    return rows.slice(position + 1).some((candidate) => {
+      if (candidate.message.author.kind !== "user") return false;
+      if (thread === undefined) return true;
+      return (candidate.message.thread_id ?? candidate.message.id) === thread;
+    });
+  };
+  const showSummon = () => summon() !== undefined && !summonHandled();
+  const showHandled = () => summonHandled() && !replyAfter();
+  async function dismissSummon() {
+    const current = summon();
+    if (current === undefined || summonDismissing()) return;
+    setSummonDismissing(true);
+    setSummonError(null);
+    try {
+      await chat.workspace.commands.command("summon_dismiss", { summon: current.summon });
+      chat.workspace.onSummonDismissed?.(message.id);
+      chat.workspace.onRefreshAttention?.();
+    } catch (reason) {
+      setSummonError(messageFor(reason));
+    } finally {
+      setSummonDismissing(false);
+    }
+  }
   const diagramLightbox = createDiagramLightbox();
   const position = () => rowPositions().get(message.id) ?? -1;
   // The row directly above this visible one: a hidden terminal
@@ -1258,6 +1298,7 @@ export default function MessageRow(props: {
           }${continuation() ? " chat__turn--continued" : ""}`}
           data-message={message.id}
           data-hold={groupHold() ? "true" : undefined}
+          data-wait-card={showSummon() ? `summon:${summon()?.summon}` : undefined}
           tabindex={-1}
           ref={(element) => {
             articleEl = element;
@@ -1531,13 +1572,47 @@ export default function MessageRow(props: {
                     ref={(element) => {
                       bubbleEl = element;
                     }}
-                    class={`chat__bubble ${isBot() || !isOwnUser() ? "chat__bubble--bot" : "chat__bubble--user"}`}
+                    class={`chat__bubble ${
+                      isBot() || !isOwnUser() ? "chat__bubble--bot" : "chat__bubble--user"
+                    }${showSummon() ? " chat__bubble--summon" : ""}`}
                     data-quote-source={source() ? message.id : undefined}
                     tabindex={bubbleMenuable() ? -1 : undefined}
                     onContextMenu={onBubbleContextMenu}
                     onKeyDown={onBubbleKeyDown}
                     onClick={onBubbleClick}
                   >
+                    <Show when={showSummon()}>
+                      <span class="chat__summon-bar" data-summon-bar="true" aria-hidden="true" />
+                      <div class="chat__summon-head" data-summon-head="true">
+                        <span class="chat__summon-label">{summonActionLabel(summon()?.kind)}</span>
+                        <button
+                          type="button"
+                          class="chat__summon-dismiss"
+                          aria-label={
+                            groupPhone()
+                              ? t("attention.summon.gotIt")
+                              : t("attention.summon.markHandled")
+                          }
+                          disabled={summonDismissing()}
+                          data-summon-dismiss={summon()?.summon}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void dismissSummon();
+                          }}
+                        >
+                          <Show when={groupPhone()} fallback={<Icon name="check" size="sm" />}>
+                            <span>{t("attention.summon.gotIt")}</span>
+                          </Show>
+                        </button>
+                      </div>
+                    </Show>
+                    <Show when={showSummon() ? summonError() : null}>
+                      {(messageText) => (
+                        <p class="chat__summon-error" role="alert">
+                          {messageText()}
+                        </p>
+                      )}
+                    </Show>
                     <Show when={quoted()}>
                       {(entry) => (
                         <button
@@ -1615,12 +1690,13 @@ export default function MessageRow(props: {
                         <Show when={screenContext()?.body !== ""}>
                           <p class="chat__text">
                             <Show
-                              when={groupStream()}
+                              when={chat.team.group() != null}
                               fallback={screenContext()?.body ?? quoted()?.body ?? message.text}
                             >
                               <GroupMentionText
                                 text={screenContext()?.body ?? message.text}
                                 bots={groupMentionBots(message)}
+                                users={groupMentionUsers(message)}
                                 allBots={message.all_bots === true}
                               />
                             </Show>
@@ -1653,6 +1729,12 @@ export default function MessageRow(props: {
                         documentGroups={documentGroups().byMessage.get(message.id)}
                         playback={props.view.playback}
                       />
+                    </Show>
+                    <Show when={showHandled()}>
+                      <span class="chat__summon-handled" data-summon-handled="true">
+                        <Icon name="check" size="sm" />
+                        <span>{t("attention.summon.handled")}</span>
+                      </span>
                     </Show>
                   </div>
                 </Show>

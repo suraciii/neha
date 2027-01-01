@@ -516,7 +516,9 @@ export function createChatSelectors({
   // badge show: every hard wait, soft summon, and blocked/failed Task request
   // counts once; Computer updates stay out. The Space already applies
   // visibility and dismissal, while mutes are filtered here from the same
-  // four-level scope table the push layer uses.
+  // four-level scope table the push layer uses. Retryable failed Task outcomes
+  // are intentionally excluded: they light only the Roster Inbox dot and the
+  // waiting sheet's Retry group, never the title or Dock count.
   const waitingRequests = createMemo(() => {
     const isMuted = (scope: NotificationScope) => muted?.(scope) === true;
     if (isMuted({ kind: "space" })) return 0;

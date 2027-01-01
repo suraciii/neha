@@ -506,7 +506,7 @@ describe("Group activity, approvals, and subagent side panel slices", () => {
         s.groupApprovals = [approval];
       },
     });
-    expect(screen.getByRole("button", { name: "Approval needed" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "1 more pending" })).toBeTruthy();
     expect(document.body.textContent).not.toContain("Allow all my Bots");
     fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
     await waitFor(() => expect(space.decisions).toHaveLength(1));

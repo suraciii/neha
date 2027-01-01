@@ -954,10 +954,49 @@ export function fakeApprovalList(
   return [...chatCards, ...groupCards];
 }
 
-// How many requests wait for the caller in the fake Space, for the digest
-// snapshot. It follows the same pending rules `attention_list` applies.
-export function fakeWaitingCount(space: FakeSpace, botRegistry: Record<string, Bot>): number {
-  return fakeAttentionItems(space, botRegistry, space.account.id).length;
+// How many requests wait for the caller in the fake Space. By default it
+// follows the muted pending rules `attention_list` applies; the digest
+// snapshot counts muted waits too, as the real Space does.
+export function fakeWaitingCount(
+  space: FakeSpace,
+  botRegistry: Record<string, Bot>,
+  options: { includeMuted?: boolean } = {},
+): number {
+  const includeMuted = options.includeMuted === true;
+  const muted = (scope: NotificationScope) =>
+    !includeMuted &&
+    space.storedNotificationMutes.some(
+      (mute) => mute.muted && sameNotificationScope(mute.scope, scope),
+    );
+  if (muted({ kind: "space" })) return 0;
+  const items = fakeAttentionItems(space, botRegistry, space.account.id).filter((item) => {
+    if (item.conversation_kind === "group" && muted({ kind: "group", group: item.conversation })) {
+      return false;
+    }
+    if (item.conversation_kind === "board" && muted({ kind: "board", board: item.conversation })) {
+      return false;
+    }
+    return !muted({ kind: "bot", bot: item.bot });
+  });
+  const summons = space.attentionSummons.filter((item) => {
+    if (item.conversation_kind === "group" && muted({ kind: "group", group: item.conversation })) {
+      return false;
+    }
+    if (item.conversation_kind === "board" && muted({ kind: "board", board: item.conversation })) {
+      return false;
+    }
+    return !muted({ kind: "bot", bot: item.bot });
+  });
+  const taskRequests = space.attentionTaskRequests.filter((item) => {
+    if (item.conversation_kind === "group" && muted({ kind: "group", group: item.board })) {
+      return false;
+    }
+    if (item.conversation_kind === "board" && muted({ kind: "board", board: item.board })) {
+      return false;
+    }
+    return item.bot == null || !muted({ kind: "bot", bot: item.bot });
+  });
+  return items.length + summons.length + taskRequests.length;
 }
 
 export function requireGroupPost(space: FakeSpace, group: Group): void {
