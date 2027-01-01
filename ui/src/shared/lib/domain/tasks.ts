@@ -357,17 +357,22 @@ export function taskDisplayTitle(
   task: Pick<TaskView, "title" | "root_message" | "thread">,
   titles: Record<string, string> = {},
   fallback = "",
+  viewerIsAdmin = false,
 ): string {
   const explicit = task.title?.trim();
   if (explicit) return explicit;
   const preview = titles[task.root_message]?.trim() || titles[task.thread]?.trim();
   if (!preview) return fallback;
-  const copy = localizedFailureCopy(preview, undefined, locale());
+  const copy = localizedFailureCopy(preview, undefined, locale(), viewerIsAdmin);
   return copy === null ? preview : t(copy.key, copy.params);
 }
 
-export function taskTitle(task: TaskView, titles: Record<string, string> = {}): string {
-  return taskDisplayTitle(task, titles, task.task);
+export function taskTitle(
+  task: TaskView,
+  titles: Record<string, string> = {},
+  viewerIsAdmin = false,
+): string {
+  return taskDisplayTitle(task, titles, task.task, viewerIsAdmin);
 }
 
 export function taskTags(input: string): string[] {

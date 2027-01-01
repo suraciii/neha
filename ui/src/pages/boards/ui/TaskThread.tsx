@@ -337,14 +337,10 @@ export default function TaskThread(props: TaskThreadProps) {
     if (bot !== undefined) props.onOpenBotComputerSettings?.(bot.id);
   };
   // A failed Bot Message is shown and copied in the reader's language.
+  const viewerIsAdmin = () => props.account.role === "owner" || props.account.role === "admin";
   const shownMessageText = (message: Message): string => {
     if (message.author.kind !== "bot") return message.text;
-    const copy = localizedFailureCopy(
-      message.text,
-      undefined,
-      locale(),
-      props.account.role === "owner" || props.account.role === "admin",
-    );
+    const copy = localizedFailureCopy(message.text, undefined, locale(), viewerIsAdmin());
     return copy === null ? message.text : t(copy.key, copy.params);
   };
 
@@ -805,7 +801,7 @@ export default function TaskThread(props: TaskThreadProps) {
   });
 
   function taskLabel(task: TaskView): string {
-    return taskDisplayTitle(task, props.titles, t("boards.task.untitled"));
+    return taskDisplayTitle(task, props.titles, t("boards.task.untitled"), viewerIsAdmin());
   }
 
   function authorName(message: Message): string {
@@ -1381,6 +1377,10 @@ export default function TaskThread(props: TaskThreadProps) {
       null
     );
   };
+  const shownRootText = () => {
+    const root = rootMessage();
+    return root ? shownMessageText(root) : "";
+  };
   const discussionMessages = () => {
     const root = rootMessage();
     return root === null ? messages() : messages().filter((message) => message.id !== root.id);
@@ -1772,7 +1772,7 @@ export default function TaskThread(props: TaskThreadProps) {
             >
               <h2 class="task-dialog__section-title">{t("boards.dialog.instructions")}</h2>
               <div class="task-dialog__surface task-dialog__surface--plain">
-                <p class="task-dialog__plain">{rootMessage()?.text}</p>
+                <p class="task-dialog__plain">{shownRootText()}</p>
               </div>
             </section>
           </Show>

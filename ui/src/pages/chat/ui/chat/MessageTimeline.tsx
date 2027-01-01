@@ -1607,6 +1607,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       chat.team.group() ? props.identity.botOf(activity().bot ?? "") : chat.team.bot();
     const homeId = () => bot()?.computer ?? null;
     const run = () => activity().run;
+    const accountOf = () => chat.workspace.account();
+    const viewerIsAdmin = () => {
+      const account = accountOf();
+      return account.role === "owner" || account.role === "admin";
+    };
     // A truncated reply keeps its generated text as the Run's Bot Message. A
     // Run with no generated text leaves its failure sentence there instead, so
     // that sentence must not count as kept content for the activity card.
@@ -1618,7 +1623,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             message.author.kind === "bot" &&
             (message.run === runId || message.run_summary?.run === runId) &&
             message.text !== activity().error &&
-            localizedFailureCopy(message.text, undefined, locale()) === null,
+            localizedFailureCopy(message.text, undefined, locale(), viewerIsAdmin()) === null,
         );
     const runReply = (runId: string) => {
       const rows = props.timeline.rows();
@@ -1632,11 +1637,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         }
       }
       return null;
-    };
-    const accountOf = () => chat.workspace.account();
-    const viewerIsAdmin = () => {
-      const account = accountOf();
-      return account.role === "owner" || account.role === "admin";
     };
     const createdBotsFor = (message: Message) =>
       message.author.kind === "bot" && chat.team.onCreatedBot
@@ -1725,7 +1725,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         group: chat.team.group(),
         account: accountOf(),
         unavailable: unavailable(),
-        submitting: chat.session.submitting(),
+        submitting: false,
         busy: chat.session.busy(),
         retiring: chat.chrome.retiring() === true,
         retrying: false,

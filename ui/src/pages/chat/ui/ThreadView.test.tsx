@@ -2737,12 +2737,8 @@ describe("ThreadView phone layout", () => {
       ...root,
       text: "I could not answer: the Provider cut the reply at its output limit",
     };
-    const phone = threadView({ mobile: true, messages: [failureRoot, reply] });
-    const bar = await waitFor(() => {
-      const found = phone.container.querySelector<HTMLElement>('section[data-thread-root="true"]');
-      if (!found) throw new Error("no phone Thread origin bar");
-      return found;
-    });
+    const phone = threadView({ mobile: true, messages: [failureRoot, reply], summaries: [] });
+    const bar = await waitFor(() => originBar(phone.container));
     expect(bar.textContent).toContain(t("chat.failure.truncated"));
     expect(bar.textContent).not.toContain("Provider cut");
     expect(bar.textContent).not.toContain("I could not answer");
@@ -2768,8 +2764,34 @@ describe("ThreadView phone layout", () => {
     expect(fallback.container.querySelector("h2")?.textContent).not.toContain("Provider cut");
     fallback.unmount();
 
+    const budgetRaw =
+      "I stopped this run at its next safe point because it reached its wall-clock limit: 3731.533s elapsed (limit: 3600s).";
+    const budgetFallback = threadView({
+      messages: [{ ...root, text: budgetRaw }, reply],
+      summaries: [],
+    });
+    await waitFor(() =>
+      expect(budgetFallback.container.querySelector("h2")?.textContent).toContain("1 小时"),
+    );
+    expect(budgetFallback.container.querySelector("h2")?.textContent).not.toContain("wall-clock");
+    expect(budgetFallback.container.querySelector("h2")?.textContent).not.toContain(
+      "I could not answer",
+    );
+    budgetFallback.unmount();
+
     const quotaRaw =
       "I could not answer: your monthly Space Model spending limit is reached ($1.00 / $2.00, resets 2026-12-01); ask a Space Admin to adjust your limit or switch a private Bot to a Personal Model";
+    const quotaFallback = threadView({
+      messages: [{ ...root, text: quotaRaw }, reply],
+      summaries: [],
+      account: { ...account, role: "owner", is_admin: true },
+    });
+    await waitFor(() =>
+      expect(quotaFallback.container.querySelector("h2")?.textContent).toContain("消费限额"),
+    );
+    expect(quotaFallback.container.querySelector("h2")?.textContent).not.toContain("Space Admin");
+    quotaFallback.unmount();
+
     const quotaSummary = summary("t1");
     quotaSummary.thread.preview = quotaRaw;
     const owner = threadView({

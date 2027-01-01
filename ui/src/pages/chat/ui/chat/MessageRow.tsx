@@ -321,7 +321,7 @@ export default function MessageRow(props: {
           route: groupRoute(message.thread_id != null),
         };
       }
-      const prompt = t("chat.failure.continuePrompt");
+      const prompt = t("chat.activity.continuePrompt");
       const botName = identity.authorName(message);
       return {
         mode: "retry" as const,
@@ -342,12 +342,22 @@ export default function MessageRow(props: {
     }
     const hasPriorWork =
       (runActivity()?.actions.length ?? 0) > 0 || (message.run_summary?.action_count ?? 0) > 0;
-    if (code === "truncated" || hasPriorWork) {
+    if (code === "truncated") {
       const prompt = t("chat.failure.continuePrompt");
       const botName = identity.authorName(message);
       return {
         mode: "continue" as const,
-        label: code === "empty_reply" ? t("chat.failure.retry") : t("chat.failure.continue"),
+        label: t("chat.failure.continue"),
+        text: chat.team.group() ? `@${botName} ${prompt}` : prompt,
+        route: groupRoute(true),
+      };
+    }
+    if (hasPriorWork) {
+      const prompt = t("chat.activity.continuePrompt");
+      const botName = identity.authorName(message);
+      return {
+        mode: "continue" as const,
+        label: code === "empty_reply" ? t("chat.failure.retry") : t("chat.activity.continue"),
         text: chat.team.group() ? `@${botName} ${prompt}` : prompt,
         route: groupRoute(true),
       };
@@ -360,11 +370,11 @@ export default function MessageRow(props: {
         route: groupRoute(message.thread_id != null),
       };
     }
-    const prompt = t("chat.failure.continuePrompt");
+    const prompt = t("chat.activity.continuePrompt");
     const botName = identity.authorName(message);
     return {
       mode: "continue" as const,
-      label: code === "empty_reply" ? t("chat.failure.retry") : t("chat.failure.continue"),
+      label: code === "empty_reply" ? t("chat.failure.retry") : t("chat.activity.continue"),
       text: chat.team.group() ? `@${botName} ${prompt}` : prompt,
       route: groupRoute(true),
     };

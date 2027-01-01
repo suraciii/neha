@@ -1799,7 +1799,7 @@ describe("transient failure recovery action", () => {
     expect(view.queryByRole("button", { name: "接着写" })).toBeNull();
     const retry = view.getByRole("button", { name: t("chat.failure.retry") });
     retry.click();
-    expect(onSend).toHaveBeenCalledWith(`@${bot.name} ${t("chat.failure.continuePrompt")}`, [], {
+    expect(onSend).toHaveBeenCalledWith(`@${bot.name} ${t("chat.activity.continuePrompt")}`, [], {
       mentions: [bot.id],
       replyTo: "b2",
       thread: "b2",
@@ -1991,7 +1991,30 @@ describe("transient failure recovery action", () => {
     expect(view.queryByRole("button", { name: "接着写" })).toBeNull();
     const retry = view.getByRole("button", { name: t("chat.failure.retry") });
     flush(() => fireEvent.click(retry));
-    expect(onSend).toHaveBeenCalledWith(`@${bot.name} ${t("chat.failure.continuePrompt")}`, [], {
+    expect(onSend).toHaveBeenCalledWith(`@${bot.name} ${t("chat.activity.continuePrompt")}`, [], {
+      mentions: [bot.id],
+      replyTo: "b1",
+      thread: "b1",
+    });
+  });
+
+  it("labels a Group main-stream rate_limited fallback Continue and sends the generic continue prompt", () => {
+    setLocale("zh-CN");
+    const onSend = vi.fn(async () => "sent" as const);
+    const raw = "The Provider rate-limited the call.";
+    const view = renderTimeline({
+      group,
+      onSend,
+      activities: [failedActivity("r1", raw, "rate_limited")],
+      messages: [
+        userMessage("u1", `@${bot.name} Do it`, { seq: "10", mentions: [bot.id] }),
+        botMessage("b1", raw, { seq: "20", run: "r1" }),
+      ],
+    });
+    expect(view.queryByRole("button", { name: "接着写" })).toBeNull();
+    const button = view.getByRole("button", { name: t("chat.activity.continue") });
+    flush(() => fireEvent.click(button));
+    expect(onSend).toHaveBeenCalledWith(`@${bot.name} ${t("chat.activity.continuePrompt")}`, [], {
       mentions: [bot.id],
       replyTo: "b1",
       thread: "b1",

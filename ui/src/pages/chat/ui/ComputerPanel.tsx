@@ -114,6 +114,8 @@ interface ComputerPanelProps {
   activity: RunActivity | null;
   // The signed-in User, so a remote Local screen is offered only to its owner.
   accountId: string;
+  // Whether the signed-in User is a Space Owner or Admin, for quota wording.
+  viewerIsAdmin?: boolean;
   commands: Commands;
   conversationId: string | null;
   // The current Chat's loaded Messages. The last Run names its request from
@@ -1075,7 +1077,12 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     const rawError = entry.error?.trim() ?? "";
     let error = "";
     if (rawError !== "") {
-      const copy = localizedFailureCopy(rawError, undefined, locale());
+      const copy = localizedFailureCopy(
+        rawError,
+        undefined,
+        locale(),
+        props.viewerIsAdmin === true,
+      );
       if (copy !== null) {
         if (copy.key.startsWith("chat.failure.budget_exceeded") && entry.origin === "subagent") {
           const budget = budgetFailureCopy(rawError, locale(), { subagent: true });

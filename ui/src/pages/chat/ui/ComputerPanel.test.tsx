@@ -184,6 +184,7 @@ function view(
     status?: ChatStatus;
     connectionUncertain?: boolean;
     accountId?: string;
+    viewerIsAdmin?: boolean;
     activity?: RunActivity | null;
     computers?: Computer[];
     localAppControlEnabled?: boolean;
@@ -207,6 +208,7 @@ function view(
       bot={shownBot}
       computer={{ ...computer, ...overrides }}
       accountId={options.accountId ?? "u1"}
+      viewerIsAdmin={options.viewerIsAdmin}
       commands={commands}
       conversationId="h1"
       messages={options.messages}
@@ -3279,5 +3281,26 @@ describe("ComputerPanel active work summary", () => {
     );
     expect(rendered.container.textContent).toContain(t("chat.failure.empty_reply"));
     expect(rendered.container.textContent).not.toContain(raw);
+  });
+
+  it("uses the Owner/Admin quota wording for a recent Run failure", async () => {
+    flush(() => setLocale("zh-CN"));
+    const raw =
+      "I could not answer: your monthly Space Model spending limit is reached ($1.00 / $2.00, resets 2026-12-01); ask a Space Admin to adjust your limit or switch a private Bot to a Personal Model";
+    const recent = runListItem({
+      run: "r-admin-recent",
+      title: "Friday demo outline",
+      status: "failed",
+      error: raw,
+    });
+    const rendered = view({}, undefined, bot, {
+      commands: runCommands(recent),
+      viewerIsAdmin: true,
+    });
+    await waitFor(() =>
+      expect(within(rendered.container).getByText("Friday demo outline")).toBeTruthy(),
+    );
+    expect(rendered.container.textContent).toContain(t("chat.failure.quota.member_limit_admin"));
+    expect(rendered.container.textContent).not.toContain("联系 Space 管理员");
   });
 });

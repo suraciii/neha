@@ -134,6 +134,7 @@ const claimedTask: TaskView = {
 };
 
 interface ThreadOptions {
+  kind?: "board" | "group";
   task?: TaskView;
   account?: Account;
   bots?: Bot[];
@@ -160,7 +161,7 @@ function renderThread(list: Message[] = messages, options: ThreadOptions = {}) {
   const command = commands.command as unknown as ReturnType<typeof vi.fn>;
   const view = render(() => (
     <TaskThread
-      kind="group"
+      kind={options.kind ?? "group"}
       containerId="g1"
       task={options.task ?? task}
       account={options.account ?? account}
@@ -335,6 +336,24 @@ describe("TaskThread message copy", () => {
     const copy = view.getByRole("button", { name: t("chat.message.copy") });
     flush(() => fireEvent.click(copy));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(t("chat.failure.truncated")));
+  });
+
+  it("localizes a Bot failure root Message in the board Instructions block", async () => {
+    setLocale("zh-CN");
+    const raw = "The Model returned an empty reply.";
+    const botRoot: Message = {
+      ...message("m1", raw),
+      author: { kind: "bot", id: "b1" },
+    };
+    const { view } = renderThread([botRoot], {
+      kind: "board",
+      bots: [runBot],
+      task: { ...task, root_message: "m1", thread: "m1", state: "ready" },
+    });
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(t("chat.failure.empty_reply")),
+    );
+    expect(view.container.textContent).not.toContain(raw);
   });
 });
 

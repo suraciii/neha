@@ -585,7 +585,8 @@ export default function ThreadView(props: ThreadViewProps) {
       if (cleaned !== "") return cleaned;
     }
     const root = messages().find((message) => message.id === props.thread);
-    const inferred = inferThreadTaskTitle(root, messages());
+    const localizedRoot = root ? { ...root, text: localizedPreview(root.text) } : undefined;
+    const inferred = inferThreadTaskTitle(localizedRoot, messages());
     if (inferred !== "") return localizedPreview(inferred);
     const rawRootLine = root ? (root.text.split("\n")[0]?.trim() ?? "") : "";
     const rootLine = root ? localizedPreview(rawRootLine) || cardSummary(root.card) : "";

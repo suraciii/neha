@@ -145,7 +145,7 @@ describe("TaskFormSheet", () => {
       if (!text || !title) throw new Error("missing create inputs");
       expect(text.value).toBe(t("chat.failure.truncated"));
       expect(title.value).toBe(t("chat.failure.truncated"));
-      expect(create.container.textContent).not.toContain("Provider cut");
+      expect(document.body.textContent).not.toContain("Provider cut");
       create.unmount();
 
       const promote = render(() => (
@@ -162,9 +162,40 @@ describe("TaskFormSheet", () => {
         />
       ));
       expect(within(document.body).getByText(t("chat.failure.truncated"))).toBeTruthy();
-      expect(promote.container.textContent).not.toContain("Provider cut");
+      expect(document.body.textContent).not.toContain("Provider cut");
+      promote.unmount();
     } finally {
       setLocale("en-US");
+    }
+  });
+
+  it("keeps typed Task text and short title when the account or locale changes", () => {
+    const [currentAccount, setCurrentAccount] = createSignal(account);
+    const view = render(() => (
+      <TaskFormSheet
+        mode="create"
+        group={group}
+        account={currentAccount()}
+        tasks={[]}
+        bots={[botOf("bot-1", "Scout")]}
+        commands={{ command: vi.fn(async () => ({})) } as unknown as Commands}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />
+    ));
+    try {
+      const text = document.querySelector<HTMLTextAreaElement>('textarea[name="task_text"]');
+      const title = document.querySelector<HTMLInputElement>('input[name="task_title"]');
+      if (!text || !title) throw new Error("missing create inputs");
+      flush(() => fireEvent.input(text, { target: { value: "Draft task body" } }));
+      flush(() => fireEvent.input(title, { target: { value: "Draft short title" } }));
+      flush(() => setCurrentAccount({ ...account, role: "member", is_admin: false }));
+      flush(() => setLocale("zh-CN"));
+      expect(text.value).toBe("Draft task body");
+      expect(title.value).toBe("Draft short title");
+    } finally {
+      flush(() => setLocale("en-US"));
+      view.unmount();
     }
   });
 

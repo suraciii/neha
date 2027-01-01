@@ -110,21 +110,27 @@ function rootMessageFileIds(message: Message | undefined): string[] {
 export default function TaskFormSheet(props: TaskFormSheetProps) {
   const viewerIsAdmin = () => props.account?.role === "owner" || props.account?.role === "admin";
   const localizedFailureText = (raw: string) => {
+    if (raw.trim() === "") return raw;
     const copy = localizedFailureCopy(raw, undefined, locale(), viewerIsAdmin());
     return copy === null ? raw : t(copy.key, copy.params);
   };
-  const suggestedTitle = () => {
-    const message = props.rootMessage;
+  const suggestedTitle = (message: Message | undefined) => {
     return message ? cleanTaskTitleText(localizedFailureText(message.text)) : "";
   };
   // Callers pass an immutable open-sheet snapshot for `task` / `rootMessage`,
   // so writable derived signals initialize cleanly without clobbering edits.
-  const [text, setText] = createSignal(() =>
-    props.mode === "create" ? localizedFailureText(initialTaskText(props.rootMessage)) : "",
-  );
-  const [shortTitle, setShortTitle] = createSignal(() =>
-    props.mode === "edit" ? (props.task?.title ?? "") : (props.task?.title ?? suggestedTitle()),
-  );
+  const [text, setText] = createSignal(() => {
+    if (props.mode !== "create") return "";
+    const raw = initialTaskText(props.rootMessage);
+    return untrack(() => localizedFailureText(raw));
+  });
+  const [shortTitle, setShortTitle] = createSignal(() => {
+    if (props.mode === "edit") return props.task?.title ?? "";
+    const explicit = props.task?.title;
+    if (explicit != null) return explicit;
+    const root = props.rootMessage;
+    return untrack(() => suggestedTitle(root));
+  });
   const [initialState, setInitialState] = createSignal<"draft" | "ready">(
     () => props.defaultState ?? "ready",
   );
@@ -330,7 +336,7 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
     promoteGeneration += 1;
   });
   function titleOf(task: TaskView, titles: Record<string, string> | undefined): string {
-    return taskDisplayTitle(task, titles, t("boards.task.untitled"));
+    return taskDisplayTitle(task, titles, t("boards.task.untitled"), viewerIsAdmin());
   }
   const rootText = () => {
     if (props.task) return titleOf(props.task, props.titles);

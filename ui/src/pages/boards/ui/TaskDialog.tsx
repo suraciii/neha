@@ -441,8 +441,9 @@ export default function TaskDialog(props: TaskDialogProps) {
   function titleForTarget(target: TaskTarget): string {
     const current = shownTask();
     const list = mergedTitles();
+    const viewerIsAdmin = props.account.role === "owner" || props.account.role === "admin";
     if (current !== null && current.task === target.task && current.group === target.container) {
-      const resolved = taskDisplayTitle(current, list, "");
+      const resolved = taskDisplayTitle(current, list, "", viewerIsAdmin);
       if (resolved !== "") return resolved;
     }
     const known = tasks().find(
@@ -452,17 +453,13 @@ export default function TaskDialog(props: TaskDialogProps) {
       { root_message: known?.root_message ?? target.thread, thread: target.thread },
       list,
       "",
+      viewerIsAdmin,
     );
     if (preview !== "") return preview;
     if (taskTargetKey(target) === taskTargetKey(props.target)) {
       const initial = props.initialTitle?.trim();
       if (initial !== undefined && initial !== "") {
-        const copy = localizedFailureCopy(
-          initial,
-          undefined,
-          locale(),
-          props.account.role === "owner" || props.account.role === "admin",
-        );
+        const copy = localizedFailureCopy(initial, undefined, locale(), viewerIsAdmin);
         return copy === null ? initial : t(copy.key, copy.params);
       }
     }

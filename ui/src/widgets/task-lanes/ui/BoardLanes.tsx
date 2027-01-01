@@ -885,7 +885,10 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   function titleOf(task: TaskView): string {
     // An explicit Task title wins, then its Thread preview; the internal Task
     // ID is never shown.
-    return taskDisplayTitle(task, props.titles, t("boards.task.untitled"));
+    const viewerIsAdmin =
+      props.account !== undefined &&
+      (props.account.role === "owner" || props.account.role === "admin");
+    return taskDisplayTitle(task, props.titles, t("boards.task.untitled"), viewerIsAdmin);
   }
 
   function botOf(id: string): { name: string; picture: BotPicture | null } | null {

@@ -1259,6 +1259,7 @@ export default function ChatPage(props: ChatPageProps) {
                 computerCapability={sharedComputerCapability()}
                 computers={chat.computers}
                 accountId={account().id}
+                viewerIsAdmin={account().role === "owner" || account().role === "admin"}
                 commands={commands}
                 conversationId={chat.activeChat?.id ?? null}
                 messages={chat.messages}

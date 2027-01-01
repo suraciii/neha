@@ -21,11 +21,7 @@ export function bubbleFailureCode(
 ): RunFailureCode | null {
   if (message.author.kind !== "bot" || message.run === null) return null;
   if (activity && !activity.failed) return null;
-  const activityCode =
-    activity?.failed && activity.error !== null
-      ? failureCodeOf(activity.errorCode, activity.error)
-      : null;
-  return activityCode ?? failureCodeOf(undefined, message.text);
+  return activityFailureCode(activity) ?? failureCodeOf(undefined, message.text);
 }
 
 /** The failure class carried by a failed Activity, when it names one. */

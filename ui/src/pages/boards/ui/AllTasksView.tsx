@@ -438,7 +438,8 @@ export default function AllTasksView(props: AllTasksViewProps) {
   });
 
   function openTask(task: TaskView): void {
-    const resolved = taskDisplayTitle(task, mergedTitles(), "");
+    const viewerIsAdmin = props.account.role === "owner" || props.account.role === "admin";
+    const resolved = taskDisplayTitle(task, mergedTitles(), "", viewerIsAdmin);
     const initialTitle = resolved !== "" ? resolved : undefined;
     props.onOpenTask(task, {
       origin: "overview",
