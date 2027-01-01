@@ -19,6 +19,7 @@ import type {
   InFlightMode,
   Message,
   Model,
+  NotificationScope,
   Provider,
   RecordEvent,
   ResponseMode,
@@ -1444,7 +1445,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       await openBotChat(bot, { replace: true });
       // A failed read leaves the Chat selected and reports it in the shell
       // error; treat that as a failed handoff rather than claiming its screen.
-      opened = chatState.activeChat?.bot === bot.id && errorText() === null;
+      opened =
+        chatState.activeChat?.bot === bot.id &&
+        errorText() === null &&
+        chatState.conversationRefreshFailed !== true;
     } catch (reason) {
       await withdrawSheetControlRequest(run, request);
       throw reason instanceof Error ? reason : { key: "chat.controlRequest.unavailable" };
@@ -2749,6 +2753,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     providerWriting,
     recordHooks,
     threadCache,
+    conversationCache,
     setWorkspaceReadyHandler: (handler: () => Promise<void>) =>
       record().setWorkspaceReadyHandler(handler),
     shouldRestoreScreen: () => record().shouldRestoreScreen(),
@@ -2776,7 +2781,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     notificationBusy: notifications.busy,
     notificationMuted: notifications.muted,
     mutesLoaded,
-    setNotificationMuted: notifications.setMuted,
+    setNotificationMuted: async (scope: NotificationScope, value: boolean) => {
+      const saved = await notifications.setMuted(scope, value);
+      if (saved) scheduler.queueAttentionRefresh();
+      return saved;
+    },
     noteThreads,
     runThreadOf: registry.threadOf,
     openBotChat,

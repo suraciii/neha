@@ -58,7 +58,7 @@ For product vision and architectural contracts, see [specs/](../specs/) and [CON
 - [Operate a Neha Cluster](cluster.md) — Run multi-node Kubernetes deployments with HA Supervisors, compute pools, node drains, and backups.
 - [Storage](storage.md) — Configure local storage, S3-compatible object stores, PostgreSQL, and Space encryption keys.
 - [Upgrade a Space](upgrading.md) — Back up, verify, upgrade, roll back, and move between Release, Beta, and Nightly release channels.
-- [Diagnostics](diagnostics.md) — Read structured logs, enable Prometheus metrics, generate redacted support reports, and diagnose a Run or Chat with `neha diag`.
+- [Diagnostics](diagnostics.md) — Read structured logs, enable Prometheus metrics, generate redacted support reports, and diagnose a Run or Chat with `neha run diag`.
 
 ## Building and contributing
 

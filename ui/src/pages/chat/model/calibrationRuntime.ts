@@ -404,6 +404,21 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         // T1 request count; older Spaces omit both lists.
         draft.attentionSummons = attention.summons ?? [];
         draft.attentionTaskRequests = attention.task_requests ?? [];
+        draft.attentionItems = items;
+        const hasWaitingCount = typeof attention.waiting_requests === "number";
+        const supportsWaitingCount =
+          hasWaitingCount ||
+          attention.summons !== undefined ||
+          attention.task_requests !== undefined ||
+          draft.attentionWaitingRequestsSupported;
+        draft.attentionWaitingRequestsSupported = supportsWaitingCount;
+        // A new Space omits a zero waiting_requests; an older Space omits the
+        // field entirely. The new-field presence separates the two.
+        draft.attentionWaitingRequests = hasWaitingCount
+          ? attention.waiting_requests!
+          : supportsWaitingCount
+            ? 0
+            : null;
         // The Local Computers the Space says need attention, if any. An older
         // Space omits the field and the page treats it as none.
         draft.computerUpdates = attention.computer_updates ?? [];

@@ -1,19 +1,13 @@
-// Cross-surface `<App />` coordination for Space-wide attention: quiet zero
-// state, cross-surface sheet -> Group Thread / Board Library / Settings Computer
-// detail / PageViewer handoffs, Take control screen-claim and rollback, and
-// mobile history unwind.
-import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
+// Cross-surface `<App />` coordination for the morning triage deck: quiet zero
+// state, the authoritative roster badge, digest entry, full-conversation
+// suspension with the return bar, Take control handoff, finish-card outcomes,
+// Computer updates, and Page previews that keep the deck state.
+import { cleanup, fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScreenCallbacks } from "@/pages/chat/model/screen";
-import type {
-  BoardTaskOutcome,
-  BoardView,
-  Chat,
-  Group,
-  PageView,
-  QuestionView,
-} from "@/shared/api";
+import type { BoardTaskOutcome, BoardView, Chat, PageView, QuestionView } from "@/shared/api";
+import { setLocale, t } from "@/shared/i18n";
 import { pageOf, space } from "@/test/fakeSpace";
 import { element, mobile, openChat, renderApp, rosterRow, useView, type View } from "@/test/view";
 
@@ -45,6 +39,10 @@ useView();
 
 const LAST_ACTIVE_KEY = "neha.attention.lastActive.v1:u1";
 
+beforeEach(() => {
+  localStorage.removeItem(LAST_ACTIVE_KEY);
+});
+
 afterEach(() => {
   localStorage.removeItem(LAST_ACTIVE_KEY);
   screens.opened.length = 0;
@@ -66,21 +64,6 @@ function boardFixture(overrides: Partial<BoardView> = {}): BoardView {
     ],
     archived: false,
     ...overrides,
-  };
-}
-
-function groupFixture(): Group {
-  return {
-    id: "g1",
-    owner: "u1",
-    name: "Launch",
-    created: "2026-01-01T00:00:00.000Z",
-    members: [
-      { member: { kind: "user", id: "u1" }, role: "manage" },
-      { member: { kind: "bot", id: "b1" }, added_by: "u1", role: "post", subscription: "mentions" },
-    ],
-    status: "idle",
-    active_runs: [],
   };
 }
 
@@ -126,20 +109,22 @@ function pageFixture(): PageView {
   return pageOf({ id: "pg1", chat: "board1", title: "Launch Report", owner: "u1" });
 }
 
-function item(view: View, key: string): HTMLElement {
-  const found = view.baseElement.querySelector<HTMLElement>(`[data-attention-item="${key}"]`);
-  if (!found) throw new Error(`no attention item ${key}`);
+function inbox(view: View): HTMLElement {
+  const found = view.container.querySelector<HTMLElement>("[data-attention-inbox]");
+  if (!found) throw new Error("no inbox button");
   return found;
 }
 
-function chatHeaderButton(view: View, name: string): HTMLButtonElement {
-  const main = within(view.container).getByRole("main");
-  const heading = within(main).getByRole("heading", { level: 1 });
-  const btn = within(heading).getByRole<HTMLButtonElement>("button");
-  if (!btn.textContent?.includes(name)) {
-    throw new Error(`expected chat heading to contain ${name}, got ${btn.textContent}`);
-  }
-  return btn;
+function deckDialog(): HTMLElement {
+  return screen.getByRole("dialog", { name: "Needs you" });
+}
+
+function queryDeckDialog(): HTMLElement | null {
+  return screen.queryByRole("dialog", { name: "Needs you" });
+}
+
+function returnBar(view: View): HTMLElement | null {
+  return view.baseElement.querySelector<HTMLElement>("[data-triage-return]");
 }
 
 function framesNamed(name: string) {
@@ -150,90 +135,145 @@ function away() {
   localStorage.setItem(LAST_ACTIVE_KEY, String(Date.now() - 16 * 60_000));
 }
 
-function sheetDialog(): HTMLElement {
-  return screen.getByRole("dialog", { name: "Waiting and progress" });
-}
-
-function querySheetDialog(): HTMLElement | null {
-  return screen.queryByRole("dialog", { name: "Waiting and progress" });
-}
-
-describe("App cross-surface attention coordination", () => {
-  beforeEach(() => {
-    localStorage.removeItem(LAST_ACTIVE_KEY);
-  });
-
-  it("leaves the roster and the Primary Bot Chat completely silent at zero", async () => {
+describe("App triage coordination", () => {
+  it("stays silent at zero and answers Cmd/Ctrl+J with a quiet status hint", async () => {
     const view = await openChat();
     await waitFor(() => expect(space.asked).toContain("attention_list"));
     expect(view.baseElement.querySelector("[data-attention-inbox]")).toBeNull();
     expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull();
-    expect(framesNamed("digest_snapshot")).toHaveLength(0);
+    flush(() => fireEvent.keyDown(document.body, { key: "j", metaKey: true }));
+    await waitFor(() =>
+      expect(document.querySelector("[data-triage-hint]")?.textContent).toBe(
+        "Nothing is waiting for you right now",
+      ),
+    );
+    expect(queryDeckDialog()).toBeNull();
   });
 
-  it("groups a Group Task outcome under its Group and opens its Thread", async () => {
-    space.groups = [groupFixture()];
-    space.recentOutcomes = [
-      outcome({
-        board: "g1",
-        board_name: "Launch",
-        task: "t-group-done",
-        thread: "th-group-done",
-        title: "Finished in group",
-      }),
-      outcome({
-        board: "g1",
-        board_name: "Launch",
-        task: "t-group-failed",
-        thread: "th-group-failed",
-        title: "Failed in group",
-        state: "failed",
-        result_hint: "boom",
-      }),
+  it("shows the authoritative waiting count", async () => {
+    space.waitingRequestsOverride = 7;
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    expect(inbox(view).getAttribute("aria-label")).toBe("Needs you: 7 waiting");
+    expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("7");
+    expect(inbox(view).querySelector("[data-attention-dot]")).toBeNull();
+  });
+
+  it("truncates the roster count above 99", async () => {
+    space.waitingRequestsOverride = 120;
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    expect(inbox(view).getAttribute("aria-label")).toBe("Needs you: 120 waiting");
+    expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("99+");
+  });
+
+  it("shows only a quiet dot for a blocking Computer update with zero waiting requests", async () => {
+    space.waitingRequestsOverride = 0;
+    space.computerUpdateNotices = [
+      {
+        computer_id: space.computer.id,
+        name: "Workstation",
+        status: "update_required",
+        target_version: "2099.12.99",
+        target_build_id: "build-secret-1",
+        missing_capabilities: ["computer_mcp"],
+        update_capability: { kind: "manual_only", reason: "legacy_daemon" },
+      },
     ];
     const view = await openChat();
     await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
-    const sheet = await waitFor(() => sheetDialog());
-    expect(sheet.textContent).toContain("Launch");
-    expect(sheet.textContent).not.toContain("Boards");
-
-    flush(() =>
-      fireEvent.click(
-        within(item(view, "task:t-group-failed:10")).getByRole("button", { name: "Open task" }),
-      ),
-    );
-    await waitFor(() => expect(chatHeaderButton(view, "Launch")).toBeTruthy());
-    await waitFor(() =>
-      expect(
-        space.frames.some(
-          (frame) =>
-            frame.name === "conversation_read" &&
-            (frame.args as { thread?: string } | undefined)?.thread === "th-group-failed",
-        ),
-      ).toBe(true),
-    );
-
-    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
-    await waitFor(() => expect(sheetDialog()).toBeTruthy());
-    const completed = view.baseElement.querySelector<HTMLElement>(
-      '[data-completed-task="t-group-done"]',
-    );
-    if (!completed) throw new Error("completed group outcome missing");
-    flush(() => fireEvent.click(within(completed).getByRole("button", { name: "Open task" })));
-    await waitFor(() =>
-      expect(
-        space.frames.some(
-          (frame) =>
-            frame.name === "conversation_read" &&
-            (frame.args as { thread?: string } | undefined)?.thread === "th-group-done",
-        ),
-      ).toBe(true),
-    );
+    expect(inbox(view).getAttribute("aria-label")).toBe("Computer needs an update");
+    expect(inbox(view).querySelector("[data-attention-count]")).toBeNull();
+    expect(inbox(view).querySelector("[data-attention-dot]")).toBeTruthy();
   });
 
-  it("closes the sheet, opens the Bot's Chat, and claims the screen on Take control", async () => {
+  it("opens the deck from the digest start button and acknowledges only from the finish card", async () => {
+    space.boards = [boardFixture()];
+    space.questions = [question("q1", "h1")];
+    space.recentOutcomes = [outcome()];
+    space.digestSnapshot = {
+      summary: "One task finished while you were away.",
+      summary_source: "model",
+      fingerprint: "fp-start",
+    };
+    away();
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
+    const start = element<HTMLButtonElement>(view, "[data-digest-start]");
+    expect(start.textContent).toContain("Review 1 item");
+    flush(() => fireEvent.click(start));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: /Staging/ })));
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy(), {
+      timeout: 2_000,
+    });
+    expect(document.querySelector('[data-completed-task="t1"]')).toBeTruthy();
+    const ack = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Mark all as read and finish",
+    });
+    flush(() => fireEvent.click(ack));
+    await waitFor(() => expect(framesNamed("digest_ack")).toHaveLength(1));
+    expect(framesNamed("digest_ack")[0]?.args).toEqual({ up_to_seq: "10" });
+    await waitFor(() => expect(queryDeckDialog()).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull());
+  });
+
+  it("closes the deck without acknowledging when the reader closes it", async () => {
+    space.questions = [question("q1", "h1")];
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(queryDeckDialog()).toBeNull());
+    expect(framesNamed("digest_ack")).toHaveLength(0);
+  });
+
+  it("opens the deck with Cmd/Ctrl+J even while typing in the composer", async () => {
+    space.questions = [question("q1", "h1")];
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    const composer = view.container.querySelector<HTMLTextAreaElement>("textarea")!;
+    composer.focus();
+    flush(() => fireEvent.keyDown(composer, { key: "j", metaKey: true }));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    expect(document.activeElement).not.toBe(composer);
+  });
+
+  it("keeps the deck suspended behind the return bar while a full conversation is open", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.questions = [question("q1", "h1")];
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+
+    flush(() => fireEvent.click(element(view, "[data-triage-full-top]")));
+    await waitFor(() => expect(returnBar(view)).toBeTruthy());
+    expect(queryDeckDialog()).toBeNull();
+    expect(returnBar(view)?.textContent).toContain("Back to triage (1 left)");
+    expect(history.state?.nehaBoardInbox).not.toBe(true);
+
+    flush(() => fireEvent.click(within(returnBar(view)!).getByRole("button")));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(returnBar(view)).toBeNull());
+    expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy();
+
+    // The phone's system Back from the full conversation resumes the same card.
+    flush(() => fireEvent.click(element(view, "[data-triage-full-top]")));
+    await waitFor(() => expect(returnBar(view)).toBeTruthy());
+    history.back();
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy();
+  });
+
+  it("opens the Bot's Chat and claims the screen on Take control, then returns to the wrap-up", async () => {
+    history.replaceState(null, "");
+    mobile();
     space.chats.push({ id: "h2", owner: "u1", bot: "b2" } as unknown as Chat);
     space.otherBot.computer = "p5";
     space.statuses.h2 = "waiting";
@@ -245,13 +285,12 @@ describe("App cross-surface attention coordination", () => {
       answer: null,
       request: "q2",
     };
-    const view = await openChat();
-    await waitFor(() => expect(chatHeaderButton(view, "Scout")).toBeTruthy());
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
     await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
-    await waitFor(() => expect(item(view, "q2")).toBeTruthy());
-
-    const take = within(item(view, "q2")).getByRole<HTMLButtonElement>("button", {
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q2"]')).toBeTruthy());
+    const take = within(deckDialog()).getByRole<HTMLButtonElement>("button", {
       name: "Take control",
     });
     await waitFor(() => expect(take.disabled).toBe(false));
@@ -259,13 +298,19 @@ describe("App cross-surface attention coordination", () => {
     await waitFor(() =>
       expect(space.takeovers).toEqual([{ run: "r2", request: "q2", take_control: true }]),
     );
-    await waitFor(() => expect(querySheetDialog()).toBeNull());
-    await waitFor(() => expect(chatHeaderButton(view, "Quill")).toBeTruthy());
-    await waitFor(() => expect(screens.opened).toEqual(["b2"]));
     await waitFor(() => expect(screens.claims).toEqual(["b2"]));
+    await waitFor(() => expect(returnBar(view)).toBeTruthy());
+    await waitFor(() => expect(returnBar(view)?.textContent).toContain("Handled · View wrap-up"));
+    expect(queryDeckDialog()).toBeNull();
+    expect(history.state?.nehaBoardInbox).not.toBe(true);
+
+    flush(() => fireEvent.click(within(returnBar(view)!).getByRole("button")));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    expect(document.querySelector("[data-triage-finish]")).toBeTruthy();
+    expect(history.state?.nehaBoardInbox).toBe(true);
   });
 
-  it("keeps the sheet open and claims nothing when Take control is stale", async () => {
+  it("keeps the deck open with an inline error when Take control is stale", async () => {
     space.chats.push({ id: "h2", owner: "u1", bot: "b2" } as unknown as Chat);
     space.otherBot.computer = "p5";
     space.statuses.h2 = "waiting";
@@ -280,61 +325,19 @@ describe("App cross-surface attention coordination", () => {
     space.controlRequestReply = { status: "stale_request", run_status: "running", waiting: null };
     const view = await openChat();
     await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
-    await waitFor(() => expect(item(view, "q2")).toBeTruthy());
-    const before = framesNamed("attention_list").length;
-    const take = within(item(view, "q2")).getByRole<HTMLButtonElement>("button", {
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q2"]')).toBeTruthy());
+    const take = within(deckDialog()).getByRole<HTMLButtonElement>("button", {
       name: "Take control",
     });
     await waitFor(() => expect(take.disabled).toBe(false));
-
     flush(() => fireEvent.click(take));
     await waitFor(() =>
-      expect(within(sheetDialog()).getByRole("alert").textContent).toContain(
-        "This request changed",
+      expect(within(deckDialog()).getByRole("alert").textContent).toContain(
+        "This request changed; reload the Chat and answer it there.",
       ),
     );
-    expect(sheetDialog()).toBeTruthy();
-    expect(chatHeaderButton(view, "Scout")).toBeTruthy();
-    expect(screens.opened).toEqual([]);
-    expect(screens.claims).toEqual([]);
-    await waitFor(() => expect(framesNamed("attention_list").length).toBeGreaterThan(before));
-  });
-
-  it("keeps the sheet open when Take control was already resolved", async () => {
-    space.chats.push({ id: "h2", owner: "u1", bot: "b2" } as unknown as Chat);
-    space.otherBot.computer = "p5";
-    space.statuses.h2 = "waiting";
-    space.activeRuns.h2 = "r2";
-    space.runs.r2 = { status: "waiting" };
-    space.waiting.r2 = {
-      reason: "control_request",
-      text: "Sign in to the bank.",
-      answer: null,
-      request: "q2",
-    };
-    space.controlRequestReply = {
-      status: "already_resolved",
-      run_status: "running",
-      waiting: null,
-    };
-    const view = await openChat();
-    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
-    await waitFor(() => expect(item(view, "q2")).toBeTruthy());
-    const take = within(item(view, "q2")).getByRole<HTMLButtonElement>("button", {
-      name: "Take control",
-    });
-    await waitFor(() => expect(take.disabled).toBe(false));
-
-    flush(() => fireEvent.click(take));
-    await waitFor(() =>
-      expect(within(sheetDialog()).getByRole("alert").textContent).toContain(
-        "This request changed",
-      ),
-    );
-    expect(sheetDialog()).toBeTruthy();
-    expect(chatHeaderButton(view, "Scout")).toBeTruthy();
+    expect(deckDialog()).toBeTruthy();
     expect(screens.opened).toEqual([]);
     expect(screens.claims).toEqual([]);
   });
@@ -353,16 +356,15 @@ describe("App cross-surface attention coordination", () => {
     };
     const view = await openChat();
     await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
-    await waitFor(() => expect(item(view, "q2")).toBeTruthy());
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q2"]')).toBeTruthy());
     space.chatDelay = async () => {
       throw new Error("offline");
     };
-    const take = within(item(view, "q2")).getByRole<HTMLButtonElement>("button", {
+    const take = within(deckDialog()).getByRole<HTMLButtonElement>("button", {
       name: "Take control",
     });
     await waitFor(() => expect(take.disabled).toBe(false));
-
     flush(() => fireEvent.click(take));
     await waitFor(() =>
       expect(space.takeovers).toEqual([
@@ -371,59 +373,17 @@ describe("App cross-surface attention coordination", () => {
       ]),
     );
     await waitFor(() =>
-      expect(within(sheetDialog()).getByRole("alert").textContent).toContain(
-        "Take control is unavailable",
+      expect(within(deckDialog()).getByRole("alert").textContent).toContain(
+        "Take control is unavailable here. Use a remote client that can control this Computer.",
       ),
     );
-    expect(sheetDialog()).toBeTruthy();
+    expect(deckDialog()).toBeTruthy();
     expect(screens.opened).toEqual([]);
     expect(screens.claims).toEqual([]);
   });
 
-  it("replaces the sheet entry when Take control opens the Bot's Chat on a phone", async () => {
-    history.replaceState(null, "");
-    mobile();
-    space.chats.push({ id: "h2", owner: "u1", bot: "b2" } as unknown as Chat);
-    space.otherBot.computer = "p5";
-    space.statuses.h2 = "waiting";
-    space.activeRuns.h2 = "r2";
-    space.runs.r2 = { status: "waiting" };
-    space.waiting.r2 = {
-      reason: "control_request",
-      text: "Sign in to the bank.",
-      answer: null,
-      request: "q2",
-    };
-    const view = renderApp();
-    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
-    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
-    await waitFor(() => expect(item(view, "q2")).toBeTruthy());
-    expect(history.state?.nehaBoardInbox).toBe(true);
-
-    const take = within(item(view, "q2")).getByRole<HTMLButtonElement>("button", {
-      name: "Take control",
-    });
-    await waitFor(() => expect(take.disabled).toBe(false));
-    flush(() => fireEvent.click(take));
-    await waitFor(() => expect(querySheetDialog()).toBeNull());
-    await waitFor(() => expect(chatHeaderButton(view, "Quill")).toBeTruthy());
-    await waitFor(() => expect(screens.opened).toEqual(["b2"]));
-    await waitFor(() => expect(screens.claims).toEqual(["b2"]));
-    expect(history.state?.nehaBoardInbox).not.toBe(true);
-    expect(history.state?.chat).toBe("h2");
-
-    history.back();
-    await waitFor(() => expect(history.state?.nehaScreen).toBeUndefined());
-    expect(querySheetDialog()).toBeNull();
-    await waitFor(() => expect(chatHeaderButton(view, "Quill")).toBeTruthy());
-    history.back();
-    await waitFor(() => expect(history.state?.chat).toBeUndefined());
-    expect(querySheetDialog()).toBeNull();
-    expect(history.state?.nehaBoardInbox).not.toBe(true);
-  });
-
-  it("surfaces a Computer that needs an update, lists available ones quietly, and opens its detail", async () => {
+  it("lists Computer updates on the finish card and opens the computer detail", async () => {
+    space.waitingRequestsOverride = 0;
     space.computerUpdateNotices = [
       {
         computer_id: space.computer.id,
@@ -444,168 +404,260 @@ describe("App cross-surface attention coordination", () => {
       },
     ];
     const view = await openChat();
-    await waitFor(() =>
-      expect(element(view, "[data-attention-inbox]").getAttribute("aria-label")).toBe(
-        "Computer needs an update",
-      ),
-    );
-    expect(element(view, "[data-attention-inbox]").textContent).toBe("");
-
-    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
-    const sheet = await waitFor(() => sheetDialog());
-    expect(sheet.textContent).toContain("Computers");
+    view.container.id = "root";
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    expect(view.container.inert).toBe(true);
+    const sheet = deckDialog();
     const required = sheet.querySelector<HTMLElement>('[data-computer-update="p1"]');
     const available = sheet.querySelector<HTMLElement>('[data-computer-update="p9"]');
     expect(required?.textContent).toContain("Needs update");
-    expect(required?.textContent).toContain(
-      "Neha on this computer needs an update before it can connect.",
-    );
     expect(available?.textContent).toContain("Update available");
-    expect(available?.textContent).toContain(
-      "Update available. Computer MCP unavailable until this computer updates.",
-    );
-    expect(sheet.textContent).not.toContain("2099.12.99");
     expect(sheet.textContent).not.toContain("build-secret-2");
-
     const open = sheet.querySelector<HTMLButtonElement>('[data-open-computer="p1"]');
     if (!open) throw new Error("no Open computer action");
     flush(() => fireEvent.click(open));
     await waitFor(() =>
       expect(view.baseElement.querySelector('[data-computer="p1"]')).toBeTruthy(),
     );
-    expect(querySheetDialog()).toBeNull();
+    expect(queryDeckDialog()).toBeNull();
+    await waitFor(() => expect(returnBar(view)).toBeTruthy());
+    flush(() => fireEvent.click(within(returnBar(view)!).getByRole("button")));
+    await waitFor(() => expect(queryDeckDialog()).toBeTruthy());
+    expect(document.querySelector("[data-triage-finish]")).toBeTruthy();
+    expect(returnBar(view)).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+    expect(view.baseElement.querySelector('[data-computer="p1"]')).toBeNull();
+    expect(view.container.inert).toBe(true);
+    expect(deckDialog().closest("[inert]")).toBeNull();
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(queryDeckDialog()).toBeNull());
+    expect(view.container.inert).toBe(false);
   });
 
-  it("links deliverables and opens the waiting sheet from the card", async () => {
+  it("resumes the phone deck from the return bar after opening a Computer setting", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.waitingRequestsOverride = 0;
+    space.computerUpdateNotices = [
+      {
+        computer_id: space.computer.id,
+        name: "Workstation",
+        status: "update_required",
+        target_version: "2099.12.99",
+        target_build_id: "build-secret-1",
+        missing_capabilities: ["computer_mcp"],
+        update_capability: { kind: "manual_only", reason: "legacy_daemon" },
+      },
+    ];
+    const view = renderApp();
+    view.container.id = "root";
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    const open = document.querySelector<HTMLButtonElement>('[data-open-computer="p1"]');
+    if (!open) throw new Error("no Open computer action");
+    flush(() => fireEvent.click(open));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-computer="p1"]')).toBeTruthy(),
+    );
+    await waitFor(() => expect(returnBar(view)).toBeTruthy());
+    flush(() => fireEvent.click(within(returnBar(view)!).getByRole("button")));
+    await waitFor(() => expect(queryDeckDialog()).toBeTruthy());
+    expect(document.querySelector("[data-triage-finish]")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+    expect(view.baseElement.querySelector('[data-computer="p1"]')).toBeNull();
+    expect(returnBar(view)).toBeNull();
+    expect(view.container.inert).toBe(true);
+    expect(deckDialog().closest("[inert]")).toBeNull();
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(queryDeckDialog()).toBeNull());
+    await waitFor(() => expect(view.container.inert).toBe(false));
+  });
+
+  it("keeps Settings open and history clean when Back closes a Computer subpage while suspended", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.waitingRequestsOverride = 0;
+    space.computerUpdateNotices = [
+      {
+        computer_id: space.computer.id,
+        name: "Workstation",
+        status: "update_required",
+        target_version: "2099.12.99",
+        target_build_id: "build-secret-1",
+        missing_capabilities: ["computer_mcp"],
+        update_capability: { kind: "manual_only", reason: "legacy_daemon" },
+      },
+    ];
+    const view = renderApp();
+    view.container.id = "root";
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    const open = document.querySelector<HTMLButtonElement>('[data-open-computer="p1"]');
+    if (!open) throw new Error("no Open computer action");
+    flush(() => fireEvent.click(open));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('div[data-computer="p1"]')).toBeTruthy(),
+    );
+    await waitFor(() => expect(returnBar(view)).toBeTruthy());
+    expect(history.state?.nehaSettingsSubpage?.depth).toBe(1);
+
+    history.back();
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-focus-owner='settings-title']")).toBeTruthy(),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('div[data-computer="p1"]')).toBeNull(),
+    );
+    expect(queryDeckDialog()).toBeNull();
+    expect(returnBar(view)).toBeTruthy();
+    expect(history.state?.nehaBoardInbox).not.toBe(true);
+    expect(history.state?.settings).toBe(true);
+
+    // The return bar still brings the deck back from the Settings list.
+    flush(() => fireEvent.click(within(returnBar(view)!).getByRole("button")));
+    await waitFor(() => expect(queryDeckDialog()).toBeTruthy());
+    expect(view.baseElement.querySelector("[data-focus-owner='settings-title']")).toBeNull();
+    expect(returnBar(view)).toBeNull();
+    expect(view.container.inert).toBe(true);
+  });
+
+  it("returns from a suspended full conversation with Search open in one return-bar click", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.questions = [question("q1", "h1")];
+    const view = renderApp();
+    view.container.id = "root";
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-triage-full-top]")));
+    await waitFor(() => expect(returnBar(view)).toBeTruthy());
+    expect(queryDeckDialog()).toBeNull();
+    expect(history.state?.nehaBoardInbox).not.toBe(true);
+
+    const searchButton = view.getAllByRole("button", { name: /Search/i })[0]!;
+    flush(() => fireEvent.click(searchButton));
+    await waitFor(() => expect(screen.getByRole("dialog", { name: "Search" })).toBeTruthy());
+    expect(history.state?.search).toBe(true);
+
+    flush(() => fireEvent.click(within(returnBar(view)!).getByRole("button")));
+    await waitFor(() => expect(queryDeckDialog()).toBeTruthy(), { timeout: 2_000 });
+    await waitFor(() => expect(returnBar(view)).toBeNull());
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+    expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy();
+
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(queryDeckDialog()).toBeNull());
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+    expect(view.baseElement.querySelector("[data-focus-owner='settings-title']")).toBeNull();
+    expect(history.state?.search).not.toBe(true);
+    expect(history.state?.settings).not.toBe(true);
+    expect(returnBar(view)).toBeNull();
+    expect(view.baseElement.querySelector("[data-triage-return]")).toBeNull();
+  });
+
+  it("previews a completed Page over the finish card without losing the deck state", async () => {
     space.boards = [boardFixture()];
     space.pages = [pageFixture()];
     space.recentOutcomes = [
-      outcome({
-        task: "t1",
-        files: [{ id: "f1", name: "report.txt" }],
-        pages: [{ id: "pg1", title: "Launch Report" }],
-      }),
-      outcome({ task: "t2", title: "Second" }),
+      outcome({ pages: [{ id: "pg1", title: "Launch Report" }] }),
+      outcome({ task: "t2", title: "Second task", seq: "11" }),
     ];
     space.digestSnapshot = {
-      summary: "Two tasks finished.",
+      summary: "One task finished while you were away.",
       summary_source: "model",
-      fingerprint: "fp-1",
+      fingerprint: "fp-page",
     };
     away();
     const view = await openChat();
-    await waitFor(() => expect(view.baseElement.querySelector("[data-digest-card]")).toBeTruthy());
-
-    const file = view.baseElement.querySelector<HTMLAnchorElement>('[data-digest-file="f1"]');
-    expect(file?.getAttribute("href")).toBe("/api/files/f1");
-    expect(file?.getAttribute("download")).toBe("report.txt");
-    expect(file?.getAttribute("target")).toBeNull();
-    expect(file?.textContent).toContain("report.txt");
-
-    flush(() => fireEvent.click(element(view, '[data-digest-page="pg1"]')));
-    await waitFor(() => expect(screen.getByRole("dialog", { name: "Launch Report" })).toBeTruthy());
-
-    flush(() => fireEvent.click(element(view, "[data-digest-open]")));
-    const sheet = await waitFor(() => sheetDialog());
-    flush(() => fireEvent.click(within(sheet).getByRole("button", { name: "Close" })));
-    await waitFor(() => expect(querySheetDialog()).toBeNull());
-    expect(framesNamed("digest_ack")).toHaveLength(1);
-    await waitFor(() => expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull());
-  });
-
-  it("marks the shown outcomes seen when the phone's Back closes the sheet", async () => {
-    history.replaceState(null, "");
-    mobile();
-    space.recentOutcomes = [
-      outcome({ task: "t1", seq: "10" }),
-      outcome({ task: "t2", seq: "20", title: "Second" }),
-    ];
-    space.digestSnapshot = {
-      summary: "Two tasks finished while you were away.",
-      summary_source: "model",
-      fingerprint: "fp-back",
-    };
-    away();
-    const view = renderApp();
-    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
-    flush(() => fireEvent.click(rosterRow(view, "Scout")));
-    await waitFor(() => expect(chatHeaderButton(view, "Scout")).toBeTruthy());
     await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-digest-open]")));
-    await waitFor(() => expect(sheetDialog()).toBeTruthy());
-    expect(history.state?.nehaBoardInbox).toBe(true);
-
-    history.back();
-    await waitFor(() => expect(querySheetDialog()).toBeNull());
-    await waitFor(() => expect(framesNamed("digest_ack")).toHaveLength(1));
-    expect(framesNamed("digest_ack")[0]?.args).toEqual({ up_to_seq: "20" });
-    await waitFor(() =>
-      expect(view.baseElement.querySelector("[data-attention-inbox]")).toBeNull(),
-    );
-  });
-
-  it("opens a Group Task from the sheet without leaving the inbox in the phone history", async () => {
-    history.replaceState(null, "");
-    mobile();
-    space.groups = [groupFixture()];
-    space.questions = [question("q-wait", "h1")];
-    space.recentOutcomes = [
-      outcome({
-        board: "g1",
-        board_name: "Launch",
-        task: "t-group-done",
-        thread: "th-group-done",
-        title: "Finished in group",
-      }),
-      outcome({ task: "t2", title: "Second" }),
-    ];
-    const view = renderApp();
-    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
-    flush(() => fireEvent.click(rosterRow(view, "Scout")));
-    await waitFor(() => expect(chatHeaderButton(view, "Scout")).toBeTruthy());
-    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
-    await waitFor(() => {
-      const found = view.baseElement.querySelector<HTMLElement>(
-        '[data-completed-task="t-group-done"]',
-      );
-      if (!found) throw new Error("completed group outcome missing");
-      // Auxiliary reads still settling after the prefilled Chat header may
-      // replace the sheet's rows; query and press the live row together.
-      flush(() => fireEvent.click(within(found).getByRole("button", { name: "Open task" })));
-      expect(querySheetDialog()).toBeNull();
-    });
-    await waitFor(() => expect(chatHeaderButton(view, "Launch")).toBeTruthy());
-    expect(framesNamed("digest_ack")).toHaveLength(0);
-    expect(history.state?.nehaBoardInbox).not.toBe(true);
-    expect(history.state?.chat).toBe("g1");
-    history.back();
-    await waitFor(() => expect(querySheetDialog()).toBeNull());
-  });
-
-  it("opens a completed Page from the sheet in its Board Library without acknowledging", async () => {
-    space.boards = [boardFixture()];
-    space.questions = [question("q-wait", "h1")];
-    space.pages = [pageOf({ id: "pg1", chat: "board1", title: "Launch Report", owner: "u1" })];
-    space.recentOutcomes = [
-      outcome({
-        task: "t-done",
-        title: "Finished",
-        seq: "10",
-        pages: [{ id: "pg1", title: "Launch Report" }],
-      }),
-    ];
-    const view = await openChat();
-    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
-    const pageBtn = await waitFor(() => {
-      const found = view.baseElement.querySelector<HTMLButtonElement>('[data-outcome-page="pg1"]');
-      if (!found) throw new Error("outcome page button missing");
-      return found;
-    });
-    flush(() => fireEvent.click(pageBtn));
+    const completed = element<HTMLButtonElement>(view, "[data-digest-completed]");
+    expect(completed.textContent).toContain("View completed (2 items)");
+    flush(() => fireEvent.click(completed));
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    const page = document.querySelector<HTMLButtonElement>('[data-outcome-page="pg1"]');
+    if (!page) throw new Error("outcome page button missing");
+    flush(() => fireEvent.click(page));
     await waitFor(() => expect(screen.getByRole("dialog", { name: "Launch Report" })).toBeTruthy());
     expect(framesNamed("digest_ack")).toHaveLength(0);
-    expect(querySheetDialog()).toBeNull();
+    expect(document.querySelector("[data-triage-finish]")).toBeTruthy();
+    flush(() => fireEvent.keyDown(document.body, { key: "Escape" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Launch Report" })).toBeNull());
+    expect(document.querySelector("[data-triage-finish]")).toBeTruthy();
+    expect(queryDeckDialog()).toBeTruthy();
+  });
+  it("resumes a suspended deck from Cmd/Ctrl+J while the full conversation is open", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.questions = [question("q1", "h1")];
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-triage-full-top]")));
+    await waitFor(() => expect(returnBar(view)).toBeTruthy());
+    expect(queryDeckDialog()).toBeNull();
+    flush(() => fireEvent.keyDown(document.body, { key: "j", metaKey: true }));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    expect(returnBar(view)).toBeNull();
+  });
+
+  it("restores the suspended deck when the desktop browser goes Back", async () => {
+    history.replaceState(null, "", "/");
+    space.questions = [question("q1", "h1")];
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-triage-full-desktop]")));
+    await waitFor(() => expect(returnBar(view)).toBeTruthy());
+    history.back();
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    expect(returnBar(view)).toBeNull();
+  });
+
+  it("folds without acknowledging and dismisses with the shown watermark", async () => {
+    space.boards = [boardFixture()];
+    space.questions = [question("q1", "h1")];
+    space.recentOutcomes = [outcome()];
+    space.digestSnapshot = {
+      summary: "One task finished while you were away.",
+      summary_source: "model",
+      fingerprint: "fp-fold",
+    };
+    away();
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        within(element(view, "[data-digest-card]")).getByRole("button", {
+          name: "Collapse digest",
+        }),
+      ),
+    );
+    expect(framesNamed("digest_ack")).toHaveLength(0);
+    flush(() =>
+      fireEvent.click(
+        within(element(view, "[data-digest-card]")).getByRole("button", {
+          name: "Dismiss digest",
+        }),
+      ),
+    );
+    await waitFor(() => expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull());
+    expect(framesNamed("digest_ack")).toHaveLength(1);
+    expect(framesNamed("digest_ack")[0]?.args).toEqual({ up_to_seq: "10" });
   });
 });

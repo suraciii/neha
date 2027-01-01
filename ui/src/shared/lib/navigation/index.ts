@@ -5,6 +5,7 @@ export {
   HISTORY_BACK_TIMEOUT_MS,
   type StepHistoryBackOptions,
   stepHistoryBackBounded,
+  stepHistoryBounded,
 } from "./boundedHistoryBack";
 export { isConsoleAddress, isConsolePath, isLegacyConsolePath } from "./consolePath";
 export { ClientDownloadTooLarge, downloadClientFile } from "./download";

@@ -38,6 +38,23 @@ fn startup_space(server: &CommandPlane) -> Option<Id> {
     server.space_id.parse().ok()
 }
 
+/// Test-only pauses at the watcher cycle boundary.
+#[cfg(feature = "test-support")]
+static WATCHER_CYCLE_PAUSES: neha_record::pause::PauseMap<Id> = neha_record::pause::PauseMap::new();
+
+/// Pauses the running watcher before its next deadline check for one Space.
+#[cfg(feature = "test-support")]
+pub(crate) fn pause_watcher_cycle_for_test(space: Id) -> neha_record::pause::PauseGuard<Id> {
+    WATCHER_CYCLE_PAUSES.arm(space)
+}
+
+#[cfg(feature = "test-support")]
+async fn pause_watcher_cycle(space: Option<Id>) {
+    if let Some(space) = space {
+        WATCHER_CYCLE_PAUSES.hit(&space).await;
+    }
+}
+
 /// Returns whether a startup scan or watcher must stop before acting.
 fn startup_stopped(server: &CommandPlane, halt: Option<&StartupHalt>) -> bool {
     server.is_closed() || server.runs.draining() || halt.is_some_and(|halt| halt())
@@ -171,6 +188,8 @@ pub(crate) async fn spawn_with_halt(
             if startup_stopped(&server, halt.as_ref()) {
                 return;
             }
+            #[cfg(feature = "test-support")]
+            pause_watcher_cycle(startup_space(&server)).await;
             #[cfg(feature = "test-support")]
             for bot in take_forced_watcher_enqueues(startup_space(&server)) {
                 pause_watcher_enqueue(startup_space(&server)).await;

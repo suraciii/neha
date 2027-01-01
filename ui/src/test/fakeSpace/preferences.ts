@@ -11,6 +11,8 @@ import type {
   InFlightMode,
   NotificationList,
   NotificationScope,
+  SummonAttentionItem,
+  TaskRequestAttentionItem,
 } from "@/shared/api";
 import type { FakeContext } from "./context";
 import type { FakeSpace } from "./state";
@@ -28,6 +30,11 @@ export function preferencesState() {
     // The Local Computers the Space reports as needing an update or having
     // one available, as attention_list and digest_snapshot carry them.
     computerUpdateNotices: [] as ComputerUpdateNotice[],
+    // The triage deck's soft summons, blocked/failed Task requests, and an
+    // optional override for the authoritative waiting_requests count.
+    attentionSummons: [] as SummonAttentionItem[],
+    attentionTaskRequests: [] as TaskRequestAttentionItem[],
+    waitingRequestsOverride: null as number | null,
     notificationMutes: [] as { scope: NotificationScope; muted: boolean }[],
     // The signed-in User's sending preference, and the mode each send named.
     inFlightMode: "steer" as InFlightMode,
@@ -72,6 +79,9 @@ export function resetPreferences(space: FakeSpace): void {
   space.digestCalls = 0;
   space.digestAcks = 0;
   space.computerUpdateNotices = [];
+  space.attentionSummons = [];
+  space.attentionTaskRequests = [];
+  space.waitingRequestsOverride = null;
   space.omitReviewModelFields = false;
   space.notificationMutes = [];
   space.storedNotificationMutes = [];
@@ -249,16 +259,24 @@ export function preferencesCommand(ctx: FakeContext, name: string, args: unknown
       // The Space derives one L1 list from live state; the fake answers the
       // waiting items its fixtures hold using the same authority rules.
       const items = fakeAttentionItems(account.id);
+      const waiting =
+        space.waitingRequestsOverride ??
+        items.length + space.attentionSummons.length + space.attentionTaskRequests.length;
       return {
         items,
         recent_outcomes: space.recentOutcomes,
         digest_seen_at: space.digestSeenAt,
         computer_updates: space.computerUpdateNotices,
+        summons: space.attentionSummons,
+        task_requests: space.attentionTaskRequests,
+        waiting_requests: waiting,
       } satisfies CommandResultMap["attention_list"];
     }
     case "digest_snapshot": {
       space.digestCalls += 1;
-      const waiting = fakeWaitingCount();
+      const waiting =
+        space.waitingRequestsOverride ??
+        fakeWaitingCount() + space.attentionSummons.length + space.attentionTaskRequests.length;
       const unread = space.recentOutcomes.length;
       const backlog = waiting + unread;
       const base: DigestSnapshotResult = {

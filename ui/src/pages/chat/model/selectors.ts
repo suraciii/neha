@@ -520,6 +520,12 @@ export function createChatSelectors({
   const waitingRequests = createMemo(() => {
     const isMuted = (scope: NotificationScope) => muted?.(scope) === true;
     if (isMuted({ kind: "space" })) return 0;
+    // The Space's attention_list answer is the authority: it already applies
+    // visibility, dismissal, and mutes, and it counts summons and Task
+    // requests the page may not have hydrated yet. Older Spaces omit the field
+    // and fall back to the local projection below.
+    const authoritative = chatState.attentionWaitingRequests;
+    if (typeof authoritative === "number") return authoritative;
     const seen = new Set<string>();
     let count = 0;
     for (const entry of attentionEntries()) {
