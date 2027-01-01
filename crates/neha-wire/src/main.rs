@@ -381,6 +381,8 @@ fn main() {
         neha::surface::McpAppResource,
         neha::surface::McpSignInStart,
         neha::surface::MessageSend,
+        neha::surface::ChatNextPrompt,
+        neha::surface::ChatNextPromptCancel,
         neha::surface::DispatchTarget,
         neha::surface::MessageSendResult,
         neha::surface::PageLibraryView,

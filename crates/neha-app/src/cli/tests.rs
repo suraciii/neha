@@ -5133,6 +5133,8 @@ fn cli_exposes_every_user_facing_command_call() {
             ReadMarkAllThreads { .. } => "UI batch mark-all-threads-read action inside a Group Threads directory",
             ComputerPermissionRequest { .. } => "interactive OS GUI permission prompt triggered from the Desktop client",
             ChatSuggestions { .. } => "ephemeral UI composer suggestion chips",
+            ChatNextPrompt(..) => "ephemeral UI next-message ghost text and chip; no CLI subcommand",
+            ChatNextPromptCancel(..) => "ephemeral UI cancellation of an in-flight next-message suggestion; no CLI subcommand",
             EntityResolve(_) => "UI inline entity title resolution across the seven entity kinds; no CLI surface",
             AutomationWebhookTest(_) => "the Automations Web UI setup panel sends a test payload; no CLI subcommand",
             RunUsage { .. } => "UI-only usage refresh for a live Run; the CLI already reports usage through RunShow",

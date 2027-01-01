@@ -308,6 +308,9 @@ pub struct CommandPlane {
     pub(crate) suggestions: crate::commands::suggestions::SuggestionCache,
     /// The command layer's in-memory cache of validated digest summaries.
     pub(crate) digests: crate::commands::attention::DigestCache,
+    /// The command layer's in-memory cache and single-flight slots for
+    /// validated next-message suggestions.
+    pub(crate) next_prompt: Arc<crate::commands::next_prompt::NextPromptCache>,
     #[doc(hidden)]
     pub identity: Identity,
     pub(crate) links: Arc<ComputerLinks>,

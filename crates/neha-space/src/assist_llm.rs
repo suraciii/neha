@@ -77,6 +77,16 @@ pub(crate) const VOICE_POLISH_MAX_OUTPUT: u32 = 1024;
 /// longer than the shared assist ceiling allows.
 pub(crate) const VOICE_SPEECH_MAX_OUTPUT: u32 = 1024;
 
+/// The output ceiling of a regular next-prompt suggestion.
+pub(crate) const NEXT_PROMPT_MAX_OUTPUT: u32 = 128;
+
+/// The output ceiling of a next-prompt suggestion on a thinking-required Model.
+///
+/// A Model that cannot turn thinking off spends part of its reply budget on
+/// reasoning tokens, so the next-prompt call widens its ceiling to cover them
+/// while the shared four-second deadline stays in force.
+pub(crate) const NEXT_PROMPT_THINKING_MAX_OUTPUT: u32 = 512;
+
 /// How long one cached reply stays fresh.
 const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 
@@ -111,6 +121,12 @@ pub(crate) enum AssistKind {
     /// reading of the reply, so it uses the uncached path and this variant
     /// stays inside the Space too.
     VoiceSpeech,
+    /// The User's likely next message after a Bot reply.
+    ///
+    /// The caller validates the reply itself and keeps its own single-flight
+    /// and result cache, so it uses the uncached path; this variant stays
+    /// inside the Space and is attributed to the existing `review` call kind.
+    NextPrompt,
 }
 
 impl AssistKind {
@@ -122,6 +138,7 @@ impl AssistKind {
             Self::Digest => "digest",
             Self::VoicePolish => "voice_polish",
             Self::VoiceSpeech => "voice_speech",
+            Self::NextPrompt => "next_prompt",
         }
     }
 
@@ -135,17 +152,18 @@ impl AssistKind {
     /// budget like any other User-requested call.
     pub(crate) const fn skips_when_low_budget(self) -> bool {
         match self {
-            Self::WechatBatch | Self::ChatSuggestions | Self::Digest => true,
+            Self::WechatBatch | Self::ChatSuggestions | Self::Digest | Self::NextPrompt => true,
             Self::VoicePolish | Self::VoiceSpeech => false,
         }
     }
 }
 
 /// Returns the output-token ceiling one assist kind may request.
-fn max_output_for(kind: AssistKind) -> u32 {
+pub(crate) fn max_output_for(kind: AssistKind) -> u32 {
     match kind {
         AssistKind::VoicePolish => VOICE_POLISH_MAX_OUTPUT,
         AssistKind::VoiceSpeech => VOICE_SPEECH_MAX_OUTPUT,
+        AssistKind::NextPrompt => NEXT_PROMPT_THINKING_MAX_OUTPUT,
         AssistKind::WechatBatch | AssistKind::ChatSuggestions | AssistKind::Digest => {
             ASSIST_MAX_OUTPUT
         }
@@ -445,7 +463,7 @@ impl Assist {
         acting: Id,
         prompt: AssistPrompt,
     ) -> Option<String> {
-        self.complete_with(deps, acting, prompt, true).await
+        self.complete_with(deps, acting, prompt, true, None).await
     }
 
     /// Completes one prompt for `acting` without reading or writing the reply
@@ -464,7 +482,24 @@ impl Assist {
         acting: Id,
         prompt: AssistPrompt,
     ) -> Option<String> {
-        self.complete_with(deps, acting, prompt, false).await
+        self.complete_with(deps, acting, prompt, false, None).await
+    }
+
+    /// Completes one uncached prompt that an in-flight cancellation can stop.
+    ///
+    /// `abort_watch` carrying `true` before the request starts returns `None`
+    /// without reaching the Provider; a signal while the request streams ends
+    /// the attempt promptly. The caller still validates and caches the reply
+    /// itself, so the shared reply cache is never touched.
+    pub(crate) async fn complete_uncached_with_abort(
+        &self,
+        deps: &AssistDeps<'_>,
+        acting: Id,
+        prompt: AssistPrompt,
+        abort_watch: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Option<String> {
+        self.complete_with(deps, acting, prompt, false, abort_watch)
+            .await
     }
 
     /// Completes one prompt, optionally reading and writing the reply cache.
@@ -474,6 +509,7 @@ impl Assist {
         acting: Id,
         prompt: AssistPrompt,
         cache_reply: bool,
+        abort_watch: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Option<String> {
         let AssistPrompt {
             kind,
@@ -482,6 +518,9 @@ impl Assist {
             max_output,
             attribution_bot,
         } = prompt;
+        if abort_watch.as_ref().is_some_and(|watch| *watch.borrow()) {
+            return None;
+        }
         if cache_reply && let Some(cached) = self.cached(acting, kind, system, &input) {
             return Some(cached);
         }
@@ -492,9 +531,37 @@ impl Assist {
         // ledger write can never cancel the usage row or turn a delivered
         // answer into a fallback.
         let deferred = Arc::new(DeferredMeter::new());
+        let abort_for_request = abort_watch;
         let result = tokio::time::timeout(self.effective_timeout(), async {
             let source = &deps.source;
             let target = source.resolve(acting).await.target?;
+            let (request_thinking, explicit_reasoning_effort, request_max_output) =
+                if kind == AssistKind::NextPrompt {
+                    let review = &target.review_thinking;
+                    if !review.thinking_required {
+                        (Some(ThinkingLevel::Off), None, NEXT_PROMPT_MAX_OUTPUT)
+                    } else if matches!(review.label, "minimal" | "low") {
+                        match review.effort.as_deref() {
+                            Some(effort) => (
+                                None,
+                                Some(effort.to_owned()),
+                                NEXT_PROMPT_THINKING_MAX_OUTPUT,
+                            ),
+                            None => return None,
+                        }
+                    } else {
+                        // A thinking-required Model with no fast reasoning
+                        // level would spend far past the four-second budget;
+                        // skip before constructing a meter or sending.
+                        return None;
+                    }
+                } else {
+                    (
+                        Some(ThinkingLevel::Off),
+                        None,
+                        max_output.clamp(1, max_output_for(kind)),
+                    )
+                };
             let (space_id, delegated_models) = match source.deployment {
                 Some((space_id, delegated)) => (Some(space_id), Some(Arc::clone(delegated))),
                 // A single-Space deployment has no delegated seam but still
@@ -542,11 +609,11 @@ impl Assist {
                     ChatMessage::new(ChatRole::User, input.as_str()),
                 ],
                 tools: Vec::new(),
-                max_output: Some(max_output.clamp(1, max_output_for(kind))),
+                max_output: Some(request_max_output),
                 protocol: target.protocol,
-                thinking: Some(ThinkingLevel::Off),
+                thinking: request_thinking,
                 thinking_map: None,
-                explicit_reasoning_effort: None,
+                explicit_reasoning_effort: explicit_reasoning_effort.as_deref(),
                 continuation: None,
                 allow_empty: false,
                 cache_key: None,
@@ -563,10 +630,33 @@ impl Assist {
                 on_first_stream_delta: None,
             };
             deferred.set_inner(Arc::clone(&meter));
-            self.client
-                .chat_with_controls(request, None, Some(deferred.as_ref()))
-                .await
-                .ok()
+            match abort_for_request.clone() {
+                Some(watch) => {
+                    let guard_watch = watch.clone();
+                    let abort_guard = move || {
+                        if *guard_watch.borrow() {
+                            Err("next prompt cancelled".to_owned())
+                        } else {
+                            Ok(())
+                        }
+                    };
+                    self.client
+                        .chat_with_controls_and_abort_watch(
+                            request,
+                            None,
+                            Some(&abort_guard),
+                            Some(watch),
+                            Some(deferred.as_ref()),
+                        )
+                        .await
+                        .ok()
+                }
+                None => self
+                    .client
+                    .chat_with_controls(request, None, Some(deferred.as_ref()))
+                    .await
+                    .ok(),
+            }
         })
         .await;
         // Persist every attempt the Provider already finished, outside the
@@ -805,6 +895,14 @@ mod tests {
 
     /// Installs one default Space Provider and Model pointing at `base_url`.
     async fn seed_local_model(space: &TestSpace, base_url: String) -> Id {
+        seed_local_model_with_thinking(space, base_url, None).await
+    }
+
+    async fn seed_local_model_with_thinking(
+        space: &TestSpace,
+        base_url: String,
+        thinking: Option<Value>,
+    ) -> Id {
         let provider_id = Id::new();
         let model_id = Id::new();
         let provider: ProviderView = serde_json::from_value(json!({
@@ -815,7 +913,7 @@ mod tests {
             "scope": ProviderScope::Space,
         }))
         .unwrap();
-        let model: ModelView = serde_json::from_value(json!({
+        let mut model_json = json!({
             "id": model_id,
             "provider": provider_id,
             "name": "assist-model",
@@ -827,8 +925,11 @@ mod tests {
             "scope": ProviderScope::Space,
             "pricing": {"input": 1_000_000, "output": 1_000_000},
             "is_default": true,
-        }))
-        .unwrap();
+        });
+        if let Some(thinking) = thinking {
+            model_json["thinking"] = thinking;
+        }
+        let model: ModelView = serde_json::from_value(model_json).unwrap();
         space
             .plane
             .secrets
@@ -1581,6 +1682,7 @@ mod tests {
             assist: Assist::new(Arc::clone(&model_client)),
             suggestions: crate::commands::suggestions::SuggestionCache::new(),
             digests: crate::commands::attention::DigestCache::new(),
+            next_prompt: Arc::new(crate::commands::next_prompt::NextPromptCache::new()),
             identity: crate::identity::Identity::open(&home).await.unwrap(),
             links: Arc::new(crate::computer_link::ComputerLinks::new()),
             ssh: neha_ssh::SshPool::new(
@@ -1716,5 +1818,185 @@ mod tests {
         assert_eq!(rows[0].call_kind, UsageCallKind::Review);
         assert_eq!(rows[0].provider_scope, ProviderScope::Deployment);
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn next_prompt_uses_off_and_128_for_an_ordinary_model_and_respects_abort() {
+        let space = TestSpace::open().await;
+        let (base_url, bodies, task) = fake_provider().await;
+        seed_local_model(&space, base_url).await;
+        let acting = Id::new();
+        let prompt = || {
+            let mut prompt = AssistPrompt::new(
+                AssistKind::NextPrompt,
+                "Predict.",
+                "{\"text\":\"hello\"}".to_owned(),
+            );
+            prompt.max_output = NEXT_PROMPT_MAX_OUTPUT;
+            prompt
+        };
+
+        let answer = space
+            .plane
+            .assist
+            .complete_uncached_with_abort(&space.plane.assist_deps(), acting, prompt(), None)
+            .await;
+        assert_eq!(answer, Some("trimmed reply".to_owned()));
+        {
+            let bodies = bodies.lock().unwrap();
+            assert_eq!(bodies.len(), 1);
+            let body = &bodies[0];
+            assert_eq!(body["max_tokens"].as_u64(), Some(128));
+            assert!(body.get("reasoning_effort").is_none());
+            assert!(
+                body.get("tools")
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty)
+            );
+        }
+        let rows = space
+            .plane
+            .store
+            .usage()
+            .usage_records(Some(acting), None, false)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].call_kind, UsageCallKind::Review);
+
+        // An already-aborted watch returns None without a Provider request.
+        let (_abort_tx, abort_rx) = tokio::sync::watch::channel(true);
+        let aborted = space
+            .plane
+            .assist
+            .complete_uncached_with_abort(
+                &space.plane.assist_deps(),
+                acting,
+                prompt(),
+                Some(abort_rx),
+            )
+            .await;
+        assert_eq!(aborted, None);
+        assert_eq!(bodies.lock().unwrap().len(), 1);
+
+        // Aborting mid-stream ends the attempt promptly.
+        let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+        let slow_prompt = || {
+            let mut prompt = AssistPrompt::new(
+                AssistKind::NextPrompt,
+                "Predict.",
+                "{\"text\":\"slow\"}".to_owned(),
+            );
+            prompt.max_output = NEXT_PROMPT_MAX_OUTPUT;
+            prompt
+        };
+        let deps = space.plane.assist_deps();
+        let call = space.plane.assist.complete_uncached_with_abort(
+            &deps,
+            acting,
+            slow_prompt(),
+            Some(abort_rx),
+        );
+        let aborter = async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let _ = abort_tx.send(true);
+        };
+        let (result, ()) = tokio::join!(call, aborter);
+        assert_eq!(result, None);
+        assert_eq!(
+            space.plane.assist.cache.lock().unwrap().entries.len(),
+            0,
+            "a next-prompt call never writes the shared assist cache"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn next_prompt_downgrades_required_thinking_or_skips_without_a_fast_level() {
+        let thinking = json!({
+            "levels": [
+                {"level": "minimal", "api": "minimal"},
+                {"level": "medium", "api": "medium"}
+            ]
+        });
+        let space = TestSpace::open().await;
+        let (base_url, bodies, task) = fake_provider().await;
+        seed_local_model_with_thinking(&space, base_url, Some(thinking)).await;
+        let acting = Id::new();
+        let prompt = || {
+            let mut prompt = AssistPrompt::new(
+                AssistKind::NextPrompt,
+                "Predict.",
+                "{\"text\":\"hello\"}".to_owned(),
+            );
+            prompt.max_output = NEXT_PROMPT_MAX_OUTPUT;
+            prompt
+        };
+        let answer = space
+            .plane
+            .assist
+            .complete_uncached_with_abort(&space.plane.assist_deps(), acting, prompt(), None)
+            .await;
+        assert_eq!(answer, Some("trimmed reply".to_owned()));
+        {
+            let bodies = bodies.lock().unwrap();
+            assert_eq!(bodies.len(), 1);
+            let body = &bodies[0];
+            assert_eq!(body["max_tokens"].as_u64(), Some(512));
+            assert_eq!(body["reasoning_effort"], json!("minimal"));
+            assert!(body.get("thinking").is_none());
+        }
+
+        // The guard is NextPrompt-only: another assist kind keeps its old
+        // Off + 256 request even on this thinking-required Model.
+        let digest = space
+            .plane
+            .assist
+            .complete_uncached(
+                &space.plane.assist_deps(),
+                acting,
+                AssistPrompt::new(AssistKind::Digest, "Summarize.", "{}".to_owned()),
+            )
+            .await;
+        assert_eq!(digest, Some("trimmed reply".to_owned()));
+        {
+            let bodies = bodies.lock().unwrap();
+            assert_eq!(bodies.len(), 2);
+            let body = &bodies[1];
+            assert_eq!(body["max_tokens"].as_u64(), Some(256));
+            assert!(body.get("reasoning_effort").is_none());
+        }
+
+        // A Model whose cheapest level is high has no fast tier: skip before
+        // sending any request.
+        let slow_thinking = json!({
+            "levels": [
+                {"level": "high", "api": "high"},
+                {"level": "max", "api": "max"}
+            ]
+        });
+        let space = TestSpace::open().await;
+        let (base_url, bodies, task2) = fake_provider().await;
+        seed_local_model_with_thinking(&space, base_url, Some(slow_thinking)).await;
+        let skipped = space
+            .plane
+            .assist
+            .complete_uncached_with_abort(&space.plane.assist_deps(), acting, prompt(), None)
+            .await;
+        assert_eq!(skipped, None);
+        assert!(bodies.lock().unwrap().is_empty());
+        assert!(
+            space
+                .plane
+                .store
+                .usage()
+                .usage_records(Some(acting), None, false)
+                .await
+                .unwrap()
+                .is_empty(),
+            "a skipped thinking-required call writes no usage row"
+        );
+        task.abort();
+        task2.abort();
     }
 }

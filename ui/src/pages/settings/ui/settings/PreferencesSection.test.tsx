@@ -17,6 +17,7 @@ import {
   setLocalePreference,
   t,
 } from "@/shared/i18n";
+import { nextPromptEnabled, setNextPromptEnabled } from "@/shared/lib/chat";
 import { setTimeZonePreference, timeZonePreference } from "@/shared/lib/format";
 import { setTheme } from "@/shared/lib/interaction";
 import type { SpaceLimitsPatch, SpaceLimitsSaveResult } from "../../model/store";
@@ -162,6 +163,7 @@ afterEach(() => {
   flush(() => applyDesktopLocale(null, "en-US"));
   flush(() => setTheme("system"));
   setTimeZonePreference("system");
+  flush(() => setNextPromptEnabled(false));
   localStorage.clear();
   Reflect.deleteProperty(window, "nehaDesktop");
   vi.restoreAllMocks();
@@ -227,6 +229,56 @@ describe("PreferencesSection", () => {
     expect(browser.getByRole("heading", { name: "Synced across all devices" })).toBeTruthy();
     expect(browser.queryByRole("heading", { name: "This app" })).toBeNull();
     expect(browser.queryByRole("heading", { name: "Display" })).toBeNull();
+  });
+
+  it("puts the next-message suggestion in the browser and app groups after time zone", () => {
+    const restore = installDesktopBridge();
+    try {
+      const desktop = renderSection();
+      const appGroup = desktop.getByRole("heading", { name: "This app" })
+        .parentElement as HTMLElement;
+      expect(within(appGroup).getByRole("combobox", { name: "Language" })).toBeTruthy();
+      const appTimeZone = within(appGroup).getByRole("button", { name: "Time zone" });
+      const desktopSwitch = within(appGroup).getByRole<HTMLInputElement>("switch", {
+        name: "Suggest next message",
+      });
+      expect(
+        appTimeZone.compareDocumentPosition(desktopSwitch) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(desktop.queryByRole("heading", { name: "Conversation" })).toBeNull();
+      expect(desktopSwitch.checked).toBe(false);
+      expect(
+        desktop.getByText(
+          "Show a lightweight next-message suggestion after a reply. Uses a small amount of model allowance.",
+        ),
+      ).toBeTruthy();
+      desktop.unmount();
+    } finally {
+      restore();
+    }
+
+    const browser = renderSection();
+    const browserGroup = browser.getByRole("heading", { name: "This browser only" })
+      .parentElement as HTMLElement;
+    const browserTimeZone = within(browserGroup).getByRole("button", { name: "Time zone" });
+    const browserSwitch = within(browserGroup).getByRole<HTMLInputElement>("switch", {
+      name: "Suggest next message",
+    });
+    expect(
+      browserTimeZone.compareDocumentPosition(browserSwitch) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(browserSwitch.checked).toBe(false);
+    expect(browser.queryByRole("heading", { name: "Conversation" })).toBeNull();
+
+    flush(() => fireEvent.click(browserSwitch));
+    expect(browserSwitch.checked).toBe(true);
+    expect(nextPromptEnabled()).toBe(true);
+    expect(localStorage.getItem("neha.chat.nextPrompt.enabled")).toBe("true");
+
+    flush(() => fireEvent.click(browserSwitch));
+    expect(browserSwitch.checked).toBe(false);
+    expect(nextPromptEnabled()).toBe(false);
+    expect(localStorage.getItem("neha.chat.nextPrompt.enabled")).toBe("false");
   });
 
   it("keeps the browser grouping for an older desktop shell without getPreferences", () => {

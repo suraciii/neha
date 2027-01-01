@@ -285,6 +285,7 @@ impl TestSpaceBuilder {
             },
             suggestions: crate::commands::suggestions::SuggestionCache::new(),
             digests: crate::commands::attention::DigestCache::new(),
+            next_prompt: Arc::new(crate::commands::next_prompt::NextPromptCache::new()),
             identity,
             links,
             ssh,

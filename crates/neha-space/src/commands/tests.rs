@@ -33,6 +33,7 @@ mod landing;
 mod library_search;
 mod mcp;
 mod memory;
+mod next_prompt;
 mod notifications;
 mod oauth;
 mod oauth_client;

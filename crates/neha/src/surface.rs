@@ -32,7 +32,8 @@ pub use bots::{
     PixelGuildVariant,
 };
 pub use commands::{
-    ArchiveFilter, CommandCall, QuestionAnswer, SpaceLimitPatch, SpaceLimitsUpdate,
+    ArchiveFilter, ChatNextPrompt, ChatNextPromptCancel, CommandCall, QuestionAnswer,
+    SpaceLimitPatch, SpaceLimitsUpdate,
 };
 pub use computers::{
     BackgroundProcessConversation, BackgroundProcessConversationTurn, BackgroundProcessInspect,

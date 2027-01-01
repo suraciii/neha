@@ -30,4 +30,23 @@
     font-family: var(--font-mono);
     font-size: var(--text-sm);
   }
+
+  /* The next-message preference uses the shared Switch; its off track takes
+     the quiet hairline ink so the row reads as off at a glance. */
+  .settings__next-prompt .switch__input:not(:checked) + .switch__track {
+    border-color: var(--ink-4);
+  }
+
+  @media (max-width: 900px) {
+    .settings__next-prompt .switch {
+      min-width: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .settings__next-prompt .switch__track {
+      border: 1px solid ButtonText;
+    }
+  }
 }

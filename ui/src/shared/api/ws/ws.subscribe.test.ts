@@ -289,6 +289,7 @@ describe("record subscription", () => {
     // for the greeting instead of asking a Space that may predate the command.
     expect(commands.supportsBackgroundProcesses()).toBe(false);
     expect(commands.supportsChatSuggestions()).toBe(false);
+    expect(commands.supportsChatNextPrompt()).toBe(false);
     expect(commands.supportsMessageFiles()).toBe(false);
     expect(commands.supportsFeatureFlags()).toBe(false);
     expect(commands.supportsLabs()).toBe(false);
@@ -306,6 +307,7 @@ describe("record subscription", () => {
     expect(commands.supportsAutomations()).toBe(true);
     expect(commands.supportsBackgroundProcesses()).toBe(true);
     expect(commands.supportsChatSuggestions()).toBe(true);
+    expect(commands.supportsChatNextPrompt()).toBe(true);
     expect(commands.supportsMessageFiles()).toBe(true);
     expect(commands.supportsFeatureFlags()).toBe(true);
     expect(commands.supportsLabs()).toBe(true);
@@ -464,6 +466,7 @@ describe("record subscription", () => {
       // gate, so no unknown command frame leaves and the page keeps its
       // static copy.
       expect(commands.supportsChatSuggestions()).toBe(false);
+      expect(commands.supportsChatNextPrompt()).toBe(false);
       await expect(
         commands.command("chat_suggestions", { bot: "b1", locale: "en" }),
       ).rejects.toMatchObject({ code: "unsupported_version" });
