@@ -486,14 +486,6 @@ export default function GroupThreads(props: GroupThreadsProps) {
 
   const rowAction = (summary: ThreadSummary): RowAction | null => {
     const id = summary.thread.id;
-    if (failedTaskRequestFor(id) !== undefined) {
-      return {
-        tone: "bad",
-        kind: "failed",
-        label: t("attention.outcome.failed"),
-        icon: "alert",
-      };
-    }
     const entry = waitingEntry(id);
     if (entry !== undefined) {
       return {
@@ -523,6 +515,14 @@ export default function GroupThreads(props: GroupThreadsProps) {
         tone: "warn",
         kind: "mention",
         label: t("attention.summon.mention"),
+      };
+    }
+    if (failedTaskRequestFor(id) !== undefined) {
+      return {
+        tone: "bad",
+        kind: "failed",
+        label: t("attention.outcome.failed"),
+        icon: "alert",
       };
     }
     return null;
@@ -610,28 +610,22 @@ export default function GroupThreads(props: GroupThreadsProps) {
     </button>
   );
 
+  const visibleTitle = (summary: ThreadSummary): string =>
+    groupPhone() ? mobileRowTitle(summary) : rowTitle(summary);
+  const previewTextOf = (summary: ThreadSummary): string => {
+    const text = plainPreview(localizedPreview(threadLastMessage(summary).preview)).trim();
+    if (text) return text;
+    return summary.thread.reply_count === 0 ? t("group.directory.noReplies") : "";
+  };
+  const sameFirstMessageOf = (summary: ThreadSummary): boolean => {
+    const text = previewTextOf(summary);
+    return text !== "" && text === visibleTitle(summary);
+  };
+
   function accessibleRowLabel(summary: ThreadSummary): string {
     const id = summary.thread.id;
     const request = rowRequest(summary);
-    const signal = rowSignal(summary, false);
-    const last = threadLastMessage(summary);
-    const parts = [
-      isUnread(id) ? t("group.threads.newReplies") : "",
-      request ? request.label : "",
-      request?.kind === "waiting" ? localizedFailurePrompt(summary) : "",
-      signal?.label ?? "",
-      mobileRowTitle(summary),
-      // The accessible row label carries the same localized preview as the
-      // visible latest line, so screen readers never hear the raw failure text.
-      request ? "" : plainPreview(localizedPreview(last.preview)),
-    ].filter((part) => part !== "");
-    return parts.join(" · ");
-  }
-
-  function mobileAccessibleRowLabel(summary: ThreadSummary): string {
-    const id = summary.thread.id;
-    const request = rowRequest(summary);
-    const title = mobileRowTitle(summary);
+    const title = visibleTitle(summary);
     const timeLabel = t("group.directory.lastMessageAria", {
       time: dateTimeLabel(threadTimeValue(summary)),
     });
@@ -646,18 +640,14 @@ export default function GroupThreads(props: GroupThreadsProps) {
         .filter((part) => part !== "")
         .join(" · ");
     }
-    const signal = rowSignal(summary, false);
+    const signal = rowSignal(summary, true);
     const last = threadLastMessage(summary);
-    const preview = plainPreview(localizedPreview(last.preview)).trim();
-    const previewFallback =
-      preview || (summary.thread.reply_count === 0 ? t("group.directory.noReplies") : "");
-    const sameFirstMessage = preview !== "" && preview === title;
     const parts = [
       isUnread(id) ? t("group.threads.newReplies") : "",
       signal?.label ?? "",
       title,
       last.author ? authorName(last.author) : "",
-      sameFirstMessage ? "" : previewFallback,
+      sameFirstMessageOf(summary) ? "" : previewTextOf(summary),
       timeLabel,
     ].filter((part) => part !== "");
     return parts.join(" · ");
@@ -679,16 +669,9 @@ export default function GroupThreads(props: GroupThreadsProps) {
       if (requestAction() !== null || exception() !== null) return "warning";
       return unread() ? "ink" : null;
     };
-    const previewText = () => {
-      const text = plainPreview(localizedPreview(last().preview)).trim();
-      if (text) return text;
-      return summary.thread.reply_count === 0 ? t("group.directory.noReplies") : "";
-    };
-    const mobileTitle = () => mobileRowTitle(summary);
-    const sameFirstMessage = () => {
-      const text = previewText();
-      return text !== "" && text === mobileTitle();
-    };
+    const previewText = () => previewTextOf(summary);
+    const rowTitleText = () => visibleTitle(summary);
+    const sameFirstMessage = () => sameFirstMessageOf(summary);
     const rowClass = () =>
       [
         "group-threads__row",
@@ -716,7 +699,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
                 />
               )}
             </Show>
-            <span class="group-threads__title">{mobileTitle()}</span>
+            <span class="group-threads__title">{rowTitleText()}</span>
           </span>
           <time class="group-threads__time" datetime={threadTimeValue(summary)}>
             <span class="sr-only">
@@ -815,9 +798,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
           data-thread-unread={unread() ? "true" : undefined}
           data-thread-status={summary.status}
           aria-current={selected() ? "true" : undefined}
-          aria-label={
-            groupPhone() ? mobileAccessibleRowLabel(summary) : accessibleRowLabel(summary)
-          }
+          aria-label={accessibleRowLabel(summary)}
           onClick={() => {
             rememberOpen();
             props.onOpen(id());

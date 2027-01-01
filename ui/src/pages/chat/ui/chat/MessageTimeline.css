@@ -2598,18 +2598,6 @@
       background: transparent;
     }
 
-    .chat__stream--group .group-thread-root[data-thread-state="running"]::before {
-      animation: none;
-    }
-
-    .chat__stream--group .group-thread-root[data-thread-state="waiting"]::before {
-      border-color: var(--control-line);
-    }
-
-    .chat__stream--group .group-thread-root[data-thread-state="failed"]::before {
-      border-color: var(--control-line);
-    }
-
     .chat__stream--group .group-thread-root__reply {
       display: inline-flex;
       flex: 1 1 auto;

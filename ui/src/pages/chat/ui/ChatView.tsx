@@ -590,6 +590,7 @@ export default function ChatView(props: ChatViewProps) {
     return task?.task ?? thread;
   };
   let boardFilterTrigger: HTMLButtonElement | undefined;
+  const [boardArchiveVisible, setBoardArchiveVisible] = createSignal(false);
   const [groupFilterMount, setGroupFilterMount] = createSignal<HTMLElement>();
   const clearGroupFilterMount = (element: HTMLElement) => {
     setGroupFilterMount((current) => (current === element ? undefined : current));
@@ -1635,6 +1636,10 @@ export default function ChatView(props: ChatViewProps) {
       onClick={() => setBoardFilterOpen(true)}
     />
   );
+  // The active-task filter only has a target while the Group Board shows its
+  // active tasks: not on the archived view and not on an unfiltered empty board.
+  const boardFilterAvailable = () =>
+    !boardArchiveVisible() && (tasks().length > 0 || taskFilterActive(boardFilter()));
 
   const hasTrackTargetsFromChat = () =>
     !ports.team.group() &&
@@ -2676,7 +2681,9 @@ export default function ChatView(props: ChatViewProps) {
             viewFilter={
               !groupPhone() ? (
                 groupView() === "board" ? (
-                  boardFilterButton()
+                  boardFilterAvailable() ? (
+                    boardFilterButton()
+                  ) : undefined
                 ) : groupView() === "threads" ? (
                   <GroupFilterMount
                     head
@@ -2750,7 +2757,7 @@ export default function ChatView(props: ChatViewProps) {
                 }
               >
                 <div class="chat__group-views-actions" data-group-views-actions="true">
-                  {boardFilterButton()}
+                  <Show when={boardFilterAvailable()}>{boardFilterButton()}</Show>
                 </div>
               </Show>
             </div>
@@ -2980,6 +2987,7 @@ export default function ChatView(props: ChatViewProps) {
                         archivedTasksLoading={archivedTasksLoading()}
                         archivedTasksError={archivedTasksError()}
                         onLoadArchived={(force) => loadArchivedTasks(group().id, force)}
+                        onArchiveViewChange={setBoardArchiveVisible}
                         onArchiveCompleted={async () => {
                           await ports.workspace.commands.command("task_archive_completed", {
                             chat: group().id,

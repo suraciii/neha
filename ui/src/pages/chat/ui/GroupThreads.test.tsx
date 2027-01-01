@@ -378,6 +378,13 @@ describe("Group Thread directory", () => {
       title: "Sync summon",
       seq: "5",
     };
+    const failedOnlyRequest: TaskRequestAttentionItem = {
+      ...failedRequest,
+      task: "tk-failed-only",
+      thread: "t-failed-only",
+      title: "Sync failed alone",
+      seq: "7",
+    };
     const summon: SummonAttentionItem = {
       summon: "s-blocked",
       message: "m-blocked",
@@ -417,6 +424,7 @@ describe("Group Thread directory", () => {
           summary("t-summon", "Blocked summon topic", "u1", "idle"),
           summary("t-wait", "Blocked wait topic", "u1", "idle"),
           summary("t-failed", "Blocked failure topic", "u1", "idle"),
+          summary("t-failed-only", "Sync alone topic", "u1", "idle"),
           summary("t-root", "Root summon topic", "u1", "idle"),
         ],
         tasks: [
@@ -424,13 +432,14 @@ describe("Group Thread directory", () => {
           taskOf("tk-summon", "t-summon", "blocked"),
           taskOf("tk-wait", "t-wait", "blocked"),
           taskOf("tk-failed", "t-failed", "failed"),
+          taskOf("tk-failed-only", "t-failed-only", "failed"),
         ],
         waitingByThread: new Map([
           ["t-wait", { prompt: "Approve?", bot: "b1", kind: "approval" as const }],
           ["t-failed", { prompt: "Approve failed?", bot: "b1", kind: "approval" as const }],
         ]),
         summons: [summon, rootSummon, summonOnWait],
-        taskRequests: [blockedRequest, failedRequest, blockedOnSummon],
+        taskRequests: [blockedRequest, failedRequest, blockedOnSummon, failedOnlyRequest],
       });
 
       const blocked = matching(view, "Blocked request topic")!;
@@ -455,13 +464,23 @@ describe("Group Thread directory", () => {
         "warning",
       );
       const failedRow = matching(view, "Blocked failure topic")!;
-      expect(failedRow.textContent).toContain("Failed");
-      expect(failedRow.textContent).not.toContain("Approval needed");
-      expect(failedRow.textContent?.match(/Failed/g)).toHaveLength(1);
+      expect(failedRow.textContent).toContain("Approval needed");
+      expect(failedRow.textContent).not.toContain("Failed");
+      expect(failedRow.textContent?.match(/Approval needed/g)).toHaveLength(1);
       expect(failedRow.querySelector("[data-thread-dot]")?.getAttribute("data-thread-dot")).toBe(
-        "danger",
+        "warning",
       );
-      expect(failedRow.getAttribute("aria-label")?.match(/Failed/g)).toHaveLength(1);
+      expect(failedRow.getAttribute("aria-label")).toContain("Approval needed");
+      expect(failedRow.getAttribute("aria-label")).not.toContain("Failed");
+      const failedOnlyRow = matching(view, "Sync alone topic")!;
+      expect(failedOnlyRow.textContent).toContain("Failed");
+      expect(failedOnlyRow.textContent).not.toContain("Approval needed");
+      expect(failedOnlyRow.textContent?.match(/Failed/g)).toHaveLength(1);
+      expect(
+        failedOnlyRow.querySelector("[data-thread-dot]")?.getAttribute("data-thread-dot"),
+      ).toBe("danger");
+      expect(failedOnlyRow.getAttribute("aria-label")?.match(/Failed/g)).toHaveLength(1);
+      expect(failedOnlyRow.getAttribute("aria-label")).not.toContain("Approval needed");
       expect(matching(view, "Root summon topic")?.textContent).toContain("@you · Input");
       cleanup();
     }
@@ -706,6 +725,88 @@ describe("Group Thread directory", () => {
     expect(noReply.textContent).not.toContain("Draft");
     const emptyRoot = rowButtons(view).find((row) => row.dataset.threadId === "empty-root")!;
     expect(emptyRoot.textContent).toContain("No replies yet");
+  });
+
+  it("keeps desktop titles when the waiting prompt matches the preview", () => {
+    for (const width of [1024, 390]) {
+      viewport.setWidth(width);
+      const view = directory({
+        threads: [
+          summary("t-wait-same", "Approve budget?", "u1", "idle", {
+            latest: { author: { kind: "user", id: "u2" }, preview: "Approve budget?" },
+          }),
+        ],
+        waitingByThread: new Map([
+          ["t-wait-same", { prompt: "Approve budget?", bot: "b1", kind: "approval" as const }],
+        ]),
+      });
+      const row = matching(view, width > 900 ? "Approve budget?" : "Threads")!;
+      const title = row.querySelector(".group-threads__title")?.textContent;
+      if (width > 900) {
+        expect(title).toBe("Approve budget?");
+      } else {
+        expect(title).toBe("Threads");
+      }
+      expect(row.getAttribute("aria-label")).toContain(title ?? "");
+      expect(row.getAttribute("aria-label")).toContain("Approval needed");
+      cleanup();
+    }
+    viewport.setWidth(390);
+  });
+
+  it("deduplicates preview and title and names author and time in the accessible label", () => {
+    for (const width of [1024, 390]) {
+      viewport.setWidth(width);
+      const view = directory({
+        threads: [
+          summary("t-same", "Same title", "u2", "idle", {
+            latest: { author: { kind: "user", id: "u2" }, preview: "Same title" },
+          }),
+        ],
+        waitingByThread: new Map(),
+      });
+      const row = matching(view, "Same title")!;
+      expect(row.querySelector("[data-thread-preview]")).toBeNull();
+      expect(row.textContent).toContain("Grace");
+      const label = row.getAttribute("aria-label") ?? "";
+      expect(label.match(/Same title/g)).toHaveLength(1);
+      expect(label).toContain("Grace");
+      expect(label).toContain("Last message");
+      cleanup();
+    }
+    viewport.setWidth(390);
+  });
+
+  it("keeps a filtered Working or Draft word out of the visible row and accessible name", async () => {
+    const view = directory({
+      threads: [
+        summary("t-working", "Live topic", "u2", "working", {
+          latest: { preview: "Live update" },
+        }),
+        summary("t-draft", "Notes topic", "u2", "idle", {
+          latest: { preview: "Notes preview" },
+        }),
+      ],
+      drafts: { "t-draft": "Unsent reply" },
+      waitingByThread: new Map(),
+    });
+    const workingRow = matching(view, "Live topic")!;
+    expect(workingRow.textContent).toContain("Working");
+    expect(workingRow.getAttribute("aria-label")).toContain("Working");
+
+    await chooseFilter(view, "Working");
+    const filteredWorking = matching(view, "Live topic")!;
+    expect(filteredWorking.textContent).not.toContain("Working");
+    expect(filteredWorking.getAttribute("aria-label")).not.toContain("Working");
+    flush(() =>
+      fireEvent.click(view.getByRole<HTMLButtonElement>("button", { name: /Clear filter/ })),
+    );
+
+    await chooseFilter(view, "Drafts");
+    const filteredDraft = matching(view, "Notes topic")!;
+    expect(filteredDraft.textContent).toContain("Notes topic");
+    expect(filteredDraft.textContent).not.toContain("Draft");
+    expect(filteredDraft.getAttribute("aria-label")).not.toContain("Draft");
   });
 
   it("filters the full list as a subset in the same time order", async () => {

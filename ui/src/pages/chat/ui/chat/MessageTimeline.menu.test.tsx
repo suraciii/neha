@@ -2927,9 +2927,34 @@ describe("phone Group thread rows", () => {
         'article[data-message="t-fail0-p"] button[data-thread-state="failed"]',
       ),
     );
+    expect(row.textContent).toContain("Failed");
+    expect(row.textContent.match(/Failed/g)).toHaveLength(1);
     expect(row.getAttribute("aria-label")?.match(/Failed/g)).toHaveLength(1);
     expect(row.getAttribute("aria-label")).not.toContain("Draft");
     expect(row.textContent).not.toContain("Draft");
+  });
+
+  it("keeps Failed and the reply count on a failed phone topic with replies", async () => {
+    stubMatchMedia({ width: 390 });
+    const root = userMessage("t-fail2-p", "Has replies", {
+      chat: "g1",
+      seq: "t-fail2-p",
+    });
+    const view = renderTimeline({
+      group,
+      messages: [root],
+      threadSummaries: [threadSummary("t-fail2-p", { replies: 2, status: "failed" })],
+    });
+    const row = await waitFor(() =>
+      element<HTMLButtonElement>(
+        view.container,
+        'article[data-message="t-fail2-p"] button[data-thread-state="failed"]',
+      ),
+    );
+    expect(row.textContent).toContain("Failed");
+    expect(row.textContent).toContain("2 replies");
+    expect(row.getAttribute("aria-label")).toContain("Failed");
+    expect(row.getAttribute("aria-label")).toContain("2 replies");
   });
 
   it("folds Point-and-Chat screen context in user bubbles, copies clean user text, and guards bubble menus", async () => {

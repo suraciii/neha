@@ -139,7 +139,7 @@
     gap: 0;
     width: 100%;
     margin: 0;
-    padding: 0;
+    padding: var(--sp-2) 0 0;
     list-style: none;
   }
 
@@ -624,6 +624,14 @@
   @media (width > 900px) {
     .group-reading__bar {
       min-height: calc(var(--h-ctl-lg) + var(--sp-2));
+    }
+
+    .group-threads__list {
+      padding-block-start: var(--sp-4);
+    }
+
+    .group-threads__row {
+      padding-block: var(--sp-4);
     }
   }
 

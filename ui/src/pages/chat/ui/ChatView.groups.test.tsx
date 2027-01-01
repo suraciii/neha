@@ -2491,6 +2491,109 @@ describe("Group Board reading surface", () => {
     await waitFor(() => expect(writable.getByRole("button", { name: "New Task" })).toBeTruthy());
   });
 
+  it("keeps a blank Group Board to one create action, one text archive entry, and no filter", async () => {
+    for (const width of [390, 1024]) {
+      const media = stubMatchMedia({ width });
+      requestGroupView("g1", "board");
+      const screen = view({
+        conversationId: "g1",
+        group: testGroup(),
+        messages: [],
+        commands: groupBoardCommands([], [], []),
+      });
+      await waitFor(() => expect(screen.getByText(t("group.reading.noTasks"))).toBeTruthy());
+      expect(screen.queryByRole("button", { name: "Filter" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Create Task" })).toBeNull();
+      expect(screen.getAllByRole("button", { name: "New Task" })).toHaveLength(1);
+      expect(screen.getAllByRole("button", { name: "View archived" })).toHaveLength(1);
+      expect(screen.queryByRole("button", { name: /Jump to group/ })).toBeNull();
+      expect(screen.container.querySelector("[data-group-bar]")).toBeNull();
+      expect(screen.container.querySelector("[data-current]")).toBeNull();
+      cleanup();
+      media.restore();
+    }
+  });
+
+  it("hides the active-task filter while Archived is open and restores its applied draft on return", async () => {
+    for (const width of [390, 1024]) {
+      const media = stubMatchMedia({ width });
+      const group = testGroup();
+      const root: Message = {
+        ...message("Ship the launch", "user", "2026-01-01T09:00:00.000Z", "m1"),
+        chat: "g1",
+      };
+      const active: TaskView = { ...boardTask("m1"), tags: ["design"] };
+      const archived: TaskView = {
+        ...boardTask("m-archived", "completed"),
+        task: "tk-archived",
+        tags: ["design"],
+        archived_at: "2026-01-02T00:00:00.000Z",
+      };
+      const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
+        if (name === "task_list") return args?.archived === "only" ? [archived] : [active];
+        if (name === "group_threads_list") return [];
+        if (name === "conversation_read") return { messages: [root], has_more: false };
+        if (name === "background_process_list") return { sessions: [] };
+        if (name === "quota_status") return null;
+        if (name === "group_show") return group;
+        return {};
+      });
+      requestGroupView("g1", "board");
+      const screen = view({
+        conversationId: "g1",
+        group,
+        messages: [root],
+        commands: { command } as unknown as Commands,
+      });
+      const filterButton = await waitFor(() => screen.getByRole("button", { name: "Filter" }));
+      flush(() => fireEvent.click(filterButton));
+      const sheet = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[role="dialog"]');
+        if (!found) throw new Error("no board filter sheet");
+        return found;
+      });
+      const design = [...sheet.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.textContent?.trim() === "design",
+      );
+      if (!design) throw new Error("no design tag chip");
+      flush(() => fireEvent.click(design));
+      const apply = [...sheet.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.textContent?.trim() === "Apply filters",
+      );
+      if (!apply) throw new Error("no apply filters button");
+      flush(() => fireEvent.click(apply));
+      await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+      await waitFor(() => expect(screen.getByRole("button", { name: "Filtered" })).toBeTruthy());
+      const jump = await waitFor(() => {
+        const found = screen.queryByRole<HTMLButtonElement>("button", {
+          name: /Jump to group/,
+        });
+        if (!found) throw new Error("no jump control");
+        return found;
+      });
+      flush(() => fireEvent.click(jump));
+      const menu = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[role="menu"]');
+        if (!found) throw new Error("no jump menu");
+        return found;
+      });
+      flush(() => fireEvent.click(within(menu).getByRole("menuitem", { name: "View archived" })));
+      await waitFor(() => expect(screen.getByRole("heading", { name: "Archived" })).toBeTruthy());
+      expect(screen.queryByRole("button", { name: /^Filter/ })).toBeNull();
+      const back = screen.getByRole("button", { name: "Back to Tasks" });
+      await waitFor(() => expect(document.activeElement).toBe(back));
+      flush(() => fireEvent.click(back));
+      await waitFor(() => expect(screen.queryByRole("heading", { name: "Archived" })).toBeNull());
+      const restored = await waitFor(() => screen.getByRole("button", { name: "Filtered" }));
+      expect(restored.getAttribute("data-filter-active")).toBe("true");
+      expect(screen.container.querySelector("[data-board-filter-info]")?.textContent).toContain(
+        "design",
+      );
+      cleanup();
+      media.restore();
+    }
+  });
+
   it("names an archived Task without an explicit title from its archived Thread preview", async () => {
     const group = testGroup();
     const archivedTask: TaskView = {

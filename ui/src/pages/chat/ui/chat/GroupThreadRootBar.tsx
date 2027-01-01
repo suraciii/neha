@@ -245,7 +245,7 @@ export function GroupThreadRootBar(props: GroupThreadRootBarProps) {
                     <Show when={state() === "failed"}>
                       <span class="group-thread-root__failed">{t("chat.failed")}</span>
                     </Show>
-                    <Show when={props.phone || rowCountLabelVisible()}>
+                    <Show when={rowCountLabelVisible()}>
                       <span class="group-thread-root__count">{rowCountLabel()}</span>
                     </Show>
                     <Show when={props.phone ? summary() : summary() && state() !== "running"}>

@@ -2602,30 +2602,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     if (dockedWait()) return stopAvailable();
     return workTone() !== null;
   };
-  // When the Group stream goes quiet while an Activity card still holds
-  // disclosure or focus state, clear that record and hand the keyboard to the
-  // root row it belonged to instead of dropping it on the document body.
-  function focusQuietGroupAnchor(run: string | null): void {
-    const stream = streamEl;
-    if (!stream || run === null) return;
-    const rows = props.timeline.rows();
-    const match =
-      rows.find(
-        (row) =>
-          row.message.author.kind === "bot" &&
-          (row.message.run === run || row.message.run_summary?.run === run),
-      ) ?? rows.find((row) => row.message.run === run);
-    if (!match) return;
-    const article = [...stream.querySelectorAll<HTMLElement>("article[data-message]")].find(
-      (element) => element.dataset.message === match.message.id,
-    );
-    if (!article) return;
-    const target =
-      article.querySelector<HTMLElement>("button.group-thread-root") ??
-      article.querySelector<HTMLElement>("button[data-thread-state]") ??
-      (article.tabIndex >= 0 ? article : article.querySelector<HTMLElement>("button"));
-    target?.focus({ preventScroll: true });
-  }
+  // The Group main stream is quiet from its first mount: its transient
+  // Activity state stays empty. The overlay owns returning focus to the root
+  // entry when a Thread closes, so this effect does not duplicate that path.
   createEffect(
     () => ({
       quiet: quietGroupStream(),
@@ -2634,44 +2613,20 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     }),
     (current) => {
       if (!current.quiet) return;
-      const active = typeof document !== "undefined" ? document.activeElement : null;
-      const activeArticle = active instanceof Element ? active.closest("article.activity") : null;
-      const wasFocused =
-        activeArticle !== null &&
-        ((streamEl?.contains(activeArticle) ?? false) ||
-          (liveEl?.contains(activeArticle) ?? false));
       if (
         current.expanded === null &&
         current.held === null &&
         focusedActivity === null &&
-        anchoredRun === null &&
-        !wasFocused
+        anchoredRun === null
       ) {
         return;
       }
-      const run = wasFocused
-        ? (activeArticle?.getAttribute("data-run") ?? current.expanded ?? null)
-        : null;
       lastExpandedSnapshot = null;
       previousActivityRuns = new Set();
       setExpandedActivityRun(null);
       setHeldActivity(null);
       focusedActivity = null;
       anchoredRun = null;
-      if (!wasFocused) return;
-      queueMicrotask(() => {
-        if (!untrack(() => quietGroupStream())) return;
-        const current = document.activeElement;
-        if (
-          current !== null &&
-          current !== document.body &&
-          current !== document.documentElement &&
-          current.isConnected
-        ) {
-          return;
-        }
-        focusQuietGroupAnchor(run);
-      });
     },
   );
   let hadLiveRow = false;
@@ -2828,121 +2783,87 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       </Show>
       <Show when={liveShown()}>
         <div class="chat__live" data-chat-live ref={(element) => (liveEl = element)}>
+          {/* liveShown() is false for the quiet Group main stream, so only
+              single Chats and Threads reach this strip. */}
+          <Show when={workStopError()}>
+            {(error) => (
+              <WorkStopAlert error={error()} onRetry={() => chat.session.onRetryWorkStop()} />
+            )}
+          </Show>
           <Show
-            when={singleChat()}
+            when={oldVoiceWait()}
             fallback={
-              <>
-                <For each={liveActivities()} keyed={(entry) => entry.run}>
-                  {(entry) => (
-                    <Show when={liveActivities().length === 1} fallback={activityRow(entry)}>
-                      <div class="chat__jobline chat__jobline--activity">
-                        {activityRow(entry, false, true)}
-                        <Show when={chat.session.canStop()}>
+              <Show
+                when={waitingApproval() !== null}
+                fallback={
+                  <Show
+                    when={liveActivities().length > 0}
+                    fallback={
+                      <Show
+                        when={chat.session.canStop() && !dockedWait() && !chat.session.queuedOnly()}
+                        fallback={
+                          <Show
+                            when={dockedWait()}
+                            fallback={
+                              <Show when={workTone()}>
+                                {(tone) => (
+                                  <BackgroundWorkJobline
+                                    tone={tone()}
+                                    thread={isThread()}
+                                    composerStop={props.view.composerStop}
+                                  />
+                                )}
+                              </Show>
+                            }
+                          >
+                            <Show when={stopAvailable()}>
+                              <StopOnlyJobline
+                                thread={isThread()}
+                                composerStop={props.view.composerStop}
+                              />
+                            </Show>
+                          </Show>
+                        }
+                      >
+                        <WorkJobline
+                          status={props.status}
+                          voiceActive={props.view.voiceActive}
+                          composerStop={props.view.composerStop}
+                          thread={isThread()}
+                          paused={connectionUncertain()}
+                        />
+                      </Show>
+                    }
+                  >
+                    <For each={liveActivities()} keyed={(entry) => entry.run}>
+                      {(entry) => (
+                        <div class="chat__jobline chat__jobline--activity">
+                          {activityRow(entry, false, true)}
                           <JobStop
                             status={props.status}
                             composerStop={props.view.composerStop}
-                            thread={false}
+                            thread={isThread()}
                           />
-                        </Show>
-                      </div>
-                    </Show>
-                  )}
-                </For>
-                <Show when={liveActivities().length !== 1 && chat.session.canStop()}>
-                  <div class="chat__jobline chat__jobline--stop-only" data-jobline="stop">
-                    <JobStop
-                      status={props.status}
-                      composerStop={props.view.composerStop}
-                      thread={false}
-                      pipe={false}
-                    />
-                  </div>
-                </Show>
-              </>
+                        </div>
+                      )}
+                    </For>
+                  </Show>
+                }
+              >
+                <ApprovalWaitJobline
+                  thread={isThread()}
+                  composerStop={props.view.composerStop}
+                  onJump={jumpToApproval}
+                />
+              </Show>
             }
           >
-            <Show when={workStopError()}>
-              {(error) => (
-                <WorkStopAlert error={error()} onRetry={() => chat.session.onRetryWorkStop()} />
-              )}
-            </Show>
-            <Show
-              when={oldVoiceWait()}
-              fallback={
-                <Show
-                  when={waitingApproval() !== null}
-                  fallback={
-                    <Show
-                      when={liveActivities().length > 0}
-                      fallback={
-                        <Show
-                          when={
-                            chat.session.canStop() && !dockedWait() && !chat.session.queuedOnly()
-                          }
-                          fallback={
-                            <Show
-                              when={dockedWait()}
-                              fallback={
-                                <Show when={workTone()}>
-                                  {(tone) => (
-                                    <BackgroundWorkJobline
-                                      tone={tone()}
-                                      thread={isThread()}
-                                      composerStop={props.view.composerStop}
-                                    />
-                                  )}
-                                </Show>
-                              }
-                            >
-                              <Show when={stopAvailable()}>
-                                <StopOnlyJobline
-                                  thread={isThread()}
-                                  composerStop={props.view.composerStop}
-                                />
-                              </Show>
-                            </Show>
-                          }
-                        >
-                          <WorkJobline
-                            status={props.status}
-                            voiceActive={props.view.voiceActive}
-                            composerStop={props.view.composerStop}
-                            thread={isThread()}
-                            paused={connectionUncertain()}
-                          />
-                        </Show>
-                      }
-                    >
-                      <For each={liveActivities()} keyed={(entry) => entry.run}>
-                        {(entry) => (
-                          <div class="chat__jobline chat__jobline--activity">
-                            {activityRow(entry, false, true)}
-                            <JobStop
-                              status={props.status}
-                              composerStop={props.view.composerStop}
-                              thread={isThread()}
-                            />
-                          </div>
-                        )}
-                      </For>
-                    </Show>
-                  }
-                >
-                  <ApprovalWaitJobline
-                    thread={isThread()}
-                    composerStop={props.view.composerStop}
-                    onJump={jumpToApproval}
-                  />
-                </Show>
-              }
-            >
-              <WaitJobline
-                status={props.status}
-                voiceActive={props.view.voiceActive}
-                composerStop={props.view.composerStop}
-                thread={isThread()}
-              />
-            </Show>
+            <WaitJobline
+              status={props.status}
+              voiceActive={props.view.voiceActive}
+              composerStop={props.view.composerStop}
+              thread={isThread()}
+            />
           </Show>
         </div>
       </Show>

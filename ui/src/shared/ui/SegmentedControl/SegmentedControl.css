@@ -95,6 +95,14 @@
       color var(--dur-fast) var(--ease-soft);
   }
 
+  .segmented--group .segmented__dot {
+    position: absolute;
+    top: 50%;
+    inset-inline-end: 0;
+    margin: 0;
+    transform: translateY(-50%);
+  }
+
   .segmented--group .segmented__item:active:not(:disabled) {
     transform: none;
     background-color: var(--ink-hover-soft);
