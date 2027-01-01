@@ -211,6 +211,10 @@ pub mod test_support {
             neha_bot::expiry::pause_watcher_enqueue_for_test(space)
         }
 
+        pub fn pause_watcher_cycle_for_test(space: Id) -> neha_record::pause::PauseGuard<Id> {
+            super::super::commands::expiry_loop::pause_watcher_cycle_for_test(space)
+        }
+
         pub fn startup_enqueues_for_test(space: Id) -> Vec<Id> {
             neha_bot::expiry::startup_enqueues_for_test(space)
         }
