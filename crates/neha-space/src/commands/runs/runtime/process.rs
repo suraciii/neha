@@ -12,6 +12,12 @@ pub(crate) const MAX_SHARED_USER_BACKGROUND_PER_COMPUTER: usize = 8;
 /// drain gives up so the Space can reach its safe point.
 const DRAIN_PROCESS_READ_GRACE: Duration = Duration::from_secs(2);
 
+/// Why a blocking `process_read` was released before its wait elapsed.
+enum ReadPreempt {
+    Drain,
+    Steer,
+}
+
 /// The refusal when a member who does not own a shared Computer reaches
 /// [`MAX_SHARED_USER_BACKGROUND_PER_COMPUTER`].
 fn shared_user_background_refusal(stoppable_here: usize) -> String {
@@ -795,19 +801,19 @@ impl RedactingRuntime<'_> {
                 &environment,
                 &selection,
             );
-            let steered = tokio::select! {
+            let preempted = tokio::select! {
                 biased;
                 result = dispatch => Ok(result),
-                () = self.wait_for_steer() => Err(()),
-                () = self.wait_for_pod_drain() => Err(()),
+                () = self.wait_for_pod_drain() => Err(ReadPreempt::Drain),
+                () = self.wait_for_steer() => Err(ReadPreempt::Steer),
             };
-            match steered {
+            match preempted {
                 Ok(result) => result,
-                Err(()) => {
+                Err(ReadPreempt::Drain) => {
                     // Dropping the blocking read above cancelled only the
                     // wait (never the process). Collect whatever output has
-                    // accumulated so far without waiting so the Model can
-                    // answer the user's steer or the Pod can drain at once.
+                    // accumulated so far without waiting so the Pod can drain
+                    // at once.
                     if let Some(reason) = self.process_refusal(target) {
                         ActionResult::failed(reason)
                     } else {
@@ -833,6 +839,66 @@ impl RedactingRuntime<'_> {
                         })
                     }
                 }
+                Err(ReadPreempt::Steer) => {
+                    // Dropping the blocking read above cancelled only the
+                    // wait (never the process). Collect whatever output has
+                    // accumulated so far without waiting so the Model can
+                    // answer the user's steer immediately. A steer keeps its
+                    // normal timeout; only a Pod that starts draining while
+                    // this collection is in flight bounds it to the drain grace.
+                    if let Some(reason) = self.process_refusal(target) {
+                        ActionResult::failed(reason)
+                    } else {
+                        let immediate = self.dispatch_process(
+                            &runtime,
+                            target,
+                            false,
+                            None,
+                            immediate_call,
+                            dispatch_owner.as_deref(),
+                            cursors,
+                            &environment,
+                            &selection,
+                        );
+                        tokio::select! {
+                            biased;
+                            result = immediate => result,
+                            () = async {
+                                self.wait_for_pod_drain().await;
+                                tokio::time::sleep(DRAIN_PROCESS_READ_GRACE).await;
+                            } => ActionResult::failed(
+                                "the Computer did not answer the process read before the Space drained",
+                            ),
+                        }
+                    }
+                }
+            }
+        } else if already_preempted && self.pod_draining() {
+            // The Pod began draining after this read was prepared but before
+            // it was dispatched; bound its zero-wait read like the select path.
+            if let Some(reason) = self.process_refusal(target) {
+                ActionResult::failed(reason)
+            } else {
+                tokio::time::timeout(
+                    DRAIN_PROCESS_READ_GRACE,
+                    self.dispatch_process(
+                        &runtime,
+                        target,
+                        starting_background,
+                        background_start.as_ref(),
+                        call_for_dispatch,
+                        dispatch_owner.as_deref(),
+                        cursors,
+                        &environment,
+                        &selection,
+                    ),
+                )
+                .await
+                .unwrap_or_else(|_| {
+                    ActionResult::failed(
+                        "the Computer did not answer the process read before the Space drained",
+                    )
+                })
             }
         } else {
             self.dispatch_process(

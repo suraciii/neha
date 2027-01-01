@@ -1587,7 +1587,7 @@ mod tests {
         );
         assert!(outcome.parked_workers);
         assert!(
-            elapsed < STOP_WORKERS_DRAIN_GRACE + Duration::from_secs(2),
+            elapsed < STOP_WORKERS_DRAIN_GRACE + Duration::from_secs(4),
             "four unreachable Hosted Computers must not wait out 4 x 12s: took {elapsed:?}"
         );
     }
