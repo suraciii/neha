@@ -2585,9 +2585,7 @@ describe("ApprovalCard", () => {
     expect(
       view.getByText("请先在「My MacBook」开启「辅助功能权限」，开启后再继续操作桌面应用。"),
     ).toBeTruthy();
-    expect(view.container.querySelector("[data-permission]")?.textContent).toBe(
-      "辅助功能：未开启",
-    );
+    expect(view.container.querySelector("[data-permission]")?.textContent).toBe("辅助功能：未开启");
     expect(buttons(view.container).map((item) => item.textContent)).toEqual([
       "打开系统授权引导",
       "我已开启，继续",
