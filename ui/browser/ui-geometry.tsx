@@ -8,6 +8,7 @@ import { setLocale as applyLocale, loadAllCatalogs } from "@/shared/i18n";
 import { setTheme as applyTheme } from "@/shared/lib/interaction";
 import "@/shared/styles/base.css";
 import "@/app/styles.css";
+import "@/pages/chat/ui/chat/Composer.css";
 import "@/pages/settings/ui/settings/ComputersSection.css";
 
 const CARD_SCHEMA: VaultSchema = {
@@ -138,6 +139,32 @@ async function mount(): Promise<void> {
             onSource={() => {}}
             onClearFilters={() => {}}
           />
+        </section>
+
+        <section data-surface="composer-a5">
+          <form class="composer composer--a5" onSubmit={(event) => event.preventDefault()}>
+            <div class="composer__pill" data-drop="Drop files here">
+              <button
+                type="button"
+                class="composer__attach composer__tools"
+                aria-label="Composer tools"
+              />
+              <div class="composer__field">
+                <div class="composer__draft-layer">
+                  <textarea
+                    class="composer__input"
+                    name="message"
+                    rows={1}
+                    placeholder="Message"
+                    aria-label="Message"
+                  />
+                </div>
+              </div>
+              <button type="button" class="composer__stop" aria-label="Stop">
+                <span class="composer__orbit" aria-hidden="true" />
+              </button>
+            </div>
+          </form>
         </section>
       </main>
     );
