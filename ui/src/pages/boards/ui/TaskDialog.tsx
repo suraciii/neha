@@ -45,7 +45,7 @@ import {
   taskStateLabelKey,
   taskStateTone,
 } from "@/shared/lib/domain";
-import { messageFor } from "@/shared/lib/errors";
+import { localizedFailureCopy, messageFor } from "@/shared/lib/errors";
 import { plainPreview } from "@/shared/lib/format";
 import { createNowTicker, useComposerFit } from "@/shared/lib/interaction";
 import Badge from "@/shared/ui/Badge";
@@ -456,7 +456,15 @@ export default function TaskDialog(props: TaskDialogProps) {
     if (preview !== "") return preview;
     if (taskTargetKey(target) === taskTargetKey(props.target)) {
       const initial = props.initialTitle?.trim();
-      if (initial !== undefined && initial !== "") return initial;
+      if (initial !== undefined && initial !== "") {
+        const copy = localizedFailureCopy(
+          initial,
+          undefined,
+          locale(),
+          props.account.role === "owner" || props.account.role === "admin",
+        );
+        return copy === null ? initial : t(copy.key, copy.params);
+      }
     }
     return "";
   }

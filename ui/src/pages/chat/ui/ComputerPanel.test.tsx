@@ -3263,4 +3263,21 @@ describe("ComputerPanel active work summary", () => {
     fireEvent.click(within(opaque.container).getByRole("button", { name: /Running 1/ }));
     expect(onOpenActiveWork).toHaveBeenCalledTimes(1);
   });
+
+  it("localizes a recent Run's failure reason", async () => {
+    flush(() => setLocale("zh-CN"));
+    const raw = "The Model returned an empty reply.";
+    const recent = runListItem({
+      run: "r-failed-recent",
+      title: "Friday demo outline",
+      status: "failed",
+      error: raw,
+    });
+    const rendered = view({}, undefined, bot, { commands: runCommands(recent) });
+    await waitFor(() =>
+      expect(within(rendered.container).getByText("Friday demo outline")).toBeTruthy(),
+    );
+    expect(rendered.container.textContent).toContain(t("chat.failure.empty_reply"));
+    expect(rendered.container.textContent).not.toContain(raw);
+  });
 });

@@ -16,7 +16,7 @@ import { canReadRun } from "@/pages/chat/model/runAccess";
 import type { QuestionView } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { cardPlainText } from "@/shared/lib/chat";
-import { failureCodeOf, isTransientRunFailure, localizedFailureCopy } from "@/shared/lib/errors";
+import { localizedFailureCopy } from "@/shared/lib/errors";
 import { dateTimeLabel, dayLabel, escapeControls, isToday, timeOfDay } from "@/shared/lib/format";
 import {
   isContextMenuKey,
@@ -59,6 +59,13 @@ import {
   messageBubbleMenuItems,
 } from "./messageActions";
 import { messageCodeText, messageExcerpt } from "./messageText";
+import {
+  bubbleFailureCode,
+  bubbleTransientRetryEligible,
+  canRetryPreviousUserMessage,
+  failedActivityCarriesErrorFor,
+  failureOnlyMessage,
+} from "./recoveryActions";
 import type { ChatRow } from "./rows";
 import { dmTimeDivider, startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
 import SkillSaveCard from "./SkillSaveCard";
@@ -173,56 +180,39 @@ export default function MessageRow(props: {
   const runActivity = createMemo(() =>
     message.run === null ? undefined : activityIndex().get(message.run),
   );
+  const viewerIsAdmin = () =>
+    chat.workspace.account().role === "owner" || chat.workspace.account().role === "admin";
+  const failureTextIsKnown = (text: string) =>
+    localizedFailureCopy(text, undefined, locale(), viewerIsAdmin()) !== null;
   // When a failed ActivityCard for this 1:1 Run sits directly below a
   // failure-only Bot Message (final row, no kept prose, files, cards, or
   // created Bots), avoid repeating the exact same failure sentence in a gray
   // bubble directly above it. Group chats keep the bubble because non-acting
   // observers do not see the card's error details and newer messages can
   // interleave.
-  const failedActivityCarriesError = createMemo(() => {
-    if (chat.team.group() || !isBot() || message.run === null) return false;
-    if (position() !== timeline.rows().length - 1) return false;
-    if (!status.failed()) return false;
-    const activity = runActivity();
-    if (!activity?.failed || activity.error === null) return false;
-    if (message.text !== activity.error) {
-      const msgCode = failureCodeOf(undefined, message.text);
-      const actCode = failureCodeOf(activity.errorCode, activity.error);
-      if (msgCode === null || msgCode !== actCode) return false;
-    }
-    if (messageFiles(message).length > 0 || message.card || createdBots()?.length) {
-      return false;
-    }
-    return true;
-  });
+  const failedActivityCarriesError = createMemo(() =>
+    failedActivityCarriesErrorFor({
+      group: chat.team.group(),
+      message,
+      activity: runActivity(),
+      rowIndex: position(),
+      rowCount: timeline.rows().length,
+      failed: status.failed(),
+      hasFilesOrCardOrCreatedBots:
+        messageFiles(message).length > 0 || Boolean(message.card) || createdBots().length > 0,
+      loc: locale(),
+      viewerIsAdmin: viewerIsAdmin(),
+    }),
+  );
   const hasBubble = () =>
     !!message.text && !questionCard() && !skillSaveCard() && !failedActivityCarriesError();
   // A failure-only Bot Message deduplicated into its ActivityCard has text in
   // the record but no delivered bubble in this row.
   const bubbleVisible = () => !failedActivityCarriesError() && hasBubble();
-  const viewerIsAdmin = () =>
-    chat.workspace.account().role === "owner" || chat.workspace.account().role === "admin";
-  const failureTextIsKnown = (text: string) =>
-    localizedFailureCopy(text, undefined, locale(), viewerIsAdmin()) !== null;
-  const failureCode = createMemo(() => {
-    if (!isBot() || message.run === null) return null;
-    const activity = runActivity();
-    if (activity && !activity.failed) return null;
-    const activityCode =
-      activity?.failed && activity.error !== null
-        ? failureCodeOf(activity.errorCode, activity.error)
-        : null;
-    return activityCode ?? failureCodeOf(undefined, message.text);
-  });
-  const bubbleReportsFailure = createMemo(() => {
-    if (!isBot() || message.run === null) return false;
-    const activity = runActivity();
-    if (activity && !activity.failed) return false;
-    if (activity?.failed && activity.error !== null) {
-      return message.text === activity.error || failureTextIsKnown(message.text);
-    }
-    return failureTextIsKnown(message.text);
-  });
+  const failureCode = createMemo(() => bubbleFailureCode(message, runActivity()));
+  const bubbleReportsFailure = createMemo(() =>
+    failureOnlyMessage(message, runActivity(), locale(), viewerIsAdmin()),
+  );
   // Two transient failures in a row from the same Bot converge to one gentle
   // explanation and a quiet Retry instead of repeating the Continue prompt.
   const repeatedTransientFailure = createMemo(() => {
@@ -237,10 +227,10 @@ export default function MessageRow(props: {
       viewerIsAdmin(),
     );
   });
-  // A Bot Message that records a failure keeps its raw text in the
-  // record and for copying; the bubble explains it in the reader's
-  // language. A truncated reply keeps its generated prose as the
-  // Message, which reads as prose and is never replaced.
+  // A Bot Message that records a failure keeps its raw text in the record;
+  // the bubble and copy action explain it in the reader's language. A
+  // truncated reply keeps its generated prose as the Message, which reads as
+  // prose and is never replaced.
   // The Run's activity is its own memo: a tool event that changes
   // another Run leaves this one the same value, so `shownText` does
   // not recompute (and neither do its failure checks).
@@ -273,58 +263,35 @@ export default function MessageRow(props: {
   // the completed steps.
   const transientRetry = createMemo(() => {
     if (!isBot() || message.run === null) return null;
-    if (failedActivityCarriesError()) return null;
     const rows = timeline.rows();
-    const at = position();
-    if (at < 0) return null;
     const group = chat.team.group();
-    if (group) {
-      if (rows.length - 1 - at > 2) return null;
-      let latestForBot = -1;
-      for (let index = rows.length - 1; index >= 0; index -= 1) {
-        const author = rows[index]?.message.author;
-        if (author?.kind === "bot" && author.id === message.author.id) {
-          latestForBot = index;
-          break;
-        }
-      }
-      if (latestForBot !== at) return null;
-    } else if (at !== rows.length - 1) {
-      return null;
-    }
     if (
-      unavailable() ||
-      chat.session.submitting() ||
-      chat.session.busy() ||
-      chat.chrome.retiring() ||
-      retryingRun()
+      !bubbleTransientRetryEligible({
+        message,
+        activity: runActivity(),
+        rows,
+        rowIndex: position(),
+        group,
+        account: chat.workspace.account(),
+        unavailable: unavailable(),
+        submitting: chat.session.submitting(),
+        busy: chat.session.busy(),
+        retiring: chat.chrome.retiring() === true,
+        retrying: retryingRun(),
+        waiting:
+          status.waitingForAnswer() ||
+          status.questionWaiting() ||
+          status.approvalWaiting() ||
+          status.credentialWaiting() ||
+          status.controlRequest() !== null ||
+          status.queueLabel() !== null,
+        anyActivityNotFailed: activities().some((entry) => !entry.failed),
+        failedActivityCarriesError: failedActivityCarriesError(),
+      })
     ) {
       return null;
     }
-    if (
-      status.waitingForAnswer() ||
-      status.questionWaiting() ||
-      status.approvalWaiting() ||
-      status.credentialWaiting() ||
-      status.controlRequest() !== null ||
-      status.queueLabel() !== null
-    ) {
-      return null;
-    }
-    if (activities().some((entry) => !entry.failed)) return null;
-    if (group) {
-      if (group.archived === true || !canPostGroup(group, chat.workspace.account())) {
-        return null;
-      }
-      const botInGroup = group.members.some(
-        (entry) => entry.member.kind === "bot" && entry.member.id === message.author.id,
-      );
-      if (!botInGroup) return null;
-    }
-    const activity = runActivity();
-    if (activity && !activity.failed) return null;
     const code = failureCode();
-    if (!isTransientRunFailure(code)) return null;
     const threadTarget = !props.view.thread
       ? (message.thread_id ?? message.reply_to ?? message.id)
       : undefined;
@@ -338,18 +305,15 @@ export default function MessageRow(props: {
           }
         : undefined;
     const prev = previous();
-    const canRetryPrev =
-      message.automation == null &&
-      !(chat.team.group() && !props.view.thread) &&
-      prev !== undefined &&
-      (message.reply_to == null || message.reply_to === prev.id) &&
-      ((prev.runs?.length ?? 0) === 0 || (prev.runs ?? []).includes(message.run)) &&
-      prev.author.kind === "user" &&
-      prev.author.id === chat.workspace.account().id &&
-      prev.text.trim().length > 0 &&
-      messageFiles(prev).length === 0;
+    const canRetryPrev = canRetryPreviousUserMessage({
+      message,
+      previous: prev,
+      accountId: chat.workspace.account().id,
+      group: Boolean(group),
+      thread: props.view.thread !== undefined,
+    });
     if (repeatedTransientFailure()) {
-      if (canRetryPrev) {
+      if (canRetryPrev && prev !== undefined) {
         return {
           mode: "retry" as const,
           label: t("chat.failure.retry"),
@@ -377,18 +341,18 @@ export default function MessageRow(props: {
       };
     }
     const hasPriorWork =
-      (activity?.actions.length ?? 0) > 0 || (message.run_summary?.action_count ?? 0) > 0;
+      (runActivity()?.actions.length ?? 0) > 0 || (message.run_summary?.action_count ?? 0) > 0;
     if (code === "truncated" || hasPriorWork) {
       const prompt = t("chat.failure.continuePrompt");
       const botName = identity.authorName(message);
       return {
         mode: "continue" as const,
-        label: t("chat.failure.continue"),
+        label: code === "empty_reply" ? t("chat.failure.retry") : t("chat.failure.continue"),
         text: chat.team.group() ? `@${botName} ${prompt}` : prompt,
         route: groupRoute(true),
       };
     }
-    if (canRetryPrev) {
+    if (canRetryPrev && prev !== undefined) {
       return {
         mode: "retry" as const,
         label: t("chat.failure.retry"),
@@ -400,7 +364,7 @@ export default function MessageRow(props: {
     const botName = identity.authorName(message);
     return {
       mode: "continue" as const,
-      label: t("chat.failure.continue"),
+      label: code === "empty_reply" ? t("chat.failure.retry") : t("chat.failure.continue"),
       text: chat.team.group() ? `@${botName} ${prompt}` : prompt,
       route: groupRoute(true),
     };
@@ -461,11 +425,7 @@ export default function MessageRow(props: {
     {
       get text() {
         if (isBot()) {
-          return hasBubble()
-            ? shownText() !== message.text
-              ? shownText()
-              : message.text
-            : cardPlainText(message.card);
+          return hasBubble() ? shownText() : cardPlainText(message.card);
         }
         if (!hasBubble()) return undefined;
         const parsed = screenContext();

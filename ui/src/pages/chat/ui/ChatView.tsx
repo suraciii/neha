@@ -1884,7 +1884,13 @@ export default function ChatView(props: ChatViewProps) {
                   const only = single();
                   if (only) {
                     const raw = only.root_preview || only.latest_preview;
-                    const copy = localizedFailureCopy(raw, undefined, locale());
+                    const account = ports.workspace.account();
+                    const copy = localizedFailureCopy(
+                      raw,
+                      undefined,
+                      locale(),
+                      account.role === "owner" || account.role === "admin",
+                    );
                     const preview = plainPreview(copy === null ? raw : t(copy.key, copy.params));
                     return t("group.threads.offscreen.one", { preview });
                   }

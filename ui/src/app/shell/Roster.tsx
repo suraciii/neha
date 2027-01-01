@@ -569,7 +569,13 @@ export default function Roster(props: RosterPorts) {
     const recorded = props.data.previews()[chat.id];
     if (recorded && "text" in recorded) {
       if (recorded.text) {
-        const copy = localizedFailureCopy(recorded.text, undefined, locale());
+        const account = props.chrome.account();
+        const copy = localizedFailureCopy(
+          recorded.text,
+          undefined,
+          locale(),
+          account.role === "owner" || account.role === "admin",
+        );
         return plainPreview(copy === null ? recorded.text : t(copy.key, copy.params));
       }
       if (recorded.card) return t("roster.app");

@@ -36,6 +36,7 @@ import {
 } from "@/shared/lib/computers";
 import {
   failedActionComputer,
+  failureCodeOf,
   failureLooksLikeModel,
   failureLooksLikeOfflineComputer,
   failureLooksLikeQueueExhausted,
@@ -116,6 +117,9 @@ export interface ActivityCardProps {
   // A failed Run in a writable Conversation offers a quick "Continue" shortcut
   // that sends a normal follow-up message to resume from prior work.
   onContinue?: () => unknown;
+  // Overrides the failure-class default label when the caller's action is a
+  // Retry of the preceding User message rather than a Continue prompt.
+  continueLabel?: string;
   continueDisabled?: boolean;
   // The Computers the Chat knows, so an action on another machine names it.
   computers?: Computer[];
@@ -713,6 +717,15 @@ export default function ActivityCard(props: ActivityCardProps) {
   // Only a failure that names the Model or Provider layer sends the reader to
   // Settings → Models; a failed tool has its own explanation here.
   const needsModelsSettings = () => failureLooksLikeModel(failure());
+  const continueLabel = () => {
+    if (props.continueLabel !== undefined) return props.continueLabel;
+    if (props.repeatedFailure === true) return t("chat.failure.retry");
+    const code = failureCodeOf(props.activity.errorCode, failure());
+    if (code === "empty_reply") return t("chat.failure.retry");
+    if (code === "truncated") return t("chat.failure.continue");
+    if (code === "interrupted") return t("chat.failure.interrupted.continue");
+    return t("chat.activity.continue");
+  };
 
   // The Run is still working: a normal completion or a stop ends the live
   // state, and the panel then freezes what the record holds.
@@ -1487,9 +1500,7 @@ export default function ActivityCard(props: ActivityCardProps) {
               disabled={continuing() || props.continueDisabled === true}
               onClick={handleContinue}
             >
-              {props.repeatedFailure === true
-                ? t("chat.failure.retry")
-                : t("chat.activity.continue")}
+              {continueLabel()}
             </Button>
           </Show>
           <Show when={props.failed && needsModelsSettings() && props.onOpenSettingsModels}>

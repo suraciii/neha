@@ -268,10 +268,33 @@ describe("localizedFailureCopy", () => {
     expect(localizedFailureCopy(credit, undefined, "zh-CN", true)).toEqual({
       key: "chat.failure.quota.deployment_credit_admin",
     });
+    // Fixed Computer sentences outrank a coded failure, and quota details
+    // outrank the generic code; surrounding whitespace never changes either.
+    expect(
+      localizedFailureCopy(
+        "  I could not answer: the Hosted Computer is busy and could not start right now  ",
+        "truncated",
+        "zh-CN",
+      ),
+    ).toEqual({ key: "chat.activity.queueExhausted" });
+    expect(
+      localizedFailureCopy(
+        "  the Computer did not come online in time  ",
+        "provider_unavailable",
+        "zh-CN",
+      ),
+    ).toEqual({ key: "chat.activity.wakeTimeout" });
+    expect(localizedFailureCopy(`  ${credit}  `, "quota_exceeded", "zh-CN", true)).toEqual({
+      key: "chat.failure.quota.deployment_credit_admin",
+    });
 
     const wallClock =
       "I stopped this run at its next safe point because it reached its wall-clock limit: 3731.533s elapsed (limit: 3600s).";
     expect(localizedFailureCopy(wallClock, undefined, "zh-CN")).toEqual({
+      key: "chat.failure.budget_exceeded.wall_clock",
+      params: { limit: "1 小时" },
+    });
+    expect(localizedFailureCopy(`  ${wallClock}  `, "budget_exceeded", "zh-CN")).toEqual({
       key: "chat.failure.budget_exceeded.wall_clock",
       params: { limit: "1 小时" },
     });

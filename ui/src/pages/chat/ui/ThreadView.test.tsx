@@ -1438,6 +1438,30 @@ describe("ThreadView message bubble menu", () => {
     expect(articleEvent.defaultPrevented).toBe(false);
     expect(document.querySelector("[data-message-menu]")).toBeNull();
   });
+
+  it("does not persist a failure sentence as an explicit Task title when tracking a Thread", async () => {
+    const failureRoot: Message = {
+      ...root,
+      text: "I could not answer: the Provider cut the reply at its output limit",
+    };
+    const view = threadView({ messages: [failureRoot, reply] });
+    const rootBubble = await waitFor(() => view.getByText(failureRoot.text));
+    rightClick(rootBubble);
+    await waitFor(() => expect(document.querySelector('[data-message-menu="t1"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[data-message-menu-action="promote"]')!,
+      ),
+    );
+    await waitFor(() =>
+      expect(view.command).toHaveBeenCalledWith(
+        "task_promote",
+        expect.objectContaining({ message: "t1", state: "in_progress" }),
+      ),
+    );
+    const promote = view.command.mock.calls.find(([name]) => name === "task_promote");
+    expect(promote?.[1]).not.toHaveProperty("title");
+  });
 });
 
 describe("ThreadView active Run attribution via GroupRunSummary.thread_id", () => {
@@ -2717,6 +2741,42 @@ describe("ThreadView phone layout", () => {
     );
     expect(desktop.container.textContent).not.toContain("The Model returned an empty reply.");
     desktop.unmount();
+
+    const fallback = threadView({ messages: [failureRoot, reply], summaries: [] });
+    await waitFor(() =>
+      expect(fallback.container.querySelector("h2")?.textContent).toContain(
+        t("chat.failure.truncated"),
+      ),
+    );
+    expect(fallback.container.querySelector("h2")?.textContent).not.toContain("Provider cut");
+    fallback.unmount();
+
+    const quotaRaw =
+      "I could not answer: your monthly Space Model spending limit is reached ($1.00 / $2.00, resets 2026-12-01); ask a Space Admin to adjust your limit or switch a private Bot to a Personal Model";
+    const quotaSummary = summary("t1");
+    quotaSummary.thread.preview = quotaRaw;
+    const owner = threadView({
+      messages: [root, reply],
+      summaries: [quotaSummary],
+      account: { ...account, role: "owner", is_admin: true },
+    });
+    await waitFor(() =>
+      expect(owner.container.querySelector("h2")?.textContent).toBe(
+        t("chat.failure.quota.member_limit_admin"),
+      ),
+    );
+    owner.unmount();
+    const member = threadView({
+      messages: [root, reply],
+      summaries: [quotaSummary],
+      account: { ...account, role: "member", is_admin: false },
+    });
+    await waitFor(() =>
+      expect(member.container.querySelector("h2")?.textContent).toBe(
+        t("chat.failure.quota.member_limit"),
+      ),
+    );
+    member.unmount();
 
     const normal = threadView({ messages: [root, reply] });
     await waitFor(() =>

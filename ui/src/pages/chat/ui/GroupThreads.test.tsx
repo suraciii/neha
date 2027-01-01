@@ -1035,4 +1035,18 @@ describe("Group Thread directory", () => {
     const normalRow = rows.find((row) => row.dataset.threadId === "t-normal")!;
     expect(normalRow.textContent).toContain("Normal latest reply");
   });
+
+  it("localizes a failure sentence carried as a waiting prompt", () => {
+    setLocale("zh-CN");
+    viewport.restore();
+    viewport = stubMatchMedia({ width: 1024 });
+    const raw = "I could not answer: the Provider cut the reply at its output limit";
+    const view = directory({
+      threads: [summary("t-wait", "Waiting root", "u1", "waiting")],
+      waitingByThread: new Map([["t-wait", { prompt: raw, bot: "b1", kind: "approval" as const }]]),
+    });
+    const row = rowButtons(view).find((entry) => entry.dataset.threadId === "t-wait")!;
+    expect(row.textContent).toContain(t("chat.failure.truncated"));
+    expect(row.textContent).not.toContain("Provider cut");
+  });
 });

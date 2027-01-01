@@ -38,7 +38,7 @@ import {
   type MessageDocumentGroup,
 } from "@/shared/lib/chat";
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
-import { localizedFailureCopy } from "@/shared/lib/errors";
+import { isTransientRunFailure, localizedFailureCopy } from "@/shared/lib/errors";
 import {
   type AudioPlaybackController,
   attachLongPress,
@@ -100,6 +100,13 @@ import type { GroupAvatar } from "./GroupThreadRootBar";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import QuoteSelection from "./QuoteSelection";
+import {
+  activityFailureCode,
+  bubbleFailureCode,
+  bubbleTransientRetryEligible,
+  canRetryPreviousUserMessage,
+  failedActivityCarriesErrorFor,
+} from "./recoveryActions";
 import { type ChatRow, startsTimeGroup } from "./rows";
 import type { ChatStatusView } from "./status";
 import {
@@ -1621,10 +1628,40 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       }
       return null;
     };
+    const accountOf = () => chat.workspace.account();
+    const viewerIsAdmin = () => {
+      const account = accountOf();
+      return account.role === "owner" || account.role === "admin";
+    };
+    const createdBotsFor = (message: Message) =>
+      message.author.kind === "bot" && chat.team.onCreatedBot
+        ? (message.run_summary?.created_bots ?? []).some(
+            (result) => props.identity.botOf(result.bot) !== undefined,
+          )
+        : false;
+    const replyCarriesError = (reply: { message: Message; index: number }) =>
+      failedActivityCarriesErrorFor({
+        group: chat.team.group(),
+        message: reply.message,
+        activity: activityIndex().get(run()),
+        rowIndex: reply.index,
+        rowCount: props.timeline.rows().length,
+        failed: props.status.failed(),
+        hasFilesOrCardOrCreatedBots:
+          messageFiles(reply.message).length > 0 ||
+          Boolean(reply.message.card) ||
+          createdBotsFor(reply.message),
+        loc: locale(),
+        viewerIsAdmin: viewerIsAdmin(),
+      });
+    const replyCode = () => {
+      const reply = runReply(run());
+      if (reply === null) return activityFailureCode(activityIndex().get(run()));
+      return bubbleFailureCode(reply.message, activityIndex().get(run()));
+    };
     const repeatedFailure = () => {
       const reply = runReply(run());
       if (reply === null) return false;
-      const account = chat.workspace.account();
       return repeatedTransientFailureAt(
         reply.message,
         activityIndex().get(run()),
@@ -1632,8 +1669,123 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         reply.index,
         activityIndex(),
         locale(),
-        account.role === "owner" || account.role === "admin",
+        viewerIsAdmin(),
       );
+    };
+    const hasPriorWork = () => {
+      const reply = runReply(run());
+      return (
+        (activity()?.actions.length ?? 0) > 0 || (reply?.message.run_summary?.action_count ?? 0) > 0
+      );
+    };
+    const previousVisibleMessage = (messageId: string) => {
+      const rows = visibleRows();
+      const at = rows.findIndex((row) => row.message.id === messageId);
+      return at > 0 ? rows[at - 1]?.message : undefined;
+    };
+    const retryPreviousMessage = () => {
+      const reply = runReply(run());
+      if (reply === null) return undefined;
+      const previous = previousVisibleMessage(reply.message.id);
+      const account = accountOf();
+      if (
+        !canRetryPreviousUserMessage({
+          message: reply.message,
+          previous,
+          accountId: account.id,
+          group: Boolean(chat.team.group()),
+          thread: props.view.thread !== undefined,
+        })
+      ) {
+        return undefined;
+      }
+      const code = bubbleFailureCode(reply.message, activityIndex().get(run()));
+      const retryable =
+        repeatedFailure() ||
+        (!hasPriorWork() &&
+          isTransientRunFailure(code) &&
+          code !== "truncated" &&
+          code !== "interrupted");
+      return retryable ? previous : undefined;
+    };
+    const bubbleOffersRecovery = () => {
+      const reply = runReply(run());
+      if (reply === null) return false;
+      const activity = activityIndex().get(run());
+      return bubbleTransientRetryEligible({
+        message: reply.message,
+        activity,
+        rows: props.timeline.rows(),
+        rowIndex: reply.index,
+        group: chat.team.group(),
+        account: accountOf(),
+        unavailable: unavailable(),
+        submitting: chat.session.submitting(),
+        busy: chat.session.busy(),
+        retiring: chat.chrome.retiring() === true,
+        retrying: false,
+        waiting:
+          props.status.waitingForAnswer() ||
+          props.status.questionWaiting() ||
+          props.status.approvalWaiting() ||
+          props.status.credentialWaiting() ||
+          props.status.controlRequest() !== null ||
+          props.status.queueLabel() !== null,
+        anyActivityNotFailed: activities().some((entry) => !entry.failed),
+        failedActivityCarriesError: replyCarriesError(reply),
+      });
+    };
+    const continueAction = () => {
+      if (bubbleOffersRecovery()) return undefined;
+      if (
+        !chat.chrome.retiring() &&
+        !chat.team.group() &&
+        !unavailable() &&
+        chat.team.bot() &&
+        !props.status.questionWaiting() &&
+        (props.view.modelReadiness === undefined || props.view.modelReadiness === "ready")
+      ) {
+        return () => {
+          const code = replyCode();
+          if (code === "truncated" && !repeatedFailure()) {
+            return props.actions.onSend(t("chat.failure.continuePrompt"), []);
+          }
+          if (code === "interrupted" && !repeatedFailure()) {
+            return props.actions.onSend(t("chat.failure.interrupted.continuePrompt"), []);
+          }
+          const retry = retryPreviousMessage();
+          if (retry !== undefined) return props.actions.onSend(retry.text, []);
+          return props.actions.onSend(t("chat.activity.continuePrompt"), []);
+        };
+      }
+      if (
+        !chat.chrome.retiring() &&
+        chat.team.group() &&
+        !props.actions.onOpenThread &&
+        canPostGroup(chat.team.group(), chat.workspace.account()) &&
+        !props.status.questionWaiting() &&
+        bot()
+      ) {
+        return () => {
+          const target = bot();
+          if (!target) return;
+          const code = replyCode();
+          const prompt =
+            code === "truncated" && !repeatedFailure()
+              ? t("chat.failure.continuePrompt")
+              : code === "interrupted" && !repeatedFailure()
+                ? t("chat.failure.interrupted.continuePrompt")
+                : t("chat.activity.continuePrompt");
+          return props.actions.onSend(`@${target.name} ${prompt}`, [], {
+            mentions: [target.id],
+          });
+        };
+      }
+      return undefined;
+    };
+    const continueLabel = () => {
+      if (chat.team.group() || bubbleOffersRecovery()) return undefined;
+      return retryPreviousMessage() !== undefined ? t("chat.failure.retry") : undefined;
     };
     return (
       <ActivityCard
@@ -1667,9 +1819,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         botName={bot()?.name ?? props.status.botName()}
         botPicture={bot()?.picture ?? chat.team.bot()?.picture}
         files={chat.session.files()}
-        viewerIsAdmin={
-          chat.workspace.account().role === "owner" || chat.workspace.account().role === "admin"
-        }
+        viewerIsAdmin={viewerIsAdmin()}
         billingSupportUrl={props.view.billingSupportUrl}
         failed={!stopped && props.status.failed()}
         stopped={stopped}
@@ -1684,34 +1834,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             ? () => chat.actions.onOpenModelsSettings?.(bot()?.model ?? "__default__")
             : undefined
         }
-        onContinue={
-          !chat.chrome.retiring() &&
-          !chat.team.group() &&
-          !unavailable() &&
-          chat.team.bot() &&
-          !props.status.questionWaiting() &&
-          (props.view.modelReadiness === undefined || props.view.modelReadiness === "ready")
-            ? () => props.actions.onSend(t("chat.activity.continuePrompt"), [])
-            : !chat.chrome.retiring() &&
-                chat.team.group() &&
-                props.view.thread === undefined &&
-                !props.actions.onOpenThread &&
-                canPostGroup(chat.team.group(), chat.workspace.account()) &&
-                !props.status.questionWaiting() &&
-                bot()
-              ? () => {
-                  const target = bot();
-                  if (!target) return;
-                  return props.actions.onSend(
-                    `@${target.name} ${t("chat.activity.continuePrompt")}`,
-                    [],
-                    {
-                      mentions: [target.id],
-                    },
-                  );
-                }
-              : undefined
-        }
+        onContinue={continueAction()}
+        continueLabel={continueLabel()}
         continueDisabled={chat.session.submitting()}
         onOpenRun={
           canReadRun(chat.session.messages(), chat.workspace.account().id, run())

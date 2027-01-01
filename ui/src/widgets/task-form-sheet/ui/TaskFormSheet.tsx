@@ -82,11 +82,6 @@ interface TaskFormSheetProps {
   onSaved: (result: TaskFormResult) => void;
 }
 
-function cleanSuggestedTitle(message: Message | undefined): string {
-  if (!message) return "";
-  return cleanTaskTitleText(message.text);
-}
-
 function initialTaskText(message: Message | undefined): string {
   if (!message) return "";
   const trimmed = message.text.trim();
@@ -113,15 +108,22 @@ function rootMessageFileIds(message: Message | undefined): string[] {
 // Promotion never writes the root text: the command names the existing Message
 // and carries its optional fields in the same atomic create.
 export default function TaskFormSheet(props: TaskFormSheetProps) {
+  const viewerIsAdmin = () => props.account?.role === "owner" || props.account?.role === "admin";
+  const localizedFailureText = (raw: string) => {
+    const copy = localizedFailureCopy(raw, undefined, locale(), viewerIsAdmin());
+    return copy === null ? raw : t(copy.key, copy.params);
+  };
+  const suggestedTitle = () => {
+    const message = props.rootMessage;
+    return message ? cleanTaskTitleText(localizedFailureText(message.text)) : "";
+  };
   // Callers pass an immutable open-sheet snapshot for `task` / `rootMessage`,
   // so writable derived signals initialize cleanly without clobbering edits.
   const [text, setText] = createSignal(() =>
-    props.mode === "create" ? initialTaskText(props.rootMessage) : "",
+    props.mode === "create" ? localizedFailureText(initialTaskText(props.rootMessage)) : "",
   );
   const [shortTitle, setShortTitle] = createSignal(() =>
-    props.mode === "edit"
-      ? (props.task?.title ?? "")
-      : (props.task?.title ?? cleanSuggestedTitle(props.rootMessage)),
+    props.mode === "edit" ? (props.task?.title ?? "") : (props.task?.title ?? suggestedTitle()),
   );
   const [initialState, setInitialState] = createSignal<"draft" | "ready">(
     () => props.defaultState ?? "ready",
@@ -332,9 +334,7 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
   }
   const rootText = () => {
     if (props.task) return titleOf(props.task, props.titles);
-    const raw = props.rootMessage?.text ?? "";
-    const copy = localizedFailureCopy(raw, undefined, locale());
-    return copy === null ? raw : t(copy.key, copy.params);
+    return localizedFailureText(props.rootMessage?.text ?? "");
   };
   const title = () =>
     props.mode === "create"

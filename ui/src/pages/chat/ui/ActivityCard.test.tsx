@@ -165,6 +165,7 @@ interface RenderOptions {
   onOpenPlan?: (run: string, trigger: HTMLElement) => void;
   onOpenSettingsModels?: () => void;
   onContinue?: () => unknown;
+  continueLabel?: string;
   continueDisabled?: boolean;
   files?: Record<string, FileSummary>;
   computers?: Computer[];
@@ -207,6 +208,7 @@ function renderCard(activityValue: RunActivity, options: RenderOptions = {}) {
       onOpenPlan={options.onOpenPlan}
       onOpenSettingsModels={options.onOpenSettingsModels}
       onContinue={options.onContinue}
+      continueLabel={options.continueLabel}
       continueDisabled={options.continueDisabled}
       computers={options.computers}
       computerNames={options.computerNames}
@@ -2732,6 +2734,23 @@ describe("ActivityCard failure codes", () => {
     flush(() => fireEvent.click(retry));
     expect(onContinue).toHaveBeenCalledTimes(1);
     expect(view.queryByRole("button", { name: t("chat.activity.continue") })).toBeNull();
+  });
+
+  it("labels the default recovery action by failure class", () => {
+    useLocale("zh-CN");
+    const empty = renderCard(
+      activity({ error: "The Model returned an empty reply.", errorCode: "empty_reply" }),
+      { failed: true, expanded: true, onContinue: vi.fn() },
+    );
+    expect(empty.view.getByRole("button", { name: t("chat.failure.retry") })).toBeTruthy();
+    expect(empty.view.queryByRole("button", { name: t("chat.activity.continue") })).toBeNull();
+    empty.view.unmount();
+
+    const custom = renderCard(
+      activity({ error: "The Model returned an empty reply.", errorCode: "empty_reply" }),
+      { failed: true, expanded: true, onContinue: vi.fn(), continueLabel: "Retry now" },
+    );
+    expect(custom.view.getByRole("button", { name: "Retry now" })).toBeTruthy();
   });
 
   it("explains exhausted Deployment credit to an Owner without sending them to a Space Admin", () => {

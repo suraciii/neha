@@ -240,6 +240,14 @@ export default function ThreadView(props: ThreadViewProps) {
   const summary = createMemo(() =>
     props.summaries.find((known) => known.thread.id === props.thread),
   );
+  const viewerIsAdmin = () => {
+    const account = view.workspace.account();
+    return account.role === "owner" || account.role === "admin";
+  };
+  const localizedPreview = (raw: string) => {
+    const copy = localizedFailureCopy(raw, undefined, locale(), viewerIsAdmin());
+    return copy === null ? raw : t(copy.key, copy.params);
+  };
   const connectionUncertain = () => view.session.connectionUncertain?.() === true;
   const threadStatus = (): ChatStatus => {
     const recorded = summary()?.status ?? "idle";
@@ -415,17 +423,22 @@ export default function ThreadView(props: ThreadViewProps) {
       const root =
         messages().find((message) => message.id === props.thread) ??
         view.session.messages().find((message) => message.id === props.thread);
+      const rawTitle = root !== undefined ? root.text : (summary()?.thread.preview ?? "");
       const inferred =
         root !== undefined
           ? inferThreadTaskTitle(root, messages(), t("task.fromAttachment"))
-          : cleanTaskTitleText(summary()?.thread.preview ?? "") ||
+          : cleanTaskTitleText(rawTitle) ||
             inferThreadTaskTitle(undefined, messages(), t("task.fromAttachment"));
+      const persistTitle =
+        localizedFailureCopy(rawTitle, undefined, locale(), viewerIsAdmin()) !== null
+          ? ""
+          : inferred;
       const groupBots = assignableBots(props.group, view.team.bots() ?? []);
       const soleAssignee = groupBots.length === 1 ? (groupBots[0]?.id ?? null) : null;
       await view.workspace.commands.command("task_promote", {
         message: props.thread,
         state: "in_progress",
-        ...(inferred !== "" ? { title: inferred } : {}),
+        ...(persistTitle !== "" ? { title: persistTitle } : {}),
         assignee: soleAssignee,
         tags: [],
         needs: [],
@@ -563,14 +576,14 @@ export default function ThreadView(props: ThreadViewProps) {
     if (explicit) return explicit;
     const preview = summary()?.thread.preview?.trim();
     if (preview) {
-      const copy = localizedFailureCopy(preview, undefined, locale());
-      const cleaned = stripLeadingMentions(copy === null ? preview : t(copy.key, copy.params));
+      const cleaned = stripLeadingMentions(localizedPreview(preview));
       if (cleaned !== "") return cleaned;
     }
     const root = messages().find((message) => message.id === props.thread);
     const inferred = inferThreadTaskTitle(root, messages());
-    if (inferred !== "") return inferred;
-    const rootLine = root ? root.text.split("\n")[0]?.trim() || cardSummary(root.card) : "";
+    if (inferred !== "") return localizedPreview(inferred);
+    const rawRootLine = root ? (root.text.split("\n")[0]?.trim() ?? "") : "";
+    const rootLine = root ? localizedPreview(rawRootLine) || cardSummary(root.card) : "";
     const cleanedRoot = stripLeadingMentions(rootLine);
     return cleanedRoot || rootLine || t("group.threads.label");
   };
@@ -1001,8 +1014,7 @@ export default function ThreadView(props: ThreadViewProps) {
   };
   const rootPreview = () => {
     const raw = threadRootMessage()?.text ?? "";
-    const copy = localizedFailureCopy(raw, undefined, locale());
-    return plainPreview(copy === null ? raw : t(copy.key, copy.params));
+    return plainPreview(localizedPreview(raw));
   };
   const rootMentionBots = (root: Message) =>
     (root.mentions ?? []).flatMap((id) => {

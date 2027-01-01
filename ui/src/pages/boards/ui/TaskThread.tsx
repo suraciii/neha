@@ -36,7 +36,7 @@ import type {
 } from "@/shared/api";
 import { unpackMessagePage } from "@/shared/api";
 import { localSpacePage, localComputerId as readLocalComputerId } from "@/shared/desktop";
-import { type MessageKey, t } from "@/shared/i18n";
+import { locale, type MessageKey, t } from "@/shared/i18n";
 import {
   approvalIntent,
   isAudienceApproval,
@@ -56,13 +56,7 @@ import {
   queueHintKind,
 } from "@/shared/lib/computers";
 import { type TaskSourceKind, taskDisplayTitle, taskExecutor } from "@/shared/lib/domain";
-import {
-  failureLooksLikeLostComputer,
-  failureLooksLikeQueueExhausted,
-  failureLooksLikeWakeTimeout,
-  isAccessLost,
-  messageFor,
-} from "@/shared/lib/errors";
+import { isAccessLost, localizedFailureCopy, messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { createCopyFeedback, createNarrowViewport } from "@/shared/lib/interaction";
 import type { ActionTarget } from "@/shared/lib/navigation";
@@ -342,14 +336,16 @@ export default function TaskThread(props: TaskThreadProps) {
     const bot = taskBot();
     if (bot !== undefined) props.onOpenBotComputerSettings?.(bot.id);
   };
-  // A failed Bot Message keeps the record's English sentence for copying; the
-  // thread explains a queue-exhausted failure in the reader's language.
+  // A failed Bot Message is shown and copied in the reader's language.
   const shownMessageText = (message: Message): string => {
     if (message.author.kind !== "bot") return message.text;
-    if (failureLooksLikeQueueExhausted(message.text)) return t("chat.activity.queueExhausted");
-    if (failureLooksLikeWakeTimeout(message.text)) return t("chat.activity.wakeTimeout");
-    if (failureLooksLikeLostComputer(message.text)) return t("chat.activity.lostComputer");
-    return message.text;
+    const copy = localizedFailureCopy(
+      message.text,
+      undefined,
+      locale(),
+      props.account.role === "owner" || props.account.role === "admin",
+    );
+    return copy === null ? message.text : t(copy.key, copy.params);
   };
 
   function commandError(reason: unknown): string {
@@ -1822,7 +1818,7 @@ export default function TaskThread(props: TaskThreadProps) {
                           <span class="task-dialog__time">{dateTimeLabel(message.at)}</span>
                           <Show when={message.text.trim() !== ""}>
                             <TaskMessageCopy
-                              text={message.text}
+                              text={shownMessageText(message)}
                               markdown={message.author.kind === "bot"}
                             />
                           </Show>

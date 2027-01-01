@@ -1,9 +1,19 @@
 import type { Message, RunActivity } from "@/shared/api";
-import { failureCodeOf, isTransientRunFailure, localizedFailureCopy } from "@/shared/lib/errors";
+import { isTransientRunFailure } from "@/shared/lib/errors";
+import { bubbleFailureCode, failureOnlyMessage } from "./recoveryActions";
 import type { ChatRow } from "./rows";
 
-function failureTextIsKnown(text: string, loc: string, viewerIsAdmin: boolean): boolean {
-  return localizedFailureCopy(text, undefined, loc, viewerIsAdmin) !== null;
+function convergenceTransient(
+  message: Message,
+  activity: RunActivity | undefined,
+  loc: string,
+  viewerIsAdmin: boolean,
+): boolean {
+  if (!failureOnlyMessage(message, activity, loc, viewerIsAdmin)) return false;
+  const code = bubbleFailureCode(message, activity);
+  // An interrupted Run warns that the service restarted with an unconfirmed
+  // action result; repeated-failure convergence must not hide that warning.
+  return isTransientRunFailure(code) && code !== "interrupted";
 }
 
 function isFailureOnlyTransient(
@@ -13,19 +23,7 @@ function isFailureOnlyTransient(
   viewerIsAdmin: boolean,
 ): boolean {
   if (candidate.author.kind !== "bot" || candidate.run === null) return false;
-  const activity = activityIndex.get(candidate.run);
-  if (activity && !activity.failed) return false;
-  const failureOnly =
-    activity?.failed && activity.error !== null
-      ? candidate.text === activity.error || failureTextIsKnown(candidate.text, loc, viewerIsAdmin)
-      : failureTextIsKnown(candidate.text, loc, viewerIsAdmin);
-  if (!failureOnly) return false;
-  const code =
-    activity?.failed && activity.error !== null
-      ? (failureCodeOf(activity.errorCode, activity.error) ??
-        failureCodeOf(undefined, candidate.text))
-      : failureCodeOf(undefined, candidate.text);
-  return isTransientRunFailure(code);
+  return convergenceTransient(candidate, activityIndex.get(candidate.run), loc, viewerIsAdmin);
 }
 
 /**
@@ -45,18 +43,7 @@ export function repeatedTransientFailureAt(
 ): boolean {
   if (message.author.kind !== "bot" || message.run === null) return false;
   if (index < 0) return false;
-  if (activity && !activity.failed) return false;
-  const failureOnly =
-    activity?.failed && activity.error !== null
-      ? message.text === activity.error || failureTextIsKnown(message.text, loc, viewerIsAdmin)
-      : failureTextIsKnown(message.text, loc, viewerIsAdmin);
-  if (!failureOnly) return false;
-  const code =
-    activity?.failed && activity.error !== null
-      ? (failureCodeOf(activity.errorCode, activity.error) ??
-        failureCodeOf(undefined, message.text))
-      : failureCodeOf(undefined, message.text);
-  if (!isTransientRunFailure(code)) return false;
+  if (!convergenceTransient(message, activity, loc, viewerIsAdmin)) return false;
   for (let at = index - 1; at >= 0; at -= 1) {
     const candidate = rows[at]?.message;
     if (candidate === undefined) continue;

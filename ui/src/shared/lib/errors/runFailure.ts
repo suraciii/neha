@@ -628,23 +628,24 @@ export function localizedFailureCopy(
   loc: string,
   viewerIsAdmin = false,
 ): LocalizedFailureCopy | null {
-  if (failureLooksLikeQueueExhausted(failure)) {
+  const trimmed = failure?.trim() ?? null;
+  if (failureLooksLikeQueueExhausted(trimmed)) {
     return { key: "chat.activity.queueExhausted" };
   }
-  if (failureLooksLikeWakeTimeout(failure)) {
+  if (failureLooksLikeWakeTimeout(trimmed)) {
     return { key: "chat.activity.wakeTimeout" };
   }
-  if (failureLooksLikeLostComputer(failure)) {
+  if (failureLooksLikeLostComputer(trimmed)) {
     return { key: "chat.activity.lostComputer" };
   }
-  const quota = quotaFailureOf(errorCode, failure);
+  const quota = quotaFailureOf(errorCode, trimmed);
   if (quota !== null) {
     return { key: quotaFailureKey(quota, viewerIsAdmin) };
   }
-  const code = failureCodeOf(errorCode, failure);
+  const code = failureCodeOf(errorCode, trimmed);
   if (code === null) return null;
   if (code === "budget_exceeded") {
-    return budgetFailureCopy(failure, loc);
+    return budgetFailureCopy(trimmed, loc);
   }
   return { key: failureKey(code) };
 }

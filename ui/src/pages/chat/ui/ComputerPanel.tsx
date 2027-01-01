@@ -37,7 +37,7 @@ import {
   sessionsOf,
   watchProcessChanges,
 } from "@/shared/lib/computers";
-import { budgetFailureCopy, failureCodeOf, failureKey } from "@/shared/lib/errors";
+import { budgetFailureCopy, localizedFailureCopy } from "@/shared/lib/errors";
 import {
   cleanWorkTitle,
   dateTimeLabel,
@@ -1075,14 +1075,14 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     const rawError = entry.error?.trim() ?? "";
     let error = "";
     if (rawError !== "") {
-      const code = failureCodeOf(undefined, rawError);
-      if (code === "budget_exceeded") {
-        const copy = budgetFailureCopy(rawError, locale(), {
-          subagent: entry.origin === "subagent",
-        });
-        error = t(copy.key, copy.params);
-      } else if (code !== null) {
-        error = t(failureKey(code));
+      const copy = localizedFailureCopy(rawError, undefined, locale());
+      if (copy !== null) {
+        if (copy.key.startsWith("chat.failure.budget_exceeded") && entry.origin === "subagent") {
+          const budget = budgetFailureCopy(rawError, locale(), { subagent: true });
+          error = t(budget.key, budget.params);
+        } else {
+          error = t(copy.key, copy.params);
+        }
       }
     }
     return (

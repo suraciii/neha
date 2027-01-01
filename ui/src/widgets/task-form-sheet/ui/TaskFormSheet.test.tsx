@@ -1,6 +1,6 @@
 // The one Task form assigns a Bot by ID. Two Bots named alike must still read
 // apart before the write names one, or the User cannot choose which comes.
-import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -13,6 +13,7 @@ import type {
   TaskView,
   ThreadSummary,
 } from "@/shared/api";
+import { setLocale, t } from "@/shared/i18n";
 import { botUsageOf } from "@/test/builders";
 import TaskFormSheet from "./TaskFormSheet";
 
@@ -110,6 +111,63 @@ function deferred<T>(): Deferred<T> {
 }
 
 describe("TaskFormSheet", () => {
+  it("localizes a failure root Message when creating from a Chat and when promoting", () => {
+    setLocale("zh-CN");
+    try {
+      const raw = "I could not answer: the Provider cut the reply at its output limit";
+      const rootMessage = {
+        id: "root-failure",
+        chat: "g1",
+        text: raw,
+        author: { kind: "bot", id: "bot-1" },
+        acting: null,
+        file: null,
+        at: "2026-01-01T00:00:00.000Z",
+        seq: "1",
+        run: "r1",
+      } as unknown as Message;
+      const create = render(() => (
+        <TaskFormSheet
+          mode="create"
+          overview
+          account={account}
+          groups={[group]}
+          rootMessage={rootMessage}
+          tasks={[]}
+          bots={[botOf("bot-1", "Scout")]}
+          commands={{ command: vi.fn(async () => ({})) } as unknown as Commands}
+          onClose={() => {}}
+          onSaved={() => {}}
+        />
+      ));
+      const text = document.querySelector<HTMLTextAreaElement>('textarea[name="task_text"]');
+      const title = document.querySelector<HTMLInputElement>('input[name="task_title"]');
+      if (!text || !title) throw new Error("missing create inputs");
+      expect(text.value).toBe(t("chat.failure.truncated"));
+      expect(title.value).toBe(t("chat.failure.truncated"));
+      expect(create.container.textContent).not.toContain("Provider cut");
+      create.unmount();
+
+      const promote = render(() => (
+        <TaskFormSheet
+          mode="promote"
+          group={group}
+          account={account}
+          rootMessage={rootMessage}
+          tasks={[]}
+          bots={[botOf("bot-1", "Scout")]}
+          commands={{ command: vi.fn(async () => ({})) } as unknown as Commands}
+          onClose={() => {}}
+          onSaved={() => {}}
+        />
+      ));
+      expect(within(document.body).getByText(t("chat.failure.truncated"))).toBeTruthy();
+      expect(promote.container.textContent).not.toContain("Provider cut");
+    } finally {
+      setLocale("en-US");
+    }
+  });
+
   it("assigns the Bot whose ID the User chose, not one sharing its name", async () => {
     const command = vi.fn(async () => ({ task: "t1", message: "m1" }));
     const onSaved = vi.fn();

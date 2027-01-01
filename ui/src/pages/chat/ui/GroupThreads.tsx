@@ -374,7 +374,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
     const entry = waitingEntry(summary.thread.id);
     if (entry === undefined) return "";
     const prompt = entry.prompt?.trim();
-    if (prompt) return prompt;
+    if (prompt) return localizedPreview(prompt);
     return plainPreview(localizedPreview(summary.thread.latest?.preview ?? "")).trim();
   };
   const mobileRowTitle = (summary: ThreadSummary): string => {

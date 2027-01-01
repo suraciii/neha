@@ -104,12 +104,13 @@ export function GroupRow(props: GroupRowProps) {
     return t("chat.working");
   };
   const draft = () => props.draft?.trim() ?? "";
+  const viewerIsAdmin = () => props.account.role === "owner" || props.account.role === "admin";
   const preview = () => {
     const relevant = props.unread ? props.relevantPreview : undefined;
     if (relevant) {
       const prefix = `${authorName(relevant.author)}: `;
       if (relevant.text) {
-        const copy = localizedFailureCopy(relevant.text, undefined, locale());
+        const copy = localizedFailureCopy(relevant.text, undefined, locale(), viewerIsAdmin());
         const text = copy === null ? relevant.text : t(copy.key, copy.params);
         return `${prefix}${plainPreview(text)}`;
       }
@@ -119,7 +120,7 @@ export function GroupRow(props: GroupRowProps) {
     const recorded = props.preview;
     if (recorded && "text" in recorded) {
       if (recorded.text) {
-        const copy = localizedFailureCopy(recorded.text, undefined, locale());
+        const copy = localizedFailureCopy(recorded.text, undefined, locale(), viewerIsAdmin());
         return plainPreview(copy === null ? recorded.text : t(copy.key, copy.params));
       }
       if (recorded.card) return t("roster.app");

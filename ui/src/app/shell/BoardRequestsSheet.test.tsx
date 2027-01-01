@@ -17,7 +17,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import BoardRequestsSheet from "./BoardRequestsSheet";
 
 const account: Account = {
@@ -311,6 +311,28 @@ function bucket(root: ParentNode, name: string): HTMLElement {
 describe("BoardRequestsSheet action groups", () => {
   afterEach(() => {
     delete (window as { nehaDesktop?: unknown }).nehaDesktop;
+  });
+
+  it("localizes a failure sentence in an Outcome title and result hint", async () => {
+    flush(() => setLocale("zh-CN"));
+    const title = "I could not answer: the Provider cut the reply at its output limit";
+    const hint = "The Model returned an empty reply.";
+    renderSheet([], {
+      boards: [boardFixture()],
+      outcomes: [
+        outcome({
+          task: "t-fail-localized",
+          state: "failed",
+          title,
+          result_hint: hint,
+        }),
+      ],
+    });
+    const root = document.body;
+    await waitFor(() => expect(root.textContent).toContain(t("chat.failure.truncated")));
+    expect(root.textContent).toContain(t("chat.failure.empty_reply"));
+    expect(root.textContent).not.toContain("Provider cut");
+    expect(root.textContent).not.toContain(hint);
   });
 
   it("groups by action with real counts and keeps files inside one completed Task row", async () => {
