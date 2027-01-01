@@ -28,7 +28,7 @@ pub(crate) const AUTO_UPDATE_TICK: Duration = Duration::from_secs(30);
 
 /// How long a Bot tool call follows a dispatched update before it reports
 /// that the update is still running.
-pub(crate) const BOT_UPDATE_WATCH: Duration = Duration::from_secs(60);
+pub(crate) const BOT_UPDATE_WATCH: Duration = Duration::from_secs(120);
 
 /// Sets whether the Space may update one of the caller's Local Computers
 /// without asking.

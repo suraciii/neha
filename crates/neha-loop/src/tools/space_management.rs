@@ -1700,7 +1700,7 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_UPDATE_COMPUTER.to_owned(),
-            description: "Update one of the acting User's own Local Computers to this Space's version and report whether it finished, rolled back, or is still restarting. Accepts only a Computer id, never a URL or version. An owner-set automatic-update policy may skip the card only in a clean, attended private Chat."
+            description: "Update acting User's own Local Computer by id. Current Desktop auto-restarts; old Desktop or admin-only folder needs local tray Restart and Update. Never run Neha-Setup-*.exe/.dmg/.pkg via shell/PowerShell or kill Neha.exe; never invent UI menus or claim re-login. Auto may skip in clean owner Chat."
                 .to_owned(),
             parameters: json!({
                 "type": "object",

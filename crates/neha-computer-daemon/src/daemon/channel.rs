@@ -41,7 +41,9 @@ use super::SPACE_UNREACHABLE;
 use super::endpoints;
 
 use super::config::{normalized_any_space_url, normalized_worker_url};
-use super::desktop_events::{ActionPhase, DesktopControlEvent, emit as emit_desktop_event};
+use super::desktop_events::{
+    ActionPhase, DesktopControlEvent, DesktopInboundEvent, emit as emit_desktop_event,
+};
 use super::screen::{
     Activities, ControlState, Controls, Draining, Injector, MachineControls, ScreenInput, Screens,
     apply_control_mode, close_screen, hosted_input, local_input, open_screen, shutdown_screens,
@@ -367,7 +369,12 @@ fn capabilities_for_version(version: u32) -> Vec<String> {
 /// Channel features follow the negotiated version. A Hosted Worker also
 /// reports the user-space tools its image provides; a Local Computer declares
 /// none of them, so its greeting keeps its existing wire shape.
-fn hello_capabilities(version: u32, worker: bool, worker_tools: &[&'static str]) -> Vec<String> {
+fn hello_capabilities(
+    version: u32,
+    worker: bool,
+    worker_tools: &[&'static str],
+    desktop_managed: bool,
+) -> Vec<String> {
     let mut capabilities = capabilities_for_version(version);
     if worker {
         // A Hosted Worker's limit is pinned by its container environment and
@@ -375,6 +382,9 @@ fn hello_capabilities(version: u32, worker: bool, worker_tools: &[&'static str])
         // editable capability even though its greeting reports the limit.
         capabilities.retain(|name| name != MAX_BACKGROUND_PROCESSES_CAPABILITY);
         capabilities.extend(worker_tools.iter().map(|tool| (*tool).to_owned()));
+    }
+    if !worker && desktop_managed {
+        capabilities.push(crate::DESKTOP_REMOTE_INSTALL_CAPABILITY.to_owned());
     }
     capabilities
 }
@@ -943,6 +953,8 @@ pub(super) async fn connect_and_serve(
     work: Arc<super::work::WorkTracker>,
     timings: ChannelTimings,
     computer_home: Option<&Path>,
+    desktop_managed: bool,
+    desktop_inbound: Option<tokio::sync::broadcast::Sender<DesktopInboundEvent>>,
 ) -> Result<()> {
     // A reconnect starts with fresh runtimes: descriptors opened for an older
     // channel must not outlive it or serve a different access choice.
@@ -1061,6 +1073,8 @@ pub(super) async fn connect_and_serve(
     };
     let update_capability = if worker {
         None
+    } else if desktop_managed {
+        Some(crate::ComputerUpdateCapability::DesktopApp)
     } else {
         let trust_space_builds = super::update_engine::TrustPolicy::from_env()
             .with_trust_space_builds(config.trust_space_builds)
@@ -1122,7 +1136,7 @@ pub(super) async fn connect_and_serve(
         // A Hosted Worker is replaced by its Supervisor, never by an update
         // instruction from the Space.
         update_capability: update_capability.clone(),
-        capabilities: hello_capabilities(version, worker, &worker_tools),
+        capabilities: hello_capabilities(version, worker, &worker_tools, desktop_managed),
         max_background_processes: Some(processes.max_background_per_computer()),
         max_background_processes_pinned: Some(config.max_background_processes_pinned),
     };
@@ -1252,6 +1266,8 @@ pub(super) async fn connect_and_serve(
             space_channel_version,
             timings,
             computer_home,
+            desktop_managed,
+            desktop_inbound.as_ref(),
         )
         .await;
     }
@@ -1312,6 +1328,8 @@ pub(super) async fn connect_and_serve(
         space_channel_version,
         timings,
         computer_home: computer_home.map(Path::to_path_buf),
+        desktop_managed,
+        desktop_inbound,
     })
     .await;
     if !worker {
@@ -1465,6 +1483,7 @@ async fn wait_for_welcome(socket: &mut Socket, attempted_version: u32) -> Result
 /// carry it. An update runs beside the heartbeat loop, because a download can
 /// outlast the Space's idle timeout. The maintenance channel ending returns an
 /// [`UpdateRequired`] error so the daemon retries at the wide backoff pace.
+#[allow(clippy::too_many_arguments)]
 async fn serve_maintenance(
     socket: Socket,
     stopped: &mut watch::Receiver<bool>,
@@ -1473,6 +1492,8 @@ async fn serve_maintenance(
     space_channel_version: Option<u32>,
     timings: ChannelTimings,
     computer_home_override: Option<&Path>,
+    desktop_managed: bool,
+    desktop_inbound: Option<&tokio::sync::broadcast::Sender<DesktopInboundEvent>>,
 ) -> Result<()> {
     let (mut sink, mut stream) = socket.split();
     let closed = |detail: String| -> anyhow::Error { UpdateRequired { detail }.into() };
@@ -1598,6 +1619,10 @@ async fn serve_maintenance(
                                         permit,
                                         commit: commit.clone(),
                                         mcp: None,
+                                        desktop_managed,
+                                        desktop_inbound: desktop_inbound.map(|tx| tx.subscribe()),
+                                        update_capability: None,
+                                        desktop_event: None,
                                     };
                                     update_task = Some((
                                         tokio::spawn(update_task::serve_update(channel, frame)),
@@ -1688,6 +1713,8 @@ pub(super) struct ChannelDeps<'a> {
     pub(super) space_channel_version: Option<u32>,
     pub(super) timings: ChannelTimings,
     pub(super) computer_home: Option<PathBuf>,
+    pub(super) desktop_managed: bool,
+    pub(super) desktop_inbound: Option<tokio::sync::broadcast::Sender<DesktopInboundEvent>>,
 }
 
 /// How many Computer MCP requests one channel runs at once.
@@ -1736,6 +1763,8 @@ struct ChannelShared {
     space_channel_version: Option<u32>,
     timings: ChannelTimings,
     computer_home: Option<PathBuf>,
+    desktop_managed: bool,
+    desktop_inbound: Option<tokio::sync::broadcast::Sender<DesktopInboundEvent>>,
 }
 
 /// One control frame the serial control worker applies in order.
@@ -1788,6 +1817,8 @@ pub(super) async fn serve_channel(deps: ChannelDeps<'_>) -> Result<()> {
         space_channel_version,
         timings,
         computer_home,
+        desktop_managed,
+        desktop_inbound,
     } = deps;
     let (sink, stream) = socket.split();
     let outbound_bytes = Arc::new(AtomicUsize::new(0));
@@ -1940,6 +1971,8 @@ pub(super) async fn serve_channel(deps: ChannelDeps<'_>) -> Result<()> {
         space_channel_version,
         timings,
         computer_home,
+        desktop_managed,
+        desktop_inbound,
     });
     let mut control_worker = spawn_control_worker(
         Arc::clone(&shared),
@@ -2807,6 +2840,13 @@ fn spawn_reader(
                                     permit,
                                     commit: commit.clone(),
                                     mcp: Some(Arc::clone(&reader_mcp)),
+                                    desktop_managed: shared.desktop_managed,
+                                    desktop_inbound: shared
+                                        .desktop_inbound
+                                        .as_ref()
+                                        .map(tokio::sync::broadcast::Sender::subscribe),
+                                    update_capability: None,
+                                    desktop_event: None,
                                 };
                                 update_task = Some((
                                     tokio::spawn(update_task::serve_update(channel, frame)),
@@ -5381,14 +5421,27 @@ mod tests {
             neha::computer::WORKER_HAS_SCREEN_CAPABILITY,
             neha::computer::WORKER_HAS_LIBREOFFICE_CAPABILITY,
         ];
-        let worker = super::hello_capabilities(crate::CHANNEL_VERSION, true, &tools);
+        let worker = super::hello_capabilities(crate::CHANNEL_VERSION, true, &tools, true);
         assert!(worker.contains(&"has_screen".to_owned()));
         assert!(worker.contains(&"has_libreoffice".to_owned()));
+        assert!(
+            !worker.contains(&crate::DESKTOP_REMOTE_INSTALL_CAPABILITY.to_owned()),
+            "a Hosted Worker never reports the Desktop shell capability"
+        );
 
-        let local = super::hello_capabilities(crate::CHANNEL_VERSION, false, &tools);
+        let local = super::hello_capabilities(crate::CHANNEL_VERSION, false, &tools, false);
         assert_eq!(local, crate::ChannelCapabilities::advertised());
         assert!(local.contains(&crate::MAX_BACKGROUND_PROCESSES_CAPABILITY.to_owned()));
         assert!(!worker.contains(&crate::MAX_BACKGROUND_PROCESSES_CAPABILITY.to_owned()));
+
+        let desktop = super::hello_capabilities(crate::CHANNEL_VERSION, false, &tools, true);
+        assert!(desktop.contains(&crate::DESKTOP_REMOTE_INSTALL_CAPABILITY.to_owned()));
+        let without = desktop
+            .iter()
+            .filter(|name| *name != crate::DESKTOP_REMOTE_INSTALL_CAPABILITY)
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(without, crate::ChannelCapabilities::advertised());
     }
 
     #[test]
@@ -5551,6 +5604,8 @@ mod background_channel_tests {
             space_channel_version: Some(super::CHANNEL_VERSION),
             timings: super::ChannelTimings::default(),
             computer_home: None,
+            desktop_managed: false,
+            desktop_inbound: None,
         })
         .await
     }
@@ -8456,6 +8511,8 @@ for line in sys.stdin:
             space_channel_version: Some(super::CHANNEL_VERSION),
             timings: super::ChannelTimings::default(),
             computer_home: None,
+            desktop_managed: false,
+            desktop_inbound: None,
         });
 
         let reader = super::spawn_reader(

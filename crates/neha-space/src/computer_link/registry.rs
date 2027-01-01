@@ -1095,7 +1095,7 @@ impl ComputerLinks {
     pub(crate) fn dispatch_update(
         &self,
         computer: Id,
-        frame: HostFrame,
+        mut frame: HostFrame,
     ) -> Result<(), UpdateDispatchRefusal> {
         let (request_id, target_version, target_build_id) = match &frame {
             HostFrame::ApplyUpdate {
@@ -1116,28 +1116,34 @@ impl ComputerLinks {
         }
         // Check online state, capability, and in-flight update CAS in one
         // atomic registry lock acquisition, then send outside the lock.
-        let (channel, previous) = {
+        let (channel, previous, remote_install) = {
             let mut state = self.state.lock().expect("computer links lock");
-            let (supports_update, channel, desktop_app) =
+            let (supports_update, channel, desktop_app, remote_install) =
                 if let Some(link) = state.links.get(&computer).cloned() {
                     let desktop_app = matches!(
                         link.metadata.update_capability,
                         Some(ComputerUpdateCapability::DesktopApp)
                     );
+                    let remote_install = desktop_app
+                        && link.has_capability(neha::computer::DESKTOP_REMOTE_INSTALL_CAPABILITY);
                     (
                         link.has_capability(REMOTE_UPDATE_CAPABILITY),
                         DispatchChannel::Working(link),
                         desktop_app,
+                        remote_install,
                     )
                 } else if let Some(link) = state.maintenance_links.get(&computer).cloned() {
                     let desktop_app = matches!(
                         link.metadata.update_capability,
                         Some(ComputerUpdateCapability::DesktopApp)
                     );
+                    let remote_install = desktop_app
+                        && link.has_capability(neha::computer::DESKTOP_REMOTE_INSTALL_CAPABILITY);
                     (
                         link.has_capability(REMOTE_UPDATE_CAPABILITY),
                         DispatchChannel::Maintenance(link),
                         desktop_app,
+                        remote_install,
                     )
                 } else {
                     return Err(UpdateDispatchRefusal::Offline);
@@ -1167,11 +1173,19 @@ impl ComputerLinks {
                         message: None,
                     },
                     desktop_app,
+                    remote_install,
                     handed_off: false,
                 },
             );
-            (channel, previous)
+            (channel, previous, remote_install)
         };
+        if let HostFrame::ApplyUpdate {
+            install_when_ready, ..
+        } = &mut frame
+            && remote_install
+        {
+            *install_when_ready = true;
+        }
         let sent = match channel {
             DispatchChannel::Working(link) => link.notify_reliably(frame),
             DispatchChannel::Maintenance(link) => link.notify(frame),
@@ -1213,8 +1227,9 @@ impl ComputerLinks {
             match state.updates.get_mut(&computer) {
                 Some(tracked) if tracked.request_id == request_id => {
                     let mut progress = progress;
-                    let handed_off =
-                        tracked.desktop_app && progress.stage == UpdateStage::Installing;
+                    let handed_off = tracked.desktop_app
+                        && !tracked.remote_install
+                        && progress.stage == UpdateStage::Installing;
                     if handed_off && progress.message.is_none() {
                         progress.message = Some(
                             "the update was handed to the Desktop shell; check the app for its outcome"
@@ -1248,6 +1263,7 @@ impl ComputerLinks {
                             last_progress_at: now,
                             progress,
                             desktop_app: false,
+                            remote_install: false,
                             handed_off: false,
                         },
                     );

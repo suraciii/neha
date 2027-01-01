@@ -463,21 +463,16 @@ async fn serve(
                     "update": "failed",
                     "message": format!("The update of {name} did not finish{}", detail(reason)),
                 }),
-                Some(crate::commands::computers::UpdateOutcome::HandedOff(reason)) => json!({
+                Some(crate::commands::computers::UpdateOutcome::HandedOff(_reason)) => json!({
                     "computer": view,
                     "update": "desktop_handoff",
                     "message": format!(
-                        "The update of {name} was handed to the Desktop shell; check the app for its outcome{}",
-                        detail(reason)
+                        "The Desktop app on {name} is an older build, so this update only pre-downloaded there. On that computer, right-click the tray icon and choose Restart and Update to finish this upgrade; future remote updates will then finish automatically."
                     ),
                 }),
-                None => json!({
-                    "computer": view,
-                    "update": "in_progress",
-                    "message": format!(
-                        "The update of {name} started and is still running in the background; it restarts and reconnects on its own. Check the Computer again later."
-                    ),
-                }),
+                None => {
+                    in_progress_update_receipt(view, &name, context.links(), arguments.computer)
+                }
             };
             (Ok(result), Vec::new())
         }
@@ -506,6 +501,40 @@ async fn serve(
         plane.runs.enqueue_deps(log.deps, bot);
     }
     result
+}
+
+/// Builds the in-progress receipt a Bot reads when the watch window closes.
+///
+/// The live stage, percentage, target and detail come from the Space's tracked
+/// update so the Bot reports what the Computer actually reached instead of
+/// guessing.
+fn in_progress_update_receipt(
+    view: Value,
+    name: &str,
+    links: &crate::computer_link::ComputerLinks,
+    computer: Id,
+) -> Value {
+    let tracked = links.tracked_update(computer);
+    let (stage, progress_pct, target_version, detail) = match tracked {
+        Some(tracked) => (
+            serde_json::to_value(tracked.progress.stage).unwrap_or(Value::Null),
+            tracked.progress.progress_pct,
+            Some(tracked.target_version),
+            tracked.progress.message,
+        ),
+        None => (Value::Null, None, None, None),
+    };
+    json!({
+        "computer": view,
+        "update": "in_progress",
+        "message": format!(
+            "The update of {name} started and is still running in the background; it restarts and reconnects on its own. Check the Computer again later."
+        ),
+        "stage": stage,
+        "progress_pct": progress_pct,
+        "target_version": target_version,
+        "detail": detail,
+    })
 }
 
 /// Returns the identifier of one step inside a multi-step management write.
@@ -4633,6 +4662,79 @@ mod tests {
         assert_eq!(
             listed[0]["update_target_version"],
             json!(neha::build_info::APP_VERSION)
+        );
+    }
+
+    #[test]
+    fn bot_update_watch_timeout_reports_live_stage_and_progress() {
+        use neha::computer::{ComputerUpdateCapability, ComputerUpdateProgress, UpdateStage};
+        use neha_computer::channel::{CHANNEL_VERSION, HostFrame};
+
+        let links = crate::computer_link::ComputerLinks::new();
+        let computer = Id::new();
+        let (frames, _incoming) = tokio::sync::mpsc::channel(8);
+        let _link = links.connect_with_hello(
+            computer,
+            frames,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration::default(),
+            CHANNEL_VERSION,
+            None,
+            crate::computer_link::HelloMetadata {
+                app_version: Some("2026.11.1".to_owned()),
+                build_id: None,
+                target_triple: None,
+                update_capability: Some(ComputerUpdateCapability::OneClick),
+                reported_channel_version: None,
+                capabilities: Vec::new(),
+            },
+        );
+        links
+            .dispatch_update(
+                computer,
+                HostFrame::ApplyUpdate {
+                    request_id: "update-watch".to_owned(),
+                    target_version: neha::build_info::APP_VERSION.to_owned(),
+                    target_build_id: None,
+                    manifest_path: "/api/computer/update/manifest".to_owned(),
+                    expected_sha256: None,
+                    desktop_feed_ticket: None,
+                    install_when_ready: false,
+                },
+            )
+            .expect("the online Computer accepts the update");
+        links.report_update_progress(
+            computer,
+            "update-watch",
+            ComputerUpdateProgress {
+                stage: UpdateStage::Downloading,
+                progress_pct: Some(42),
+                message: Some("fetching the package".to_owned()),
+            },
+        );
+
+        let receipt = in_progress_update_receipt(
+            json!({"id": computer, "name": "Laptop"}),
+            "Laptop",
+            &links,
+            computer,
+        );
+        assert_eq!(receipt["update"], json!("in_progress"));
+        assert_eq!(receipt["stage"], json!("downloading"));
+        assert_eq!(receipt["progress_pct"], json!(42));
+        assert_eq!(
+            receipt["target_version"],
+            json!(neha::build_info::APP_VERSION)
+        );
+        assert_eq!(receipt["detail"], json!("fetching the package"));
+        assert!(
+            receipt["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("Laptop")),
+            "{}",
+            receipt["message"]
         );
     }
 }

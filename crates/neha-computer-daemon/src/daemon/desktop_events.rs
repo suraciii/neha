@@ -17,7 +17,8 @@
 
 use std::sync::Mutex;
 
-use serde::Serialize;
+use neha::computer::UpdateStage;
+use serde::{Deserialize, Serialize};
 
 /// The one writer every control event shares, so a record never interleaves
 /// with another record's halves.
@@ -121,6 +122,37 @@ pub enum DesktopControlEvent {
         expected_sha256: Option<String>,
         /// The short-lived feed ticket; never log it.
         desktop_feed_ticket: Option<String>,
+        /// Whether the shell may install this update as soon as it is ready.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        auto_install: bool,
+    },
+    /// The daemon flushed the `Restarting` progress frame to the Space.
+    ///
+    /// The shell waits for this receipt (bounded by a short timeout) before
+    /// stopping the daemon, so the Space can record the restart and settle a
+    /// reconnect on the old version as a rollback.
+    DesktopUpdateAck {
+        /// The update request whose restart progress was flushed.
+        request_id: String,
+    },
+}
+
+/// One record the Desktop shell writes on the daemon's stdin control pipe.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum DesktopInboundEvent {
+    /// Progress the Desktop shell reported for a Space-triggered update.
+    DesktopUpdateProgress {
+        /// The update request this report answers.
+        request_id: String,
+        /// The stage the shell reached.
+        stage: UpdateStage,
+        /// How far a transfer or install has progressed, when known.
+        #[serde(default)]
+        progress_pct: Option<u8>,
+        /// A short human-readable detail, such as a failure reason.
+        #[serde(default)]
+        message: Option<String>,
     },
 }
 
@@ -131,7 +163,7 @@ fn is_managed_value(value: Option<&std::ffi::OsStr>) -> bool {
 
 /// Whether this process is the Desktop-managed daemon whose stdout is the
 /// Desktop shell's private control pipe.
-fn desktop_managed() -> bool {
+pub(crate) fn desktop_managed() -> bool {
     is_managed_value(std::env::var_os("NEHA_DESKTOP_MANAGED").as_deref())
 }
 
@@ -233,6 +265,7 @@ mod tests {
                 manifest_path: "/api/computer/update/manifest".to_owned(),
                 expected_sha256: Some("ab".repeat(32)),
                 desktop_feed_ticket: Some("ticket-1".to_owned()),
+                auto_install: false,
             },
             DesktopControlEvent::DesktopUpdate {
                 space_key: "https://peer-abc.p2p.neha.invalid".to_owned(),
@@ -244,6 +277,22 @@ mod tests {
                 manifest_path: "/api/computer/update/manifest".to_owned(),
                 expected_sha256: None,
                 desktop_feed_ticket: None,
+                auto_install: false,
+            },
+            DesktopControlEvent::DesktopUpdate {
+                space_key: "https://space.example.com".to_owned(),
+                computer_id: COMPUTER.to_owned(),
+                space_url: Some("https://space.example.com".to_owned()),
+                request_id: "update-auto".to_owned(),
+                target_version: "2027.1.1".to_owned(),
+                target_build_id: Some("build-1".to_owned()),
+                manifest_path: "/api/computer/update/manifest".to_owned(),
+                expected_sha256: Some("ab".repeat(32)),
+                desktop_feed_ticket: Some("ticket-1".to_owned()),
+                auto_install: true,
+            },
+            DesktopControlEvent::DesktopUpdateAck {
+                request_id: "update-auto".to_owned(),
             },
         ]
     }
@@ -269,6 +318,7 @@ mod tests {
             DesktopControlEvent::UpdateRequired { .. } => "update_required",
             DesktopControlEvent::UpdateAvailable => "update_available",
             DesktopControlEvent::DesktopUpdate { .. } => "desktop_update",
+            DesktopControlEvent::DesktopUpdateAck { .. } => "desktop_update_ack",
         }
     }
 
@@ -298,6 +348,7 @@ mod tests {
                 "update_required",
                 "update_available",
                 "desktop_update",
+                "desktop_update_ack",
             ]),
             "golden_events() must exercise every DesktopControlEvent variant"
         );
@@ -327,5 +378,66 @@ mod tests {
             assert!(!is_managed_value(Some(OsStr::new(value))), "{value:?}");
         }
         assert!(!is_managed_value(None));
+    }
+
+    #[test]
+    fn desktop_inbound_progress_parses_optional_fields_and_stages() {
+        use neha::computer::UpdateStage;
+
+        use super::DesktopInboundEvent;
+
+        let full: DesktopInboundEvent = serde_json::from_str(
+            r#"{"event":"desktop_update_progress","request_id":"update-1","stage":"downloading","progress_pct":42,"message":"fetching"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            full,
+            DesktopInboundEvent::DesktopUpdateProgress {
+                request_id: "update-1".to_owned(),
+                stage: UpdateStage::Downloading,
+                progress_pct: Some(42),
+                message: Some("fetching".to_owned()),
+            }
+        );
+
+        let minimal: DesktopInboundEvent = serde_json::from_str(
+            r#"{"event":"desktop_update_progress","request_id":"update-2","stage":"restarting"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            minimal,
+            DesktopInboundEvent::DesktopUpdateProgress {
+                request_id: "update-2".to_owned(),
+                stage: UpdateStage::Restarting,
+                progress_pct: None,
+                message: None,
+            }
+        );
+
+        let nulls: DesktopInboundEvent = serde_json::from_str(
+            r#"{"event":"desktop_update_progress","request_id":"update-3","stage":"failed","progress_pct":null,"message":null}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            nulls,
+            DesktopInboundEvent::DesktopUpdateProgress {
+                request_id: "update-3".to_owned(),
+                stage: UpdateStage::Failed,
+                progress_pct: None,
+                message: None,
+            }
+        );
+
+        assert!(
+            serde_json::from_str::<DesktopInboundEvent>(
+                r#"{"event":"desktop_update_progress","request_id":"update-4","stage":"teleporting"}"#
+            )
+            .is_err(),
+            "an unknown stage is refused"
+        );
+        assert!(
+            serde_json::from_str::<DesktopInboundEvent>(r#"{"event":"unknown"}"#).is_err(),
+            "an unknown inbound event is refused"
+        );
     }
 }

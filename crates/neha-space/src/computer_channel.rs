@@ -247,6 +247,7 @@ impl ComputerChannel<'_> {
                 manifest_path: crate::computer_updates::MANIFEST_PATH.to_owned(),
                 expected_sha256: request.expected_sha256,
                 desktop_feed_ticket: request.desktop_feed_ticket,
+                install_when_ready: false,
             },
         )
     }

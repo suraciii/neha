@@ -55,6 +55,7 @@ pub use config::{
     normalized_worker_url, resolve_localhost_subdomain, same_origin, space_key_for, space_key_of,
     standard_config_directory, usable_workspace,
 };
+pub use desktop_events::DesktopInboundEvent;
 pub use lock::{DaemonLock, any_daemon_is_serving, daemon_is_serving};
 pub use screen::{MachineControl, MachineControls};
 pub use update::{
@@ -394,6 +395,7 @@ pub async fn serve_space(
         machine,
         workspace_store,
         Arc::new(work::WorkTracker::default()),
+        None,
     )
     .await
 }
@@ -403,6 +405,8 @@ struct ServeSpaceOptions {
     clock: Arc<dyn neha::clock::Clock>,
     timings: ChannelTimings,
     computer_home: Option<PathBuf>,
+    desktop_managed: Option<bool>,
+    desktop_inbound: Option<tokio::sync::broadcast::Sender<DesktopInboundEvent>>,
 }
 
 impl Default for ServeSpaceOptions {
@@ -411,6 +415,8 @@ impl Default for ServeSpaceOptions {
             clock: Arc::new(neha_net::clock::SystemClock),
             timings: ChannelTimings::default(),
             computer_home: None,
+            desktop_managed: None,
+            desktop_inbound: None,
         }
     }
 }
@@ -427,6 +433,7 @@ pub async fn serve_space_with_work(
     machine: Option<MachineControls>,
     workspace_store: Option<WorkspaceStore>,
     work: Arc<work::WorkTracker>,
+    desktop_inbound: Option<tokio::sync::broadcast::Sender<DesktopInboundEvent>>,
 ) -> Result<()> {
     serve_space_with_options(
         config,
@@ -437,7 +444,10 @@ pub async fn serve_space_with_work(
         machine,
         workspace_store,
         work,
-        ServeSpaceOptions::default(),
+        ServeSpaceOptions {
+            desktop_inbound,
+            ..ServeSpaceOptions::default()
+        },
     )
     .await
 }
@@ -458,7 +468,11 @@ async fn serve_space_with_options(
         clock,
         timings,
         computer_home,
+        desktop_managed,
+        desktop_inbound,
     } = options;
+    let desktop_managed =
+        desktop_managed.unwrap_or_else(|| !worker && desktop_events::desktop_managed());
     // Refuse a saved Space URL this build cannot serve before opening
     // anything: a Local Computer keeps the origin it paired with (loopback or
     // a remote https Space); a worker must reach the public origin its
@@ -563,6 +577,8 @@ async fn serve_space_with_options(
             work.clone(),
             timings,
             computer_home.as_deref(),
+            desktop_managed,
+            desktop_inbound.clone(),
         ));
         let (served, stop_asked) = tokio::select! {
             () = stop_requested(&mut stopped) => {
@@ -838,7 +854,7 @@ mod tests {
 
     use futures_util::{SinkExt as _, StreamExt as _};
     use tokio::net::{TcpListener, TcpStream};
-    use tokio::sync::{oneshot, watch};
+    use tokio::sync::{broadcast, oneshot, watch};
     use tokio_tungstenite::WebSocketStream;
     use tokio_tungstenite::tungstenite::Message;
 
@@ -1176,6 +1192,8 @@ mod tests {
                 clock,
                 timings,
                 computer_home,
+                desktop_managed: None,
+                desktop_inbound: None,
             },
         )
         .await
@@ -1790,6 +1808,7 @@ mod tests {
             manifest_path: manifest_path.to_owned(),
             expected_sha256: None,
             desktop_feed_ticket: None,
+            install_when_ready: false,
         }
     }
 
@@ -1951,6 +1970,135 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), connected_rx)
             .await
             .expect("the daemon reconnects after the maintenance channel closes")
+            .expect("the mock Space keeps serving");
+        stop.send_replace(true);
+        let outcome = tokio::time::timeout(Duration::from_secs(5), daemon)
+            .await
+            .expect("the daemon stops")
+            .expect("the daemon task ends");
+        assert_normal_stop(outcome);
+        mock.abort();
+    }
+
+    /// The `update_only` maintenance channel forwards a Desktop shell's
+    /// remote-install progress and flushes `Restarting`, exactly like a
+    /// working channel.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn desktop_remote_install_works_on_maintenance_channel() {
+        let home = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let config = space_config(address, directory.path().to_path_buf());
+        let (stop, stopped) = watch::channel(false);
+        let (done_tx, done_rx) = oneshot::channel();
+        let (inbound_tx, _) = broadcast::channel(64);
+        let mock_inbound = inbound_tx.clone();
+        let mock = tokio::spawn(async move {
+            let mut socket = upgrade(&listener).await;
+            let greeting = next_text(&mut socket).await;
+            let DeviceFrame::Hello { capabilities, .. } =
+                serde_json::from_str(&greeting).expect("a device Hello")
+            else {
+                panic!("the daemon greets with a Hello");
+            };
+            assert!(
+                capabilities.contains(&crate::DESKTOP_REMOTE_INSTALL_CAPABILITY.to_owned()),
+                "a Desktop-managed daemon declares desktop_remote_install"
+            );
+            send_host(&mut socket, &update_only_welcome()).await;
+            send_host(
+                &mut socket,
+                &HostFrame::ApplyUpdate {
+                    request_id: "update-maintenance".to_owned(),
+                    target_version: "2027.1.1".to_owned(),
+                    target_build_id: None,
+                    manifest_path: "/api/computer/update/manifest".to_owned(),
+                    expected_sha256: Some("ab".repeat(32)),
+                    desktop_feed_ticket: Some("ticket-1".to_owned()),
+                    install_when_ready: true,
+                },
+            )
+            .await;
+            let mut stages = Vec::new();
+            loop {
+                let text = next_text(&mut socket).await;
+                match serde_json::from_str::<DeviceFrame>(&text).expect("a device frame") {
+                    DeviceFrame::UpdateProgress {
+                        request_id,
+                        stage,
+                        progress_pct,
+                        ..
+                    } if request_id == "update-maintenance" => {
+                        stages.push((stage, progress_pct));
+                        if stage == crate::UpdateStage::Queued {
+                            for (stage, progress_pct, message) in [
+                                (
+                                    crate::UpdateStage::Downloading,
+                                    Some(60),
+                                    Some("downloading"),
+                                ),
+                                (crate::UpdateStage::Verifying, None, None),
+                                (crate::UpdateStage::Restarting, None, None),
+                            ] {
+                                mock_inbound
+                                    .send(super::DesktopInboundEvent::DesktopUpdateProgress {
+                                        request_id: "update-maintenance".to_owned(),
+                                        stage,
+                                        progress_pct,
+                                        message: message.map(str::to_owned),
+                                    })
+                                    .expect("the maintenance channel listens for progress");
+                            }
+                        }
+                        if stage == crate::UpdateStage::Restarting {
+                            break;
+                        }
+                    }
+                    DeviceFrame::Pong => {}
+                    DeviceFrame::ProcessSync { .. } | DeviceFrame::Permissions { .. } => {}
+                    other => panic!("unexpected frame on the maintenance channel: {other:?}"),
+                }
+            }
+            assert_eq!(
+                stages,
+                vec![
+                    (crate::UpdateStage::Queued, None),
+                    (crate::UpdateStage::Downloading, Some(60)),
+                    (crate::UpdateStage::Verifying, None),
+                    (crate::UpdateStage::Restarting, None),
+                ],
+                "the maintenance channel forwards every Desktop shell stage"
+            );
+            let _ = done_tx.send(());
+            keep_channel_alive(socket).await;
+        });
+        let daemon = tokio::spawn({
+            let home_path = home.path().to_path_buf();
+            async move {
+                super::serve_space_with_options(
+                    config,
+                    false,
+                    Vec::new(),
+                    Vec::new(),
+                    stopped,
+                    None,
+                    None,
+                    Arc::new(super::work::WorkTracker::default()),
+                    ServeSpaceOptions {
+                        clock: Arc::new(ManualClock::default()),
+                        timings: ChannelTimings::default(),
+                        computer_home: Some(home_path),
+                        desktop_managed: Some(true),
+                        desktop_inbound: Some(inbound_tx),
+                    },
+                )
+                .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(10), done_rx)
+            .await
+            .expect("the maintenance channel forwards the remote install")
             .expect("the mock Space keeps serving");
         stop.send_replace(true);
         let outcome = tokio::time::timeout(Duration::from_secs(5), daemon)
