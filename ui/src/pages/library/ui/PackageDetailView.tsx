@@ -253,41 +253,6 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
     setOpenTools((current) => ({ ...current, [server]: current[server] !== true }));
   }
 
-  // On a phone the connection controls lead the installed page. The token form
-  // and its guide would otherwise start below the fold after Features; desktop
-  // keeps Features first, then Connections.
-  const connectionSection = () => (
-    <Show when={!preview() && props.servers.length > 0}>
-      <section
-        class="library__group"
-        data-group="connections"
-        aria-label={t("plugins.connection.title")}
-      >
-        <div class="library-section__head">
-          <h2>{t("plugins.connection.title")}</h2>
-        </div>
-        <PluginConnection
-          servers={props.servers}
-          accountId={props.accountId}
-          isAdmin={props.isAdmin}
-          members={props.members}
-          soloLocal={props.soloLocal}
-          packageName={view().name}
-          packageSource={view().source}
-          busy={props.busy}
-          scope={props.scope}
-          onScopeChange={props.onScopeChange}
-          onSignIn={props.onSignIn}
-          onConnect={props.onConnect}
-          onRetry={props.onRetry}
-          onOAuthInfo={props.onOAuthInfo}
-          onOAuthClientSet={props.onOAuthClientSet}
-          onOAuthClientClear={props.onOAuthClientClear}
-        />
-      </section>
-    </Show>
-  );
-
   // Summaries arrive with the package. Tools and Skill bodies are slower reads,
   // so only this open page asks for them, and asks again after a record change.
   createEffect(
@@ -409,161 +374,203 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
         {(note) => <p class="library__description package-detail__note">{note()}</p>}
       </Show>
 
-      <Show when={narrow()}>{connectionSection()}</Show>
-
-      <Show when={features().length > 0}>
-        <section
-          class="library__group package-detail__features"
-          data-group="features"
-          aria-label={t("plugins.features.title")}
-        >
-          <div class="library-section__head">
-            <h2>{t("plugins.features.title")}</h2>
-          </div>
-          <ul class="package-detail__feature-list">
-            <For each={features()}>
-              {(feature) => (
-                <li class="package-detail__feature">
-                  <Icon name={feature.icon} class="package-detail__feature-icon" />
-                  <div class="package-detail__feature-text">
-                    <h3>{feature.title}</h3>
-                    <p>{feature.description}</p>
-                  </div>
-                </li>
-              )}
-            </For>
-          </ul>
-        </section>
-      </Show>
-
-      <Show when={!preview() && !hasEnableable()}>
-        <p class="muted package-detail__nothing" data-nothing-to-enable>
-          {t("plugins.add.nothingToEnable")}
-        </p>
-      </Show>
-
-      {/* A URL preview states what the live server said: whether its tools need
-          a sign-in and the public tools the probe could list. */}
-      <Show
-        when={
-          props.urlTools !== undefined ||
-          props.signInRequired !== undefined ||
-          documentationAddress() !== null
+      {/* On a phone the connection controls lead the installed page; desktop
+          keeps Features first, then Connections. A keyed list moves the same
+          nodes between the two orders, so the connection form keeps its state
+          across the narrow breakpoint. */}
+      <For
+        each={
+          narrow() ? (["connections", "overview"] as const) : (["overview", "connections"] as const)
         }
       >
-        <section
-          class="library__group"
-          data-group="url-preview"
-          aria-label={t("plugins.urlPreview.title")}
-        >
-          <div class="library-section__head">
-            <h2>{t("plugins.urlPreview.title")}</h2>
-          </div>
-          <div class="facts">
-            <Show when={props.signInRequired !== undefined}>
-              <div class="fact">
-                <span class="fact__label">{t("plugins.urlPreview.signIn")}</span>
-                <span class="fact__value">
-                  {props.signInRequired
-                    ? t("plugins.urlPreview.signInRequired")
-                    : t("plugins.urlPreview.noSignIn")}
-                </span>
-              </div>
-            </Show>
-            <Show when={props.resourceName}>
-              {(name) => (
-                <div class="fact">
-                  <span class="fact__label">{t("plugins.urlPreview.resource")}</span>
-                  <span class="fact__value">{name()}</span>
+        {(section) =>
+          section === "connections" ? (
+            <Show when={!preview() && props.servers.length > 0}>
+              <section
+                class="library__group"
+                data-group="connections"
+                aria-label={t("plugins.connection.title")}
+              >
+                <div class="library-section__head">
+                  <h2>{t("plugins.connection.title")}</h2>
                 </div>
-              )}
+                <PluginConnection
+                  servers={props.servers}
+                  accountId={props.accountId}
+                  isAdmin={props.isAdmin}
+                  members={props.members}
+                  soloLocal={props.soloLocal}
+                  packageName={view().name}
+                  packageSource={view().source}
+                  busy={props.busy}
+                  scope={props.scope}
+                  onScopeChange={props.onScopeChange}
+                  onSignIn={props.onSignIn}
+                  onConnect={props.onConnect}
+                  onRetry={props.onRetry}
+                  onOAuthInfo={props.onOAuthInfo}
+                  onOAuthClientSet={props.onOAuthClientSet}
+                  onOAuthClientClear={props.onOAuthClientClear}
+                />
+              </section>
             </Show>
-            <Show when={documentationAddress()}>
-              {(address) => (
-                <div class="fact" data-url-preview-documentation>
-                  <span class="fact__label">{t("plugins.urlPreview.documentation")}</span>
-                  <span class="fact__value mono">
-                    <a href={address()} target="_blank" rel="noopener noreferrer">
-                      {address()}
-                    </a>
-                  </span>
-                </div>
-              )}
-            </Show>
-          </div>
-          <Show when={props.urlTools}>
-            {(tools) => (
-              <div class="library__row" data-url-preview-tools>
-                <div class="library__server">
-                  <div class="package-detail__server-head">
-                    <h3>{t("plugins.urlPreview.tools")}</h3>
-                    <Show when={tools().total > 0}>
-                      <span class="muted">
-                        {t(
-                          tools().total === 1
-                            ? "plugins.tools.count.one"
-                            : "plugins.tools.count.many",
-                          { count: tools().total },
-                        )}
-                      </span>
-                    </Show>
+          ) : (
+            <>
+              <Show when={features().length > 0}>
+                <section
+                  class="library__group package-detail__features"
+                  data-group="features"
+                  aria-label={t("plugins.features.title")}
+                >
+                  <div class="library-section__head">
+                    <h2>{t("plugins.features.title")}</h2>
                   </div>
-                  <Show
-                    when={tools().tools.length > 0}
-                    fallback={<p class="muted">{t("plugins.urlPreview.noTools")}</p>}
-                  >
-                    <For each={tools().tools}>
-                      {(tool) => (
-                        <div class="package-detail__tool">
-                          <h4 class="mono">{tool.name}</h4>
-                          <Show when={tool.description}>
-                            {(description) => (
-                              <p class="muted package-detail__tool-text">{description()}</p>
-                            )}
-                          </Show>
-                        </div>
+                  <ul class="package-detail__feature-list">
+                    <For each={features()}>
+                      {(feature) => (
+                        <li class="package-detail__feature">
+                          <Icon name={feature.icon} class="package-detail__feature-icon" />
+                          <div class="package-detail__feature-text">
+                            <h3>{feature.title}</h3>
+                            <p>{feature.description}</p>
+                          </div>
+                        </li>
                       )}
                     </For>
-                    <Show when={tools().total > tools().tools.length}>
-                      <p class="muted">
-                        {t("plugins.urlPreview.toolsTruncated", {
-                          shown: tools().tools.length,
-                          count: tools().total,
-                        })}
-                      </p>
+                  </ul>
+                </section>
+              </Show>
+
+              <Show when={!preview() && !hasEnableable()}>
+                <p class="muted package-detail__nothing" data-nothing-to-enable>
+                  {t("plugins.add.nothingToEnable")}
+                </p>
+              </Show>
+
+              {/* A URL preview states what the live server said: whether its tools need
+          a sign-in and the public tools the probe could list. */}
+              <Show
+                when={
+                  props.urlTools !== undefined ||
+                  props.signInRequired !== undefined ||
+                  documentationAddress() !== null
+                }
+              >
+                <section
+                  class="library__group"
+                  data-group="url-preview"
+                  aria-label={t("plugins.urlPreview.title")}
+                >
+                  <div class="library-section__head">
+                    <h2>{t("plugins.urlPreview.title")}</h2>
+                  </div>
+                  <div class="facts">
+                    <Show when={props.signInRequired !== undefined}>
+                      <div class="fact">
+                        <span class="fact__label">{t("plugins.urlPreview.signIn")}</span>
+                        <span class="fact__value">
+                          {props.signInRequired
+                            ? t("plugins.urlPreview.signInRequired")
+                            : t("plugins.urlPreview.noSignIn")}
+                        </span>
+                      </div>
                     </Show>
+                    <Show when={props.resourceName}>
+                      {(name) => (
+                        <div class="fact">
+                          <span class="fact__label">{t("plugins.urlPreview.resource")}</span>
+                          <span class="fact__value">{name()}</span>
+                        </div>
+                      )}
+                    </Show>
+                    <Show when={documentationAddress()}>
+                      {(address) => (
+                        <div class="fact" data-url-preview-documentation>
+                          <span class="fact__label">{t("plugins.urlPreview.documentation")}</span>
+                          <span class="fact__value mono">
+                            <a href={address()} target="_blank" rel="noopener noreferrer">
+                              {address()}
+                            </a>
+                          </span>
+                        </div>
+                      )}
+                    </Show>
+                  </div>
+                  <Show when={props.urlTools}>
+                    {(tools) => (
+                      <div class="library__row" data-url-preview-tools>
+                        <div class="library__server">
+                          <div class="package-detail__server-head">
+                            <h3>{t("plugins.urlPreview.tools")}</h3>
+                            <Show when={tools().total > 0}>
+                              <span class="muted">
+                                {t(
+                                  tools().total === 1
+                                    ? "plugins.tools.count.one"
+                                    : "plugins.tools.count.many",
+                                  { count: tools().total },
+                                )}
+                              </span>
+                            </Show>
+                          </div>
+                          <Show
+                            when={tools().tools.length > 0}
+                            fallback={<p class="muted">{t("plugins.urlPreview.noTools")}</p>}
+                          >
+                            <For each={tools().tools}>
+                              {(tool) => (
+                                <div class="package-detail__tool">
+                                  <h4 class="mono">{tool.name}</h4>
+                                  <Show when={tool.description}>
+                                    {(description) => (
+                                      <p class="muted package-detail__tool-text">{description()}</p>
+                                    )}
+                                  </Show>
+                                </div>
+                              )}
+                            </For>
+                            <Show when={tools().total > tools().tools.length}>
+                              <p class="muted">
+                                {t("plugins.urlPreview.toolsTruncated", {
+                                  shown: tools().tools.length,
+                                  count: tools().total,
+                                })}
+                              </p>
+                            </Show>
+                          </Show>
+                        </div>
+                      </div>
+                    )}
                   </Show>
-                </div>
-              </div>
-            )}
-          </Show>
-        </section>
-      </Show>
+                </section>
+              </Show>
 
-      <Show when={view().preview}>
-        {(image) => (
-          <img class="package-detail__preview" src={image()} alt={t("plugin.previewAlt")} />
-        )}
-      </Show>
+              <Show when={view().preview}>
+                {(image) => (
+                  <img class="package-detail__preview" src={image()} alt={t("plugin.previewAlt")} />
+                )}
+              </Show>
 
-      <Show when={preview()}>
-        <section
-          class="package-detail__safety facts"
-          data-preview-safety
-          aria-label={t("plugins.preview.safety")}
-        >
-          <div class="fact">
-            <span class="fact__label">{t("plugin.source")}</span>
-            <span class="fact__value mono">{view().source}</span>
-          </div>
-          <div class="fact">
-            <span class="fact__label">{t("plugin.digest")}</span>
-            <span class="fact__value mono">{view().digest}</span>
-          </div>
-        </section>
-      </Show>
-
-      <Show when={!narrow()}>{connectionSection()}</Show>
+              <Show when={preview()}>
+                <section
+                  class="package-detail__safety facts"
+                  data-preview-safety
+                  aria-label={t("plugins.preview.safety")}
+                >
+                  <div class="fact">
+                    <span class="fact__label">{t("plugin.source")}</span>
+                    <span class="fact__value mono">{view().source}</span>
+                  </div>
+                  <div class="fact">
+                    <span class="fact__label">{t("plugin.digest")}</span>
+                    <span class="fact__value mono">{view().digest}</span>
+                  </div>
+                </section>
+              </Show>
+            </>
+          )
+        }
+      </For>
 
       {/* A pure Skill package that declares setup reuses the connection slot
           for its credential: the state of the Vault entry and the two ways to

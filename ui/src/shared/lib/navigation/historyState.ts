@@ -120,6 +120,8 @@ export function hasRestorableScreen(written: unknown): boolean {
 export interface ActiveHistoryOverlay {
   conversationId: string;
   overlay: ChatOverlay | null;
+  // Closes the mounted overlay synchronously without touching history.
+  dismiss?: () => void;
 }
 
 const overlayProviders = new Map<symbol, () => ActiveHistoryOverlay | null>();
@@ -144,6 +146,19 @@ export function currentHistoryOverlay(conversationId: string | null): ChatOverla
     }
   }
   return found;
+}
+
+// Closes the overlay a mounted Chat shows for this conversation without
+// stepping or rewriting history. Used after a jump writes a bare Chat step, so
+// the live overlay matches the entry instead of outliving it.
+export function dismissHistoryOverlay(conversationId: string | null): void {
+  if (conversationId === null) return;
+  for (const provider of overlayProviders.values()) {
+    const snapshot = provider();
+    if (snapshot !== null && snapshot.conversationId === conversationId) {
+      snapshot.dismiss?.();
+    }
+  }
 }
 
 // One source-of-truth reading of the screen the reader is leaving, shared by

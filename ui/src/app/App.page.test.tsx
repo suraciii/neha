@@ -6,6 +6,7 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Card, Group, Message, SpaceBootstrap } from "@/shared/api";
 import { pageOf, space } from "@/test/fakeSpace";
+import { dispatchPageLink, resolveEntity } from "@/test/threadNavigation";
 import {
   desktop,
   element,
@@ -234,6 +235,33 @@ describe("the Page viewer", () => {
     flush(() => fireEvent.click(element(view, ".page-viewer__head .icon-btn")));
     await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
+  });
+
+  it("closes a same-Chat PageViewer link to its own Bot without pushing history", async () => {
+    const botId = "0190a5b0-1234-7abc-8def-1234567890ae";
+    const originalBot = space.bot.id;
+    const originalChatBot = space.chat.bot;
+    space.bot.id = botId;
+    space.chat.bot = botId;
+    try {
+      desktop();
+      const page = pageOf({ id: "pg-bot-link", chat: "h1", title: "Bot report", bot: botId });
+      resolveEntity({ id: botId, kind: "bot", title: space.bot.name, navigable: true });
+      const view = await openPageViewer(page);
+      const push = vi.spyOn(window.history, "pushState");
+      try {
+        await dispatchPageLink(page.id, `neha:bot/${botId}`);
+        await waitFor(() => expect(view.container.querySelector("[data-page-viewer]")).toBeNull());
+        await waitFor(() => expect(history.state?.nehaOverlay).toBeUndefined());
+        expect(history.state).toMatchObject({ chat: "h1", view: "chats" });
+        expect(push).not.toHaveBeenCalled();
+      } finally {
+        push.mockRestore();
+      }
+    } finally {
+      space.bot.id = originalBot;
+      space.chat.bot = originalChatBot;
+    }
   });
 
   it("shows an unavailable state, without content, when the Page cannot be read", async () => {
