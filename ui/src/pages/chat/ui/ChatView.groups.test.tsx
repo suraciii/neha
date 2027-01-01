@@ -2557,7 +2557,26 @@ describe("Group Board reading surface", () => {
       );
       if (!design) throw new Error("no design tag chip");
       flush(() => fireEvent.click(design));
-      const apply = [...sheet.querySelectorAll<HTMLButtonElement>("button")].find(
+      const close = [...sheet.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.getAttribute("aria-label") === "Close",
+      );
+      if (!close) throw new Error("no close filter button");
+      flush(() => fireEvent.click(close));
+      await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+      expect(filterButton.getAttribute("aria-label")).toBe("Filter");
+      expect(screen.container.querySelector("[data-board-filter-info]")).toBeNull();
+      flush(() => fireEvent.click(filterButton));
+      const reopened = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[role="dialog"]');
+        if (!found) throw new Error("no reopened board filter sheet");
+        return found;
+      });
+      const reopenedDesign = [...reopened.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) => button.textContent?.trim() === "design",
+      );
+      expect(reopenedDesign?.getAttribute("aria-pressed")).toBe("false");
+      flush(() => fireEvent.click(reopenedDesign!));
+      const apply = [...reopened.querySelectorAll<HTMLButtonElement>("button")].find(
         (button) => button.textContent?.trim() === "Apply filters",
       );
       if (!apply) throw new Error("no apply filters button");

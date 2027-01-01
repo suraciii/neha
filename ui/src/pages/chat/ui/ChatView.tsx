@@ -1640,6 +1640,19 @@ export default function ChatView(props: ChatViewProps) {
   // active tasks: not on the archived view and not on an unfiltered empty board.
   const boardFilterAvailable = () =>
     !boardArchiveVisible() && (tasks().length > 0 || taskFilterActive(boardFilter()));
+  const archiveReturnFallback = (): HTMLElement | undefined => {
+    const container = chatSection;
+    if (!container?.isConnected) return undefined;
+    const candidates = container.querySelectorAll<HTMLElement>(
+      '[data-group-views] .segmented__item[tabindex="0"], .chat__head .chat__group-switch .segmented__item[tabindex="0"]',
+    );
+    for (const candidate of candidates) {
+      if (candidate.closest(".sr-only")) continue;
+      const rect = candidate.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return candidate;
+    }
+    return undefined;
+  };
 
   const hasTrackTargetsFromChat = () =>
     !ports.team.group() &&
@@ -2988,6 +3001,7 @@ export default function ChatView(props: ChatViewProps) {
                         archivedTasksError={archivedTasksError()}
                         onLoadArchived={(force) => loadArchivedTasks(group().id, force)}
                         onArchiveViewChange={setBoardArchiveVisible}
+                        archiveReturnFallback={archiveReturnFallback}
                         onArchiveCompleted={async () => {
                           await ports.workspace.commands.command("task_archive_completed", {
                             chat: group().id,

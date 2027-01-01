@@ -1084,6 +1084,57 @@ describe("AllTasksView quick menu", () => {
     ).toHaveLength(0);
   });
 
+  it("keeps standalone archive focus at baseline and never steals an external focus", async () => {
+    const active = task("t-active", "launch", { state: "ready", title: "Active work" });
+    const archived = task("t-archived", "launch", {
+      state: "completed",
+      title: "Old work",
+      archived_at: "2026-01-02T00:00:00.000Z",
+    });
+    const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "task_list") {
+        return args?.archived === "only" ? [archived] : [active];
+      }
+      if (name === "group_threads_list") return [];
+      throw new Error(`unexpected ${name}`);
+    });
+    const view = render(() => (
+      <AllTasksView
+        {...baseProps}
+        commands={{ command } as unknown as Commands}
+        attention={() => []}
+        events={() => 0}
+        openings={() => 0}
+        onOpenTask={() => {}}
+      />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-task="t-active"]')).toBeTruthy(),
+    );
+    const entry = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: "View archived" }),
+    );
+    const outside = document.createElement("button");
+    outside.type = "button";
+    outside.textContent = "Outside";
+    document.body.append(outside);
+    try {
+      outside.focus();
+      flush(() => fireEvent.click(entry));
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-archived-task="t-archived"]')).toBeTruthy(),
+      );
+      expect(document.activeElement).toBe(outside);
+      const back = view.getByRole<HTMLButtonElement>("button", { name: "Back to Tasks" });
+      expect(document.activeElement).not.toBe(back);
+      flush(() => fireEvent.click(back));
+      await waitFor(() => expect(back.isConnected).toBe(false));
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      outside.remove();
+    }
+  });
+
   it("keeps the archived entry when every Task is archived and refreshes loaded archived Tasks", async () => {
     const archived = task("t-archived", "launch", {
       state: "completed",
