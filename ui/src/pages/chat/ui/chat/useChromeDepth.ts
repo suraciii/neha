@@ -71,6 +71,13 @@ export function createChromeDepth(options: ChromeDepthOptions): void {
 
       let streamObserver: ResizeObserver | undefined;
       let streamPosition = stream ? readStreamPosition(stream) : null;
+      let onStreamScroll: (() => void) | undefined;
+      if (options.observeStream !== false && stream) {
+        onStreamScroll = () => {
+          streamPosition = readStreamPosition(stream);
+        };
+        stream.addEventListener("scroll", onStreamScroll, { passive: true });
+      }
       if (options.observeStream !== false && stream && typeof ResizeObserver === "function") {
         streamObserver = new ResizeObserver(() => {
           const next = readStreamPosition(stream);
@@ -92,6 +99,9 @@ export function createChromeDepth(options: ChromeDepthOptions): void {
       return () => {
         observer?.disconnect();
         streamObserver?.disconnect();
+        if (stream && onStreamScroll) {
+          stream.removeEventListener("scroll", onStreamScroll);
+        }
       };
     },
   );

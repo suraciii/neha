@@ -222,7 +222,7 @@ function placeFloatingNotice(element: HTMLElement): void {
   const gap = 8;
   const header = conversation.querySelector<HTMLElement>(".chat__head");
   const composer = conversation.querySelector<HTMLElement>(".composer");
-  const returns = conversation.querySelector<HTMLElement>(".chat__returns");
+  const returns = conversation.querySelector<HTMLElement>(".chat__returns, .dock > .chat__return");
   const stream = conversation.querySelector<HTMLElement>(".chat__stream");
   if (stream !== null) {
     const streamRect = stream.getBoundingClientRect();

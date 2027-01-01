@@ -250,62 +250,97 @@ describe("A5 phone floating chrome", () => {
     expect(
       declarations(
         composerCss,
-        ".composer--a5 .composer__pill",
+        ".composer.composer--a5 .composer__pill",
         "grid-template-columns",
         phoneMedia,
       ),
     ).toContain("var(--h-ctl-lg) minmax(0, 1fr) var(--h-ctl-lg)");
     expect(
-      declarations(composerCss, ".composer--a5 .composer__pill", "padding", phoneMedia),
+      declarations(composerCss, ".composer.composer--a5 .composer__pill", "padding", phoneMedia),
     ).toContain("var(--sp-1)");
+    expect(
+      declarations(
+        composerCss,
+        ".composer.composer--a5 .composer__input",
+        "grid-column",
+        phoneMedia,
+      ),
+    ).toContain("var(--a5-input-col)");
+    expect(
+      declarations(composerCss, ".composer.composer--a5 .composer__input", "grid-row", phoneMedia),
+    ).toContain("var(--a5-input-row)");
+    expect(
+      declarations(composerCss, ".composer.composer--a5 .composer__attach", "grid-row", phoneMedia),
+    ).toContain("var(--a5-tools-row)");
+    expect(
+      declarations(
+        composerCss,
+        ".composer.composer--a5 .composer__pill::before",
+        "outline",
+        phoneMedia,
+      ),
+    ).toContain("3px solid color-mix(in srgb, var(--bg) 40%, transparent)");
     for (const variant of ["split", "multiline"]) {
+      const pill = `.composer.composer--a5.composer--${variant} .composer__pill`;
+      expect(declarations(composerCss, pill, "border-radius", phoneMedia)).toContain(
+        "var(--r-sheet)",
+      );
+      expect(declarations(composerCss, pill, "--a5-input-col", phoneMedia)).toContain("1 / -1");
+      expect(declarations(composerCss, pill, "--a5-input-row", phoneMedia)).toContain("1");
+      expect(declarations(composerCss, pill, "--a5-tools-row", phoneMedia)).toContain("2");
       expect(
         declarations(
           composerCss,
-          `.composer--a5.composer--${variant} .composer__pill`,
-          "border-radius",
+          `.composer.composer--a5.composer--${variant} .composer__input`,
+          "padding",
           phoneMedia,
         ),
-      ).toContain("var(--r-sheet)");
-      expect(
-        declarations(
-          composerCss,
-          `.composer--a5.composer--${variant} .composer__input`,
-          "grid-column",
-          phoneMedia,
-        ),
-      ).toContain("1 / -1");
-      expect(
-        declarations(
-          composerCss,
-          `.composer--a5.composer--${variant} .composer__input`,
-          "grid-row",
-          phoneMedia,
-        ),
-      ).toContain("1");
-      expect(
-        declarations(
-          composerCss,
-          `.composer--a5.composer--${variant} .composer__attach`,
-          "grid-row",
-          phoneMedia,
-        ),
-      ).toContain("2");
-      expect(
-        declarations(
-          composerCss,
-          `.composer--a5.composer--${variant} .composer__send`,
-          "grid-column",
-          phoneMedia,
-        ),
-      ).toContain("3");
+      ).toContain("var(--sp-2) var(--sp-3)");
     }
     expect(
-      declarations(composerCss, ".composer--a5 .composer__stop--split", "grid-column", phoneMedia),
+      declarations(
+        composerCss,
+        ".composer.composer--a5 .composer__stop--split",
+        "grid-column",
+        phoneMedia,
+      ),
     ).toContain("2");
     expect(
-      declarations(composerCss, ".composer--a5 .composer__stop--split", "grid-row", phoneMedia),
-    ).toContain("2");
+      declarations(
+        composerCss,
+        ".composer.composer--a5 .composer__stop--split",
+        "grid-row",
+        phoneMedia,
+      ),
+    ).toContain("var(--a5-tools-row)");
+    expect(
+      declarations(
+        composerCss,
+        ".composer.composer--a5 .composer__pill:has(.composer__send--word)",
+        "grid-template-columns",
+        phoneMedia,
+      ),
+    ).toContain("var(--h-ctl-lg) minmax(0, 1fr) minmax(var(--h-ctl-lg), auto)");
+  });
+
+  it("keeps quoting and attachment rows separate and lets measuring beat them", () => {
+    const quotePill = ".composer.composer--a5.composer--quoting .composer__pill";
+    expect(declarations(composerCss, quotePill, "border-radius", phoneMedia)).toContain(
+      "var(--r-sheet)",
+    );
+    expect(declarations(composerCss, quotePill, "--a5-input-row", phoneMedia)).toContain("2");
+    expect(declarations(composerCss, quotePill, "--a5-tools-row", phoneMedia)).toContain("2");
+    const bothPill =
+      ".composer.composer--a5.composer--quoting.composer--has-attachments .composer__pill";
+    expect(declarations(composerCss, bothPill, "--a5-quote-row", phoneMedia)).toContain("1");
+    expect(declarations(composerCss, bothPill, "--a5-attach-row", phoneMedia)).toContain("2");
+    expect(declarations(composerCss, bothPill, "--a5-input-row", phoneMedia)).toContain("3");
+    expect(declarations(composerCss, bothPill, "--a5-tools-row", phoneMedia)).toContain("4");
+    const measuringPill =
+      ".composer.composer--a5.composer--measuring .composer__pill.composer__pill[data-drop]";
+    expect(declarations(composerCss, measuringPill, "display", phoneMedia)).toContain("grid");
+    expect(declarations(composerCss, measuringPill, "--a5-input-col", phoneMedia)).toContain("2");
+    expect(declarations(composerCss, measuringPill, "--a5-tools-row", phoneMedia)).toContain("1");
   });
 
   it("floats the single Chat and Thread dock over a full-height stream with measured padding", () => {
@@ -343,8 +378,32 @@ describe("A5 phone floating chrome", () => {
         "calc(var(--top-depth, 52px) + var(--sp-3)) calc(var(--dock-depth, 64px) + var(--sp-3))",
       );
     }
-    expect(declarations(composerCss, ".composer--a5", "width", phoneMedia)).toContain("100%");
-    expect(declarations(composerCss, ".composer--a5", "margin", phoneMedia)).toContain("0");
+    expect(
+      declarations(chatViewCss, ".chat--single .dock > .composer", "width", "(max-width: 900px)"),
+    ).toContain("min(100%, var(--chat-read))");
+    expect(
+      declarations(
+        chatViewCss,
+        ".chat--single .dock > .composer",
+        "margin-bottom",
+        "(max-width: 900px)",
+      ),
+    ).toContain("0");
+    const reconnectTop = declarations(
+      chatViewCss,
+      ".app:has(.reconnect-notice) .chat--single .chat__stream.chat__stream",
+      "padding-top",
+      "(max-width: 900px)",
+    ).map((value) => value.replace(/\(\s+/g, "(").replace(/\s+\)/g, ")"));
+    expect(reconnectTop).toContain(
+      "calc(var(--h-head-page) + var(--sp-3) + var(--reconnect-pill-height) + var(--sp-3))",
+    );
+    expect(declarations(composerCss, ".composer.composer--a5", "width", phoneMedia)).toContain(
+      "100%",
+    );
+    expect(declarations(composerCss, ".composer.composer--a5", "margin", phoneMedia)).toContain(
+      "0",
+    );
   });
 
   it("places the dock jump as a 44px raised circle above the composer", () => {

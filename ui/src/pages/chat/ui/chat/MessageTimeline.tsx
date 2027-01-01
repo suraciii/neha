@@ -2382,14 +2382,28 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             fallback={
               <>
                 <For each={liveActivities()} keyed={(entry) => entry.run}>
-                  {(entry) => activityRow(entry)}
+                  {(entry) => (
+                    <Show when={liveActivities().length === 1} fallback={activityRow(entry)}>
+                      <div class="chat__jobline chat__jobline--activity">
+                        {activityRow(entry, false, true)}
+                        <Show when={chat.session.canStop()}>
+                          <JobStop
+                            status={props.status}
+                            composerStop={props.view.composerStop}
+                            thread={false}
+                          />
+                        </Show>
+                      </div>
+                    </Show>
+                  )}
                 </For>
-                <Show when={liveActivities().length === 0 && chat.session.canStop()}>
+                <Show when={liveActivities().length !== 1 && chat.session.canStop()}>
                   <div class="chat__jobline chat__jobline--stop-only" data-jobline="stop">
                     <JobStop
                       status={props.status}
                       composerStop={props.view.composerStop}
                       thread={false}
+                      pipe={false}
                     />
                   </div>
                 </Show>

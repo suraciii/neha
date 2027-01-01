@@ -284,6 +284,7 @@ export default function Composer(props: ComposerProps) {
     }
   });
   let pressed: { action: "send" | "stop" | "composing"; pointer: boolean } | null = null;
+  let stopPressed = false;
   const setInput = (element: HTMLTextAreaElement | undefined) => {
     inputEl = element;
     composer.setComposer(element);
@@ -1145,12 +1146,19 @@ export default function Composer(props: ComposerProps) {
     if (mode === "queue") return t("chat.composer.queue");
     return null;
   };
+  const stopWorkOwned = () => !view.session.canStop() && view.session.canStopWork?.() === true;
+  const stoppingNow = () =>
+    view.session.stopping() || (stopWorkOwned() && view.session.workStopping?.() === true);
+  const stopNow = () => {
+    if (stopWorkOwned()) view.session.onStopWork?.();
+    else view.session.onStop?.();
+  };
   const showStop = () => !isThreadComposer() && mergedStop() && !composer.hasDraft();
   const splitRow = () => a5Composer() && canStopNow() && composer.hasDraft();
   const showSendA5 = () =>
     a5Composer() && (composer.hasDraft() || (!canStopNow() && sendWord() !== null));
   const stopAria = () =>
-    view.session.stopping()
+    stoppingNow()
       ? t("chat.stopping")
       : t(isThreadComposer() ? "chat.work.stopThreadAria" : "chat.work.stopChatAria");
   // The composer owns the single Stop control only while it actually draws
@@ -1170,8 +1178,12 @@ export default function Composer(props: ComposerProps) {
   }
   function onStopClick(event: MouseEvent) {
     event.preventDefault();
-    if (view.session.stopping() || props.submitting) return;
-    view.session.onStop?.();
+    const pointerClick = event.detail > 0;
+    const pressedStop = stopPressed;
+    stopPressed = false;
+    if (composing || event.detail > 1 || (pointerClick && !pressedStop)) return;
+    if (stoppingNow() || props.submitting) return;
+    stopNow();
   }
   function onPrimaryClick(event: MouseEvent) {
     const action = showStop() ? "stop" : "send";
@@ -1187,7 +1199,7 @@ export default function Composer(props: ComposerProps) {
     }
     if (action === "stop") {
       event.preventDefault();
-      if (!view.session.stopping() && !props.submitting) view.session.onStop?.();
+      if (!stoppingNow() && !props.submitting) stopNow();
     }
   }
   const singleSubscribedGroupBot = () => {
@@ -1400,6 +1412,10 @@ export default function Composer(props: ComposerProps) {
     (a5Composer() ? !composer.hasDraft() && !canStopNow() : !phoneGroup() || !composer.hasDraft());
   const voiceInline = () => voiceEntryVisible() && (!a5Composer() || !voiceSupported());
   const a5BusyAnnounce = () => a5Composer() && canStopNow() && !dictating() && !voiceOpen();
+  const modelReturnFocus = () => {
+    if (!a5Composer()) return undefined;
+    return toolsAnchor() ?? inputEl;
+  };
   createEffect(
     () => ({ a5: a5Composer(), dictating: dictating(), voice: voiceOpen() }),
     (state) => {
@@ -1434,10 +1450,13 @@ export default function Composer(props: ComposerProps) {
         },
       ]}
       onPointerDown={(event) => {
-        if (event.target.closest(".composer__primary")) rememberPress(true);
+        const target = event.target instanceof Element ? event.target : null;
+        if (target?.closest(".composer__primary")) rememberPress(true);
+        if (!target?.closest(".composer__stop")) stopPressed = false;
       }}
       onPointerCancel={() => {
         pressed = null;
+        stopPressed = false;
       }}
       onFocusOut={(event) => {
         if (pressed?.pointer === false && event.target.matches(".composer__primary"))
@@ -1993,6 +2012,7 @@ export default function Composer(props: ComposerProps) {
                       onError={setModelError}
                       onOpenModelsSettings={view.actions.onOpenModelsSettings}
                       onOpenPersonalModelsSettings={view.actions.onOpenPersonalModelsSettings}
+                      returnFocus={modelReturnFocus}
                     />
                   )}
                 </Show>
@@ -2013,8 +2033,14 @@ export default function Composer(props: ComposerProps) {
                       type="button"
                       class={`composer__stop${splitRow() ? " composer__stop--split" : ""}`}
                       aria-label={stopAria()}
-                      aria-busy={view.session.stopping() ? "true" : undefined}
-                      disabled={view.session.stopping() || props.submitting}
+                      aria-busy={stoppingNow() ? "true" : undefined}
+                      disabled={stoppingNow() || props.submitting}
+                      onPointerDown={(event) => {
+                        if (event.isPrimary !== false) stopPressed = true;
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") stopPressed = true;
+                      }}
                       onClick={onStopClick}
                     >
                       <span class="composer__orbit" aria-hidden="true">
@@ -2221,7 +2247,7 @@ export default function Composer(props: ComposerProps) {
               }}
             />
           </Show>
-          <Show when={voiceEntryVisible()}>
+          <Show when={voiceEntryVisible() && !voiceInline()}>
             <MenuItem
               icon="voice"
               label={t("chat.composer.voice")}

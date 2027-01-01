@@ -106,6 +106,7 @@ export function JobStop(props: {
   status: ChatStatusView;
   composerStop?: boolean;
   thread?: boolean;
+  pipe?: boolean;
 }) {
   const chat = useChatView();
   return (
@@ -114,6 +115,7 @@ export function JobStop(props: {
       stopping={chat.session.stopping()}
       onStop={() => chat.session.onStop?.()}
       thread={props.thread}
+      pipe={props.pipe}
     />
   );
 }

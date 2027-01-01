@@ -1561,6 +1561,33 @@ describe("ChatView", () => {
     expect(screen.container.querySelectorAll(".chat__stop")).toHaveLength(1);
   });
 
+  it("keeps one Group Stop in the live strip while activity snapshots are present", () => {
+    const activity: RunActivity = {
+      run: "r1",
+      bot: "b1",
+      step: 2,
+      actions: [],
+      plan: [],
+      files: [],
+      error: null,
+      usage: null,
+    };
+    const screen = view({
+      group: testGroup(),
+      bots: [bot],
+      status: "working",
+      busy: true,
+      canStop: true,
+      activities: [activity],
+    });
+    expect(screen.container.querySelector(".chat__head .chat__stop")).toBeNull();
+    const stops = screen.container.querySelectorAll<HTMLButtonElement>(".chat__stop");
+    expect(stops).toHaveLength(1);
+    expect(stops[0]?.closest(".chat__live")).toBeTruthy();
+    expect(stops[0]?.getAttribute("aria-label")).toBe("Stop work in this chat");
+    expect(stops[0]?.disabled).toBe(false);
+  });
+
   it("leaves Question and credential waits to their own Cards without a duplicate jobline", () => {
     const question: QuestionView = {
       question: "q1",

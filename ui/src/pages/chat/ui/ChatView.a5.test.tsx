@@ -3,6 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Chat, ChatStatus, Message } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { stubMatchMedia } from "@/test/browserEnv";
 import { domRect, installStreamLayout } from "@/test/readingLayout";
 import {
@@ -66,6 +67,11 @@ describe("A5 phone chat", () => {
     await waitFor(() => expect(onSend.mock.calls[0]?.[0]).toBe("Follow up"));
     expect(onStop).toHaveBeenCalledTimes(1);
 
+    flush(() => fireEvent.input(field, { target: { value: "   " } }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: t("chat.send") })).toBeNull());
+    expect(form.matches('[class~="composer--split"]')).toBe(false);
+    expect(screen.getByRole("button", { name: t("chat.work.stopChatAria") })).toBe(stop);
+
     flush(() => fireEvent.input(field, { target: { value: "" } }));
     await waitFor(() => expect(screen.queryByRole("button", { name: t("chat.send") })).toBeNull());
     expect(screen.getByRole("button", { name: t("chat.work.stopChatAria") })).toBe(stop);
@@ -100,6 +106,63 @@ describe("A5 phone chat", () => {
     const uncertainForm = composerForm(uncertain.container);
     expect(uncertainForm.querySelector(`[aria-label="${t("chat.work.stopChatAria")}"]`)).toBeNull();
     expect(uncertain.getByRole("button", { name: t("chat.composer.tools") })).toBeTruthy();
+  });
+
+  it("falls back to work stop when only canStopWork is available and ignores stray clicks", async () => {
+    stubMatchMedia({ width: 390 });
+    const onStop = vi.fn();
+    const onStopWork = vi.fn();
+    const screen = view({
+      mobile: true,
+      chat,
+      status: "working",
+      busy: true,
+      canStop: false,
+      canStopWork: true,
+      onStop,
+      onStopWork,
+    });
+    const stop = await waitFor(() =>
+      screen.getByRole("button", { name: t("chat.work.stopChatAria") }),
+    );
+    // A double click or a click released from another control never fires Stop.
+    flush(() => fireEvent.click(stop, { detail: 2 }));
+    flush(() => fireEvent.pointerDown(stop, { isPrimary: true }));
+    flush(() => fireEvent.pointerDown(screen.getByRole("textbox"), { isPrimary: true }));
+    flush(() => fireEvent.click(stop, { detail: 1 }));
+    expect(onStopWork).not.toHaveBeenCalled();
+    expect(onStop).not.toHaveBeenCalled();
+    // A press that started on Stop still fires it once.
+    flush(() => fireEvent.pointerDown(stop, { isPrimary: true }));
+    flush(() => fireEvent.click(stop, { detail: 1 }));
+    expect(onStopWork).toHaveBeenCalledTimes(1);
+    expect(onStop).not.toHaveBeenCalled();
+  });
+
+  it("returns focus to the tools button after closing the model chooser", async () => {
+    stubMatchMedia({ width: 390 });
+    const screen = view({ mobile: true, chat, onBotModel: vi.fn() });
+    const tools = await waitFor(() =>
+      screen.getByRole("button", { name: t("chat.composer.tools") }),
+    );
+    flush(() => fireEvent.click(tools));
+    const modelItem = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>('[data-composer-tool="model"]');
+      if (!found) throw new Error("no model tool");
+      return found;
+    });
+    flush(() => fireEvent.click(modelItem));
+    const dialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="dialog"]');
+      if (!found) throw new Error("no model chooser dialog");
+      return found;
+    });
+    expect(dialog).toBeTruthy();
+    flush(() => {
+      closeShortcutLayer();
+    });
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(tools));
   });
 
   it("opens the Message tools sheet from the plus button with the model and file entries", async () => {

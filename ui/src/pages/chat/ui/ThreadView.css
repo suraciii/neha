@@ -1106,6 +1106,12 @@
       padding: 0;
     }
 
+    .thread-view > .dock .composer {
+      width: min(100%, var(--chat-read));
+      margin-bottom: 0;
+      margin-inline: auto;
+    }
+
     .thread-view > .dock > .question-dock {
       width: 100%;
       max-height: min(58dvh, 460px);
