@@ -1524,6 +1524,7 @@ export default function App() {
     librarySection,
     openCreatedBot,
     openBoardTaskFromChat,
+    openGroupBoard,
     openBoardRequest,
   } = navigation;
 
@@ -2236,6 +2237,8 @@ export default function App() {
         onCreateBoard: (onFinished) => boardDialogs.openBoardForm(onFinished),
         onOpenBoardTask: openBoardTaskFromChat,
         onOpenTaskRef: navigation.openTaskRef,
+        onOpenAllTasks: () => selectView("all-tasks"),
+        onOpenGroupBoard: openGroupBoard,
         onOpenRun: runDetails.open,
         onOpenActiveRun: openActiveRunTarget,
         onOpenConcurrencySettings: () => {
@@ -3283,8 +3286,17 @@ export default function App() {
                                   }
                                   return taskCard.closeThen(() => openActionTarget(target));
                                 }}
-                                onOpenTaskRef={(reference) =>
-                                  taskCard.closeThen(() => navigation.openTaskRef(reference))
+                                onOpenAllTasks={() => {
+                                  void taskCard.closeThen(() => selectView("all-tasks"));
+                                }}
+                                onOpenGroupBoard={(group) => {
+                                  void taskCard.closeThen(() => openGroupBoard(group));
+                                }}
+                                focusWait={card.options.waitFocus}
+                                onOpenTaskRef={(reference, waitFocus) =>
+                                  taskCard.closeThen(() =>
+                                    navigation.openTaskRef(reference, waitFocus),
+                                  )
                                 }
                                 onOpenSource={(target) => revealTaskSource(target)}
                                 onClose={() => taskCard.close()}

@@ -938,6 +938,7 @@ mod tests {
     #[test]
     fn searchable_message_text_includes_view_card_content() {
         let message = neha_record::state::MessageView {
+            task_status: None,
             id: neha::id::Id::new(),
             chat: neha::id::Id::new(),
             author: neha::record::Author::Bot(neha::id::Id::new()),

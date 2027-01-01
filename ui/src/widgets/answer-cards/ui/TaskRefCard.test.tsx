@@ -19,22 +19,20 @@ afterEach(() => {
 describe("TaskRefCard state badge", () => {
   it("uses the shared state words and tones", () => {
     for (const [state, label, toneClass] of [
-      ["claimed", "In progress", null],
-      ["in_progress", "In progress", null],
-      ["blocked", "Needs attention", "badge--danger"],
-      ["failed", "Failed", "badge--danger"],
-      ["completed", "Completed", "badge--success"],
-      ["waiting", "Waiting", null],
+      ["draft", "Draft", "task-status-card__state--neutral"],
+      ["ready", "Ready", "task-status-card__state--neutral"],
+      ["claimed", "In progress", "task-status-card__state--neutral"],
+      ["in_progress", "In progress", "task-status-card__state--neutral"],
+      ["blocked", "Needs you", "task-status-card__state--warning"],
+      ["failed", "Failed", "task-status-card__state--danger"],
+      ["completed", "Completed", "task-status-card__state--success"],
+      ["canceled", "Canceled", "task-status-card__state--neutral"],
+      ["waiting", "Waiting", "task-status-card__state--neutral"],
     ] as const) {
       const view = render(() => <TaskRefCard card={cardOf(state)} />);
       const badge = view.getByText(label);
       expect(badge.textContent).toBe(label);
-      if (toneClass === null) {
-        expect(badge.className).not.toContain("badge--danger");
-        expect(badge.className).not.toContain("badge--success");
-      } else {
-        expect(badge.className).toContain(toneClass);
-      }
+      expect(badge.className).toContain(toneClass);
       view.unmount();
     }
   });

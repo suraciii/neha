@@ -392,6 +392,7 @@ COMMAND_SHARED_MODULES: frozenset[str] = frozenset({
     "public_links",
     "remote_mcp_url",
     "retention_loop",
+    "task_status",
     "tests",
     "webhook",
 })

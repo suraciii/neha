@@ -282,6 +282,7 @@ fn normalize_rule(
             || neha_loop::tools::is_credential(&tool)
             || neha_loop::tools::is_present_action(&tool)
             || neha_loop::tools::is_present_card(&tool)
+            || neha_loop::tools::is_present_task_status(&tool)
             || neha_loop::tools::is_present_widget(&tool)
             || neha_loop::tools::is_bot_template(&tool)
             || neha_loop::tools::is_skill_save(&tool)

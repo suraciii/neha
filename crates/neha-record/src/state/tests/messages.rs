@@ -17,6 +17,7 @@ fn seq(value: i64) -> Seq {
 
 fn message_view(id: Id, chat: Id, thread: Option<Id>, seq: Seq, text: &str) -> MessageView {
     MessageView {
+        task_status: None,
         id,
         chat,
         author: Author::User(Id::new()),

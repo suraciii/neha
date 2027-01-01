@@ -30,6 +30,7 @@ mod document;
 mod memory;
 mod present_action;
 mod present_card;
+mod present_task_status;
 mod present_widget;
 mod process;
 mod screen;
@@ -50,6 +51,11 @@ pub use browser::MAX_BROWSER_ACTIONS;
 pub use document::{MAX_RENDER_DPI, MIN_RENDER_DPI, document_specs};
 pub use present_action::{PRESENT_ACTION, present_action_spec};
 pub use present_card::{PRESENT_CARD, present_card_spec};
+pub use present_task_status::{
+    PRESENT_TASK_STATUS, PresentTaskStatusCall, PresentTaskStatusListItem,
+    parse as parse_present_task_status, parse_value as parse_present_task_status_value,
+    present_task_status_spec, present_task_status_to_value,
+};
 pub use present_widget::{
     PRESENT_WIDGET, PresentWidgetCall, parse_value as parse_present_widget_value,
     present_widget_spec,
@@ -207,7 +213,7 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// `load_tools`. The retired application tool names live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] for historical
 /// replay without taking slots in this current vocabulary.
-pub const NAMES: [&str; 102] = [
+pub const NAMES: [&str; 103] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -246,6 +252,7 @@ pub const NAMES: [&str; 102] = [
     PROCESS_STOP,
     PROCESS_LIST,
     PRESENT_CARD,
+    PRESENT_TASK_STATUS,
     PRESENT_WIDGET,
     WEB_SEARCH,
     WEB_FETCH,
@@ -319,8 +326,9 @@ pub const NAMES: [&str; 102] = [
 #[must_use]
 pub fn offered_to_subagent(name: &str) -> bool {
     match name {
-        ASK_USER | PING_USER | HANDOFF_TO_BOT | REQUEST_CONTROL | PRESENT_CARD | PRESENT_WIDGET
-        | REMEMBER | FORGET | SCHEDULE_WAKE | REQUEST_CREDENTIAL | CANVAS_EDIT => false,
+        ASK_USER | PING_USER | HANDOFF_TO_BOT | REQUEST_CONTROL | PRESENT_CARD
+        | PRESENT_TASK_STATUS | PRESENT_WIDGET | REMEMBER | FORGET | SCHEDULE_WAKE
+        | REQUEST_CREDENTIAL | CANVAS_EDIT => false,
         _ => {
             !is_screen(name)
                 && !is_automation(name)
@@ -554,6 +562,12 @@ pub fn is_present_action(name: &str) -> bool {
 #[must_use]
 pub fn is_present_card(name: &str) -> bool {
     name == PRESENT_CARD
+}
+
+/// Returns whether a tool is the Task Status Card presentation tool.
+#[must_use]
+pub fn is_present_task_status(name: &str) -> bool {
+    name == PRESENT_TASK_STATUS
 }
 
 /// Returns whether a tool is the inline interactive HTML widget tool.
@@ -1005,6 +1019,7 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
     tools.extend(vault_specs());
     tools.extend(process_specs(shell));
     tools.push(present_card_spec());
+    tools.push(present_task_status_spec());
     tools.push(present_widget_spec());
     tools.extend(web::specs());
     tools
@@ -1418,6 +1433,8 @@ pub enum SpaceCall {
     PresentAction(ActionCardInput),
     /// Presents a declarative presentational Card in the conversation.
     PresentCard(ViewCardInput),
+    /// Presents a Task Status Card in the conversation.
+    PresentTaskStatus(PresentTaskStatusCall),
     /// Presents an inline interactive HTML widget Card in the conversation.
     PresentWidget(PresentWidgetCall),
     /// Reads the whitelisted Bot template source for the acting owner.
@@ -1610,6 +1627,8 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         PRESENT_CARD => {
             present_card::parse(arguments).map(|input| Call::Space(SpaceCall::PresentCard(input)))
         }
+        PRESENT_TASK_STATUS => present_task_status::parse(arguments)
+            .map(|call| Call::Space(SpaceCall::PresentTaskStatus(call))),
         PRESENT_WIDGET => {
             present_widget::parse(arguments).map(|call| Call::Space(SpaceCall::PresentWidget(call)))
         }
@@ -1804,6 +1823,19 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         TASK_PLAN => {
             let mut arguments: TaskPlanArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            let plan_title = match arguments.plan_title.take() {
+                None => None,
+                Some(raw) => {
+                    let trimmed = raw.trim().to_owned();
+                    neha::record::check_strict_text(
+                        &trimmed,
+                        neha::record::MAX_TASK_LIST_TITLE_CHARS,
+                        "plan_title",
+                    )
+                    .map_err(|error| error.to_string())?;
+                    Some(trimmed)
+                }
+            };
             for item in &mut arguments.tasks {
                 item.title = normalize_task_title(item.title.take())?;
                 if let Some(state) = item.state {
@@ -1812,6 +1844,7 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
             }
             Ok(Call::Space(SpaceCall::Task(TaskCall::Plan {
                 call: String::new(),
+                title: plan_title,
                 tasks: arguments.tasks,
             })))
         }

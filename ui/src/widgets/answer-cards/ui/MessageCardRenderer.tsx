@@ -1,14 +1,21 @@
 import { Match, Switch } from "solid-js";
-import type { BoardView, FileSummary, Group, TaskView } from "@/shared/api";
+import type { BoardView, FileSummary, Group, TaskStatusHydration, TaskView } from "@/shared/api";
 import CardPlaceholder from "@/shared/ui/CardPlaceholder";
+import {
+  parseTaskDetailCardInput,
+  TASK_DETAIL_CARD_KIND,
+  TASK_LIST_CARD_KIND,
+} from "../model/taskStatusCard";
 import { WIDGET_CARD_KIND } from "../model/widgetCardReference";
 import ActionBarCard, { type ActionBarCardProps } from "./ActionBarCard";
 import { ACTION_CARD_KIND } from "./actionCardReference";
 import InlineWidgetCard, { type InlineWidgetCardProps } from "./InlineWidgetCard";
 import InvitationCard from "./InvitationCard";
 import { INVITATION_CARD_KIND } from "./invitationCardReference";
+import TaskDetailCard from "./TaskDetailCard";
+import TaskListCard, { type TaskListCardProps } from "./TaskListCard";
 import TaskRefCard, { type TaskRefCardProps } from "./TaskRefCard";
-import { TASK_CARD_KIND } from "./taskRefCardReference";
+import { TASK_CARD_KIND, taskRefCardReference } from "./taskRefCardReference";
 import ViewCard from "./ViewCard";
 import { VIEW_CARD_KIND } from "./viewCardReference";
 
@@ -18,27 +25,61 @@ interface MessageCardProps extends InlineWidgetCardProps {
   tasks?: TaskView[];
   groups?: Group[];
   boards?: BoardView[];
-  liveTaskOf?: (task: string) => TaskView | null | undefined;
+  taskStatus?: TaskStatusHydration | null;
+  currentChatBotId?: string | null;
+  currentGroupId?: string | null;
   onOpenTaskRef?: TaskRefCardProps["onOpen"];
+  onOpenTaskList?: TaskListCardProps["onViewAll"];
   onOpenAction?: ActionBarCardProps["onOpen"];
 }
 
 // The surrounding conversation owns permissions, the reply target and the draft.
 export default function MessageCardRenderer(props: MessageCardProps) {
-  const taskOf = (id: string) =>
-    props.liveTaskOf?.(id) ?? props.tasks?.find((task) => task.task === id);
   return (
     <Switch fallback={<CardPlaceholder kind={props.card.kind} />}>
       <Match when={props.card.kind === TASK_CARD_KIND}>
         <TaskRefCard
           card={props.card}
-          liveState={(ref) => taskOf(ref.task)?.state}
-          liveTitle={(ref) => taskOf(ref.task)?.title}
-          groupName={(id) =>
-            props.groups?.find((group) => group.id === id)?.name ??
-            props.boards?.find((board) => board.board === id)?.name
+          hydration={
+            props.taskStatus?.items.find(
+              (entry) =>
+                entry.kind === "task" && entry.task === taskRefCardReference(props.card)?.task,
+            ) ?? null
+          }
+          currentChatBotId={props.currentChatBotId}
+          groupName={(() => {
+            const group = taskRefCardReference(props.card)?.group;
+            if (!group) return undefined;
+            return (
+              props.groups?.find((known) => known.id === group)?.name ??
+              props.boards?.find((known) => known.board === group)?.name
+            );
+          })()}
+          inSameGroup={
+            props.currentGroupId != null
+              ? taskRefCardReference(props.card)?.group === props.currentGroupId
+              : undefined
           }
           onOpen={props.onOpenTaskRef}
+        />
+      </Match>
+      <Match when={props.card.kind === TASK_LIST_CARD_KIND}>
+        <TaskListCard
+          card={props.card}
+          hydration={props.taskStatus}
+          onOpen={props.onOpenTaskRef}
+          onViewAll={props.onOpenTaskList}
+        />
+      </Match>
+      <Match when={props.card.kind === TASK_DETAIL_CARD_KIND}>
+        <TaskDetailCard
+          card={props.card}
+          hydration={
+            props.taskStatus?.items.find(
+              (entry) =>
+                entry.kind === "task" && entry.task === parseTaskDetailCardInput(props.card)?.task,
+            ) ?? null
+          }
         />
       </Match>
       <Match when={props.card.kind === INVITATION_CARD_KIND}>

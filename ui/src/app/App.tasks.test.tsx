@@ -382,7 +382,7 @@ describe("App Tasks and Boards", () => {
       "Neha Dev",
     );
 
-    flush(() => fireEvent.click(button(view, "Open Thread")));
+    flush(() => fireEvent.click(button(view, "Open Task: Redesign mobile details")));
     await waitFor(() =>
       expect(view.container.querySelector('[aria-label="Close Thread"]')).toBeTruthy(),
     );
