@@ -166,7 +166,6 @@ export function resolveHistoryOrigin(source: HistoryOriginSource): HistoryNavOri
     return { kind: "board", ...(name ? { label: name } : {}) };
   }
   if (current.view === "all-tasks") return { kind: "all-tasks" };
-  if (current.view === "boards") return { kind: "board" };
   if (current.view === "chats" && current.chat !== null) {
     const overlay = source.overlay(current.chat);
     if (overlay?.kind === "thread") return { kind: "thread" };

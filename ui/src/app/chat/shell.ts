@@ -33,10 +33,7 @@ export function createChatShell({ chat, workspace, view, strayPage }: ChatShellD
   const showChat = () =>
     workspaceReady() &&
     (chat.activeGroup !== null || (chat.activeChat !== null && chat.bots.length > 0));
-  const libraryView = () => view() === "plugins";
-  // Plugins covers the conversation. Keep its draft, reading position and
-  // Computer panel mounted even when the directory expands into the main area.
-  const chatView = () => view() === "chats" || view() === "bot-overview" || libraryView();
+  const chatView = () => view() === "chats" || view() === "bot-overview";
   // The Bot details panel is a surface of its own; the Chat behind it is the
   // screen it was opened from. The panel is the surface while the view is the
   // Bot's, its own read or not: a phone shows it alone, loading state included.
@@ -44,14 +41,12 @@ export function createChatShell({ chat, workspace, view, strayPage }: ChatShellD
   const showDetail = () => showChat() || !chatView() || strayPage() !== null;
   // The conversation and its wide Computer panel belong to the Chat surface.
   const chatSurface = () => showChat() && chatView();
-  // The shell's classes: the detail surface main's layout gives the main area,
-  // plus the library shell a narrow viewport fills with the view and the Chat's
-  // own row the Computer panel joins.
+  // The shell's classes: the detail surface main's layout gives the main area
+  // and the Chat's own row the Computer panel joins.
   const shellClass = () => {
-    const library = libraryView();
     const detail = showDetail() ? " app--detail" : "";
     const chat = chatSurface() ? " app--chat" : "";
-    return `app${detail}${library ? " app--library" : ""}${chat}`;
+    return `app${detail}${chat}`;
   };
 
   return { showChat, showManage, chatView, chatSurface, shellClass };

@@ -138,6 +138,16 @@ function mountSettings(options: MountOptions = {}) {
             <h2>Vault</h2>
           </div>
         )}
+        pluginsPanel={() => (
+          <div>
+            <h2>Plugins</h2>
+          </div>
+        )}
+        automationsPanel={() => (
+          <div>
+            <h2>Automations</h2>
+          </div>
+        )}
         onOpenDesktop={() => {}}
         onSessionExpired={() => {}}
         onLeaveSpace={() => {}}
@@ -705,6 +715,8 @@ describe("SettingsSurface slice", () => {
       ["Models", "models"],
       ["Computers", "computers"],
       ["Channels", "channels"],
+      ["Plugins", "plugins"],
+      ["Automations", "automations"],
       ["Approvals", "approvals"],
       ["Vault", "vault"],
       ["Usage", "usage"],
@@ -738,7 +750,16 @@ describe("SettingsSurface slice", () => {
       }));
     expect(groups).toEqual([
       {
-        sections: ["Preferences", "Models", "Computers", "Channels", "Approvals", "Vault"],
+        sections: [
+          "Preferences",
+          "Models",
+          "Computers",
+          "Channels",
+          "Plugins",
+          "Automations",
+          "Approvals",
+          "Vault",
+        ],
       },
       {
         sections: ["Usage", "Members & invitations"],
@@ -798,7 +819,7 @@ describe("SettingsSurface slice", () => {
       (group) => group.querySelector("button[data-section]") !== null,
     );
     expect(groups).toHaveLength(2);
-    expect(allNavItems()).toHaveLength(8);
+    expect(allNavItems()).toHaveLength(10);
     expect(
       Array.from(groups[1]?.querySelectorAll("button[data-section]") ?? []).map((item) =>
         item.textContent?.trim(),

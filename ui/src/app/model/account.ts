@@ -89,6 +89,13 @@ export function createAccountActions(inputs: AccountActionsInputs) {
     void enterWorkspace();
   }
 
+  // Opens a Settings section, reusing the dialog when another section already
+  // opened it (for example a shortcut inside the embedded Plugins page).
+  function openSettingsSection(section: SettingsSection): void {
+    if (!settingsOpen()) openSettings();
+    chooseSettingsSection(section);
+  }
+
   // A Chat's composer changes its Bot's Model in place. The record's event
   // replaces the page's Bot, so the write names only what changed; an absent
   // Model or level stays untouched and an explicit reset is a field of its own.
@@ -173,8 +180,7 @@ export function createAccountActions(inputs: AccountActionsInputs) {
   // place that can repair it. Run details and the Bot panel share the path.
   function openModelsSettings(model?: string, scope?: ProviderScope) {
     runDetails.close();
-    openSettings();
-    chooseSettingsSection("models");
+    openSettingsSection("models");
     if (typeof model === "string" && model.trim() !== "") {
       requestModelConfig(model, scope);
     }
@@ -184,22 +190,19 @@ export function createAccountActions(inputs: AccountActionsInputs) {
   // to the one place that can reconnect or restore it.
   function openPersonalModelsSettings() {
     runDetails.close();
-    openSettings();
-    chooseSettingsSection("personal-models");
+    openSettingsSection("personal-models");
   }
 
   // An Approval Card's quiet footer opens Settings → Approvals, leaving the
   // waiting Run where it is.
   function openApprovalsSettings() {
     runDetails.close();
-    openSettings();
-    chooseSettingsSection("approvals");
+    openSettingsSection("approvals");
   }
 
   function openComputerPairing() {
     runDetails.close();
-    openSettings();
-    chooseSettingsSection("computers");
+    openSettingsSection("computers");
     requestComputerAdd();
   }
 
@@ -207,8 +210,7 @@ export function createAccountActions(inputs: AccountActionsInputs) {
   // on, so the reader lands on that machine's own page instead of the list.
   function openComputerSettings(computer: string) {
     runDetails.close();
-    openSettings();
-    chooseSettingsSection("computers");
+    openSettingsSection("computers");
     requestComputerDetail(computer);
   }
 
@@ -226,8 +228,7 @@ export function createAccountActions(inputs: AccountActionsInputs) {
     await enterWorkspace();
     if (shellState.workspace !== "ready") return;
     untrack(() => {
-      openSettings();
-      chooseSettingsSection("account");
+      openSettingsSection("account");
     });
   }
 

@@ -462,8 +462,8 @@ describe("the Bot details panel", () => {
     await waitFor(() =>
       expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
     );
-    expect(element(view, ".library__head h1").textContent).toBe("Plugins");
-    expect(view.baseElement.querySelector(".bot-panel")).toBeNull();
+    expect(element(view, ".settings__heading").textContent).toBe("Plugins");
+    expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Plugins");
   });
 
   it("shares no Manage plugins link with a Bot reader who is not its owner", async () => {

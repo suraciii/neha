@@ -97,6 +97,7 @@ import {
   requestComputerMcpDraft,
   requestPreferencesAnchor,
   SettingsPage,
+  type SettingsSectionHead,
   type SettingsState,
 } from "@/pages/settings";
 import { type VaultHead, VaultPage } from "@/pages/vault";
@@ -482,7 +483,6 @@ export default function App() {
     isAdmin,
     restoreScreen,
     remember,
-    screen,
     screenOf,
     openSettings,
     openSettingsLink,
@@ -598,10 +598,11 @@ export default function App() {
       }
     },
   );
+  const pluginSectionActive = () => settingsOpen() && settingsSection() === "plugins";
   createEffect(
-    () => view(),
-    (next, previous) => {
-      if (previous === "plugins" && next !== "plugins") {
+    () => pluginSectionActive(),
+    (active, previous) => {
+      if (previous === true && !active) {
         clearPendingPluginFocus();
         clearPendingPluginAddUrl();
       }
@@ -656,7 +657,7 @@ export default function App() {
   // answer its first-use card on the Boards page, so that page reads the
   // Computer list.
   createEffect(
-    () => ["boards", "board", "all-tasks"].includes(view()),
+    () => ["board", "all-tasks"].includes(view()),
     (boards) => {
       if (boards) void readComputers().catch(() => undefined);
     },
@@ -665,7 +666,7 @@ export default function App() {
   // Personal Computer, so opening Plugins loads Computers and compute
   // capability lazily (without adding startup reads).
   createEffect(
-    () => view() === "plugins",
+    () => pluginSectionActive(),
     (plugins) => {
       if (plugins) {
         void readComputers().catch(() => undefined);
@@ -685,28 +686,16 @@ export default function App() {
 
   // The route owns the shell view; the Chat shell derives what that view means
   // for the conversation, the Bot panel and the frame classes.
-  const libraryView = () => view() === "plugins";
   const boardSection = (): BoardSection | null =>
-    view() === "boards"
-      ? "boards"
-      : view() === "all-tasks"
-        ? "all-tasks"
-        : view() === "board"
-          ? "board"
-          : null;
-  // Cold surfaces stay mounted after their first open so an install or read in
-  // flight survives leaving the surface, and a return never repeats the
-  // first-open reads or loses the dialog's state. The route still owns what is
-  // on screen; these latches only keep the surfaces loaded.
-  const [libraryOpened, setLibraryOpened] = createSignal(false);
-  const [automationsOpened, setAutomationsOpened] = createSignal(false);
+    view() === "all-tasks" ? "all-tasks" : view() === "board" ? "board" : null;
+  // Cold surfaces stay mounted after their first open so a return never
+  // repeats the first-open reads or loses the dialog's state. The route still
+  // owns what is on screen; these latches only keep the surfaces loaded.
   const [settingsOpened, setSettingsOpened] = createSignal(false);
   const [searchOpened, setSearchOpened] = createSignal(false);
   createEffect(
-    () => [view(), settingsOpen(), searchOpen()] as const,
-    ([nextView, open, searching]) => {
-      if (nextView === "plugins") setLibraryOpened(true);
-      if (nextView === "automations") setAutomationsOpened(true);
+    () => [settingsOpen(), searchOpen()] as const,
+    ([open, searching]) => {
       if (open) setSettingsOpened(true);
       if (searching) setSearchOpened(true);
     },
@@ -717,26 +706,16 @@ export default function App() {
     () => shellState.account,
     (account, previous) => {
       if (account !== null || previous === undefined) return;
-      setLibraryOpened(false);
-      setAutomationsOpened(false);
       setSettingsOpened(false);
       setSearchOpened(false);
     },
   );
-  const manageMcpCredentials = () => {
-    leaveSettingsTo({
-      ...screen(),
-      view: "plugins",
-      pluginsTab: "added",
-      settings: false,
-      section: null,
-      bot: null,
-    });
-    openPluginsTab("added");
-  };
+  const manageMcpCredentials = () => openPluginsTab("added");
   // The Vault section names the page it opens in a phone's Settings head; the
   // dialog reads this while the section owns the pane.
   const [vaultHead, setVaultHead] = createSignal<VaultHead | null>(null);
+  const [pluginsHead, setPluginsHead] = createSignal<SettingsSectionHead | null>(null);
+  const [automationsHead, setAutomationsHead] = createSignal<SettingsSectionHead | null>(null);
   const { showChat, showManage, chatView, chatSurface, shellClass } = createChatShell({
     chat: chatState,
     workspace: () => shellState.workspace,
@@ -966,7 +945,6 @@ export default function App() {
     closeBoardForm,
     boardById,
     archiveBoard,
-    restoreBoard,
     deleteBoard,
     refreshBoardSheet,
   } = boardDialogs;
@@ -981,6 +959,21 @@ export default function App() {
     runDetails.close();
   };
 
+  // Leaving Settings for a Chat closes the dialog and lands the history entry
+  // on the Chat instead of the dialog it covered.
+  function leaveSettingsForChat(chatId: string | null): void {
+    leaveSettingsTo({
+      chat: chatId,
+      view: "chats",
+      pluginsTab: pluginsTab(),
+      settings: false,
+      search: false,
+      section: null,
+      bot: null,
+      board: null,
+    });
+  }
+
   // Opens the chosen Bot's (or Primary Bot's) Chat with a starter prompt
   // waiting in the composer. Nothing is sent until the User presses Enter.
   async function startBotPrompt(prompt: string, targetBot?: Bot): Promise<void> {
@@ -994,6 +987,7 @@ export default function App() {
     if (bot === undefined) return;
     await openBotChat(bot, {
       leaveSettingsTo: (chat) => {
+        if (settingsOpen()) leaveSettingsForChat(chat.id);
         const existing = chatState.drafts[chat.id]?.trim() ?? "";
         const next = existing === "" ? prompt : `${existing}\n${prompt}`;
         setDraft(setChatState, chat.id, next, true);
@@ -1867,15 +1861,17 @@ export default function App() {
   // and leave a prompt the reader finishes; never send on their behalf or
   // replace an unfinished message.
   async function composeAutomation(bot: Bot, prefill: string): Promise<void> {
-    await openBotChat(bot);
-    const chat = chatState.chats.find((known) => known.bot === bot.id);
-    if (chat === undefined) return;
-    const draft = chatState.drafts[chat.id] ?? "";
-    if (!draft.endsWith(prefill)) {
-      const next = draft ? `${draft}\n${prefill}` : prefill;
-      setDraft(setChatState, chat.id, next, true);
-      persistDraft(shellState.account?.id ?? null, "draft", chat.id, next);
-    }
+    await openBotChat(bot, {
+      leaveSettingsTo: (chat) => {
+        if (settingsOpen()) leaveSettingsForChat(chat.id);
+        const draft = chatState.drafts[chat.id] ?? "";
+        if (!draft.endsWith(prefill)) {
+          const next = draft ? `${draft}\n${prefill}` : prefill;
+          setDraft(setChatState, chat.id, next, true);
+          persistDraft(shellState.account?.id ?? null, "draft", chat.id, next);
+        }
+      },
+    });
     queueMicrotask(() => {
       document.querySelector<HTMLTextAreaElement>(".composer__input")?.focus();
     });
@@ -1983,7 +1979,7 @@ export default function App() {
         onOpenPersonalModelsSettings: openPersonalModelsSettings,
         onOpenApprovalsSettings: openApprovalsSettings,
         onOpenChannels: openChannelsSettings,
-        onAutomations: () => selectView("automations"),
+        onAutomations: () => chooseSettingsSection("automations"),
         onOpenComputers: openComputerPairing,
         onOpenAttentionSheet: () => boardInbox.show(),
         peopleEvents,
@@ -2139,13 +2135,15 @@ export default function App() {
                             soloLocal,
                           }}
                           selection={{
-                            activeChat: () => chatState.activeChat,
-                            activeGroup: () => chatState.activeGroup,
+                            activeChat: () =>
+                              view() === "chats" || view() === "bot-overview" || view() === "bots"
+                                ? chatState.activeChat
+                                : null,
+                            activeGroup: () =>
+                              view() === "chats" || view() === "bot-overview" || view() === "bots"
+                                ? chatState.activeGroup
+                                : null,
                             activeBoardId: () => (view() === "board" ? board() : null),
-                            libraryOpen: libraryView,
-                            boardsOpen: () => view() === "boards",
-                            allTasksOpen: () => view() === "all-tasks",
-                            automationsOpen: () => view() === "automations",
                             searchOpen,
                           }}
                           actions={{
@@ -2248,12 +2246,9 @@ export default function App() {
                           }}
                           nav={{
                             onSearch: () => openSearch(),
-                            onPlugins: () => selectView("plugins"),
-                            onBoards: () => selectView("boards"),
-                            onAllTasks: () => selectView("all-tasks"),
-                            onAutomations: () => selectView("automations"),
                             onOpenAttention: () => boardInbox.show(),
                             onSettings: () => openSettings(),
+                            onOpenAccountSettings: () => chooseSettingsSection("account"),
                             onOpenModelsSettings: openModelsSettings,
                             onOpenPersonalModelsSettings: openPersonalModelsSettings,
                             onOpenNotifications: () => openSettingsLink("notifications"),
@@ -2431,7 +2426,7 @@ export default function App() {
                             </Loading>
                           </FaultBoundary>
                         </Show>
-                        <Show when={!isMobile() && !libraryView()}>
+                        <Show when={!isMobile()}>
                           <PaneResizer
                             side="roster"
                             layout={paneWidths}
@@ -2456,7 +2451,6 @@ export default function App() {
                                     ? " main--detail-full"
                                     : ""
                             }`}
-                            inert={libraryView()}
                           >
                             <Show when={boardSection() !== null}>
                               <Loading fallback={null}>
@@ -2476,8 +2470,6 @@ export default function App() {
                                   storeTasksLoaded={boards.tasksLoaded}
                                   boards={boards.active}
                                   archivedBoards={boards.archived}
-                                  boardsStatus={boards.status}
-                                  boardsError={boards.error}
                                   refreshBoards={boards.refresh}
                                   groups={() => chatState.groups}
                                   bots={() => chatState.bots}
@@ -2491,7 +2483,13 @@ export default function App() {
                                   notificationMuted={notificationMuted}
                                   notificationBusy={notificationBusy}
                                   onNotificationMute={setNotificationMuted}
-                                  onNavigate={selectView}
+                                  onNavigate={(next) => {
+                                    if (next === "automations") {
+                                      chooseSettingsSection("automations");
+                                      return;
+                                    }
+                                    selectView(next);
+                                  }}
                                   onOpenBoard={(known) => openBoard(known)}
                                   onCloseBoard={closeBoard}
                                   onOpenTask={openTaskCardForTask}
@@ -2503,41 +2501,6 @@ export default function App() {
                                   onOpenSource={(task) =>
                                     revealTaskSource(taskTargetFor(task, allBoards()))
                                   }
-                                  onArchiveBoard={archiveBoard}
-                                  onRestoreBoard={restoreBoard}
-                                  onDeleteBoard={deleteBoard}
-                                />
-                              </Loading>
-                            </Show>
-                            <Show when={automationsOpened()}>
-                              <Loading fallback={null}>
-                                <AutomationsPage
-                                  open={view() === "automations"}
-                                  commands={commands}
-                                  bots={chatState.bots}
-                                  account={account()}
-                                  soloLocal={soloLocal()}
-                                  spacePaused={chatState.spacePolicy.automationsPaused}
-                                  devicePush={devicePush}
-                                  spaceMuted={notificationMuted({ kind: "space" })}
-                                  mutesLoaded={mutesLoaded()}
-                                  suppressNotifyHint={pwaNotifyBannerVisible()}
-                                  events={automationEvents}
-                                  webhookEnabled={webhookTriggersEnabled(shellState.featureFlags)}
-                                  webhookReachability={webhookReachability()}
-                                  webhookBaseOrigin={webhookBaseOrigin()}
-                                  onOpenRemoteAccess={
-                                    typeof spacePageBridge()?.spaceOpenRemoteAccess === "function"
-                                      ? () => void navigation.openRemoteAccess()
-                                      : undefined
-                                  }
-                                  onCompose={(bot, prefill) => void composeAutomation(bot, prefill)}
-                                  onOpenConcurrencySettings={() => {
-                                    requestPreferencesAnchor("concurrency");
-                                    openSettingsLink("preferences");
-                                  }}
-                                  onOpenBot={(bot) => void openBotDetails(bot, "automations")}
-                                  onBack={() => selectView("chats")}
                                 />
                               </Loading>
                             </Show>
@@ -2636,7 +2599,7 @@ export default function App() {
                                     openModelsSettings,
                                     openPersonalModelsSettings,
                                     openComputerSettings,
-                                    openAutomations: () => selectView("automations"),
+                                    openAutomations: () => chooseSettingsSection("automations"),
                                     openApprovals: openApprovalsSettings,
                                     openComputers: openComputerPairing,
                                     openRun: runDetails.open,
@@ -2718,55 +2681,6 @@ export default function App() {
                               )}
                             </Show>
                           </main>
-                          <Show when={libraryOpened()}>
-                            <Loading fallback={null}>
-                              <LibraryPage
-                                commands={commands}
-                                section={librarySection}
-                                tab={pluginsTab}
-                                setTab={selectPluginsTab}
-                                mobile={isMobile()}
-                                account={account}
-                                isAdmin={isAdmin}
-                                bots={() => chatState.bots}
-                                members={memberCount()}
-                                soloLocal={soloLocal()}
-                                setBots={(listed) => updateChat({ bots: listed })}
-                                events={libraryEvents}
-                                openings={libraryOpenings}
-                                onNavigate={selectView}
-                                vaultEntries={settingsState.vault}
-                                vaultLoading={
-                                  settingsState.vaultStatus === "idle" ||
-                                  settingsState.vaultStatus === "loading"
-                                }
-                                onRefreshVault={() => void refreshVault()}
-                                onOpenVaultSettings={() => openSettingsLink("vault")}
-                                onStartBotPrompt={(prompt) => void startBotPrompt(prompt)}
-                                onTryWithBot={(bot, prompt) => void startBotPrompt(prompt, bot)}
-                                targetBotId={pluginsTargetBot}
-                                returnToChatBotId={pluginsReturnBot}
-                                onReturnToChat={(bot) => {
-                                  selectView("chats");
-                                  if (
-                                    chatState.activeChat?.bot !== bot.id ||
-                                    chatState.activeGroup !== null
-                                  ) {
-                                    void openBotChat(bot);
-                                  }
-                                }}
-                                computers={() => chatState.computers}
-                                computeSupported={() =>
-                                  computerComputeSupported(settingsState.computersCapability)
-                                }
-                                onOpenComputerMcp={(computerId, snippet) => {
-                                  requestComputerMcpDraft(computerId, snippet);
-                                  openComputerSettings(computerId);
-                                }}
-                                onOpenComputerPairing={openComputerPairing}
-                              />
-                            </Loading>
-                          </Show>
                           <Show when={searchOpened()}>
                             <Loading fallback={null}>
                               <SearchPage
@@ -2831,6 +2745,107 @@ export default function App() {
                                 onClose={closeSettings}
                                 requestAccountFocus={requestAccountFocus}
                                 sectionHead={() => vaultHead()}
+                                pluginsHead={() => pluginsHead()}
+                                pluginsPanel={() => (
+                                  <Loading fallback={null}>
+                                    <LibraryPage
+                                      commands={commands}
+                                      section={librarySection}
+                                      tab={pluginsTab}
+                                      setTab={selectPluginsTab}
+                                      mobile={isMobile()}
+                                      account={account}
+                                      isAdmin={isAdmin}
+                                      bots={() => chatState.bots}
+                                      members={memberCount()}
+                                      soloLocal={soloLocal()}
+                                      setBots={(listed) => updateChat({ bots: listed })}
+                                      events={libraryEvents}
+                                      openings={libraryOpenings}
+                                      vaultEntries={settingsState.vault}
+                                      vaultLoading={
+                                        settingsState.vaultStatus === "idle" ||
+                                        settingsState.vaultStatus === "loading"
+                                      }
+                                      onRefreshVault={() => void refreshVault()}
+                                      onOpenVaultSettings={() => chooseSettingsSection("vault")}
+                                      onStartBotPrompt={(prompt) => void startBotPrompt(prompt)}
+                                      onTryWithBot={(bot, prompt) =>
+                                        void startBotPrompt(prompt, bot)
+                                      }
+                                      targetBotId={pluginsTargetBot}
+                                      returnToChatBotId={pluginsReturnBot}
+                                      onReturnToChat={(bot) => {
+                                        const known = chatState.chats.find(
+                                          (chat) => chat.bot === bot.id,
+                                        );
+                                        if (
+                                          known &&
+                                          view() === "chats" &&
+                                          chatState.activeChat?.id === known.id &&
+                                          chatState.activeGroup === null
+                                        ) {
+                                          if (settingsOpen()) leaveSettingsForChat(known.id);
+                                          return;
+                                        }
+                                        void openBotChat(bot, {
+                                          leaveSettingsTo: (chat) => {
+                                            if (settingsOpen()) leaveSettingsForChat(chat.id);
+                                          },
+                                        });
+                                      }}
+                                      computers={() => chatState.computers}
+                                      computeSupported={() =>
+                                        computerComputeSupported(settingsState.computersCapability)
+                                      }
+                                      onOpenComputerMcp={(computerId, snippet) => {
+                                        requestComputerMcpDraft(computerId, snippet);
+                                        openComputerSettings(computerId);
+                                      }}
+                                      onOpenComputerPairing={openComputerPairing}
+                                      onHead={setPluginsHead}
+                                    />
+                                  </Loading>
+                                )}
+                                automationsHead={() => automationsHead()}
+                                automationsPanel={() => (
+                                  <Loading fallback={null}>
+                                    <AutomationsPage
+                                      open
+                                      commands={commands}
+                                      bots={chatState.bots}
+                                      account={account()}
+                                      soloLocal={soloLocal()}
+                                      spacePaused={chatState.spacePolicy.automationsPaused}
+                                      devicePush={devicePush}
+                                      spaceMuted={notificationMuted({ kind: "space" })}
+                                      mutesLoaded={mutesLoaded()}
+                                      suppressNotifyHint={pwaNotifyBannerVisible()}
+                                      events={automationEvents}
+                                      webhookEnabled={webhookTriggersEnabled(
+                                        shellState.featureFlags,
+                                      )}
+                                      webhookReachability={webhookReachability()}
+                                      webhookBaseOrigin={webhookBaseOrigin()}
+                                      onOpenRemoteAccess={
+                                        typeof spacePageBridge()?.spaceOpenRemoteAccess ===
+                                        "function"
+                                          ? () => void navigation.openRemoteAccess()
+                                          : undefined
+                                      }
+                                      onCompose={(bot, prefill) =>
+                                        void composeAutomation(bot, prefill)
+                                      }
+                                      onOpenConcurrencySettings={() => {
+                                        requestPreferencesAnchor("concurrency");
+                                        chooseSettingsSection("preferences");
+                                      }}
+                                      onOpenBot={(bot) => void openBotDetails(bot, "automations")}
+                                      onBack={closeSettings}
+                                      onHead={setAutomationsHead}
+                                    />
+                                  </Loading>
+                                )}
                                 vaultPanel={() => (
                                   <Loading fallback={null}>
                                     <VaultPage
@@ -3029,7 +3044,7 @@ export default function App() {
                                 commands={commands}
                                 onOpenAutomations={() => {
                                   setGroupSettings(null);
-                                  selectView("automations");
+                                  chooseSettingsSection("automations");
                                 }}
                                 onSave={(name, description) =>
                                   updateGroupDetails(group.id, name, description)
@@ -3082,7 +3097,7 @@ export default function App() {
                                     onRefresh={refreshBoardSheet}
                                     onOpenAutomations={() => {
                                       setBoardSettings(null);
-                                      selectView("automations");
+                                      chooseSettingsSection("automations");
                                     }}
                                     onClose={() => setBoardSettings(null)}
                                   />

@@ -141,7 +141,7 @@ function listReads(): number {
 }
 
 describe("App Vault workspace shell wiring", () => {
-  it("opens Plugins from Vault's Manage in Plugins action and closes Settings", async () => {
+  it("opens Plugins in Settings from Vault's Manage in Plugins action", async () => {
     const view = await openVault();
     await waitFor(() =>
       expect(view.baseElement.querySelector('[data-vault-mcp="s1"]')).toBeTruthy(),
@@ -149,10 +149,9 @@ describe("App Vault workspace shell wiring", () => {
 
     flush(() => fireEvent.click(button(view, "Manage in Plugins")));
     await waitFor(() =>
-      expect(
-        Array.from(view.baseElement.querySelectorAll("h1")).map((h) => h.textContent),
-      ).toContain("Plugins"),
+      expect(within(view.baseElement).getByRole("heading", { name: "Plugins" })).toBeTruthy(),
     );
+    expect(view.baseElement.querySelector('[aria-label="Plugins"]')).toBeTruthy();
     expect(view.baseElement.querySelector("[data-settings-vault]")).toBeNull();
   });
 

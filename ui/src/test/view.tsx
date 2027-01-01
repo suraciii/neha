@@ -23,7 +23,6 @@ import { setTheme, THEME_STORAGE_KEY } from "@/shared/lib/interaction";
 import { type MatchMediaStub, stubMatchMedia } from "./browserEnv";
 import { deploymentConfigOf, hostAccountOf } from "./builders";
 import { FakeCommands, type FakeSpace, space } from "./fakeSpace";
-import { chooseWorkspace } from "./workspace";
 
 export type View = ReturnType<typeof render>;
 
@@ -381,15 +380,12 @@ export function maybeButton(view: View, text: string): HTMLButtonElement | null 
   return match(view.container) ?? match(view.baseElement) ?? null;
 }
 
-// Opens the account menu and chooses Settings: the shell's only way into the
-// Space's settings. A Hosted Space names the entry "Space settings" because its
-// Account lives in the Console; a Local one says "Settings". The dialog opens on
-// the list of sections beside the first one.
+// Clicks the roster footer's Settings gear: the shell's one way into the
+// Space's settings. The dialog opens on the list of sections beside the first
+// one.
 export async function openSettingsSurface(view: View): Promise<void> {
-  await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy(), { interval: 5 });
-  flush(() => fireEvent.click(element(view, ".roster__account")));
-  const settingsItem = maybeButton(view, "Settings") ?? button(view, "Space settings");
-  flush(() => fireEvent.click(settingsItem));
+  await waitFor(() => expect(element(view, ".roster__settings")).toBeTruthy(), { interval: 5 });
+  flush(() => fireEvent.click(element(view, ".roster__settings")));
   await waitFor(() => expect(element(view, ".settings")).toBeTruthy(), { interval: 5 });
 }
 
@@ -495,11 +491,16 @@ export async function openBotTab(view: View, tab: string): Promise<void> {
 
 // Opens the unified Plugins page on Discover.
 export async function openPlugins(view: View): Promise<void> {
-  await waitFor(() => expect(element(view, ".roster__apps")).toBeTruthy(), { interval: 5 });
-  await chooseWorkspace(view, "Plugins");
-  await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"), {
-    interval: 5,
-  });
+  if (!view.baseElement.querySelector(".settings")) await openSettingsSurface(view);
+  if (!view.baseElement.querySelector('[aria-label="Plugins"]')) {
+    flush(() => fireEvent.click(settingsSection(view, "Plugins", "plugins")));
+  }
+  await waitFor(
+    () => expect(element(view, ".settings__pane--plugins .library-frame")).toBeTruthy(),
+    {
+      interval: 5,
+    },
+  );
 }
 
 // One event the page follows from the record. A test can name who wrote it,

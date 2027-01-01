@@ -16,9 +16,9 @@ import {
   record,
   renderApp,
   rosterRow,
+  settingsSection,
   useView,
 } from "@/test/view";
-import { chooseWorkspace } from "@/test/workspace";
 
 const pushEnvOverride = vi.hoisted(() => ({
   current: null as Record<string, unknown> | null,
@@ -488,7 +488,7 @@ describe("the Active lease in the client", () => {
         conversation: null,
       }),
     );
-    flush(() => fireEvent.click(element(view, "[data-plugins-close]")));
+    flush(() => fireEvent.click(element(view, 'button[aria-label="Close Settings"]')));
     await waitFor(() =>
       expect(space.presenceReports).toContainEqual({ active: true, conversation: "h1" }),
     );
@@ -681,9 +681,11 @@ describe("the PWA notification prompt", () => {
     // The confirmed device skips a second GET /api/push when Settings opens.
     expect(status).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole("button", { name: "Close Settings" }));
-    await chooseWorkspace(view, "Automations");
-    await waitFor(() => expect(view.getByText("Weekly report")).toBeTruthy());
-    expect(view.queryByText(AUTOMATIONS_PROMPT_TITLE)).toBeNull();
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "Automations", "automations")));
+    await waitFor(() => expect(screen.getByText("Weekly report")).toBeTruthy());
+    expect(screen.queryByText(AUTOMATIONS_PROMPT_TITLE)).toBeNull();
     expect(subscribe).toHaveBeenCalledTimes(1);
   });
 
@@ -812,13 +814,14 @@ describe("the PWA notification prompt", () => {
 
     const view = renderApp();
     await waitFor(() => expect(view.getByText(PWA_PROMPT_TITLE)).toBeTruthy());
-    await chooseWorkspace(view, "Automations");
-    await waitFor(() => expect(view.getByText("Weekly report")).toBeTruthy());
-    expect(view.queryByText(AUTOMATIONS_PROMPT_TITLE)).toBeNull();
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "Automations", "automations")));
+    await waitFor(() => expect(screen.getByText("Weekly report")).toBeTruthy());
+    expect(screen.queryByText(AUTOMATIONS_PROMPT_TITLE)).toBeNull();
 
     fireEvent.click(view.getByRole("button", { name: "Dismiss" }));
     await waitFor(() => expect(view.queryByText(PWA_PROMPT_TITLE)).toBeNull());
-    await waitFor(() => expect(view.getByText(AUTOMATIONS_PROMPT_TITLE)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(AUTOMATIONS_PROMPT_TITLE)).toBeTruthy());
   });
 
   it("silently hides the prompt when the browser permission is denied", async () => {

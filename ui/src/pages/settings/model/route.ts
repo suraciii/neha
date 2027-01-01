@@ -22,6 +22,8 @@ export type SettingsSection =
   | "space-usage"
   | "computers"
   | "space-computers"
+  | "plugins"
+  | "automations"
   | "labs"
   | "space-labs"
   | "vault"
@@ -42,6 +44,8 @@ export function normalizeSettingsSection(value: unknown): SettingsSection | null
     value === "space-usage" ||
     value === "computers" ||
     value === "space-computers" ||
+    value === "plugins" ||
+    value === "automations" ||
     value === "labs" ||
     value === "space-labs" ||
     value === "vault" ||
@@ -62,6 +66,8 @@ export const SETTINGS_NAV_MAIN: readonly SettingsSection[] = [
   "models",
   "computers",
   "channels",
+  "plugins",
+  "automations",
   "approvals",
   "vault",
 ];

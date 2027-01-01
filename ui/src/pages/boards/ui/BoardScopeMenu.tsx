@@ -2,15 +2,15 @@ import { createSignal, For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import { canPostBoard, canReadBoard } from "@/shared/lib/domain";
 import Icon from "@/shared/ui/Icon";
-import { MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
+import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import { scopeBoards } from "../model/allTasks";
 import type { BoardScopeMenuProps } from "../model/taskDialog";
 import "./BoardScopeMenu.css";
 
 // The current Task list's scope, and the one menu that switches it: every
-// Task across readable Groups and Boards, each readable active Board, then
-// the existing Board directory for archive and restore. The title itself is
-// the trigger; the menu owns its keyboard, Escape, and focus return.
+// Task across readable Groups and Boards, then each readable active Board. The
+// title itself is the trigger; the menu owns its keyboard, Escape, and focus
+// return.
 export default function BoardScopeMenu(props: BoardScopeMenuProps) {
   const [open, setOpen] = createSignal(false);
   let trigger: HTMLButtonElement | undefined;
@@ -86,13 +86,6 @@ export default function BoardScopeMenu(props: BoardScopeMenuProps) {
             </For>
           </div>
         </Show>
-        <MenuSeparator />
-        <MenuItem
-          icon="gear"
-          label={t("all.manageBoards")}
-          data-board-scope-item="manage"
-          onSelect={() => props.onManageBoards()}
-        />
       </MenuPanel>
     </div>
   );

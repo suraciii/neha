@@ -94,8 +94,6 @@ export interface FlatRosterProps {
   readFailed: boolean;
   // Reads the workspace again.
   onRetryWorkspace: () => void;
-  // The Plugins row reads as the one open while a library view is on screen.
-  libraryOpen: boolean;
   // The readable Boards, so the roster lists them beside Chats and Groups.
   boards?: BoardView[];
   archivedBoards?: BoardView[];
@@ -103,10 +101,7 @@ export interface FlatRosterProps {
   boardSummaries?: Record<string, { working: boolean; openCount: number }>;
   // The Board on screen, so its row reads as the one open.
   activeBoardId?: string | null;
-  boardsOpen?: boolean;
   onCreateBoard?: () => void;
-  allTasksOpen?: boolean;
-  automationsOpen?: boolean;
   // The Computers a new Bot may work on.
   computers: Computer[];
   // The Space's Models and Providers once the workspace read has landed, so a
@@ -185,8 +180,6 @@ export interface FlatRosterProps {
   // How many times the New Bot shortcut asked for the form. The roster owns
   // the form, so the shortcut only counts requests.
   newBotRequest: number;
-  onPlugins: () => void;
-  onBoards?: () => void;
   onBoard?: (board: BoardView) => void;
   // Board row actions open the shell's sheets and confirmations, so a Board
   // that is not on screen still shares, archives, restores, or deletes in
@@ -198,9 +191,8 @@ export interface FlatRosterProps {
   onBoardDelete?: (board: BoardView) => void;
   // Opens the Space-wide waiting sheet from the quiet inbox in the head.
   onOpenAttention?: () => void;
-  onAllTasks?: () => void;
-  onAutomations?: () => void;
   onSettings: () => void;
+  onOpenAccountSettings?: () => void;
   // Opens Settings → Models, or its Personal Models scope.
   onOpenModelsSettings?: () => void;
   onOpenPersonalModelsSettings?: () => void;
@@ -293,10 +285,6 @@ export function rosterPorts(props: FlatRosterProps): RosterPorts {
       activeChat: () => props.activeChat,
       activeGroup: () => props.activeGroup,
       activeBoardId: () => props.activeBoardId,
-      libraryOpen: () => props.libraryOpen,
-      boardsOpen: () => props.boardsOpen,
-      allTasksOpen: () => props.allTasksOpen,
-      automationsOpen: () => props.automationsOpen,
       searchOpen: () => props.searchOpen,
     },
     actions: {
@@ -330,12 +318,9 @@ export function rosterPorts(props: FlatRosterProps): RosterPorts {
     },
     nav: {
       onSearch: () => props.onSearch(),
-      onPlugins: () => props.onPlugins(),
-      onBoards: props.onBoards,
-      onAllTasks: props.onAllTasks,
-      onAutomations: props.onAutomations,
       onOpenAttention: props.onOpenAttention,
       onSettings: () => props.onSettings(),
+      onOpenAccountSettings: props.onOpenAccountSettings,
       onOpenModelsSettings: props.onOpenModelsSettings,
       onOpenPersonalModelsSettings: props.onOpenPersonalModelsSettings,
       onOpenNotifications: props.onOpenNotifications,

@@ -20,6 +20,7 @@ import { ProtocolError } from "@/shared/api";
 import { fileOf, space } from "@/test/fakeSpace";
 import {
   drain,
+  element,
   mobile,
   openChat,
   openSettingsSection,
@@ -29,7 +30,6 @@ import {
   useView,
   type View,
 } from "@/test/view";
-import { chooseWorkspace, workspaceTrigger } from "@/test/workspace";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -531,7 +531,6 @@ describe("standalone Board shell routing and coordination", () => {
         expect(view.container.querySelector("[data-board-scope-trigger]")).toBeTruthy(),
       );
       expect(rosterRow(view, "Launch Board").getAttribute("aria-current")).toBe("page");
-      expect(workspaceTrigger(view).getAttribute("aria-current")).toBeNull();
       await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
 
       flush(() => fireEvent.click(view.getByRole("button", { name: "New" })));
@@ -867,7 +866,16 @@ describe("standalone Board shell routing and coordination", () => {
       taskFixture("t2", "m2", "ready", { tags: ["ops"] }),
     ];
     const view = renderApp();
-    await chooseWorkspace(view, "All Tasks");
+    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    await waitFor(() => expect(element(view, "[data-board-scope-trigger]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-board-scope-trigger]")));
+    const allTasks = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>('[data-board-scope-item="all"]');
+      if (!found) throw new Error("no All Tasks scope item");
+      return found;
+    });
+    flush(() => fireEvent.click(allTasks));
     await waitFor(() =>
       expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(2),
     );

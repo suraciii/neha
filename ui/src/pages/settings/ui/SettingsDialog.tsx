@@ -133,6 +133,8 @@ const SECTION_ICON: Record<SettingsSection, IconName> = {
   "space-usage": "chart",
   computers: "monitor",
   "space-computers": "monitor",
+  plugins: "extension",
+  automations: "routine",
   labs: "sparkles",
   "space-labs": "sparkles",
   vault: "lock",
@@ -501,6 +503,12 @@ export interface SettingsDialogShellProps {
    * one, one action for it, and what Back does. Both widths read this head.
    */
   sectionHead?: () => SettingsSectionHead | null;
+  /** The embedded Plugins section, rendered inside Settings. */
+  pluginsPanel?: () => JSX.Element;
+  pluginsHead?: () => SettingsSectionHead | null;
+  /** The embedded Automations section, rendered inside Settings. */
+  automationsPanel?: () => JSX.Element;
+  automationsHead?: () => SettingsSectionHead | null;
   /** From SettingsPage's shell-owned section accessor. */
   section: SettingsSection | null;
   /** From SettingsPage's shell-owned section writer. */
@@ -569,7 +577,12 @@ function SettingsPane(props: {
           {props.note}
         </p>
       </Show>
-      <section ref={pane} class="settings__pane" aria-label={props.title} tabindex={-1}>
+      <section
+        ref={pane}
+        class={`settings__pane settings__pane--${props.section}`}
+        aria-label={props.title}
+        tabindex={-1}
+      >
         <FaultBoundary onClose={props.onClose}>{props.children}</FaultBoundary>
       </section>
     </div>
@@ -586,6 +599,10 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       <SettingsDialogContent
         vaultPanel={props.vaultPanel}
         sectionHead={props.sectionHead}
+        pluginsPanel={props.pluginsPanel}
+        pluginsHead={props.pluginsHead}
+        automationsPanel={props.automationsPanel}
+        automationsHead={props.automationsHead}
         section={props.section}
         onSection={props.onSection}
         mobile={props.mobile}
@@ -702,6 +719,8 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
       return soloLocal() ? t("settings.accountDevices") : t("settings.accountAndSecurity");
     }
     if (section === "members" && managesInvitations()) return t("settings.membersAndInvitations");
+    if (section === "plugins") return t("plugins.title");
+    if (section === "automations") return t("automations.title");
     return t(`settings.section.${section}`);
   }
 
@@ -976,6 +995,10 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
         return accountHead();
       case "vault":
         return props.sectionHead?.() ?? null;
+      case "plugins":
+        return props.pluginsHead?.() ?? null;
+      case "automations":
+        return props.automationsHead?.() ?? null;
       default:
         return null;
     }
@@ -1592,6 +1615,9 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
             label={sectionHead()?.backLabel ?? t("settings.back")}
             class="page__back settings__back"
             disabled={sectionHead()?.backDisabled}
+            data-plugins-back={
+              shown() === "plugins" && sectionHead()?.onBack !== undefined ? "" : undefined
+            }
             onClick={backOnePage}
           />
         </Show>
@@ -1613,6 +1639,11 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
                   backDisabled={sectionHead()?.backDisabled}
                   backLabel={sectionHead()?.backLabel ?? t("settings.back")}
                   backClass="settings__back"
+                  backDataAttr={
+                    shown() === "plugins" && sectionHead()?.onBack !== undefined
+                      ? "data-plugins-back"
+                      : undefined
+                  }
                   actions={sectionHead()?.action}
                   actionClass="settings__actions"
                 />
@@ -1987,6 +2018,10 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
             />
 
             <Show when={shown() === "vault"}>{props.vaultPanel()}</Show>
+
+            <Show when={shown() === "plugins"}>{props.pluginsPanel?.()}</Show>
+
+            <Show when={shown() === "automations"}>{props.automationsPanel?.()}</Show>
 
             <MembersSection
               state={sections.members}

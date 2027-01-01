@@ -11,6 +11,7 @@ import { serveFiles, space } from "@/test/fakeSpace";
 import {
   button,
   drain,
+  element,
   maybeButton,
   mobile,
   openChat,
@@ -19,10 +20,10 @@ import {
   renderApp,
   rosterRow,
   rosterRows,
+  settingsSection,
   useView,
   type View,
 } from "@/test/view";
-import { chooseWorkspace, openWorkspace, workspaceItem, workspaceTrigger } from "@/test/workspace";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -322,7 +323,7 @@ describe("App roster shell coordination", () => {
     expect(chatHeaderButton(view, "Scout")).toBeTruthy();
   });
 
-  it("opens Settings from the account menu and signs out from it", async () => {
+  it("opens Settings from the roster gear and signs out from the account menu", async () => {
     serveFiles();
     const view = await openChat();
     await openSettingsSurface(view);
@@ -339,7 +340,6 @@ describe("App roster shell coordination", () => {
       "Account & security",
       "Your Spaces",
       "Administration",
-      "Settings",
       "Get the app",
       "Sign out",
     ]);
@@ -359,13 +359,12 @@ describe("App roster shell coordination", () => {
 
   it("opens the unified Plugins page on Discover and reaches Added", async () => {
     const view = await openChat();
-    await chooseWorkspace(view, "Plugins");
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "Plugins", "plugins")));
     await waitFor(() =>
-      expect(
-        within(view.baseElement).getByRole("heading", { level: 1, name: "Plugins" }),
-      ).toBeTruthy(),
+      expect(within(view.baseElement).getByRole("heading", { name: "Plugins" })).toBeTruthy(),
     );
-    expect(workspaceTrigger(view).getAttribute("aria-current")).toBe("page");
+    expect(element(view, '[aria-label="Plugins"]')).toBeTruthy();
     await waitFor(() =>
       expect(view.baseElement.querySelector('[data-plugins-tab="discover"]')).toBeTruthy(),
     );
@@ -380,20 +379,25 @@ describe("App roster shell coordination", () => {
     );
 
     fireEvent.keyDown(document, { key: "Escape" });
-    await waitFor(() =>
-      expect(view.baseElement.querySelector('[data-plugins-tab="discover"]')).toBeTruthy(),
-    );
-    fireEvent.keyDown(document, { key: "Escape" });
-    await waitFor(() =>
-      expect(
-        within(view.baseElement).queryByRole("heading", { level: 1, name: "Plugins" }),
-      ).toBeNull(),
-    );
+    await waitFor(() => expect(view.baseElement.querySelector("[role=dialog]")).toBeNull());
   });
 
-  it("keeps one selected row when a workspace view replaces the Chat", async () => {
+  it("keeps one selected roster row on the open Chat and Board", async () => {
     space.chats = [space.chat, space.otherChat];
     space.groups = [groupFixture()];
+    space.boards = [
+      {
+        board: "board1",
+        owner: "u1",
+        name: "Launch Board",
+        claimants: [],
+        tags: [],
+        created: "2026-01-01T00:00:00.000Z",
+        standalone: true,
+        members: [],
+        archived: false,
+      },
+    ];
     const view = await openChat();
     const selected = () =>
       Array.from(view.baseElement.querySelectorAll<HTMLElement>('[aria-current="page"]'));
@@ -405,50 +409,26 @@ describe("App roster shell coordination", () => {
     expect(rosterRow(view, "Launch").getAttribute("aria-current")).toBe("page");
     expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBeNull();
 
-    await chooseWorkspace(view, "Plugins");
-    await waitFor(() =>
-      expect(
-        within(view.baseElement).getByRole("heading", { level: 1, name: "Plugins" }),
-      ).toBeTruthy(),
-    );
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    await waitFor(() => expect(element(view, "[data-board-scope-trigger]")).toBeTruthy());
     expect(selected()).toHaveLength(1);
-    expect(workspaceTrigger(view).getAttribute("aria-current")).toBe("page");
-    expect(workspaceTrigger(view).classList.contains("is-active")).toBe(true);
+    expect(rosterRow(view, "Launch Board").getAttribute("aria-current")).toBe("page");
     expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBeNull();
-    expect(rosterRow(view, "Scout").classList.contains("is-active")).toBe(false);
     expect(rosterRow(view, "Launch").getAttribute("aria-current")).toBeNull();
 
-    flush(() => fireEvent.click(rosterRow(view, "Scout")));
-    await waitFor(() => expect(chatHeaderButton(view, "Scout")).toBeTruthy());
-    expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBe("page");
-    await chooseWorkspace(view, "Boards");
-    await waitFor(() =>
-      expect(
-        within(view.baseElement).getByRole("heading", { level: 1, name: "Boards" }),
-      ).toBeTruthy(),
-    );
-    expect(selected()).toHaveLength(1);
-    expect(workspaceTrigger(view).getAttribute("aria-current")).toBe("page");
-    await openWorkspace(view);
-    expect(workspaceItem(view, "Boards").classList.contains("is-active")).toBe(true);
-    flush(() => fireEvent.keyDown(workspaceItem(view, "Boards"), { key: "Escape" }));
-    await waitFor(() =>
-      expect(screen.queryByRole("menu", { name: "Workspace navigation" })).toBeNull(),
-    );
-    expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBeNull();
-
-    flush(() => fireEvent.click(rosterRow(view, "Scout")));
-    await waitFor(() => expect(chatHeaderButton(view, "Scout")).toBeTruthy());
-    await chooseWorkspace(view, "All Tasks");
+    // The scope menu keeps All Tasks reachable from the Board without a roster
+    // entry of its own.
+    flush(() => fireEvent.click(element(view, "[data-board-scope-trigger]")));
+    const allTasks = await waitFor(() => {
+      const item = view.baseElement.querySelector<HTMLButtonElement>(
+        '[data-board-scope-item="all"]',
+      );
+      if (!item) throw new Error("no All Tasks scope item");
+      return item;
+    });
+    flush(() => fireEvent.click(allTasks));
     await waitFor(() => expect(view.baseElement.querySelector("[data-all-tasks]")).toBeTruthy());
-    expect(selected()).toHaveLength(1);
-    expect(workspaceTrigger(view).getAttribute("aria-current")).toBe("page");
-    await openWorkspace(view);
-    expect(workspaceItem(view, "All Tasks").classList.contains("is-active")).toBe(true);
-    flush(() => fireEvent.keyDown(workspaceItem(view, "All Tasks"), { key: "Escape" }));
-    await waitFor(() =>
-      expect(screen.queryByRole("menu", { name: "Workspace navigation" })).toBeNull(),
-    );
+    expect(rosterRow(view, "Launch Board").getAttribute("aria-current")).toBeNull();
     expect(rosterRow(view, "Scout").getAttribute("aria-current")).toBeNull();
 
     flush(() => fireEvent.click(rosterRow(view, "Scout")));

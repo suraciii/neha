@@ -1,6 +1,7 @@
 // Focused slice tests for Roster rendering, row states, Primary Bot peek,
-// New/Workspace/Account menus, Get the app dialog, and mobile New Bot sheet —
-// mounted directly on `<Roster />` with `createFakeSpace()` and semantic queries.
+// New/Account menus, the Settings gear, Get the app dialog, and mobile New Bot
+// sheet — mounted directly on `<Roster />` with `createFakeSpace()` and semantic
+// queries.
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createStore, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -107,10 +108,6 @@ function mountRoster(
     setState((draft) => {
       draft.activeChat = chat;
       draft.activeGroup = null;
-      draft.boardsOpen = false;
-      draft.allTasksOpen = false;
-      draft.automationsOpen = false;
-      draft.libraryOpen = false;
     });
   });
   const onGroup = vi.fn((group: Group) => {
@@ -119,26 +116,6 @@ function mountRoster(
       draft.activeChat = null;
     });
   });
-  const onBoards = vi.fn(() =>
-    setState((draft) => {
-      draft.boardsOpen = true;
-    }),
-  );
-  const onAllTasks = vi.fn(() =>
-    setState((draft) => {
-      draft.allTasksOpen = true;
-    }),
-  );
-  const onAutomations = vi.fn(() =>
-    setState((draft) => {
-      draft.automationsOpen = true;
-    }),
-  );
-  const onPlugins = vi.fn(() =>
-    setState((draft) => {
-      draft.libraryOpen = true;
-    }),
-  );
   const onSettings = vi.fn();
   const onSignOut = vi.fn();
   const onDetails = vi.fn();
@@ -170,10 +147,6 @@ function mountRoster(
     workspaceFailed: false,
     readFailed: false,
     onRetryWorkspace: vi.fn(),
-    libraryOpen: false,
-    boardsOpen: false,
-    allTasksOpen: false,
-    automationsOpen: false,
     computers: space.computers,
     models: space.models,
     providers: space.providers,
@@ -194,10 +167,6 @@ function mountRoster(
     onSearch: vi.fn(),
     searchOpen: false,
     newBotRequest: 0,
-    onPlugins,
-    onBoards,
-    onAllTasks,
-    onAutomations,
     onSettings,
     onSignOut,
     notificationBusy: () => false,
@@ -220,10 +189,6 @@ function mountRoster(
     spies: {
       onChat,
       onGroup,
-      onBoards,
-      onAllTasks,
-      onAutomations,
-      onPlugins,
       onSettings,
       onSignOut,
       onDetails,
@@ -253,22 +218,6 @@ function avatarElement(row: HTMLElement): HTMLElement {
   const found = row.querySelector<HTMLElement>("[data-avatar-engine]");
   if (!found) throw new Error("no BotAvatar inside row");
   return found;
-}
-
-function workspaceTrigger(root: ParentNode, name = "Workspace navigation"): HTMLButtonElement {
-  return within(root as HTMLElement).getByRole("button", { name });
-}
-
-async function openWorkspaceMenu(root: ParentNode, name = "Workspace navigation") {
-  const trigger = workspaceTrigger(root, name);
-  if (trigger.getAttribute("aria-expanded") !== "true") {
-    flush(() => fireEvent.click(trigger));
-  }
-  return await waitFor(() => within(document.body).getByRole("menu", { name }));
-}
-
-function pressEscape(): void {
-  flush(() => fireEvent.keyDown(document.activeElement ?? document, { key: "Escape" }));
 }
 
 function onDocumentKeyDown(event: KeyboardEvent) {
@@ -321,7 +270,7 @@ describe("Roster chrome, menus, and navigation", () => {
   });
 
   it("keeps language and device push controls out of the roster", async () => {
-    const { view } = mountRoster();
+    const { view, spies } = mountRoster();
     const aside = view.container.querySelector("aside");
     const foot = view.container.querySelector("footer");
     if (!aside || !foot) throw new Error("missing roster aside or footer");
@@ -331,187 +280,76 @@ describe("Roster chrome, menus, and navigation", () => {
     expect(within(foot).getByRole("button", { name: "Account menu for Ada" })).toBeTruthy();
     expect(within(foot).getAllByRole("button")).toHaveLength(3);
     expect(within(foot).getByRole("button", { name: "Get the app" })).toBeTruthy();
-    const trigger = workspaceTrigger(view.container);
-    expect(trigger.querySelectorAll("span").length).toBeGreaterThan(0);
-
-    const panel = await openWorkspaceMenu(view.container);
-    expect(
-      within(panel)
-        .getAllByRole("menuitem")
-        .map((item) => item.textContent?.trim()),
-    ).toEqual(["Boards", "All Tasks", "Automations", "Plugins"]);
+    const settings = within(foot).getByRole("button", { name: "Settings" });
+    expect(settings.querySelector("svg use")?.getAttribute("href")).toBe("/sprite.svg#i-gear");
+    expect(settings.textContent?.trim()).toBe("");
+    flush(() => fireEvent.click(settings));
+    expect(spies.onSettings).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu", { name: "Workspace navigation" })).toBeNull();
   });
 
-  it("names the Workspace entry and lists its destinations in one column", async () => {
-    const { view } = mountRoster();
-    const trigger = workspaceTrigger(view.container);
-    const hiddenLabel = trigger.querySelector<HTMLElement>('[aria-hidden="true"]:not(svg)');
-    expect(hiddenLabel?.textContent).toBe("Workspace");
-    expect(trigger.getAttribute("aria-label")).toBe("Workspace navigation");
-    expect(trigger.getAttribute("title")).toBeNull();
-    expect(trigger.querySelector("svg use")?.getAttribute("href")).toBe("/sprite.svg#i-layers");
-
-    const panel = await openWorkspaceMenu(view.container);
-    expect(trigger.getAttribute("aria-expanded")).toBe("true");
-
-    const rows = within(panel).getAllByRole("menuitem");
-    expect(rows.map((row) => row.textContent?.trim())).toEqual([
-      "Boards",
-      "All Tasks",
-      "Automations",
-      "Plugins",
-    ]);
-    const glyphs = rows.map((row) => row.querySelector("svg use")?.getAttribute("href"));
-    expect(glyphs).toEqual([
-      "/sprite.svg#i-kanban",
-      "/sprite.svg#i-tasks",
-      "/sprite.svg#i-routine",
-      "/sprite.svg#i-extension",
-    ]);
-    expect(new Set(["/sprite.svg#i-layers", ...glyphs]).size).toBe(5);
-    expect(
-      rows.every(
-        (row) => row.parentElement === panel && row.classList.contains("action-menu__item"),
-      ),
-    ).toBe(true);
-    expect(panel.getAttribute("aria-label")).toBe("Workspace navigation");
-  });
-
-  it("names the Workspace entry in the reader's language", async () => {
+  it("names the Settings entry in the reader's language", async () => {
     const { view } = mountRoster();
     flush(() => setLocale("zh-CN"));
-    const trigger = workspaceTrigger(view.container, "工作区导航");
-    expect(trigger.textContent).toContain("工作区");
-    const panel = await openWorkspaceMenu(view.container, "工作区导航");
-    expect(
-      within(panel)
-        .getAllByRole("menuitem")
-        .map((item) => item.textContent?.trim()),
-    ).toEqual(["看板", "全部任务", "自动化", "插件"]);
-  });
-
-  it("walks the Workspace menu one row at a time and returns its focus", async () => {
-    const { view } = mountRoster();
-    const trigger = workspaceTrigger(view.container);
-    const panel = await openWorkspaceMenu(view.container);
-    const rows = within(panel).getAllByRole("menuitem");
-    const focused = () => document.activeElement as HTMLElement;
-    const press = (key: string) => flush(() => fireEvent.keyDown(focused(), { key }));
-
-    await waitFor(() => expect(document.activeElement).toBe(rows[0]));
-    press("ArrowDown");
-    expect(focused()).toBe(rows[1]);
-    press("ArrowDown");
-    expect(focused()).toBe(rows[2]);
-    press("ArrowUp");
-    expect(focused()).toBe(rows[1]);
-    press("End");
-    expect(focused()).toBe(rows[3]);
-    press("ArrowDown");
-    expect(focused()).toBe(rows[0]);
-    press("ArrowUp");
-    expect(focused()).toBe(rows[3]);
-    press("Home");
-    expect(focused()).toBe(rows[0]);
-
-    press("Tab");
-    await waitFor(() =>
-      expect(screen.queryByRole("menu", { name: "Workspace navigation" })).toBeNull(),
-    );
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
-    expect(focused()).not.toBe(document.body);
-
-    const reopened = await openWorkspaceMenu(view.container);
-    await waitFor(() =>
-      expect(focused()).toBe(within(reopened).getByRole("menuitem", { name: "Boards" })),
-    );
-    press("Escape");
-    await waitFor(() =>
-      expect(screen.queryByRole("menu", { name: "Workspace navigation" })).toBeNull(),
-    );
-    await waitFor(() => expect(document.activeElement).toBe(trigger));
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
-  });
-
-  it("marks the Workspace view on screen apart from the keyboard focus", async () => {
-    const { view, setState } = mountRoster();
-    const trigger = workspaceTrigger(view.container);
-    expect(trigger.getAttribute("aria-current")).toBeNull();
-    expect(trigger.classList.contains("is-active")).toBe(false);
-
-    const menu = await openWorkspaceMenu(view.container);
-    flush(() => fireEvent.click(within(menu).getByRole("menuitem", { name: "Boards" })));
-    expect(trigger.getAttribute("aria-current")).toBe("page");
-    expect(trigger.classList.contains("is-active")).toBe(true);
-
-    const panel = await openWorkspaceMenu(view.container);
-    const boards = within(panel).getByRole("menuitem", { name: "Boards" });
-    const tasks = within(panel).getByRole("menuitem", { name: "All Tasks" });
-    expect(boards.getAttribute("aria-current")).toBe("page");
-    expect(boards.classList.contains("is-active")).toBe(true);
-    await waitFor(() => expect(document.activeElement).toBe(boards));
-    flush(() => fireEvent.keyDown(boards, { key: "ArrowDown" }));
-    expect(document.activeElement).toBe(tasks);
-    expect(tasks.getAttribute("aria-current")).toBeNull();
-    expect(tasks.classList.contains("is-active")).toBe(false);
-    expect(boards.classList.contains("is-active")).toBe(true);
-    pressEscape();
-    await waitFor(() =>
-      expect(screen.queryByRole("menu", { name: "Workspace navigation" })).toBeNull(),
-    );
-
-    flush(() =>
-      setState((draft) => {
-        draft.boardsOpen = false;
-      }),
-    );
-    expect(botRow(view.container, "b1").getAttribute("aria-current")).toBe("page");
-    expect(trigger.getAttribute("aria-current")).toBeNull();
-    expect(trigger.classList.contains("is-active")).toBe(false);
+    const settings = within(view.container).getByRole("button", { name: "设置" });
+    expect(settings.getAttribute("title")).toBeNull();
+    expect(settings.querySelector("svg use")?.getAttribute("href")).toBe("/sprite.svg#i-gear");
   });
 
   it("keeps one roster menu open at a time", async () => {
     const { view } = mountRoster();
-    const workspace = workspaceTrigger(view.container);
+    const plus = within(view.container).getByRole("button", { name: "New" });
     const account = within(view.container).getByRole("button", { name: "Account menu for Ada" });
     const menuCount = () => screen.queryAllByRole("menu").length;
 
-    await openWorkspaceMenu(view.container);
-    expect(menuCount()).toBe(1);
+    flush(() => fireEvent.click(plus));
+    await waitFor(() => expect(menuCount()).toBe(1));
     fireEvent.pointerDown(account);
     flush(() => fireEvent.click(account));
-    await waitFor(() =>
-      expect(screen.queryByRole("menu", { name: "Workspace navigation" })).toBeNull(),
-    );
-    expect(workspace.getAttribute("aria-expanded")).toBe("false");
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "New" })).toBeNull());
+    expect(plus.getAttribute("aria-expanded")).toBe("false");
     await waitFor(() => expect(account.getAttribute("aria-expanded")).toBe("true"));
     expect(menuCount()).toBe(1);
 
-    fireEvent.pointerDown(workspace);
-    flush(() => fireEvent.click(workspace));
-    await waitFor(() =>
-      expect(screen.getByRole("menu", { name: "Workspace navigation" })).toBeTruthy(),
-    );
+    fireEvent.pointerDown(plus);
+    flush(() => fireEvent.click(plus));
+    await waitFor(() => expect(screen.getByRole("menu", { name: "New" })).toBeTruthy());
     expect(account.getAttribute("aria-expanded")).toBe("false");
     await waitFor(() => expect(menuCount()).toBe(1));
-    pressEscape();
+    flush(() => fireEvent.keyDown(document.activeElement ?? document, { key: "Escape" }));
     await waitFor(() => expect(menuCount()).toBe(0));
   });
 
-  it("keeps the Workspace entry reachable from the folded roster", async () => {
+  it("keeps the Settings gear reachable from the folded roster", async () => {
     const { view, spies } = mountRoster({ collapsed: true });
     const aside = view.container.querySelector("aside");
     expect(aside?.classList.contains("roster--collapsed")).toBe(true);
-    const trigger = workspaceTrigger(view.container);
-    expect(trigger.querySelector("svg use")?.getAttribute("href")).toBe("/sprite.svg#i-layers");
-    expect(trigger.getAttribute("aria-label")).toBe("Workspace navigation");
-    expect(trigger.getAttribute("title")).toBeNull();
-
-    const menu = await openWorkspaceMenu(view.container);
-    flush(() => fireEvent.click(within(menu).getByRole("menuitem", { name: "Boards" })));
-    expect(spies.onBoards).toHaveBeenCalledTimes(1);
-    expect(trigger.getAttribute("aria-current")).toBe("page");
+    const settings = within(view.container).getByRole("button", { name: "Settings" });
+    expect(settings.querySelector("svg use")?.getAttribute("href")).toBe("/sprite.svg#i-gear");
+    expect(settings.getAttribute("title")).toBeNull();
+    expect(settings.getAttribute("aria-current")).toBeNull();
+    expect(settings.getAttribute("aria-haspopup")).toBeNull();
+    flush(() => fireEvent.click(settings));
+    expect(spies.onSettings).toHaveBeenCalledTimes(1);
     expect(aside?.classList.contains("roster--collapsed")).toBe(true);
+  });
+
+  it("opens Settings directly from a Solo Local account that cannot sign out", async () => {
+    const onOpenAccountSettings = vi.fn();
+    const { view } = mountRoster({
+      soloLocal: true,
+      lockedOutIfSignedOut: true,
+      onOpenAccountSettings,
+    });
+    const account = within(view.container).getByRole("button", {
+      name: "Account menu for Ada",
+    });
+    expect(account.getAttribute("aria-haspopup")).toBeNull();
+    expect(account.getAttribute("aria-expanded")).toBeNull();
+    expect(account.querySelector('svg use[href$="i-chevron-up"]')).toBeNull();
+    flush(() => fireEvent.click(account));
+    expect(onOpenAccountSettings).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 });
 
@@ -1075,7 +913,7 @@ describe("Roster account menu, Get the app, and mobile New Bot sheet", () => {
     expect(document.activeElement).toBe(next);
   });
 
-  it("keeps a Local Space's account menu to Settings and Sign out", async () => {
+  it("keeps a Local Space's account menu to Get the app and Sign out", async () => {
     const { view } = mountRoster(
       { consoleLinks: null },
       { deployment: { deployment_mode: "local", address_mode: "single_origin" } },
@@ -1088,10 +926,10 @@ describe("Roster account menu, Get the app, and mobile New Bot sheet", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent?.trim()),
-    ).toEqual(["Settings", "Get the app", "Sign out"]);
+    ).toEqual(["Get the app", "Sign out"]);
   });
 
-  it("offers Get the app under Settings and above Sign out when the Deployment serves an installer", async () => {
+  it("offers Get the app above Sign out when the Deployment serves an installer", async () => {
     const { view } = mountRoster(
       {},
       {
@@ -1112,7 +950,7 @@ describe("Roster account menu, Get the app, and mobile New Bot sheet", () => {
     const labels = within(menu)
       .getAllByRole("menuitem")
       .map((item) => item.textContent?.trim() ?? "");
-    expect(labels.indexOf("Get the app")).toBe(labels.indexOf("Settings") + 1);
+    expect(labels.indexOf("Get the app")).toBe(0);
     expect(labels.indexOf("Get the app")).toBe(labels.indexOf("Sign out") - 1);
     expect(screen.queryByRole("dialog")).toBeNull();
 

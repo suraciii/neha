@@ -87,6 +87,9 @@ describe("installed package details shell", () => {
   it("lets a Member read the package and connect a personal credential", async () => {
     space.account.is_admin = false;
     space.account.role = "member";
+    space.users = space.users.map((user) =>
+      user.id === space.account.id ? { ...user, role: "member" } : user,
+    );
     const view = renderApp();
     await openDetails(view);
 
@@ -96,9 +99,10 @@ describe("installed package details shell", () => {
     expect(view.baseElement.textContent).toContain("Sign-in required");
     expect(view.baseElement.querySelector('[data-connection-server="s2"]')).toBeTruthy();
 
-    click(button(view, "Use access token"));
+    if (!view.baseElement.querySelector('input[name="connection_token_s2"]')) {
+      click(button(view, "Use access token"));
+    }
     const token = element<HTMLInputElement>(view, 'input[name="connection_token_s2"]');
-    await waitFor(() => expect(document.activeElement).toBe(token));
     const submit = element<HTMLButtonElement>(
       view,
       '[data-connection-server="s2"] form button[type="submit"]',

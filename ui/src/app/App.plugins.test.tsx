@@ -61,7 +61,7 @@ async function openManual(view: View) {
   await waitFor(() => expect(view.baseElement.querySelector("[data-manual-add]")).toBeTruthy());
   // Manual add is one scrollable page body, and the head names the surface.
   expect(element(view, "[data-manual-add]").closest(".library-scroll")).toBeTruthy();
-  expect(element(view, ".library__head h1").textContent).toBe("Manual add");
+  expect(element(view, ".settings__heading").textContent).toBe("Manual add");
   // A nested surface owns the page: the list's tabs and More menu step away.
   expect(view.baseElement.querySelector("[data-plugins-tab-button]")).toBeNull();
   expect(view.baseElement.querySelector("[data-plugins-more]")).toBeNull();
@@ -158,6 +158,9 @@ describe("Plugins Added and Manual add", () => {
   it("creates a custom Skill in the Member's Bot library", async () => {
     space.account.is_admin = false;
     space.account.role = "member";
+    space.users = space.users.map((user) =>
+      user.id === space.account.id ? { ...user, role: "member" } : user,
+    );
     const view = renderApp();
     await openManual(view);
     click(button(view, "Custom Skills"));
@@ -186,7 +189,7 @@ describe("Plugins Added and Manual add", () => {
     expect(added.document).toContain("Write one note.");
     expect(added.scripts).toEqual([{ name: "daily.py", content: 'print("daily")' }]);
     await waitFor(() => expect(view.baseElement.querySelector("[data-manual-add]")).toBeNull());
-    expect(element(view, ".library__head h1").textContent).toBe("Plugins");
+    expect(element(view, ".settings__heading").textContent).toBe("Plugins");
     expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy();
   });
 
@@ -631,6 +634,9 @@ describe("Plugins Added and Manual add", () => {
     // A Member previews a personal server URL first, then starts browser sign-in.
     space.account.is_admin = false;
     space.account.role = "member";
+    space.users = space.users.map((user) =>
+      user.id === space.account.id ? { ...user, role: "member" } : user,
+    );
     vi.spyOn(window, "open").mockReturnValue(null);
     const view = renderApp();
     await openManual(view);
@@ -861,6 +867,9 @@ describe("Plugins Added and Manual add", () => {
     space.extraBots = [space.otherBot];
     space.account.is_admin = false;
     space.account.role = "member";
+    space.users = space.users.map((user) =>
+      user.id === space.account.id ? { ...user, role: "member" } : user,
+    );
     space.personalUrlPreviews["https://public.example.com/mcp"] = {
       url: "https://public.example.com/mcp",
       name: "public-tool",

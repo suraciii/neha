@@ -22,7 +22,6 @@ import {
   rosterRow,
   useView,
 } from "@/test/view";
-import { chooseWorkspace } from "@/test/workspace";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -448,7 +447,15 @@ describe("the Board route's return view", () => {
     expect(view.container.querySelector(".chat__head, .select-chat")).toBeTruthy();
 
     // Opened from All Tasks through its scope menu: Back returns to All Tasks.
-    await chooseWorkspace(view, "All Tasks");
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    await waitFor(() => expect(element(view, "[data-board-scope-trigger]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-board-scope-trigger]")));
+    const allTasks = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>('[data-board-scope-item="all"]');
+      if (!found) throw new Error("no All Tasks scope item");
+      return found;
+    });
+    flush(() => fireEvent.click(allTasks));
     await waitFor(() => expect(element(view, ".all-tasks")).toBeTruthy());
     await openBoardFromScopeMenu(view);
     await waitFor(() => expect(element(view, ".board-view .board-scope__label")).toBeTruthy());

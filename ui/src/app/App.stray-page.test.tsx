@@ -15,10 +15,10 @@ import {
   openSettingsSurface,
   renderApp,
   rosterRow,
+  settingsSection,
   useView,
   type View,
 } from "@/test/view";
-import { chooseWorkspace } from "@/test/workspace";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -159,12 +159,13 @@ describe("a stray Page in the shell viewer", () => {
     pageAnswer("pg1", null);
     const view = await openChat();
     await openPlugins(view);
-    expect(element(view, ".app").className).toContain("app--library");
-    expect(element(view, ".main").hasAttribute("inert")).toBe(true);
+    expect(element(view, ".settings")).toBeTruthy();
+    expect(view.container.inert).toBe(true);
+    expect(element(view, ".library-frame")).toBeTruthy();
 
     await openStrayPage(view);
-    expect(element(view, ".app").className).not.toContain("app--library");
-    expect(element(view, ".main").hasAttribute("inert")).toBe(false);
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
+    expect(view.container.inert).toBe(false);
     expect(view.baseElement.querySelector(".library-frame")).toBeNull();
     expect(element(view, ".main").contains(element(view, ".page-viewer"))).toBe(true);
   });
@@ -218,7 +219,8 @@ describe("a stray Page in the shell viewer", () => {
     pageAnswer("pg1", null);
     const view = await openChat();
     await openStrayPage(view);
-    await chooseWorkspace(view, "Automations");
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "Automations", "automations")));
     await waitFor(() => expect(view.baseElement.querySelector(".page-viewer")).toBeNull());
     await waitFor(() => expect(element(view, ".automations-page")).toBeTruthy());
   });
@@ -240,7 +242,7 @@ describe("a stray Page in the shell viewer", () => {
     await openStrayPage(view);
     await openPlugins(view);
     await waitFor(() => expect(view.baseElement.querySelector(".page-viewer")).toBeNull());
-    expect(element(view, ".app").className).toContain("app--library");
+    expect(element(view, ".settings")).toBeTruthy();
   });
 
   it("closes when the reader opens Bot details", async () => {

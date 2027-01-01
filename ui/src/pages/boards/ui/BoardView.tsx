@@ -126,8 +126,8 @@ interface BoardViewProps {
   onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
   refreshBoards: () => Promise<boolean>;
   onBack: () => void;
-  // Moves between the Boards index, All Tasks, an open Board, and Automations.
-  onNavigate: (next: "chats" | "boards" | "all-tasks" | "automations") => void;
+  // Moves between All Tasks, an open Board, Chats, and Automations.
+  onNavigate: (next: "chats" | "all-tasks" | "automations") => void;
   onOpenBoard: (board: string) => void;
   // Opens one Task's card above the Board; the Board keeps its lanes, filter,
   // and scroll while the card is open.
@@ -1154,7 +1154,6 @@ export default function BoardView(props: BoardViewProps) {
                   account={props.account}
                   onAllTasks={() => props.onNavigate("all-tasks")}
                   onOpenBoard={(id) => props.onOpenBoard(id)}
-                  onManageBoards={() => props.onNavigate("boards")}
                 />
               </div>
               <TabBar class="board-view__tabs" label={t("boards.title")}>

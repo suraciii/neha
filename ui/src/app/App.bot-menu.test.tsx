@@ -15,7 +15,6 @@ import {
   setViewWidth,
   useView,
 } from "@/test/view";
-import { chooseWorkspace } from "@/test/workspace";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -40,6 +39,20 @@ function touchPointer(type: string, x = 0, y = 0): MouseEvent {
     isPrimary: { value: true },
   });
   return event;
+}
+
+function boardFixture() {
+  return {
+    board: "board1",
+    owner: "u1",
+    name: "Launch Board",
+    claimants: [],
+    tags: [],
+    created: "2026-01-01T00:00:00.000Z",
+    standalone: true,
+    members: [],
+    archived: false,
+  };
 }
 
 function openChatsSurface(): void {
@@ -356,8 +369,8 @@ describe("the Bot row menu", () => {
     await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
     release();
     await drain();
-    expect(element(view, ".library")).toBeTruthy();
-    expect(view.container.querySelector(".chat__name-text")).toBeNull();
+    expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Plugins");
+    expect(element(view, ".library-frame")).toBeTruthy();
   });
 
   it("closes a deleted Bot page without leaving Plugins", async () => {
@@ -378,7 +391,7 @@ describe("the Bot row menu", () => {
     await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
     release();
     await drain();
-    expect(element(view, ".library")).toBeTruthy();
+    expect(element(view, ".library-frame")).toBeTruthy();
     openChatsSurface();
     await waitFor(() => expect(view.container.querySelector(".chat, .select-chat")).toBeTruthy());
     expect(view.container.querySelector(".bot-panel")).toBeNull();
@@ -401,7 +414,7 @@ describe("the Bot row menu", () => {
     await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
     release();
     await drain();
-    expect(element(view, ".library")).toBeTruthy();
+    expect(element(view, ".library-frame")).toBeTruthy();
     openChatsSurface();
     await waitFor(() => expect(view.container.querySelector(".chat, .select-chat")).toBeTruthy());
     expect(view.container.querySelector(".chat__name-text")?.textContent).not.toBe("Scout");
@@ -410,13 +423,14 @@ describe("the Bot row menu", () => {
   it("does not land after Boards is chosen during a remote delete refresh", async () => {
     space.chats = [space.chat, space.otherChat];
     space.primaryBot = space.bot.id;
+    space.boards = [boardFixture()];
     const view = await openChat();
     const release = space.holdCommand("bot_list");
     expect(space.holds.bot_list).toHaveLength(1);
     space.chats = space.chats.filter((chat) => chat.bot !== "b1");
     record("neha.bot.deleted", { bot: "b1", deleted_by: "u1", groups: [] });
     await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
-    await chooseWorkspace(view, "Boards");
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
     await waitFor(() => expect(element(view, ".boards-page")).toBeTruthy());
     release();
     await drain();

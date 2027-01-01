@@ -198,8 +198,8 @@
   }
 
   :where(html:not([data-touch]))
-    :is(.spacechip, .roster__row, .roster__apps, .roster__account):is(:hover, :active),
-  :is(.spacechip, .roster__row, .roster__apps, .roster__account)[data-touch-press] {
+    :is(.spacechip, .roster__row, .roster__account):is(:hover, :active),
+  :is(.spacechip, .roster__row, .roster__account)[data-touch-press] {
     background: var(--ink-hover-soft);
   }
 
@@ -603,8 +603,8 @@
     flex: none;
   }
 
-  /* The account stays on the left, Workspace on the right as one compact
-     layers mark across desktop, the folded rail, and phones. */
+  /* The account stays on the left and Settings on the right as one 44px
+     icon across desktop, the folded rail, and phones. */
 
   .roster__foot {
     display: flex;
@@ -619,10 +619,6 @@
     min-width: 0;
   }
 
-  .roster__apps-wrap {
-    flex: none;
-  }
-
   .roster__get-apps {
     flex: none;
     width: var(--h-composer);
@@ -631,59 +627,17 @@
     color: var(--ink-2);
   }
 
-  .roster__apps {
-    display: grid;
-    place-items: center;
+  .roster__settings {
+    flex: none;
     width: var(--h-composer);
     height: var(--h-composer);
-    padding: 0;
     border-radius: var(--r-md);
     color: var(--ink-2);
   }
 
-  .roster__apps-mark {
+  .roster__settings .icon {
     width: 18px;
     height: 18px;
-  }
-
-  .roster__apps-label {
-    display: none;
-  }
-
-  .roster__apps[aria-expanded="true"] {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  /* The Workspace view on screen keeps a light selected ground on its entry.
-     The keyboard focus is the shared ring, so selection never relies on it. */
-  .roster__apps.is-active {
-    background: var(--accent-soft);
-    color: var(--ink);
-  }
-
-  /* The Workspace menu is the shared action menu in one column: each row is
-     an icon and its name, with the whole row as its hit area. The row on
-     screen keeps the same light selected ground as the roster's selected row,
-     while the keyboard focus stays the shared ring, so the two states never
-     share one cue. */
-  .roster__launcher .action-menu__item {
-    min-height: var(--h-ctl-md);
-  }
-
-  .roster__launcher .action-menu__item > .icon {
-    width: 18px;
-    height: 18px;
-    color: var(--ink-3);
-  }
-
-  .roster__launcher .action-menu__item:is(:disabled, [aria-disabled="true"]) > .icon {
-    color: inherit;
-  }
-
-  .roster__launcher .action-menu__item.is-active {
-    background: var(--accent-soft);
-    color: var(--ink);
   }
 
   .roster__account {
@@ -730,11 +684,9 @@
     .roster__new-wrap {
       margin-inline-end: -6px;
     }
-    .app--detail .roster,
-    .app--library .roster {
+    .app--detail .roster {
       display: none;
     }
-    .roster__apps,
     .roster__account {
       min-height: var(--h-ctl-lg);
     }
@@ -746,30 +698,9 @@
       width: var(--h-ctl-lg);
       height: var(--h-ctl-lg);
     }
-    .roster__apps-mark {
-      width: 18px;
-      height: 18px;
-    }
-    .roster__apps {
-      display: flex;
-      align-items: center;
-      gap: var(--sp-1);
-      width: auto;
-      min-width: var(--h-ctl-lg);
-      min-height: var(--h-ctl-lg);
+    .roster__settings {
+      width: var(--h-ctl-lg);
       height: var(--h-ctl-lg);
-      padding-inline: 10px;
-      border-radius: var(--r-pill);
-      color: var(--ink-2);
-      font-size: var(--text-md);
-      font-weight: 500;
-    }
-    .roster__apps-label {
-      display: inline;
-      font-size: var(--text-md);
-      font-weight: 500;
-      line-height: var(--lh-tight);
-      white-space: nowrap;
     }
     .roster__account {
       width: fit-content;
@@ -787,16 +718,6 @@
     .roster__account .icon {
       margin-inline-start: 0;
     }
-    /* The phone reads the Workspace menu as full 44px rows and draws the
-       navigation icons at the 20px size. */
-    .roster__launcher .action-menu__item {
-      min-height: var(--h-ctl-lg);
-    }
-    .roster__launcher .action-menu__item > .icon {
-      width: 18px;
-      height: 18px;
-    }
-
     .roster {
       border-right: 0;
       background: var(--bg);
@@ -824,7 +745,7 @@
     .roster__row.is-active {
       background: transparent;
     }
-    :is(.spacechip, .roster__row, .roster__apps, .roster__account)[data-touch-press] {
+    :is(.spacechip, .roster__row, .roster__account)[data-touch-press] {
       background: var(--ink-hover-soft);
     }
     .roster__name {
@@ -1248,7 +1169,7 @@
     }
 
     .roster--collapsed .roster__get-apps,
-    .roster--collapsed .roster__apps {
+    .roster--collapsed .roster__settings {
       width: 44px;
       height: var(--h-composer);
     }

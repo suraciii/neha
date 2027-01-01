@@ -93,9 +93,6 @@ async function mountLibrary(options: MountOptions = {}) {
       soloLocal={options.soloLocal === true}
       events={events}
       openings={openings}
-      onNavigate={(next) => {
-        if (next === "chats") setSection(null);
-      }}
     />
   ));
 

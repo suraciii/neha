@@ -166,7 +166,23 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     intent?: BotPanelIntent,
   ): Promise<void> {
     route.setView("chats");
-    await chatRuntime.openBotChat(bot);
+    await chatRuntime.openBotChat(
+      bot,
+      route.settingsOpen()
+        ? {
+            leaveSettingsTo: (chat) =>
+              route.leaveSettingsTo({
+                chat: chat.id,
+                view: "chats",
+                settings: false,
+                search: false,
+                section: null,
+                bot: null,
+                board: null,
+              }),
+          }
+        : {},
+    );
     if (chatState.activeChat?.bot === bot.id) openBotPanel(chatState.activeBot ?? bot, tab, intent);
   }
 
@@ -543,7 +559,7 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
         return null;
       }
       case "automations":
-        route.selectView("automations");
+        route.chooseSettingsSection("automations");
         return null;
       case "board":
         return openBoardTarget(target.board_id, { share: target.open === "share" });
@@ -571,8 +587,9 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     await openGroupTarget(landing.id, { quiet: true });
     return true;
   }
-  // The shell's route carries the unified Plugins page.
-  const librarySection = (): "plugins" | null => (route.view() === "plugins" ? "plugins" : null);
+  // The shell's route carries the unified Plugins section inside Settings.
+  const librarySection = (): "plugins" | null =>
+    route.settingsOpen() && route.settingsSection() === "plugins" ? "plugins" : null;
 
   // A new Bot opens where the reader asked for it; a Board Task opens the
   // Board and then its Task.

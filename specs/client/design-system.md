@@ -16,7 +16,7 @@ Neha is a quiet daily workspace for non-technical users and builders alike—clo
 - **Semantic status discipline**: Reserve danger for failed, blocked, or irreversible states. Use warning for non-blocking attention states such as approaching credit limits, paused services, or outdated computers; use success for healthy or completed states.
 - **Action expression**:
   - Use icon-only buttons with the shared tooltip and accessible label for universal actions (settings, back, close, edit, delete, copy, download, fullscreen, refresh, filter, stop, collapse, more, search, voice). Never use native browser title tooltips.
-  - Pair icons with short labels on domain-specific entries (such as Workspace or Group Canvas) on touch viewports where hover tooltips do not exist.
+  - Pair icons with short labels on domain-specific entries (such as Group Canvas) on touch viewports where hover tooltips do not exist.
   - Keep ordinary form submissions, retries, and solid destructive confirmations plain text without decorative icons. Semantic icons are permitted on adjacent buttons that distinguish output media or destinations, such as publishing a link beside saving a file.
 - **Control selection rules**:
   - Use `Switch` for instant toggles, `Checkbox` for form booleans and multi-select choices, and `SegmentedControl` for two to four peer choices.

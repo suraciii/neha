@@ -174,7 +174,7 @@ describe("Plugin install and Bot access", () => {
     await waitFor(() =>
       expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
     );
-    expect(element(view, "[data-plugins-back]").textContent).toBe("Installed");
+    expect(element(view, "[data-plugins-back]").getAttribute("aria-label")).toBe("Installed");
     await waitFor(() =>
       expect(document.activeElement?.hasAttribute("data-plugins-back")).toBe(true),
     );
@@ -182,7 +182,7 @@ describe("Plugin install and Bot access", () => {
 
     click(element(view, "[data-bots-summary]"));
     await waitFor(() => expect(view.baseElement.querySelector("[data-bot-access]")).toBeTruthy());
-    expect(element(view, "[data-plugins-back]").textContent).toBe("reports");
+    expect(element(view, "[data-plugins-back]").getAttribute("aria-label")).toBe("reports");
     const b1 = element<HTMLInputElement>(view, '[data-plugin-bot="b1"] input[type="checkbox"]');
     expect(b1.checked).toBe(false);
     click(b1);
@@ -271,6 +271,9 @@ describe("Plugin install and Bot access", () => {
   it("lets a Member browse and enable a ready package for their own Bot without install or removal", async () => {
     space.account.is_admin = false;
     space.account.role = "member";
+    space.users = space.users.map((user) =>
+      user.id === space.account.id ? { ...user, role: "member" } : user,
+    );
     readyReports();
     space.chats = [space.chat, space.otherChat];
     space.extraBots = [space.sharedBot];

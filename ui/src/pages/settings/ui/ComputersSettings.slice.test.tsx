@@ -583,7 +583,7 @@ describe("ComputersSettings slice", () => {
     expect(getDialog().textContent).not.toContain("Hosted Computer limits");
     expect(getDialog().textContent).not.toContain("Change limits");
     expect(scopeSwitch()).toBeNull();
-    expect(allNavItems()).toHaveLength(8);
+    expect(allNavItems()).toHaveLength(10);
     expect(navItem("computers").getAttribute("aria-current")).toBe("page");
     expect(getDialog().querySelector('[data-section="space-computers"]')).toBeNull();
     expect(space.asked).not.toContain("computer_admin_inventory");
@@ -855,7 +855,7 @@ describe("ComputersSettings slice", () => {
         s.adminComputers = [adminComputer("c1", "Linus Box")];
       },
     });
-    await waitFor(() => expect(allNavItems()).toHaveLength(8));
+    await waitFor(() => expect(allNavItems()).toHaveLength(10));
     await waitFor(() => expect(scopeSwitch()).toBeTruthy());
     chooseScope("Hosted Computers");
     await waitFor(() => expect(hostedPaneText()).toContain("Linus Box"));
@@ -881,7 +881,7 @@ describe("ComputersSettings slice", () => {
     expect(
       within(getDialog()).queryByRole("button", { name: "Stop this Hosted Computer?" }),
     ).toBeNull();
-    expect(allNavItems()).toHaveLength(8);
+    expect(allNavItems()).toHaveLength(10);
     expect(inventoryReads()).toBe(before);
   });
 

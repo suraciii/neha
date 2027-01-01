@@ -221,34 +221,32 @@ function mountActionSlice(options: ActionHarnessOptions) {
             </div>
           ))}
         </div>
-        <Show when={route.view() === "plugins"}>
-          <Loading fallback={null}>
-            <LibraryPage
-              commands={commands}
-              section={navigation.librarySection}
-              tab={route.pluginsTab}
-              setTab={route.selectPluginsTab}
-              mobile={false}
-              account={() => shellState.account as Account}
-              isAdmin={() => shellState.account?.is_admin === true}
-              bots={() => chatState.bots}
-              setBots={(next) =>
-                setChatState((draft) => {
-                  draft.bots = next;
-                })
-              }
-              members={space.users.length}
-              events={route.libraryEvents}
-              openings={route.libraryOpenings}
-              onNavigate={(next) => {
-                if (next === "chats") {
-                  clearPendingPluginAddUrl();
-                  clearPendingPluginFocus();
-                  route.selectView("chats");
+        <Show when={route.settingsOpen() && route.settingsSection() === "plugins"}>
+          <div role="dialog" aria-label="Plugins">
+            <button type="button" onClick={() => route.closeSettings()}>
+              Close Settings
+            </button>
+            <Loading fallback={null}>
+              <LibraryPage
+                commands={commands}
+                section={navigation.librarySection}
+                tab={route.pluginsTab}
+                setTab={route.selectPluginsTab}
+                mobile={false}
+                account={() => shellState.account as Account}
+                isAdmin={() => shellState.account?.is_admin === true}
+                bots={() => chatState.bots}
+                setBots={(next) =>
+                  setChatState((draft) => {
+                    draft.bots = next;
+                  })
                 }
-              }}
-            />
-          </Loading>
+                members={space.users.length}
+                events={route.libraryEvents}
+                openings={route.libraryOpenings}
+              />
+            </Loading>
+          </div>
         </Show>
       </div>
     );
@@ -517,13 +515,15 @@ describe("Shell action Card navigation slice", () => {
       flush(() => fireEvent.click(boardButton));
       await waitFor(() => expect(space.holds.board_show).toHaveLength(0));
       flush(() => fireEvent.click(autoButton));
-      await waitFor(() => expect(route.view()).toBe("automations"));
+      await waitFor(() => expect(route.settingsSection()).toBe("automations"));
       releaseShow();
       await waitFor(() =>
         expect(space.frames.some((frame) => frame.name === "board_show")).toBe(true),
       );
       flush();
-      expect(route.view()).toBe("automations");
+      expect(route.settingsOpen()).toBe(true);
+      expect(route.settingsSection()).toBe("automations");
+      expect(route.view()).toBe("chats");
       expect(route.board()).toBeNull();
     } finally {
       releaseShow();
@@ -564,7 +564,8 @@ describe("Shell action Card navigation slice", () => {
       cards: [actionCard({ kind: "automations" }, "Open Automations")],
     });
     flush(() => fireEvent.click(within(view.container).getByRole("button", { name: "Open" })));
-    await waitFor(() => expect(route.view()).toBe("automations"));
+    await waitFor(() => expect(route.settingsOpen()).toBe(true));
+    expect(route.settingsSection()).toBe("automations");
   });
 
   it("opens a Board view target and its share target", async () => {

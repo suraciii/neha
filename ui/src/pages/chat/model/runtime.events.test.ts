@@ -3116,7 +3116,7 @@ describe("the runtime's one-time Composer focus request", () => {
     );
     await fixture.value.openBotChat(bot, { focusComposer: true });
     expect(fixture.value.composerFocus()).not.toBeNull();
-    flush(() => setViewSignal("boards"));
+    flush(() => setViewSignal("all-tasks"));
     expect(fixture.value.composerFocus()).toBeNull();
     flush(() => setViewSignal("chats"));
     expect(fixture.value.composerFocus()).toBeNull();

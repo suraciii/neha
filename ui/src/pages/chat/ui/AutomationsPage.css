@@ -24,6 +24,24 @@
     padding: 24px 0;
   }
 
+  /* Embedded in Settings, the Settings pane owns the scroll and its padding,
+     so the page lays its column out at the pane's width. */
+  .settings__pane .automations-page {
+    flex: none;
+    background: transparent;
+  }
+
+  .settings__pane .automations-page__body {
+    flex: none;
+    overflow: visible;
+  }
+
+  .settings__pane .automations-page__column {
+    width: 100%;
+    margin: 0;
+    padding: 0;
+  }
+
   .automations-page__policy {
     display: flex;
     align-items: flex-start;
@@ -162,6 +180,7 @@
   .automations-page__actions {
     display: flex;
     flex: none;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
   }

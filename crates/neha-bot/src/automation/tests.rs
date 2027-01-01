@@ -1173,7 +1173,7 @@ async fn creating_a_webhook_automation_reports_setup_without_issuing_a_secret() 
     assert_eq!(
         result["message"],
         json!(
-            "Saved; it will run when an authenticated webhook request arrives. Open Workspace → Automations to generate its access secret; never ask the User to paste it here."
+            "Saved; it will run when an authenticated webhook request arrives. Open Settings → Automations to generate its access secret; never ask the User to paste it here."
         )
     );
     assert!(

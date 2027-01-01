@@ -8,11 +8,12 @@ import {
   element,
   openChat,
   openSettingsSection,
+  openSettingsSurface,
   record,
   renderApp,
+  settingsSection,
   useView,
 } from "@/test/view";
-import { chooseWorkspace } from "@/test/workspace";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -85,7 +86,8 @@ describe("live policies in App", () => {
     space.automation = [automationsOf({ can_manage: true })];
     space.automationsPaused = false;
     const view = await openChat();
-    await chooseWorkspace(view, "Automations");
+    await openSettingsSurface(view);
+    flush(() => fireEvent.click(settingsSection(view, "Automations", "automations")));
     const page = await waitFor(() => element<HTMLElement>(view, ".automations-page"));
     await waitFor(() => expect(page.textContent).toContain("Automations are running"));
 

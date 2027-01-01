@@ -26,6 +26,7 @@ export {
 export type { SettingsState, SharedSettingsReads } from "./model/store";
 export { emptySettingsState } from "./model/store";
 export { mergeEntries } from "./model/vault";
+export type { SettingsSectionHead } from "./ui/SettingsDialog";
 export {
   type CompanionSettingsController,
   createCompanionSettingsController,

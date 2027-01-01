@@ -18,7 +18,6 @@ import {
   useView,
   type View,
 } from "@/test/view";
-import { workspaceTrigger } from "@/test/workspace";
 import { openComputer, openComputers } from "./App.manage.testkit";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
@@ -100,8 +99,7 @@ function settingsHeadTitle(view: View): string | null {
 }
 
 function openSettings(view: View) {
-  flush(() => fireEvent.click(accountButton(view)));
-  flush(() => fireEvent.click(button(view, "Settings")));
+  flush(() => fireEvent.click(element(view, '[aria-label="Settings"]')));
 }
 
 describe("the mobile client", () => {
@@ -140,14 +138,18 @@ describe("the mobile client", () => {
     if (!foot) throw new Error("missing roster footer");
     expect(within(aside).queryByRole("button", { name: /language/i })).toBeNull();
     expect(within(aside).queryByRole("button", { name: "Notifications" })).toBeNull();
-    expect(workspaceTrigger(view).getAttribute("aria-expanded")).toBe("false");
+    expect(
+      within(foot)
+        .getByRole("button", { name: "Settings" })
+        .querySelector("svg use")
+        ?.getAttribute("href"),
+    ).toBe("/sprite.svg#i-gear");
     expect(within(foot).getAllByRole("button")).toHaveLength(2);
 
     setViewWidth(1024);
     flush();
     expect(within(aside).queryByRole("button", { name: /language/i })).toBeNull();
     expect(within(aside).queryByRole("button", { name: "Notifications" })).toBeNull();
-    expect(workspaceTrigger(view).getAttribute("aria-expanded")).toBe("false");
     expect(within(foot).getAllByRole("button")).toHaveLength(3);
   });
 
@@ -837,7 +839,9 @@ describe("the mobile client", () => {
     const view = renderApp();
 
     await openPlugins(view);
-    expect(history.state?.view).toBe("plugins");
+    expect(history.state?.view).toBe("chats");
+    expect(history.state?.settings).toBe(true);
+    expect(history.state?.section).toBe("plugins");
     expect(history.state?.pluginsTab).toBe("discover");
 
     const manage = await waitFor(() => element(view, '[data-plugins-tab-button="added"]'));
@@ -845,29 +849,22 @@ describe("the mobile client", () => {
     await waitFor(() =>
       expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
     );
-    expect(history.state?.view).toBe("plugins");
+    expect(history.state?.settings).toBe(true);
+    expect(history.state?.section).toBe("plugins");
     expect(history.state?.pluginsTab).toBe("added");
     await waitFor(() => expect(space.asked).toContain("skill_list"));
 
     history.back();
-    await waitFor(() =>
-      expect(
-        within(view.baseElement).queryByRole("heading", { level: 1, name: "Plugins" }),
-      ).toBeNull(),
-    );
+    await waitFor(() => expect(querySettingsDialog(view)).toBeNull());
     expect(rosterRow(view, "Scout")).toBeTruthy();
 
     await openPlugins(view);
-    await waitFor(() => expect(history.state?.view).toBe("plugins"));
+    await waitFor(() => expect(history.state?.section).toBe("plugins"));
     expect(view.baseElement.querySelector("[data-plugins-resize]")).toBeNull();
     expect(view.baseElement.querySelector("[data-plugins-back]")).toBeNull();
-    flush(() => fireEvent.click(element(view, "[data-plugins-close]")));
-    await waitFor(() =>
-      expect(
-        within(view.baseElement).queryByRole("heading", { level: 1, name: "Plugins" }),
-      ).toBeNull(),
-    );
-    expect(history.state?.view).not.toBe("plugins");
+    flush(() => fireEvent.click(element(view, 'button[aria-label="Close Settings"]')));
+    await waitFor(() => expect(querySettingsDialog(view)).toBeNull());
+    expect(history.state?.settings).not.toBe(true);
   });
 
   it("restores either legacy library route into Plugins without losing its tab", async () => {
@@ -875,9 +872,7 @@ describe("the mobile client", () => {
     mobile();
     const skills = renderApp();
     await waitFor(() =>
-      expect(
-        within(skills.baseElement).getByRole("heading", { level: 1, name: "Plugins" }),
-      ).toBeTruthy(),
+      expect(within(skills.baseElement).getByRole("heading", { name: "Plugins" })).toBeTruthy(),
     );
     await waitFor(() =>
       expect(skills.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
@@ -889,7 +884,7 @@ describe("the mobile client", () => {
     const integrations = renderApp();
     await waitFor(() =>
       expect(
-        within(integrations.baseElement).getByRole("heading", { level: 1, name: "Plugins" }),
+        within(integrations.baseElement).getByRole("heading", { name: "Plugins" }),
       ).toBeTruthy(),
     );
     await waitFor(() =>
@@ -905,9 +900,7 @@ describe("the mobile client", () => {
     const view = renderApp();
 
     await waitFor(() =>
-      expect(
-        within(view.baseElement).getByRole("heading", { level: 1, name: "Plugins" }),
-      ).toBeTruthy(),
+      expect(within(view.baseElement).getByRole("heading", { name: "Plugins" })).toBeTruthy(),
     );
     await waitFor(() =>
       expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),

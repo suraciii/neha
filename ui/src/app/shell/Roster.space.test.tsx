@@ -48,7 +48,6 @@ const base = {
   progress: {},
   unread: {},
   attention: [],
-  libraryOpen: false,
   computers: [],
   canCreateBot: false,
   mobile: false,
@@ -61,7 +60,6 @@ const base = {
   onSearch: () => {},
   searchOpen: false,
   newBotRequest: 0,
-  onPlugins: () => {},
   onSettings: () => {},
   onSignOut: () => {},
   notificationBusy: () => false,
@@ -1168,7 +1166,6 @@ describe("the roster's account menu", () => {
       "Your Spaces",
       "Invitations",
       "Administration",
-      "Settings",
       "Sign out",
     ]);
     expect(items.map((item) => item.getAttribute("href"))).toEqual([
@@ -1176,7 +1173,6 @@ describe("the roster's account menu", () => {
       "https://neha.test/console/spaces",
       "https://neha.test/console/invitations",
       "https://neha.test/console/admin",
-      null,
       null,
     ]);
     // No invitation waits, so the Invitations item carries no count.
@@ -1199,7 +1195,6 @@ describe("the roster's account menu", () => {
     expect(accountLabels(openAccountMenu(view))).toEqual([
       "Account & security",
       "Your Spaces",
-      "Settings",
       "Sign out",
     ]);
   });
@@ -1220,28 +1215,20 @@ describe("the roster's account menu", () => {
       "Your Spaces",
       "Invitations2",
       "Administration",
-      "Settings",
       "Sign out",
     ]);
   });
 
-  it("keeps Local Settings and Sign out alone", () => {
-    const onSettings = vi.fn();
+  it("keeps Local Sign out alone", () => {
     const onSignOut = vi.fn();
-    const view = render(() => roster({ consoleLinks: null, onSettings, onSignOut }));
+    const view = render(() => roster({ consoleLinks: null, onSignOut }));
 
     const items = openAccountMenu(view);
-    expect(accountLabels(items)).toEqual(["Settings", "Sign out"]);
+    expect(accountLabels(items)).toEqual(["Sign out"]);
     expect(accountMenu(view).querySelector('a[href*="/console/"]')).toBeNull();
     expect(accountMenu(view).querySelector(".action-menu__count")).toBeNull();
 
-    const settings = items[0];
-    if (!settings) throw new Error("no Settings item");
-    flush(() => fireEvent.click(settings));
-    expect(onSettings).toHaveBeenCalledTimes(1);
-    expect(view.baseElement.querySelector(".action-menu")).toBeNull();
-
-    const signOut = openAccountMenu(view)[1];
+    const signOut = items[0];
     if (!signOut) throw new Error("no Sign out item");
     flush(() => fireEvent.click(signOut));
     expect(onSignOut).toHaveBeenCalledTimes(1);
