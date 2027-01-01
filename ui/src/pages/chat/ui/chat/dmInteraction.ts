@@ -67,6 +67,28 @@ export interface DmCopyFailure {
   retry: () => void;
 }
 
+export interface DmWidthControlsState {
+  group: boolean;
+  retiring: boolean;
+  screenOpen: boolean;
+  openPage: boolean;
+  pageDocked: boolean;
+  selectionActive: boolean;
+  picking: boolean;
+}
+
+// The width handles belong only to a live, unobstructed one-to-one stream.
+export function dmWidthControlsActive(state: DmWidthControlsState): boolean {
+  return (
+    !state.group &&
+    !state.retiring &&
+    !state.screenOpen &&
+    (!state.openPage || state.pageDocked) &&
+    !state.selectionActive &&
+    !state.picking
+  );
+}
+
 export function createDmInteraction(): DmInteractionController {
   const selection = createTextSelectionController();
   const [picking, setPicking] = createSignal(false);

@@ -373,6 +373,7 @@ describe("i18n", () => {
       "ms",
       "m",
       "s",
+      "px",
       "KB",
       "MB",
       "GB",
@@ -567,17 +568,22 @@ describe("i18n", () => {
         /主电脑|本机 MCP|本机命令型|远程 Space|Space 电脑|Space 上限|云端托管算力|云端容器|例外规则|每次都问我|可自动通过|工具权限|讨论串|成果库|接力|单聊|单人对话|关闭通知|动态码|极轻|极深|推理等级|思考强度|思考参数|自动任务|拥有者|机主|账户|并行会话|工具与权限|轻度|深度|超高|极高|总是允许|额度|语音通话|听写|添加例外|移除例外|添加用户|提及用户|单人看板|允许规则|云端托管|跨 Space 云端|部署云端|MCP 服务(?![器端])/,
       );
     }
-    const telegramPrivateChatKeys = new Set([
+    // The approved private-chat width copy (私聊宽度 / Chat width) is a narrow
+    // exception to the general avoid-list, alongside the Telegram pairing
+    // strings. Keep this list to those keys rather than widening the term.
+    const privateChatKeys = new Set([
       "settings.channels.telegram.pair.instructions",
       "settings.channels.telegram.pair.waiting",
       "settings.channels.telegram.steps",
+      "settings.preferences.chatWidthScope",
+      "settings.preferences.chatWidthNoPreview",
     ]);
-    for (const key of telegramPrivateChatKeys) {
+    for (const key of privateChatKeys) {
       expect(english[key], key).toMatch(/\bprivate chats?\b/i);
     }
     for (const [key, value] of Object.entries(english)) {
       expect(withoutData(value), key).not.toMatch(/\bsubagents?\b/i);
-      if (!telegramPrivateChatKeys.has(key)) {
+      if (!privateChatKeys.has(key)) {
         expect(value, key).not.toMatch(/\bprivate chats?\b/i);
       }
       expect(value, key).not.toMatch(

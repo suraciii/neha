@@ -37,6 +37,144 @@
     border-color: var(--ink-4);
   }
 
+  /* The private-chat width row: collapsed it is one quiet summary line; open
+     it holds the step keys, integer field, range, error, and help above the
+     Restore default / Cancel / Done actions. */
+  .settings-chat-width {
+    border-top: 1px solid var(--line);
+  }
+
+  .settings-chat-width + .detail-row {
+    border-top: 1px solid var(--line);
+  }
+
+  .settings-chat-width__form {
+    display: grid;
+    gap: var(--gap-item);
+    min-width: 0;
+  }
+
+  .settings-chat-width__scope,
+  .settings-chat-width__range,
+  .settings-chat-width__help {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .settings-chat-width__help {
+    color: var(--ink-4);
+  }
+
+  .settings-chat-width__controls {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .settings-chat-width__unit {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    min-height: var(--h-ctl-lg);
+    padding: 0 var(--sp-3);
+    border: 1px solid var(--control-line);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .settings-chat-width__unit:focus-within {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  .settings-chat-width__input.input {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    height: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: 500;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+    text-align: end;
+    appearance: textfield;
+  }
+
+  .settings-chat-width__input.input::-webkit-inner-spin-button,
+  .settings-chat-width__input.input::-webkit-outer-spin-button {
+    appearance: none;
+    margin: 0;
+  }
+
+  @media (forced-colors: none) {
+    .settings-chat-width__input.input:focus-visible {
+      box-shadow: none;
+    }
+  }
+
+  .settings-chat-width__px {
+    flex: none;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .settings-chat-width__foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-cluster) var(--gap-item);
+    padding-top: var(--sp-1);
+  }
+
+  .settings-chat-width__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--gap-cluster);
+    margin-inline-start: auto;
+  }
+
+  @media (pointer: coarse) {
+    .settings-chat-width .settings-fold__summary {
+      min-height: calc(var(--h-ctl-lg) + var(--sp-1));
+    }
+
+    .settings-chat-width__step.icon-btn {
+      width: calc(var(--h-ctl-lg) + var(--sp-1));
+      height: calc(var(--h-ctl-lg) + var(--sp-1));
+    }
+
+    .settings-chat-width__unit {
+      min-height: calc(var(--h-ctl-lg) + var(--sp-1));
+    }
+
+    .settings-chat-width__foot .btn {
+      min-width: calc(var(--h-ctl-lg) + var(--sp-1));
+      min-height: calc(var(--h-ctl-lg) + var(--sp-1));
+    }
+  }
+
+  @media (forced-colors: active) {
+    .settings-chat-width__unit:focus-within {
+      outline: 2px solid Highlight;
+    }
+  }
+
   @media (max-width: 900px) {
     .settings__next-prompt .switch {
       min-width: var(--h-ctl-lg);

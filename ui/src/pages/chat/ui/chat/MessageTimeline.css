@@ -1300,9 +1300,9 @@
 
   /* -------------------------------------------------------- group stream --- */
 
-  /* The Group's main Stream reads a little wider than a one-to-one Chat, and
-     each Message names its real author beside a 32px portrait. A Thread keeps
-     its own 100% measure and the one-to-one Chat keeps its 640px column. */
+  /* The Group's main Stream uses its own reading column and names each
+     Message's real author beside a 32px portrait. A Thread keeps its own 100%
+     measure. */
 
   .chat.chat--group {
     --chat-read: 720px;
@@ -2879,11 +2879,18 @@
 @layer pages {
   /* ------------------------------------------------- one-to-one reading --- */
 
-  /* The one-to-one Chat reads one 640px column: the stream, its rows, and the
-     composer share the same edges. The compound selector keeps the override
-     above the base `.chat` tokens regardless of stylesheet load order. */
+  /* The one-to-one Chat starts at its 640px column and follows the desktop
+     reading column so the stream, its rows, and the composer share the same
+     edges. The compound selector keeps the override above the base `.chat`
+     tokens regardless of stylesheet load order. */
   .chat.chat--single {
     --chat-read: 640px;
+  }
+
+  @media (width > 900px) {
+    .chat.chat--single {
+      --chat-read: var(--measure-read);
+    }
   }
 
   .chat--single .chat__stream {
@@ -3383,9 +3390,176 @@
     }
   }
 
+  @media (width > 900px) {
+    /* The block budget K leaves room for the two trailing action keys
+       (4+28+4+28) when the flow has 640px, and keeps a single key clear below
+       that. Percentages resolve inside the L-wide row or last block that
+       reads the variable. */
+    .chat--single .chat__stream > .chat-row {
+      --dm-block-max: calc(100% - 64px);
+    }
+
+    .chat--single .chat__bubble--bot {
+      max-inline-size: min(656px, var(--dm-block-max));
+    }
+
+    .chat--single .chat__bubble--bot:not(:has(> .message-files)):has(.md-code, .md-table) {
+      max-inline-size: var(--dm-block-max);
+    }
+
+    .chat--single .chat__bubble--bot :is(.md-p, .md-list, .md-quote, .md-heading) {
+      max-inline-size: 624px;
+    }
+
+    .chat--single .chat__bubble--user {
+      max-inline-size: min(86%, 576px, 100% - 32px);
+    }
+
+    .chat--single .chat__bubble--bot:has(> .message-files) {
+      max-inline-size: min(472px, var(--dm-block-max));
+    }
+
+    /* Attachments keep their original caps and only gain the K safety cap on
+       the direct child of the L-wide row or last block. Nested sheets and
+       image groups never read the percentage-bearing K again, so a 440px
+       bubble keeps its 440px sheet and a 540px group stays above the 400px
+       fold threshold. */
+    .chat--single .chat__body > .message-files,
+    .chat--single .chat__last-block--files > .message-files {
+      max-width: min(100%, var(--dm-block-max));
+    }
+
+    .chat--single .chat__body > .message-files:has(> .message-images[data-layout="single"]),
+    .chat--single
+      .chat__last-block--files
+      > .message-files:has(> .message-images[data-layout="single"]) {
+      max-width: min(420px, var(--dm-block-max));
+    }
+
+    .chat--single .chat__body > .message-files:has(> .message-docs),
+    .chat--single .chat__last-block--files > .message-files:has(> .message-docs),
+    .chat--single
+      .chat__body
+      > .message-files:has(> .message-images[data-enhanced="true"][data-layout="single"]),
+    .chat--single
+      .chat__last-block--files
+      > .message-files:has(> .message-images[data-enhanced="true"][data-layout="single"]) {
+      max-width: min(440px, var(--dm-block-max));
+    }
+
+    .chat--single .chat__body > .message-files:has(> .message-images:not([data-layout="single"])),
+    .chat--single
+      .chat__last-block--files
+      > .message-files:has(> .message-images:not([data-layout="single"])) {
+      max-width: min(540px, var(--dm-block-max));
+    }
+
+    .chat--single .chat__body > .chat__files-row,
+    .chat--single .chat__last-block--files > .chat__files-row {
+      max-width: var(--dm-block-max);
+    }
+
+    .chat--single .chat__files-row > .message-files {
+      max-width: min(100%, 540px);
+    }
+
+    .chat--single .chat__files-row > .message-files:has(> .message-images[data-layout="single"]) {
+      max-width: min(100%, 420px);
+    }
+
+    .chat--single .chat__files-row > .message-files:has(> .message-docs),
+    .chat--single
+      .chat__files-row
+      > .message-files:has(> .message-images[data-enhanced="true"][data-layout="single"]) {
+      max-width: min(100%, 440px);
+    }
+
+    /* A Card's host stays the full L-wide last block so the footer can sit
+       beside it; only the Card itself takes K. Smaller Caps are preserved
+       per Card type when a footer is present. */
+    .chat--single .chat__last-block--card > .view-card {
+      width: var(--dm-block-max);
+      max-width: var(--dm-block-max);
+    }
+
+    .chat--single .chat__body > .chat__bubble-row--card-only {
+      max-width: var(--dm-block-max);
+    }
+
+    .chat--single .chat__body > .chat__bubble-row--card-only > .view-card {
+      width: 100%;
+      max-width: 100%;
+    }
+
+    .chat--single .chat__last-block:has(> .chat__answer-footer) > .question {
+      max-width: min(480px, var(--dm-block-max));
+    }
+
+    .chat--single
+      .chat__last-block:has(> .chat__answer-footer)
+      > :is(.action-bar, .invitation-card) {
+      max-width: min(520px, var(--dm-block-max));
+    }
+
+    .chat--single .chat__last-block:has(> .chat__answer-footer) > .task-status-card {
+      max-width: min(520px, var(--dm-block-max));
+    }
+
+    .chat--single .chat__last-block:has(> .chat__answer-footer) > .task-status-card--list {
+      max-width: min(560px, var(--dm-block-max));
+    }
+
+    .chat--single
+      .chat__last-block:has(> .chat__answer-footer)
+      > :is(.bot-template-card, .skill-save-card) {
+      max-width: min(460px, var(--dm-block-max));
+    }
+
+    .chat--single .chat__last-block:has(> .chat__answer-footer) > .created-bot {
+      max-width: min(420px, var(--dm-block-max));
+    }
+
+    .chat--single .chat__last-block:has(> .chat__answer-footer) > .page-card {
+      max-width: min(420px, var(--dm-block-max));
+    }
+
+    .chat--single
+      .chat__last-block:has(> .chat__answer-footer)
+      > .app-card:not(.app-card--fullscreen) {
+      max-width: var(--dm-block-max);
+    }
+
+    .chat--single
+      .chat__last-block:has(> .chat__answer-footer)
+      > .widget-card:not(.widget-card--expanded) {
+      max-width: min(720px, var(--dm-block-max));
+    }
+
+    /* An approval is its own full-column row; long prose inside stays at the
+       ordinary 624px reading measure. */
+    .chat--single
+      .chat__stream
+      > .approval
+      :is(
+        .approval__quote,
+        .approval__reason,
+        .approval__permission-body,
+        .approval__app-body,
+        .approval__permission-note
+      ) {
+      max-width: 624px;
+    }
+
+    /* The digest card frame follows the column; its long summary keeps the
+       ordinary 624px reading measure. */
+    .chat--single .digest-card__summary {
+      max-inline-size: 624px;
+    }
+  }
+
   @container chat-flow (width < 640px) {
     .chat--single .chat__bot-actions--dm {
-      inset-inline-start: min(4px, 100% - 14px);
+      inset-inline-start: var(--sp-1);
       box-shadow: var(--elev-popover);
     }
 
@@ -3394,6 +3568,14 @@
       outline: 2px solid var(--focus);
       outline-offset: -2px;
       box-shadow: none;
+    }
+  }
+
+  @media (width > 900px) {
+    @container chat-flow (width < 640px) {
+      .chat--single .chat__stream > .chat-row {
+        --dm-block-max: min(576px, calc(100% - 32px));
+      }
     }
   }
 

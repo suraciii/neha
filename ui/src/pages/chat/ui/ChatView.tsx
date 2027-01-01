@@ -3,6 +3,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createUniqueId,
   Loading,
   lazy,
   onCleanup,
@@ -57,10 +58,15 @@ import {
 } from "@/shared/lib/errors";
 import { plainPreview } from "@/shared/lib/format";
 import {
+  claimDmReadWidthLayout,
+  clearDmReadWidthLayout,
   createAudioPlaybackController,
+  createDmReadWidthLayoutToken,
   createMediaQuery,
   createNowTicker,
   createWorkspacePaneWidth,
+  releaseDmReadWidthLayout,
+  reportDmReadWidthLayout,
 } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -103,7 +109,8 @@ import Composer from "./chat/Composer";
 import { codingDirectoryOptions, codingMessageAction, createCodingState } from "./chat/coding";
 import { ChatViewProvider } from "./chat/context";
 import DigestCard from "./chat/DigestCard";
-import { createDmInteraction } from "./chat/dmInteraction";
+import DmWidthHandles from "./chat/DmWidthHandles";
+import { createDmInteraction, dmWidthControlsActive } from "./chat/dmInteraction";
 import { groupViewItems } from "./chat/groupViewTabs";
 import { createChatIdentity } from "./chat/identity";
 import MessageTimeline, {
@@ -298,7 +305,29 @@ export default function ChatView(props: ChatViewProps) {
   const phoneLayout = createMediaQuery("(max-width: 560px)");
   const [conversationEl, setConversationEl] = createSignal<HTMLDivElement>();
   const [dockEl, setDockEl] = createSignal<HTMLDivElement>();
+  const [dmViewEl, setDmViewEl] = createSignal<HTMLDivElement>();
+  const dmFlowId = createUniqueId();
+  const dmStream = () =>
+    conversationEl()?.querySelector<HTMLDivElement>(".chat__stream") ?? undefined;
   const dmInteraction = createDmInteraction();
+  const dmLayoutToken = createDmReadWidthLayoutToken();
+  createEffect(
+    () => ({
+      group: ports.team.group() != null,
+      retiring: ports.chrome.retiring() === true,
+    }),
+    ({ group, retiring }) => {
+      if (group || retiring) {
+        releaseDmReadWidthLayout(dmLayoutToken);
+        // A retiring Group is only passing through during the handoff window:
+        // clearing here would wipe the token a private Chat just reclaimed.
+        if (group && !retiring) clearDmReadWidthLayout();
+        return;
+      }
+      claimDmReadWidthLayout(dmLayoutToken);
+    },
+  );
+  onCleanup(() => releaseDmReadWidthLayout(dmLayoutToken));
   let receiptEl: HTMLDivElement | undefined;
   let copyFailureEl: HTMLDivElement | undefined;
   let copyFailureSource: HTMLElement | null = null;
@@ -2096,6 +2125,17 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
 
+  const dmWidthActive = () =>
+    dmWidthControlsActive({
+      group: ports.team.group() != null,
+      retiring: ports.chrome.retiring() === true,
+      screenOpen: ports.chrome.screenOpen() === true,
+      openPage: openPage() !== null,
+      pageDocked: pageDocked(),
+      selectionActive: dmInteraction.selection.active() !== null,
+      picking: dmInteraction.picking(),
+    });
+
   const streamContent = () => (
     <>
       <Show when={!unavailable()}>
@@ -2197,6 +2237,11 @@ export default function ChatView(props: ChatViewProps) {
         view={timelineView}
         actions={timelineActions}
         inlineReturns={!ports.chrome.mobile()}
+        streamId={!ports.team.group() ? dmFlowId : undefined}
+        onWidthMetrics={(metrics) => {
+          if (ports.team.group() || untrack(() => ports.chrome.retiring()) === true) return;
+          reportDmReadWidthLayout(metrics, dmLayoutToken);
+        }}
       />
       <Show when={ports.chrome.digest()}>
         {(digest) => (
@@ -2912,7 +2957,18 @@ export default function ChatView(props: ChatViewProps) {
                 fallback={
                   <Show
                     when={ports.team.group()}
-                    fallback={<div class="chat__view">{streamContent()}</div>}
+                    fallback={
+                      <div class="chat__view" ref={setDmViewEl}>
+                        {streamContent()}
+                        <DmWidthHandles
+                          conversation={conversationEl}
+                          view={dmViewEl}
+                          stream={dmStream}
+                          streamId={dmFlowId}
+                          active={dmWidthActive}
+                        />
+                      </div>
+                    }
                   >
                     <section
                       class="chat__view"

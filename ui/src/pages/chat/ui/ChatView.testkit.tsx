@@ -359,7 +359,7 @@ export interface Overrides {
   locate?: ChatLocateRequest | null | Accessor<ChatLocateRequest | null>;
   onLocateHandled?: (request: number) => void;
   sidebarOpen?: boolean;
-  retiring?: boolean;
+  retiring?: boolean | Accessor<boolean>;
   skippedTemplatePlugins?: readonly string[];
   entityResolver?: EntityRefResolver;
   quote?: ChatViewProps["quote"] | Accessor<ChatViewProps["quote"]>;
@@ -568,6 +568,9 @@ export function view(overrides: Overrides = {}) {
       return typeof overrides.messages === "function"
         ? overrides.messages()
         : (overrides.messages ?? []);
+    },
+    get retiring() {
+      return typeof overrides.retiring === "function" ? overrides.retiring() : overrides.retiring;
     },
     get approvals() {
       return typeof overrides.approvals === "function"

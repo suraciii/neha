@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +11,41 @@ import { VIEW_CARD_KIND, viewCardReference } from "./viewCardReference";
 const FIRST_IMAGE = "11111111-1111-4111-8111-111111111111";
 const SECOND_IMAGE = "22222222-2222-4222-8222-222222222222";
 const THIRD_IMAGE = "33333333-3333-4333-8333-333333333333";
+
+function blockRange(
+  css: string,
+  marker: string,
+): { start: number; inner: string; end: number } | null {
+  const markerAt = css.indexOf(marker);
+  if (markerAt < 0) return null;
+  const open = css.indexOf("{", markerAt);
+  if (open < 0) return null;
+  let depth = 0;
+  for (let index = open; index < css.length; index += 1) {
+    if (css[index] === "{") depth += 1;
+    else if (css[index] === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return { start: markerAt, inner: css.slice(open + 1, index), end: index + 1 };
+      }
+    }
+  }
+  return null;
+}
+
+// jsdom applies @media but not @container; unwrap the wide-card container
+// block and drop the narrow one so computed styles match a wide desktop card.
+function wideCardCss(): string {
+  const tokens = readFileSync(resolve("src/shared/styles/tokens.css"), "utf8");
+  const reset = readFileSync(resolve("src/shared/styles/reset.css"), "utf8");
+  const detail = readFileSync(resolve("src/shared/ui/DetailRow/DetailRow.css"), "utf8");
+  let view = readFileSync(resolve("src/widgets/answer-cards/ui/ViewCard.css"), "utf8");
+  const narrow = blockRange(view, "@container (max-width: 440px)");
+  if (narrow) view = view.slice(0, narrow.start) + view.slice(narrow.end);
+  const wide = blockRange(view, "@container (width > 440px)");
+  if (wide) view = view.slice(0, wide.start) + wide.inner + view.slice(wide.end);
+  return `${tokens}\n${reset}\n${detail}\n${view}`;
+}
 
 function cardOf(input: unknown): Card {
   return {
@@ -226,6 +263,242 @@ describe("ViewCard", () => {
 });
 
 describe("ViewCard details and actions", () => {
+  it("marks only linked details with a short value and a note for the two-line wide layout", () => {
+    const style = document.createElement("style");
+    style.textContent = wideCardCss();
+    document.head.appendChild(style);
+    render(() => (
+      <div class="chat--single">
+        <div class="chat__last-block chat__last-block--card">
+          <ViewCard
+            card={cardOf({
+              title: "Projects",
+              body: [
+                {
+                  kind: "detail",
+                  label: "Short row",
+                  value: "Go",
+                  note: "Primary language",
+                  url: "https://example.com/go",
+                },
+                {
+                  kind: "detail",
+                  label: "No note",
+                  value: "Rust",
+                  url: "https://example.com/rust",
+                },
+                {
+                  kind: "detail",
+                  label: "No link",
+                  value: "Python",
+                  note: "Primary language",
+                },
+                {
+                  kind: "detail",
+                  label: "Long value",
+                  value: "Approved by the committee",
+                  note: "Primary language",
+                  url: "https://example.com/long",
+                },
+                {
+                  kind: "detail",
+                  label: "Multiline",
+                  value: "First line\nSecond line",
+                  note: "Primary language",
+                  url: "https://example.com/lines",
+                },
+                {
+                  kind: "detail",
+                  label: "Blank",
+                  value: "   ",
+                  note: "Primary language",
+                  url: "https://example.com/blank",
+                },
+                {
+                  kind: "detail",
+                  label: "Monthly cost",
+                  value: "$4,200",
+                  note: "Billing",
+                  url: "https://example.com/cost",
+                },
+                {
+                  kind: "detail",
+                  label: "Growth",
+                  value: "+18.4%",
+                  note: "Quarter",
+                  url: "https://example.com/growth",
+                },
+                {
+                  kind: "detail",
+                  label: "Score",
+                  value: "512 points",
+                  note: "Top",
+                  url: "https://example.com/score",
+                },
+                {
+                  kind: "detail",
+                  label: "Semantic",
+                  value: "Active",
+                  note: "Live",
+                  url: "https://example.com/active",
+                  tone: "success",
+                },
+                {
+                  kind: "detail",
+                  label: "Owner",
+                  value: "Rina",
+                  note: "Reviewer",
+                  url: "https://example.com/owner",
+                },
+                {
+                  kind: "detail",
+                  label: "Budget",
+                  value: "4,200 元",
+                  note: "Billing",
+                  url: "https://example.com/yuan",
+                },
+                {
+                  kind: "detail",
+                  label: "Points",
+                  value: "512 分",
+                  note: "Rank",
+                  url: "https://example.com/fen",
+                },
+                {
+                  kind: "detail",
+                  label: "Full-width growth",
+                  value: "18.4％",
+                  note: "Quarter",
+                  url: "https://example.com/fullwidth",
+                },
+                {
+                  kind: "detail",
+                  label: "Throughput",
+                  value: "500 MB/s",
+                  note: "Network",
+                  url: "https://example.com/throughput",
+                },
+                {
+                  kind: "detail",
+                  label: "Retries",
+                  value: "120 次",
+                  note: "Today",
+                  url: "https://example.com/retries",
+                },
+                {
+                  kind: "detail",
+                  label: "Monthly",
+                  value: "$4,200 / mo",
+                  note: "Plan",
+                  url: "https://example.com/monthly",
+                },
+                {
+                  kind: "detail",
+                  label: "State",
+                  value: "正常",
+                  note: "Live",
+                  url: "https://example.com/normal",
+                },
+                {
+                  kind: "detail",
+                  label: "Done",
+                  value: "已完成",
+                  note: "Task",
+                  url: "https://example.com/done",
+                },
+                {
+                  kind: "detail",
+                  label: "Risk",
+                  value: "Blocked",
+                  note: "Needs owner",
+                  url: "https://example.com/blocked",
+                  tone: "danger",
+                },
+                {
+                  kind: "detail",
+                  label: "Twenty-two",
+                  value: "abcdefghijklmnopqrstuv",
+                  note: "Boundary",
+                  url: "https://example.com/22",
+                },
+                {
+                  kind: "detail",
+                  label: "Twenty-three",
+                  value: "abcdefghijklmnopqrstuvw",
+                  note: "Boundary",
+                  url: "https://example.com/23",
+                },
+              ],
+            })}
+          />
+        </div>
+      </div>
+    ));
+
+    const row = (label: string) => {
+      const labelEl = screen.getByText(label);
+      const found =
+        labelEl.closest<HTMLElement>("a") ?? labelEl.parentElement?.parentElement ?? null;
+      if (!found) throw new Error(`missing detail row for ${label}`);
+      return found;
+    };
+    const valueText = (label: string) => {
+      const found = [...row(label).querySelectorAll("span")].at(-1);
+      if (!found) throw new Error(`missing value text for ${label}`);
+      return found;
+    };
+    const valueBox = (label: string) => {
+      const found = valueText(label).parentElement;
+      if (!found) throw new Error(`missing value box for ${label}`);
+      return found;
+    };
+    expect(row("Short row")?.classList.contains("view-card__detail--two-line")).toBe(true);
+    expect(row("Short row")?.classList.contains("view-card__detail--link")).toBe(true);
+    expect(row("Short row")?.textContent).toContain("Primary language");
+    expect(row("No note")?.classList.contains("view-card__detail--two-line")).toBe(false);
+    expect(row("No link")?.classList.contains("view-card__detail--two-line")).toBe(false);
+    expect(row("Long value")?.classList.contains("view-card__detail--two-line")).toBe(false);
+    expect(row("Multiline")?.classList.contains("view-card__detail--two-line")).toBe(false);
+    expect(row("Blank")?.classList.contains("view-card__detail--two-line")).toBe(false);
+    expect(row("Monthly cost")?.classList.contains("view-card__detail--two-line")).toBe(false);
+    expect(row("Growth")?.classList.contains("view-card__detail--two-line")).toBe(false);
+    expect(row("Score")?.classList.contains("view-card__detail--two-line")).toBe(false);
+    expect(row("Semantic")?.classList.contains("view-card__detail--two-line")).toBe(false);
+    expect(row("Owner")?.classList.contains("view-card__detail--two-line")).toBe(true);
+    for (const numeric of [
+      "Monthly cost",
+      "Growth",
+      "Score",
+      "Budget",
+      "Points",
+      "Full-width growth",
+      "Throughput",
+      "Retries",
+      "Monthly",
+      "Risk",
+    ]) {
+      expect(row(numeric)?.classList.contains("view-card__detail--two-line"), numeric).toBe(false);
+      expect(getComputedStyle(row(numeric)).gridTemplateAreas, numeric).toBe("none");
+      expect(getComputedStyle(valueBox(numeric)).textAlign, numeric).toBe("end");
+      expect(getComputedStyle(valueText(numeric)).fontSize, numeric).toBe("14px");
+    }
+    for (const short of ["Short row", "Owner", "State", "Done", "Twenty-two"]) {
+      expect(row(short)?.classList.contains("view-card__detail--two-line"), short).toBe(true);
+      expect(getComputedStyle(row(short)).gridTemplateAreas, short).toBe(
+        '"label value" "note note"',
+      );
+      expect(getComputedStyle(valueBox(short)).textAlign, short).toBe("start");
+      expect(getComputedStyle(valueText(short)).fontSize, short).toBe("13px");
+    }
+    expect(getComputedStyle(valueText("Owner")).color).toBe("rgb(82, 82, 82)");
+    expect(getComputedStyle(valueText("State")).color).toBe("rgb(82, 82, 82)");
+    expect(getComputedStyle(valueText("Monthly cost")).color).toBe("rgb(10, 10, 10)");
+    expect(getComputedStyle(valueText("Semantic")).color).toBe("rgb(22, 111, 48)");
+    expect(getComputedStyle(valueText("Risk")).color).toBe("rgb(180, 35, 24)");
+    expect(row("Twenty-three")?.classList.contains("view-card__detail--two-line")).toBe(false);
+    style.remove();
+  });
+
   it("makes a linked detail row one anchor with a trailing arrow and degrades refused URLs quietly", () => {
     render(() => (
       <ViewCard
@@ -557,7 +830,7 @@ describe("ViewCard images", () => {
   });
 
   it("marks only short plain detail rows inline for narrow containers", () => {
-    const view = render(() => (
+    render(() => (
       <ViewCard
         card={cardOf({
           title: "Weather",

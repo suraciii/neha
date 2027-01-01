@@ -345,15 +345,41 @@ function isCompactDetailList(body: readonly ViewCardNode[]): boolean {
   );
 }
 
+// A linked detail row with a short value and a note becomes a two-line row on
+// wide desktop Cards: the value follows the label instead of pinning to the
+// far edge, and the note spans the full row below it. Long values keep the
+// ordinary label/value grid so figures still compare down the column.
+function compactDetailValueFits(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed === "" || trimmed.includes("\n")) return false;
+  if (detailTextWeight(trimmed) > 22) return false;
+  // Any value carrying a number or a currency/percent/measure symbol is a
+  // quantity, not a short label. Keep every script, full-width form, and
+  // compound unit (for example "4,200 元", "18.4％", "500 MB/s") in the
+  // aligned value column instead of trying to enumerate units.
+  return !/[\p{N}\p{Sc}%‰°℃℉]/u.test(trimmed);
+}
+
 function CardDetailRow(props: { node: Extract<ViewCardNode, { kind: "detail" }> }) {
   const node = () => props.node;
   const link = () => node().url ?? undefined;
+  const twoLine = () => {
+    const detail = node();
+    return (
+      link() !== undefined &&
+      Boolean(detail.note) &&
+      !detail.tone &&
+      typeof detail.value === "string" &&
+      compactDetailValueFits(detail.value)
+    );
+  };
   const classes = () =>
     [
       "view-card__detail",
       link() ? "view-card__detail--link" : "",
       node().value === undefined ? "view-card__detail--novalue" : "",
       compactDetailFits(node()) ? "view-card__detail--inline" : "",
+      twoLine() ? "view-card__detail--two-line" : "",
       node().value !== undefined && node().tone ? `view-card__detail--${node().tone}` : "",
     ]
       .filter(Boolean)

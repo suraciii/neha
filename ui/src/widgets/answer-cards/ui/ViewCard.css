@@ -439,6 +439,98 @@
       padding: var(--sp-3);
     }
   }
+
+  /* A linked detail row with a note and a short neutral value (the
+     trending-list row) gives the value the space after the title and moves
+     the note to a full second line on wide desktop Cards in a private-chat
+     message. Narrow Cards keep their stacked rows, Group/Thread/Board Cards
+     keep their ordinary layout, and nested row grids stay untouched. */
+  @media (width > 900px) {
+    @container (width > 440px) {
+      .chat--single
+        .chat__last-block--card
+        > .view-card
+        .view-card__body
+        > .view-card__detail--two-line.view-card__detail--link {
+        grid-template-columns: fit-content(66%) minmax(0, 1fr);
+        grid-template-areas:
+          "label value"
+          "note note";
+        column-gap: var(--sp-4);
+        row-gap: calc(var(--sp-1) / 2);
+      }
+
+      .chat--single
+        .chat__last-block--card
+        > .view-card
+        .view-card__body
+        > .view-card__detail--two-line
+        .detail-row__head {
+        display: contents;
+      }
+
+      .chat--single
+        .chat__last-block--card
+        > .view-card
+        .view-card__body
+        > .view-card__detail--two-line
+        .detail-row__label {
+        grid-area: label;
+      }
+
+      .chat--single
+        .chat__last-block--card
+        > .view-card
+        .view-card__body
+        > .view-card__detail--two-line
+        .detail-row__note {
+        grid-area: note;
+        margin: 0;
+        max-width: 40em;
+      }
+
+      .chat--single
+        .chat__last-block--card
+        > .view-card
+        .view-card__body
+        > .view-card__detail--two-line
+        .detail-row__value {
+        grid-area: value;
+        justify-self: stretch;
+        text-align: start;
+      }
+
+      .chat--single
+        .chat__last-block--card
+        > .view-card
+        .view-card__body
+        > .view-card__detail--two-line
+        .view-card__detail-text {
+        font-size: var(--text-sm);
+        text-align: start;
+      }
+
+      .chat--single
+        .chat__last-block--card
+        > .view-card
+        .view-card__body
+        > .view-card__detail--two-line:not(.view-card__detail--success):not(
+          .view-card__detail--danger
+        )
+        .view-card__detail-text {
+        color: var(--ink-3);
+      }
+
+      .chat--single
+        .chat__last-block--card
+        > .view-card
+        .view-card__body
+        > .view-card__detail--two-line
+        .view-card__detail-arrow {
+        margin-inline-start: auto;
+      }
+    }
+  }
 }
 
 @layer primitives {

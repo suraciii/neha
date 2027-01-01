@@ -41,6 +41,7 @@ import SegmentedControl from "@/shared/ui/SegmentedControl";
 import SwitchRow from "@/shared/ui/SwitchRow";
 import type { PreferencesFocusAnchor } from "../../model/route";
 import type { SpaceLimitsPatch, SpaceLimitsSaveResult } from "../../model/store";
+import ChatWidthRow from "./ChatWidthRow";
 import ConcurrencyLimitsFold from "./ConcurrencyLimitsFold";
 import {
   type CompanionSettingsController,
@@ -369,6 +370,7 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
     return (
       <DetailRow
         label={t("settings.appearance.choices")}
+        note={desktop() ? t("settings.preferences.display.note") : undefined}
         class="detail-row--inline preferences-row--appearance"
       >
         <SegmentedControl<ThemePreference>
@@ -632,6 +634,7 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
             {appearanceRow()}
             {languageRow()}
             {timeZoneRow()}
+            <ChatWidthRow shown={props.shown} />
             {nextPromptRow()}
           </div>
         </div>
@@ -659,8 +662,10 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
 
         <div class="settings-group">
           <h3 class="settings-group__title">{t("settings.preferences.display")}</h3>
-          <p class="settings-group__note">{t("settings.preferences.display.note")}</p>
-          <div class="rows">{appearanceRow()}</div>
+          <div class="rows">
+            {appearanceRow()}
+            <ChatWidthRow shown={props.shown} />
+          </div>
         </div>
         <Show when={companion()?.supported && companion()?.enabled ? companion() : null}>
           {(settings) => (
