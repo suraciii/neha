@@ -23,7 +23,7 @@ Font License, Version 1.1. The full license text is in `OFL.txt`.
   SemiBold) is subsetted with `fontTools.subset` (`--layout-features=*
   --hinting --flavor=woff2`) into three non-overlapping `unicode-range` tiers
   declared in `ui/src/shared/styles/fonts.css`:
-  - `core` (1,009 code points): every non-ASCII CJK character in the Chinese UI
+  - `core` (1,010 code points): every non-ASCII CJK character in the Chinese UI
     catalog, generated date/vendor labels, document-preview font notices, and
     CJK fullwidth punctuation not already owned by `Inter-latin.woff2`.
     Precached by the service worker. `差` (U+5DEE) joined `core` for the Office
@@ -44,8 +44,9 @@ Font License, Version 1.1. The full license text is in `OFL.txt`.
     `common` to `core` for the approval preferences and saved-permissions copy. `宽` (U+5BBD) moved from
     `common` to `core` for the Thread pane's resize label. `序` (U+5E8F) moved from `common` to `core`
     for the Active work list's `前序未完` queue reason. `精` (U+7CBE) moved from `common` to
-    `core` for the Activity page's exact-count copy.
-  - `common` (2,878 code points): remaining GB2312 Level-1 Simplified Chinese
+    `core` for the Activity page's exact-count copy. `辅` (U+8F85) moved from `common` to
+    `core` for the macOS Accessibility permission copy.
+  - `common` (2,877 code points): remaining GB2312 Level-1 Simplified Chinese
     characters (3,887 combined with `core`). Loaded on demand.
   - `ext` (2,999 code points): GB2312 Level-2 Simplified Chinese characters
     (6,886 combined across all three tiers). Loaded on demand.

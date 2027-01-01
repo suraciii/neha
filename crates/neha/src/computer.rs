@@ -2600,6 +2600,20 @@ pub const LOCAL_APP_CONTROL_REFUSAL: &str =
 /// net for a call that reaches dispatch before the grant lands.
 pub const APP_PERMISSION_REFUSAL: &str = "the system permission for app control is not granted yet; open the Computer's permission settings, then try again";
 
+/// Why a Windows Local Computer cannot view or operate desktop apps right now:
+/// there is no active, unlocked interactive desktop session.
+///
+/// The Preflight planner, the Replan fallback, and Dispatch share this exact
+/// sentence so the Model sees one truthful explanation: shell and file work
+/// still runs, and the User is never sent to permission settings or remote
+/// desktop tools for a locked Windows desktop.
+#[must_use]
+pub fn windows_desktop_locked_refusal(computer_name: &str) -> String {
+    format!(
+        "{computer_name} is currently locked (no active interactive Windows desktop session), so desktop apps cannot be viewed or operated right now. Commands and files on {computer_name} still work. Do not ask the user to open permission settings or change the execution policy, do not send a settings action card, and do not suggest remote desktop tools. If the task can be done via shell or files, do it directly; if it is a public web page and a Hosted Computer browser is available, offer to use that instead; otherwise briefly ask the user to unlock and sign in to {computer_name} and tell you when ready."
+    )
+}
+
 /// The user-facing refusal when a Hosted Worker cannot start because the
 /// platform's active Worker queue is full or the wait for a slot ran out.
 ///

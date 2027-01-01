@@ -312,7 +312,7 @@ impl RedactingRuntime<'_> {
         &self,
         action: &neha_computer::Action,
         target: Id,
-    ) -> Option<&'static str> {
+    ) -> Option<String> {
         let command = match action {
             neha_computer::Action::Screen { command } if command.is_app() => command,
             _ => return None,
@@ -328,7 +328,7 @@ impl RedactingRuntime<'_> {
             })
         });
         if !offered {
-            return Some(neha::computer::LOCAL_APP_CONTROL_REFUSAL);
+            return Some(neha::computer::LOCAL_APP_CONTROL_REFUSAL.to_owned());
         }
         // The approval planner asks the User for a missing operating-system
         // permission first. This is the dispatch safety net for a call that
@@ -341,13 +341,25 @@ impl RedactingRuntime<'_> {
             || links.permission_granted(target, "atspi") == Some(true);
         let screen_recording_granted =
             links.permission_granted(target, "screen_recording") == Some(true);
+        let platform_os = links.platform_os(target);
+        if platform_os == Some("windows") && !accessibility_granted {
+            let computer_name = self
+                .state
+                .read()
+                .ok()
+                .and_then(|state| state.computers.get(&target).map(|view| view.name.clone()))
+                .unwrap_or_default();
+            return Some(neha::computer::windows_desktop_locked_refusal(
+                &computer_name,
+            ));
+        }
         app_permission_missing(
             accessibility_granted,
             screen_recording_granted,
-            links.platform_os(target),
+            platform_os,
             command,
         )
-        .then_some(neha::computer::APP_PERMISSION_REFUSAL)
+        .then(|| neha::computer::APP_PERMISSION_REFUSAL.to_owned())
     }
 
     pub(super) fn grant_denial(&self, target: Id) -> Option<String> {

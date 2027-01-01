@@ -24,6 +24,7 @@ import {
   computerUpdateStatusLabel,
   hostedWorkerState,
   hostedWorkerStateLabel,
+  isWindowsComputer,
   sshStatusText,
 } from "@/shared/lib/computers";
 import type { IconName } from "@/shared/ui/Icon";
@@ -290,6 +291,16 @@ export function deviceSummary(computer: Computer): string {
   if (computer.sandboxed === false) return t("settings.computers.device.machine");
   if (computer.sandboxed == null) return t("settings.computers.access.unknown");
   const permissions = computer.permissions ?? [];
+  if (isWindowsComputer(computer)) {
+    if (permissions.length === 0) return t("settings.computers.device.none");
+    const session =
+      permissions.find(
+        (permission) =>
+          permission.kind === "desktop_session" || permission.kind === "accessibility",
+      ) ?? permissions[0];
+    if (!session) return t("settings.computers.device.none");
+    return `${permissionKind(session.kind, true)} · ${permissionState(session.state, true)}`;
+  }
   if (permissions.length === 0) return t("settings.computers.device.none");
   if (permissions.length === 1) {
     const permission = permissions[0];

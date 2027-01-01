@@ -182,7 +182,7 @@ const computerPermission: Approval = {
   approval: "a-perm",
   action: "act-perm",
   tool: "app_act",
-  summary: "要在「My MacBook」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。",
+  summary: "要在「My MacBook」上查看和操作桌面应用，请先在系统设置中开启辅助功能权限。",
   reason: "computer_permission",
   computer: "c2",
   arguments: {},
@@ -956,7 +956,7 @@ describe("ApprovalCard", () => {
       "Allow Scout to operate apps on this Local Computer?",
     );
     expect(element(app.container, ".approval__reason").textContent).toBe(
-      "This asks to use app control on this Local Computer (Accessibility/AT-SPI).",
+      "This request uses application control on this Local Computer.",
     );
     expect(element(app.container, ".approval__scope").textContent).toBe(
       "Always allow covers: app control on this Local Computer",
@@ -2565,15 +2565,90 @@ describe("ApprovalCard", () => {
     );
     expect(view.getByRole("heading", { level: 2, name: "需要开启系统权限" })).toBeTruthy();
     expect(
-      view.getByText("请先在「My MacBook」开启「可访问性权限」，开启后再继续操作桌面应用。"),
+      view.getByText("请先在「My MacBook」开启「辅助功能权限」，开启后再继续操作桌面应用。"),
     ).toBeTruthy();
     expect(view.container.querySelector("[data-permission]")?.textContent).toBe(
-      "可访问性权限：未开启",
+      "辅助功能权限：未开启",
     );
     expect(buttons(view.container).map((item) => item.textContent)).toEqual([
       "打开系统授权引导",
       "我已开启，继续",
       "暂不开启",
+    ]);
+  });
+
+  it("renders a historical Windows permission card as a desktop lock instead of a permission guide", () => {
+    const windowsPc: Computer = {
+      ...macBook,
+      id: "win-io",
+      name: "IO",
+      path_style: "windows",
+      permissions: [{ kind: "accessibility", state: "denied" }],
+    };
+    const windowsPermission: Approval = { ...computerPermission, computer: "win-io" };
+    const decisions: Array<[boolean, boolean]> = [];
+    const view = permissionCard(windowsPermission, {
+      computers: [windowsPc],
+      onDecide: (_approval, allow, lasting) => decisions.push([allow, lasting]),
+    });
+    expect(view.getByRole("heading", { level: 2, name: "IO is locked" })).toBeTruthy();
+    expect(
+      view.getByText(
+        "IO is locked. Unlock and sign in to its desktop; no permission setting is needed.",
+      ),
+    ).toBeTruthy();
+    expect(view.container.querySelector("[data-permission]")?.textContent).toBe(
+      "Desktop session: Locked",
+    );
+    expect(buttons(view.container).map((item) => item.textContent)).toEqual([
+      "Continue",
+      "Not now",
+    ]);
+    expect(view.container.textContent).not.toContain("System permission");
+    flush(() => fireEvent.click(button(view.container, "Continue")));
+    flush(() => fireEvent.click(button(view.container, "Not now")));
+    expect(decisions).toEqual([
+      [true, false],
+      [false, false],
+    ]);
+    view.unmount();
+
+    const unlockedPc: Computer = {
+      ...windowsPc,
+      permissions: [{ kind: "accessibility", state: "granted" }],
+    };
+    const unlocked = permissionCard(windowsPermission, { computers: [unlockedPc] });
+    expect(unlocked.getByText("IO is unlocked. Select Continue to proceed.")).toBeTruthy();
+    expect(unlocked.container.querySelector("[data-permission]")?.textContent).toBe(
+      "Desktop session: Active",
+    );
+    unlocked.unmount();
+
+    const continued = permissionCard(
+      { ...windowsPermission, decided: true },
+      { computers: [windowsPc] },
+    );
+    expect(continued.getByText("Continued")).toBeTruthy();
+    continued.unmount();
+    const canceled = permissionCard(
+      { ...windowsPermission, decided: false },
+      { computers: [windowsPc] },
+    );
+    expect(canceled.getByText("Canceled")).toBeTruthy();
+    canceled.unmount();
+
+    flush(() => setLocale("zh-CN"));
+    const chinese = permissionCard(windowsPermission, { computers: [windowsPc] });
+    expect(chinese.getByRole("heading", { level: 2, name: "「IO」处于锁屏状态" })).toBeTruthy();
+    expect(
+      chinese.getByText("「IO」当前处于锁屏状态，请先解锁并登录桌面，无需修改系统权限。"),
+    ).toBeTruthy();
+    expect(chinese.container.querySelector("[data-permission]")?.textContent).toBe(
+      "桌面会话：已锁定",
+    );
+    expect(buttons(chinese.container).map((item) => item.textContent)).toEqual([
+      "继续",
+      "暂不继续",
     ]);
   });
 

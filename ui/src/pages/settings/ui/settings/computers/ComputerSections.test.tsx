@@ -175,6 +175,52 @@ describe("Computer detail sections", () => {
     expect(within(view.container).getByRole("button", { name: "Open settings" })).toBeTruthy();
   });
 
+  it("shows a Windows desktop session without permission buttons or denied wording", () => {
+    const locked = render(() => (
+      <ComputerPermissionSection
+        computer={makeComputer({
+          path_style: "windows",
+          permissions: [{ kind: "accessibility", state: "denied" }],
+        })}
+        openDevice={() => "c1"}
+        onToggleDevice={() => {}}
+        selectedId={() => "c1"}
+        permission={createPermissionState()}
+        onRequestPermission={async () => "Opened"}
+      />
+    ));
+    const trigger = within(locked.container).getByRole("button", { name: /Device permissions/ });
+    expect(trigger.textContent).toContain("Desktop session · Locked");
+    expect(trigger.textContent).not.toContain("Some permissions denied");
+    expect(locked.container.textContent).toContain("Desktop session · Locked");
+    expect(locked.container.textContent).toContain(
+      "The desktop is locked or inactive; commands and files still work.",
+    );
+    expect(
+      within(locked.container).queryByRole("button", { name: "Request permission" }),
+    ).toBeNull();
+    expect(within(locked.container).queryByRole("button", { name: "Open settings" })).toBeNull();
+    locked.unmount();
+
+    const unlocked = render(() => (
+      <ComputerPermissionSection
+        computer={makeComputer({
+          path_style: "windows",
+          permissions: [{ kind: "desktop_session", state: "unlocked" }],
+        })}
+        openDevice={() => "c1"}
+        onToggleDevice={() => {}}
+        selectedId={() => "c1"}
+        permission={createPermissionState()}
+        onRequestPermission={async () => "Opened"}
+      />
+    ));
+    expect(
+      within(unlocked.container).getByRole("button", { name: /Device permissions/ }).textContent,
+    ).toContain("Desktop session · Active");
+    expect(unlocked.container.textContent).not.toContain("The desktop is locked or inactive");
+  });
+
   it("shows app foreground policy without OS permission rows when local app control is enabled", async () => {
     const [computer, setComputer] = createSignal(makeComputer({ permissions: [] }));
     const onSetAppForegroundPolicy = vi.fn(async () => true);

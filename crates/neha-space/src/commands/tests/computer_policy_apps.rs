@@ -453,6 +453,48 @@ async fn app_windows_does_not_require_an_application_grant() {
 }
 
 #[tokio::test]
+async fn a_locked_windows_desktop_refuses_without_a_permission_card() {
+    let panel = Panel::new().await;
+    panel.allow_first_use();
+    let (frames, _incoming) = tokio::sync::mpsc::channel(1);
+    let link = panel.space.plane.links.connect_with_version(
+        panel.computer,
+        frames,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        ScreenDeclaration {
+            apps: true,
+            has_app_driver: true,
+            os: Some(PlatformOs::Windows),
+            ..ScreenDeclaration::default()
+        },
+        CHANNEL_VERSION,
+        None,
+    );
+    let ApprovalPlan::Refuse(reason) = panel.plan("app_windows", json!({})).await else {
+        panic!("a locked Windows desktop must refuse instead of showing a permission card");
+    };
+    assert_eq!(
+        reason,
+        neha::computer::windows_desktop_locked_refusal("Laptop")
+    );
+
+    // Unlocking restores the ordinary planner on the same connection.
+    panel.space.plane.links.update_permissions(
+        &link,
+        vec![PlatformPermission {
+            kind: "accessibility".to_owned(),
+            state: "granted".to_owned(),
+        }],
+    );
+    assert!(matches!(
+        panel.plan("app_windows", json!({})).await,
+        ApprovalPlan::Allow(_)
+    ));
+}
+
+#[tokio::test]
 async fn the_synchronous_compatibility_planner_keeps_the_old_gate_behavior() {
     let panel = Panel::new().await;
     panel.allow_first_use();

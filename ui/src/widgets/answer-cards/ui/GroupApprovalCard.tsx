@@ -1,7 +1,13 @@
 import { createEffect, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type { ApprovalAudienceView, BotPicture, Computer, OutgoingDraftValues } from "@/shared/api";
-import { type MessageKey, t } from "@/shared/i18n";
+import {
+  hasActiveDesktopSession,
+  type MessageKey,
+  permissionKind,
+  permissionState,
+  t,
+} from "@/shared/i18n";
 import {
   type ApprovalNoticeKind,
   approvalFactLine,
@@ -175,7 +181,15 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
     (targetComputer()?.permissions ?? []).some(
       (permission) => kinds.includes(permission.kind) && permission.state === "granted",
     );
-  const accessibilityGranted = () => permissionGranted(["accessibility", "atspi"]);
+  const targetIsWindows = () => {
+    const known = targetComputer();
+    return known !== null && isWindowsComputer(known);
+  };
+  const targetUsesAtspi = () =>
+    (targetComputer()?.permissions ?? []).some((permission) => permission.kind === "atspi");
+  const accessibilityGranted = () =>
+    permissionGranted(["accessibility", "atspi"]) ||
+    (targetIsWindows() && hasActiveDesktopSession(targetComputer()?.permissions));
   const needsScreenRecording = () =>
     props.approval.tool === "app_observe" &&
     props.approval.arguments?.screenshot === true &&
@@ -186,14 +200,18 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
     const rows = [
       {
         key: "accessibility",
-        label: t("approval.permission.accessibility"),
+        label: targetIsWindows()
+          ? permissionKind("accessibility", true)
+          : t("approval.permission.accessibility"),
         granted: accessibilityGranted(),
       },
     ];
     if (needsScreenRecording()) {
       rows.push({
         key: "screen_recording",
-        label: t("approval.permission.screenRecording"),
+        label: targetIsWindows()
+          ? permissionKind("screen_recording", true)
+          : t("approval.permission.screenRecording"),
         granted: permissionGranted(["screen_recording"]),
       });
     }
@@ -206,12 +224,18 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
     }
     return null;
   };
-  const targetIsWindows = () => {
-    const known = targetComputer();
-    return known !== null && isWindowsComputer(known);
-  };
   const showPermissionGuideButton = () =>
-    props.canAnswer === true && !targetIsWindows() && requiredPermission() !== null;
+    props.canAnswer === true &&
+    !targetIsWindows() &&
+    !targetUsesAtspi() &&
+    requiredPermission() !== null;
+  const permissionTitle = () => {
+    if (!targetIsWindows()) return t("approval.permission.title");
+    const computer = targetComputerName();
+    return computer
+      ? t("approval.permission.windowsLockedTitle", { computer })
+      : t("approval.permission.windowsLockedTitleUnnamed");
+  };
   const permissionGuideNote = (): string | null => {
     if (!showPermissionGuideButton()) return null;
     if (!props.onPermissionGuide) return t("approval.permission.guideUnavailable");
@@ -219,13 +243,18 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
   };
   const permissionBody = () => {
     const computer = targetComputerName();
+    if (targetIsWindows()) {
+      if (requiredPermission() !== null) {
+        return computer
+          ? t("approval.permission.body.windowsNamed", { computer })
+          : t("approval.permission.body.windows");
+      }
+      return computer
+        ? t("approval.permission.body.windowsUnlockedNamed", { computer })
+        : t("approval.permission.body.windowsUnlocked");
+    }
     const missing = requiredPermission();
     if (missing === null) return t("approval.permission.body.ready");
-    if (targetIsWindows()) {
-      return computer
-        ? t("approval.permission.body.windowsNamed", { computer })
-        : t("approval.permission.body.windows");
-    }
     if (missing === "screen_recording") {
       return computer
         ? t("approval.permission.body.screenRecordingNamed", { computer })
@@ -272,7 +301,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
   // model-authored intent underneath as a quiet attributed quote.
   const headline = () =>
     computerPermission()
-      ? t("approval.permission.title")
+      ? permissionTitle()
       : appAccess() && props.approval.app
         ? t("approval.headline.appAccess", { app_name: appName() })
         : appForeground() && props.approval.app
@@ -314,8 +343,16 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
   };
 
   const outcome = () => {
-    if (props.approval.decided === true) return t("approval.outcome.allowed");
-    if (props.approval.decided === false) return t("approval.outcome.denied");
+    if (props.approval.decided === true) {
+      return computerPermission() && targetIsWindows()
+        ? t("approval.permission.windowsContinued")
+        : t("approval.outcome.allowed");
+    }
+    if (props.approval.decided === false) {
+      return computerPermission() && targetIsWindows()
+        ? t("approval.permission.windowsCanceled")
+        : t("approval.outcome.denied");
+    }
     return props.approval.expired ? t("approval.outcome.expired") : null;
   };
   const outcomeMark = () => {
@@ -324,7 +361,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
     return "clock";
   };
   const settledTitle = () =>
-    (computerPermission() ? t("approval.permission.title") : null) ??
+    (computerPermission() ? permissionTitle() : null) ??
     (appApproval() && props.approval.app ? headline() : null) ??
     intent() ??
     (hasReadableApprovalFact(props.approval) ? factLine() : null) ??
@@ -615,11 +652,13 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                             row.granted ? " approval__permission-state--granted" : ""
                           }`}
                         >
-                          {t(
-                            row.granted
-                              ? "approval.permission.granted"
-                              : "approval.permission.notGranted",
-                          )}
+                          {targetIsWindows()
+                            ? permissionState(row.granted ? "granted" : "denied", true)
+                            : t(
+                                row.granted
+                                  ? "approval.permission.granted"
+                                  : "approval.permission.notGranted",
+                              )}
                         </span>
                       </li>
                     )}
@@ -775,7 +814,9 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                           disabled={props.pending}
                           onClick={() => props.onDecide?.(props.approval, true)}
                         >
-                          {t("approval.permission.continue")}
+                          {targetIsWindows()
+                            ? t("approval.permission.windowsContinue")
+                            : t("approval.permission.continue")}
                         </Button>
                         <Show when={showPermissionGuideButton()}>
                           <Button
@@ -803,7 +844,9 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                       disabled={props.pending}
                       onClick={() => props.onDecide?.(props.approval, true)}
                     >
-                      {t("approval.permission.continue")}
+                      {targetIsWindows()
+                        ? t("approval.permission.windowsContinue")
+                        : t("approval.permission.continue")}
                     </Button>
                   </Show>
                   <Button
@@ -812,7 +855,9 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                     disabled={props.pending}
                     onClick={() => props.onDecide?.(props.approval, false)}
                   >
-                    {t("approval.permission.notNow")}
+                    {targetIsWindows()
+                      ? t("approval.permission.windowsNotNow")
+                      : t("approval.permission.notNow")}
                   </Button>
                 </Show>
               </div>

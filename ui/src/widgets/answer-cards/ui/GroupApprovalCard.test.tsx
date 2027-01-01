@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ApprovalAudienceView } from "@/shared/api";
+import type { ApprovalAudienceView, Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { APPROVAL_EXPAND_DETAILS_KEY } from "@/shared/lib/chat";
 import GroupApprovalCard from "./GroupApprovalCard";
@@ -60,6 +60,88 @@ const destructive: ApprovalAudienceView = {
 };
 
 describe("GroupApprovalCard", () => {
+  it("renders a historical Windows permission card as a desktop lock", () => {
+    const windowsPc: Computer = {
+      id: "win-io",
+      owner: "u1",
+      kind: "local",
+      online: true,
+      working_dir: "C:\\Users\\ada",
+      name: "IO",
+      sharing: "exclusive",
+      space: false,
+      screen: true,
+      app_control: false,
+      permissions: [{ kind: "accessibility", state: "denied" }],
+      asleep: false,
+      starting: false,
+      supports_grants: true,
+      supports_full_access: false,
+      supports_cwd: true,
+      path_style: "windows",
+    };
+    const permission: ApprovalAudienceView = {
+      ...review,
+      approval: "a-win-perm",
+      action: "act-win-perm",
+      tool: "app_act",
+      summary: "app_act: click",
+      reason: "computer_permission",
+      computer: "win-io",
+      arguments: {},
+      cautions: [],
+      review_reason: undefined,
+    };
+    const view = render(() => (
+      <GroupApprovalCard
+        approval={permission}
+        botName="Scout"
+        waitingName="Ada"
+        canAnswer
+        computers={[windowsPc]}
+      />
+    ));
+    expect(view.getByRole("heading", { level: 2 }).textContent).toBe("IO is locked");
+    expect(
+      view.getByText(
+        "IO is locked. Unlock and sign in to its desktop; no permission setting is needed.",
+      ),
+    ).toBeTruthy();
+    expect(view.container.querySelector("[data-permission]")?.textContent).toBe(
+      "Desktop session: Locked",
+    );
+    expect(view.getByRole("button", { name: "Continue" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Not now" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Open system permission guide" })).toBeNull();
+    view.unmount();
+
+    const unlockedView = render(() => (
+      <GroupApprovalCard
+        approval={permission}
+        botName="Scout"
+        waitingName="Ada"
+        canAnswer
+        computers={[{ ...windowsPc, permissions: [{ kind: "accessibility", state: "granted" }] }]}
+      />
+    ));
+    expect(unlockedView.getByText("IO is unlocked. Select Continue to proceed.")).toBeTruthy();
+    expect(unlockedView.container.querySelector("[data-permission]")?.textContent).toBe(
+      "Desktop session: Active",
+    );
+    unlockedView.unmount();
+
+    const settled = render(() => (
+      <GroupApprovalCard
+        approval={{ ...permission, decided: true }}
+        botName="Scout"
+        waitingName="Ada"
+        computers={[windowsPc]}
+      />
+    ));
+    expect(settled.getByText("Continued")).toBeTruthy();
+    settled.unmount();
+  });
+
   it("names the app on access and foreground cards without exposing the raw tool summary", () => {
     for (const reason of ["app_access", "app_foreground"] as const) {
       const app: ApprovalAudienceView = {

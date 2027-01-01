@@ -145,11 +145,32 @@ pub enum ApprovalPlan {
     Wait(Box<ApprovalCard>),
 }
 
-/// The refusal a resumed `ComputerPermission` answer gets when replanning still
-/// finds the operating-system permission missing.
-pub const COMPUTER_PERMISSION_STILL_MISSING: &str = "The system permission for app \
-    control is still not granted, so the action did not run. Ask the user to enable it in the \
-    Computer's permission settings, then try again.";
+/// The refusal a resumed `ComputerPermission` answer gets on macOS when
+/// replanning still finds an operating-system permission missing.
+pub const COMPUTER_PERMISSION_STILL_MISSING_MACOS: &str = "The required macOS permission \
+    (Accessibility or Screen Recording) is still not granted, so the action did not run. Ask \
+    the user to enable it in macOS System Settings, then try again.";
+
+/// The refusal a resumed `ComputerPermission` answer gets on Linux when
+/// replanning still finds accessibility missing.
+pub const COMPUTER_PERMISSION_STILL_MISSING_LINUX: &str = "Desktop accessibility (AT-SPI) is \
+    still not enabled on this Linux computer, so the action did not run. Ask the user to enable \
+    AT-SPI in desktop settings (and restart the daemon if needed), then try again.";
+
+/// Returns the refusal a resumed `ComputerPermission` answer gets when
+/// replanning still finds the required access missing on this platform.
+///
+/// Windows has no permission switch for app control: a missing accessibility
+/// observation means the interactive desktop is locked, so it shares the
+/// locked-desktop refusal.
+#[must_use]
+pub fn computer_permission_still_missing(platform_os: Option<&str>, computer_name: &str) -> String {
+    match platform_os {
+        Some("windows") => neha::computer::windows_desktop_locked_refusal(computer_name),
+        Some("linux") => COMPUTER_PERMISSION_STILL_MISSING_LINUX.to_owned(),
+        _ => COMPUTER_PERMISSION_STILL_MISSING_MACOS.to_owned(),
+    }
+}
 
 /// The refusal a resumed `ComputerPermission` answer gets when replanning finds
 /// the permission granted but another human confirmation still required.
@@ -1190,6 +1211,17 @@ fn plan_approval_bound_with_taint(
             effective_arguments: None,
             approved_http_origin: None,
         };
+        // A Windows desktop that is locked cannot be operated by an app call:
+        // refuse outright with the shared lock sentence instead of a
+        // permission-guide card the User could never satisfy.
+        if app_tool
+            && log.links().platform_os(computer) == Some("windows")
+            && log.links().permission_granted(computer, "accessibility") != Some(true)
+        {
+            return Ok(ApprovalPlan::Refuse(
+                neha::computer::windows_desktop_locked_refusal(&computer_view.name),
+            ));
+        }
         // A Local app call whose operating-system permission is still missing
         // stops at a permission guide card before any first-use, rule, review,
         // or prompt-mode decision. The card is a hard human wait: Minimal

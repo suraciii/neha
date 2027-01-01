@@ -8,9 +8,10 @@
 //! Phase 2 ([`check_app_and_secret_screen`]) runs after SSH read-only,
 //! process-lifecycle, and Skill script resolution, enforcing Local app-control
 //! availability (`offers_apps`, which follows a present driver) and Vault
-//! entry/field availability. A missing operating-system permission is not a
+//! entry/field availability. A missing macOS or Linux permission is not a
 //! preflight refusal: [`app_permission_sentence`] gives the planner the guide
-//! sentence for a `ComputerPermission` card instead.
+//! sentence for a `ComputerPermission` card instead, while a locked Windows
+//! desktop refuses outright with the shared lock sentence.
 
 use neha::id::Id;
 use neha_loop::RecordedCall as LoopCall;
@@ -325,7 +326,7 @@ pub(super) fn app_permission_sentence(
             return None;
         }
         return Some(format!(
-            "Unlock and sign in to \"{computer_name}\", then reconnect it to view and control desktop apps."
+            "Unlock and sign in to \"{computer_name}\" to view and control desktop apps. Commands and files still work while it is locked."
         ));
     }
     let sentence = match (accessibility, screen_recording) {
@@ -1496,7 +1497,7 @@ mod tests {
         assert_eq!(
             app_permission_sentence(&windows, computer, name, &screenshot_observe).as_deref(),
             Some(
-                "Unlock and sign in to \"Desk Mac\", then reconnect it to view and control desktop apps."
+                "Unlock and sign in to \"Desk Mac\" to view and control desktop apps. Commands and files still work while it is locked."
             )
         );
         let windows_ready = StubLinks::new(true, Some(neha::computer::CHANNEL_VERSION), true)
