@@ -1,6 +1,6 @@
 // The desktop Space chip shares the roster header with the account avatar.
 // It names the current Space, counts waits in other Spaces, and anchors its picker.
-import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, AttentionEntry, BoardView, Chat, Computer, Group } from "@/shared/api";
@@ -116,13 +116,16 @@ function hostedLocation(hostname = "work.neha.test") {
 
 // A roster on a Hosted Space: its deployment root, the directory's name, and
 // the way into Settings.
-function hostedRoster(options: { name?: string | null; onSettings?: () => void } = {}) {
+function hostedRoster(
+  options: { name?: string | null; onSettings?: () => void; mobile?: boolean } = {},
+) {
   return roster({
     hostedSpace: {
       name: options.name === undefined ? "Work" : options.name,
       yourSpacesUrl: "https://neha.test",
     },
     onSpaceSettings: options.onSettings,
+    mobile: options.mobile ?? false,
   });
 }
 
@@ -315,6 +318,9 @@ describe("the roster's Hosted Space chip", () => {
 
     flush(() => fireEvent.click(hostedChip(view)));
     expect(hostedChip(view).getAttribute("aria-expanded")).toBe("true");
+    expect(
+      hostedMenu(view).previousElementSibling?.classList.contains("popover-scrim") ?? false,
+    ).toBe(false);
     expect(hostedMenu(view).textContent).toContain("work.neha.test · Space Owner");
     // Your Spaces leads to this deployment's root, not to a list the page
     // could read from another origin.
@@ -345,6 +351,104 @@ describe("the roster's Hosted Space chip", () => {
     expect(view.baseElement.querySelector(".spacechip__menu")).toBeNull();
   });
 
+  it("closes the Space menu on an outside touch in the header, list, or footer", async () => {
+    hostedLocation();
+    const view = render(() => hostedRoster());
+    for (const tag of ["header", "nav", "footer"] as const) {
+      flush(() => fireEvent.click(hostedChip(view)));
+      await waitFor(() => expect(screen.queryByRole("menu", { name: "Space menu" })).toBeTruthy());
+      const region = view.container.querySelector<HTMLElement>(tag);
+      if (!region) throw new Error(`no ${tag} in the roster`);
+      flush(() => fireEvent.pointerDown(region, { pointerType: "touch" }));
+      expect(screen.queryByRole("menu", { name: "Space menu" })).toBeNull();
+    }
+  });
+
+  it("closes the Space menu on an outside touchstart when pointerdown is not delivered", async () => {
+    hostedLocation();
+    const view = render(() => hostedRoster());
+    flush(() => fireEvent.click(hostedChip(view)));
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "Space menu" })).toBeTruthy());
+    const list = view.container.querySelector<HTMLElement>("nav");
+    if (!list) throw new Error("no roster list");
+    flush(() => fireEvent.touchStart(list));
+    expect(screen.queryByRole("menu", { name: "Space menu" })).toBeNull();
+  });
+
+  it("catches phone outside taps on a transparent backdrop", async () => {
+    hostedLocation();
+    const view = render(() => hostedRoster({ mobile: true }));
+    flush(() => fireEvent.click(hostedChip(view)));
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "Space menu" })).toBeTruthy());
+    const scrim = hostedMenu(view).previousElementSibling as HTMLElement | null;
+    if (!scrim) throw new Error("no transparent backdrop on the phone menu");
+    expect(scrim.classList.contains("popover-scrim")).toBe(true);
+    expect(scrim.classList.contains("popover-scrim--transparent")).toBe(true);
+    flush(() => fireEvent.click(scrim));
+    expect(screen.queryByRole("menu", { name: "Space menu" })).toBeNull();
+  });
+
+  it("keeps the Space menu open across unrelated scrolls and closes on a history step", async () => {
+    hostedLocation();
+    const view = render(() => hostedRoster());
+    flush(() => fireEvent.click(hostedChip(view)));
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "Space menu" })).toBeTruthy());
+    flush(() => window.dispatchEvent(new Event("scroll")));
+    expect(screen.queryByRole("menu", { name: "Space menu" })).not.toBeNull();
+    flush(() => window.dispatchEvent(new PopStateEvent("popstate")));
+    expect(screen.queryByRole("menu", { name: "Space menu" })).toBeNull();
+
+    flush(() => fireEvent.click(hostedChip(view)));
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "Space menu" })).toBeTruthy());
+    flush(() => window.dispatchEvent(new Event("hashchange")));
+    expect(screen.queryByRole("menu", { name: "Space menu" })).toBeNull();
+  });
+
+  it("keeps the Join a Space form open across a viewport scroll", async () => {
+    hostedLocation();
+    const view = render(() => hostedRoster({ mobile: true }));
+    flush(() => fireEvent.click(hostedChip(view)));
+    flush(() => fireEvent.click(menuItem(view, "Join a Space")));
+    const field = await screen.findByRole("textbox");
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    flush(() => window.dispatchEvent(new Event("scroll")));
+    expect(screen.queryByRole("menu", { name: "Space menu" })).not.toBeNull();
+  });
+
+  it("keeps the Join a Space form open when a drag releases outside the menu", async () => {
+    hostedLocation();
+    const view = render(() => hostedRoster({ mobile: true }));
+    flush(() => fireEvent.click(hostedChip(view)));
+    flush(() => fireEvent.click(menuItem(view, "Join a Space")));
+    const field = await screen.findByRole("textbox");
+    flush(() => fireEvent.pointerDown(field));
+    flush(() => fireEvent.mouseDown(field));
+    flush(() => fireEvent.click(document.body));
+    expect(screen.queryByRole("menu", { name: "Space menu" })).not.toBeNull();
+  });
+
+  it("toggles the Space menu closed on a second press of the chip", async () => {
+    hostedLocation();
+    const view = render(() => hostedRoster());
+    flush(() => fireEvent.click(hostedChip(view)));
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "Space menu" })).toBeTruthy());
+    flush(() => fireEvent.pointerDown(hostedChip(view)));
+    flush(() => fireEvent.touchStart(hostedChip(view)));
+    flush(() => fireEvent.click(hostedChip(view)));
+    expect(screen.queryByRole("menu", { name: "Space menu" })).toBeNull();
+  });
+
+  it("closes the Space menu after choosing Your Spaces and keeps the link", async () => {
+    hostedLocation();
+    const view = render(() => hostedRoster());
+    flush(() => fireEvent.click(hostedChip(view)));
+    const link = menuItem(view, "Your Spaces");
+    expect(link.getAttribute("href")).toBe("https://neha.test");
+    link.addEventListener("click", (event) => event.preventDefault(), { once: true });
+    flush(() => fireEvent.click(link));
+    expect(screen.queryByRole("menu", { name: "Space menu" })).toBeNull();
+  });
+
   it("accepts a same-deployment invitation and leaves for it", async () => {
     const assign = hostedLocation();
     const view = render(() => hostedRoster());
@@ -363,6 +467,7 @@ describe("the roster's Hosted Space chip", () => {
     flush(() => fireEvent.input(field, { target: { value: "/space-invite#secret" } }));
     flush(() => fireEvent.submit(form));
     expect(assign).toHaveBeenCalledWith("https://neha.test/space-invite#secret");
+    expect(screen.queryByRole("menu", { name: "Space menu" })).toBeNull();
   });
 
   it("refuses a link from another origin and stays in the Space", async () => {
@@ -567,6 +672,14 @@ describe("the roster's row action", () => {
       expect(sheet?.classList.contains("popover--sheet")).toBe(true);
       expect(sheet?.querySelector('[role="presentation"]')?.textContent).toContain("Scout");
       expect(sheet?.querySelector('[role="menuitem"]')?.textContent).toContain("Bot settings");
+      // Releasing the long press delivers trailing mouse events to the pressed
+      // row; they must not dismiss the sheet.
+      fireEvent.pointerUp(phoneRow);
+      fireEvent.mouseDown(phoneRow);
+      fireEvent.click(phoneRow);
+      expect(
+        phone.baseElement.querySelector(`[data-bot-menu-panel="${space.bot.id}"]`),
+      ).toBeTruthy();
     } finally {
       vi.useRealTimers();
     }

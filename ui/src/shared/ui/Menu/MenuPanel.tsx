@@ -46,6 +46,8 @@ export interface MenuPanelProps {
   retainFocusOnSelect?: boolean;
   /** Render as a bottom-docked sheet over a scrim instead of anchoring beside a trigger. */
   sheet?: boolean;
+  /** Catch outside taps behind an anchored menu on a transparent scrim. */
+  backdrop?: "transparent";
   align?: "start" | "end";
   minWidth?: number;
   maxWidth?: number;
@@ -147,6 +149,7 @@ export default function MenuPanel(props: MenuPanelProps) {
         open={props.open}
         id={props.id}
         sheet={props.sheet}
+        backdrop={props.backdrop}
         onClose={(why) => {
           // A press outside already moved the keyboard to the control the
           // reader chose; taking it back would undo that choice.

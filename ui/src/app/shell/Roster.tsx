@@ -1095,6 +1095,7 @@ export default function Roster(props: RosterPorts) {
               name={hosted().name}
               yourSpacesUrl={hosted().yourSpacesUrl}
               role={roleLabel()}
+              mobile={props.chrome.mobile()}
               onSettings={() => props.nav.onSpaceSettings?.()}
             />
           )}

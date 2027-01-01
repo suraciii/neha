@@ -101,11 +101,28 @@ export default function SpacesMenu() {
   let closeButton: HTMLButtonElement | undefined;
   let addInput: HTMLInputElement | undefined;
   let cancelWaitButton: HTMLButtonElement | undefined;
+  let backdropElement: HTMLDivElement | undefined;
 
+  let lastCloseAt = Number.NEGATIVE_INFINITY;
   function close() {
+    if (!api) return;
+    const now = performance.now();
+    // One press can deliver pointerdown, mousedown, and touchstart in separate
+    // tasks; coalesce that burst without latching the picker closed forever.
+    if (now - lastCloseAt < 50) return;
+    lastCloseAt = now;
     addGeneration += 1;
     if (waiting() !== null) void cancelWaiting();
-    api?.close();
+    api.close();
+  }
+
+  // The transparent backdrop is the only outside target; listen to every
+  // press-start gesture so touch input that delivers only touchstart or
+  // mousedown still dismisses the picker. A click is deliberately not a
+  // dismissal trigger: a drag-select from a field inside the panel can release
+  // on the backdrop.
+  function dismissBackdrop(event: Event) {
+    if (event.target === backdropElement) close();
   }
 
   async function load() {
@@ -203,9 +220,15 @@ export default function SpacesMenu() {
       close();
     };
     document.addEventListener("keydown", onKeyDown);
+    for (const gesture of ["pointerdown", "touchstart", "mousedown"] as const) {
+      document.addEventListener(gesture, dismissBackdrop);
+    }
     return () => {
       stopTheme();
       document.removeEventListener("keydown", onKeyDown);
+      for (const gesture of ["pointerdown", "touchstart", "mousedown"] as const) {
+        document.removeEventListener(gesture, dismissBackdrop);
+      }
     };
   });
 
@@ -432,8 +455,8 @@ export default function SpacesMenu() {
   return (
     <div
       class="spaces-backdrop"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) close();
+      ref={(element) => {
+        backdropElement = element;
       }}
     >
       <div class="spaces" ref={rootElement} style={panelStyle()}>
