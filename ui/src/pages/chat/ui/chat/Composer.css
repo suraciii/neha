@@ -1501,6 +1501,12 @@
       display: contents;
     }
 
+    .composer.composer--a5 .composer__draft-layer {
+      grid-column: var(--a5-input-col);
+      grid-row: var(--a5-input-row);
+      min-width: 0;
+    }
+
     .composer.composer--a5 .composer__input {
       grid-column: var(--a5-input-col);
       grid-row: var(--a5-input-row);
