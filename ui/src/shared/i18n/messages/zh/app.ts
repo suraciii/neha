@@ -2072,7 +2072,7 @@ const app: Record<AppKey, string> = {
   "computer.update.section.desktopElsewhere":
     "这台电脑通过那台机器上的 Neha 桌面端更新。在较新的桌面端版本上，从这里发起的更新会自动下载、校验并安装，应用随后自动重新连接。旧版桌面端或安装目录需要管理员权限时，请在那台电脑上选择「重启并更新」。",
   "computer.update.section.desktopGuidance":
-    "这台电脑由 Neha 桌面端管理。在较新的桌面端版本上，从这里发起的更新会自动下载、校验并安装，应用随后自动重新连接。旧版桌面端或安装目录需要管理员权限时，请在那台电脑上选择「重启并更新」。",
+    "这台电脑由 Neha 桌面端管理。在较新的桌面端版本上，从这里发起的更新会自动下载、校验并安装，应用随后自动重新连接。旧版桌面端或安装目录需要管理员权限时，请在这台电脑上选择「重启并更新」。",
   "computer.update.section.title": "电脑更新",
   "computer.update.guidance.spaceOutdated": "请先更新当前 Space，再重新连接这台电脑。",
   "computer.update.guidance.updateRequired": "请先在那台电脑上更新 Neha，再重新连接。",
@@ -2095,7 +2095,7 @@ const app: Record<AppKey, string> = {
   "computer.update.outcome.rolledBack": "更新已回滚，这台电脑已恢复运行之前的 Neha。",
   "computer.update.outcome.failed": "更新失败，这台电脑上的 Neha 未被替换。",
   "computer.update.outcome.handedOff":
-    "这台电脑运行旧版桌面端，本次更新仅已预下载。请在那台电脑上右键托盘图标并选择「重启并更新」完成本次升级；升级后即可自动完成后续远程更新。",
+    "这台电脑运行旧版桌面端，本次更新仅已预下载。请在那台电脑上从菜单栏或托盘选择「重启并更新」完成本次升级；升级后即可自动完成后续远程更新。",
   "computer.update.outcome.unfinished": "更新未完成，这台电脑仍需要更新。",
   "computer.update.outcome.timeout":
     "更新已开始。本页已在一分钟后停止跟随，请稍后查看这台电脑的状态。",

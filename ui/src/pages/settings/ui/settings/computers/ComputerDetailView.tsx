@@ -580,10 +580,9 @@ export default function ComputerDetailView(props: {
     if (status === "update_available") return t("computer.update.reason.updateAvailable");
     return null;
   };
-  // How this machine can receive the update. The Desktop app owns its own
-  // update check; a Space page has no bridge to call it, so a Desktop-managed
-  // machine names the menu where the User checks instead of inventing a
-  // control that cannot work from this page.
+  // How this machine can receive the update. A recent Desktop build installs
+  // an update started here automatically; an older build or a restricted
+  // install folder needs the owner to choose Restart to Update locally.
   const updateGuidance = (): string | null => {
     const status = updateStatus();
     const parts: string[] = [];

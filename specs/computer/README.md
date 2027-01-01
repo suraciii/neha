@@ -12,8 +12,8 @@ A Bot acts on a Hosted Computer, an owned Local Computer, or a reachable SSH Com
 - **Outbound Local and agentless SSH**: Local Computers dial out, no inbound ports; SSH needs no Neha install.
 - **Honest two-tier execution**: Hosted routine actions need no Approval in a container or minimal root; Local ones run natively after consent.
 - **No host OS sandbox**: A Local Computer gives the Bot real `PATH`, installed tools, any directory depth, symlinks or junctions.
-- **Run directly**: Routine mutations need no Approval on owner 1:1 Chats, attended Subagent, solo Board Task, or solo wake. Clean Schedules share it; after external content, `Auto review` checks changes and proven read-only pipelines stay direct.
-- **Native application control**: macOS and Windows x64 prefer a signed DSH helper; Linux and Windows arm64 keep `agent-desktop`. A Bot reads an accessibility tree and runs re-observation-invalidated batches; one owner grant each.
+- **Run directly**: Routine mutations need no Approval on owner 1:1 Chats, attended Subagent/delivery, solo Board Task, or solo Hosted/Local wake. A clean owner Schedule shares it; after external content, `Auto review` checks changes and proven read-only pipelines stay direct.
+- **Native application control**: macOS and Windows x64 prefer a signed DSH helper; Linux and Windows arm64 keep `agent-desktop`. A Bot observes an accessibility tree and runs bounded batches invalidated by re-observation; each app needs one owner grant.
 - **Only real-harm guards**: Local application control MUST refuse Neha's processes, credential apps, and password managers unread. Screenshots stay memory-only; blind Vault fills MUST NOT return value or length; held input blocks until inspection.
 - **One execution policy per machine**: Owners choose `Run directly`, `Ask once`, or `Ask every time`; Local starts at `Ask once`, covering watched work and confirmed clean schedules. SSH offers the latter two, resets on settings change, and `Minimal prompts` skips clean Schedule's Local routine confirmation.
 - **One working directory per Computer**: The Local owner sets one root; only a Run MAY name another. Each Bot keeps a creation-locked folder beside an optional shared one, as on Hosted.
@@ -27,8 +27,7 @@ A Bot acts on a Hosted Computer, an owned Local Computer, or a reachable SSH Com
 - **Honest update states and paths**: Owners see whether a Local Computer is online, update-blocked, newer than its Space, or offline. Only blocking updates need attention; each names its path and why.
 - **Owner update policy**: Local Computers start at `Ask`. `Auto` closes a process-wide gate, waits for work, and blocks new work until done; failure returns control.
 - **Verified updates**: Official and operator releases need a signature; Space builds need explicit trust and a pinned digest. Neha MUST NOT remotely replace package-managed, read-only, development, unsupported, or legacy daemons.
-- **Desktop app replacement**: The daemon forwards the Space request to its shell with a short-lived ticket, never its Computer credential; it verifies the feed, stops Local Computers, backs up databases. A shell declaring `desktop_remote_install` in `Hello` as a fact, not a known/advertised capability or missing-feature signal, gets the default-false backward-compatible `install_when_ready` flag.
-- **Desktop remote install**: A lockstep pipe carries `DesktopUpdate.auto_install`, shell progress as `UpdateProgress`, and `DesktopUpdateAck` after flush; Space tracks `TrackedUpdate.remote_install` to reconnect `Succeeded`, `RolledBack`, or `Failed`. Old shells stop at ready as `HandedOff` with an honest tray prompt; administrator-only/read-only folders stop honestly.
+- **Desktop app replacement**: A Desktop-managed daemon forwards the Space update to its shell with a short-lived feed ticket, never its Computer credential. A recent shell verifies the package, installs it after digest, writability, idle, backup, and stop checks, reports stages, and reconnects; older shells pre-download only and restricted folders stop honestly.
 
 ## Principles
 
@@ -40,7 +39,7 @@ A Bot acts on a Hosted Computer, an owned Local Computer, or a reachable SSH Com
 - **Coding agents are software, not Plugins**: A coding agent is ordinary software on a Computer, driven through the same process tools as any `PATH` program.
 - **Per-app application control**: One owner answer covers an app's observation, operation, and waiting first-use question; `activate` needs separate consent and `show` stays silent. Machine policy, `Ask` rules, saved-secret fills, shared-container Review, and non-owner or unattended refusal apply.
 - **Control vs Screen**: Control and data share an outbound connection; Screen uses dedicated authenticated ones. Channel loss stops Run-bound commands; background processes survive.
-- **MCP belongs to Space or Computer**: Space MCP stays Space-side with Vault credentials; SSH credentials stay in Space storage. Computer MCP is owner-installed software in solo containers without Space Vault credentials.
+- **MCP belongs to Space or Computer**: Space MCP stays Space-side with Vault credentials; SSH credentials stay in Space storage. Computer MCP is owner-installed software, offered only in the owner's solo containers without a Space Vault credential.
 - **SSH credentials via Vault**: An SSH Computer credential MAY come from a one-off or saved Vault `ssh` entry. One-off entries end at success or Run end; saved persist.
 
 ## Gaps

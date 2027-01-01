@@ -1193,7 +1193,7 @@ describe("ComputerPanel one-click update", () => {
     });
     const row = machineRow(panel.container, "p1");
     expect(row.querySelector(".computer-update-controls__result")?.textContent).toBe(
-      "This computer runs an older Desktop app, so the update was only pre-downloaded. On that computer, right-click the tray icon and choose Restart and Update to finish this upgrade; future updates will then finish automatically.",
+      "This computer runs an older Desktop app, so the update was only pre-downloaded. On that computer, choose Restart to Update from the menu bar or tray to finish this upgrade; future updates will then finish automatically.",
     );
     expect(row.textContent).not.toContain("Neha on this computer is up to date.");
     expect(within(row).queryByRole("button", { name: "Update" })).toBeNull();
