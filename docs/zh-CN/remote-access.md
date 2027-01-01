@@ -51,7 +51,7 @@ neha serve --direct \
 
 开始前请准备：
 
-- 已安装的 Neha 及其浏览器客户端；可参考[快速上手](quickstart.md)。
+- 已安装的 Neha 及其内置浏览器客户端；安装方式见[安装指南](install.md)。
 - 供手机访问的主机名，例如中继子域名、Tailscale 名称，或 DNS 已指向反向代理的域名。
 - 一种让手机抵达 Space 的通道：你自建或信任的 [Neha 中继](../relay.md)、Tailscale Serve，或能将原始 `Host`、`Origin` 与 WebSocket 升级请求转发到 `http://127.0.0.1:7337` 的 TLS 反向代理。
 
@@ -80,8 +80,7 @@ unset RELAY_TOKEN
 ```bash
 NEHA_HOME=/srv/neha/home neha serve \
   --relay https://relay.example.com \
-  --relay-token-file ~/.config/neha/relay-token \
-  --ui ui/dist
+  --relay-token-file ~/.config/neha/relay-token
 ```
 
 CLI 不提供 `--relay-token` 参数，请通过 `--relay-token-file` 传入令牌文件路径。也可以使用环境变量 `NEHA_RELAY_URL` 指定中继地址、`NEHA_RELAY_TOKEN` 直接传入令牌值，从而避免令牌留在 Shell 历史记录中。中继地址必须是 `https://` 源，仅输入裸主机名会被视作 `https://relay.example.com`。`--relay` 仅适用于本地单 Space，不可与 `--domain`、`NEHA_PUBLIC_URL` 或非空的 `NEHA_TRUSTED_PROXIES` 同时使用。中继服务器、令牌文件与信任边界见[自托管 Neha 中继服务](../relay.md)。
@@ -103,7 +102,7 @@ Relay status: auth_failed
 先在 Tailscale 管理控制台开启一次 HTTPS 证书功能，再将机器的 Tailscale 名称传给 `--domain` 启动 Space，并配置 Tailscale Serve：
 
 ```bash
-NEHA_HOME=/srv/neha/home neha serve --port 7337 --domain my-pc.my-tailnet.ts.net --ui ui/dist
+NEHA_HOME=/srv/neha/home neha serve --port 7337 --domain my-pc.my-tailnet.ts.net
 ```
 
 ```bash
@@ -149,7 +148,7 @@ proxy_request_buffering off;
 启动 Space：
 
 ```bash
-NEHA_HOME=/srv/neha/home neha serve --port 7337 --domain phone.example.com --ui ui/dist
+NEHA_HOME=/srv/neha/home neha serve --port 7337 --domain phone.example.com
 ```
 
 启动后会同时打印本地与远程地址：
@@ -163,7 +162,7 @@ Remote browser: https://phone.example.com
 保持进程运行。也可以使用 `NEHA_PUBLIC_URL` 以完整 URL 形式指定相同的外部源：
 
 ```bash
-NEHA_HOME=/srv/neha/home NEHA_PUBLIC_URL=https://phone.example.com neha serve --port 7337 --ui ui/dist
+NEHA_HOME=/srv/neha/home NEHA_PUBLIC_URL=https://phone.example.com neha serve --port 7337
 ```
 
 启动时会拒绝任何非规范 HTTPS 源的值，包括非 `https` 协议、带有路径/查询参数/片段/凭证的地址，以及与回环源相同的地址。
@@ -178,7 +177,7 @@ NEHA_HOME=/srv/neha/home NEHA_PUBLIC_URL=https://phone.example.com neha serve --
 
 ```bash
 NEHA_HOME=/srv/neha/home NEHA_TRUSTED_PROXIES=127.0.0.1,::1 \
-  neha serve --port 7337 --domain phone.example.com --ui ui/dist
+  neha serve --port 7337 --domain phone.example.com
 ```
 
 留空或不信任任何代理是安全默认值。未配置时，Space 会把所有请求都记在代理地址名下，导致某一台手机登录失败过多时连带触发所有手机的限流。
@@ -207,7 +206,7 @@ NEHA_HOME=/srv/neha/home NEHA_TRUSTED_PROXIES=127.0.0.1,::1 \
 ## 使用二维码连接手机
 
 1. 在电脑上通过回环地址登录 Space。
-2. 在本地 Space 中打开**设置 → 个人 → 账号与安全**并选择**连接手机**，或在终端中运行 `neha connect-qr`。对于托管 Space，该入口位于控制台的**账号与安全**下。
+2. 在本地 Space 中打开**设置 → 账号与安全**（个人本地 Space 中为**设置 → 设备与连接**）并选择**连接手机**，或在终端中运行 `neha connect-qr`。对于托管 Space，该入口位于控制台的**账号与安全**下。
 3. 用手机相机扫描二维码。手机会打开 `https://<host>/connect?pair=<nonce>`，其中 `<host>` 为你的中继子域名或反向代理主机名。
 4. 在手机页面点击**请求连接这台设备**，手机会显示一个 8 位连接码。
 5. 电脑端会显示手机名称与相同的连接码。核对一致后点击**同意**。
@@ -228,7 +227,7 @@ NEHA_HOME=/srv/neha/home NEHA_TRUSTED_PROXIES=127.0.0.1,::1 \
 - 在 iPhone 和 iPad 上，用 Safari 打开 Space，轻点分享图标，然后选择**添加到主屏幕**。
 - 在 Android 上，用 Chrome 打开 Space，打开菜单，然后选择**安装应用**或**添加到主屏幕**。
 
-请添加 Space 页面本身，不要添加登录页。多 Space 部署中请分别在各个 Space 自己的地址上添加：每个 Space 会安装为独立应用，在 iPhone 和 iPad 上可以将图标放进同一个主屏幕文件夹。不要把部署控制台添加到主屏幕。在 iPhone 和 iPad 上，Web Push 仅在主屏幕应用中可用（需要 iOS 16.4 或更高版本）：请从主屏幕图标打开 Space，再进入**设置 → 个人 → 通知**开启推送，详见[消息通知](../notifications.md)。
+请添加 Space 页面本身，不要添加登录页。多 Space 部署中请分别在各个 Space 自己的地址上添加：每个 Space 会安装为独立应用，在 iPhone 和 iPad 上可以将图标放进同一个主屏幕文件夹。不要把部署控制台添加到主屏幕。在 iPhone 和 iPad 上，Web Push 仅在主屏幕应用中可用（需要 iOS 16.4 或更高版本）：请从主屏幕图标打开 Space，再进入**设置 → 偏好设置 → 通知**开启推送，详见[消息通知](../notifications.md)。
 
 主屏幕图标名称与 Space 名称一致（本地 Space 默认使用电脑名称）。在 iPhone 和 iPad 上，iOS 会在添加时固定图标名称；如果之后重命名了 Space，请刷新或重新打开它，删除旧的主屏幕图标后再重新添加以更新名称。
 

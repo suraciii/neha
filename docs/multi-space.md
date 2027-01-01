@@ -293,11 +293,10 @@ A hosted Space's File objects live in the deployment store under
 record, secrets, workspaces, and any local File bytes when the deployment uses
 the local store.
 
-A deployment migrates `host.db` in place to the current schema (version 24); an
-older binary refuses the newer database by design. The old flat single-Space
-home is not migrated: archive it and start with an empty root.
-Back up `host/` and every `spaces/<space-id>/` together. Each Space home is the
-same home a single-Space deployment has.
+A deployment migrates `host.db` in place; an older binary refuses the newer
+database by design. The old flat single-Space home is not migrated: archive it
+and start with an empty root. Back up `host/` and every `spaces/<space-id>/`
+together. Each Space home is the same home a single-Space deployment has.
 
 When the deployment uses S3, its backup also includes the objects under the
 deployment prefix. Move a Multi-Space deployment that configured storage in

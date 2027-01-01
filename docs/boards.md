@@ -82,6 +82,12 @@ neha question list --board "$BOARD"
 
 During a Run the Task stays **In progress** while its Bot or Subagents work. A Question or Approval moves it to **Needs attention** until someone answers. Ending a Run without an explicit completion leaves the Task **In progress** instead of **Completed**; a Bot or a member marks it complete only once the work is verified, and a Bot's completion is refused while Subagents, undelivered results, or background processes remain. A Bot that needs a decision without a card marks the Task **Needs attention** with a short reason, and your reply in that Thread returns it to **In progress**. `neha task cancel "$TASK"` stops the work, including active Subagents. `neha task complete "$TASK"` marks it **Completed**. `neha task set-state "$TASK" in_progress` reopens a **Completed** Task without starting a new Run, while `neha task reopen "$TASK"` returns a failed Task to **Ready**. The Task's read-only state history records each change with its time, source, and reason.
 
+An **In progress** Task shows whether it is actually running. A live one reads **Working** in a Group's **Threads** view, a Task card, and a Thread's Task bar. One whose latest Run failed reads **Run failed**. One with neither live work nor a pending wake for ten minutes reads **Not running · 2h ago**, with the time since its last activity. A Board or **All Tasks** card stays in **In progress** and adds **Run failed** or **Not running · 2h ago** when either applies.
+
+An **In progress** Task whose Run failed, or that has neither live work nor a pending wake for ten minutes, shows **Continue** in its Task card and Thread when you can post and its Bot is known; selecting it sends an `@Bot Continue` reply in the Task's Thread and starts a new Run. The **Not running** filter appears on demand in Boards and **All Tasks**, and as a shortcut and filter in a Group's **Threads** view; it narrows to **In progress** Tasks that are idle or failed.
+
+While a Run continues in a Task Thread whose Task is still **Draft**, **In progress**, or **Needs attention**, Neha reminds the Bot every 24 Model steps without a Task state change to re-check and update the Task's state.
+
 Inside a Bot's shell the same record is pullable with the Bot's run token, without a sign-in:
 
 ```sh
@@ -92,7 +98,7 @@ neha task get "$TASK" --tail 20     # the Task and the tail of its Thread
 neha thread read "$THREAD" --tail 20
 ```
 
-These commands read the Board or Group the run token is bound to and nothing else: another Board's Task, a Thread of another Container, or a Chat answers `not found`. `--json` prints the same answer for a script.
+These commands read the Board or Group the run token is bound to and nothing else: another Board's Task, a Thread of another Container, or a Chat answers `not found`. `--json` prints the same answer for a script. A Bot's shell lists only active Tasks and cannot archive or restore them.
 
 ## Canvas and Library
 
@@ -120,5 +126,14 @@ neha board restore "$BOARD"
 ```
 
 Archiving stops current Runs and pauses scheduling. You can still read and search the Board. The Owner or a `manage` member can still rename it, revoke its Grants, and restore it; an archived Board cannot receive new Grants or role changes. Only the Owner may delete a Board with `neha board delete "$BOARD"`.
+
+```sh
+neha task archive "$TASK"
+neha task unarchive "$TASK"
+neha task archive-completed "$BOARD"
+neha task list --board "$BOARD" --archived only
+```
+
+Only a completed or canceled Task can be archived. The Task owner or a manager archives it from its Task card or Thread, or with `neha task archive`; any member who can post restores it from the Archived list or with `neha task unarchive`. A manager archives every archivable completed Task in a Group or Board with `neha task archive-completed`; in a Board, the **Completed** lane also offers **Archive all completed** to a manager. `neha task list --archived only` lists archived Tasks and `--archived include` lists both; the default excludes them. Archiving is refused while the Thread has an active Run or Subagent, a background process set to wake it, a pending wake, or a waiting card.
 
 Completed and canceled Tasks archive automatically after seven quiet days, with no setting to change. Archived Tasks and Threads restore from the Archived list, and a person replying in an archived Thread restores it silently. Search results and inline references mark archived items as archived.

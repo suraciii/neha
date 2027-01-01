@@ -25,6 +25,8 @@ Neha 既可以在你的个人电脑上本地运行，也可以自托管部署到
 
 [GitHub Releases](https://github.com/suraciii/neha/releases) 是正式版（`YYYY.M.N`，如 `2026.12.3`）的不可变来源。官方客户端从官方 CDN（`https://dl.neha.bot/releases`）读取正式版更新；容器镜像使用不可变正式版标签与滚动 `:latest` 标签。
 
+Beta 预览版（`YYYY.M.N-beta.K`）以 GitHub 预发布（prerelease）形式发布，容器镜像发布到 `:beta`。已有的 Beta 桌面端与 Android 安装包会继续跟随 Beta 通道；两个应用都没有 Beta 开关，因此新安装请使用正式版或 Nightly。离开 Beta 的步骤见[升级与回滚](../upgrading.md#leave-beta-or-nightly)。
+
 Nightly 构建来自 `main`，桌面端版本为 `0.0.<N>-ci.g<sha7>`，并将 `linux/amd64` 容器镜像发布到 `:nightly` 与不可变的 `:nightly-YYYYMMDD-g<sha7>` 标签。Nightly 桌面端从官方 Nightly Feed（`https://dl.neha.bot/nightly/`）更新；未签名的 macOS 构建不会自动更新。Nightly Feed 不提供目录列表：请读取 `https://dl.neha.bot/nightly/` 下的 `latest.yml`（Windows）或 `latest-mac.yml`（macOS），将其中 `path` 或 `files[].url` 指定的安装包文件名拼在同一地址后面下载。未签名或未公证的 macOS 每日构建不发布 `latest-mac.yml`，请改为从 Actions 中最新一次成功的 **Nightly** 工作流运行下载 DMG 构建产物。Linux `x86_64` 压缩包与 Android APK 仍作为 GitHub Actions 构建产物保留 5 天。
 
 Nightly 构建用于测试 `main` 上尚未发布的改动，并停留在 Nightly 通道。如需回到正式版，请安装兼容的正式版或恢复备份。
@@ -52,7 +54,7 @@ macOS `.dmg`/`.zip`、Windows `.exe` 与 Android `.apk` 同样可使用 `gh atte
    - `NEHA_HOST_DATA_DIR` — Docker 宿主机上 `deploy/data` 的绝对路径（例如在 `deploy/` 目录内使用 `$(pwd)/data`）。
    - `NEHA_SUPERVISOR_TOKEN` — Space 与 Supervisor API 之间使用的长随机共享密钥。
    - `NEHA_POSTGRES_PASSWORD` — 内置 PostgreSQL 服务使用的 URL 安全长随机密码。
-   - `NEHA_IMAGE_TAG` — 正式版填 `latest`，每日构建填 `nightly`（仅 `linux/amd64`），或填写具体版本号（如 `2026.12.3`）。
+   - `NEHA_IMAGE_TAG` — 正式版填 `latest`，Beta 预览版填 `beta`，每日构建填 `nightly`（仅 `linux/amd64`），或填写具体版本号（如 `2026.12.3`）。
 3. 在 `deploy/` 目录下拉取镜像、启动并验收服务栈：
 
    ```bash
@@ -98,7 +100,7 @@ Android 应用可连接到你运行的或加入的任意本地或托管 Space。
 2. 输入你的 Space `https://` 地址、粘贴邀请链接，或点击**扫描二维码**与本地或托管 Space 配对。
 3. 后续更新会在应用内顶部横幅提示；应用会在调用系统安装前自动校验下载包大小与 SHA-256 摘要。
 
-关于通过 UnifiedPush（如 ntfy 或 NextPush）接收原生推送、直连访问及完整操作说明，见[Android 使用指南](android.md)。
+关于通过部署内置的 Push Relay 或 UnifiedPush（如 ntfy 或 NextPush）接收原生推送、直连访问及完整操作说明，见[Android 使用指南](android.md)。
 
 ## macOS 安装包（实验性）
 
@@ -122,9 +124,9 @@ Windows 桌面安装包打包了桌面客户端、本地 Space 运行时与本�
 
 ## 自托管与更新 Feed
 
-官方客户端与 Space 默认使用官方更新 Feed：桌面端与 Android 应用通过官方正式版 Feed（由 GitHub Releases 发布、经官方 CDN `https://dl.neha.bot/releases` 提供）检查正式版更新，Nightly 桌面端通过官方 Nightly Feed（`https://dl.neha.bot/nightly/`）检查更新，Space 从 `ghcr.io/suraciii` 拉取镜像。自托管部署不需要自建更新 Feed。
+官方客户端与 Space 默认使用官方更新 Feed：桌面端与 Android 应用通过官方正式版 Feed（由 GitHub Releases 发布、经官方 CDN `https://dl.neha.bot/releases` 提供）检查正式版与 Beta 更新，Nightly 桌面端通过官方 Nightly Feed（`https://dl.neha.bot/nightly/`）检查更新，Space 从 `ghcr.io/suraciii` 拉取镜像。自托管部署不需要自建更新 Feed。
 
-- **Space 安装包。** [绑定域名对外提供服务](../deploying.md#client-app-downloads)介绍了 `NEHA_CLIENT_DOWNLOADS_DIR`、`NEHA_CLIENT_DOWNLOADS_BASE_URL` 与 `NEHA_CLIENT_DOWNLOADS_MODE`。`neha deployment downloads sync` 仅镜像正式版安装包，不镜像 Nightly。
+- **Space 安装包。** [绑定域名对外提供服务](../deploying.md#client-app-downloads)介绍了 `NEHA_CLIENT_DOWNLOADS_DIR`、`NEHA_CLIENT_DOWNLOADS_BASE_URL` 与 `NEHA_CLIENT_DOWNLOADS_MODE`。`neha deployment downloads sync` 默认镜像当前正式版，可用 `--channel beta` 或指定 `--version` 镜像 Beta，但不镜像 Nightly。
 - **容器镜像仓库。** 使用私有仓库时，设置 `NEHA_IMAGE_REGISTRY`，并同步服务栈使用的全部镜像，包括 `neha-worker`，以及实际使用的 `neha-worker-bin`、`neha-supervisor-k8s`、`neha-relay`。所有镜像须保持同一标签。
 - **电脑更新。** `NEHA_COMPUTER_RELEASES_DIR` 与 `NEHA_COMPUTER_UPDATE_UPSTREAM` 为配对的电脑镜像正式版更新。`neha update --trust-space-builds`（或 `NEHA_COMPUTER_TRUST_SPACE_BUILDS=1`）信任 Space 自身构建；完整说明见[绑定域名对外提供服务](../deploying.md#computer-update-sources)。
 
@@ -164,9 +166,9 @@ just uninstall
 
 ## 隐私说明
 
-Neha 不采集任何遥测数据、使用统计或崩溃报告。诊断信息仅以本地 JSON 日志输出到 stderr，可选的 `GET /metrics` 端点默认关闭。
+Neha 不收集任何遥测、使用分析或崩溃报告。诊断信息仅以本地 JSON 日志输出到 stderr，可选的 `GET /metrics` 端点默认关闭。
 
-Neha 仅在你显式配置或启用对应功能时才会发起对外网络请求：
+Neha 只发起运行所需或你配置的出站连接：打包的桌面端与 Android 应用默认检查更新，模型目录默认每 24 小时刷新一次。下方清单列出所有出站连接及关闭方式：
 
 - **模型提供商**：仅在 Bot 使用已配置的模型提供商运行时调用；移除提供商即停止调用。
 - **MCP 服务器**：仅在 Bot 调用其工具时连接；停用或移除服务器即停止连接。
@@ -178,7 +180,7 @@ Neha 仅在你显式配置或启用对应功能时才会发起对外网络请求
 - **本地电脑运行时与自动化辅助工具**：启用或配对本地电脑时，Neha 会下载对应平台的应用控制助手（macOS 与 Windows `x64` 为 `dsh-cua`，其余平台及回退路径为 `agent-desktop`）并按内置校验和验证。Neha 桌面端在准备本地办公工具时，还会在 `~/.neha/runtime/` 中下载受管的本地 Python 办公运行时（`uv`、Python 3.12 及文档/PDF/图表依赖包）。
 - **自托管中继与 P2P 中继**：仅在你为远程访问或直连访问配置了中继地址时连接。
 - **推送通知**：仅在你于设备上开启通知后，才向浏览器厂商的 Web Push 服务（或 Android 上你选定的 UnifiedPush 分发器）发送端到端加密载荷。
-- **聊天渠道**：仅在你在**设置 → 渠道**中绑定账号后，才向外连接微信或 Telegram。
+- **聊天渠道**：仅在你在**设置 → 消息通道**中绑定账号后，才向外连接微信或 Telegram。
 - **外部插件**：仅在管理员从明确允许的来源安装或更新插件时连接。
 - **Bot 命令**：遵循该 Bot 所在电脑配置的网络访问策略（托管电脑遵循 Worker 出网规则，本地电脑使用你机器的网络）。
 
@@ -187,10 +189,10 @@ Space 提供的 Web 客户端不加载任何第三方脚本或外部字体，也
 ## 已知限制
 
 - **不支持降级**：升级会就地向前迁移 Space 数据；更新前请务必先备份。
-- **容器而非虚拟机**：由 Worker 承载的托管电脑提供容器级隔离而非虚拟机隔离，且共享同一台电脑的多个 Bot 共用其工作目录。
+- **容器而非虚拟机**：由 Worker 承载的托管电脑提供容器级隔离而非虚拟机隔离。每个 Bot 都有自己的工作目录，但同一台电脑上的 Bot 可以互相读取和修改文件。
 - **非流式聊天回复**：Bot 工作期间界面会实时展示进度、计划与工具调用步骤，完成后呈现最终回复。
-- **搜索窗口**：搜索按类型返回最新 20 条匹配结果（放宽后最多 100 条），不再向更早分页。
+- **搜索窗口**：搜索按类型返回最新 20 条匹配结果；浏览器客户端的搜索中可点击**加载更多**继续加载更早的匹配，CLI 可用 `neha search --older` 将每种类型的匹配放宽到 100 条。
 - **远程屏幕剪贴板**：剪贴板同步为手动触发——使用**粘贴**（`Ctrl/Cmd+Shift+V`）将文本发送到 Bot 屏幕；屏幕内文本不会自动同步回本地剪贴板。
 - **凭证库作用范围**：凭证库中的密钥可供 Shell 命令与技能脚本使用，不会直接注入内置文件工具。
 - **进程内托管电脑**：在未装 Docker 的 Linux 单二进制安装上，托管电脑在进程内运行，不提供按需启停或实时屏幕观看。
-- **桌面端平台**：macOS 与 Windows 桌面安装包目前为实验性支持；预览构建是否包含代码签名取决于发布签名配置。
+- **桌面端平台**：macOS 与 Windows 桌面安装包目前为实验性支持；实验性安装包是否包含代码签名取决于发布签名配置。

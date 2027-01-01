@@ -42,7 +42,7 @@ The first record serves the relay's own origin and its `/healthz` and `/v1/auth-
    openssl rand -hex 32
    ```
 
-   The template sets `NEHA_RELAY_IMAGE_TAG=beta`. Beta releases do not move `:latest`, so keep `beta` until a Stable release exists, or pin an exact release version such as `2026.12.0-beta.1`.
+   The template sets `NEHA_RELAY_IMAGE_TAG=latest`. Each Release publishes the relay image under an immutable version tag, and the newest Release promotes `:latest`; for production, pin an exact release version such as `2026.12.1`.
 
 4. Start the relay and Caddy:
 
@@ -62,7 +62,7 @@ The first record serves the relay's own origin and its `/healthz` and `/v1/auth-
    curl https://relay.example.com/v1/auth-info
    ```
 
-   The answer is JSON such as `{"protocol":1,"auth_mode":"token","relay_domain":"relay.example.com"}`.
+   The answer is JSON that names the auth mode and the relay domain: `auth_mode` is `token` and `relay_domain` is `relay.example.com`.
 
 6. Connect the computer with [Connect a computer](#connect-a-computer). The phone then opens `https://<slug>.relay.example.com`.
 
@@ -233,7 +233,7 @@ The release publishes `neha-relay-v<version>-linux-x86_64.tar.gz` and `neha-rela
 Install the binary for `x86_64`, or replace `x86_64` with `aarch64` on an arm64 host:
 
 ```bash
-version=2026.12.0-beta.1
+version=2026.12.1
 curl -fLO "https://github.com/suraciii/neha/releases/download/v${version}/neha-relay-v${version}-linux-x86_64.tar.gz"
 curl -fLO "https://github.com/suraciii/neha/releases/download/v${version}/neha-relay-v${version}-linux-x86_64.tar.gz.sha256"
 sha256sum -c "neha-relay-v${version}-linux-x86_64.tar.gz.sha256"
@@ -289,8 +289,7 @@ Start `neha serve` with the relay origin and that file:
 ```bash
 NEHA_HOME=/srv/neha/home neha serve \
   --relay https://relay.example.com \
-  --relay-token-file ~/.config/neha/relay-token \
-  --ui ui/dist
+  --relay-token-file ~/.config/neha/relay-token
 ```
 
 `NEHA_RELAY_URL` sets the relay origin and `NEHA_RELAY_TOKEN` supplies the token value through the environment. There is no `--relay-token` flag, so the token stays out of shell history and process arguments.

@@ -260,7 +260,7 @@ Point `NEHA_CLIENT_DOWNLOADS_DIR` at the same directory to serve what the comman
 
 Official clients update from official feeds by default, independent of the Space they connect to. Desktop and Android Release builds use the official release feed, published on GitHub Releases and served through the official CDN at `https://dl.neha.bot/releases`; Nightly desktop builds use the official Nightly feed at `https://dl.neha.bot/nightly/`; and containers pull `ghcr.io/suraciii`. A self-hosted Deployment does not need to run its own update feed; [Install Neha](install.md#self-hosting-and-update-feeds) lists the mirroring options.
 
-With `NEHA_IMAGE_REGISTRY` or Kustomize image overrides, mirror every image the stack uses on the same tag, including `neha-worker`. `neha deployment downloads sync` mirrors Release installers only, not Nightly.
+With `NEHA_IMAGE_REGISTRY` or Kustomize image overrides, mirror every image the stack uses on the same tag, including `neha-worker`. `neha deployment downloads sync` mirrors Release and Beta installers, not Nightly.
 
 To run a self-hosted Nightly deployment, set `NEHA_IMAGE_TAG=nightly` (or pin `nightly-YYYYMMDD-g<sha7>`) on `linux/amd64`, back up, and pull `neha-worker:nightly` explicitly. Install Neha Desktop from the official Nightly feed at `https://dl.neha.bot/nightly/` (see [Release channels](install.md#release-channels) for how to find the current installer); it follows that feed automatically. For an independent CLI or Local Computer paired to a Nightly Space, set `NEHA_COMPUTER_ALLOW_TRUSTED_SPACE_BUILD=1` on the Space and opt in with `neha update --trust-space-builds`, `NEHA_COMPUTER_TRUST_SPACE_BUILDS=1`, or `trust_space_builds: true`.
 
