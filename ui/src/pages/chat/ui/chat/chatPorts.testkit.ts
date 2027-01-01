@@ -42,6 +42,8 @@ import type {
   SendOptions,
   SendOutcome,
   SpaceSettings,
+  SummonAttentionItem,
+  TaskRequestAttentionItem,
   ThinkingLevel,
   ThreadSummary,
   UnreadThreadSummary,
@@ -169,6 +171,11 @@ export interface ChatFlatProps {
   } | null;
   onClearThreadRequest?: () => void;
   attentionEntries?: readonly AttentionEntry[];
+  attentionSummons?: readonly SummonAttentionItem[];
+  attentionTaskRequests?: readonly TaskRequestAttentionItem[];
+  handledSummons?: Record<string, true>;
+  onSummonDismissed?: (message: string) => void;
+  onRefreshAttention?: () => void;
   bot: Bot | null;
   // Recommended plugin names skipped when this Bot was imported from a template.
   skippedTemplatePlugins?: readonly string[];
@@ -669,6 +676,11 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       pageEvents: read("pageEvents"),
       taskEvents: read("taskEvents"),
       attentionEntries: read("attentionEntries"),
+      attentionSummons: read("attentionSummons"),
+      attentionTaskRequests: read("attentionTaskRequests"),
+      handledSummons: read("handledSummons"),
+      onSummonDismissed: fn("onSummonDismissed"),
+      onRefreshAttention: fn("onRefreshAttention"),
       peopleEvents: read("peopleEvents"),
       allowPersonalProviders: read("allowPersonalProviders"),
       spaceSettings: read("spaceSettings"),

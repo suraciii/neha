@@ -238,6 +238,11 @@ export interface TaskThreadProps {
   readBaselineSeq?: string | null;
   unreadThreads?: Record<string, UnreadThreadSummary>;
   onMarkThreadRead?: (conversationId: string, threadId: string, upToSeq?: string | null) => void;
+  // A Message to scroll to and focus once this Thread has loaded.
+  focusMessage?: string | null;
+  // The focus request landed; the dialog clears it so a later trail remount
+  // does not steal focus again.
+  onFocusMessageConsumed?: (message: string) => void;
 }
 
 // One Task's reading body: first the reader's Requests and the current block,
@@ -903,6 +908,7 @@ export default function TaskThread(props: TaskThreadProps) {
     }
     return null;
   });
+  let handledFocusMessage: string | null = null;
 
   function taskLabel(task: TaskView): string {
     return taskDisplayTitle(task, props.titles, t("boards.task.untitled"), viewerIsAdmin());
@@ -1561,6 +1567,33 @@ export default function TaskThread(props: TaskThreadProps) {
     if (instruction()) return discussionMessages();
     return messages();
   };
+  createEffect(
+    () => {
+      const message = props.focusMessage ?? null;
+      if (message === null || message === handledFocusMessage || !loaded()) return null;
+      // A cached Thread may hot-refresh the target Message in after the first
+      // render; keep tracking the log until the row exists.
+      return { message, messages: logMessages() };
+    },
+    (request) => {
+      if (request === null) return;
+      const { message } = request;
+      untrack(() => {
+        queueMicrotask(() => {
+          if (handledFocusMessage === message) return;
+          const container = props.scrollContainer?.();
+          const row = [
+            ...(container?.querySelectorAll<HTMLElement>(".task-dialog__message") ?? []),
+          ].find((item) => item.dataset.message === message);
+          if (!row) return;
+          handledFocusMessage = message;
+          row.scrollIntoView?.({ block: "center", inline: "nearest" });
+          row.focus({ preventScroll: true });
+          props.onFocusMessageConsumed?.(message);
+        });
+      });
+    },
+  );
   const logHeading = () =>
     props.kind === "group"
       ? t("boards.dialog.groupDiscussion")
@@ -1961,7 +1994,7 @@ export default function TaskThread(props: TaskThreadProps) {
                 <ol class="task-dialog__messages">
                   <For each={logMessages()}>
                     {(message) => (
-                      <li class="task-dialog__message" data-message={message.id}>
+                      <li class="task-dialog__message" data-message={message.id} tabindex={-1}>
                         <Show when={firstUnreadLogMessageId() === message.id}>
                           <div
                             class="task-dialog__unread-divider"

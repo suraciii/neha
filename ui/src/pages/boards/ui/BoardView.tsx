@@ -634,7 +634,11 @@ export default function BoardView(props: BoardViewProps) {
         // A Task named by a deep link belongs to the Board's own step: the
         // card replaces that step instead of stacking a second one.
         if (found) {
-          presentTask(found, { origin: "deep-link", replaceHistory: true });
+          presentTask(found, {
+            origin: "deep-link",
+            replaceHistory: true,
+            focusMessage: focus.message ?? null,
+          });
           return;
         }
         void (async () => {
@@ -642,7 +646,11 @@ export default function BoardView(props: BoardViewProps) {
           try {
             const shown = await props.commands.command("task_show", { task: wanted });
             if (current() && shown.group === boardId) {
-              presentTask(shown, { origin: "deep-link", replaceHistory: true });
+              presentTask(shown, {
+                origin: "deep-link",
+                replaceHistory: true,
+                focusMessage: focus.message ?? null,
+              });
               return;
             }
           } catch {
@@ -660,7 +668,11 @@ export default function BoardView(props: BoardViewProps) {
                 known.task === wanted || known.thread === wanted || known.root_message === wanted,
             );
             if (archived !== undefined) {
-              presentTask(archived, { origin: "deep-link", replaceHistory: true });
+              presentTask(archived, {
+                origin: "deep-link",
+                replaceHistory: true,
+                focusMessage: focus.message ?? null,
+              });
             }
           } catch {
             // Leave the Board on the Tasks list rather than pretending it opened.
@@ -675,7 +687,7 @@ export default function BoardView(props: BoardViewProps) {
         (known) => known.thread === message || known.root_message === message,
       );
       if (direct !== undefined) {
-        presentTask(direct, { origin: "search" });
+        presentTask(direct, { origin: "search", focusMessage: message });
         return;
       }
       void (async () => {
@@ -701,7 +713,7 @@ export default function BoardView(props: BoardViewProps) {
           );
           if (task !== undefined) {
             window.setTimeout(() => {
-              if (current()) presentTask(task, { origin: "search" });
+              if (current()) presentTask(task, { origin: "search", focusMessage: message });
             }, 0);
             return;
           }
@@ -721,7 +733,7 @@ export default function BoardView(props: BoardViewProps) {
           );
           if (archived !== undefined) {
             window.setTimeout(() => {
-              if (current()) presentTask(archived, { origin: "search" });
+              if (current()) presentTask(archived, { origin: "search", focusMessage: message });
             }, 0);
           }
         } catch {
@@ -737,7 +749,7 @@ export default function BoardView(props: BoardViewProps) {
   // focus back on the Task's card, or the list when that card is gone.
   function presentTask(
     task: TaskView,
-    options: { origin: TaskOpenOrigin; replaceHistory?: boolean },
+    options: { origin: TaskOpenOrigin; replaceHistory?: boolean; focusMessage?: string | null },
   ): void {
     setArchiveArmed(false);
     setDeleteArmed(false);
@@ -751,6 +763,7 @@ export default function BoardView(props: BoardViewProps) {
         origin: options.origin,
         replaceHistory: options.replaceHistory,
         initialTitle: boardTaskTitle(task),
+        focusMessage: options.focusMessage ?? null,
         outsideFilter: (taskId) =>
           taskFilterActive(taskFilter()) &&
           !tasks().some(

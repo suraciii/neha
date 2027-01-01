@@ -3135,6 +3135,8 @@ export default function ChatView(props: ChatViewProps) {
                       openThread(thread);
                     }}
                     waitingByThread={threadWaitingByThread()}
+                    summons={ports.workspace.attentionSummons?.()}
+                    taskRequests={ports.workspace.attentionTaskRequests?.()}
                     codingThread={codingThread}
                     runningProcessesByThread={runningProcessesByThread()}
                     processesReady={processList.ready()}

@@ -8,17 +8,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Account,
   AttentionEntry,
+  BoardTaskOutcome,
   Chat,
   Commands,
   DeploymentConfig,
   Group,
+  SummonAttentionItem,
+  TaskRequestAttentionItem,
 } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
+import { projectAttentionGroups } from "@/shared/lib/domain";
 import { timeOfDay } from "@/shared/lib/format";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { stubMatchMedia } from "@/test/browserEnv";
-import { deploymentConfigOf } from "@/test/builders";
+import { boardOf, deploymentConfigOf } from "@/test/builders";
 import { createFakeSpace, type FakeSpaceInstance } from "@/test/fakeSpace";
 import Roster from "./Roster";
 import { type FlatRosterProps, rosterPorts } from "./Roster.testkit";
@@ -605,6 +609,271 @@ describe("Roster Bot rows, states, and Primary Bot peek", () => {
     const scout = botRow(view.container, "b1");
     expect(botStateText(scout)).toBe("Waiting on you: Shell command · printf hi > a.txt");
     expect(avatarElement(scout).className).toContain("bav--waiting");
+  });
+
+  it("shows the unified waiting summary on Group rows without mirroring it on the Bot row", () => {
+    const summon: SummonAttentionItem = {
+      summon: "s1",
+      message: "m1",
+      conversation: "g1",
+      conversation_kind: "group",
+      thread: "t1",
+      bot: "b1",
+      run: "r1",
+      kind: "decision",
+      reason: "Pick a rollout",
+      users: [],
+      tasks: [],
+      waiting_on: "u1",
+      created_at: "2026-01-01T09:00:00.000Z",
+      seq: "1",
+    };
+    const taskRequest: TaskRequestAttentionItem = {
+      task: "tk1",
+      board: "g1",
+      conversation_kind: "group",
+      board_name: "Launch",
+      thread: "t2",
+      title: "Sync files",
+      kind: "failed",
+      state: "in_progress",
+      reason: "Network down",
+      bot: "b1",
+      waiting_on: "u1",
+      created_at: "2026-01-01T09:00:00.000Z",
+      seq: "2",
+    };
+    const { view, setState } = mountRoster({
+      groups: [groupFixture()],
+      attentionSummons: [summon],
+      attentionTaskRequests: [taskRequest],
+    });
+    const groupRow = groupItem(view.container, "g1");
+    expect(groupRow.textContent).toContain("2 pending");
+    expect(groupRow.querySelector("[data-roster-dot]")?.getAttribute("data-roster-dot")).toBe(
+      "waiting",
+    );
+    const bot = botRow(view.container, "b1");
+    expect(botStateText(bot)).toBe("");
+    expect(bot.querySelector("[data-roster-dot]")).toBeNull();
+
+    flush(() =>
+      setState((draft) => {
+        draft.attentionTaskRequests = [];
+      }),
+    );
+    expect(groupRow.textContent).toContain("@you · Decision");
+    expect(groupRow.querySelector("[data-roster-dot]")?.getAttribute("data-roster-dot")).toBe(
+      "waiting",
+    );
+    expect(view.container.querySelector("[data-attention-inbox]")).toBeTruthy();
+    expect(view.container.querySelector("[data-attention-count]")?.textContent).toBe("1");
+  });
+
+  it("shows a Board waiting summary and keeps muted rows readable without a dot or inbox entry", () => {
+    const request: TaskRequestAttentionItem = {
+      task: "tk1",
+      board: "board1",
+      conversation_kind: "board",
+      board_name: "Launch Board",
+      thread: "t1",
+      title: "Sync files",
+      kind: "failed",
+      state: "in_progress",
+      reason: "Network down",
+      bot: "b1",
+      waiting_on: "u1",
+      created_at: "2026-01-01T09:00:00.000Z",
+      seq: "1",
+    };
+    const { view } = mountRoster({
+      boards: [boardOf({ board: "board1", name: "Launch Board" })],
+      attentionTaskRequests: [request],
+    });
+    const boardRow = view.container.querySelector<HTMLElement>('[data-board-row="board1"]');
+    if (!boardRow) throw new Error("no board row");
+    expect(boardRow.textContent).toContain("Failed");
+    expect(boardRow.querySelector("[data-roster-dot]")?.getAttribute("data-roster-dot")).toBe(
+      "danger",
+    );
+
+    cleanup();
+    document.body.replaceChildren();
+    const muted = mountRoster({
+      groups: [groupFixture()],
+      waitingRequests: 0,
+      attentionSummons: [
+        {
+          summon: "s1",
+          message: "m1",
+          conversation: "g1",
+          conversation_kind: "group",
+          thread: "t1",
+          bot: "b1",
+          run: "r1",
+          kind: "decision",
+          reason: "Pick",
+          users: [],
+          tasks: [],
+          waiting_on: "u1",
+          created_at: "2026-01-01T09:00:00.000Z",
+          seq: "1",
+        },
+      ],
+      notificationMuted: (scope) => scope.kind === "group" && scope.group === "g1",
+    });
+    const mutedRow = groupItem(muted.view.container, "g1");
+    expect(mutedRow.querySelector("button")?.classList.contains("is-muted")).toBe(true);
+    expect(mutedRow.textContent).toContain("@you · Decision");
+    expect(mutedRow.querySelector("[data-roster-muted]")).toBeTruthy();
+    expect(mutedRow.querySelector("[data-roster-dot]")).toBeNull();
+    expect(muted.view.container.querySelector("[data-attention-inbox]")).toBeNull();
+  });
+
+  it("lights a Bot row for a soft summon in its own private Chat only", () => {
+    const fake = createFakeSpace();
+    const space = fake.space;
+    const chatSummon: SummonAttentionItem = {
+      summon: "s-chat",
+      message: "m-chat",
+      conversation: "h1",
+      conversation_kind: "chat",
+      thread: null,
+      bot: "b1",
+      run: "r1",
+      kind: "decision",
+      reason: "Pick a rollout",
+      users: [],
+      tasks: [],
+      waiting_on: "u1",
+      created_at: "2026-01-01T09:00:00.000Z",
+      seq: "1",
+    };
+    const groupSummon: SummonAttentionItem = {
+      ...chatSummon,
+      summon: "s-group",
+      conversation: "g1",
+      conversation_kind: "group",
+      thread: "t1",
+      bot: "b2",
+    };
+    const { view } = mountRoster({
+      bots: [space.bot, space.otherBot],
+      chats: [space.chat, space.otherChat],
+      activeChat: space.chat,
+      groups: [groupFixture()],
+      attentionSummons: [chatSummon, groupSummon],
+    });
+    const scout = botRow(view.container, "b1");
+    expect(botStateText(scout)).toContain("Pick a rollout");
+    expect(avatarElement(scout).className).toContain("bav--waiting");
+    expect(avatarElement(scout).querySelector(":scope > span")).toBeTruthy();
+    const other = botRow(view.container, "b2");
+    expect(botStateText(other)).toBe("");
+    expect(avatarElement(other).querySelector(":scope > span")).toBeNull();
+  });
+
+  it("applies a Space mute to Bot, Group, and Board rows and hides the Inbox even for retryable failures", () => {
+    const fake = createFakeSpace();
+    const space = fake.space;
+    const board = boardOf({ board: "board1", name: "Launch Board" });
+    const outcome: BoardTaskOutcome = {
+      board: "board1",
+      board_name: "Launch Board",
+      task: "t-fail",
+      thread: "th1",
+      title: "Retry me",
+      state: "failed",
+      result_hint: "Connection interrupted",
+      files: [],
+      pages: [],
+      at: "2026-01-01T09:00:00.000Z",
+      seq: "10",
+    };
+    const { view } = mountRoster({
+      bots: [space.bot, space.otherBot],
+      chats: [space.chat, space.otherChat],
+      activeChat: space.chat,
+      groups: [groupFixture()],
+      boards: [board],
+      attentionSummons: [
+        {
+          summon: "s-chat",
+          message: "m-chat",
+          conversation: "h1",
+          conversation_kind: "chat",
+          thread: null,
+          bot: "b1",
+          run: "r1",
+          kind: "decision",
+          reason: "Pick a rollout",
+          users: [],
+          tasks: [],
+          waiting_on: "u1",
+          created_at: "2026-01-01T09:00:00.000Z",
+          seq: "1",
+        },
+        {
+          summon: "s-group",
+          message: "m-group",
+          conversation: "g1",
+          conversation_kind: "group",
+          thread: "t1",
+          bot: "b1",
+          run: "r2",
+          kind: "decision",
+          reason: "Pick",
+          users: [],
+          tasks: [],
+          waiting_on: "u1",
+          created_at: "2026-01-01T09:00:00.000Z",
+          seq: "2",
+        },
+      ],
+      attentionTaskRequests: [
+        {
+          task: "t-board",
+          board: "board1",
+          conversation_kind: "board",
+          board_name: "Launch Board",
+          thread: "th2",
+          title: "Board task",
+          kind: "failed",
+          state: "in_progress",
+          reason: "Network down",
+          bot: "b1",
+          waiting_on: "u1",
+          created_at: "2026-01-01T09:00:00.000Z",
+          seq: "3",
+        },
+      ],
+      attentionGroups: projectAttentionGroups({
+        entries: [],
+        summons: [],
+        taskRequests: [],
+        outcomes: [outcome],
+        boards: [board],
+        groups: [],
+        account: space.account as Account,
+      }),
+      notificationMuted: (scope) => scope.kind === "space",
+      waitingRequests: 0,
+    });
+
+    const bot = botRow(view.container, "b1");
+    expect(bot.classList.contains("is-muted")).toBe(true);
+    expect(avatarElement(bot).querySelector(":scope > span")).toBeNull();
+    expect(bot.querySelector('[role="img"][aria-label="Notifications muted"]')).toBeTruthy();
+    const groupRow = groupItem(view.container, "g1");
+    expect(groupRow.querySelector("button")?.classList.contains("is-muted")).toBe(true);
+    expect(groupRow.querySelector("[data-roster-dot]")).toBeNull();
+    expect(groupRow.querySelector('[role="img"][aria-label="Notifications muted"]')).toBeTruthy();
+    const boardRow = view.container.querySelector<HTMLElement>('[data-board-row="board1"]');
+    if (!boardRow) throw new Error("no board row");
+    expect(boardRow.classList.contains("is-muted")).toBe(true);
+    expect(boardRow.querySelector("[data-roster-dot]")).toBeNull();
+    expect(boardRow.querySelector('[role="img"][aria-label="Notifications muted"]')).toBeTruthy();
+    expect(view.container.querySelector("[data-attention-inbox]")).toBeNull();
   });
 
   it("gives the owner's Primary Bot working motion from the running tone, even while unread or drafting", () => {

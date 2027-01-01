@@ -14,7 +14,12 @@ import type {
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { botHomeIsLocal } from "@/shared/lib/computers";
-import { type GroupWaiting, WAITING_KIND_KEYS } from "@/shared/lib/domain";
+import {
+  type ConversationWaitingSummary,
+  type GroupWaiting,
+  waitingKindActionLabel,
+  waitingSummaryLabel,
+} from "@/shared/lib/domain";
 import { localizedFailureCopy } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import Avatar from "@/shared/ui/Avatar";
@@ -47,6 +52,8 @@ interface GroupRowProps {
   muted?: boolean;
   unread: boolean;
   waiting?: GroupWaiting | null;
+  // The unified waiting summary across hard waits, summons, and Task requests.
+  waitingSummary?: ConversationWaitingSummary | null;
   collapsed?: boolean;
   // A phone moves the row's time and status dot to the trailing column.
   mobile?: boolean;
@@ -72,9 +79,17 @@ export interface GroupRowTriggers {
 
 export function GroupRow(props: GroupRowProps) {
   const statusState = (): "waiting" | "working" | null =>
-    props.waiting ? "waiting" : props.status === "working" ? "working" : null;
-  const dotKind = (): "waiting" | "unread" | null =>
-    statusState() === "waiting" ? "waiting" : props.unread ? "unread" : null;
+    (props.waitingSummary?.count ?? 0) > 0 || props.waiting
+      ? "waiting"
+      : props.status === "working"
+        ? "working"
+        : null;
+  const dotKind = (): "waiting" | "danger" | "unread" | null => {
+    if (props.muted) return null;
+    if (props.waitingSummary?.tone === "bad") return "danger";
+    if (statusState() === "waiting") return "waiting";
+    return props.unread ? "unread" : null;
+  };
   const userName = (id: string) =>
     props.users.find((known) => known.id === id)?.display_name ?? t("group.member");
   const authorName = (author: Author) =>
@@ -84,10 +99,11 @@ export function GroupRow(props: GroupRowProps) {
   const stateLabel = () => {
     const current = statusState();
     if (current === "waiting") {
+      if (props.waitingSummary) return waitingSummaryLabel(props.waitingSummary);
       const waiting = props.waiting;
       if (!waiting) return "";
       return waiting.count === 1
-        ? t(WAITING_KIND_KEYS[waiting.primaryKind])
+        ? waitingKindActionLabel(waiting.primaryKind)
         : t("group.waiting.many", { count: waiting.count });
     }
     if (current === "working") {
@@ -192,7 +208,12 @@ export function GroupRow(props: GroupRowProps) {
           <span class="roster__top">
             <span class="roster__name">{props.group.name}</span>
             <Show when={props.muted}>
-              <span class="roster__muted-icon" role="img" aria-label={t("roster.mutedLabel")}>
+              <span
+                class="roster__muted-icon"
+                data-roster-muted="true"
+                role="img"
+                aria-label={t("roster.mutedLabel")}
+              >
                 <Icon name="bell-off" size="xs" />
               </span>
             </Show>
@@ -245,7 +266,12 @@ export function GroupRow(props: GroupRowProps) {
               </Show>
             }
           >
-            <span class="roster__state roster__state--waiting" data-roster-state="waiting">
+            <span
+              class={`roster__state roster__state--waiting${
+                props.waitingSummary?.tone === "bad" ? " roster__state--danger" : ""
+              }`}
+              data-roster-state="waiting"
+            >
               {stateLabel()}
             </span>
           </Show>

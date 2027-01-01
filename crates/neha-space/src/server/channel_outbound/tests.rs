@@ -2016,6 +2016,202 @@ fn a_terminal_result_text_names_the_outcome_and_reason() {
 }
 
 #[test]
+fn completed_board_tasks_stay_silent_on_external_channels_while_failures_still_notify() {
+    assert_eq!(terminal_outcome(TaskState::Completed), None);
+    assert_eq!(terminal_outcome(TaskState::Canceled), None);
+    assert_eq!(terminal_outcome(TaskState::Blocked), None);
+    assert_eq!(
+        terminal_outcome(TaskState::Failed),
+        Some(TerminalOutcome::Failed)
+    );
+}
+
+#[tokio::test]
+async fn enqueue_terminal_notifies_on_failure_and_stays_silent_on_completion() {
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha_record_sql::store::AppendRequest;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = crate::home::Home::open(directory.path()).unwrap();
+    let running = crate::space::start::start_with_clock(
+        home,
+        0,
+        std::sync::Arc::new(neha_record::clock::ManualClock::default()),
+    )
+    .await
+    .unwrap();
+    let server = crate::server::test_support::server_for_test(&running);
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let board = Id::new();
+    let root = Id::new();
+    let completed_task = Id::new();
+    let failed_task = Id::new();
+    let connection = crate::server::test_support::seed_channel_connection_for_test(
+        &running,
+        owner,
+        "telegram",
+        Some(bot),
+        "https://api.telegram.org".to_owned(),
+        "998877",
+        "tg-token",
+    )
+    .await;
+    let task_drafts = |task: Id| {
+        let run = Id::new();
+        [
+            EventDraft::new(
+                EventKind::TaskCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "task": task,
+                    "group": board,
+                    "root_message": root,
+                    "title": "Ship v1",
+                    "owner": owner,
+                    "state": "ready",
+                    "tags": [],
+                    "needs": [],
+                }),
+            )
+            .at_version(2),
+            EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::User(owner),
+                serde_json::json!({
+                    "task": task,
+                    "state": "claimed",
+                    "run": run,
+                    "bot": bot,
+                    "by": owner,
+                }),
+            ),
+        ]
+    };
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/ws",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::BoardCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "board": board,
+                "owner": owner,
+                "name": "Roadmap",
+                "standalone": true,
+                "claimants": [bot],
+                "tags": [],
+            }),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "message": root,
+                "chat": board,
+                "text": "Ship v1",
+                "mentions": [],
+                "all_bots": false,
+            }),
+        ),
+    ];
+    drafts.extend(task_drafts(completed_task));
+    drafts.extend(task_drafts(failed_task));
+    drafts.push(EventDraft::new(
+        EventKind::TaskStateChanged,
+        Author::User(owner),
+        serde_json::json!({
+            "task": completed_task,
+            "state": "completed",
+            "by": owner,
+        }),
+    ));
+    drafts.push(EventDraft::new(
+        EventKind::TaskStateChanged,
+        Author::User(owner),
+        serde_json::json!({
+            "task": failed_task,
+            "state": "failed",
+            "by": owner,
+            "reason": "tests failed",
+        }),
+    ));
+    let appended = server
+        .plane
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "channel-terminal-state-events".to_owned(),
+            drafts,
+        ))
+        .await
+        .expect("the Task state transitions are recorded");
+    let state_event = |task: Id, state: &str| {
+        appended
+            .events
+            .iter()
+            .find(|event| {
+                event.kind == EventKind::TaskStateChanged
+                    && event.data.get("task") == Some(&serde_json::json!(task))
+                    && event.data.get("state") == Some(&serde_json::json!(state))
+            })
+            .expect("the Task state transition is recorded")
+    };
+
+    let mut batch = TerminalBatch::default();
+    enqueue_terminal(server, state_event(completed_task, "completed"), &mut batch).await;
+    assert!(
+        batch.drain_all().is_empty(),
+        "a Completed Task stays silent on external channels"
+    );
+
+    enqueue_terminal(server, state_event(failed_task, "failed"), &mut batch).await;
+    let drained = batch.drain_all();
+    assert_eq!(drained.len(), 1, "the Failed Task reaches its connection");
+    let (connection_id, entries) = &drained[0];
+    assert_eq!(*connection_id, connection);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].board, board);
+    assert_eq!(entries[0].board_name, "Roadmap");
+    assert_eq!(entries[0].task, failed_task);
+    assert_eq!(entries[0].outcome, TerminalOutcome::Failed);
+    assert_eq!(entries[0].reason.as_deref(), Some("tests failed"));
+
+    running.shutdown().await;
+}
+
+#[test]
 fn the_terminal_assist_input_carries_only_redacted_task_fields() {
     let entries = vec![
         TerminalEntry {

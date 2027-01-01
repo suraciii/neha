@@ -479,6 +479,8 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
             ? EMPTY_ATTENTION_GROUPS
             : projectAttentionGroups({
                 entries: runtime.attentionEntries(),
+                summons: deps.chat.attentionSummons,
+                taskRequests: deps.chat.attentionTaskRequests,
                 outcomes: deps.chat.recentOutcomes,
                 boards: deps.boards(),
                 groups: deps.chat.groups,

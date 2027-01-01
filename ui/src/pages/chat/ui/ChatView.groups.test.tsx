@@ -1313,7 +1313,7 @@ describe("ChatView waiting jump capsule", () => {
         attentionEntries: [approvalEntry(approval, testGroup())],
         onDecide,
       });
-      const jump = await waitFor(() => screen.getByRole("button", { name: "Approval needed" }));
+      const jump = await waitFor(() => screen.getByRole("button", { name: "1 more pending" }));
       flush(() => fireEvent.click(jump));
       await waitFor(() => expect(screen.container.querySelector(".thread-view")).toBeTruthy());
       await waitFor(() =>
@@ -1382,7 +1382,7 @@ describe("ChatView waiting jump capsule", () => {
       await waitFor(() =>
         expect(screen.getByRole("button", { name: /Open Thread: Kickoff notes/ })).toBeTruthy(),
       );
-      const jump = await waitFor(() => screen.getByRole("button", { name: "Approval needed" }));
+      const jump = await waitFor(() => screen.getByRole("button", { name: "1 more pending" }));
       flush(() => fireEvent.click(jump));
       await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeTruthy());
       await waitFor(() =>
@@ -1413,7 +1413,7 @@ describe("ChatView waiting jump capsule", () => {
       await waitFor(() =>
         expect(screen.container.querySelector('[data-wait-card="a2"]')).toBeTruthy(),
       );
-      const jump = await waitFor(() => screen.getByRole("button", { name: "2 waiting for you" }));
+      const jump = await waitFor(() => screen.getByRole("button", { name: "2 pending" }));
       flush(() => fireEvent.click(jump));
       await waitFor(() =>
         expect(document.activeElement?.getAttribute("data-wait-card")).toBe("a1"),
@@ -1462,7 +1462,7 @@ describe("ChatView waiting jump capsule", () => {
       screen.container.querySelectorAll("[data-offscreen-wait], [data-offscreen-unread-threads]"),
     ).toHaveLength(1);
     expect(screen.container.querySelector('[data-offscreen-wait="true"]')?.textContent).toContain(
-      "Approval needed",
+      "1 more pending",
     );
     const card = screen.container.querySelector<HTMLElement>('[data-wait-card="a1"]')!;
     const observer = TestIntersectionObserver.all.find((known) => known.elements.has(card));

@@ -603,7 +603,7 @@ describe("App Groups", () => {
     expect(history.state?.chat).toBe("g1");
   });
 
-  it("opens the Group approval the Bot's roster row is waiting on", async () => {
+  it("opens the Group approval from its Group row without mirroring the Bot row", async () => {
     space.groups = [{ ...groupFixture(), status: "waiting" }];
     space.chats = [space.chat, space.otherChat];
     space.primaryBot = space.bot.id;
@@ -627,11 +627,13 @@ describe("App Groups", () => {
       call: "call1",
       arguments: { path: "notes.txt" },
     });
-    await waitFor(() =>
-      expect(rosterRow(view, space.bot.name).textContent).toContain("Waiting on you"),
-    );
-    // The preview is still the private conversation. Opening it must not
-    // follow the Group's waiting request or clear the mark on the Bot row.
+    await waitFor(() => expect(rosterRow(view, "Launch").textContent).toContain("Approval needed"));
+    // A Group request lights only its Group row; the 1:1 Bot row keeps its
+    // private preview and never mirrors the Group's wait.
+    const botState = () =>
+      rosterRow(view, space.bot.name).querySelector("[data-roster-state]")?.textContent ?? "";
+    expect(botState()).toBe("");
+    expect(rosterRow(view, space.bot.name).querySelector("[data-roster-dot]")).toBeNull();
     flush(() => fireEvent.click(rosterRow(view, space.otherBot.name)));
     await waitFor(() => expect(view.getByRole("heading", { name: "Quill" })).toBeTruthy());
     flush(() => rosterRow(view, space.bot.name).focus());
@@ -640,8 +642,9 @@ describe("App Groups", () => {
     );
     flush(() => fireEvent.click(preview));
     await waitFor(() => expect(view.getByRole("heading", { name: "Scout" })).toBeTruthy());
-    expect(rosterRow(view, space.bot.name).textContent).toContain("Waiting on you");
-    flush(() => fireEvent.click(rosterRow(view, space.bot.name)));
+    expect(botState()).toBe("");
+    expect(rosterRow(view, space.bot.name).querySelector("[data-roster-dot]")).toBeNull();
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
     await waitFor(() =>
       expect(view.getByRole("button", { name: "Open members of Launch" })).toBeTruthy(),
     );

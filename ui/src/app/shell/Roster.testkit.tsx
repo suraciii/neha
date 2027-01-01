@@ -23,6 +23,8 @@ import type {
   Preview,
   Provider,
   RelevantPreview,
+  SummonAttentionItem,
+  TaskRequestAttentionItem,
   User,
 } from "@/shared/api";
 import type { AttentionGroups } from "@/shared/lib/domain";
@@ -81,6 +83,9 @@ export interface FlatRosterProps {
   attention: AttentionEntry[];
   // The authoritative attention_list waiting count, when the caller has it.
   waitingRequests?: number;
+  // Soft summons and blocked/failed Task requests the Space named for the User.
+  attentionSummons?: SummonAttentionItem[];
+  attentionTaskRequests?: TaskRequestAttentionItem[];
   // Local Computers the Space says need an update or have one available.
   // Only UpdateRequired can add the inbox entry on its own; UpdateAvailable
   // stays quiet until the sheet is open.
@@ -266,6 +271,12 @@ export function rosterPorts(props: FlatRosterProps): RosterPorts {
       mentionUnread: () => props.mentionUnread,
       relevantPreviews: () => props.relevantPreviews,
       attention: () => props.attention,
+      attentionSummons:
+        props.attentionSummons === undefined ? undefined : () => props.attentionSummons ?? [],
+      attentionTaskRequests:
+        props.attentionTaskRequests === undefined
+          ? undefined
+          : () => props.attentionTaskRequests ?? [],
       waitingRequests: () => props.waitingRequests,
       computerUpdates: () => props.computerUpdates,
       attentionGroups: () => props.attentionGroups,

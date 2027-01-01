@@ -28,6 +28,29 @@ describe("GroupMentionText", () => {
     expect(view.container.textContent).toBe(text);
     expect(chipTexts(view.container)).toEqual(["@Ada"]);
   });
+
+  it("renders a verified human mention as a neutral chip and keeps @all literal", () => {
+    const text = "Hi @Ada, ask @Scout and @all";
+    const view = render(() => (
+      <GroupMentionText text={text} bots={[{ name: "Scout" }]} users={[{ name: "Ada" }]} />
+    ));
+
+    expect(view.container.textContent).toBe(text);
+    expect(chipTexts(view.container)).toEqual(["@Ada", "@Scout"]);
+    expect(view.container.querySelectorAll('[data-mention-kind="user"]')).toHaveLength(1);
+    expect(view.container.querySelector('[data-mention-kind="user"]')?.textContent).toBe("@Ada");
+    expect(view.container.querySelector('[data-mention-kind="all"]')).toBeNull();
+  });
+
+  it("chips a verified human mention beside Chinese text and full-width punctuation", () => {
+    const text = "请@张三看一下（@szf）";
+    const view = render(() => (
+      <GroupMentionText text={text} bots={[]} users={[{ name: "张三" }, { name: "szf" }]} />
+    ));
+
+    expect(view.container.textContent).toBe(text);
+    expect(chipTexts(view.container)).toEqual(["@张三", "@szf"]);
+  });
 });
 
 describe("hasMentionToken", () => {

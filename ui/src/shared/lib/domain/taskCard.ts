@@ -42,6 +42,9 @@ export interface TaskOpenOptions {
     id: string;
     kind: "approval" | "credential" | "question" | "control";
   };
+  // A Thread Message to reveal inside the opened Task card, for a soft summon
+  // or Search deep link that names the exact Message.
+  focusMessage?: string | null;
 }
 
 export function taskTargetFor(task: TaskView, boards: readonly BoardView[]): TaskTarget {
