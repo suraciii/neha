@@ -43,6 +43,7 @@ import {
   type TaskOpenOrigin,
   type TaskPermissions,
   taskBotOwner,
+  taskDisplayTitle,
   taskFilterActive,
   taskFilterCount,
   taskMatchesFilter,
@@ -311,9 +312,8 @@ export default function BoardView(props: BoardViewProps) {
   // Thread keeps a neutral title instead of exposing the internal Task ID.
   const mergedTitles = () => ({ ...archivedTitles(), ...titles() });
   function boardTaskTitle(task: TaskView): string {
-    const list = mergedTitles();
-    const preview = list[task.root_message] ?? list[task.thread];
-    return preview !== undefined && preview.trim() !== "" ? preview : t("boards.task.untitled");
+    const viewerIsAdmin = props.account.role === "owner" || props.account.role === "admin";
+    return taskDisplayTitle(task, mergedTitles(), t("boards.task.untitled"), viewerIsAdmin);
   }
 
   function commitBoardSnapshot(): void {

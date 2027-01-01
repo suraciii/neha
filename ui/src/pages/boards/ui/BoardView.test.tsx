@@ -9,7 +9,7 @@ import type {
   ThreadSummary,
   User,
 } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import type { BoardFocusRequest, TaskOpenOptions } from "@/shared/lib/domain";
 import { element, useView } from "@/test/view";
 import BoardView from "./BoardView";
@@ -209,6 +209,22 @@ describe("BoardView Task card filter scope", () => {
     expect(filterToggle.getAttribute("aria-pressed")).toBe("true");
     expect(filterToggle.textContent).toContain("1");
     expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1);
+  });
+});
+
+describe("BoardView failure preview titles", () => {
+  it("localizes a failure Thread preview as the Task title and keeps ordinary previews", async () => {
+    flush(() => setLocale("zh-CN"));
+    const raw = "I could not answer: the Provider cut the reply at its output limit";
+    const { view } = renderBoard(false, reader, {
+      tasks: [taskFixture("t1", "m1", []), taskFixture("t2", "m2", [])],
+      threads: [threadFixture("m1", raw), threadFixture("m2", "Design work")],
+    });
+    await waitFor(() => expect(view.getByText(t("chat.failure.truncated"))).toBeTruthy());
+    expect(view.getByText("Design work")).toBeTruthy();
+    const text = view.container.textContent ?? "";
+    expect(text).toContain(t("chat.failure.truncated"));
+    expect(text).not.toContain("Provider cut");
   });
 });
 

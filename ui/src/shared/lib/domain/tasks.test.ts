@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Bot, Group, TaskState, TaskView } from "@/shared/api";
+import { setLocale, t } from "@/shared/i18n";
 import {
   boardTaskLane,
   boardTaskPriority,
@@ -14,6 +15,7 @@ import {
   planPlainGroupReady,
   resolveTaskLiveInfo,
   sortBoardTasks,
+  taskDisplayTitle,
   taskExecutor,
   taskFilterActive,
   taskFilterCount,
@@ -43,6 +45,25 @@ function task(task: string, state: TaskState, overrides: Partial<TaskView> = {})
     ...overrides,
   };
 }
+
+describe("taskDisplayTitle", () => {
+  it("uses the Owner/Admin quota wording for a failure preview", () => {
+    setLocale("zh-CN");
+    try {
+      const raw =
+        "I could not answer: your monthly Space Model spending limit is reached ($1.00 / $2.00, resets 2026-12-01); ask a Space Admin to adjust your limit or switch a private Bot to a Personal Model";
+      const known = task("t1", "ready");
+      expect(taskDisplayTitle(known, { "m-t1": raw }, "")).toBe(
+        t("chat.failure.quota.member_limit"),
+      );
+      expect(taskDisplayTitle(known, { "m-t1": raw }, "", true)).toBe(
+        t("chat.failure.quota.member_limit_admin"),
+      );
+    } finally {
+      setLocale("en-US");
+    }
+  });
+});
 
 describe("a Board Task's lane", () => {
   it("maps every lifecycle state to one reading lane", () => {

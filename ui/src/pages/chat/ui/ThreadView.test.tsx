@@ -1440,6 +1440,30 @@ describe("ThreadView message bubble menu", () => {
     expect(articleEvent.defaultPrevented).toBe(false);
     expect(document.querySelector("[data-message-menu]")).toBeNull();
   });
+
+  it("does not persist a failure sentence as an explicit Task title when tracking a Thread", async () => {
+    const failureRoot: Message = {
+      ...root,
+      text: "I could not answer: the Provider cut the reply at its output limit",
+    };
+    const view = threadView({ messages: [failureRoot, reply] });
+    const rootBubble = await waitFor(() => view.getByText(failureRoot.text));
+    rightClick(rootBubble);
+    await waitFor(() => expect(document.querySelector('[data-message-menu="t1"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[data-message-menu-action="promote"]')!,
+      ),
+    );
+    await waitFor(() =>
+      expect(view.command).toHaveBeenCalledWith(
+        "task_promote",
+        expect.objectContaining({ message: "t1", state: "in_progress" }),
+      ),
+    );
+    const promote = view.command.mock.calls.find(([name]) => name === "task_promote");
+    expect(promote?.[1]).not.toHaveProperty("title");
+  });
 });
 
 describe("ThreadView active Run attribution via GroupRunSummary.thread_id", () => {
@@ -2704,6 +2728,98 @@ describe("ThreadView phone layout", () => {
     expect(identity.getAttribute("aria-expanded")).toBe("true");
     expect(source.querySelector("[data-thread-root-extra]")?.textContent).toContain(
       "Full root body",
+    );
+  });
+
+  it("localizes a failure preview in the phone origin bar and the desktop Thread title", async () => {
+    flush(() => setLocale("zh-CN"));
+    const failureRoot: Message = {
+      ...root,
+      text: "I could not answer: the Provider cut the reply at its output limit",
+    };
+    const phone = threadView({ mobile: true, messages: [failureRoot, reply], summaries: [] });
+    const bar = await waitFor(() => originBar(phone.container));
+    expect(bar.textContent).toContain(t("chat.failure.truncated"));
+    expect(bar.textContent).not.toContain("Provider cut");
+    expect(bar.textContent).not.toContain("I could not answer");
+    phone.unmount();
+
+    const failureSummary = summary("t1");
+    failureSummary.thread.preview = "The Model returned an empty reply.";
+    const desktop = threadView({ messages: [root, reply], summaries: [failureSummary] });
+    await waitFor(() =>
+      expect(desktop.container.querySelector("h2")?.textContent).toBe(
+        t("chat.failure.empty_reply"),
+      ),
+    );
+    expect(desktop.container.textContent).not.toContain("The Model returned an empty reply.");
+    desktop.unmount();
+
+    const fallback = threadView({ messages: [failureRoot, reply], summaries: [] });
+    await waitFor(() =>
+      expect(fallback.container.querySelector("h2")?.textContent).toContain(
+        t("chat.failure.truncated"),
+      ),
+    );
+    expect(fallback.container.querySelector("h2")?.textContent).not.toContain("Provider cut");
+    fallback.unmount();
+
+    const budgetRaw =
+      "I stopped this run at its next safe point because it reached its wall-clock limit: 3731.533s elapsed (limit: 3600s).";
+    const budgetFallback = threadView({
+      messages: [{ ...root, text: budgetRaw }, reply],
+      summaries: [],
+    });
+    await waitFor(() =>
+      expect(budgetFallback.container.querySelector("h2")?.textContent).toContain("1 小时"),
+    );
+    expect(budgetFallback.container.querySelector("h2")?.textContent).not.toContain("wall-clock");
+    expect(budgetFallback.container.querySelector("h2")?.textContent).not.toContain(
+      "I could not answer",
+    );
+    budgetFallback.unmount();
+
+    const quotaRaw =
+      "I could not answer: your monthly Space Model spending limit is reached ($1.00 / $2.00, resets 2026-12-01); ask a Space Admin to adjust your limit or switch a private Bot to a Personal Model";
+    const quotaFallback = threadView({
+      messages: [{ ...root, text: quotaRaw }, reply],
+      summaries: [],
+      account: { ...account, role: "owner", is_admin: true },
+    });
+    await waitFor(() =>
+      expect(quotaFallback.container.querySelector("h2")?.textContent).toContain("消费限额"),
+    );
+    expect(quotaFallback.container.querySelector("h2")?.textContent).not.toContain("Space Admin");
+    quotaFallback.unmount();
+
+    const quotaSummary = summary("t1");
+    quotaSummary.thread.preview = quotaRaw;
+    const owner = threadView({
+      messages: [root, reply],
+      summaries: [quotaSummary],
+      account: { ...account, role: "owner", is_admin: true },
+    });
+    await waitFor(() =>
+      expect(owner.container.querySelector("h2")?.textContent).toBe(
+        t("chat.failure.quota.member_limit_admin"),
+      ),
+    );
+    owner.unmount();
+    const member = threadView({
+      messages: [root, reply],
+      summaries: [quotaSummary],
+      account: { ...account, role: "member", is_admin: false },
+    });
+    await waitFor(() =>
+      expect(member.container.querySelector("h2")?.textContent).toBe(
+        t("chat.failure.quota.member_limit"),
+      ),
+    );
+    member.unmount();
+
+    const normal = threadView({ messages: [root, reply] });
+    await waitFor(() =>
+      expect(normal.container.querySelector("h2")?.textContent).toBe("Research this"),
     );
   });
 

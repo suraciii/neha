@@ -1,5 +1,8 @@
 import type { Bot, Group, Message, TaskState, TaskView, ThreadSummary } from "@/shared/api";
-import type { Locale, MessageKey } from "@/shared/i18n";
+import { type Locale, locale, type MessageKey, t } from "@/shared/i18n";
+// The errors barrel also exports HTTP-backed helpers; the companion entries
+// import this domain module, so reach the pure failure-copy module directly.
+import { localizedFailureCopy } from "@/shared/lib/errors/runFailure";
 
 export const TASK_STATES: TaskState[] = [
   "draft",
@@ -354,15 +357,22 @@ export function taskDisplayTitle(
   task: Pick<TaskView, "title" | "root_message" | "thread">,
   titles: Record<string, string> = {},
   fallback = "",
+  viewerIsAdmin = false,
 ): string {
   const explicit = task.title?.trim();
   if (explicit) return explicit;
   const preview = titles[task.root_message]?.trim() || titles[task.thread]?.trim();
-  return preview || fallback;
+  if (!preview) return fallback;
+  const copy = localizedFailureCopy(preview, undefined, locale(), viewerIsAdmin);
+  return copy === null ? preview : t(copy.key, copy.params);
 }
 
-export function taskTitle(task: TaskView, titles: Record<string, string> = {}): string {
-  return taskDisplayTitle(task, titles, task.task);
+export function taskTitle(
+  task: TaskView,
+  titles: Record<string, string> = {},
+  viewerIsAdmin = false,
+): string {
+  return taskDisplayTitle(task, titles, task.task, viewerIsAdmin);
 }
 
 export function taskTags(input: string): string[] {

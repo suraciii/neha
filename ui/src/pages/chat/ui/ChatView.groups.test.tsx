@@ -14,7 +14,7 @@ import type {
   ThreadSummary,
   User,
 } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import { stubMatchMedia } from "@/test/browserEnv";
 import { mockScrollIntoView } from "@/test/readingLayout";
 import { requestGroupView } from "../model/groupView";
@@ -1474,6 +1474,128 @@ describe("ChatView waiting jump capsule", () => {
     expect(
       screen.container.querySelectorAll("[data-offscreen-wait], [data-offscreen-unread-threads]"),
     ).toHaveLength(1);
+  });
+
+  it("localizes an off-screen unread Thread preview that is a failure sentence", async () => {
+    const raw = "I could not answer: the Provider cut the reply at its output limit";
+    const unread = (preview: string) => ({
+      "t-unread": {
+        thread: "t-unread",
+        root_preview: preview,
+        reply_count: 1,
+        read_seq: "1",
+        latest_seq: "2",
+        latest_at: "2026-01-01T00:05:00.000Z",
+        latest_author: { kind: "bot" as const, id: "b1" },
+        latest_preview: "Reply",
+        latest_file: false,
+        latest_card: false,
+        has_mention: false,
+      },
+    });
+    flush(() => setLocale("zh-CN"));
+    try {
+      const failed = view({
+        mobile: true,
+        conversationId: "g1",
+        group: testGroup(),
+        messages: [],
+        commands: threadCommands(),
+        unreadThreads: unread(raw),
+      });
+      const bar = await waitFor(() => {
+        const found = failed.container.querySelector<HTMLElement>(
+          '[data-offscreen-unread-threads="true"]',
+        );
+        if (!found) throw new Error("no off-screen unread bar");
+        return found;
+      });
+      expect(bar.textContent).toContain(t("chat.failure.truncated"));
+      expect(bar.textContent).not.toContain("Provider cut");
+      failed.unmount();
+
+      const normal = view({
+        mobile: true,
+        conversationId: "g1",
+        group: testGroup(),
+        messages: [],
+        commands: threadCommands(),
+        unreadThreads: unread("Normal topic"),
+      });
+      const normalBar = await waitFor(() => {
+        const found = normal.container.querySelector<HTMLElement>(
+          '[data-offscreen-unread-threads="true"]',
+        );
+        if (!found) throw new Error("no off-screen unread bar");
+        return found;
+      });
+      expect(normalBar.textContent).toContain("Normal topic");
+    } finally {
+      flush(() => setLocale("en-US"));
+    }
+  });
+
+  it("uses the Owner/Admin quota copy in an off-screen unread Thread preview", async () => {
+    const raw =
+      "I could not answer: your monthly Space Model spending limit is reached ($1.00 / $2.00, resets 2026-12-01); ask a Space Admin to adjust your limit or switch a private Bot to a Personal Model";
+    const unread = {
+      "t-unread": {
+        thread: "t-unread",
+        root_preview: raw,
+        reply_count: 1,
+        read_seq: "1",
+        latest_seq: "2",
+        latest_at: "2026-01-01T00:05:00.000Z",
+        latest_author: { kind: "bot" as const, id: "b1" },
+        latest_preview: "Reply",
+        latest_file: false,
+        latest_card: false,
+        has_mention: false,
+      },
+    };
+    flush(() => setLocale("zh-CN"));
+    try {
+      const owner = view({
+        mobile: true,
+        conversationId: "g1",
+        group: testGroup(),
+        account: { ...account, role: "owner", is_admin: true },
+        messages: [],
+        commands: threadCommands(),
+        unreadThreads: unread,
+      });
+      const ownerBar = await waitFor(() => {
+        const found = owner.container.querySelector<HTMLElement>(
+          '[data-offscreen-unread-threads="true"]',
+        );
+        if (!found) throw new Error("no off-screen unread bar");
+        return found;
+      });
+      expect(ownerBar.textContent).toContain(t("chat.failure.quota.member_limit_admin"));
+      expect(ownerBar.textContent).not.toContain("联系 Space 管理员");
+      owner.unmount();
+
+      const member = view({
+        mobile: true,
+        conversationId: "g1",
+        group: testGroup(),
+        account: { ...account, role: "member", is_admin: false },
+        messages: [],
+        commands: threadCommands(),
+        unreadThreads: unread,
+      });
+      const memberBar = await waitFor(() => {
+        const found = member.container.querySelector<HTMLElement>(
+          '[data-offscreen-unread-threads="true"]',
+        );
+        if (!found) throw new Error("no off-screen unread bar");
+        return found;
+      });
+      expect(memberBar.textContent).toContain(t("chat.failure.quota.member_limit"));
+      member.unmount();
+    } finally {
+      flush(() => setLocale("en-US"));
+    }
   });
 
   it("opens a Group approval's source Thread from its card and focuses the card there", async () => {

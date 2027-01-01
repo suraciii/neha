@@ -454,7 +454,7 @@ describe("App run activity", () => {
     expect(texts).toEqual(["please work", "partial answer"]);
     await waitFor(() =>
       expect(element(view, ".activity__reason").textContent).toContain(
-        "回复达到当前模型的单次输出上限，以上为已生成的部分内容；你可以发送「继续」接着生成，或分批处理。",
+        "内容较长，先发到这里；点「接着写」补完后面的内容。",
       ),
     );
     expect(element(view, ".activity__reason").textContent).not.toContain("I could not answer");

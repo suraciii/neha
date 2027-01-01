@@ -6,7 +6,7 @@
 
 import { type Accessor, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { Bot, Computer, Message, TaskView, ThreadSummary } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { locale, t } from "@/shared/i18n";
 import {
   type BackgroundProcessItem,
   buildCodingDirectory,
@@ -16,6 +16,7 @@ import {
   type CodingMessageHit,
   type CodingScope,
 } from "@/shared/lib/computers";
+import { localizedFailureCopy } from "@/shared/lib/errors";
 
 const PREVIEW_CHARS = 24;
 
@@ -65,6 +66,11 @@ export function codingDirectoryOptions(input: CodingContextInput): CodingDirecto
     if (task.thread) byTaskThread.set(task.thread, title);
     if (task.root_message) byTaskThread.set(task.root_message, title);
   }
+  const localizedPreview = (text: string | null | undefined) => {
+    const raw = text ?? "";
+    const copy = localizedFailureCopy(raw, undefined, locale());
+    return shortVisiblePreview(copy === null ? raw : t(copy.key, copy.params));
+  };
   return {
     chat: input.chat,
     group: input.group,
@@ -77,11 +83,11 @@ export function codingDirectoryOptions(input: CodingContextInput): CodingDirecto
       const fromTask = byTaskThread.get(threadId);
       if (fromTask !== undefined) return fromTask;
       const summary = byThread.get(threadId);
-      const fromSummary = shortVisiblePreview(summary?.thread.preview);
+      const fromSummary = localizedPreview(summary?.thread.preview);
       if (fromSummary !== null) return fromSummary;
-      return shortVisiblePreview(byMessage.get(threadId)?.text);
+      return localizedPreview(byMessage.get(threadId)?.text);
     },
-    messagePreview: (messageId) => shortVisiblePreview(byMessage.get(messageId)?.text),
+    messagePreview: (messageId) => localizedPreview(byMessage.get(messageId)?.text),
     threadOrder: summaries.map((summary) => summary.thread.id),
   };
 }

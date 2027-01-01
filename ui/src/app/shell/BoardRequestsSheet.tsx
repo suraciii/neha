@@ -27,7 +27,7 @@ import {
   saveSpaceFileAsInDesktop,
   spacePageBridge,
 } from "@/shared/desktop";
-import { t } from "@/shared/i18n";
+import { locale, t } from "@/shared/i18n";
 import {
   approvalNoticeKind,
   isAudienceApproval,
@@ -47,7 +47,7 @@ import {
   isSoloOwnerContainer,
   projectAttentionGroups,
 } from "@/shared/lib/domain";
-import { messageFor } from "@/shared/lib/errors";
+import { localizedFailureCopy, messageFor } from "@/shared/lib/errors";
 import { escapeControls } from "@/shared/lib/format";
 import { type CredentialSubmission, submitCredentialAnswer } from "@/shared/lib/vault";
 import Button from "@/shared/ui/Button";
@@ -145,6 +145,15 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
   let computersRequested = false;
   let disposed = false;
   const timers = new Set<number>();
+  const localizedPreview = (raw: string) => {
+    const copy = localizedFailureCopy(
+      raw,
+      undefined,
+      locale(),
+      props.account.role === "owner" || props.account.role === "admin",
+    );
+    return copy === null ? raw : t(copy.key, copy.params);
+  };
 
   // The Sheet can open over a Chat, whose own page has not read the Computer
   // list yet. Read it once so machine names, the first-use answer, and takeover
@@ -556,7 +565,12 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
       await props.commands.command("task_reopen", { task: outcome.task });
       // Reopening only requeues the Task; the outcome leaves this list after
       // the Space reads again and the Task finishes in its own Thread.
-      settle(key, outcome.title ?? outcome.board_name, t("attention.retry.queued"), "retryable");
+      settle(
+        key,
+        outcome.title == null ? outcome.board_name : localizedPreview(outcome.title),
+        t("attention.retry.queued"),
+        "retryable",
+      );
       props.onChanged();
     } catch (reason) {
       // Keep the row and say why, then reread authority without resending.
@@ -1119,7 +1133,9 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                           <div class="board-requests-sheet__item-copy">
                             <span class="board-requests-sheet__board">{source().label}</span>
                             <strong class="board-requests-sheet__title">
-                              {outcome.title ?? outcome.board_name}
+                              {outcome.title == null
+                                ? outcome.board_name
+                                : localizedPreview(outcome.title)}
                             </strong>
                           </div>
                           <span class="board-requests-sheet__status board-requests-sheet__status--failed">
@@ -1129,7 +1145,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                         <Show when={outcome.result_hint}>
                           {(hint) => (
                             <p class="board-requests-sheet__summary board-requests-sheet__summary--failed">
-                              {hint()}
+                              {localizedPreview(hint())}
                             </p>
                           )}
                         </Show>
@@ -1202,7 +1218,9 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                           <div class="board-requests-sheet__item-copy">
                             <span class="board-requests-sheet__board">{source().label}</span>
                             <strong class="board-requests-sheet__title">
-                              {outcome.title ?? outcome.board_name}
+                              {outcome.title == null
+                                ? outcome.board_name
+                                : localizedPreview(outcome.title)}
                             </strong>
                           </div>
                           <span class="board-requests-sheet__status board-requests-sheet__status--failed">
@@ -1212,7 +1230,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                         <Show when={outcome.result_hint}>
                           {(hint) => (
                             <p class="board-requests-sheet__summary board-requests-sheet__summary--failed">
-                              {hint()}
+                              {localizedPreview(hint())}
                             </p>
                           )}
                         </Show>
@@ -1272,7 +1290,9 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                           <div class="board-requests-sheet__item-copy">
                             <span class="board-requests-sheet__board">{source().label}</span>
                             <strong class="board-requests-sheet__title">
-                              {outcome.title ?? outcome.board_name}
+                              {outcome.title == null
+                                ? outcome.board_name
+                                : localizedPreview(outcome.title)}
                             </strong>
                           </div>
                           <Button
@@ -1286,7 +1306,9 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                           </Button>
                         </div>
                         <Show when={outcome.result_hint}>
-                          {(hint) => <p class="board-requests-sheet__summary">{hint()}</p>}
+                          {(hint) => (
+                            <p class="board-requests-sheet__summary">{localizedPreview(hint())}</p>
+                          )}
                         </Show>
                         <Show when={files().length > 0 || pages().length > 0}>
                           <ul
