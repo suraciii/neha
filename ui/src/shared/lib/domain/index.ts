@@ -69,13 +69,21 @@ export {
 export { documentPreviewEnabled, setDocumentPreviewEnabled } from "./documentPreview";
 export {
   BARE_ENTITY_LIMIT,
+  buildThreadLink,
   type EntityLinkTarget,
   type EntityLinkTextSegment,
   findBareEntityIds,
   formatEntityLink,
+  type InlineEntitySegment,
+  type InlineEntitySplitOptions,
   isReadableEntityLabel,
   parseEntityLink,
+  parseSameOriginSpaceLink,
+  setSpaceExternalOrigin,
+  spaceExternalOrigin,
+  spaceLinkOrigins,
   splitBareEntityIds,
+  splitInlineEntityTokens,
 } from "./entityLink";
 export { externalLink } from "./externalLink";
 export { canManageGroup, canManageTask, canPostGroup } from "./groupAuthority";

@@ -289,7 +289,28 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
       waitFocus?: { id: string; kind: AttentionEntry["kind"] };
     } = {},
   ) {
-    const group = chatState.groups.find((known) => known.id === groupId);
+    let group = chatState.groups.find((known) => known.id === groupId);
+    if (!group) {
+      // A cold link to a Group outside the in-memory list (an archived or not
+      // yet loaded Group) is confirmed through group_show, then the workspace
+      // Group list refreshes before the Thread opens.
+      const token = beginNavigation();
+      const baseline = navigationSnapshot();
+      try {
+        const shown = await commands.command("group_show", { group: groupId });
+        if (!navigationStillCurrent(token, baseline)) return;
+        if (!shown) return;
+      } catch {
+        return;
+      }
+      try {
+        await chatRuntime.refreshGroups();
+      } catch {
+        return;
+      }
+      if (!navigationStillCurrent(token, baseline)) return;
+      group = chatState.groups.find((known) => known.id === groupId);
+    }
     if (!group) return;
     const current = route.screen();
     const liveOverlay = currentHistoryOverlay(current.chat);

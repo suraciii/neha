@@ -689,6 +689,53 @@
       line-height: 1.55;
     }
 
+    /* The phone Thread bubble is paper, so inline entity references restore
+       the paper ink tokens here; the desktop Thread keeps the inverted bubble. */
+    .thread-view .chat__bubble--user .md-ref {
+      color: var(--md-ref-bot-ink, var(--ink));
+    }
+
+    .thread-view .chat__bubble--user :is(.md-ref__hash, .md-ref__icon) {
+      color: var(--ink-3);
+    }
+
+    .thread-view .chat__bubble--user button.md-ref:is(:hover, :focus-visible) {
+      background: var(--ink-hover);
+      text-decoration: underline;
+      text-decoration-color: var(--control-line);
+      text-underline-offset: 3px;
+    }
+
+    .thread-view
+      .chat__bubble--user
+      button.md-ref:is(:hover, :focus-visible)
+      :is(.md-ref__hash, .md-ref__icon) {
+      color: var(--ink);
+    }
+
+    .thread-view .chat__bubble--user button.md-ref:active {
+      background: var(--accent-soft);
+    }
+
+    .thread-view .chat__bubble--user :is(.md-ref--pending, .md-ref--unavailable) {
+      color: var(--ink-3);
+      font-weight: 400;
+    }
+
+    .thread-view .chat__bubble--user button.md-ref:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 1px;
+      box-shadow: none;
+    }
+
+    @media (forced-colors: active) {
+      .thread-view .chat__bubble--user button.md-ref:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: 1px;
+        box-shadow: none;
+      }
+    }
+
     .thread-view .chat__bubble .chat__screen-context-toggle,
     .thread-view .chat__bubble .chat__screen-context-list {
       color: var(--ink-3);

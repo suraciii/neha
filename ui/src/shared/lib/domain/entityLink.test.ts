@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { EntityRefKind } from "@/shared/api";
 import {
+  buildThreadLink,
   findBareEntityIds,
   formatEntityLink,
   isReadableEntityLabel,
   parseEntityLink,
+  parseSameOriginSpaceLink,
   splitBareEntityIds,
+  splitInlineEntityTokens,
 } from "./entityLink";
 
 const ID = "0190a5b0-1234-7abc-8def-1234567890ab";
@@ -116,5 +119,142 @@ describe("isReadableEntityLabel", () => {
     expect(isReadableEntityLabel(`NEHA:thread/${ID}`, ID)).toBe(false);
     expect(isReadableEntityLabel("neha: not a uri")).toBe(false);
     expect(isReadableEntityLabel("Design review", ID)).toBe(true);
+  });
+});
+
+describe("buildThreadLink", () => {
+  it("prefers a stable HTTPS origin and falls back to the permanent internal URI", () => {
+    expect(buildThreadLink("g1", ID, "https://neha.example")).toBe(
+      `https://neha.example/?chat=g1&thread=${ID}`,
+    );
+    expect(buildThreadLink("g1", ID, "https://neha.example:443/path")).toBe(
+      `https://neha.example/?chat=g1&thread=${ID}`,
+    );
+    // A non-HTTPS origin and the jsdom HTTP location cannot produce a stable
+    // web link, so the internal URI is copied instead.
+    expect(buildThreadLink("g1", ID, "http://localhost:7337")).toBe(`neha:thread/${ID}`);
+    expect(buildThreadLink("g1", ID)).toBe(`neha:thread/${ID}`);
+  });
+});
+
+describe("parseSameOriginSpaceLink", () => {
+  const allowed = ["https://neha.example"];
+  const url = `https://neha.example/?chat=${OTHER}&thread=${ID}`;
+
+  it("parses a same-origin root Thread link and strips sentence punctuation", () => {
+    expect(parseSameOriginSpaceLink(url, allowed)).toEqual({ kind: "thread", id: ID });
+    expect(
+      parseSameOriginSpaceLink(`HTTPS://NEHA.Example/?thread=${ID}&chat=${OTHER}`, allowed),
+    ).toEqual({ kind: "thread", id: ID });
+    for (const suffix of [".", ",", ")", "。", "，", "？", "）", "》"]) {
+      expect(parseSameOriginSpaceLink(`${url}${suffix}`, allowed)).toEqual({
+        kind: "thread",
+        id: ID,
+      });
+    }
+    expect(
+      parseSameOriginSpaceLink(`http://localhost:7337/?chat=${OTHER}&thread=${ID}`, [
+        "http://localhost:7337",
+      ]),
+    ).toEqual({ kind: "thread", id: ID });
+  });
+
+  it("rejects cross-origin, malformed, uppercase, UUIDv4, and non-root links", () => {
+    const cases = [
+      `https://other.example/?chat=${OTHER}&thread=${ID}`,
+      `http://neha.example/?chat=${OTHER}&thread=${ID}`,
+      `https://neha.example:8443/?chat=${OTHER}&thread=${ID}`,
+      `https://neha.example/chat/?chat=${OTHER}&thread=${ID}`,
+      `https://neha.example/?chat=${OTHER}&thread=${ID}#frag`,
+      `https://neha.example/?chat=${OTHER}`,
+      `https://neha.example/?thread=${ID}`,
+      `https://neha.example/?chat=${OTHER}&thread=${ID}&extra=1`,
+      `https://neha.example/?chat=${OTHER}&chat=${OTHER}&thread=${ID}`,
+      `https://neha.example/?chat=${OTHER}&thread=${ID.toUpperCase()}`,
+      `https://neha.example/?chat=${OTHER}&thread=0190a5b0-1234-4abc-8def-1234567890ab`,
+      `https://user@neha.example/?chat=${OTHER}&thread=${ID}`,
+      `neha://thread/${ID}`,
+    ];
+    for (const raw of cases) {
+      expect(parseSameOriginSpaceLink(raw, allowed), raw).toBeNull();
+    }
+    expect(parseSameOriginSpaceLink(url, ["https://other.example"])).toBeNull();
+  });
+});
+
+describe("splitInlineEntityTokens", () => {
+  const allowed = ["https://neha.example"];
+
+  it("keeps fenced code and inline backticks verbatim as code segments", () => {
+    const fence = "```\nneha:thread/" + ID + "\n```";
+    const text = `see \`https://neha.example/?chat=${OTHER}&thread=${ID}\` and\n\n${fence}\nand https://neha.example/?chat=${OTHER}&thread=${ID}。`;
+    const segments = splitInlineEntityTokens(text, { allowedOrigins: allowed });
+    expect(segments.filter((segment) => segment.type === "code")).toEqual([
+      { type: "code", value: `\`https://neha.example/?chat=${OTHER}&thread=${ID}\`` },
+      { type: "code", value: `${fence}\n` },
+    ]);
+    expect(segments.filter((segment) => segment.type === "entityLink")).toEqual([
+      { type: "entityLink", kind: "thread", id: ID },
+    ]);
+    expect(segments.at(-1)).toEqual({ type: "text", value: "。" });
+  });
+
+  it("matches bare neha URIs before bare UUIDv7 candidates", () => {
+    const segments = splitInlineEntityTokens(`x neha:thread/${ID} y ${OTHER}`, {
+      allowedOrigins: [],
+      bareLimit: 16,
+    });
+    expect(segments).toEqual([
+      { type: "text", value: "x " },
+      { type: "entityLink", kind: "thread", id: ID },
+      { type: "text", value: " y " },
+      { type: "bareEntityId", id: OTHER },
+    ]);
+    expect(
+      segments.some((segment) => segment.type === "text" && segment.value.includes("neha:thread/")),
+    ).toBe(false);
+  });
+
+  it("parses explicit entity labels and same-origin links while keeping external links plain", () => {
+    const sameOrigin = `https://neha.example/?chat=${OTHER}&thread=${ID}`;
+    expect(
+      splitInlineEntityTokens(`[这次的改动](neha:thread/${ID})`, { allowedOrigins: allowed }),
+    ).toEqual([{ type: "entityLink", kind: "thread", id: ID, label: "这次的改动" }]);
+    expect(splitInlineEntityTokens(`[标签](${sameOrigin})`, { allowedOrigins: allowed })).toEqual([
+      { type: "entityLink", kind: "thread", id: ID, label: "标签" },
+    ]);
+    const external = "[site](https://example.com/a) https://other.example/?chat=x";
+    expect(splitInlineEntityTokens(external, { allowedOrigins: allowed })).toEqual([
+      { type: "text", value: external },
+    ]);
+    expect(splitInlineEntityTokens(`see ${sameOrigin}。`, { allowedOrigins: allowed })).toEqual([
+      { type: "text", value: "see " },
+      { type: "entityLink", kind: "thread", id: ID },
+      { type: "text", value: "。" },
+    ]);
+  });
+
+  it("caps bare UUIDv7 candidates, keeps repeated ones, and ignores malformed neha URIs", () => {
+    const ids = Array.from({ length: 18 }, (_, index) => uuidv7(index + 1));
+    const text = ids.join(" ");
+    const segments = splitInlineEntityTokens(text, { allowedOrigins: [], bareLimit: 16 });
+    expect(segments.filter((segment) => segment.type === "bareEntityId")).toHaveLength(16);
+    const tail = segments
+      .filter((segment) => segment.type === "text")
+      .map((segment) => segment.value)
+      .join("");
+    expect(tail).toContain(ids[16] ?? "");
+    expect(tail).toContain(ids[17] ?? "");
+    expect(
+      splitInlineEntityTokens(`${ID} ${ID}`, { allowedOrigins: [] }).filter(
+        (segment) => segment.type === "bareEntityId",
+      ),
+    ).toHaveLength(2);
+    expect(
+      splitInlineEntityTokens(`neha://thread/${ID} neha:thread/${ID}extra`, {
+        allowedOrigins: [],
+        bareLimit: 16,
+      }),
+    ).toEqual([{ type: "text", value: `neha://thread/${ID} neha:thread/${ID}extra` }]);
   });
 });

@@ -61,6 +61,7 @@ function resolvedBoard(id: string): ResolvedEntity {
 
 function createHarness(tasks: TaskView[] = []) {
   const openedBoards: Array<{ board: string; options: unknown }> = [];
+  const openedThreads: Array<{ group: string; thread: string }> = [];
   const overlays: EntityFileOverlay[] = [];
   let taskCard!: TaskCardController;
   let entityNavigation!: ReturnType<typeof createEntityNavigation>;
@@ -83,6 +84,9 @@ function createHarness(tasks: TaskView[] = []) {
         openedBoards.push({ board: boardId, options });
         return null;
       },
+      openGroupThreadTarget: async (groupId: string, thread: string) => {
+        openedThreads.push({ group: groupId, thread });
+      },
     } as unknown as ReturnType<typeof createAppNavigation>;
     const deps: EntityNavigationDeps = {
       boards: { tasks: () => tasks } as unknown as ReturnType<typeof createBoardsStore>,
@@ -103,6 +107,7 @@ function createHarness(tasks: TaskView[] = []) {
     taskCard,
     entityNavigation,
     openedBoards,
+    openedThreads,
     overlays,
     dispose,
   };
@@ -143,6 +148,24 @@ describe("entityNavigation", () => {
 
       expect(harness.taskCard.state()).toBeNull();
       expect(harness.openedBoards).toEqual([{ board: board.board, options: { quiet: true } }]);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("keeps the Thread id when opening a Group Thread outside the in-memory Group list", async () => {
+    const harness = createHarness([]);
+    try {
+      await harness.entityNavigation.openResolvedEntity({
+        id: "thread-archived",
+        kind: "thread",
+        title: "Archived topic",
+        container_id: "g-archived",
+        container_kind: "group",
+        navigable: true,
+      });
+      expect(harness.openedThreads).toEqual([{ group: "g-archived", thread: "thread-archived" }]);
+      expect(harness.openedBoards).toEqual([]);
     } finally {
       harness.dispose();
     }

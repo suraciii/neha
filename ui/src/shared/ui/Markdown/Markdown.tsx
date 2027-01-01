@@ -27,7 +27,10 @@ import {
   BARE_ENTITY_LIMIT,
   externalLink,
   parseEntityLink,
+  parseSameOriginSpaceLink,
+  spaceLinkOrigins,
   splitBareEntityIds,
+  splitInlineEntityTokens,
 } from "@/shared/lib/domain";
 import Icon from "@/shared/ui/Icon";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
@@ -200,24 +203,48 @@ function Text(props: { value: string; allowEntityRefs: boolean }) {
 }
 
 function InlineText(props: { value: string; allowEntityRefs: boolean }) {
-  const allowed = useContext(BareEntityIds);
-  const segments = createMemo(() =>
-    props.allowEntityRefs
-      ? splitBareEntityIds(props.value, BARE_ENTITY_LIMIT, allowed())
-      : [{ type: "text" as const, value: props.value }],
-  );
   return (
-    <For each={segments()}>
-      {(segment) => (segment.type === "ref" ? <BareEntityRef id={segment.id} /> : segment.value)}
-    </For>
+    <Show when={props.allowEntityRefs} fallback={props.value}>
+      <InlineProse value={props.value} />
+    </Show>
   );
 }
 
 // A single-paragraph plain Message keeps its pre-wrap text path, including the
 // original newlines; a bare entity candidate can still upgrade to a reference.
 function PlainText(props: { value: string }) {
+  return <InlineProse value={props.value} />;
+}
+
+function InlineProse(props: { value: string }) {
   const allowed = useContext(BareEntityIds);
-  const segments = createMemo(() => splitBareEntityIds(props.value, BARE_ENTITY_LIMIT, allowed()));
+  const segments = createMemo(() =>
+    splitInlineEntityTokens(props.value, { allowedOrigins: spaceLinkOrigins(), bareLimit: 0 }),
+  );
+  return (
+    <For each={segments()}>
+      {(segment) => {
+        if (segment.type === "code") {
+          return <span class="md-inline-verbatim">{segment.value}</span>;
+        }
+        if (segment.type === "entityLink") {
+          return (
+            <EntityRefLink kind={segment.kind} id={segment.id} fallbackLabel={segment.label} />
+          );
+        }
+        if (segment.type === "bareEntityId") {
+          return <BareEntityRef id={segment.id} />;
+        }
+        return <BareRefText value={segment.value} allowed={allowed()} />;
+      }}
+    </For>
+  );
+}
+
+function BareRefText(props: { value: string; allowed: ReadonlySet<string> }) {
+  const segments = createMemo(() =>
+    splitBareEntityIds(props.value, BARE_ENTITY_LIMIT, props.allowed),
+  );
   return (
     <For each={segments()}>
       {(segment) => (segment.type === "ref" ? <BareEntityRef id={segment.id} /> : segment.value)}
@@ -335,7 +362,12 @@ function LinkReferenceBlock(props: { node: LinkReference; label: string; childre
 }
 
 function MarkdownLink(props: { url: string; label: string; children: JSX.Element }) {
-  const entity = createMemo(() => parseEntityLink(props.url));
+  const entity = createMemo(() => {
+    const direct = parseEntityLink(props.url);
+    if (direct !== null) return direct;
+    const space = parseSameOriginSpaceLink(props.url, spaceLinkOrigins());
+    return space === null ? null : { kind: space.kind, id: space.id };
+  });
   return (
     <Show
       when={entity()}

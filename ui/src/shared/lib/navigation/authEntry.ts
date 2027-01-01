@@ -26,7 +26,19 @@ export function safeReturnTo(value: string): string {
 
 export function returnToFromLocation(): string {
   const value = new URLSearchParams(window.location.search).get("return_to")?.trim() ?? "";
-  return safeReturnTo(value);
+  const explicit = safeReturnTo(value);
+  if (explicit !== "") return explicit;
+  // A cold Thread link on the root path carries its target in the query; an
+  // external OAuth round trip must return to it rather than dropping to `/`.
+  const params = new URLSearchParams(window.location.search);
+  if (
+    window.location.pathname === "/" &&
+    (params.get("chat")?.trim() ?? "") !== "" &&
+    (params.get("thread")?.trim() ?? "") !== ""
+  ) {
+    return `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  }
+  return "";
 }
 
 /** The failure code the callback returned, when this page is its landing page. */

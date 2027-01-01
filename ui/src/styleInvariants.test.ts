@@ -50,6 +50,7 @@ const SHARED_CUSTOM_PROPS = new Set([
   "--chat-gutter",
   "--chat-read",
   "--dot-cutout",
+  "--md-ref-bot-ink",
   "--viewport-height",
   "--viewport-top",
   "--workspace-pane-width",

@@ -123,6 +123,8 @@ function workspaceFeed(options: {
   updateShell?: (patch: Record<string, unknown>) => void;
   supportsFeatureFlags?: () => boolean;
   supportsLabs?: () => boolean;
+  updateChat?: (patch: Record<string, unknown>) => void;
+  seedGroups?: (groups: Group[]) => void;
   updateFlags?: (patch: unknown) => void;
   applyLabFlag?: (lab: unknown) => void;
   activeConversation?: () => Conversation | null;
@@ -174,7 +176,7 @@ function workspaceFeed(options: {
     updateShell: options.updateShell ?? vi.fn(),
     updateFlags: options.updateFlags,
     applyLabFlag: options.applyLabFlag as never,
-    updateChat: vi.fn(),
+    updateChat: options.updateChat ?? vi.fn(),
     applyRecordEvent: vi.fn(),
     applyMutedEvent: vi.fn(),
     calibrate: options.calibrate ?? vi.fn(async () => {}),
@@ -189,7 +191,7 @@ function workspaceFeed(options: {
     markMutesLoaded: vi.fn(),
     orderBots: (bots) => bots,
     seedChats: vi.fn(),
-    seedGroups: vi.fn(),
+    seedGroups: options.seedGroups ?? vi.fn(),
     activeConversation: options.activeConversation ?? (() => null),
     conversationLoadState: options.conversationLoadState,
     conversationAuxDegraded: options.conversationAuxDegraded,
@@ -252,6 +254,37 @@ describe("the workspace read", () => {
     await feed.loadWorkspace(false);
 
     expect(selectConversation).not.toHaveBeenCalled();
+  });
+
+  it("cold-opens an archived Group Thread link through group_show without losing the thread", async () => {
+    history.replaceState(null, "", "/?chat=g-archived&thread=t-archived");
+    const archivedGroup = {
+      id: "g-archived",
+      name: "Old project",
+      archived: true,
+    } as unknown as Group;
+    const command = vi.fn(async (name: string) => {
+      if (name === "group_list") return [];
+      if (name === "group_show") return archivedGroup;
+      if (name === "bot_list") return [primaryBot];
+      if (name === "chat_list") return [primaryChat];
+      return [];
+    });
+    const updateChat = vi.fn();
+    const seedGroups = vi.fn();
+    const selectConversation = vi.fn(async () => {});
+    const feed = workspaceFeed({ command, updateChat, seedGroups, selectConversation });
+    try {
+      await feed.loadWorkspace(true);
+      expect(command).toHaveBeenCalledWith("group_show", { group: "g-archived" });
+      expect(updateChat).toHaveBeenCalledWith({ groups: [archivedGroup] });
+      expect(seedGroups).toHaveBeenCalledWith([archivedGroup]);
+      expect(selectConversation).toHaveBeenCalledWith(archivedGroup, null, null, "t-archived", {
+        overlayHistoryMode: "push",
+      });
+    } finally {
+      history.replaceState(null, "", "/");
+    }
   });
 
   it("never sends feature_flags to an older Space that omits the capability", async () => {

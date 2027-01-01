@@ -144,6 +144,7 @@ import {
   locateBoardRequestTask,
   projectAttentionGroups,
   revokedBoardIdForViewer,
+  setSpaceExternalOrigin,
   taskTargetFor,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
@@ -284,6 +285,13 @@ export default function App() {
     invalidateComputers,
     sharedSettingsReads,
   } = reads;
+  // The configured external HTTPS origin decides whether copied Thread links
+  // are stable Space URLs or permanent internal `neha:thread/<id>` URIs.
+  createEffect(
+    () => deployment()?.external_origin ?? null,
+    (origin) => setSpaceExternalOrigin(origin),
+  );
+  onCleanup(() => setSpaceExternalOrigin(null));
   const pushSync = createPushSyncCoordinator();
   // The workspace's one device-push controller feeds the PWA banner, the
   // Automations prompt, and Settings, so one enable updates every surface.

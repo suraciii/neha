@@ -94,11 +94,9 @@ export function createEntityNavigation(deps: EntityNavigationDeps) {
           await navigation.openBoardTarget(containerId, { quiet: true });
           return;
         }
-        if (chatState.groups.some((group) => group.id === containerId)) {
-          await navigation.openGroupThreadTarget(containerId, entity.id);
-        } else {
-          await navigation.openGroupTarget(containerId, { quiet: true });
-        }
+        // Keep the Thread id even when the Group is archived or not loaded in
+        // memory: openGroupThreadTarget resolves it through group_show first.
+        await navigation.openGroupThreadTarget(containerId, entity.id);
         return;
       }
       case "task": {
