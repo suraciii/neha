@@ -2493,7 +2493,7 @@ async fn live_activity_surfaces_idle_in_progress_tasks_across_attention_task_lis
         cutoff: neha::seq::Seq::from_i64(i64::MAX).unwrap(),
     };
     let mcp = McpCatalog::build(Vec::new());
-    let raw = run_record_tool(
+    let (raw, _) = run_record_tool(
         space.plane.store.backend(),
         &space.plane.state,
         &scope,
@@ -2609,7 +2609,7 @@ async fn live_activity_surfaces_idle_in_progress_tasks_across_attention_task_lis
 
     // group_read also marks `root_silent` as `running` while keeping
     // `running_processes` absent.
-    let raw_with_wake = run_record_tool(
+    let (raw_with_wake, _) = run_record_tool(
         space.plane.store.backend(),
         &space.plane.state,
         &scope,

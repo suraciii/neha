@@ -133,6 +133,10 @@ async fn attaching_a_standalone_board_does_not_grant_group_readers_access() {
         CommandCall::GroupThreadsList {
             group: board,
             archived: None,
+            limit: None,
+            before_seq: None,
+            before_thread: None,
+            threads: None,
         },
     )
     .await;

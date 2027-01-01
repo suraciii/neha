@@ -25,6 +25,7 @@ import type {
 } from "@/shared/api";
 import { unpackMessagePage } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { loadTaskThreadSummaries } from "@/shared/lib/chat";
 import { createProcessList, runningProcessCountsByThread } from "@/shared/lib/computers";
 import {
   attentionId,
@@ -393,7 +394,7 @@ export default function BoardView(props: BoardViewProps) {
         tasksFresh = true;
         commitBoardSnapshot();
       }
-      void loadThreads();
+      void loadThreads(rows);
       void loadFiles();
     } catch (reason) {
       if (isAccessLost(reason)) props.detailCache?.evict(boardId);
@@ -445,13 +446,10 @@ export default function BoardView(props: BoardViewProps) {
       return;
     }
     try {
-      const answer = await commands.command("group_threads_list", {
-        group: boardId,
-        archived: "only",
-      });
+      const answer = await loadTaskThreadSummaries(commands, boardId, tasks, true);
       if (current !== archivedTitleGeneration || boardId !== props.boardId) return;
       const next: Record<string, string> = {};
-      for (const summary of (Array.isArray(answer) ? answer : []) as ThreadSummary[]) {
+      for (const summary of answer) {
         if (summary.thread.chat !== boardId) continue;
         const preview = plainPreview(summary.thread.preview ?? "");
         if (preview.trim() !== "") next[summary.thread.id] = preview;
@@ -463,15 +461,13 @@ export default function BoardView(props: BoardViewProps) {
     }
   }
 
-  async function loadThreads(): Promise<void> {
+  async function loadThreads(tasks: readonly TaskView[]): Promise<void> {
     const current = taskGeneration;
     const boardId = props.boardId;
     try {
-      const rows = await props.commands.command("group_threads_list", { group: props.boardId });
+      const rows = await loadTaskThreadSummaries(props.commands, props.boardId, tasks);
       if (current !== taskGeneration || boardId !== props.boardId) return;
-      const summaries = (Array.isArray(rows) ? rows : []).filter(
-        (summary: ThreadSummary) => summary.thread.chat === boardId,
-      );
+      const summaries = rows.filter((summary) => summary.thread.chat === boardId);
       const nextTitles = Object.fromEntries(
         summaries.map(
           (summary: ThreadSummary) =>

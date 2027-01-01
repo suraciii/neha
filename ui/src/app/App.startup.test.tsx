@@ -298,6 +298,31 @@ describe("App startup", () => {
     );
   });
 
+  it("keeps a root Thread deep link through external OAuth sign-in", async () => {
+    history.replaceState({}, "", "/?chat=g1&thread=t1");
+    vi.mocked(api.deploymentConfig).mockResolvedValue({
+      ...config,
+      external_providers: [{ id: "google", kind: "google", display_name: "Google" }],
+    });
+    vi.spyOn(api, "me").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const view = render(() => <App />);
+
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Continue with Google" })).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(
+        view.getByRole<HTMLButtonElement>("button", { name: "Continue with Google" }),
+      ),
+    );
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith(
+        `${window.location.origin}/api/host/oauth/google/start?return_to=%2F%3Fchat%3Dg1%26thread%3Dt1`,
+      ),
+    );
+  });
+
   it("sends a signed-out device entry on /device to its approval entry", async () => {
     history.replaceState({}, "", "/device");
     vi.spyOn(api, "me").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));

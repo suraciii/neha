@@ -516,7 +516,10 @@ describe("Group views, Threads directory, and ThreadView slices", () => {
     expect(sheet.getAttribute("role")).toBeNull();
 
     await waitFor(() => expect(sheet.textContent).toContain("Kickoff notes"));
-    expect(space.frames).toContainEqual({ name: "group_threads_list", args: { group: "g1" } });
+    expect(space.frames).toContainEqual({
+      name: "group_threads_list",
+      args: { group: "g1", limit: 30 },
+    });
     expect(sheet.textContent).toContain("The latest reply preview");
     expect(sheet.textContent).toContain("Working");
     const row = sheet.querySelector<HTMLButtonElement>('button[data-thread-id="t1"]');

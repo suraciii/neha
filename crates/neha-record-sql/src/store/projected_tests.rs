@@ -2451,6 +2451,22 @@ async fn long_run_persists_run_actions_and_hydrates_active_screenshot_generation
     // Point-reading the terminal Run via RunSnapshot still reconstructs all 100 actions.
     let snapshot = record.reader().run_snapshot(run).await.unwrap().unwrap();
     assert_eq!(snapshot.run.actions.len(), 100);
+    // The bounded trace read returns only the newest actions, chronologically.
+    let trace = record.reader().run_trace(run, 10).await.unwrap().unwrap();
+    assert_eq!(trace.run.actions.len(), 10);
+    assert_eq!(trace.run.actions.first().unwrap().step, 91);
+    assert_eq!(trace.run.actions.last().unwrap().step, 100);
+    assert!(
+        record
+            .reader()
+            .run_trace(run, 0)
+            .await
+            .unwrap()
+            .unwrap()
+            .run
+            .actions
+            .is_empty()
+    );
     pool.close().await;
 }
 

@@ -9,6 +9,7 @@ import {
 } from "solid-js";
 import type { BoardView, Group, TaskView, ThreadSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { loadTaskThreadSummaries } from "@/shared/lib/chat";
 import { createProcessList, runningProcessCountsByThread } from "@/shared/lib/computers";
 import {
   canPostGroup,
@@ -279,19 +280,9 @@ export default function AllTasksView(props: AllTasksViewProps) {
       const containers = [...new Set(page.tasks.map((task) => task.group))];
       const chunks = await Promise.all(
         containers.map(async (container) => {
+          const containerTasks = page.tasks.filter((task) => task.group === container);
           try {
-            const answer = await props.commands.command("group_threads_list", {
-              group: container,
-            });
-            if (!Array.isArray(answer)) {
-              return {
-                container,
-                ok: false,
-                titles: {} as Record<string, string>,
-                replies: {} as Record<string, number>,
-                summaries: {} as Record<string, ThreadSummary>,
-              };
-            }
+            const answer = await loadTaskThreadSummaries(props.commands, container, containerTasks);
             const replies: Record<string, number> = {};
             const summaries: Record<string, ThreadSummary> = {};
             for (const item of answer) {
@@ -379,11 +370,9 @@ export default function AllTasksView(props: AllTasksViewProps) {
       const chunks = await Promise.all(
         groups.map(async (group) => {
           try {
-            const answer = await props.commands.command("group_threads_list", {
-              group,
-              archived: "only",
-            });
-            return taskTitlesFromThreads(Array.isArray(answer) ? (answer as ThreadSummary[]) : []);
+            const groupTasks = untitled.filter((task) => task.group === group);
+            const answer = await loadTaskThreadSummaries(props.commands, group, groupTasks, true);
+            return taskTitlesFromThreads(answer);
           } catch {
             return {} as Record<string, string>;
           }

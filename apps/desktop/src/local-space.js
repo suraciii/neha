@@ -357,6 +357,7 @@ function createLocalSpace({ ctx, electron, lib }) {
     URL,
     clearTimeout,
     cliInvocation,
+    Date: DateImpl,
     fetch,
     fs,
     os,
@@ -398,6 +399,9 @@ function createLocalSpace({ ctx, electron, lib }) {
   let pagePreviews = null;
   /** Whether the Local Space child was stopped; a stale address must not revive polling. */
   let localSpaceStopped = false;
+  /** The Local Space stop in flight, so a later caller can adjust its deadline. */
+  /** @type {{ task: Promise<void> | null, timeoutMs: number, deadline: number, arm?: (remainingMs: number) => void } | null} */
+  let activeStop = null;
 
   /** Whether a start or restart is still in flight. */
   function localSpaceTransitionsPending() {
@@ -560,6 +564,7 @@ function createLocalSpace({ ctx, electron, lib }) {
     delete env.NEHA_DIRECT_QAD_PORT;
     // The desktop-hosted sign-in channels belong to the Local Space child only.
     delete env.NEHA_DESKTOP_LOCAL_AUTH;
+    delete env.NEHA_DESKTOP_STOP_ON_EOF;
     // A parent Bot shell's run credentials must never leak into a dev desktop's
     // own Local Computer daemon.
     delete env.NEHA_BOT_TOKEN;
@@ -580,6 +585,9 @@ function createLocalSpace({ ctx, electron, lib }) {
       // Only the bundled Local Space child may use the desktop sign-in
       // channels; an inherited shell value must not decide that for the child.
       NEHA_DESKTOP_LOCAL_AUTH: "1",
+      // The shell closes this child's stdin to stop it gracefully, including on
+      // Windows where taskkill would end it before its drain budget can run.
+      NEHA_DESKTOP_STOP_ON_EOF: "1",
     };
     // The bundled Space is private. A shell configured for a public proxy must
     // not change its origin or cookie host.
@@ -692,9 +700,12 @@ function createLocalSpace({ ctx, electron, lib }) {
       const invocation = cliInvocation(binary, launch.args);
       const child = spawn(invocation.command, invocation.args, {
         env: { ...ctx.spaceEnv(), ...invocation.env, ...launch.env },
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });
+      // Closing the stop pipe can race the child's exit; an EPIPE on stdin is
+      // expected and must not become an uncaught stream error.
+      child.stdin?.on?.("error", () => {});
       ctx.server = child;
       ctx.markLocalServiceStarted();
       if (isRelay) ctx.relayReporter?.connecting();
@@ -1320,19 +1331,91 @@ function createLocalSpace({ ctx, electron, lib }) {
   }
 
   /**
+   * Asks the Space child to stop gracefully.
+   *
+   * On Windows `taskkill /T /F` would end the process tree before the Space
+   * can drain in-flight work, so the shell closes the child's stdin instead;
+   * the child was launched with `NEHA_DESKTOP_STOP_ON_EOF=1` and stops through
+   * its drain path. POSIX keeps SIGTERM. A child with no stdin stop pipe falls
+   * back to the platform kill.
    * @param {SpaceChild | null | undefined} child
    */
-  async function closeSpace(child) {
-    const closed = ctx.waitForChildClose(child);
+  function stopChildGracefully(child) {
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    if (process.platform === "win32" && child.stdin && typeof child.stdin.end === "function") {
+      try {
+        child.stdin.end();
+        return;
+      } catch {
+        // Fall through to the platform kill if the pipe is already unusable.
+      }
+    }
     ctx.killTree(child);
+  }
+
+  /** @param {number | undefined} stopTimeoutMs */
+  function stopTimeoutFor(stopTimeoutMs) {
+    const requested =
+      stopTimeoutMs !== undefined && Number.isFinite(stopTimeoutMs) && stopTimeoutMs >= 0
+        ? stopTimeoutMs
+        : ctx.SPACE_STOP_TIMEOUT_MS;
+    // User quit always wins: an update's longer patience cannot hold up a quit.
+    return ctx.userQuitting && requested > ctx.SPACE_STOP_TIMEOUT_MS
+      ? ctx.SPACE_STOP_TIMEOUT_MS
+      : requested;
+  }
+
+  /**
+   * Adjusts the deadline of the stop already in flight without signalling the
+   * child again. A longer request extends the wait (an update joining an
+   * ordinary stop); a shorter request shortens it (a user quit joining an
+   * update).
+   * @param {{ timeoutMs: number, deadline: number, arm?: (remainingMs: number) => void }} stop
+   * @param {number} timeoutMs
+   */
+  function retimeStop(stop, timeoutMs) {
+    if (timeoutMs === stop.timeoutMs) return;
+    const now = DateImpl.now();
+    const requestedDeadline = now + timeoutMs;
+    const deadline =
+      timeoutMs > stop.timeoutMs
+        ? Math.max(stop.deadline, requestedDeadline)
+        : Math.min(stop.deadline, requestedDeadline);
+    stop.timeoutMs = timeoutMs;
+    stop.deadline = deadline;
+    stop.arm?.(Math.max(0, deadline - now));
+  }
+
+  /**
+   * @param {SpaceChild | null | undefined} child
+   * @param {number} [timeoutMs]
+   * @param {{ arm?: (remainingMs: number) => void } | null} [stop]
+   */
+  async function closeSpace(child, timeoutMs = ctx.SPACE_STOP_TIMEOUT_MS, stop = null) {
+    const closed = ctx.waitForChildClose(child);
+    stopChildGracefully(child);
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let timer;
-    const stopped = await Promise.race([
-      closed.then(() => true),
-      new Promise((resolve) => {
-        timer = setTimeout(() => resolve(false), ctx.SPACE_STOP_TIMEOUT_MS);
-      }),
-    ]);
+    /** @type {() => void} */
+    let finishTimeout = () => {};
+    const timedOut = new Promise((resolve) => {
+      finishTimeout = () => resolve(false);
+    });
+    const arm = (/** @type {number} */ remainingMs) => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(
+        () => {
+          timer = undefined;
+          if (stop) stop.arm = undefined;
+          finishTimeout();
+        },
+        Math.max(0, remainingMs),
+      );
+    };
+    if (stop) stop.arm = arm;
+    arm(timeoutMs);
+    const stopped = await Promise.race([closed.then(() => true), timedOut]);
+    if (stop) stop.arm = undefined;
     if (timer !== undefined) clearTimeout(timer);
     if (stopped) return;
     ctx.log("the local Space did not stop in time; killing it");
@@ -1340,12 +1423,21 @@ function createLocalSpace({ ctx, electron, lib }) {
     await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 1_000))]);
   }
 
-  function stopSpace() {
+  /** @param {number} [stopTimeoutMs] */
+  function stopSpace(stopTimeoutMs) {
     stopPagePreviews();
     // A stale origin stays readable after the child is gone; remember the stop
     // so a late sign-in or ticket response can never restart preview polling.
     localSpaceStopped = true;
-    if (ctx.spaceStopTask !== null) return ctx.spaceStopTask;
+    if (ctx.spaceStopTask !== null) {
+      // A joining caller without an explicit timeout keeps the in-flight
+      // stop's deadline; only a caller that names a timeout may adjust it.
+      if (stopTimeoutMs !== undefined && activeStop && activeStop.task === ctx.spaceStopTask) {
+        retimeStop(activeStop, stopTimeoutFor(stopTimeoutMs));
+      }
+      return ctx.spaceStopTask;
+    }
+    const requestedTimeout = stopTimeoutFor(stopTimeoutMs);
     const child = ctx.server;
     if (!child || child.exitCode !== null || child.signalCode !== null) {
       ctx.server = undefined;
@@ -1355,15 +1447,24 @@ function createLocalSpace({ ctx, electron, lib }) {
       ctx.updateSleepPrevention?.();
       return Promise.resolve();
     }
-    const task = ctx.closeSpace(child).finally(() => {
+    const stop = {
+      task: /** @type {Promise<void> | null} */ (null),
+      timeoutMs: requestedTimeout,
+      deadline: DateImpl.now() + requestedTimeout,
+      arm: /** @type {((remainingMs: number) => void) | undefined} */ (undefined),
+    };
+    const task = ctx.closeSpace(child, requestedTimeout, stop).finally(() => {
       if (ctx.server === child) ctx.server = undefined;
       // A reset before `ctx.server` is gone would report a running Space with no
       // relay state, which the launcher renders as a pending pause.
       if (ctx.server === undefined) ctx.relayReporter?.reset();
+      if (activeStop === stop) activeStop = null;
       if (ctx.spaceStopTask === task) ctx.spaceStopTask = null;
       setLocalSpaceNeedsStart(false);
       ctx.updateSleepPrevention?.();
     });
+    stop.task = task;
+    activeStop = stop;
     ctx.spaceStopTask = task;
     return task;
   }

@@ -18,11 +18,11 @@ use neha::coding_transcript::CodingTranscriptSlice;
 use neha::computer::CODING_TRANSCRIPT_CAPABILITY;
 use neha::id::Id;
 use neha::surface::{
-    BackgroundProcessConversation, BackgroundProcessConversationTurn, BackgroundProcessInspect,
-    BackgroundProcessItem, BackgroundProcessList, BackgroundProcessListResult,
-    BackgroundProcessScreen, BackgroundProcessSnapshot, BackgroundProcessStatus,
-    BackgroundProcessStop, BackgroundProcessStopResult, BackgroundProcessStream,
-    BackgroundProcessView,
+    BACKGROUND_PROCESS_LIST_ENDED_LIMIT, BackgroundProcessConversation,
+    BackgroundProcessConversationTurn, BackgroundProcessInspect, BackgroundProcessItem,
+    BackgroundProcessList, BackgroundProcessListResult, BackgroundProcessScreen,
+    BackgroundProcessSnapshot, BackgroundProcessStatus, BackgroundProcessStop,
+    BackgroundProcessStopResult, BackgroundProcessStream, BackgroundProcessView,
 };
 
 use super::{ApiError, ComputersEnv, Outcome};
@@ -33,7 +33,8 @@ use neha_bot::run::conversation::{
 use neha_bot::run::redaction::Scrubbed;
 use neha_record::state::StateAccess as _;
 use neha_record_sql::store::background::{
-    BackgroundProcessRow, BackgroundProcessStatus as StoredBackgroundProcessStatus,
+    BackgroundProcessListQuery, BackgroundProcessRow,
+    BackgroundProcessStatus as StoredBackgroundProcessStatus,
 };
 
 /// The answer for an ended process whose Computer no longer holds its session.
@@ -78,47 +79,76 @@ pub(crate) async fn background_process_list(
     account: Id,
     filter: BackgroundProcessList,
 ) -> Result<Outcome, ApiError> {
-    let summaries = context
-        .core
-        .store
-        .processes()
-        .background_processes_all_summaries()
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
-    let state = context
-        .core
-        .state
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?;
     if filter.thread.is_some() && filter.chat.is_none() {
         return Err(ApiError::invalid_argument(
             "a Thread filter also names its Group",
         ));
     }
-    if let Some(chat) = filter.chat
-        && !state.reads_container(chat, account)
-    {
-        return Err(ApiError::forbidden("you do not read this Conversation"));
+    if filter.before_started_at.is_some() != filter.before_session.is_some() {
+        return Err(ApiError::invalid_argument(
+            "before_started_at and before_session travel together",
+        ));
     }
+    if filter.session.is_some() && filter.before_started_at.is_some() {
+        return Err(ApiError::invalid_argument(
+            "a session lookup and a history cursor are mutually exclusive",
+        ));
+    }
+    // The window query applies the caller's visibility predicate, so it needs
+    // the Computers the caller owns before it runs. A Chat- or Thread-scoped
+    // list shows only the caller's own rows, so it names no resource Computer.
+    let resource_computers: Vec<Id> = {
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if let Some(chat) = filter.chat
+            && !state.reads_container(chat, account)
+        {
+            return Err(ApiError::forbidden("you do not read this Conversation"));
+        }
+        if filter.chat.is_some() {
+            Vec::new()
+        } else {
+            state
+                .computers
+                .iter()
+                .filter(|(_, computer)| computer.owner == account)
+                .map(|(id, _)| *id)
+                .collect()
+        }
+    };
+    let window = context
+        .core
+        .store
+        .processes()
+        .background_processes_list_window(BackgroundProcessListQuery {
+            chat: filter.chat,
+            thread: filter.thread,
+            computer: filter.computer,
+            acting_user: account,
+            resource_computers,
+            session: filter.session.clone(),
+            before: filter
+                .before_started_at
+                .zip(filter.before_session.clone())
+                .map(|(started_at, session)| (started_at.as_microseconds() / 1_000, session)),
+            ended_limit: BACKGROUND_PROCESS_LIST_ENDED_LIMIT,
+        })
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let has_more_ended = window.has_more_ended;
+    let summaries = window.summaries;
+    let state = context
+        .core
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
     let now_ms = Timestamp::now().as_microseconds() / 1_000;
     let mut selected: Vec<(i64, BackgroundProcessItem)> = Vec::new();
     for summary in summaries {
         let row = summary.row;
-        if let Some(chat) = filter.chat
-            && row.chat_id != chat
-        {
-            continue;
-        }
-        if let Some(thread) = filter.thread
-            && row.thread_id != Some(thread)
-        {
-            continue;
-        }
-        if let Some(computer) = filter.computer
-            && row.computer_id != computer
-        {
-            continue;
-        }
         let full = row.acting_user_id == account && state.reads_container(row.chat_id, account);
         let computer_owner = state
             .computers
@@ -150,6 +180,7 @@ pub(crate) async fn background_process_list(
     });
     let result = BackgroundProcessListResult {
         sessions: selected.into_iter().map(|(_, item)| item).collect(),
+        has_more_ended,
         computer_background_limit: filter.computer.and_then(|computer| {
             context
                 .computers

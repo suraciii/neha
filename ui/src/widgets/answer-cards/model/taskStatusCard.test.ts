@@ -8,19 +8,27 @@ import {
   detailCompletedVisibleCount,
   fallbackListItemEntry,
   fallbackTaskRefEntry,
+  isTaskSummaryDraft,
   listVisibleCount,
   parseTaskDetailCardInput,
   parseTaskListCardInput,
+  projectTaskSummary,
   resolveTaskStatusRowReason,
   sanitizeTaskStatusText,
   shouldShowArchivedTag,
   shouldShowAssignee,
   shouldShowListFooter,
   sortTaskStatusListItems,
+  sortTaskSummaryItems,
   TASK_DETAIL_CARD_KIND,
   TASK_LIST_CARD_KIND,
+  TASK_SUMMARY_BUCKET_ORDER,
+  taskCompletedTimeLabel,
   taskListCardHasEmptyItems,
   taskStatusWord,
+  taskSummaryBucket,
+  taskSummaryCounts,
+  taskSummarySortRank,
 } from "./taskStatusCard";
 
 const TASK = "0190a5b0-0000-7000-8000-000000000001";
@@ -645,7 +653,8 @@ describe("ordering, folding, assignee, and row reasons", () => {
     expect(listVisibleCount(7, false)).toBe(4);
     expect(listVisibleCount(7, true)).toBe(7);
     expect(detailCompletedVisibleCount(3, false)).toBe(3);
-    expect(detailCompletedVisibleCount(4, false)).toBe(3);
+    expect(detailCompletedVisibleCount(4, false)).toBe(4);
+    expect(detailCompletedVisibleCount(5, false)).toBe(3);
     expect(detailCompletedVisibleCount(8, true)).toBe(8);
     expect(shouldShowListFooter(8, 8)).toBe(false);
     expect(shouldShowListFooter(9, 8)).toBe(true);
@@ -789,5 +798,258 @@ describe("ordering, folding, assignee, and row reasons", () => {
     const wait = { id: "w", kind: "approval" as const, summary: "Approve" };
     expect(activeWaitPointer(entry({ active_wait: wait }))).toEqual(wait);
     expect(activeWaitPointer(entry())).toBeUndefined();
+  });
+});
+
+describe("summary_bar parsing, buckets, ordering, and projection", () => {
+  it("accepts an optional boolean summary_bar and rejects non-boolean values", () => {
+    expect(parseTaskListCardInput(card(TASK_LIST_CARD_KIND, listInput()))?.summary_bar).toBe(
+      undefined,
+    );
+    expect(
+      parseTaskListCardInput(card(TASK_LIST_CARD_KIND, listInput({ summary_bar: false })))
+        ?.summary_bar,
+    ).toBeUndefined();
+    expect(
+      parseTaskListCardInput(card(TASK_LIST_CARD_KIND, listInput({ summary_bar: true })))
+        ?.summary_bar,
+    ).toBe(true);
+    for (const bad of ["true", 1, null, {}]) {
+      expect(
+        parseTaskListCardInput(card(TASK_LIST_CARD_KIND, listInput({ summary_bar: bad }))),
+      ).toBeNull();
+    }
+  });
+
+  it("maps derived states into the five buckets without parsing translations", () => {
+    const now = Date.parse("2027-01-01T12:00:00+08:00");
+    const stalled = "2027-01-01T11:45:00+08:00";
+    const bucket = (overrides: Partial<TaskStatusEntryHydration>) =>
+      taskSummaryBucket(entry(overrides), now);
+    expect(bucket({ state: "blocked" })).toBe("needs_you");
+    expect(bucket({ state: "in_progress", activity: "waiting" })).toBe("needs_you");
+    expect(bucket({ state: "in_progress", has_active_summon: true })).toBe("needs_you");
+    expect(bucket({ state: "failed", has_active_summon: true })).toBe("failed");
+    expect(bucket({ state: "in_progress", activity: "running" })).toBe("in_progress");
+    expect(bucket({ state: "in_progress", activity: "idle" })).toBe("in_progress");
+    expect(bucket({ state: "in_progress", activity: "idle", last_activity: stalled })).toBe(
+      "in_progress",
+    );
+    expect(
+      bucket({
+        state: "in_progress",
+        activity: "idle",
+        last_activity: stalled,
+        next_wake_at: "2027-01-01T12:30:00+08:00",
+      }),
+    ).toBe("in_progress");
+    expect(
+      bucket({
+        kind: "thread",
+        task: undefined,
+        state: undefined,
+        no_replies_yet: true,
+        last_activity: stalled,
+      }),
+    ).toBe("in_progress");
+    expect(bucket({ state: "waiting" })).toBe("backlog");
+    expect(bucket({ state: "ready" })).toBe("backlog");
+    expect(bucket({ state: "draft" })).toBeNull();
+    expect(bucket({ state: "completed" })).toBe("completed");
+    expect(bucket({ state: "canceled" })).toBeNull();
+    expect(isTaskSummaryDraft(entry({ state: "draft" }), now)).toBe(true);
+    expect(isTaskSummaryDraft(entry({ state: "canceled" }), now)).toBe(false);
+  });
+
+  it("orders summary rows by action priority while plain lists keep their old ranks", () => {
+    const now = Date.parse("2027-01-01T12:00:00+08:00");
+    const stalled = "2027-01-01T11:40:00+08:00";
+    const rows = [
+      { id: "done", entry: entry({ task: TASK, state: "completed" }) },
+      { id: "ready", entry: entry({ task: TASK, state: "ready" }) },
+      {
+        id: "no-replies",
+        entry: entry({ kind: "thread", task: undefined, state: undefined, no_replies_yet: true }),
+      },
+      {
+        id: "not-running",
+        entry: entry({
+          task: TASK,
+          state: "in_progress",
+          activity: "idle",
+          last_activity: stalled,
+        }),
+      },
+      { id: "in-progress", entry: entry({ task: TASK, state: "in_progress", activity: "idle" }) },
+      { id: "working", entry: entry({ task: TASK, state: "in_progress", activity: "running" }) },
+      { id: "failed", entry: entry({ task: TASK, state: "failed" }) },
+      { id: "waiting", entry: entry({ task: TASK, state: "waiting" }) },
+      { id: "draft", entry: entry({ task: TASK, state: "draft" }) },
+      { id: "needs-you", entry: entry({ task: TASK, state: "blocked" }) },
+      { id: "canceled", entry: entry({ task: TASK, state: "canceled" }) },
+    ];
+    expect(sortTaskSummaryItems(rows, { nowMs: now }).map((row) => row.id)).toEqual([
+      "needs-you",
+      "failed",
+      "working",
+      "in-progress",
+      "not-running",
+      "no-replies",
+      "waiting",
+      "ready",
+      "draft",
+      "done",
+      "canceled",
+    ]);
+    expect(taskSummarySortRank(entry({ state: "in_progress", activity: "running" }), now)).toBe(2);
+    expect(taskSummarySortRank(entry({ state: "in_progress", activity: "idle" }), now)).toBe(3);
+    expect(
+      taskSummarySortRank(
+        entry({ state: "in_progress", activity: "idle", last_activity: stalled }),
+        now,
+      ),
+    ).toBe(4);
+    expect(
+      taskSummarySortRank(
+        entry({ kind: "thread", task: undefined, state: undefined, no_replies_yet: true }),
+        now,
+      ),
+    ).toBe(5);
+    // The plain list still ranks no_replies (2) and not_running (3) above working (4).
+    expect(
+      sortTaskStatusListItems(
+        [
+          {
+            id: "working",
+            entry: entry({ task: TASK, state: "in_progress", activity: "running" }),
+          },
+          {
+            id: "not-running",
+            entry: entry({
+              task: TASK,
+              state: "in_progress",
+              activity: "idle",
+              last_activity: stalled,
+            }),
+          },
+          {
+            id: "no-replies",
+            entry: entry({
+              kind: "thread",
+              task: undefined,
+              state: undefined,
+              no_replies_yet: true,
+            }),
+          },
+        ],
+        { nowMs: now },
+      ).map((row) => row.id),
+    ).toEqual(["no-replies", "not-running", "working"]);
+  });
+
+  it("projects the overview, urgent caps, done cap, drafts, and bucket views", () => {
+    const now = Date.parse("2027-01-01T12:00:00+08:00");
+    const row = (id: string, overrides: Partial<TaskStatusEntryHydration>) => ({
+      id,
+      entry: entry({ task: TASK, ...overrides }),
+    });
+    const rows = [
+      row("w1", { state: "blocked" }),
+      row("w2", { state: "in_progress", activity: "waiting" }),
+      row("f1", { state: "failed" }),
+      row("r1", { state: "in_progress", activity: "running" }),
+      row("r2", { state: "in_progress", activity: "running" }),
+      row("r3", { state: "in_progress", activity: "running" }),
+      row("r4", { state: "in_progress", activity: "running" }),
+      row("r5", { state: "in_progress", activity: "running" }),
+      row("t1", { state: "waiting" }),
+      row("t2", { state: "ready" }),
+      row("t3", { state: "ready" }),
+      row("d1", { state: "draft" }),
+      row("d2", { state: "draft" }),
+      ...Array.from({ length: 7 }, (_, index) => row(`c${index}`, { state: "completed" })),
+    ];
+    expect(taskSummaryCounts(rows, now)).toEqual({
+      needs_you: 2,
+      failed: 1,
+      in_progress: 5,
+      backlog: 3,
+      completed: 7,
+    });
+    expect(TASK_SUMMARY_BUCKET_ORDER).toEqual([
+      "needs_you",
+      "failed",
+      "in_progress",
+      "backlog",
+      "completed",
+    ]);
+    const overview = projectTaskSummary(rows, { bucket: null, expanded: false, nowMs: now });
+    expect(overview.visible.map((item) => item.id)).toEqual(["w1", "w2", "f1", "r1", "r2"]);
+    expect(overview.size).toBe(15);
+    expect(overview.more).toBe(10);
+    expect(overview.drafts.map((item) => item.id)).toEqual(["d1", "d2"]);
+    expect(overview.showDrafts).toBe(false);
+    expect(overview.visibleDrafts).toEqual([]);
+
+    const todo = projectTaskSummary(rows, { bucket: "backlog", expanded: false, nowMs: now });
+    expect(todo.visible.map((item) => item.id)).toEqual(["t1", "t2", "t3"]);
+    expect(todo.showDrafts).toBe(true);
+    expect(todo.visibleDrafts.map((item) => item.id)).toEqual(["d1", "d2"]);
+    expect(todo.more).toBe(0);
+
+    const completed = projectTaskSummary(rows, {
+      bucket: "completed",
+      expanded: false,
+      nowMs: now,
+    });
+    expect(completed.visible).toHaveLength(7);
+    expect(completed.visibleDrafts).toEqual([]);
+
+    const urgent7 = [
+      ...Array.from({ length: 2 }, (_, index) => row(`u${index}`, { state: "blocked" })),
+      ...Array.from({ length: 5 }, (_, index) => row(`uf${index}`, { state: "failed" })),
+      row("u-run", { state: "in_progress", activity: "running" }),
+      row("u-todo", { state: "ready" }),
+      row("u-done", { state: "completed" }),
+    ];
+    expect(
+      projectTaskSummary(urgent7, { bucket: null, expanded: false, nowMs: now }).visible,
+    ).toHaveLength(7);
+    const urgent10 = [
+      ...Array.from({ length: 10 }, (_, index) => row(`uf${index}`, { state: "failed" })),
+      row("u-done", { state: "completed" }),
+    ];
+    expect(
+      projectTaskSummary(urgent10, { bucket: null, expanded: false, nowMs: now }).visible,
+    ).toHaveLength(8);
+
+    const calmRows = [
+      row("calm-run", { state: "in_progress", activity: "running" }),
+      ...Array.from({ length: 5 }, (_, index) => row(`calm-d${index}`, { state: "completed" })),
+    ];
+    const calm = projectTaskSummary(calmRows, { bucket: null, expanded: false, nowMs: now });
+    expect(calm.visible.map((item) => item.id)).toEqual(["calm-run", "calm-d0", "calm-d1"]);
+    expect(calm.more).toBe(3);
+
+    const onlyTodo = [row("only-t", { state: "ready" }), row("only-d", { state: "draft" })];
+    const todoShown = projectTaskSummary(onlyTodo, { bucket: null, expanded: false, nowMs: now });
+    expect(todoShown.visible.map((item) => item.id)).toEqual(["only-t"]);
+    expect(todoShown.showDrafts).toBe(true);
+    expect(todoShown.visibleDrafts.map((item) => item.id)).toEqual(["only-d"]);
+  });
+
+  it("formats completed calendar-day labels from the shared helpers", () => {
+    const now = new Date("2027-01-01T12:00:00+08:00");
+    expect(taskCompletedTimeLabel("2027-01-01T08:12:00+08:00", now, "Asia/Shanghai")).toBe(
+      "Today 08:12",
+    );
+    expect(taskCompletedTimeLabel("2026-12-31T21:40:00+08:00", now, "Asia/Shanghai")).toBe(
+      "Yesterday 21:40",
+    );
+    expect(taskCompletedTimeLabel(undefined, now, "Asia/Shanghai")).toBe("");
+    expect(taskCompletedTimeLabel("not a date", now, "Asia/Shanghai")).toBe("");
+    expect(taskCompletedTimeLabel("2026-12-29T09:05:00+08:00", now, "Asia/Shanghai")).toContain(
+      "Dec 29",
+    );
   });
 });

@@ -72,9 +72,12 @@ import SplitResizer from "@/shared/ui/SplitResizer";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import type { VoiceSessionWaitKind } from "@/shared/voice";
 import {
+  parseTaskDetailCardInput,
   parseTaskListCardInput,
+  TASK_DETAIL_CARD_KIND,
   TASK_LIST_CARD_KIND,
   TASK_REF_CARD_KIND,
+  type TaskOpenWaitFocus,
   taskListCardHasEmptyItems,
   taskRefCardReference,
 } from "@/widgets/answer-cards";
@@ -141,11 +144,16 @@ import { createWaitCardVisibility } from "./chat/waitVisibility";
 import { exportConversation } from "./exportConversation";
 import type { GroupAction } from "./GroupActionDialog";
 import GroupBoardFilter from "./GroupBoardFilter";
+import type { DirectoryFilter } from "./GroupThreads";
 import "./ChatView.css";
 
 const GroupCanvas = lazy(() => import("./GroupCanvas"));
 const GroupThreads = lazy(() => import("./GroupThreads"));
 const ThreadView = lazy(() => import("./ThreadView"));
+
+// The most referenced Thread ids one directory read names at once; the
+// workspace chunks each request to the server's per-call id bound.
+const MAX_REFERENCED_THREAD_IDS = 2000;
 
 export type { ChatViewProps } from "./chat/props";
 
@@ -422,6 +430,16 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
   const [groupView, setGroupView] = createSignal<GroupMainView>("stream");
+  // The Threads directory's active filter, mirrored from GroupThreads so the
+  // "mine" filter can read the whole Group's participated Threads on demand.
+  const [threadDirectoryFilter, setThreadDirectoryFilter] = createSignal<DirectoryFilter>("all");
+  createEffect(
+    () => [ports.team.group()?.id ?? null, groupView() === "threads"] as const,
+    ([group, threads], previous) => {
+      const groupChanged = previous !== undefined && previous[0] !== group;
+      if (group === null || !threads || groupChanged) setThreadDirectoryFilter("all");
+    },
+  );
   const [canvasOpen, setCanvasOpen] = createSignal(false);
   // Latches once the Canvas is first opened so its chunk stays unloaded on
   // 1:1 Chats and Groups that never open Canvas, while keeping mounted state
@@ -602,13 +620,20 @@ export default function ChatView(props: ChatViewProps) {
     archivedTasksLoading,
     archivedThreads,
     archivedThreadsError,
+    archivedThreadsHasMore,
     archivedThreadsLoaded,
     archivedThreadsLoading,
+    archivedThreadsLoadingMore,
     boardFilter,
     boardFilterOpen,
     loadArchivedTasks,
+    loadArchivedThread,
     loadArchivedThreads,
+    loadMoreArchivedThreads,
+    loadMoreThreads,
+    loadMineThreadSummaries,
     loadTasks,
+    loadThreadSummaries,
     loadThreads,
     offscreenHasWaiting,
     offscreenUnreadThreads,
@@ -621,6 +646,8 @@ export default function ChatView(props: ChatViewProps) {
     setTaskForm,
     setTasksError,
     summaries,
+    summariesHasMore,
+    summariesLoadingMore,
     taskForm,
     tasks,
     tasksError,
@@ -883,6 +910,13 @@ export default function ChatView(props: ChatViewProps) {
     return true;
   };
   const unavailable = () => ports.team.chat()?.bot_usable === false;
+  const canOpenWaitInPlace = (wait: TaskOpenWaitFocus): boolean => {
+    if (ports.team.group()) return false;
+    const kind = wait.kind === "control" ? "control_request" : wait.kind;
+    return (ports.workspace.attentionEntries() ?? []).some(
+      (entry) => attentionId(entry) === wait.id && entry.kind === kind,
+    );
+  };
 
   // A 1:1 Chat opened from a link or a reload may not have read the Computer
   // list yet. When its Bot's Hosted Computer queues, or a failed Run says the
@@ -944,6 +978,9 @@ export default function ChatView(props: ChatViewProps) {
           if (item.kind === "task") addTask(item.task);
           else addThread(item.group, item.thread);
         }
+      } else if (card.kind === TASK_DETAIL_CARD_KIND) {
+        const input = parseTaskDetailCardInput(card);
+        if (input) addTask(input.task);
       }
     }
     return { tasks, threads };
@@ -1008,6 +1045,14 @@ export default function ChatView(props: ChatViewProps) {
           ) {
             addThread(item.group, item.thread);
           }
+        }
+      } else if (card.kind === TASK_DETAIL_CARD_KIND) {
+        const input = parseTaskDetailCardInput(card);
+        if (!input) continue;
+        const key = `task:${input.task}`;
+        if (covered.has(key)) continue;
+        if (!hydrated((entry) => entry.kind === "task" && entry.task === input.task)) {
+          addTask(input.task);
         }
       }
     }
@@ -1182,6 +1227,18 @@ export default function ChatView(props: ChatViewProps) {
         if (entry) items.push(entry);
       }
       return { items, hidden: items.length === 0 };
+    }
+    if (card.kind === TASK_DETAIL_CARD_KIND) {
+      const input = parseTaskDetailCardInput(card);
+      if (!input) return undefined;
+      const key = `task:${input.task}`;
+      if (loaded && covered.has(key)) {
+        const entry = cached[key];
+        return entry ? { items: [entry], hidden: false } : { items: [], hidden: true };
+      }
+      if (server?.hidden === true) return { items: [], hidden: true };
+      const entry = server?.items.find((item) => item.kind === "task" && item.task === input.task);
+      return entry ? { items: [entry], hidden: false } : null;
     }
     return undefined;
   }
@@ -1484,6 +1541,11 @@ export default function ChatView(props: ChatViewProps) {
       if (!untrack(archivedTasksLoaded) && !untrack(archivedTasksLoading)) {
         void loadArchivedTasks(groupId);
       }
+      // The archived directory pages, so the deep-linked Thread may sit past
+      // its first page: read that one Thread by id so the open view still
+      // knows its summary and archive state.
+      const thread = untrack(threadId);
+      if (thread !== null) void loadArchivedThread(groupId, thread);
     },
   );
   // A one-time request from the roster's write entry focuses the real editor
@@ -1674,6 +1736,72 @@ export default function ChatView(props: ChatViewProps) {
       map.set(item.thread.id, item);
     }
     return map;
+  });
+  // Threads other surfaces name (Tasks, the open Thread, unread, waiting, and
+  // draft Threads, running processes, active Runs, and the "mine" filter) are
+  // read by id so they stay complete without loading the whole directory.
+  const referencedThreadIds = createMemo<string[]>(() => {
+    const group = ports.team.group();
+    if (!group) return [];
+    const ids = new Set<string>();
+    const add = (id: string | null | undefined) => {
+      if (id) ids.add(id);
+    };
+    for (const task of tasks()) {
+      add(task.thread);
+      add(task.root_message);
+    }
+    for (const task of archivedTasks()) {
+      add(task.thread);
+      add(task.root_message);
+    }
+    add(threadId());
+    for (const id of Object.keys(ports.session.unreadThreads() ?? {})) add(id);
+    for (const id of threadWaitingByThread().keys()) add(id);
+    for (const id of Object.keys(ports.session.threadDrafts() ?? {})) add(id);
+    for (const item of processList.running()) {
+      if (item.thread && (item.chat === undefined || item.chat === group.id)) add(item.thread);
+    }
+    for (const run of group.active_runs ?? []) add(run.thread_id);
+    return [...ids].sort().slice(0, MAX_REFERENCED_THREAD_IDS);
+  });
+  const referencedThreadRequest = createMemo(() => {
+    const group = ports.team.group();
+    if (!group) return null;
+    const ids = referencedThreadIds();
+    // The first-page read settling is part of the key: before it lands, the
+    // referenced set can name Threads its page is about to bring, and after
+    // it lands the page's rows are no longer read by id.
+    return {
+      group: group.id,
+      ids,
+      key: `${group.id}\0${threadView().loading ? "1" : "0"}\0${ids.join("\0")}`,
+    };
+  });
+  const referencedThreadKey = createMemo(() => referencedThreadRequest()?.key ?? null);
+  createEffect(referencedThreadKey, (key) => {
+    if (key === null) return;
+    const request = untrack(referencedThreadRequest);
+    if (request === null) return;
+    // The hook keeps only the Threads this set names and reads the missing
+    // ones, so a reference that went away leaves the list with it.
+    void loadThreadSummaries(request.group, request.ids);
+  });
+  const mineThreadIds = createMemo<string[]>(() => {
+    const group = ports.team.group();
+    if (!group || threadDirectoryFilter() !== "mine") return [];
+    return [...new Set(ports.session.participatedThreadIds() ?? [])].sort();
+  });
+  const mineThreadKey = createMemo(() => {
+    const group = ports.team.group();
+    if (!group) return null;
+    return `${group.id}\0${threadView().loading ? "1" : "0"}\0${mineThreadIds().join("\0")}`;
+  });
+  createEffect(mineThreadKey, (key) => {
+    if (key === null) return;
+    const groupId = untrack(() => ports.team.group()?.id ?? null);
+    if (groupId === null) return;
+    void loadMineThreadSummaries(groupId, untrack(mineThreadIds));
   });
   const groupTaskLiveOf = (task: TaskView): TaskLiveInfo | null => {
     const summary = summaryByThread().get(task.thread) ?? summaryByThread().get(task.root_message);
@@ -2575,6 +2703,9 @@ export default function ChatView(props: ChatViewProps) {
     get taskStatusOf() {
       return taskStatusForMessage;
     },
+    get canOpenWaitInPlace() {
+      return canOpenWaitInPlace;
+    },
     get canTrackFromChat() {
       return hasTrackTargetsFromChat();
     },
@@ -3141,17 +3272,28 @@ export default function ChatView(props: ChatViewProps) {
                     group={group()}
                     users={ports.workspace.users()}
                     bots={ports.team.bots() ?? []}
-                    threads={threadView().threads}
+                    threads={
+                      threadDirectoryFilter() === "mine"
+                        ? threadView().threads
+                        : threadView().directoryThreads
+                    }
                     tasks={tasks()}
                     archivedThreads={archivedThreads()}
                     archivedLoaded={archivedThreadsLoaded()}
                     archivedLoading={archivedThreadsLoading()}
                     archivedError={archivedThreadsError()}
+                    archivedHasMore={archivedThreadsHasMore()}
+                    archivedLoadingMore={archivedThreadsLoadingMore()}
+                    onLoadArchivedMore={() => void loadMoreArchivedThreads(group().id)}
                     onLoadArchived={(force) => loadArchivedThreads(group().id, force)}
                     loaded={threadView().loaded}
                     loading={threadView().loading}
                     error={threadView().error}
                     onRetry={() => void loadThreads(group().id)}
+                    hasMore={summariesHasMore()}
+                    loadingMore={summariesLoadingMore()}
+                    onLoadMore={() => void loadMoreThreads(group().id)}
+                    onFilterChange={setThreadDirectoryFilter}
                     onOpen={(thread) => {
                       setRestoreThreadId(null);
                       const entry = waitingEntryForThread(thread);
@@ -3465,6 +3607,9 @@ export default function ChatView(props: ChatViewProps) {
           loading={processList.loading}
           failure={processList.failure}
           onRetry={processList.refresh}
+          hasEarlier={processList.hasEarlier}
+          loadingEarlier={processList.loadingEarlier}
+          onLoadEarlier={processList.loadEarlier}
           onChanged={processList.refresh}
           fallbackFocus={focusChatControl}
         />

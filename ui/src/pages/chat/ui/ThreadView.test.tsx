@@ -23,6 +23,7 @@ import type {
 import { ProtocolError } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import type { BackgroundProcessItem } from "@/shared/lib/computers";
+import { setSpaceExternalOrigin } from "@/shared/lib/domain";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { stubMatchMedia } from "@/test/browserEnv";
 import { fileOf } from "@/test/builders";
@@ -200,6 +201,7 @@ function threadView(
     onNoteThreads?: (messages: Message[]) => void;
     runThreadOf?: (run: string) => string | undefined;
     onRefreshThreads?: () => Promise<ThreadSummary[] | null>;
+    onThreads?: (args?: Record<string, unknown>) => Promise<ThreadSummary[]>;
     threadCache?: ThreadCache;
     bots?: Bot[];
     users?: User[];
@@ -244,6 +246,10 @@ function threadView(
     }
     if (name === "task_status_refresh") {
       return options.onTaskStatusRefresh?.(args) ?? { items: [] };
+    }
+    if (name === "group_threads_list") {
+      if (options.onThreads) return await options.onThreads(args);
+      return [summary("t1", threadBackground()), summary("t2", [])];
     }
     if (name === "task_promote") {
       return {
@@ -495,6 +501,7 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, "clipboard");
   Reflect.deleteProperty(window, "visualViewport");
   vi.unstubAllGlobals();
+  setSpaceExternalOrigin(null);
   flush(() => setLocale("en-US"));
 });
 
@@ -640,6 +647,76 @@ describe("ThreadView work row and approvals", () => {
     const jump = view.getByRole("button", { name: "1 more pending" });
     expect(jump.textContent).toContain("1 more pending");
     expect(view.container.textContent).not.toContain("Waiting");
+  });
+});
+
+describe("ThreadView copy link feedback", () => {
+  it("copies an unbound Thread link from the first menu item and shows one persistent receipt", async () => {
+    setSpaceExternalOrigin("https://neha.example");
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const view = threadView({ messages: [root], background: [] });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+    await openThreadMenu(view);
+    const items = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitem"]'),
+    ];
+    expect(items[0]?.textContent).toContain("Copy link");
+    flush(() => fireEvent.click(items[0]!));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("https://neha.example/?chat=g1&thread=t1"),
+    );
+    await waitFor(() =>
+      expect(document.querySelector("[data-chat-receipt]")?.textContent).toBe("Link copied"),
+    );
+    expect(document.querySelectorAll('[data-chat-receipt][aria-hidden="true"]')).toHaveLength(1);
+    const receiptRow = document.querySelector<HTMLElement>("[data-copy-link-receipt]");
+    expect(receiptRow).toBeTruthy();
+    expect(within(receiptRow as HTMLElement).getAllByRole("status")).toHaveLength(1);
+    expect(within(receiptRow as HTMLElement).getByRole("status").textContent).toBe("Link copied");
+  });
+
+  it("shows a persistent failure alert that clears on dismiss or a successful retry", async () => {
+    setSpaceExternalOrigin("https://neha.example");
+    const writeText = vi.fn(async (_text: string): Promise<void> => {
+      throw new Error("denied");
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const view = threadView({ messages: [root], background: [] });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+    await openThreadMenu(view);
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[data-thread-action="copy-link"]')!,
+      ),
+    );
+    const alert = await waitFor(() => within(document.body).getByRole("alert"));
+    expect(alert.textContent).toContain("Copy failed");
+    expect(document.querySelector("[data-chat-receipt]")).toBeNull();
+    flush(() => fireEvent.click(within(alert).getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(within(document.body).queryByRole("alert")).toBeNull());
+
+    await openThreadMenu(view);
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[data-thread-action="copy-link"]')!,
+      ),
+    );
+    const retryAlert = await waitFor(() => within(document.body).getByRole("alert"));
+    writeText.mockResolvedValue(undefined);
+    flush(() => fireEvent.click(within(retryAlert).getByRole("button", { name: "Try again" })));
+    await waitFor(() => expect(within(document.body).queryByRole("alert")).toBeNull());
+    expect(document.querySelector("[data-chat-receipt]")?.textContent).toBe("Link copied");
   });
 });
 
@@ -937,7 +1014,7 @@ it("stops the Thread main Run and then any snapshot background work left after i
     active_runs: [{ run: "main-1", bot: "b1", thread_id: "t1", status: "running" as const }],
   };
   const refreshed = vi
-    .fn<() => Promise<ThreadSummary[]>>()
+    .fn<(args?: Record<string, unknown>) => Promise<ThreadSummary[]>>()
     .mockResolvedValueOnce([
       summary("t1", [
         {
@@ -957,7 +1034,7 @@ it("stops the Thread main Run and then any snapshot background work left after i
     background: [
       { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
     ],
-    onRefreshThreads: refreshed,
+    onThreads: refreshed,
   });
   const stop = await waitFor(() => element<HTMLButtonElement>(view.container, ".chat__job-stop"));
   flush(() => fireEvent.click(stop));
@@ -966,6 +1043,11 @@ it("stops the Thread main Run and then any snapshot background work left after i
     expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" }),
   );
   expect(refreshed).toHaveBeenCalled();
+  expect(refreshed).toHaveBeenCalledWith({
+    group: "g1",
+    threads: ["t1"],
+    archived: "include",
+  });
 });
 
 it("does not offer or attempt to stop another member's main Run in a shared Thread", async () => {
@@ -1001,7 +1083,7 @@ it("does not offer or attempt to stop another member's main Run in a shared Thre
     background: [
       { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
     ],
-    onRefreshThreads: async () => [summary("t1", []), summary("t2", [])],
+    onThreads: async () => [summary("t1", []), summary("t2", [])],
   });
   const stop = await waitFor(() =>
     within(view.container).getByRole<HTMLButtonElement>("button", {
@@ -1153,18 +1235,18 @@ it("keeps a stop retryable when the Thread background refresh cannot confirm", a
     { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
   ]);
   const refresh = vi
-    .fn<() => Promise<ThreadSummary[] | null>>()
+    .fn<(args?: Record<string, unknown>) => Promise<ThreadSummary[]>>()
+    .mockRejectedValueOnce(new Error("offline"))
     .mockImplementationOnce(async () => {
       current.background = [];
-      return null;
-    })
-    .mockResolvedValueOnce([current, summary("t2", [])]);
+      return [current, summary("t2", [])];
+    });
   const view = threadView({
     background: [
       { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
     ],
     summaries: [current, summary("t2", [])],
-    onRefreshThreads: refresh,
+    onThreads: refresh,
   });
   const stop = await waitFor(() =>
     within(view.container).getByRole<HTMLButtonElement>("button", {
@@ -1180,6 +1262,11 @@ it("keeps a stop retryable when the Thread background refresh cannot confirm", a
   flush(() => fireEvent.click(retry));
   await waitFor(() => expect(within(view.container).queryByRole("alert")).toBeNull());
   expect(view.command.mock.calls.filter(([name]) => name === "subagent_stop")).toHaveLength(1);
+  expect(refresh).toHaveBeenCalledWith({
+    group: "g1",
+    threads: ["t1"],
+    archived: "include",
+  });
 });
 
 it("turns the work row into a gray approval jump and keeps the card reachable", async () => {
@@ -2017,7 +2104,7 @@ describe("ThreadView Task bar and archived Group", () => {
     expect(completedStatus.textContent).toContain("Completed");
     expect(within(completedStatus).queryByRole("button")).toBeNull();
     await openThreadMenu(completed);
-    expect(taskMenuActionIds()).toEqual(["reopen", "edit", "archive", "history"]);
+    expect(taskMenuActionIds()).toEqual(["copy-link", "reopen", "edit", "archive", "history"]);
     flush(() => fireEvent.click(taskMenuItem("reopen")));
     await waitFor(() =>
       expect(completed.command).toHaveBeenCalledWith("task_set_state", {
@@ -2054,7 +2141,7 @@ describe("ThreadView Task bar and archived Group", () => {
       expect(canceled.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
     );
     await openThreadMenu(canceled);
-    expect(taskMenuActionIds()).toEqual(["edit", "archive", "history"]);
+    expect(taskMenuActionIds()).toEqual(["copy-link", "edit", "archive", "history"]);
     expect(
       document.querySelector('[data-task-menu-action="retry"], [data-task-menu-action="reopen"]'),
     ).toBeNull();
@@ -2986,7 +3073,7 @@ describe("ThreadView phone layout", () => {
     expect(view.container.querySelector("[data-thread-source]")).toBeNull();
   });
 
-  it("shows the phone overflow trigger only when a Thread menu action is available", async () => {
+  it("always shows the phone overflow trigger with Copy link, even for an archived Thread", async () => {
     const view = threadView({ mobile: true, messages: [root, reply] });
     await waitFor(() =>
       expect(view.container.querySelector('article[data-message="r-bot"]')).toBeTruthy(),
@@ -3007,7 +3094,8 @@ describe("ThreadView phone layout", () => {
     await waitFor(() =>
       expect(archived.container.querySelector('article[data-message="r-bot"]')).toBeTruthy(),
     );
-    expect(archived.queryByRole("button", { name: "More actions" })).toBeNull();
+    await openThreadMenu(archived);
+    expect(document.querySelector('[data-thread-action="copy-link"]')).toBeTruthy();
   });
 
   it("shows no empty Chat placeholder when the phone origin bar and QuestionDock own the stream", async () => {
@@ -3380,7 +3468,14 @@ describe("ThreadView phone layout", () => {
     expect(status.querySelector("use[href='/sprite.svg#i-play']")).toBeTruthy();
     expect(codingOnly.container.querySelector("[data-kind]")).toBeNull();
     await openThreadMenu(codingOnly);
-    expect(taskMenuActionIds()).toEqual(["complete", "edit", "history", "coding", "cancel"]);
+    expect(taskMenuActionIds()).toEqual([
+      "copy-link",
+      "complete",
+      "edit",
+      "history",
+      "coding",
+      "cancel",
+    ]);
     expect(document.querySelector('[data-task-menu-action="stop"]')).toBeNull();
     flush(() => fireEvent.click(taskMenuItem("complete")));
     await waitFor(() =>
@@ -3837,7 +3932,14 @@ describe("ThreadView detail task menu", () => {
     expect(trigger.getAttribute("aria-controls")).toBe(menu.id);
     expect(menu.classList.contains("thread-task-menu")).toBe(true);
     expect(menu.classList.contains("popover--sheet")).toBe(true);
-    expect(taskMenuActionIds()).toEqual(["complete", "set-ready", "edit", "history", "cancel"]);
+    expect(taskMenuActionIds()).toEqual([
+      "copy-link",
+      "complete",
+      "set-ready",
+      "edit",
+      "history",
+      "cancel",
+    ]);
     expect(taskMenuSeparatorCount()).toBe(2);
     expect(document.querySelector('[data-task-menu-action="set-draft"]')).toBeNull();
     expect(menu.textContent).not.toContain("Move to Draft");
@@ -3852,6 +3954,25 @@ describe("ThreadView detail task menu", () => {
       }),
     );
     expect(onTaskChanged).toHaveBeenCalled();
+  });
+
+  it("offers exactly one Archive action on a phone bound Task", async () => {
+    const view = threadView({
+      mobile: true,
+      tasks: [taskOf({ state: "completed" })],
+      messages: [root],
+      background: [],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+    );
+    await openThreadMenu(view);
+    const archiveLabels = [...document.querySelectorAll('[role="menuitem"]')].filter(
+      (item) => item.textContent?.trim() === "Archive",
+    );
+    expect(archiveLabels).toHaveLength(1);
+    expect(document.querySelectorAll('[data-task-menu-action="archive"]')).toHaveLength(1);
+    expect(document.querySelector('[data-thread-action="archive"]')).toBeNull();
   });
 
   it("keeps More on read-only and archived Tasks with history and optional coding only", async () => {
@@ -3888,8 +4009,8 @@ describe("ThreadView detail task menu", () => {
     );
     expect(readOnly.container.querySelector("textarea")).toBeNull();
     await openThreadMenu(readOnly);
-    expect(taskMenuActionIds()).toEqual(["history"]);
-    expect(taskMenuSeparatorCount()).toBe(0);
+    expect(taskMenuActionIds()).toEqual(["copy-link", "history"]);
+    expect(taskMenuSeparatorCount()).toBe(1);
     expect(document.querySelector('[data-task-menu-action="complete"]')).toBeNull();
     flush(() => fireEvent.click(taskMenuItem("history")));
     await waitFor(() =>
@@ -3909,8 +4030,8 @@ describe("ThreadView detail task menu", () => {
       expect(codingReadOnly.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
     );
     await openThreadMenu(codingReadOnly);
-    expect(taskMenuActionIds()).toEqual(["history", "coding"]);
-    expect(taskMenuSeparatorCount()).toBe(0);
+    expect(taskMenuActionIds()).toEqual(["copy-link", "history", "coding"]);
+    expect(taskMenuSeparatorCount()).toBe(1);
     expect(document.querySelector('[data-task-menu-action="stop"]')).toBeNull();
     expect(document.querySelector('[data-thread-action="coding"]')).toBeTruthy();
     cleanup();
@@ -3927,8 +4048,8 @@ describe("ThreadView detail task menu", () => {
     expect(archived.container.querySelector("textarea")).toBeNull();
     expect(archived.container.querySelector('[role="status"]')?.textContent).toContain("archived");
     await openThreadMenu(archived);
-    expect(taskMenuActionIds()).toEqual(["history"]);
-    expect(taskMenuSeparatorCount()).toBe(0);
+    expect(taskMenuActionIds()).toEqual(["copy-link", "history"]);
+    expect(taskMenuSeparatorCount()).toBe(1);
   });
 
   it("confirms Cancel always, keeps its error in the dialog, and refuses duplicate submits", async () => {
@@ -4160,7 +4281,14 @@ describe("ThreadView detail task menu", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     expect(trigger.getAttribute("aria-controls")).toBe(menu.id);
     expect(menu.classList.contains("thread-task-menu")).toBe(true);
-    expect(taskMenuActionIds()).toEqual(["complete", "stop", "edit", "history", "cancel"]);
+    expect(taskMenuActionIds()).toEqual([
+      "copy-link",
+      "complete",
+      "stop",
+      "edit",
+      "history",
+      "cancel",
+    ]);
     expect(taskMenuSeparatorCount()).toBe(2);
     const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
     await waitFor(() => expect(document.activeElement).toBe(items[0]));
@@ -4256,7 +4384,7 @@ describe("ThreadView detail task menu", () => {
 
     flush(() => view.setTasks([{ ...bound, state: "completed" }]));
     await waitFor(() =>
-      expect(within(card()).getByRole("heading", { level: 2 }).textContent).toBe("Completed"),
+      expect(within(card()).getByRole("heading", { level: 2 }).textContent).toContain("Completed"),
     );
     expect(card().textContent).not.toContain("Approve the release");
     expect(card().textContent).not.toContain("Next steps");

@@ -344,6 +344,7 @@ export interface ChatPageSurface {
 
   readState: {
     unreadThreads: Accessor<Record<string, Record<string, UnreadThreadSummary>>>;
+    participatedThreadIds: ChatRuntime["participatedThreadIds"];
     readSeqs: Accessor<Record<string, string>>;
     readBaselineSeq: Accessor<string | null>;
     openReadSeq: ChatRuntime["openReadSeq"];
@@ -565,6 +566,7 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
     },
     readState: {
       unreadThreads: () => deps.chat.unreadThreads,
+      participatedThreadIds: runtime.participatedThreadIds,
       readSeqs: () => deps.chat.readSeqs,
       readBaselineSeq: () => deps.chat.readBaselineSeq,
       openReadSeq: runtime.openReadSeq,

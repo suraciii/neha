@@ -28,7 +28,7 @@ import Avatar from "@/shared/ui/Avatar";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
-import Markdown, { markdownToClipboard } from "@/shared/ui/Markdown";
+import Markdown, { InlineEntityText, markdownToClipboard } from "@/shared/ui/Markdown";
 import Tooltip from "@/shared/ui/Tooltip";
 import { MessageCardRenderer, QuestionCard, type TaskListCardInput } from "@/widgets/answer-cards";
 import MessageFiles from "@/widgets/message-files";
@@ -763,6 +763,8 @@ export default function MessageRow(props: {
     }
     return message.task_status ?? null;
   };
+  const currentGroupId = () => chat.team.group()?.id ?? null;
+  const currentThreadId = () => props.view.thread ?? props.view.activeThread ?? null;
   const cardVisible = () => Boolean(message.card) && resolvedTaskStatus()?.hidden !== true;
   const lastDeliveryBlock = (): "card" | "files" | "created" | "bubble" | null => {
     if (cardVisible()) return "card";
@@ -1698,13 +1700,18 @@ export default function MessageRow(props: {
                           <p class="chat__text">
                             <Show
                               when={chat.team.group() != null}
-                              fallback={screenContext()?.body ?? quoted()?.body ?? message.text}
+                              fallback={
+                                <InlineEntityText
+                                  text={screenContext()?.body ?? quoted()?.body ?? message.text}
+                                />
+                              }
                             >
                               <GroupMentionText
                                 text={screenContext()?.body ?? message.text}
                                 bots={groupMentionBots(message)}
                                 users={groupMentionUsers(message)}
                                 allBots={message.all_bots === true}
+                                linkify
                               />
                             </Show>
                           </p>
@@ -1950,8 +1957,12 @@ export default function MessageRow(props: {
                         onOpenAction={chat.actions.onOpenAction}
                         peopleEvents={chat.workspace.peopleEvents()}
                         taskStatus={resolvedTaskStatus()}
+                        messageAt={message.at}
                         currentChatBotId={chat.team.bot()?.id ?? null}
-                        currentGroupId={chat.team.group()?.id ?? null}
+                        currentGroupId={currentGroupId()}
+                        currentThreadId={currentThreadId()}
+                        onOpenTaskDetail={chat.actions.onOpenTaskRef}
+                        canOpenWaitInPlace={props.view.canOpenWaitInPlace}
                         canPromote={canPostCard()}
                         onSend={canSendCard() ? (text) => sendFromCard(message, text) : undefined}
                         onPrompt={

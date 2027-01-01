@@ -124,6 +124,9 @@
     /* Keyboard focus must stand apart from selection and pointer feedback. */
     --focus: #0877e5;
     --focus-ring: 0 0 0 2px var(--focus);
+    /* A light-mode inverted bubble sits on dark ink, so its focus ring needs
+       no extra backing. */
+    --focus-inverted-backing: transparent;
 
     /* A Bot's picture: the measured eleven coat colours and eye fill. */
     --bav-eye: #ffffff;
@@ -386,6 +389,9 @@
     --picker-scrim: rgba(0, 0, 0, 0.14);
     --picker-hit-shield: rgba(0, 0, 0, 0.008);
     --focus: #65afff;
+    /* Dark-mode inverted bubbles are light ink; the focus ring keeps a 1px
+       ground-coloured backing on both sides so the blue stays legible. */
+    --focus-inverted-backing: var(--bg);
 
     /* The screen's desktop frame is the same dark surface in both palettes: a
      monitor's picture does not follow the client's theme. */

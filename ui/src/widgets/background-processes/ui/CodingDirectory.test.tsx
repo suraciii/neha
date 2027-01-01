@@ -715,3 +715,25 @@ describe("CodingSummaryBar", () => {
     expect(detachedView.getByRole("button").textContent).not.toContain("Notifies on exit");
   });
 });
+
+describe("CodingDirectory history paging", () => {
+  it("offers Load earlier only while the Space holds older ended processes", async () => {
+    const directory = directoryOf([item({ session_id: "a", label: "Active" })]);
+    const onLoadEarlier = vi.fn();
+    renderDirectory({ directory, hasEarlier: true, onLoadEarlier });
+    const button = await waitFor(() =>
+      within(document.body).getByRole<HTMLButtonElement>("button", {
+        name: "Load earlier coding chats",
+      }),
+    );
+    fireEvent.click(button);
+    expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    renderDirectory({ directory, hasEarlier: false, onLoadEarlier });
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    expect(
+      within(document.body).queryByRole("button", { name: "Load earlier coding chats" }),
+    ).toBeNull();
+  });
+});

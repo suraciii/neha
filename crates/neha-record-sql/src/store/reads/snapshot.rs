@@ -241,11 +241,24 @@ pub async fn read_projection_snapshot_with_batch(
             }
             Ok(ReadResponse::LastMessagePreviews(previews))
         }
-        ReadRequest::Threads { group, archived } => {
-            let (batch_rows, batch) = read_batch_rows(batch_rows)?;
+        ReadRequest::Threads {
+            group,
+            archived,
+            before,
+            limit,
+        } => {
+            let (batch_rows, _) = read_batch_rows(batch_rows)?;
             let mut threads = Vec::new();
-            let mut after: Option<(i64, String)> = None;
+            let mut after: Option<(i64, String)> =
+                before.map(|(seq, thread)| (seq.as_i64(), thread.to_string()));
+            let mut remaining = limit;
             loop {
+                if remaining == Some(0) {
+                    break;
+                }
+                let batch_limit = remaining.map_or(batch_rows, |left| left.min(batch_rows));
+                let batch_limit_i64 = i64::try_from(batch_limit)
+                    .map_err(|_| corrupt("thread page limit is too large"))?;
                 let mut q = exec.sql();
                 q.push("SELECT ")
                     .push(THREAD_COLUMNS)
@@ -272,7 +285,7 @@ pub async fn read_projection_snapshot_with_batch(
                         .push("))");
                 }
                 q.push(" ORDER BY last_activity_seq DESC, thread_id DESC LIMIT ")
-                    .bind(batch);
+                    .bind(batch_limit_i64);
                 let rows = exec.fetch_all(q).await?;
                 let count = rows.len();
                 for row in &rows {
@@ -284,7 +297,10 @@ pub async fn read_projection_snapshot_with_batch(
                         last.get_str("thread_id")?,
                     ));
                 }
-                if count < batch_rows {
+                if let Some(left) = remaining.as_mut() {
+                    *left = left.saturating_sub(count);
+                }
+                if count < batch_limit {
                     break;
                 }
             }

@@ -1261,6 +1261,11 @@ pub struct State {
     /// the record: a later start rebuilds it from the same events.
     #[serde(skip)]
     pub recovered_runs: HashSet<Id>,
+    /// Runs a Space start marked recovered and whose pump still owes the
+    /// startup reconnect grace and stagger. A runtime screen hand-back marks a
+    /// Run recovered without entering this set.
+    #[serde(skip)]
+    pub startup_recovered_runs: HashSet<Id>,
     /// Recovered runs whose final answer is already in the record, so they
     /// need no Computer to finish.
     #[serde(skip)]

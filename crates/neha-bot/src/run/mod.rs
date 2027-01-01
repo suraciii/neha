@@ -116,16 +116,18 @@ pub use prompt::screen_tools_visible;
 pub use prompt::snapshot_message_text;
 pub use prompt::{
     HistoryCursor, HistoryMemoryWindow, INTERRUPTED_HANDOFF_PREFIX, InterruptedRunContext,
-    STOPPED_RUN_MESSAGE_NOTE, append_background_processes, append_interrupted_handoff,
-    append_task_context, apply_interrupted_context, attach_recalled_history_hints,
-    attach_window_memories, build_history_from_snapshot, format_task_context,
-    history_cursors_from_snapshot, history_memory_window, history_messages_from_snapshot,
-    load_background_processes, load_history_snapshot, load_interrupted_context, load_task_context,
-    subagent_history_from_snapshot,
+    MAX_REFERENCED_THREADS, STOPPED_RUN_MESSAGE_NOTE, append_background_processes,
+    append_interrupted_handoff, append_referenced_threads_note, append_task_context,
+    apply_interrupted_context, attach_recalled_history_hints, attach_window_memories,
+    build_history_from_snapshot, format_task_context, history_cursors_from_snapshot,
+    history_memory_window, history_messages_from_snapshot, load_background_processes,
+    load_history_snapshot, load_interrupted_context, load_referenced_threads_note,
+    load_task_context, subagent_history_from_snapshot,
 };
 pub use prompt::{
     HostedComputerAvailability, PromptCapabilities, WebSearchUnavailable, prompt_capabilities,
 };
+pub use prompt::{PriorRunToolTrace, insert_prior_tool_traces, load_prior_tool_traces};
 #[cfg(any(test, feature = "test-support"))]
 pub use prompt::{
     build_history, compaction_span, compaction_span_from_snapshot, history_messages,
@@ -141,9 +143,10 @@ pub use recovery::{
     RESTART_SKIPPED_CALL_TEXT, RESTART_UNKNOWN_TIER1_MARKER, RESTART_UNKNOWN_TIER2_MARKER,
     RecoveryInput, RestartStepClosure, a_write_can_be_verified, is_restart_recovered_unknown,
     plan_restart_step_closure, prepare_recovery_snapshot,
-    prepare_recovery_snapshot_with_memory_cutoff, prepare_resume as plan_resume,
-    prepare_resume_with as plan_resume_with, restart_recovered_counts,
-    restart_unknown_tier1_output, restart_unknown_tier2_output,
+    prepare_recovery_snapshot_with_memory_cutoff,
+    prepare_recovery_snapshot_with_memory_cutoff_and_trace, prepare_recovery_snapshot_with_trace,
+    prepare_resume as plan_resume, prepare_resume_with as plan_resume_with,
+    restart_recovered_counts, restart_unknown_tier1_output, restart_unknown_tier2_output,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use recovery::{

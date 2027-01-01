@@ -8,12 +8,24 @@ import { canCreateBotWith, personalBotModel, requestGroupView } from "@/pages/ch
 import { requestPluginAddUrl, requestPluginFocus } from "@/pages/library";
 import type { SettingsState } from "@/pages/settings";
 import { requestComputerAdd, requestComputerDetail } from "@/pages/settings";
-import type { AttentionEntry, BoardView, Bot, DeploymentConfig, TaskView } from "@/shared/api";
+import type {
+  AttentionEntry,
+  BoardView,
+  Bot,
+  DeploymentConfig,
+  Group,
+  TaskView,
+} from "@/shared/api";
 import { type Commands, computerOffersScreen, consoleUrl } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { computerDisplayName } from "@/shared/lib/computers";
-import { type TaskOpenOptions, type TaskTarget, taskTargetFor } from "@/shared/lib/domain";
+import {
+  attentionId,
+  type TaskOpenOptions,
+  type TaskTarget,
+  taskTargetFor,
+} from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import {
   type ActionTarget,
@@ -33,6 +45,9 @@ export interface AppNavigationInputs {
   settingsState: SettingsState;
   route: ReturnType<typeof createRoute>;
   chatRuntime: ReturnType<typeof createChatRuntime>;
+  attentionEntries: () => readonly AttentionEntry[];
+  openBoardInbox: (focusAttentionId?: string | null) => void;
+  boardInboxOpen: () => boolean;
   allBoards: () => BoardView[];
   taskCard: TaskCardController;
   runDetails: { reset: () => void };
@@ -289,7 +304,33 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
       waitFocus?: { id: string; kind: AttentionEntry["kind"] };
     } = {},
   ) {
-    const group = chatState.groups.find((known) => known.id === groupId);
+    let group = chatState.groups.find((known) => known.id === groupId);
+    if (!group) {
+      // A cold link to a Group outside the in-memory list (an archived or not
+      // yet loaded Group) is confirmed through group_show, then the workspace
+      // Group list refreshes before the Thread opens.
+      const token = beginNavigation();
+      const baseline = navigationSnapshot();
+      let shownGroup: Group | null = null;
+      try {
+        const shown = await commands.command("group_show", { group: groupId });
+        if (!navigationStillCurrent(token, baseline)) return;
+        if (shown && typeof shown === "object" && "id" in shown) {
+          shownGroup = shown;
+        } else {
+          return;
+        }
+      } catch {
+        return;
+      }
+      try {
+        await chatRuntime.refreshGroups();
+      } catch {
+        // The confirmed Group still opens even when the list refresh fails.
+      }
+      if (!navigationStillCurrent(token, baseline)) return;
+      group = chatState.groups.find((known) => known.id === groupId) ?? shownGroup ?? undefined;
+    }
     if (!group) return;
     const current = route.screen();
     const liveOverlay = currentHistoryOverlay(current.chat);
@@ -660,6 +701,22 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     reference: TaskRefCardReference,
     waitFocus?: { id: string; kind: "approval" | "credential" | "question" | "control" },
   ): Promise<string | null> {
+    if (
+      waitFocus &&
+      chatState.activeChat !== null &&
+      chatState.activeGroup === null &&
+      route.view() === "chats" &&
+      !inputs.boardInboxOpen()
+    ) {
+      const expectedKind = waitFocus.kind === "control" ? "control_request" : waitFocus.kind;
+      const answerable = inputs
+        .attentionEntries()
+        .some((entry) => attentionId(entry) === waitFocus.id && entry.kind === expectedKind);
+      if (answerable) {
+        inputs.openBoardInbox(waitFocus.id);
+        return null;
+      }
+    }
     const focused = waitFocus
       ? {
           id: waitFocus.id,

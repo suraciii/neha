@@ -47,7 +47,10 @@ pub enum ArchiveFilter {
 // scope, and the doc comments stay byte-identical because ts-rs copies
 // them into surface.ts.
 #[cfg(doc)]
-use super::{MAX_FILE_LIST_LIMIT, MAX_LIBRARY_ITEMS, MAX_SUBAGENT_LIST_LIMIT, MAX_TASK_LIST_LIMIT};
+use super::{
+    DEFAULT_GROUP_THREAD_LIST_LIMIT, MAX_FILE_LIST_LIMIT, MAX_GROUP_THREAD_IDS,
+    MAX_GROUP_THREAD_LIST_LIMIT, MAX_LIBRARY_ITEMS, MAX_SUBAGENT_LIST_LIMIT, MAX_TASK_LIST_LIMIT,
+};
 
 /// A command and its parameters.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -535,6 +538,26 @@ pub enum CommandCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         archived: Option<ArchiveFilter>,
+        /// Maximum number of Threads to return (clamped to
+        /// [`MAX_GROUP_THREAD_LIST_LIMIT`]); omitted reads the newest
+        /// [`DEFAULT_GROUP_THREAD_LIST_LIMIT`] Threads.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        limit: Option<usize>,
+        /// Keyset cursor: return Threads older than this activity cursor.
+        /// `before_seq` and `before_thread` travel together.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        before_seq: Option<Seq>,
+        /// The Thread id that breaks a tie at `before_seq`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        before_thread: Option<Id>,
+        /// Read these Threads by id instead of paging the directory; bounded
+        /// to [`MAX_GROUP_THREAD_IDS`] ids.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        threads: Option<Vec<Id>>,
     },
     /// Archives or restores one Thread and its bound Task.
     ThreadArchive {

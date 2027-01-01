@@ -24,7 +24,7 @@ import type {
 import { ProtocolError } from "@/shared/api";
 import { api } from "@/shared/http";
 import { setLocale, t } from "@/shared/i18n";
-import type { TaskTarget } from "@/shared/lib/domain";
+import { setSpaceExternalOrigin, type TaskTarget } from "@/shared/lib/domain";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { stubMatchMedia } from "@/test/browserEnv";
 import { element, mobile, useView } from "@/test/view";
@@ -568,6 +568,7 @@ describe("TaskDialog", () => {
     expect(called(fixture.command, "group_threads_list")).toContainEqual({
       group: "board1",
       archived: "only",
+      threads: ["m1"],
     });
     fixture.view.unmount();
 
@@ -641,7 +642,9 @@ describe("TaskDialog", () => {
     );
     expect(called(fixture.command, "task_show")).toEqual([{ task: "t1" }]);
     expect(called(fixture.command, "task_list")).toEqual([{ board: "board1" }]);
-    expect(called(fixture.command, "group_threads_list")).toEqual([{ group: "board1" }]);
+    expect(called(fixture.command, "group_threads_list")).toEqual([
+      { group: "board1", threads: ["m1"] },
+    ]);
     expect(called(fixture.command, "file_list")).toEqual([{ chat: "board1" }]);
     expect(called(fixture.command, "conversation_read")).toEqual([
       { conversation: "board1", thread: "m1", limit: 50 },
@@ -873,7 +876,7 @@ describe("TaskDialog", () => {
     const idleActions = [...document.querySelectorAll<HTMLButtonElement>("[data-task-action]")].map(
       (item) => item.dataset.taskAction,
     );
-    expect(idleActions).toEqual(["complete", "open-source", "edit", "cancel"]);
+    expect(idleActions).toEqual(["copy-link", "complete", "open-source", "edit", "cancel"]);
     expect(document.querySelectorAll('[role="menu"] [role="separator"]')).toHaveLength(2);
     flush(() => fireEvent.click(idleComplete));
     await waitFor(() => expect(called(idle.command, "task_complete")).toEqual([{ task: "t1" }]));
@@ -895,7 +898,14 @@ describe("TaskDialog", () => {
     const runningActions = [
       ...document.querySelectorAll<HTMLButtonElement>("[data-task-action]"),
     ].map((item) => item.dataset.taskAction);
-    expect(runningActions).toEqual(["complete", "stop", "open-source", "edit", "cancel"]);
+    expect(runningActions).toEqual([
+      "copy-link",
+      "complete",
+      "stop",
+      "open-source",
+      "edit",
+      "cancel",
+    ]);
     flush(() => fireEvent.click(runningComplete));
     await waitFor(() =>
       expect(within(document.body).getByRole("button", { name: t("task.complete") })).toBeTruthy(),
@@ -946,33 +956,33 @@ describe("TaskDialog", () => {
     const cases: Array<{ task: TaskView; expected: string[]; separators: number }> = [
       {
         task: taskOf({ state: "ready" }),
-        expected: ["complete", "open-source", "edit", "cancel"],
+        expected: ["copy-link", "complete", "open-source", "edit", "cancel"],
         separators: 2,
       },
       {
         task: taskOf({ state: "claimed", active_run: "r1" }),
-        expected: ["complete", "stop", "open-source", "edit", "cancel"],
+        expected: ["copy-link", "complete", "stop", "open-source", "edit", "cancel"],
         separators: 2,
       },
       {
         task: taskOf({ state: "completed" }),
-        expected: ["reopen", "open-source", "edit", "archive"],
+        expected: ["copy-link", "reopen", "open-source", "edit", "archive"],
         separators: 1,
       },
       {
         task: taskOf({ state: "failed" }),
-        expected: ["complete", "retry", "open-source", "edit", "cancel"],
+        expected: ["copy-link", "complete", "retry", "open-source", "edit", "cancel"],
         separators: 2,
       },
       {
         task: taskOf({ state: "draft", assignee: null }),
-        expected: ["complete", "set-ready", "open-source", "edit", "cancel"],
+        expected: ["copy-link", "complete", "set-ready", "open-source", "edit", "cancel"],
         separators: 2,
       },
       {
         task: taskOf({ state: "canceled" }),
-        expected: ["open-source", "edit", "archive"],
-        separators: 0,
+        expected: ["copy-link", "open-source", "edit", "archive"],
+        separators: 1,
       },
     ];
     for (const entry of cases) {
@@ -1304,14 +1314,18 @@ describe("TaskDialog", () => {
       titles: { m1: "Print hello", m0: "Prepare outline", m2: "Review notes" },
       messages: (args) => messagesByThread[String(args.thread)] ?? [],
     });
-    await waitFor(() =>
-      expect(element(fixture.view, '.task-dialog__task-link[data-task-id="t0"]')).toBeTruthy(),
-    );
-    const preLink = element<HTMLButtonElement>(
-      fixture.view,
-      '.task-dialog__task-link[data-task-id="t0"]',
-    );
-    expect(preLink.textContent).toContain("Prepare outline");
+    const preLink = await waitFor(() => {
+      const link = element<HTMLButtonElement>(
+        fixture.view,
+        '.task-dialog__task-link[data-task-id="t0"]',
+      );
+      expect(link.textContent).toContain("Prepare outline");
+      return link;
+    });
+    expect(called(fixture.command, "group_threads_list")).toContainEqual({
+      group: "board1",
+      threads: ["m0", "m1", "m2"],
+    });
     expect(preLink.textContent).toContain(t("task.state.canceled"));
     expect(preLink.textContent).toContain("Scout");
     expect(
@@ -1513,7 +1527,7 @@ describe("TaskDialog", () => {
       [
         ...document.querySelectorAll<HTMLButtonElement>(".task-dialog__menu [data-task-action]"),
       ].map((item) => item.dataset.taskAction),
-    ).toEqual(["open-source"]);
+    ).toEqual(["copy-link", "open-source"]);
     readOnly.view.unmount();
 
     const archived = renderDialog({
@@ -1530,7 +1544,7 @@ describe("TaskDialog", () => {
       [
         ...document.querySelectorAll<HTMLButtonElement>(".task-dialog__menu [data-task-action]"),
       ].map((item) => item.dataset.taskAction),
-    ).toEqual(["open-source"]);
+    ).toEqual(["copy-link", "open-source"]);
     archived.view.unmount();
 
     const failed = renderDialog({
@@ -1705,7 +1719,9 @@ describe("TaskDialog", () => {
     );
     expect(called(fixture.command, "board_show")).toEqual([{ board: "board1" }]);
     expect(called(fixture.command, "task_list")).toEqual([{ board: "board1" }]);
-    expect(called(fixture.command, "group_threads_list")).toEqual([{ group: "board1" }]);
+    expect(called(fixture.command, "group_threads_list")).toEqual([
+      { group: "board1", threads: ["m1"] },
+    ]);
     expect(called(fixture.command, "file_list")).toEqual([{ chat: "board1" }]);
     expect(called(fixture.command, "conversation_read")[0]).toEqual({
       conversation: "board1",
@@ -2037,7 +2053,9 @@ describe("TaskDialog", () => {
     );
     expect(document.querySelectorAll(".task-dialog__message")).toHaveLength(2);
     expect(called(fixture.command, "task_list")).toEqual([{ group: "g1" }]);
-    expect(called(fixture.command, "group_threads_list")).toEqual([{ group: "g1" }]);
+    expect(called(fixture.command, "group_threads_list")).toEqual([
+      { group: "g1", threads: ["m1"] },
+    ]);
     expect(called(fixture.command, "file_list")).toEqual([{ chat: "g1" }]);
     expect(called(fixture.command, "conversation_read")).toEqual([
       { conversation: "g1", thread: "m1", limit: 50 },
@@ -3200,6 +3218,80 @@ describe("TaskDialog", () => {
       fixture.view.unmount();
     } finally {
       flush(() => setLocale("en-US"));
+    }
+  });
+});
+
+describe("TaskDialog copy link", () => {
+  it("copies the Task Thread link from the More menu's first item and shows host feedback", async () => {
+    setSpaceExternalOrigin("https://neha.example");
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const fixture = renderDialog();
+    try {
+      const more = await waitFor(() =>
+        within(document.body).getByRole<HTMLButtonElement>("button", { name: /More actions/ }),
+      );
+      flush(() => fireEvent.click(more));
+      const copy = await waitFor(() => {
+        const found = document.querySelector<HTMLButtonElement>('[data-task-action="copy-link"]');
+        if (!found) throw new Error("no copy link action");
+        return found;
+      });
+      const actions = [
+        ...document.querySelectorAll<HTMLButtonElement>('[role="menu"] [data-task-action]'),
+      ];
+      expect(actions[0]?.dataset.taskAction).toBe("copy-link");
+      flush(() => fireEvent.click(copy));
+      await waitFor(() =>
+        expect(writeText).toHaveBeenCalledWith("https://neha.example/?chat=board1&thread=m1"),
+      );
+      await waitFor(() =>
+        expect(document.querySelector("[data-chat-receipt]")?.textContent).toBe("Link copied"),
+      );
+      expect(document.querySelectorAll("[data-chat-receipt][aria-hidden=true]")).toHaveLength(1);
+      expect(document.querySelectorAll("[data-copy-link-receipt] [role=status]")).toHaveLength(1);
+    } finally {
+      fixture.view.unmount();
+      Reflect.deleteProperty(navigator, "clipboard");
+      setSpaceExternalOrigin(null);
+    }
+  });
+
+  it("offers Copy link on a read-only Task", async () => {
+    setSpaceExternalOrigin("https://neha.example");
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const fixture = renderDialog({
+      board: {
+        ...board,
+        members: [{ member: { kind: "user", id: "u1" }, role: "read" }],
+      },
+    });
+    try {
+      const more = await waitFor(() =>
+        within(document.body).getByRole<HTMLButtonElement>("button", { name: /More actions/ }),
+      );
+      flush(() => fireEvent.click(more));
+      const copy = await waitFor(() => {
+        const found = document.querySelector<HTMLButtonElement>('[data-task-action="copy-link"]');
+        if (!found) throw new Error("no copy link action");
+        return found;
+      });
+      flush(() => fireEvent.click(copy));
+      await waitFor(() =>
+        expect(writeText).toHaveBeenCalledWith("https://neha.example/?chat=board1&thread=m1"),
+      );
+    } finally {
+      fixture.view.unmount();
+      Reflect.deleteProperty(navigator, "clipboard");
+      setSpaceExternalOrigin(null);
     }
   });
 });

@@ -4301,6 +4301,347 @@ async fn process_list_projects_conversation_available_and_old_computer_is_unsupp
     assert!(unsupported.test_message().contains("update its software"));
 }
 
+/// `background_process_list` returns every running process plus only the
+/// newest ended rows the caller may see: a Chat scope bounds the caller's own
+/// rows, a Computer scope adds the resource lines of the owner, and a newer
+/// row the caller may not see never takes a window slot.
+#[tokio::test(flavor = "multi_thread")]
+async fn process_list_bounds_ended_rows_to_the_visible_window() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let owner = fixture.account(fixture.owner, false);
+    let member = fixture.account(fixture.member, false);
+    let thread = Id::new();
+
+    // Twelve ended rows of the owner in `chat_owner`; the newest carries the
+    // Thread so a Thread-scoped list has one ended row to show.
+    for index in 0..12_i64 {
+        let mut ended = row(
+            fixture.computer,
+            fixture.bot_owner,
+            fixture.chat_owner,
+            fixture.owner,
+            &format!("ended-{index}"),
+            "ended build",
+        );
+        ended.status = BackgroundProcessStatus::Exited;
+        ended.exit_code = Some(0);
+        ended.created_at = 2_000 + index;
+        ended.updated_at = ended.created_at;
+        ended.exited_at = Some(ended.created_at + 10);
+        if index == 11 {
+            ended.thread_id = Some(thread);
+        }
+        insert_row(&fixture, ended).await;
+    }
+    // A newer ended row of the Computer's owner in `chat_owner`: the Chat
+    // scope shows only the caller's rows, so it must not take the owner's
+    // window slots.
+    let mut member_ended = row(
+        fixture.computer,
+        fixture.bot_member,
+        fixture.chat_owner,
+        fixture.member,
+        "member-ended",
+        "member build",
+    );
+    member_ended.status = BackgroundProcessStatus::Exited;
+    member_ended.created_at = 9_000;
+    member_ended.updated_at = 9_000;
+    member_ended.exited_at = Some(9_010);
+    insert_row(&fixture, member_ended).await;
+    // The Computer's owner also has a newer ended row in their own Chat.
+    let mut member_other_chat = row(
+        fixture.computer,
+        fixture.bot_member,
+        fixture.chat_member,
+        fixture.member,
+        "member-other-chat",
+        "member other build",
+    );
+    member_other_chat.status = BackgroundProcessStatus::Exited;
+    member_other_chat.created_at = 9_500;
+    member_other_chat.updated_at = 9_500;
+    member_other_chat.exited_at = Some(9_510);
+    insert_row(&fixture, member_other_chat).await;
+
+    let owner_chat: BackgroundProcessListResult = serde_json::from_value(
+        execute(
+            &context,
+            &owner,
+            &session(),
+            Id::new(),
+            CommandCall::BackgroundProcessList(BackgroundProcessList {
+                chat: Some(fixture.chat_owner),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    let ended_ids: Vec<&str> = owner_chat
+        .sessions
+        .iter()
+        .filter(|item| item.status == neha::surface::BackgroundProcessStatus::Exited)
+        .map(|item| item.session_id.as_str())
+        .collect();
+    assert_eq!(
+        ended_ids,
+        vec![
+            "ended-11", "ended-10", "ended-9", "ended-8", "ended-7", "ended-6", "ended-5",
+            "ended-4"
+        ],
+        "a Chat scope returns only the newest eight ended rows of the caller"
+    );
+    let running_ids: Vec<&str> = owner_chat
+        .sessions
+        .iter()
+        .filter(|item| item.status == neha::surface::BackgroundProcessStatus::Running)
+        .map(|item| item.session_id.as_str())
+        .collect();
+    assert_eq!(
+        running_ids,
+        vec!["a-1"],
+        "a Chat scope keeps every running row of the caller"
+    );
+
+    // A Thread scope narrows the same bounded window.
+    let thread_chat: BackgroundProcessListResult = serde_json::from_value(
+        execute(
+            &context,
+            &owner,
+            &session(),
+            Id::new(),
+            CommandCall::BackgroundProcessList(BackgroundProcessList {
+                chat: Some(fixture.chat_owner),
+                thread: Some(thread),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    assert_eq!(
+        thread_chat
+            .sessions
+            .iter()
+            .map(|item| item.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ended-11"],
+        "a Thread scope returns only that Thread's rows"
+    );
+    let no_chat = execute(
+        &context,
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::BackgroundProcessList(BackgroundProcessList {
+            thread: Some(thread),
+            ..Default::default()
+        }),
+    )
+    .await
+    .err()
+    .expect("a Thread filter without its Group is refused");
+    assert_eq!(no_chat.code(), neha::error::ErrorCode::InvalidArgument);
+
+    // The Computer's owner sees every running row on it and the newest ended
+    // rows across its Users (their resource lines).
+    let member_computer: BackgroundProcessListResult = serde_json::from_value(
+        execute(
+            &context,
+            &member,
+            &session(),
+            Id::new(),
+            CommandCall::BackgroundProcessList(BackgroundProcessList {
+                computer: Some(fixture.computer),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    let member_ended_ids: Vec<&str> = member_computer
+        .sessions
+        .iter()
+        .filter(|item| item.status == neha::surface::BackgroundProcessStatus::Exited)
+        .map(|item| item.session_id.as_str())
+        .collect();
+    assert_eq!(
+        member_ended_ids,
+        vec![
+            "member-other-chat",
+            "member-ended",
+            "ended-11",
+            "ended-10",
+            "ended-9",
+            "ended-8",
+            "ended-7",
+            "ended-6"
+        ],
+        "the Computer's owner sees the newest ended rows across its Users"
+    );
+    let mut member_running_ids: Vec<&str> = member_computer
+        .sessions
+        .iter()
+        .filter(|item| item.status == neha::surface::BackgroundProcessStatus::Running)
+        .map(|item| item.session_id.as_str())
+        .collect();
+    member_running_ids.sort_unstable();
+    assert_eq!(
+        member_running_ids,
+        vec!["a-1", "b-1"],
+        "the Computer's owner sees every running row on the Computer"
+    );
+
+    // The owner does not own the Computer, so their Computer scope holds only
+    // their own rows; the other member's newer ended rows cannot displace them.
+    let owner_computer: BackgroundProcessListResult = serde_json::from_value(
+        execute(
+            &context,
+            &owner,
+            &session(),
+            Id::new(),
+            CommandCall::BackgroundProcessList(BackgroundProcessList {
+                computer: Some(fixture.computer),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    assert_eq!(
+        owner_computer
+            .sessions
+            .iter()
+            .filter(|item| item.status == neha::surface::BackgroundProcessStatus::Exited)
+            .map(|item| item.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "ended-11", "ended-10", "ended-9", "ended-8", "ended-7", "ended-6", "ended-5",
+            "ended-4"
+        ],
+        "a non-owner's Computer scope keeps only their own newest ended rows"
+    );
+    assert!(
+        owner_computer
+            .sessions
+            .iter()
+            .all(|item| item.session_id != "member-ended" && item.session_id != "b-1"),
+        "a non-owner never sees another member's rows: {:?}",
+        owner_computer
+            .sessions
+            .iter()
+            .map(|item| item.session_id.as_str())
+            .collect::<Vec<_>>()
+    );
+
+    // A named session is read even when it is older than the ended window, so
+    // a Run detail or a CLI lookup still finds its process.
+    let session_lookup: BackgroundProcessListResult = serde_json::from_value(
+        execute(
+            &context,
+            &owner,
+            &session(),
+            Id::new(),
+            CommandCall::BackgroundProcessList(BackgroundProcessList {
+                chat: Some(fixture.chat_owner),
+                session: Some("ended-0".to_owned()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    assert_eq!(
+        session_lookup
+            .sessions
+            .iter()
+            .map(|item| item.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ended-0"],
+        "a named session is read regardless of the ended window"
+    );
+
+    // The history cursor walks older ended rows, newest first, beside the
+    // running rows.
+    let oldest = owner_chat
+        .sessions
+        .iter()
+        .rfind(|item| item.status == neha::surface::BackgroundProcessStatus::Exited)
+        .expect("the window holds ended rows");
+    let older: BackgroundProcessListResult = serde_json::from_value(
+        execute(
+            &context,
+            &owner,
+            &session(),
+            Id::new(),
+            CommandCall::BackgroundProcessList(BackgroundProcessList {
+                chat: Some(fixture.chat_owner),
+                before_started_at: oldest.started_at,
+                before_session: Some(oldest.session_id.clone()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    assert_eq!(
+        older
+            .sessions
+            .iter()
+            .map(|item| item.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a-1", "ended-3", "ended-2", "ended-1", "ended-0"],
+        "the history cursor returns the older ended rows"
+    );
+
+    let unpaired = execute(
+        &context,
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::BackgroundProcessList(BackgroundProcessList {
+            chat: Some(fixture.chat_owner),
+            before_started_at: oldest.started_at,
+            ..Default::default()
+        }),
+    )
+    .await
+    .err()
+    .expect("a history cursor without its tie-break is refused");
+    assert_eq!(unpaired.code(), neha::error::ErrorCode::InvalidArgument);
+    let mixed = execute(
+        &context,
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::BackgroundProcessList(BackgroundProcessList {
+            chat: Some(fixture.chat_owner),
+            session: Some("ended-0".to_owned()),
+            before_started_at: oldest.started_at,
+            before_session: Some(oldest.session_id.clone()),
+            ..Default::default()
+        }),
+    )
+    .await
+    .err()
+    .expect("a session lookup and a history cursor are refused together");
+    assert_eq!(mixed.code(), neha::error::ErrorCode::InvalidArgument);
+}
+
 /// `capture_conversation` retries transient channel errors and reconnect
 /// reconciliation backfills a missing snapshot for an already-exited coding row.
 #[tokio::test(flavor = "multi_thread")]

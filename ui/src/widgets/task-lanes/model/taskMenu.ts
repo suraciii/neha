@@ -15,6 +15,7 @@ export interface TaskMenuSource {
 export type TaskMenuShortcut = "retry" | "start";
 
 export type TaskMenuActionId =
+  | "copyLink"
   | "complete"
   | "set-ready"
   | "retry"
@@ -67,7 +68,9 @@ export function taskMenuShortcut(
 // a Move-to-Draft entry (D3). History follows Task readability, not whether a
 // read has succeeded or whether the reader may write.
 export function taskMenuGroups(input: TaskMenuActionInput): TaskMenuGroups {
-  const primary: TaskMenuActionId[] = [];
+  // Copy link is always the first item for a readable Thread/Task, regardless
+  // of write permission or binding state.
+  const primary: TaskMenuActionId[] = ["copyLink"];
   const secondary: TaskMenuActionId[] = [];
   const danger: TaskMenuActionId[] = [];
   if (input.canOpen) secondary.push("open");

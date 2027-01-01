@@ -132,7 +132,11 @@ fn a_hosted_drain_waits_one_model_attempt_and_only_a_handoff_has_a_successor() {
         .expect("a waiting drain");
     assert_eq!(restart.budget, neha_model_client::MODEL_ATTEMPT_TIMEOUT);
     assert!(!restart.handoff);
-    assert!(DrainPolicy::immediate().drain().is_none());
+    let local = DrainPolicy::local_graceful()
+        .drain()
+        .expect("a local drain waits briefly");
+    assert_eq!(local.budget, Duration::from_secs(20));
+    assert!(!local.handoff);
 }
 
 /// Builds a Local test Deployment with one active Space row.

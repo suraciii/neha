@@ -29,14 +29,17 @@ import {
   insertDictationText,
 } from "@/shared/dictation";
 import { locale, t } from "@/shared/i18n";
+import { loadTaskThreadSummaries } from "@/shared/lib/chat";
 import { botDisplayName, createProcessList } from "@/shared/lib/computers";
 import {
+  buildThreadLink,
   canReadBoard,
   groupThreadRunSignals,
   isActiveTaskState,
   isLiveInfoNotRunning,
   planPlainGroupReady,
   resolveTaskLiveInfo,
+  spaceExternalOrigin,
   type TaskSourceKind,
   type TaskTarget,
   taskDisplayTitle,
@@ -51,6 +54,7 @@ import { createNowTicker, useComposerFit } from "@/shared/lib/interaction";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import CopyLinkFeedback, { createCopyLinkFeedback } from "@/shared/ui/CopyLinkFeedback";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -133,6 +137,7 @@ export default function TaskDialog(props: TaskDialogProps) {
   const [actionError, setActionError] = createSignal<string | null>(null);
   const [taskBusy, setTaskBusy] = createSignal(false);
   const [menuOpen, setMenuOpen] = createSignal(false);
+  const copyLinkFeedback = createCopyLinkFeedback();
   const [editing, setEditing] = createSignal(false);
   const [editThenSetReady, setEditThenSetReady] = createSignal(false);
   const [cancelArmed, setCancelArmed] = createSignal(false);
@@ -180,7 +185,6 @@ export default function TaskDialog(props: TaskDialogProps) {
   const currentTarget = () => currentEntry().target;
   const containerId = () => currentTarget().container;
   const currentContainer = createMemo(() => currentTarget().container);
-
   createEffect(
     () => [task()?.thread ?? null, props.onActiveThreadChange] as const,
     ([thread, report]) => {
@@ -290,6 +294,13 @@ export default function TaskDialog(props: TaskDialogProps) {
     }
     return snapshotFor(target);
   };
+  const shownTaskHidden = createMemo(() => shownTask() === null);
+  createEffect(
+    () => [currentTarget().task, shownTaskHidden()] as const,
+    () => {
+      copyLinkFeedback.clear();
+    },
+  );
   const permissions = createMemo(() => {
     const current = shownTask();
     const kindNow = resolvedKind();
@@ -542,34 +553,42 @@ export default function TaskDialog(props: TaskDialogProps) {
     }
   }
 
-  async function loadTasks(kindNow: TaskSourceKind, id: string, commands = props.commands) {
+  async function loadTasks(
+    kindNow: TaskSourceKind,
+    id: string,
+    commands = props.commands,
+  ): Promise<TaskView[] | null> {
     const current = ++tasksGeneration;
     try {
       const answer =
         kindNow === "board"
           ? await commands.command("task_list", { board: id })
           : await commands.command("task_list", { group: id });
-      if (current !== tasksGeneration) return;
-      if (untrack(() => containerId()) !== id || untrack(() => kind()) !== kindNow) return;
-      setTasks(Array.isArray(answer) ? (answer as TaskView[]) : []);
+      if (current !== tasksGeneration) return null;
+      if (untrack(() => containerId()) !== id || untrack(() => kind()) !== kindNow) return null;
+      const rows = Array.isArray(answer) ? (answer as TaskView[]) : [];
+      setTasks(rows);
       setTasksError(null);
+      return rows;
     } catch {
-      if (current !== tasksGeneration) return;
-      if (untrack(() => containerId()) !== id || untrack(() => kind()) !== kindNow) return;
+      if (current !== tasksGeneration) return null;
+      if (untrack(() => containerId()) !== id || untrack(() => kind()) !== kindNow) return null;
       setTasks([]);
       setTasksError(t("boards.dialog.tasksUnavailable"));
+      return null;
     }
   }
 
-  async function loadTitles(id: string, commands = props.commands) {
+  async function loadTitles(id: string, tasks: readonly TaskView[], commands = props.commands) {
     const current = ++titlesGeneration;
+    if (untrack(() => containerId()) !== id) return;
     try {
-      const rows = await commands.command("group_threads_list", { group: id });
+      const rows = await loadTaskThreadSummaries(commands, id, tasks);
       if (current !== titlesGeneration) return;
       if (untrack(() => containerId()) !== id) return;
       const next: Record<string, string> = {};
       const nextSummaries: Record<string, ThreadSummary> = {};
-      for (const summary of Array.isArray(rows) ? (rows as ThreadSummary[]) : []) {
+      for (const summary of rows) {
         nextSummaries[summary.thread.id] = summary;
         const preview = plainPreview(summary.thread.preview ?? "");
         if (preview.trim() !== "") next[summary.thread.id] = preview;
@@ -581,17 +600,19 @@ export default function TaskDialog(props: TaskDialogProps) {
     }
   }
 
-  async function loadArchivedTitles(id: string, commands = props.commands) {
+  async function loadArchivedTitles(
+    id: string,
+    tasks: readonly TaskView[],
+    commands = props.commands,
+  ) {
     const current = ++archivedTitleGeneration;
+    if (untrack(() => containerId()) !== id) return;
     try {
-      const rows = await commands.command("group_threads_list", {
-        group: id,
-        archived: "only",
-      });
+      const rows = await loadTaskThreadSummaries(commands, id, tasks, true);
       if (current !== archivedTitleGeneration) return;
       if (untrack(() => containerId()) !== id) return;
       const next: Record<string, string> = {};
-      for (const summary of Array.isArray(rows) ? (rows as ThreadSummary[]) : []) {
+      for (const summary of rows) {
         const preview = plainPreview(summary.thread.preview ?? "");
         if (preview.trim() !== "") next[summary.thread.id] = preview;
       }
@@ -707,8 +728,12 @@ export default function TaskDialog(props: TaskDialogProps) {
         setFiles({});
         setTasksError(null);
       }
-      void loadTasks(kindNow, id, commands);
-      void loadTitles(id, commands);
+      // Titles come from the Threads the loaded Tasks reference, so the Task
+      // list lands first.
+      void loadTasks(kindNow, id, commands).then((rows) => {
+        if (rows === null) return;
+        void loadTitles(id, rows, commands);
+      });
       void loadFiles(id, commands);
     },
   );
@@ -772,7 +797,13 @@ export default function TaskDialog(props: TaskDialogProps) {
         setArchivedTitles({});
         return;
       }
-      void loadArchivedTitles(id, commands);
+      const currentTask = untrack(shownTask);
+      const listed = untrack(tasks);
+      const referenced =
+        currentTask === null || listed.some((task) => task.task === currentTask.task)
+          ? listed
+          : [...listed, currentTask];
+      void loadArchivedTitles(id, referenced, commands);
     },
   );
 
@@ -1596,6 +1627,24 @@ export default function TaskDialog(props: TaskDialogProps) {
   function menuItem(id: TaskMenuActionId) {
     const current = () => shownTask();
     switch (id) {
+      case "copyLink": {
+        return (
+          <MenuItem
+            label={t("page.link.copy")}
+            icon="link"
+            data-task-action="copy-link"
+            data-task-menu-action="copy-link"
+            onSelect={() => {
+              const task = shownTask();
+              if (task !== null) {
+                copyLinkFeedback.copy(
+                  buildThreadLink(containerId(), task.thread, spaceExternalOrigin()),
+                );
+              }
+            }}
+          />
+        );
+      }
       case "open":
         return (
           <MenuItem
@@ -1904,6 +1953,11 @@ export default function TaskDialog(props: TaskDialogProps) {
         </div>
       }
     >
+      <CopyLinkFeedback
+        controller={copyLinkFeedback}
+        copiedLabel={t("page.link.copied")}
+        class="task-dialog__copy-feedback"
+      />
       <div class="task-dialog__confirm" hidden={!cancelArmed()}>
         <InlineConfirm
           armed={cancelArmed()}

@@ -146,6 +146,7 @@ import {
   locateBoardRequestTask,
   projectAttentionGroups,
   revokedBoardIdForViewer,
+  setSpaceExternalOrigin,
   taskTargetFor,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
@@ -286,6 +287,13 @@ export default function App() {
     invalidateComputers,
     sharedSettingsReads,
   } = reads;
+  // The configured external HTTPS origin decides whether copied Thread links
+  // are stable Space URLs or permanent internal `neha:thread/<id>` URIs.
+  createEffect(
+    () => deployment()?.external_origin ?? null,
+    (origin) => setSpaceExternalOrigin(origin),
+  );
+  onCleanup(() => setSpaceExternalOrigin(null));
   const pushSync = createPushSyncCoordinator();
   // The workspace's one device-push controller feeds the PWA banner, the
   // Automations prompt, and Settings, so one enable updates every surface.
@@ -977,6 +985,9 @@ export default function App() {
     boardConfirm,
     setBoardConfirm,
     boardInbox,
+    boardInboxFocus,
+    showBoardInbox,
+    clearBoardInboxFocus,
     closeBoardForm,
     boardById,
     archiveBoard,
@@ -1012,7 +1023,7 @@ export default function App() {
       return;
     }
     if (hasTriageWork()) {
-      boardInbox.show();
+      showBoardInbox();
       return;
     }
     flashTriageStatus(t("triage.shortcut.empty"));
@@ -1023,7 +1034,7 @@ export default function App() {
       resumeTriage();
       return;
     }
-    boardInbox.show();
+    showBoardInbox();
   }
   function atSettingsAddress(): boolean {
     const path = location.pathname.replace(/\/+$/, "");
@@ -1059,7 +1070,7 @@ export default function App() {
     forceCloseTriageCoveringOverlays();
     if (taskCard.state() !== null) taskCard.close();
     setTriageSuspended(false);
-    if (isMobile() && !boardInbox.recorded()) boardInbox.show();
+    if (isMobile() && !boardInbox.recorded()) showBoardInbox();
   }
   function backThroughTriageOverlay(): void {
     pendingTriageResume?.cancel();
@@ -1117,7 +1128,7 @@ export default function App() {
     closeTriageCoveringOverlays();
     if (taskCard.state() !== null) taskCard.close();
     setTriageSuspended(false);
-    if (isMobile() && !boardInbox.recorded()) boardInbox.show();
+    if (isMobile() && !boardInbox.recorded()) showBoardInbox();
   }
   function onTriagePopState(): void {
     if (!triageSuspended()) return;
@@ -1236,6 +1247,7 @@ export default function App() {
         setTriageReturn(null);
         setTriageTarget(null);
         clearTriageStatus();
+        clearBoardInboxFocus();
       }
     },
   );
@@ -1520,6 +1532,9 @@ export default function App() {
     settingsState,
     route,
     chatRuntime,
+    attentionEntries: () => chatRuntime.attentionEntries(),
+    openBoardInbox: showBoardInbox,
+    boardInboxOpen: () => boardInbox.open(),
     allBoards,
     taskCard,
     runDetails,
@@ -1563,6 +1578,11 @@ export default function App() {
     view,
     setStrayPage,
     setFileOverlay: showFileOverlay,
+    suspendTriage: () => {
+      if (!boardInbox.open() || triageSuspended()) return;
+      setTriageSuspendMode("conversation");
+      setTriageSuspended(true);
+    },
   });
 
   const entityRefStore = createEntityRefStore({
@@ -2644,6 +2664,7 @@ export default function App() {
                           <FaultBoundary modal onClose={() => boardInbox.close()}>
                             <Loading fallback={null}>
                               <BoardRequestsSheet
+                                focusAttentionId={boardInboxFocus()}
                                 entries={attentionEntries()}
                                 summons={chatState.attentionSummons}
                                 taskRequests={chatState.attentionTaskRequests}

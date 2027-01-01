@@ -9,6 +9,7 @@ mod context;
 mod guides;
 mod history;
 mod memory;
+mod referenced_threads;
 mod system;
 
 #[cfg(test)]
@@ -19,4 +20,5 @@ pub use context::*;
 pub use guides::*;
 pub use history::*;
 pub use memory::*;
+pub use referenced_threads::*;
 pub use system::*;

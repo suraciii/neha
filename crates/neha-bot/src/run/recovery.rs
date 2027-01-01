@@ -2306,13 +2306,50 @@ pub async fn prepare_recovery_snapshot(
     run: &neha_record::state::RunView,
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
+    allowed_origins: &[String],
 ) -> Result<RecoveryPlan, String> {
-    prepare_recovery_snapshot_with_memory_cutoff(store, state, run, mcp, pictures, None, None).await
+    prepare_recovery_snapshot_with_memory_cutoff(
+        store,
+        state,
+        run,
+        mcp,
+        pictures,
+        None,
+        None,
+        allowed_origins,
+    )
+    .await
+}
+
+/// Builds a recovery plan with the optional cross-Run Bot Conversation trace
+/// decision.
+pub async fn prepare_recovery_snapshot_with_trace(
+    store: &ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    run: &neha_record::state::RunView,
+    mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
+    allowed_origins: &[String],
+    conversation_continuity: bool,
+) -> Result<RecoveryPlan, String> {
+    prepare_recovery_snapshot_with_memory_cutoff_and_trace(
+        store,
+        state,
+        run,
+        mcp,
+        pictures,
+        None,
+        None,
+        allowed_origins,
+        conversation_continuity,
+    )
+    .await
 }
 
 /// Builds a recovery plan while optionally re-attaching window-delta memories
 /// (`entry.seq > memory_cutoff_seq`) onto the Chat-history prefix so a steered
 /// continuation keeps parity with its already-frozen system prompt.
+#[allow(clippy::too_many_arguments)]
 pub async fn prepare_recovery_snapshot_with_memory_cutoff(
     store: &ProjectedStore,
     state: neha_record::state::StateRef<'_>,
@@ -2321,6 +2358,35 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
     pictures: &HashMap<String, Picture>,
     memory_cutoff_seq: Option<neha::seq::Seq>,
     yielded_run: Option<Id>,
+    allowed_origins: &[String],
+) -> Result<RecoveryPlan, String> {
+    prepare_recovery_snapshot_with_memory_cutoff_and_trace(
+        store,
+        state,
+        run,
+        mcp,
+        pictures,
+        memory_cutoff_seq,
+        yielded_run,
+        allowed_origins,
+        false,
+    )
+    .await
+}
+
+/// Builds a recovery plan, optionally re-attaching window-delta memories and
+/// the prior Bot Conversation tool trace.
+#[allow(clippy::too_many_arguments)]
+pub async fn prepare_recovery_snapshot_with_memory_cutoff_and_trace(
+    store: &ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    run: &neha_record::state::RunView,
+    mcp: &McpCatalog,
+    pictures: &HashMap<String, Picture>,
+    memory_cutoff_seq: Option<neha::seq::Seq>,
+    yielded_run: Option<Id>,
+    allowed_origins: &[String],
+    conversation_continuity: bool,
 ) -> Result<RecoveryPlan, String> {
     let prerequisite_evidence =
         super::prompt::load_prerequisite_evidence(store.backend(), state, run.id).await;
@@ -2409,6 +2475,18 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
                 background_processes.as_deref(),
             );
         }
+        // The Run's first request already carried these traces when the flag
+        // was on, so a recovery or steered continuation rebuilds the same
+        // base history before replaying the completed steps.
+        let prior_tool_traces = if conversation_continuity {
+            Box::pin(super::prompt::load_prior_tool_traces(
+                store.backend(),
+                &snapshot,
+            ))
+            .await
+        } else {
+            Vec::new()
+        };
         let interrupted_context = Box::pin(super::prompt::load_interrupted_context(
             store.backend(),
             &snapshot,
@@ -2424,6 +2502,24 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
         let task_context =
             Box::pin(super::prompt::load_task_context(store.backend(), &snapshot)).await;
         super::prompt::append_task_context(&mut history, task_context.as_deref());
+        let referenced_threads = Box::pin(super::prompt::load_referenced_threads_note(
+            store.backend(),
+            state,
+            &snapshot,
+            allowed_origins,
+        ))
+        .await
+        .map_err(|error| error.to_string())?;
+        super::prompt::append_referenced_threads_note(&mut history, referenced_threads.as_deref());
+        if !prior_tool_traces.is_empty() {
+            super::prompt::insert_prior_tool_traces(
+                &mut history,
+                &history_cursors,
+                memory_window.is_some_and(|window| window.has_summary),
+                &snapshot,
+                &prior_tool_traces,
+            );
+        }
     }
     let state_guard = state.read().map_err(|_| "state lock poisoned".to_owned())?;
     let input = RecoveryInput {

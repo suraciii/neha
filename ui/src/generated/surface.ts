@@ -365,6 +365,11 @@ conversation_available?: boolean, };
 
 /**
  * The parameters of `background_process_list`.
+ *
+ * The answer carries every running process the caller may see plus only the
+ * newest few ended ones; a history consumer pages older ended rows with the
+ * `before_started_at` and `before_session` cursor, and a single-session
+ * lookup names `session`.
  */
 export type BackgroundProcessList = {
 /**
@@ -378,16 +383,37 @@ thread?: string,
 /**
  * Only processes on this Computer, when named.
  */
-computer?: string, };
+computer?: string,
+/**
+ * Only the process with this session id, when named.
+ */
+session?: string,
+/**
+ * Keyset cursor for older ended processes: return ended processes started
+ * strictly before this instant. `before_started_at` and `before_session`
+ * travel together.
+ */
+before_started_at?: string,
+/**
+ * The session id that breaks a tie at `before_started_at`.
+ */
+before_session?: string, };
 
 /**
  * The list answer.
  */
 export type BackgroundProcessListResult = {
 /**
- * The processes the caller may see.
+ * The processes the caller may see: every running one plus the newest
+ * ended ones inside the requested window.
  */
 sessions: Array<BackgroundProcessItem>,
+/**
+ * Whether older ended processes exist beyond this window; a history
+ * consumer pages them with the `before_started_at`/`before_session`
+ * cursor.
+ */
+has_more_ended: boolean,
 /**
  * The Computer's current background-process limit, when the list was
  * filtered to one Computer and its limit is known.
@@ -1405,7 +1431,27 @@ group: string,
 /**
  * Whether to include archived Threads; defaults to excluding them.
  */
-archived?: ArchiveFilter, } } | { "name": "thread_archive", "args": {
+archived?: ArchiveFilter,
+/**
+ * Maximum number of Threads to return (clamped to
+ * [`MAX_GROUP_THREAD_LIST_LIMIT`]); omitted reads the newest
+ * [`DEFAULT_GROUP_THREAD_LIST_LIMIT`] Threads.
+ */
+limit?: number,
+/**
+ * Keyset cursor: return Threads older than this activity cursor.
+ * `before_seq` and `before_thread` travel together.
+ */
+before_seq?: string,
+/**
+ * The Thread id that breaks a tie at `before_seq`.
+ */
+before_thread?: string,
+/**
+ * Read these Threads by id instead of paging the directory; bounded
+ * to [`MAX_GROUP_THREAD_IDS`] ids.
+ */
+threads?: Array<string>, } } | { "name": "thread_archive", "args": {
 /**
  * The Group or standalone Board that holds the Thread.
  */

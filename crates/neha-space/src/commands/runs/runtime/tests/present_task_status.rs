@@ -201,6 +201,7 @@ fn list_call(title: &str, items: Vec<PresentTaskStatusListItem>) -> PresentTaskS
         items,
         preserve_order: false,
         total_count: None,
+        summary_bar: false,
     }
 }
 
@@ -276,6 +277,7 @@ async fn present_task_status_stages_valid_cards_enforces_run_limits_and_refuses_
         ],
         preserve_order: true,
         total_count: Some(7),
+        summary_bar: false,
     };
     let answer = rt
         .serve_on(None, list_action, SpaceCall::PresentTaskStatus(list))
@@ -290,6 +292,7 @@ async fn present_task_status_stages_valid_cards_enforces_run_limits_and_refuses_
         assert_eq!(input["total_count"], json!(7));
         assert_eq!(input["items"].as_array().unwrap().len(), 2);
         assert_eq!(input["items"][0]["note"], json!("Waiting on review"));
+        assert!(input.get("summary_bar").is_none());
     }
 
     let over_budget = rt
@@ -411,6 +414,7 @@ async fn present_task_status_refuses_self_ref_wait_cards_single_items_and_duplic
                 None,
                 Id::new(),
                 SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                    task: None,
                     completed: vec![completed("One"), completed("Two")],
                     next_steps: vec![],
                     failure_reason: None,
@@ -439,6 +443,7 @@ async fn present_task_status_refuses_self_ref_wait_cards_single_items_and_duplic
                 None,
                 Id::new(),
                 SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                    task: None,
                     completed: vec![completed("One"), completed("Two")],
                     next_steps: vec![],
                     failure_reason: None,
@@ -482,6 +487,7 @@ async fn present_task_status_refuses_self_ref_wait_cards_single_items_and_duplic
                 None,
                 Id::new(),
                 SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                    task: None,
                     completed: vec![completed("Only one")],
                     next_steps: vec![],
                     failure_reason: None,
@@ -513,6 +519,7 @@ async fn present_task_status_enforces_detail_limits_and_state_dependent_shapes()
             None,
             first,
             SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                task: None,
                 completed: vec![completed("Fact one"), completed("Fact two")],
                 next_steps: vec![step(TaskDetailNextStepOwner::Bot, "Continue")],
                 failure_reason: None,
@@ -538,6 +545,7 @@ async fn present_task_status_enforces_detail_limits_and_state_dependent_shapes()
             None,
             Id::new(),
             SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                task: None,
                 completed: vec![completed("Third"), completed("Fourth")],
                 next_steps: vec![],
                 failure_reason: None,
@@ -565,6 +573,7 @@ async fn present_task_status_enforces_detail_limits_and_state_dependent_shapes()
             None,
             Id::new(),
             SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                task: None,
                 completed: vec![completed("One"), completed("Two")],
                 next_steps: vec![],
                 failure_reason: None,
@@ -591,6 +600,7 @@ async fn present_task_status_enforces_detail_limits_and_state_dependent_shapes()
                 None,
                 Id::new(),
                 SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                    task: None,
                     completed: vec![completed("One"), completed("Two")],
                     next_steps: vec![],
                     failure_reason: None,
@@ -616,6 +626,7 @@ async fn present_task_status_enforces_detail_limits_and_state_dependent_shapes()
                 None,
                 Id::new(),
                 SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                    task: None,
                     completed: vec![completed("One")],
                     next_steps: vec![step(TaskDetailNextStepOwner::Bot, "Keep going")],
                     failure_reason: None,
@@ -637,6 +648,7 @@ async fn present_task_status_enforces_detail_limits_and_state_dependent_shapes()
                 None,
                 Id::new(),
                 SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                    task: None,
                     completed: vec![completed("One")],
                     next_steps: vec![step(TaskDetailNextStepOwner::User, "Approve")],
                     failure_reason: None,
@@ -658,6 +670,7 @@ async fn present_task_status_enforces_detail_limits_and_state_dependent_shapes()
                 None,
                 Id::new(),
                 SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                    task: None,
                     completed: vec![completed("One"), completed("Two")],
                     next_steps: vec![step(TaskDetailNextStepOwner::User, "More")],
                     failure_reason: None,
@@ -679,6 +692,7 @@ async fn present_task_status_enforces_detail_limits_and_state_dependent_shapes()
                 None,
                 Id::new(),
                 SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                    task: None,
                     completed: vec![completed("One"), completed("Two")],
                     next_steps: vec![],
                     failure_reason: None,
@@ -718,6 +732,7 @@ async fn present_task_status_scrubs_secrets_and_fails_closed_on_smuggling() {
                 ],
                 preserve_order: false,
                 total_count: None,
+                summary_bar: false,
             }),
         )
         .await
@@ -740,6 +755,7 @@ async fn present_task_status_scrubs_secrets_and_fails_closed_on_smuggling() {
                 items: vec![task_item(fixture.task1), task_item(fixture.task2)],
                 preserve_order: false,
                 total_count: None,
+                summary_bar: false,
             }),
         )
         .await
@@ -799,6 +815,7 @@ async fn present_task_status_detail_autofills_failed_reason_and_accepts_root_anc
                 None,
                 Id::new(),
                 SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                    task: None,
                     completed: vec![],
                     next_steps: vec![],
                     failure_reason: None,
@@ -835,6 +852,7 @@ async fn present_task_status_detail_autofills_failed_reason_and_accepts_root_anc
                 None,
                 Id::new(),
                 SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                    task: None,
                     completed: vec![completed("One"), completed("Two")],
                     next_steps: vec![],
                     failure_reason: None,
@@ -858,6 +876,7 @@ async fn present_task_status_detail_autofills_failed_reason_and_accepts_root_anc
                 None,
                 Id::new(),
                 SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                    task: None,
                     completed: vec![completed("One"), completed("Two")],
                     next_steps: vec![],
                     failure_reason: None,
@@ -996,6 +1015,7 @@ async fn present_task_status_auto_promotes_bound_threads_records_note_state_and_
                 ],
                 preserve_order: false,
                 total_count: None,
+                summary_bar: false,
             }),
         )
         .await
@@ -1093,6 +1113,7 @@ async fn present_task_status_counts_recorded_detail_cards_after_a_reload() {
             None,
             Id::new(),
             SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                task: None,
                 completed: vec![completed("Third"), completed("Fourth")],
                 next_steps: vec![],
                 failure_reason: None,
@@ -1109,4 +1130,263 @@ async fn present_task_status_counts_recorded_detail_cards_after_a_reload() {
             .unwrap_or_default()
             .contains("at most one Task Status Card detail")
     );
+}
+
+#[tokio::test]
+async fn present_task_status_detail_in_a_1_1_chat_uses_a_readable_task_and_fails_closed() {
+    let fixture = StatusFixture::open().await;
+    let groups = GroupLocks::default();
+
+    let rt = fixture.chat_runtime(&groups, remote_inner(&fixture));
+    let action = Id::new();
+    let answer = rt
+        .serve_on(
+            None,
+            action,
+            SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                task: Some(fixture.task1),
+                completed: vec![completed("One")],
+                next_steps: vec![step(TaskDetailNextStepOwner::User, "Decide")],
+                failure_reason: None,
+                failure_link: None,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(answer.status, ActionStatus::Succeeded, "{answer:?}");
+    {
+        let cards = rt.log.as_ref().unwrap().cards.lock().unwrap();
+        let input = &cards[&action][0].data["card"]["input"];
+        assert_eq!(input["task"], json!(fixture.task1));
+        assert_eq!(input["group"], json!(fixture.group));
+        assert_eq!(input["thread"], json!(fixture.root1));
+        assert_eq!(input["state"], json!("in_progress"));
+        assert_eq!(input["completed"][0]["text"], json!("One"));
+        assert_eq!(input["next_steps"][0]["text"], json!("Decide"));
+    }
+
+    // Missing and unreadable Tasks share one opaque error.
+    let rt = fixture.chat_runtime(&groups, remote_inner(&fixture));
+    let missing = rt
+        .serve_on(
+            None,
+            Id::new(),
+            SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                task: Some(Id::new()),
+                completed: vec![completed("One"), completed("Two")],
+                next_steps: vec![],
+                failure_reason: None,
+                failure_link: None,
+            }),
+        )
+        .await
+        .unwrap();
+    let private = rt
+        .serve_on(
+            None,
+            Id::new(),
+            SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                task: Some(fixture.private_task),
+                completed: vec![completed("One"), completed("Two")],
+                next_steps: vec![],
+                failure_reason: None,
+                failure_link: None,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing.status, ActionStatus::Failed);
+    assert_eq!(private.status, ActionStatus::Failed);
+    assert_eq!(missing.error, private.error);
+    assert_eq!(missing.error.as_deref(), Some("no such readable Task"));
+
+    // Outside a bound Task Thread, task is required.
+    let no_task = rt
+        .serve_on(
+            None,
+            Id::new(),
+            SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                task: None,
+                completed: vec![completed("One"), completed("Two")],
+                next_steps: vec![],
+                failure_reason: None,
+                failure_link: None,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(no_task.status, ActionStatus::Failed);
+    assert!(
+        no_task
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("bound to a Task")
+    );
+
+    // Only the five closed Task states are accepted.
+    let ready = rt
+        .serve_on(
+            None,
+            Id::new(),
+            SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                task: Some(fixture.task2),
+                completed: vec![completed("One"), completed("Two")],
+                next_steps: vec![],
+                failure_reason: None,
+                failure_link: None,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ready.status, ActionStatus::Failed);
+    assert!(
+        ready
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("mode=detail requires a Task in progress, blocked, failed, or completed")
+    );
+
+    // Own-thread detail still resolves the bound Task with or without task.
+    let fixture = StatusFixture::open().await;
+    let groups = GroupLocks::default();
+    {
+        let rt = fixture.thread_runtime(&groups, remote_inner(&fixture));
+        let named = rt
+            .serve_on(
+                None,
+                Id::new(),
+                SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                    task: Some(fixture.task1),
+                    completed: vec![completed("One"), completed("Two")],
+                    next_steps: vec![],
+                    failure_reason: None,
+                    failure_link: None,
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(named.status, ActionStatus::Succeeded, "{named:?}");
+    }
+    {
+        let rt = fixture.thread_runtime(&groups, remote_inner(&fixture));
+        let unnamed = rt
+            .serve_on(
+                None,
+                Id::new(),
+                SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                    task: None,
+                    completed: vec![completed("One"), completed("Two")],
+                    next_steps: vec![],
+                    failure_reason: None,
+                    failure_link: None,
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unnamed.status, ActionStatus::Succeeded, "{unnamed:?}");
+    }
+
+    // A pending native wait in the target Task's Thread refuses detail even
+    // when the Task is presented from a 1:1 Chat.
+    let fixture = StatusFixture::open().await;
+    let groups = GroupLocks::default();
+    let wait_run = Id::new();
+    {
+        let mut state = fixture.space.plane.state.write().unwrap();
+        let mut wait = state.runs.get(&fixture.run).unwrap().clone();
+        wait.id = wait_run;
+        wait.chat = fixture.group;
+        wait.thread_id = Some(fixture.root1);
+        wait.message = fixture.root1;
+        wait.status = RunStatus::Waiting;
+        wait.approval = Some(Id::new());
+        wait.question = None;
+        wait.vault_request = None;
+        wait.waiting = None;
+        wait.quiet = false;
+        state.runs.insert(wait_run, wait);
+    }
+    let rt = fixture.chat_runtime(&groups, remote_inner(&fixture));
+    let waiting = rt
+        .serve_on(
+            None,
+            Id::new(),
+            SpaceCall::PresentTaskStatus(PresentTaskStatusCall::Detail {
+                task: Some(fixture.task1),
+                completed: vec![completed("One"), completed("Two")],
+                next_steps: vec![],
+                failure_reason: None,
+                failure_link: None,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(waiting.status, ActionStatus::Failed);
+    assert!(
+        waiting
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("active wait card")
+    );
+}
+
+#[tokio::test]
+async fn present_task_status_persists_list_summary_bar_only_when_true() {
+    let fixture = StatusFixture::open().await;
+    let groups = GroupLocks::default();
+    let items = || vec![task_item(fixture.task1), task_item(fixture.task2)];
+
+    let rt = fixture.chat_runtime(&groups, remote_inner(&fixture));
+    let enabled_action = Id::new();
+    let enabled = rt
+        .serve_on(
+            None,
+            enabled_action,
+            SpaceCall::PresentTaskStatus(PresentTaskStatusCall::List {
+                title: "Daily".to_owned(),
+                items: items(),
+                preserve_order: false,
+                total_count: None,
+                summary_bar: true,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(enabled.status, ActionStatus::Succeeded, "{enabled:?}");
+    {
+        let cards = rt.log.as_ref().unwrap().cards.lock().unwrap();
+        assert_eq!(
+            cards[&enabled_action][0].data["card"]["input"]["summary_bar"],
+            json!(true)
+        );
+    }
+
+    let rt = fixture.chat_runtime(&groups, remote_inner(&fixture));
+    let default_action = Id::new();
+    let default = rt
+        .serve_on(
+            None,
+            default_action,
+            SpaceCall::PresentTaskStatus(PresentTaskStatusCall::List {
+                title: "Daily".to_owned(),
+                items: items(),
+                preserve_order: false,
+                total_count: None,
+                summary_bar: false,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(default.status, ActionStatus::Succeeded, "{default:?}");
+    {
+        let cards = rt.log.as_ref().unwrap().cards.lock().unwrap();
+        assert!(
+            cards[&default_action][0].data["card"]["input"]
+                .get("summary_bar")
+                .is_none()
+        );
+    }
 }

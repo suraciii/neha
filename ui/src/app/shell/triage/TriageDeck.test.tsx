@@ -281,6 +281,7 @@ function makeCommands(
 function renderDeck(
   props: {
     entries?: AttentionEntry[];
+    focusAttentionId?: string | null;
     summons?: SummonAttentionItem[];
     taskRequests?: TaskRequestAttentionItem[];
     outcomes?: BoardTaskOutcome[];
@@ -338,6 +339,7 @@ function renderDeck(
   const view = render(() => (
     <BoardRequestsSheet
       entries={entries}
+      focusAttentionId={props.focusAttentionId}
       outcomes={props.outcomes ?? []}
       boards={
         props.boards ?? [
@@ -426,6 +428,34 @@ afterEach(() => {
 });
 
 describe("the triage deck", () => {
+  it("lands on the focused attention card and falls back to the first when it is absent", async () => {
+    const first = renderDeck({
+      entries: [approvalEntry(), questionEntry("q1")],
+      focusAttentionId: "q1",
+    });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    expect(document.querySelector('[data-triage-card="a1"]')).toBeNull();
+    expect(
+      [...document.querySelectorAll<HTMLElement>("[data-triage-queue-item]")][0]?.getAttribute(
+        "data-triage-queue-item",
+      ),
+    ).toBe("q1");
+    expect(
+      document
+        .querySelector('[data-triage-queue-item="q1"]')
+        ?.classList.contains("triage__qitem--active"),
+    ).toBe(true);
+    first.view.unmount();
+    document.body.replaceChildren();
+    forgetShortcutLayers();
+
+    renderDeck({
+      entries: [approvalEntry(), questionEntry("q1")],
+      focusAttentionId: "gone",
+    });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="a1"]')).toBeTruthy());
+  });
+
   it("keeps a hard approval free of a reply composer and advances after a decision", async () => {
     const world = makeCommands();
     const props = renderDeck({

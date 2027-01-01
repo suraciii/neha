@@ -475,6 +475,8 @@ export interface ChatFlatProps {
   onNotificationMute?: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
   // Unread relevant Threads inside this Group, keyed by Thread root id.
   unreadThreads?: Record<string, UnreadThreadSummary>;
+  // Threads of this Group the signed-in User authored or replied to.
+  participatedThreadIds?: string[];
   // Persisted read cursors by Conversation (`conv`) or Thread (`conv/thread`).
   readSeqs?: Record<string, string>;
   // Cold-start baseline cursor from the Space.
@@ -641,6 +643,7 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       questionDrafts: read("questionDrafts"),
       onQuestionDraft: fn("onQuestionDraft"),
       unreadThreads: read("unreadThreads"),
+      participatedThreadIds: read("participatedThreadIds"),
       readSeqs: read("readSeqs"),
       readBaselineSeq: read("readBaselineSeq"),
       openReadSeq: read("openReadSeq"),
