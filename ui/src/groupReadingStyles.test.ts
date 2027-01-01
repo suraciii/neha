@@ -111,10 +111,7 @@ describe("Group Threads and Board follow-up styles", () => {
       "0 var(--gutter-page)",
     ]);
 
-    for (const selector of [
-      '.board-lanes--group-reading .board-lanes__lane[data-lane="done"] .board-lanes__card',
-      ".board-lanes--group-reading .board-lanes__canceled .board-lanes__card",
-    ]) {
+    for (const selector of [".board-lanes--group-reading .board-lanes__card"]) {
       const card = rules.filter((rule) => selectorsOf(rule).includes(normalize(selector)));
       expect(card.flatMap((rule) => declarations(rule, "width"))).toEqual([
         "calc(100% - 2 * var(--gutter-page))",
@@ -125,7 +122,7 @@ describe("Group Threads and Board follow-up styles", () => {
     }
 
     const divider = find(
-      ".board-lanes--group-reading .board-lanes__canceled .board-lanes__stack > li + li::before",
+      ".board-lanes--group-reading .board-lanes__stack--compact > li + li::before",
     );
     expect(divider.flatMap((rule) => declarations(rule, "left"))).toEqual(["var(--gutter-page)"]);
     expect(divider.flatMap((rule) => declarations(rule, "right"))).toEqual(["var(--gutter-page)"]);
@@ -153,46 +150,86 @@ describe("Group Threads and Board follow-up styles", () => {
     ).toBe(true);
   });
 
-  it("merges the shared done and canceled Group Board styles while keeping their differences", () => {
+  it("shares one compact row treatment while keeping Canceled single-line", () => {
     const board = sheet("widgets/task-lanes/ui/BoardLanes.css");
     const rules = rulesIn(board.root);
-    const done = (part: string) =>
-      normalize(`.board-lanes--group-reading .board-lanes__lane[data-lane="done"] ${part}`);
-    const canceled = (part: string) =>
-      normalize(`.board-lanes--group-reading .board-lanes__canceled ${part}`);
-    const shared = (part: string) =>
-      rules.some((rule) => {
-        const selectors = selectorsOf(rule);
-        return selectors.includes(done(part)) && selectors.includes(canceled(part));
-      });
-
-    for (const part of [
-      ".board-lanes__stack",
-      ".board-lanes__stack > li",
-      ".board-lanes__stack > li + li::before",
-      ".board-lanes__card",
-      ".board-lanes__card-copy",
-      ".board-lanes__card-name",
-    ]) {
-      expect(shared(part), `shared done/canceled rule for ${part}`).toBe(true);
-    }
-
-    const doneName = rules.filter((rule) =>
-      selectorsOf(rule).includes(done(".board-lanes__card-name")),
+    const compact = rules.filter((rule) =>
+      selectorsOf(rule).includes(".board-lanes--group-reading .board-lanes__card--compact"),
     );
-    expect(doneName.flatMap((rule) => declarations(rule, "white-space"))).toContain("normal");
+    expect(compact.flatMap((rule) => declarations(rule, "border"))).toContain("0");
+    expect(compact.flatMap((rule) => declarations(rule, "border-radius"))).toContain("0");
+    expect(compact.flatMap((rule) => declarations(rule, "background"))).toContain("transparent");
+    expect(compact.flatMap((rule) => declarations(rule, "padding"))).toContain("var(--sp-3) 0");
+
+    const stack = rules.filter((rule) =>
+      selectorsOf(rule).includes(".board-lanes--group-reading .board-lanes__stack--compact"),
+    );
+    expect(stack.flatMap((rule) => declarations(rule, "gap"))).toContain("0");
+    const divider = rules.filter((rule) =>
+      selectorsOf(rule).includes(
+        ".board-lanes--group-reading .board-lanes__stack--compact > li + li::before",
+      ),
+    );
+    expect(divider.flatMap((rule) => declarations(rule, "background"))).toContain("var(--line)");
+
     const canceledName = rules.filter((rule) =>
-      selectorsOf(rule).includes(canceled(".board-lanes__card-name")),
+      selectorsOf(rule).includes(
+        ".board-lanes--group-reading .board-lanes__canceled .board-lanes__card-name",
+      ),
     );
     expect(canceledName.flatMap((rule) => declarations(rule, "white-space"))).toContain("nowrap");
     expect(canceledName.flatMap((rule) => declarations(rule, "text-overflow"))).toContain(
       "ellipsis",
     );
-    const doneStack = rules.filter((rule) =>
-      selectorsOf(rule).includes(done(".board-lanes__stack")),
+    const doneName = rules.filter((rule) =>
+      selectorsOf(rule).includes(
+        '.board-lanes--group-reading .board-lanes__lane[data-lane="done"] .board-lanes__card-name',
+      ),
     );
-    expect(doneStack.flatMap((rule) => declarations(rule, "margin-top"))).toContain(
+    expect(doneName).toEqual([]);
+  });
+
+  it("keeps narrow separators paint-free, wide hover below focus, and compact focus rings outside", () => {
+    const board = sheet("widgets/task-lanes/ui/BoardLanes.css");
+    const narrow: postcss.AtRule[] = [];
+    board.root.walkAtRules("container", (atRule) => {
+      if (normalize(atRule.params).includes("width < 880px")) narrow.push(atRule);
+    });
+    const narrowRules = narrow.flatMap((container) => rulesIn(container));
+    const laneSeparator = narrowRules.filter((rule) =>
+      selectorsOf(rule).includes(
+        ".board-lanes--group-reading .board-lanes__lane + .board-lanes__lane",
+      ),
+    );
+    expect(laneSeparator.flatMap((rule) => declarations(rule, "margin-top"))).toEqual([
       "var(--gap-cluster)",
+    ]);
+    expect(laneSeparator.flatMap((rule) => declarations(rule, "border-top"))).toEqual([]);
+
+    const rules = rulesIn(board.root);
+    const wide: postcss.AtRule[] = [];
+    board.root.walkAtRules("container", (atRule) => {
+      if (normalize(atRule.params).includes("min-width: 880px")) wide.push(atRule);
+    });
+    const wideRules = wide.flatMap((container) => rulesIn(container));
+    const selectors = wideRules.flatMap((rule) => selectorsOf(rule));
+    expect(selectors).toContain(".board-lanes--group-reading .board-lanes__card--decision:hover");
+    expect(selectors).toContain(
+      ".board-lanes--group-reading .board-lanes__card--compact:hover:not(:active)",
     );
+    expect(rules.flatMap((rule) => selectorsOf(rule))).toContain(
+      ".board-lanes--group-reading .board-lanes__card--decision:hover:focus-visible",
+    );
+
+    const compact = rules.filter((rule) =>
+      selectorsOf(rule).includes(".board-lanes--group-reading .board-lanes__card--compact"),
+    );
+    expect(compact.flatMap((rule) => declarations(rule, "--focus-ring"))).toContain(
+      "0 0 0 2px var(--focus)",
+    );
+    const tag = rules.filter((rule) =>
+      selectorsOf(rule).includes(".board-lanes--group-reading .board-lanes__tag"),
+    );
+    expect(tag.flatMap((rule) => declarations(rule, "text-align"))).toContain("center");
   });
 });
