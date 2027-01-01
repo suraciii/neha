@@ -638,6 +638,7 @@ pub async fn pair(
         trust_space_builds: false,
         direct: None,
         bridge: None,
+        max_background_processes_pinned: false,
     };
     save_pairing(&config, &config_directory)?;
     println!(
@@ -854,6 +855,7 @@ async fn pair_with_code(
         trust_space_builds: false,
         direct: None,
         bridge: None,
+        max_background_processes_pinned: false,
     };
     save_pairing(&config, config_directory)?;
     println!(
@@ -993,6 +995,7 @@ async fn pair_with_direct_code(
         trust_space_builds: false,
         direct: Some(saved_direct_target(&direct)),
         bridge: None,
+        max_background_processes_pinned: false,
     };
     save_pairing(&config, config_directory)?;
     remove_pending(&pending_path);
@@ -1111,6 +1114,7 @@ async fn pair_with_token(
         trust_space_builds: false,
         direct: None,
         bridge: None,
+        max_background_processes_pinned: false,
     };
     save_pairing(&config, config_directory)?;
     remove_pending(&pending_path);
@@ -1589,6 +1593,7 @@ fn apply_pairing_update_at(
                 trust_space_builds: false,
                 direct: None,
                 bridge: None,
+                max_background_processes_pinned: false,
             })?;
             if config.space_key != expected_key {
                 bail!("the Space key does not match the Space URL");
@@ -2604,6 +2609,30 @@ pub(super) fn persist_workspace(space_key: &str, candidate: &Path) -> Result<Pat
     persist_workspace_at(&config_path()?, &config_directory()?, space_key, candidate)
 }
 
+/// Persists one Space's background-process limit in a known pairing table.
+///
+/// The write re-reads the table under the machine's pairing lock, so a
+/// concurrent pairing edit for another Space survives. A Space that is not
+/// paired is refused; a value equal to the default serializes as an omitted
+/// field, returning the record to its default shape.
+pub(super) fn persist_max_background_processes_at(
+    config_path: &Path,
+    space_key: &str,
+    limit: usize,
+) -> Result<()> {
+    Pairings::update_at(config_path, |saved| {
+        let Some(record) = saved
+            .spaces
+            .iter_mut()
+            .find(|saved| saved.space_key == space_key)
+        else {
+            bail!("no Local Computer pairing matches {space_key}; run `neha computer pair` first");
+        };
+        record.max_background_processes = limit;
+        Ok(())
+    })
+}
+
 /// Persists one Space's Workspace in a known pairing table, for the daemon
 /// hook and the unit tests.
 fn persist_workspace_at(
@@ -3179,10 +3208,10 @@ mod pairings_tests {
 
     use super::{
         Config, PairingUpdate, Pairings, apply_pairing_update_at, normalized_workspace_path,
-        persist_workspace_at, prepare_workspace, protected_roots_for, recorded_workspace_path,
-        refuse_protected_workspace_against, refuse_workspace_among,
-        resolve_pairing_workspace_with_home, save_pairing_into, space_key_for,
-        space_workspace_among, space_workspace_from, workspace_slug,
+        persist_max_background_processes_at, persist_workspace_at, prepare_workspace,
+        protected_roots_for, recorded_workspace_path, refuse_protected_workspace_against,
+        refuse_workspace_among, resolve_pairing_workspace_with_home, save_pairing_into,
+        space_key_for, space_workspace_among, space_workspace_from, workspace_slug,
     };
 
     /// One saved pairing for a Space, with values a fixture can compare.
@@ -3197,6 +3226,7 @@ mod pairings_tests {
             trust_space_builds: false,
             direct: None,
             bridge: None,
+            max_background_processes_pinned: false,
         }
     }
 
@@ -4033,6 +4063,71 @@ mod pairings_tests {
     }
 
     #[test]
+    fn persist_max_background_processes_updates_one_record_and_omits_the_default() {
+        let directory = tempfile::tempdir().unwrap();
+        let table = directory.path().join("computer.json");
+        let spaces = directory.path().join("spaces");
+        let acme = spaces.join("acme");
+        let studio = spaces.join("studio");
+        let mut pairings =
+            Pairings::single(config("https://acme.example.com", acme.to_str().unwrap()));
+        pairings.upsert(config(
+            "https://studio.example.com",
+            studio.to_str().unwrap(),
+        ));
+        pairings.save_to(&table).unwrap();
+
+        persist_max_background_processes_at(&table, "https://acme.example.com", 25).unwrap();
+        let reloaded = Pairings::load_from(&table).unwrap();
+        assert_eq!(
+            reloaded
+                .spaces()
+                .iter()
+                .find(|space| space.space_key == "https://acme.example.com")
+                .unwrap()
+                .max_background_processes,
+            25
+        );
+        assert_eq!(
+            reloaded
+                .spaces()
+                .iter()
+                .find(|space| space.space_key == "https://studio.example.com")
+                .unwrap()
+                .max_background_processes,
+            neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER,
+            "the other Space stays put"
+        );
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&table).unwrap()).unwrap();
+        assert_eq!(
+            raw["spaces"][0]["max_background_processes"],
+            serde_json::json!(25)
+        );
+
+        persist_max_background_processes_at(
+            &table,
+            "https://acme.example.com",
+            neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER,
+        )
+        .unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&table).unwrap()).unwrap();
+        assert!(
+            raw["spaces"][0].get("max_background_processes").is_none(),
+            "the default serializes as an omitted field: {raw}"
+        );
+
+        let error = persist_max_background_processes_at(&table, "https://unknown.example.com", 25)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("no Local Computer pairing matches"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn protected_directories_refuse_but_default_workspaces_pass() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
@@ -4826,6 +4921,7 @@ mod direct_pairing_tests {
             trust_space_builds: false,
             direct: Some(saved_direct_target(&target)),
             bridge: None,
+            max_background_processes_pinned: false,
         };
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("computer.json");
@@ -4892,6 +4988,7 @@ mod direct_pairing_tests {
             direct: Some(saved_direct_target(&target)),
             bridge: None,
             trust_space_builds: false,
+            max_background_processes_pinned: false,
         };
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("computer.json");

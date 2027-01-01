@@ -953,9 +953,20 @@ A Bot whose Home Computer is a Local Computer that lost its pairing stays on tha
 
 Select the Bot's name in the Chat header, then **Activity → Background processes** under the Computer you want to check. This entry appears only when the Computer has running or recently ended processes you can see. Select a process to see the details available to you. To stop it, select **Stop** and confirm. Stopping a Run does not stop its background processes.
 
-One Local or Hosted Computer may run at most 20 background processes at once across all Bots by default. Only running processes count toward this limit: an exited process releases its running slot immediately, while its output stays readable for 30 minutes and the Computer keeps at most the 64 most recently exited background processes. On a shared Computer, a member who does not own the Computer may run at most 8 background processes at once across all Conversations; the Computer's owner is not subject to that shared member cap. On a Local Computer, the machine's owner can change the Computer limit with `neha computer run --max-background-processes <N>` or `NEHA_MAX_BACKGROUND_PROCESSES`; a Worker-backed Hosted Computer reads `NEHA_MAX_BACKGROUND_PROCESSES` from its container environment. A start beyond a limit is refused immediately instead of queued and names how to stop a process with `process_stop` or retry later with `schedule_wake`. Run-bound process sessions end with their Run and have a separate internal limit that background processes never reduce. These background process limits are separate from the Space's concurrency limits in **Settings → Preferences → Concurrency limits**, which control how many Chats or Automations a Bot works on at once and queue work when full.
+One Local or Hosted Computer may run at most 20 background processes at once across all Bots by default. Only running processes count toward this limit: an exited process releases its running slot immediately, while its output stays readable for 30 minutes and the Computer keeps at most the 64 most recently exited background processes. On a shared Computer, a member who does not own the Computer may run at most 8 background processes at once across all Conversations; the Computer's owner is not subject to that shared member cap. A start beyond a limit is refused immediately instead of queued and names how to stop a process with `process_stop` or retry later with `schedule_wake`. Run-bound process sessions end with their Run and have a separate internal limit that background processes never reduce. These background process limits are separate from the Space's concurrency limits in **Settings → Preferences → Concurrency limits**, which control how many Chats or Automations a Bot works on at once and queue work when full.
 
 The terminal pill in the Chat header counts only running processes in that Conversation. The Computer list can include processes from other Conversations. Use the CLI below to read output.
+
+### Background process limit
+
+A Local Computer's owner can change that Computer's limit in **Settings → Computers → Advanced → Background process limit**. **Change** opens the number field (1–100; default 20); **Reset to defaults** fills 20, and **Save** stores it. The change takes effect right away without stopping processes that are already running, and the saved value persists across daemon restarts. From the CLI, use `neha computer update <computer-id> --max-background-processes <1..100|default>`:
+
+```bash
+neha computer update "$COMPUTER_ID" --max-background-processes 25
+neha computer update "$COMPUTER_ID" --max-background-processes default
+```
+
+Starting the daemon with `neha computer run --max-background-processes <N>` or `NEHA_MAX_BACKGROUND_PROCESSES` pins the limit for that run and overrides the saved value; the pinned limit is shown as set by the launch option and cannot be changed from Settings or the CLI. A Worker-backed Hosted Computer reads `NEHA_MAX_BACKGROUND_PROCESSES` from its container environment and also does not allow the limit to be changed from Settings or the CLI. The background-process card in the Chat and the Computer detail page show running processes against the limit, and the detail page lists every process on that Computer.
 
 ### Coding chats in Chat
 

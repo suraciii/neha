@@ -108,6 +108,30 @@ fn positive_background_processes(value: &str) -> Result<usize, String> {
     }
 }
 
+/// Parses `--max-background-processes` for `neha computer update`: a whole
+/// number from 1 to 100, or `default` for the built-in 20.
+fn update_background_processes(value: &str) -> Result<usize, String> {
+    let value = value.trim();
+    if value == "default" {
+        return Ok(neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER);
+    }
+    let invalid = || {
+        format!(
+            "must be a whole number from {} to {}, or default",
+            neha::computer::MIN_MAX_BACKGROUND_PROCESSES,
+            neha::computer::MAX_MAX_BACKGROUND_PROCESSES
+        )
+    };
+    let limit = value.parse::<usize>().map_err(|_| invalid())?;
+    if (neha::computer::MIN_MAX_BACKGROUND_PROCESSES..=neha::computer::MAX_MAX_BACKGROUND_PROCESSES)
+        .contains(&limit)
+    {
+        Ok(limit)
+    } else {
+        Err(invalid())
+    }
+}
+
 #[derive(Subcommand)]
 pub(super) enum ComputerCommand {
     /// Pair this machine with a Space, on this machine or another.
@@ -276,6 +300,14 @@ pub(super) enum ComputerCommand {
         /// Set a Hosted Computer's desktop resolution.
         #[arg(long, value_enum, value_name = "TIER")]
         screen_geometry: Option<GeometryValue>,
+        /// Set a Local Computer's background process limit (1–100, or
+        /// `default` for 20); applies live without stopping running processes.
+        #[arg(
+            long = "max-background-processes",
+            value_name = "N|default",
+            value_parser = update_background_processes
+        )]
+        max_background_processes: Option<usize>,
     },
     /// Check, add, or change an SSH Computer.
     Ssh {
@@ -727,13 +759,19 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             exclusive,
             workspace,
             screen_geometry,
+            max_background_processes,
         } => {
             if shared && exclusive {
                 bail!("a Computer update names at most one of --shared or --exclusive");
             }
-            if !shared && !exclusive && screen_geometry.is_none() && workspace.is_none() {
+            if !shared
+                && !exclusive
+                && screen_geometry.is_none()
+                && workspace.is_none()
+                && max_background_processes.is_none()
+            {
                 bail!(
-                    "a Computer update names --shared, --exclusive, --working-dir, or --screen-geometry"
+                    "a Computer update names --shared, --exclusive, --working-dir, --screen-geometry, or --max-background-processes"
                 );
             }
             let credential = Credential::load()?;
@@ -748,6 +786,8 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             let requested_geometry = screen_geometry.is_some();
             let screen_geometry = screen_geometry.map(ScreenGeometry::from);
             let workspace_requested = workspace.is_some();
+            let limit_requested = max_background_processes;
+            let max_background_processes = limit_requested.map(|limit| limit as u32);
             let result: ComputerView = client::command_typed(
                 &credential,
                 CommandCall::ComputerUpdate(ComputerUpdate {
@@ -755,6 +795,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                     sharing,
                     working_dir: workspace,
                     screen_geometry,
+                    max_background_processes,
                 }),
             )
             .await?;
@@ -777,6 +818,11 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                     ScreenGeometry::Hd => "hd (1920×1080)",
                 };
                 println!("  Screen resolution: {label}");
+            }
+            if limit_requested.is_some()
+                && let Some(limit) = result.max_background_processes
+            {
+                println!("  Background process limit: {limit}");
             }
         }
         ComputerCommand::Policy { computer, policy } => {
@@ -1231,6 +1277,7 @@ fn redact_process_list(result: &mut BackgroundProcessListResult) {
         item.origin_message = None;
         item.ended_at = None;
         item.conversation_available = None;
+        item.conversation_name = None;
     }
 }
 
@@ -1685,6 +1732,8 @@ mod tests {
             update_capability: None,
             missing_capabilities: None,
             update_progress: None,
+            max_background_processes: None,
+            max_background_processes_pinned: None,
         }
     }
 
@@ -1981,6 +2030,8 @@ mod tests {
             session_id: "session-1".to_owned(),
             computer: Id::new(),
             bot: Id::new(),
+            bot_name: None,
+            conversation_name: None,
             status: BackgroundProcessStatus::Running,
             started_at: None,
             exit_code: None,
@@ -2173,6 +2224,7 @@ mod tests {
         );
         let listed = process_list_text(&neha::surface::BackgroundProcessListResult {
             sessions: vec![running],
+            computer_background_limit: None,
         });
         assert_eq!(listed.lines().count(), 1, "{listed}");
         assert!(listed.ends_with('\n'), "{listed}");
@@ -2311,6 +2363,7 @@ mod tests {
 
         let mut list = BackgroundProcessListResult {
             sessions: vec![inspectable, pipe, redacted],
+            computer_background_limit: None,
         };
         super::redact_process_list(&mut list);
         assert_eq!(list.sessions[0].label.as_deref(), Some("dev server"));

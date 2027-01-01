@@ -14,6 +14,7 @@ import {
 } from "@/shared/api";
 import { locale, permissionKind, permissionState, t } from "@/shared/i18n";
 import {
+  canAdjustBackgroundLimit,
   canEditComputerUpdatePolicy,
   computerDisplayName,
   computerUpdateAvailableHint,
@@ -149,6 +150,8 @@ interface ComputerPanelProps {
   // drawer. Standalone panels read it themselves.
   activeWork?: ActiveWorkController;
   onOpenActiveWork?: (trigger: HTMLElement) => void;
+  // Opens Settings → Computers at this Computer's detail page.
+  onOpenComputerSettings?: (computer: string) => void;
 }
 
 // The Chat's current state in the reader's language. A wait names the User it
@@ -1411,6 +1414,17 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                       computerName={targetTitle(target())}
                       stateLabel={targetState(target())}
                       online={online(target())}
+                      limit={
+                        target().computer.max_background_processes ??
+                        processes.computerBackgroundLimit() ??
+                        null
+                      }
+                      onAdjustLimit={
+                        props.onOpenComputerSettings !== undefined &&
+                        canAdjustBackgroundLimit(target().computer, props.accountId)
+                          ? () => props.onOpenComputerSettings?.(id)
+                          : undefined
+                      }
                       items={processes.items()}
                       commands={props.commands}
                       onChanged={processes.refresh}

@@ -72,6 +72,7 @@ pub(crate) fn viewed_computer_for(
     let mut view = viewed_computer(computer, runtime, links, ssh, worker, meter);
     if viewer != owner {
         view.working_dir = String::new();
+        view.max_background_processes_pinned = None;
         // The owner's local MCP server names describe the owner's own machine,
         // and only its own connected daemon reports them.
         view.mcp_servers = None;
@@ -144,6 +145,8 @@ pub(crate) fn viewed_computer(
     computer.update_target_build_id = None;
     computer.update_capability = None;
     computer.missing_capabilities = None;
+    computer.max_background_processes = None;
+    computer.max_background_processes_pinned = None;
     computer.update_progress = None;
     // A non-Local Computer never has an update policy, whatever a damaged
     // row says. Application grants and foreground consent are Local-only too.
@@ -177,6 +180,25 @@ pub(crate) fn viewed_computer(
     // worker-backed one is online only while its channel is up.
     let remote = computer.kind == "local" || (computer.kind == "hosted" && links.hosted_workers());
     computer.online = !remote || links.online(computer.id);
+    if computer.kind == "local" {
+        computer.max_background_processes = links
+            .max_background_processes(computer.id)
+            .and_then(|limit| u32::try_from(limit).ok());
+        computer.max_background_processes_pinned =
+            links.max_background_processes_pinned(computer.id);
+    } else if computer.kind == "hosted" {
+        if links.hosted_workers() {
+            computer.max_background_processes = links
+                .max_background_processes(computer.id)
+                .and_then(|limit| u32::try_from(limit).ok());
+            computer.max_background_processes_pinned =
+                links.max_background_processes_pinned(computer.id);
+        } else {
+            computer.max_background_processes =
+                u32::try_from(neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER).ok();
+            computer.max_background_processes_pinned = Some(true);
+        }
+    }
     // Only the machine's owner configured these servers; another viewer is
     // cleared in `viewed_computer_for`. Unknown stays `None` (offline, older
     // daemon, SSH, or a process-local Hosted Computer without a daemon link),

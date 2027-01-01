@@ -4,6 +4,24 @@
 //! command line and runs the command; [`client`] is the CLI's connection to one
 //! Space; [`computer`] is the machine side of a Local Computer.
 
+// CLI output goes through a broken-pipe-tolerant writer: a reader such as
+// `head` closing the pipe ends output quietly instead of panicking through
+// `std::io::stdio`. Only the binary crate's modules see these macros.
+macro_rules! print {
+    ($($arg:tt)*) => {{
+        $crate::cli::output::write_stdout(format_args!($($arg)*), false);
+    }};
+}
+
+macro_rules! println {
+    () => {{
+        $crate::cli::output::write_stdout(format_args!(""), true);
+    }};
+    ($($arg:tt)*) => {{
+        $crate::cli::output::write_stdout(format_args!($($arg)*), true);
+    }};
+}
+
 /// The Rust target triple this binary was compiled for.
 ///
 /// The release manifest keys CLI artifacts by this triple, so a running

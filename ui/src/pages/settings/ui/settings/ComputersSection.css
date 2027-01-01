@@ -163,6 +163,47 @@
     min-width: 0;
   }
 
+  /* The whole-machine background-process section sits between the Bot list
+     and Permissions. Its rows reuse the Chat peek's row, inside one card. */
+  .computer-processes {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .computer-processes__head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
+  .computer-processes__reading {
+    flex: none;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .computer-processes__surface {
+    display: grid;
+    min-width: 0;
+    padding: 0 var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-xl);
+    background: var(--raised);
+  }
+
+  .computer-processes__surface .process-peek-row + .process-peek-row {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .computer-processes__surface .process-peek__fold + .process-peek__row {
+    border-top: 1px solid var(--line-soft);
+  }
+
   /* The Bots group: its title and grant entry sit above one card of rows.
      Rows, notes, errors, and the open picker are separated inside it by
      hairlines, never by nested cards. */
@@ -1374,6 +1415,110 @@
   .computer-advanced .computer-working-dir {
     padding-top: 0;
     border-top: 0;
+  }
+
+  .computer-background-limit {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+    margin: 0;
+    border: 0;
+  }
+
+  .computer-background-limit__read {
+    align-items: center;
+    gap: var(--gap-cluster);
+  }
+
+  .computer-background-limit__read .btn {
+    margin-inline-start: auto;
+  }
+
+  .computer-background-limit__value {
+    color: var(--ink);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .computer-background-limit__source {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .computer-background-limit__hint {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .computer-background-limit__saved {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .computer-background-limit__saved .icon {
+    color: var(--success);
+  }
+
+  .computer-background-limit__form {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .computer-background-limit__fields {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: var(--gap-item);
+    min-width: 0;
+  }
+
+  .computer-background-limit__field {
+    flex: 0 1 120px;
+    min-width: 96px;
+  }
+
+  .computer-background-limit__warning {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gap-cluster);
+    margin: 0;
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--sunken);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .computer-background-limit__warning .icon {
+    flex: none;
+    margin-top: 1px;
+    color: var(--ink-3);
+  }
+
+  .computer-background-limit__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-cluster) var(--gap-item);
+  }
+
+  .computer-background-limit__actions-end {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-cluster);
+    margin-inline-start: auto;
   }
 
   .computer-screen {

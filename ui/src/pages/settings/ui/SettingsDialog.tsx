@@ -356,6 +356,8 @@ export interface SettingsDialogActions {
   onReadComputer: (computer: string) => Promise<Computer | null>;
   /** From createSettings().setComputerWorkspace. */
   onSetWorkspace: (computer: Computer, workspace: string) => Promise<WriteOutcome>;
+  /** From createSettings().setComputerBackgroundLimit. */
+  onSetBackgroundLimit: (computer: Computer, limit: number) => Promise<WriteOutcome>;
   /** From createSettings().getComputerMcpConfig. */
   onGetMcpConfig: (computer: Computer) => Promise<ComputerMcpConfigResult>;
   /** From createSettings().setComputerMcpConfig. */
@@ -1990,6 +1992,8 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
                 onApplyComputerUpdate={computers.onApplyComputerUpdate}
                 onReadComputer={computers.onReadComputer}
                 onSetWorkspace={computers.onSetWorkspace}
+                onSetBackgroundLimit={computers.onSetBackgroundLimit}
+                commands={props.commands}
                 onGetMcpConfig={computers.onGetMcpConfig}
                 onSetMcpConfig={computers.onSetMcpConfig}
                 onTestMcp={computers.onTestMcp}

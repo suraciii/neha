@@ -704,6 +704,7 @@ async fn a_cancelled_size_change_closes_its_link_without_recording() {
         sharing: Some(ComputerSharing::Exclusive),
         working_dir: None,
         screen_geometry: Some(neha::record::ScreenGeometry::Hd),
+        max_background_processes: None,
     };
     let mut update = Box::pin(computer_update(
         &computers_env,

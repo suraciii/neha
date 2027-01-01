@@ -13,10 +13,12 @@ import type {
   ComputerMcpTestResult,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import type { WriteOutcome } from "@/shared/lib/errors";
 import DetailRow from "@/shared/ui/DetailRow";
 import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";
 import { computerMcpDraftRequest } from "../../../model/route";
+import ComputerBackgroundLimitSection from "./ComputerBackgroundLimitSection";
 import ComputerMcpSection from "./ComputerMcpSection";
 import { mcpOnFirstScreen, sshAccess, workspaceOf } from "./presentation";
 
@@ -36,6 +38,7 @@ interface ComputerInfoSectionProps {
     servers: ComputerMcpServerConfig[],
   ) => Promise<ComputerMcpConfigResult>;
   onTestMcp?: (computer: Computer, server: string) => Promise<ComputerMcpTestResult>;
+  onSetBackgroundLimit?: (computer: Computer, limit: number) => Promise<WriteOutcome>;
 }
 
 export default function ComputerInfoSection(props: ComputerInfoSectionProps) {
@@ -92,9 +95,11 @@ export default function ComputerInfoSection(props: ComputerInfoSectionProps) {
   // Computer; only its owner may add one while the table is still empty. SSH
   // Computers run no local daemon, so they never carry one.
   const mcpInside = () => hasDaemon() && owner() && !promoted();
+  const backgroundLimitInside = () => computer().kind === "local" && owner();
   const factsVisible = () =>
     ssh() || (computer().kind !== "local" && computer().working_dir.trim() !== "");
-  const hasAdvanced = () => props.hasWorkspace === true || factsVisible() || mcpInside();
+  const hasAdvanced = () =>
+    props.hasWorkspace === true || backgroundLimitInside() || factsVisible() || mcpInside();
 
   return (
     <>
@@ -116,6 +121,14 @@ export default function ComputerInfoSection(props: ComputerInfoSectionProps) {
           <Show when={open()}>
             <div class="computer-advanced__body">
               <Show when={props.hasWorkspace === true}>{props.workspace}</Show>
+              <Show when={backgroundLimitInside()}>
+                <ComputerBackgroundLimitSection
+                  computer={computer()}
+                  accountId={props.accountId}
+                  busy={props.busy}
+                  onSetBackgroundLimit={props.onSetBackgroundLimit}
+                />
+              </Show>
               <Show when={factsVisible()}>{renderFacts()}</Show>
               <Show when={mcpInside()}>{renderMcp(false)}</Show>
             </div>

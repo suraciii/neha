@@ -349,6 +349,7 @@ async fn a_working_directory_change_is_validated_before_any_daemon_round_trip() 
             sharing: None,
             working_dir: Some(workspace.to_owned()),
             screen_geometry: None,
+            max_background_processes: None,
         })
     };
 

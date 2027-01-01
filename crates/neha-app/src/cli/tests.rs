@@ -4274,6 +4274,7 @@ fn working_folder_flags_are_gone_and_computer_update_takes_a_workspace() {
                 exclusive,
                 workspace,
                 screen_geometry,
+                ..
             },
     } = parse(&[
         "computer",
@@ -4476,6 +4477,69 @@ fn computer_run_parses_and_validates_max_background_processes() {
             ])
             .is_err(),
             "{unusable:?} must be refused"
+        );
+    }
+}
+
+#[test]
+fn computer_update_parses_and_validates_max_background_processes() {
+    let computer = Id::new();
+    let text = computer.to_string();
+    let Top::Computer {
+        command:
+            super::computer::ComputerCommand::Update {
+                computer: shown,
+                max_background_processes,
+                ..
+            },
+    } = parse(&[
+        "computer",
+        "update",
+        &text,
+        "--max-background-processes",
+        "25",
+    ])
+    else {
+        panic!("expected computer update");
+    };
+    assert_eq!(shown, text);
+    assert_eq!(max_background_processes, Some(25));
+
+    let Top::Computer {
+        command:
+            super::computer::ComputerCommand::Update {
+                max_background_processes,
+                ..
+            },
+    } = parse(&[
+        "computer",
+        "update",
+        &text,
+        "--max-background-processes",
+        "default",
+    ])
+    else {
+        panic!("expected computer update");
+    };
+    assert_eq!(
+        max_background_processes,
+        Some(neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER)
+    );
+
+    for bad in ["0", "101", "abc"] {
+        let error = Cli::try_parse_from([
+            "neha",
+            "computer",
+            "update",
+            &text,
+            "--max-background-processes",
+            bad,
+        ])
+        .err()
+        .expect("an out-of-range or non-numeric limit is refused");
+        assert!(
+            error.to_string().contains("1") && error.to_string().contains("100"),
+            "{bad}: {error}"
         );
     }
 }
