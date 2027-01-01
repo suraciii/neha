@@ -617,7 +617,14 @@ function createUpdater(options) {
   };
 
   const initialAutoInstall = readAutoInstall();
-  const initialFailedVersion = readAutoInstallFailedVersion();
+  const savedFailedVersion = readAutoInstallFailedVersion();
+  // Keep the persisted breaker only while the failed version is still newer
+  // than the running build. A version that cannot be parsed or compared on
+  // this track is stale data and must not block automatic updates forever.
+  const initialFailedVersion =
+    savedFailedVersion !== null && versionIsNewerForTrack(savedFailedVersion, currentVersion)
+      ? savedFailedVersion
+      : null;
   /** @type {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, autoInstall: boolean, autoInstallFailedVersion: string | null, autoInstallBlockedReason: "permission" | "failed" | null, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null, track: "nightly" | "release", nightlyRun: number | null }} */
   const state = {
     status: STATUS.IDLE,
@@ -637,6 +644,9 @@ function createUpdater(options) {
     track: nightlyTrack ? "nightly" : "release",
     nightlyRun: nightlyRunFor(null),
   };
+  if (savedFailedVersion !== null && initialFailedVersion === null) {
+    persistUpdatePreference();
+  }
 
   function snapshot() {
     return { ...state };

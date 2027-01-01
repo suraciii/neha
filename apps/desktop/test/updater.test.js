@@ -3699,6 +3699,43 @@ test("a restart after an automatic update clears the breaker when the version ad
   assert.equal(saved.autoInstallFailedVersion, null);
 });
 
+test("a cold start on or past the failed version clears the stale auto-install breaker", (t) => {
+  for (const currentVersion of ["0.2.1", "0.2.2"]) {
+    for (const initialPending of [
+      undefined,
+      {
+        fromVersion: "0.2.0",
+        toVersion: currentVersion,
+        restoreHidden: false,
+        source: "remote",
+        ts: 1,
+      },
+    ]) {
+      const label = `${currentVersion} ${initialPending ? "remote" : "manual"}`;
+      const h = harness(t, { currentVersion });
+      const file = path.join(h.userData, "desktop-update.json");
+      fs.writeFileSync(
+        file,
+        JSON.stringify({ version: 1, autoInstall: true, autoInstallFailedVersion: "0.2.1" }),
+      );
+      const notifications = [];
+      const { updater } = h.make("0.2.1", {
+        deps: {
+          notifyAutoInstall: (kind, version) => notifications.push([kind, version]),
+          ...(initialPending === undefined ? {} : { initialPending }),
+        },
+      });
+      assert.equal(updater.getState().autoInstall, true, label);
+      assert.equal(updater.getState().autoInstallFailedVersion, null, label);
+      assert.equal(updater.getState().autoInstallBlockedReason, null, label);
+      assert.deepEqual(notifications, [], label);
+      const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+      assert.equal(saved.autoInstall, true, label);
+      assert.equal(saved.autoInstallFailedVersion, null, label);
+    }
+  }
+});
+
 test("waking from sleep checks once after 30 seconds only when the check period elapsed", async (t) => {
   const setup = autoInstallSetup(t, { autoInstall: false });
   setup.updater.start();
