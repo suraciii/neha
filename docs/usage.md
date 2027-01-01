@@ -22,7 +22,7 @@ Check the total against its sources. The price already reflects cache savings; d
 
 When Providers offer Models with the same name, check the source in the Model picker. The usage report keeps separate charges for each Provider, even if their display names match. Each charge keeps the Provider name recorded at the time of the call, so an older name can still appear after a rename or removal.
 
-For both cost and token counts, open [Work details](#work-activity) or **Usage & runs** in the Bot's settings. In Work details, open **Model and usage** below the steps to see the five counters. Usage attributes background work to **Background work** in the source breakdown.
+For both cost and token counts, open [Work details](#work-activity) or **Usage & runs** in the Bot's settings. In Work details, open **Usage** below the steps; **Model and usage** shows the five counters and **Current context**. Usage attributes background work to **Background work** in the source breakdown.
 
 Costs for Personal and Space Providers are USD estimates derived from the built-in Catalog price table, explicit Model overrides, or native cost values reported by compatible gateways. Deployment hosted Model, hosted web search, and multi-Space Hosted Compute charges are authoritative debits in currency-free **Credits** against the paying User's Account, kept separate from Personal and Space USD estimates rather than added into one total.
 
@@ -34,13 +34,25 @@ A total that only covers unpriced calls shows Unknown. A total that mixes priced
 
 The activity line above the message field tells you what the Bot is doing. In a single Chat with **Join the current work** selected, the empty message field ends in a **Stop** square while the main work runs. Text or a File turns it into a send arrow. Pressing Enter in an empty field never stops the work. When a reply finishes while background work continues, a work row above the message field shows **Working…**, **Waiting**, or **Queued** with **Stop**; it ends only the work that already existed in this Chat or Thread when you pressed it. If background work needs your approval, the row becomes **Approval needed** and opens the waiting Card. A Group keeps **Stop** in the Chat header for its main work. To keep a draft, select **Stop** on the work row or in Work details instead of sending.
 
-If the Bot has a plan, select the live activity line in your single Chat or open the Bot's overview and select **Activity → Current work**. The card shows completed steps, the current step, and what comes next. Choose **View full process** for Work details. Close the card to return to the same Chat or overview with your draft intact.
+If the Bot has a plan, select the live activity line in your single Chat or open the Bot's overview, select **Activity**, and select its **Current work** card. The card shows completed steps, the current step, and what comes next. Choose **View full process** for Work details. Close the card to return to the same Chat or overview with your draft intact.
 
 To see actions inline, select **View details** beside the plan. Without a plan, select the arrow on the live activity line instead. Groups also keep their activity inline. Earlier actions fold behind `Completed N earlier steps` and consecutive successes of the same tool appear as `×N`. You can also see produced Files, and Work details groups background work under **Background work**. When background work asks for approval, its Card names the purpose when known.
 
 Select an action in the inline process to open Work details at that action, or choose **View full process →** for the whole Run. A failed Run opens its reason by itself; a Run the User stops leaves one quiet stopped row. If the inline process is open when a Run finishes normally, it stays open as completed until you collapse it or send the next Message.
 
 Completed work leaves no open panel. After a Run makes external calls and finishes, hover over the reply or last Bot Message, or use Tab, to reveal **Copy message** and **View process**. On a touch screen or in a narrow window, tap **…** beside the reply for the same actions; the menu names the action count, such as `View process · 3 actions`. **View process** opens Work details as a card over the conversation with the whole trace: every step starts folded so the card first shows human-readable action summaries and result cues (for example `exit 2` or `5 entries`), and selecting a step shows its input, output, and any failure. Model reasoning arrives when the Model supplies it. There is no separate Work details preference: reasoning and each call's input and output are available on demand to every reader who can read the Run.
+
+Open **Usage & runs** in the Bot's settings for the Bot's Activity page. It has three sections:
+
+- **Current work** shows **Status**, **Computer**, a folded **Plan**, **Why it failed** when a Run failed, and a folded **Tools** list. It shows **Concurrency** while the Bot is busy, or an **Active** row with waiting, running, and queued counts when other Runs are active; select the row for the Active work list.
+- **Recent work** starts with the six latest Runs. **Load more** reveals more and reads older Runs, and selecting a Run opens Work details.
+- **Usage** groups the five token counters and cost under **All retained Runs**, **Last 7 days**, and **Last 30 days**. Open a group for its counters; when its total is 1,000 tokens or more, **Show exact counts** switches to exact values.
+
+## Run context
+
+Open **Usage** at the end of Work details; **Model and usage** shows the Run's five token counters, cache hit rate, and **Current context**. **Current context** shows the percentage of the Model's context window in use; expand it to see `{used} of {limit} used` and four parts: **Fixed instructions and tools**, **Memory**, **Conversation and files**, and **Action results**. The percentage compares the latest Step that reported input usage with the Model's context limit, and the four parts are estimates scaled to that measured total. When a complete breakdown is not available, the section is hidden.
+
+`neha run context <run-id>` prints the same percentage, used and limit, the Step, and the four part counts; add `--json` for a script. When the Space cannot determine the breakdown, it prints `context unavailable`. The CLI labels the third part `Conversation and attachments`. `neha diag run <run-id>` also reports the four parts in a diagnostics report ([Diagnose a Run or Chat](diagnostics.md#diagnose-a-run-or-chat)).
 
 ## Space Member quotas
 

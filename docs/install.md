@@ -25,6 +25,8 @@ The browser client also offers the installers: open **Get the app** in a Space's
 
 [GitHub Releases](https://github.com/suraciii/neha/releases) is the immutable source for Release builds (`YYYY.M.N`, such as `2026.12.3`). Official clients read Release updates from the official CDN at `https://dl.neha.bot/releases`, and container images use immutable Release tags and the rolling `:latest` tag.
 
+Beta previews (`YYYY.M.N-beta.K`) are published as GitHub prereleases and container images under `:beta`. Existing Beta desktop and Android packages keep following the Beta track; the apps have no Beta switch, so new installs should use Release or Nightly. [Upgrade a Space](upgrading.md#leave-beta-or-nightly) covers leaving Beta.
+
 Nightly builds from `main` use desktop version `0.0.<N>-ci.g<sha7>` and publish `linux/amd64` container images under `:nightly` and immutable `:nightly-YYYYMMDD-g<sha7>` tags. Nightly desktop builds update from the official Nightly feed at `https://dl.neha.bot/nightly/`; unsigned macOS builds do not update automatically. The Nightly feed has no directory listing: read `latest.yml` (Windows) or `latest-mac.yml` (macOS) at `https://dl.neha.bot/nightly/`, and download the installer named by `path` or `files[].url` under the same URL. Unsigned or unnotarized macOS Nightly builds publish no `latest-mac.yml`; download the DMG from the latest successful **Nightly** workflow run in Actions instead. Linux `x86_64` archives and Android APKs remain GitHub Actions artifacts for 5 days.
 
 Nightly builds test unreleased changes from `main` and stay on the Nightly track. To return to Release, install a compatible Release build or restore a backup.
@@ -52,7 +54,7 @@ Use Docker Compose on a Linux server with Docker Engine, Compose v2, a public DN
    - `NEHA_HOST_DATA_DIR` — the absolute path to `deploy/data` on the Docker host (for example `$(pwd)/data` from inside `deploy/`).
    - `NEHA_SUPERVISOR_TOKEN` — a long random shared secret for the Space-to-Supervisor API.
    - `NEHA_POSTGRES_PASSWORD` — a long URL-safe random password for the bundled PostgreSQL service.
-   - `NEHA_IMAGE_TAG` — `latest` for Release, `nightly` for Nightly (`linux/amd64` only), or an exact version such as `2026.12.3`.
+   - `NEHA_IMAGE_TAG` — `latest` for Release, `beta` for Beta previews, `nightly` for Nightly (`linux/amd64` only), or an exact version such as `2026.12.3`.
 3. Pull the images, start the stack, and verify it from `deploy/`:
 
    ```bash
@@ -105,7 +107,7 @@ The Android app connects to any Local or Hosted Space you run or join.
 2. Enter your Space's `https://` address, paste an invitation link, or tap **Scan QR code** to pair with a Local or Hosted Space.
 3. Future updates appear in an in-app banner; the app verifies the download's size and SHA-256 digest before Android installs it.
 
-For native push notifications via UnifiedPush (such as ntfy or NextPush), Direct Access, and full details, see [Use Neha on Android](android.md).
+For native push notifications through a deployment's built-in Push Relay or UnifiedPush (such as ntfy or NextPush), Direct Access, and full details, see [Use Neha on Android](android.md).
 
 ## macOS installer (Experimental)
 
@@ -129,9 +131,9 @@ See [Use Neha Desktop](desktop.md) for full desktop guidance.
 
 ## Self-hosting and update feeds
 
-Official clients and Spaces use official update feeds by default. Desktop and Android apps check the official release feed, published on GitHub Releases and served through the official CDN at `https://dl.neha.bot/releases`, for Release updates; Nightly desktop builds check the official Nightly feed at `https://dl.neha.bot/nightly/`; and Spaces pull `ghcr.io/suraciii` images. A self-hosted Deployment does not need to run its own update feed.
+Official clients and Spaces use official update feeds by default. Desktop and Android apps check the official release feed, published on GitHub Releases and served through the official CDN at `https://dl.neha.bot/releases`, for Release and Beta updates; Nightly desktop builds check the official Nightly feed at `https://dl.neha.bot/nightly/`; and Spaces pull `ghcr.io/suraciii` images. A self-hosted Deployment does not need to run its own update feed.
 
-- **Space installers.** [Serve a Space on a domain](deploying.md#client-app-downloads) covers `NEHA_CLIENT_DOWNLOADS_DIR`, `NEHA_CLIENT_DOWNLOADS_BASE_URL`, and `NEHA_CLIENT_DOWNLOADS_MODE`. `neha deployment downloads sync` mirrors Release installers only, not Nightly.
+- **Space installers.** [Serve a Space on a domain](deploying.md#client-app-downloads) covers `NEHA_CLIENT_DOWNLOADS_DIR`, `NEHA_CLIENT_DOWNLOADS_BASE_URL`, and `NEHA_CLIENT_DOWNLOADS_MODE`. `neha deployment downloads sync` mirrors the current Release by default, can sync Beta with `--channel beta` or an exact `--version`, and does not mirror Nightly.
 - **Container registry.** For a private registry, set `NEHA_IMAGE_REGISTRY` and mirror every image the stack uses, including `neha-worker` and any `neha-worker-bin`, `neha-supervisor-k8s`, or `neha-relay` image you run. Keep all images on the same tag.
 - **Computer updates.** `NEHA_COMPUTER_RELEASES_DIR` and `NEHA_COMPUTER_UPDATE_UPSTREAM` mirror Release updates for paired Computers. `neha update --trust-space-builds` (or `NEHA_COMPUTER_TRUST_SPACE_BUILDS=1`) trusts a Space's own build; [Serve a Space on a domain](deploying.md#computer-update-sources) covers every source.
 
@@ -171,9 +173,9 @@ Stop the deployment, create and verify a backup, install the new version, and st
 
 ## Privacy
 
-Neha collects no telemetry, no usage statistics, and no crash reports. Diagnostics are local JSON logs on stderr, and the optional `GET /metrics` endpoint is closed by default.
+Neha collects no telemetry, no usage analytics, and no crash reports. Diagnostics are local JSON logs on stderr, and the optional `GET /metrics` endpoint is closed by default.
 
-Neha makes outbound network requests only for features you configure or opt into:
+It opens outbound connections only for features it needs or you configure: packaged desktop and Android apps check for updates by default, and the model catalog refreshes every 24 hours by default. The list below covers each outbound connection and how to disable it:
 
 - **Model Providers**: called when a Bot runs with a configured Provider. Remove the Provider to stop calls.
 - **MCP servers**: called when a Bot uses their tools. Disable or remove the server to stop calls.
@@ -194,10 +196,10 @@ The served web client loads no third-party scripts or external fonts and sends n
 ## Known limitations
 
 - **No downgrade**: upgrades migrate Space data forward in place; always back up before updating.
-- **Containers, not VMs**: worker-backed Hosted Computers provide container isolation rather than virtual-machine isolation, and Bots sharing one Computer share its working directory.
+- **Containers, not VMs**: worker-backed Hosted Computers provide container isolation rather than virtual-machine isolation. Each Bot works in its own folder, and Bots on the same Computer can read and change each other's files.
 - **Non-streaming chat replies**: the chat UI shows live progress, plans, and tool steps while a Bot works, then displays the completed reply.
-- **Search window**: Search returns the newest 20 matches per kind (up to 100 after widening) without further pagination.
+- **Search window**: Search returns the newest 20 matches per kind. **Load more** in the browser client's Search loads older matches, and `neha search --older` widens each kind to up to 100 matches.
 - **Clipboard on remote screens**: clipboard sync is manual—use **Paste** (`Ctrl/Cmd+Shift+V`) to send text to a Bot's Screen; text is not copied back automatically.
 - **Vault scope**: Vault credentials are available to shell commands and Skill scripts, not directly to built-in file tools.
 - **Process-local Hosted Computers**: on a single-binary Linux install without Docker, Hosted Computers run in-process and do not offer on-demand wake/stop or live screen viewing.
-- **Desktop platforms**: macOS and Windows desktop installers are Experimental; preview builds may be unsigned depending on release signing availability.
+- **Desktop platforms**: macOS and Windows desktop installers are Experimental; experimental installers may be unsigned depending on release signing availability.

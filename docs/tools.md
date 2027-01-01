@@ -133,7 +133,7 @@ neha subagent stop <subagent>
 
 `list` prints each Subagent's status, Run count, and title; `show` prints its latest Run, when it started, its Plan and step counts, and, for its Acting User, the latest output or failure. Add `--json` to either command to print the Space's answer for a script. `show` names the latest Run, so `neha run show <run>` reads the same work's steps and actions.
 
-A Subagent cannot ask you a question, post a Message, File, or Page, or hand work to another Bot. It acts for you with the same authority as the parent Bot. Its Approvals appear in the Chat and expire as unattended requests. A Bot starts at most 4 Subagents at once, to a depth of one; extra spawns wait in the queue, and each Subagent has a 30-minute and 100-Action limit.
+A Subagent cannot ask you a question, post a Message, File, or Page, or hand work to another Bot. It acts for you with the same authority as the parent Bot. Its Approvals appear in the Chat and expire as unattended requests. A Bot starts at most 4 Subagents at once, to a depth of one; extra spawns wait in the queue, and each Subagent has a 24-hour and 1,000-Action limit.
 
 ## Read the conversation's history
 
