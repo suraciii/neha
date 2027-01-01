@@ -148,6 +148,15 @@ function registerCompanionUpdaterIpc(runtime) {
   );
 
   ipcMain.handle(
+    CHANNELS.updaterSetAutoInstall,
+    (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ enabled) => {
+      if (!ctx.isUpdaterSender(/** @type {IpcInvokeEvent} */ event) || !ctx.desktopUpdater)
+        return { ok: false };
+      return ctx.desktopUpdater.setAutoInstall(enabled === true);
+    },
+  );
+
+  ipcMain.handle(
     CHANNELS.updaterInstall,
     async (
       /** @type {IpcInvokeEvent} */ event,

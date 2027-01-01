@@ -664,9 +664,6 @@ export interface ShellContext {
   broadcastCompanionSettings?: () => void;
   broadcastCompanionState?: () => void;
   closeCompanionBar?: () => void;
-  companion?: {
-    activeVoiceCallState?: () => { active: boolean };
-  };
   companionSettingsView?: () => {
     supported: boolean;
     enabled: boolean;

@@ -157,12 +157,15 @@ function createComputerDaemon({ ctx, electron, lib, controllers, noteCredentialR
         dialog.showErrorBox(copy.updateFailedTitle, detail || copy.updateFailedMessage);
       }
     };
-    let hiddenAutoInstall = false;
-    try {
-      hiddenAutoInstall = request.auto_install === true && ctx.mainWindow?.isVisible?.() === false;
-    } catch {
-      hiddenAutoInstall = false;
-    }
+    const hiddenAutoInstall = () => {
+      if (request.auto_install !== true) return false;
+      try {
+        if (ctx.mainWindow?.isDestroyed?.() === true) return true;
+        return ctx.mainWindow?.isVisible?.() === false;
+      } catch {
+        return false;
+      }
+    };
     const hooks = {
       /** @param {{ stage: string, progress_pct: number | null, message: string | null }} update */
       progress: (update) => {
@@ -192,7 +195,7 @@ function createComputerDaemon({ ctx, electron, lib, controllers, noteCredentialR
           }
           // A hidden auto-install reports through the Space pipe instead of
           // stealing focus with a modal dialog on an unattended computer.
-          if (hiddenAutoInstall) return;
+          if (hiddenAutoInstall()) return;
           const copy = desktopMessages(ctx.effectiveLocale?.(), ctx.appIdentity?.productName);
           const detail =
             result?.supported === false
@@ -205,7 +208,7 @@ function createComputerDaemon({ ctx, electron, lib, controllers, noteCredentialR
         const message = errorMessage(error);
         ctx.log("the Space-triggered update failed:", message);
         reportFailed(message);
-        if (hiddenAutoInstall) return;
+        if (hiddenAutoInstall()) return;
         const copy = desktopMessages(ctx.effectiveLocale?.(), ctx.appIdentity?.productName);
         surfaceFailure(copy.updateFailedMessage);
       });
@@ -292,6 +295,8 @@ function createComputerDaemon({ ctx, electron, lib, controllers, noteCredentialR
         NEHA_DESKTOP_MANAGED: "1",
         NEHA_DESKTOP_SPACE_URL: spaceUrl,
         NEHA_DESKTOP_STOP_ON_EOF: "1",
+        NEHA_DESKTOP_AUTO_INSTALL:
+          ctx.desktopUpdater?.getState?.()?.autoInstall === true ? "1" : "0",
         NEHA_LOG_FORMAT: "json",
         NEHA_LOG: process.env.NEHA_LOG ?? "info",
         ...invocation.env,
