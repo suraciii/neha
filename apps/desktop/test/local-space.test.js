@@ -813,6 +813,24 @@ test("two callers share the one Local Space start in flight", async (t) => {
   assert.equal(second, first);
 });
 
+test("a Local Space launch pipes stdin for the desktop EOF stop", async (t) => {
+  const { child, main, spawns } = spawningShell(t);
+  main.ctx.READY_GRACE_MS = 0;
+  const starting = main.ctx.startSpace();
+  child.stdout.write("Neha is listening on http://127.0.0.1:7337\n");
+  const started = await starting;
+  assert.equal(started.child, child);
+  assert.deepEqual(spawns[0].options.stdio, ["pipe", "pipe", "pipe"]);
+  assert.equal(spawns[0].options.env.NEHA_DESKTOP_STOP_ON_EOF, "1");
+  assert.doesNotThrow(
+    () => child.stdin.emit("error", new Error("EPIPE")),
+    "a late stdin EPIPE is swallowed instead of becoming uncaught",
+  );
+  child.exitCode = 0;
+  child.emit("close", 0, null);
+  await flush();
+});
+
 test("a successful start clears an earlier refusal state", async (t) => {
   const main = createLocalSpaceShell(t);
   main.ctx.localSpaceRecovery = {

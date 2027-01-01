@@ -59,6 +59,7 @@ const SHELL_CONTEXT_OWNERS = {
   REPO_ROOT: "main.js",
   SPACES_URL: "main.js",
   SPACE_STOP_TIMEOUT_MS: "main.js",
+  SPACE_UPDATE_STOP_TIMEOUT_MS: "main.js",
   START_TIMEOUT_MS: "main.js",
   UI_SCHEME: "main.js",
   activeKey: "windows/",
