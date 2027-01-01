@@ -369,6 +369,35 @@ describe("PluginConnection credential scope", () => {
     expect(external.view.queryByRole("link", { name: "Create token on GitHub" })).toBeNull();
   });
 
+  it("shows GitHub OAuth App setup guidance only for the official built-in github plugin", async () => {
+    const { view } = renderConnection({
+      packageName: "github",
+      packageSource: "builtin://official",
+    });
+    await openOAuth(view);
+    const guide = element<HTMLElement>(view, '[data-oauth-guide="github"]');
+    const link = guide.querySelector("a") as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe("https://github.com/settings/developers");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(guide.textContent).toContain("Authorization callback URL");
+    expect(guide.textContent).toContain("repo read:user");
+    expect(guide.textContent).toContain("offline_access");
+
+    flush(() => setLocale("zh-CN"));
+    expect(guide.textContent).toContain("授权回调地址");
+    expect(guide.textContent).toContain("repo read:user");
+    expect(guide.textContent).toContain("offline_access");
+    cleanup();
+
+    const external = renderConnection({
+      packageName: "github",
+      packageSource: "https://example.com/github.zip",
+    });
+    await openOAuth(external.view);
+    expect(external.view.container.querySelector('[data-oauth-guide="github"]')).toBeNull();
+  });
+
   it("keeps the token entry and GitHub guide usable on a phone for a token-preferred server", async () => {
     stubMatchMedia({ width: 390 });
     const authNeeded: McpServer = {
