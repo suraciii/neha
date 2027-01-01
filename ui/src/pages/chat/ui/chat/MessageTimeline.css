@@ -150,6 +150,11 @@
     padding: var(--sp-3) var(--chat-gutter) var(--chat-stream-pad-bottom);
   }
 
+  .chat__stream:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+
   .chat__loading {
     position: absolute;
     inset: 0;
@@ -943,11 +948,25 @@
     color: var(--ink-4);
   }
 
-  .chat__bot-actions[data-state="copied"] :is(.chat__copy, .chat__message-menu) .icon {
+  .chat__bot-actions:not(.chat__bot-actions--dm)[data-state="copied"]
+    :is(.chat__copy, .chat__message-menu)
+    .icon {
     color: var(--success);
   }
 
-  .chat__bot-actions[data-state="failed"] :is(.chat__copy, .chat__message-menu) .icon {
+  .chat__bot-actions:not(.chat__bot-actions--dm)[data-state="failed"]
+    :is(.chat__copy, .chat__message-menu)
+    .icon {
+    color: var(--danger);
+  }
+
+  .chat--single .chat__bot-actions--dm .chat__copy[data-state="copied"] .icon,
+  .chat--single .chat__bot-actions--dm .chat__message-menu[data-state="copied"] .icon {
+    color: var(--success);
+  }
+
+  .chat--single .chat__bot-actions--dm .chat__copy[data-state="failed"] .icon,
+  .chat--single .chat__bot-actions--dm .chat__message-menu[data-state="failed"] .icon {
     color: var(--danger);
   }
 
@@ -1782,15 +1801,23 @@
 
   /* The top bar's one pause control for audio playing out of the stream's
      view. It sits in the header's existing tool row and never adds a second
-     floating player. */
-  .chat__audio-pause {
+     floating player. A one-to-one Chat keeps a 44px hit area centered on its
+     existing 54px header line (a 38px line plus 8px padding) without growing
+     it; the negative block margins keep the 44px box out of the flex line's
+     height so showing or pausing never shifts the stream. Touch layouts
+     already carry 44px controls and keep the full box. */
+  .chat--single .chat__audio-pause {
+    --h-ctl-sm: 44px;
+    --h-ctl-md: 44px;
+    --h-ctl-lg: 44px;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
     flex: none;
   }
 
-  @media (max-width: 560px) {
-    .chat__audio-pause {
-      width: var(--h-ctl-md);
-      height: var(--h-ctl-md);
+  @media (width > 900px) {
+    .chat--single .chat__audio-pause {
+      margin-block: -3px;
     }
   }
 
@@ -2422,6 +2449,803 @@
     .coding-trace__meta .icon {
       width: 14px;
       height: 14px;
+    }
+  }
+}
+
+@layer pages {
+  /* ------------------------------------------------- one-to-one reading --- */
+
+  /* The one-to-one Chat reads one 640px column: the stream, its rows, and the
+     composer share the same edges. The Group stream keeps its own 832px
+     column until PR 2. The compound selector keeps the override above the
+     base `.chat` tokens in ChatView.css regardless of stylesheet load order. */
+  .chat.chat--single {
+    --chat-read: 640px;
+  }
+
+  .chat--single .chat__stream {
+    container-name: chat-flow;
+    /* The DM stream centers on the same axis as the composer even while the
+       classic scrollbar takes 10px from its inline end. MessageTimeline
+       publishes half the measured scrollbar above; without a scrollbar the
+       shift is 0 and the gutters stay symmetric. */
+    padding-inline: calc(var(--chat-gutter) + var(--chat-stream-shift, 0px))
+      calc(var(--chat-gutter) - var(--chat-stream-shift, 0px));
+  }
+
+  .chat--single .chat__bubble {
+    font-size: var(--text-lg);
+    line-height: 26px;
+  }
+
+  .chat--single .chat__bubble .chat__text {
+    line-height: inherit;
+  }
+
+  .chat--single .chat__bubble--bot {
+    inline-size: fit-content;
+    max-inline-size: min(100%, 576px);
+    padding: var(--sp-2) var(--sp-4);
+    border-radius: var(--r-bubble);
+    background: var(--accent-wash);
+    color: var(--ink);
+  }
+
+  .chat--single .chat__bubble--bot:has(> .message-files) {
+    max-inline-size: min(100%, 472px);
+  }
+
+  .chat--single .chat__bubble > .message-files {
+    margin-top: var(--gap-cluster);
+  }
+
+  /* Consecutive own Messages keep the 4px seam and the 8px corner join. */
+  .chat--single .chat__stream > .chat-row {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    margin-top: var(--gap-group);
+  }
+
+  .chat--single .chat__stream > .chat-row:first-child,
+  .chat--single .chat__stream > .chat-row--first {
+    margin-top: 0;
+  }
+
+  .chat--single .chat__stream > .chat-row--doc-continuation,
+  .chat--single .chat__stream > .chat-row--empty {
+    display: contents;
+    margin-top: 0;
+  }
+
+  .chat--single .chat__stream > .chat-row--user + .chat-row--user {
+    margin-top: var(--gap-detail);
+  }
+
+  .chat--single .chat__stream > .chat-row:has(> .chat__divider) {
+    margin-top: 0;
+  }
+
+  /* An anchored completed activity stays attached to its reply while the
+     divider above it owns the 12px gap below the date/unread zone. */
+  .chat--single .chat__stream > .chat-row:has(> .chat__divider) + .activity {
+    margin-top: 0;
+  }
+
+  .chat--single .chat__stream > .activity + .chat-row--bot {
+    margin-top: var(--gap-detail);
+  }
+
+  /* Both sides of a consecutive-own seam close to 8px; a date, silent-time,
+     or unread divider between them reopens the outer corners. */
+  .chat--single
+    .chat-row--user:has(+ .chat-row--user:not(.chat-row--after-divider))
+    .chat__bubble--user {
+    border-bottom-right-radius: var(--r-sm);
+  }
+
+  .chat--single
+    .chat-row--user
+    + .chat-row--user:not(.chat-row--after-divider)
+    .chat__bubble--user {
+    border-top-right-radius: var(--r-sm);
+  }
+
+  /* One-to-one reading rhythm; Markdown's shared defaults stay for Group and
+     other surfaces. The touch paragraph step uses the closest legal five-step
+     value (12) rather than a raw 10px outside the Owner spacing scale. Only
+     top-level blocks take the bubble paragraph and list rhythm: a list item's
+     own paragraph and a quote's last paragraph stay flush so the item spacing
+     is four pixels, not twelve. */
+  .chat--single .chat__bubble .chat__text--markdown > .md-p {
+    margin-bottom: var(--gap-item);
+  }
+
+  .chat--single .chat__bubble .chat__text--markdown > .md-p:has(+ .md-list) {
+    margin-bottom: var(--gap-cluster);
+  }
+
+  .chat--single .chat__bubble .chat__text--markdown > .md-list {
+    margin-bottom: var(--gap-item);
+  }
+
+  .chat--single .chat__bubble .chat__text--markdown > .md-list + .md-p {
+    margin-top: var(--gap-item);
+  }
+
+  .chat--single .chat__bubble .chat__text--markdown .md-li {
+    margin: var(--gap-detail) 0;
+  }
+
+  .chat--single .chat__bubble .chat__text--markdown .md-li > .md-p:last-child,
+  .chat--single .chat__bubble .chat__text--markdown .md-quote > .md-p:last-child {
+    margin-bottom: 0;
+  }
+
+  /* Keep the trailing block flush with the bubble's padding, as in the shared
+     Markdown rhythm; the one-to-one overrides above only space blocks apart. */
+  .chat--single .chat__bubble .chat__text--markdown > :last-child {
+    margin-bottom: 0;
+  }
+
+  /* The one quiet divider: date (or a same-day time) above an optional unread
+     mark, 24 above and 12 below, with a 4px gap between the two facts. */
+  .chat--single .chat__divider {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--gap-detail);
+    width: 100%;
+    margin: var(--gap-section) 0 var(--gap-item);
+  }
+
+  .chat--single .chat__divider--first {
+    margin-top: 0;
+  }
+
+  .chat--single .chat__day,
+  .chat--single .chat__time {
+    margin: 0;
+    color: var(--ink-time);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    line-height: 20px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .chat--single .chat__day time,
+  .chat--single .chat__time time {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-item);
+  }
+
+  .chat--single .chat__day-date,
+  .chat--single .chat__day-time {
+    white-space: nowrap;
+  }
+
+  .chat--single .chat__unread-divider {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  /* A Card wrapper that must not create a layout box on Group/Thread views. */
+  .chat__card-host {
+    display: contents;
+  }
+
+  .chat__action-status {
+    display: contents;
+  }
+
+  .chat__copy-failure {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-cluster);
+    max-width: 100%;
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .chat__copy-failure .icon {
+    flex: none;
+  }
+
+  .chat__copy-failure .btn,
+  .chat__copy-failure-banner .btn,
+  .chat__copy-failure-dismiss {
+    flex: none;
+    color: var(--danger);
+  }
+
+  .chat__receipt,
+  .chat__copy-failure-banner {
+    position: absolute;
+    left: 50%;
+    z-index: var(--z-overlay);
+    max-width: calc(100% - 2 * var(--chat-gutter));
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--r-pill);
+    background: var(--raised);
+    box-shadow: var(--elev-card);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    transform: translateX(-50%);
+  }
+
+  .chat__receipt {
+    bottom: calc(var(--h-composer) + var(--sp-7));
+    pointer-events: none;
+  }
+
+  /* The persistent copy failure sits where the reader is looking; the
+     component positions it above the composer/return row (or below the
+     header) without changing any layout height. It spans the available
+     reading width so the explanation stays one compact line, and a 44px
+     dismiss key lets the reader clear it without retrying. */
+  .chat__copy-failure-banner {
+    bottom: calc(var(--h-composer) + var(--sp-7));
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--gap-detail);
+    box-sizing: border-box;
+    width: min(calc(100% - 2 * var(--chat-gutter)), 360px);
+    max-width: calc(100% - 2 * var(--chat-gutter));
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--r-lg);
+    background: var(--danger-soft);
+    color: var(--danger);
+    text-align: start;
+  }
+
+  .chat__copy-failure-text {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+  }
+
+  .chat__copy-failure-banner .icon {
+    flex: none;
+  }
+
+  .chat__copy-failure-dismiss {
+    display: inline-grid;
+    place-items: center;
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+    min-width: var(--h-ctl-lg);
+    min-height: var(--h-ctl-lg);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+  }
+
+  .chat__copy-failure-dismiss:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  /* One native, transparent trigger before every one-to-one Message body on
+     touch layouts. It never catches a pointer; a keyboard or AT activation
+     opens the same Sheet as a long press, and its focus ring outlines the
+     bubble it belongs to. */
+  .chat--single .chat__message-trigger {
+    --h-ctl-lg: 44px;
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+    min-width: var(--h-ctl-lg);
+    min-height: var(--h-ctl-lg);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .chat--single .chat__turn:has(.chat__message-trigger:focus-visible) .chat__bubble,
+  .chat--single
+    .chat__turn:has(.chat__message-trigger:focus-visible)
+    .chat__last-block
+    > :not(.chat__answer-footer),
+  .chat--single .chat__turn:has(.chat__message-trigger:focus-visible) .chat__body > .message-files,
+  .chat--single
+    .chat__turn:has(.chat__message-trigger:focus-visible)
+    .chat__body
+    > .chat__files-row,
+  .chat--single .chat__turn:has(.chat__message-trigger:focus-visible) .chat__body > .created-bot {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  /* A claimed touch locks selection from the pressed bubble only, then
+     releases it on cancel or trigger. */
+  .chat--single .chat__bubble[data-hold-lock] {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  .chat--single .chat__bubble[data-holding] {
+    box-shadow: inset 0 0 0 9999px var(--ink-hover);
+    outline: 1px solid var(--line-strong);
+    outline-offset: -1px;
+  }
+
+  .chat--single .chat__bubble--user[data-holding] {
+    box-shadow: inset 0 0 0 9999px color-mix(in srgb, var(--bg) 12%, transparent);
+    outline-color: color-mix(in srgb, var(--bg) 45%, transparent);
+  }
+
+  /* Text selection owns only the chosen Message. */
+  .chat--single .chat__turn[data-selecting-text] .chat__bubble {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  .chat--single .chat__turn[data-selecting-text] .chat__text,
+  .chat--single .chat__turn[data-selecting-text] .chat__text * {
+    user-select: text;
+    -webkit-user-select: text;
+    -webkit-touch-callout: default;
+  }
+
+  .chat--single .chat__turn[data-selecting-text] .chat__text::selection,
+  .chat--single .chat__turn[data-selecting-text] .chat__text *::selection {
+    background: color-mix(in srgb, var(--focus) 35%, var(--bg));
+    color: var(--ink);
+  }
+
+  /* One-to-one last-block rows keep the bubble row's geometry without being
+     a `.chat__bubble-row`: the answer anchor sits beside the block, never
+     inside the bubble's own row. */
+  .chat--single .chat__last-block {
+    position: relative;
+    display: flex;
+    flex-direction: row;
+    align-items: flex-end;
+    justify-content: flex-start;
+    gap: var(--gap-detail);
+    width: 100%;
+    min-width: 0;
+  }
+
+  /* A last-block document sheet or File row keeps its own capped width so the
+     trailing action anchor sits 4px beside the block, not past the column. */
+  .chat--single .chat__last-block--files > .message-files {
+    flex: 0 1 auto;
+    width: auto;
+    max-width: 100%;
+  }
+
+  .chat--single .chat__last-block--files > .message-files:has(> .message-docs) {
+    width: min(100%, 440px);
+  }
+
+  .chat--single .chat__last-block--files > .chat__files-row {
+    flex: 0 1 auto;
+    width: auto;
+    max-width: 100%;
+  }
+
+  /* One-to-one desktop tools: the last delivered block sits beside a
+     zero-height anchor in the trailing column. The anchor never adds a row,
+     changes the bubble width, or moves the next Message. */
+  @media (width > 900px) {
+    .chat--single .chat__last-block {
+      display: flex;
+      flex-direction: row;
+      align-items: flex-end;
+      gap: 0;
+      width: 100%;
+      min-width: 0;
+    }
+
+    .chat--single .chat__last-block > :not(.chat__answer-footer) {
+      flex: none;
+      min-width: 0;
+    }
+
+    .chat--single .chat__answer-footer {
+      position: relative;
+      flex: 1 1 0;
+      align-self: flex-end;
+      height: 0;
+      min-height: 0;
+      min-width: 0;
+      margin: 0;
+    }
+
+    .chat--single .chat__bot-actions--dm {
+      position: absolute;
+      inset-block-end: 0;
+      inset-inline-start: var(--sp-1);
+      display: inline-flex;
+      align-items: center;
+      align-self: auto;
+      gap: var(--sp-1);
+      padding: 0;
+      border-radius: var(--r-sm);
+      background: var(--bg);
+      color: var(--ink-3);
+      opacity: 0;
+      pointer-events: none;
+      isolation: isolate;
+      transition: opacity var(--dur-fast) var(--ease-soft);
+    }
+
+    .chat--single .chat__bot-actions--dm .chat__copy,
+    .chat--single .chat__bot-actions--dm .chat__message-menu {
+      width: var(--h-pill-bar);
+      height: var(--h-pill-bar);
+      border-radius: var(--r-sm);
+      color: var(--ink-3);
+    }
+
+    .chat--single .chat__bot-actions--dm .chat__copy:hover:not(:disabled),
+    .chat--single .chat__bot-actions--dm .chat__message-menu:hover,
+    .chat--single .chat__bot-actions--dm .chat__message-menu[aria-expanded="true"] {
+      background: var(--ink-hover-soft);
+      color: var(--ink);
+    }
+
+    .chat--single .chat__last-block:hover .chat__bot-actions--dm,
+    .chat--single .chat__last-block:focus-within .chat__bot-actions--dm,
+    .chat--single .chat__bot-actions--dm[data-state="copied"],
+    .chat--single .chat__bot-actions--dm[data-state="failed"],
+    .chat--single .chat__bot-actions--dm[data-speech-state="loading"],
+    .chat--single .chat__bot-actions--dm[data-speech-state="playing"],
+    .chat--single .chat__bot-actions--dm[data-speech-state="failed"],
+    .chat--single .chat__bot-actions--dm:has(.chat__message-menu[aria-expanded="true"]) {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    /* Own copy borrows the leading margin as an absolutely placed control at
+       the ink bubble's left edge, centred vertically, taking no row width. */
+    .chat--single .chat__turn--user .chat__bubble-row {
+      gap: 0;
+    }
+
+    .chat--single .chat__user-actions {
+      position: relative;
+      display: block;
+      flex: none;
+      align-self: stretch;
+      width: 0;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity var(--dur-fast) var(--ease-soft);
+    }
+
+    .chat--single .chat__user-actions .chat__copy {
+      position: absolute;
+      inset-inline-end: var(--sp-1);
+      top: 50%;
+      width: var(--h-pill-bar);
+      height: var(--h-pill-bar);
+      border-radius: var(--r-sm);
+      color: var(--ink-3);
+      transform: translateY(-50%);
+    }
+
+    .chat--single .chat__user-actions .chat__copy:hover:not(:disabled) {
+      background: var(--ink-hover-soft);
+      color: var(--ink);
+    }
+
+    .chat--single .chat__turn--user:hover .chat__user-actions,
+    .chat--single .chat__turn--user:focus-within .chat__user-actions,
+    .chat--single .chat__user-actions[data-state="copied"],
+    .chat--single .chat__user-actions[data-state="failed"] {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .chat--single .chat__bot-actions--dm .chat__copy:focus-visible,
+    .chat--single .chat__bot-actions--dm .chat__message-menu:focus-visible,
+    .chat--single .chat__user-actions .chat__copy:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
+  }
+
+  @container chat-flow (width < 640px) {
+    .chat--single .chat__bot-actions--dm {
+      inset-inline-start: min(4px, 100% - 14px);
+      box-shadow: var(--elev-popover);
+    }
+
+    .chat--single .chat__bot-actions--dm .chat__copy:focus-visible,
+    .chat--single .chat__bot-actions--dm .chat__message-menu:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: -2px;
+      box-shadow: none;
+    }
+  }
+
+  /* Touch only: the one-to-one Sheet. Its quick row sits under the context
+     header, followed by the quiet selection and More rows and Cancel. */
+  .popover.popover--sheet.message-sheet--dm {
+    --h-ctl-lg: 44px;
+    right: max(0px, calc((100% - 520px) / 2));
+    bottom: 0;
+    left: max(0px, calc((100% - 520px) / 2));
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    max-width: none;
+    padding: 0 var(--sp-4) max(var(--sp-3), var(--safe-bottom));
+    border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+    background: var(--raised);
+  }
+
+  .message-sheet__context {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    min-width: 0;
+    padding: var(--sp-4) var(--sp-1) var(--sp-3);
+  }
+
+  .message-sheet__avatar {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    overflow: hidden;
+    border-radius: 50%;
+  }
+
+  .message-sheet__avatar .bav {
+    --bav-size: 32px;
+  }
+
+  .message-sheet__avatar .avatar {
+    width: 32px;
+    height: 32px;
+  }
+
+  .message-sheet__whom {
+    display: grid;
+    flex: 1;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .message-sheet__meta {
+    display: flex;
+    align-items: baseline;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    font-size: var(--text-md);
+    line-height: 20px;
+  }
+
+  .message-sheet__meta b {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .message-sheet__meta time {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .message-sheet__excerpt {
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 20px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .message-sheet__quick {
+    display: flex;
+    align-items: stretch;
+    gap: var(--gap-cluster);
+    padding-bottom: var(--sp-3);
+  }
+
+  .message-sheet--dm .message-sheet__quick .message-sheet__quick-item {
+    flex: 1 1 0;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    height: calc(var(--h-ctl-lg) + var(--sp-6) + var(--sp-1));
+    padding: 0 var(--sp-1);
+    border-radius: var(--r-xl);
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+    text-align: center;
+  }
+
+  .message-sheet--dm .message-sheet__quick .message-sheet__quick-item .icon {
+    width: 18px;
+    height: 18px;
+    color: var(--ink-2);
+  }
+
+  .message-sheet--dm .action-menu__item {
+    height: calc(var(--h-ctl-lg) + var(--sp-1));
+    min-height: calc(var(--h-ctl-lg) + var(--sp-1));
+    gap: var(--gap-item);
+    padding: 0 var(--sp-3);
+    font-size: var(--text-lg);
+  }
+
+  .message-sheet--dm .action-menu__item .icon {
+    color: var(--ink-3);
+  }
+
+  /* A straight 1px rule separates the Sheet's vertical secondary rows; the
+     horizontal quick keys keep their own rounded shape and never draw a top
+     border. Focus rings follow the row's own shape. */
+  .message-sheet--dm .action-menu__item + .action-menu__item:not(.message-sheet__quick-item),
+  .message-sheet--dm .message-sheet__quick + .action-menu__item,
+  .message-sheet--dm .message-sheet__more-list + .action-menu__item {
+    border-top: 1px solid var(--line);
+    border-radius: 0;
+  }
+
+  .message-sheet__select .message-sheet__select-icon {
+    flex: none;
+    width: 18px;
+    height: 18px;
+  }
+
+  .message-sheet__cancel {
+    justify-content: center;
+    margin-top: var(--gap-detail);
+    color: var(--ink-2);
+    font-weight: 500;
+    text-align: center;
+  }
+
+  .message-sheet__more .icon:last-child {
+    margin-inline-start: auto;
+    color: var(--ink-3);
+  }
+
+  @media (max-height: 540px) {
+    .message-sheet--dm .message-sheet__quick .message-sheet__quick-item {
+      flex-direction: row;
+      height: calc(var(--h-ctl-lg) + var(--sp-2));
+      padding: 0 var(--sp-2);
+    }
+  }
+
+  @media (max-width: 900px) {
+    .chat--single .chat__bubble {
+      line-height: 25px;
+    }
+
+    .chat--single .chat__bubble--bot {
+      max-inline-size: min(100%, max(340px, 100% - 18px), 576px);
+      min-height: 44px;
+      padding: var(--sp-2) var(--sp-4);
+      border-radius: var(--r-sheet);
+    }
+
+    .chat--single .chat__bubble--bot:has(> .message-files) {
+      max-inline-size: min(100%, max(340px, 100% - 18px), 472px);
+    }
+
+    .chat--single .chat__bubble--user {
+      max-inline-size: min(86%, 520px, 100% - 48px);
+      padding: var(--sp-2) var(--sp-3);
+      border-radius: var(--r-sheet);
+    }
+  }
+
+  /* A coarse pointer or no-hover device at any width is a touch surface: its
+     bubbles meet the 44px floor and center short pure text, while a fine
+     pointer desktop keeps the 42px reading height. A Markdown answer fills
+     the bubble's content width so tables and code scroll inside their own
+     boxes instead of widening the text; bubbles carrying a quote, screen
+     context, or attachments keep their text flush left. */
+  @media (max-width: 900px), (hover: none), (pointer: coarse) {
+    .chat--single .chat__bubble {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: stretch;
+      min-width: 44px;
+      min-height: 44px;
+    }
+
+    .chat--single .chat__bubble > .chat__text {
+      min-inline-size: 0;
+      max-inline-size: 100%;
+    }
+
+    .chat--single
+      .chat__bubble:not(:has(.chat__sent-quote, .chat__screen-context, .message-files))
+      > .chat__text:only-child {
+      align-self: center;
+    }
+
+    .chat--single .chat__copy-failure .btn,
+    .chat--single .chat__copy-failure-banner .btn,
+    .chat--single .chat__copy-failure-dismiss {
+      --h-ctl-lg: 44px;
+      min-width: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
+    }
+  }
+
+  @media (max-width: 360px) {
+    .chat.chat--single {
+      --chat-gutter: 12px;
+      --r-bubble: 18px;
+    }
+
+    .chat--single .chat__bubble--bot {
+      padding: var(--sp-2) var(--sp-3);
+      border-radius: var(--r-bubble);
+    }
+
+    .chat--single .chat__bubble--user {
+      border-radius: var(--r-bubble);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .chat__stream:focus-visible {
+      outline: 2px solid Highlight;
+    }
+
+    .chat--single .chat__turn:has(.chat__message-trigger:focus-visible) .chat__bubble,
+    .chat--single
+      .chat__turn:has(.chat__message-trigger:focus-visible)
+      .chat__last-block
+      > :not(.chat__answer-footer),
+    .chat--single
+      .chat__turn:has(.chat__message-trigger:focus-visible)
+      .chat__body
+      > .message-files,
+    .chat--single
+      .chat__turn:has(.chat__message-trigger:focus-visible)
+      .chat__body
+      > .chat__files-row,
+    .chat--single .chat__turn:has(.chat__message-trigger:focus-visible) .chat__body > .created-bot,
+    .chat--single .chat__turn[data-selecting-text] .chat__bubble {
+      outline: 2px solid Highlight;
+    }
+
+    .chat--single .chat__turn[data-selecting-text] .chat__text::selection,
+    .chat--single .chat__turn[data-selecting-text] .chat__text *::selection {
+      background: Highlight;
+      color: HighlightText;
+    }
+
+    .chat--single .chat__bot-actions--dm .chat__copy:focus-visible,
+    .chat--single .chat__bot-actions--dm .chat__message-menu:focus-visible,
+    .chat--single .chat__user-actions .chat__copy:focus-visible {
+      outline: 2px solid Highlight;
+    }
+
+    .chat__receipt,
+    .chat__copy-failure-banner,
+    .chat--single .chat__bot-actions--dm {
+      outline: 1px solid CanvasText;
     }
   }
 }

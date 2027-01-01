@@ -132,6 +132,17 @@ when OAuth discovery reports that a preconfigured client is required, keeping
 team Deployment can also use personal access tokens, or its Operator can
 preconfigure the OAuth client below.
 
+GitHub's remote MCP server is one such provider. In a deployment you control,
+create a GitHub OAuth App (GitHub Settings → Developers → OAuth Apps → New
+OAuth App) or a GitHub App once, and configure it as the server's OAuth client.
+Enter the Redirect URI that `neha mcp oauth show <server>` prints (or the one
+shown in the server's OAuth client settings) as the app's Authorization
+callback URL. Request the `repo read:user` scopes, and add `offline_access`
+when you need refresh tokens. Either confidential token auth method works: the
+default `client_secret_basic` and `client_secret_post` are both accepted by
+GitHub's token endpoint. If GitHub rejects the RFC 8707 `resource` parameter,
+turn it off with `send_resource = false`.
+
 An Admin configures the Space's client for one server:
 
 ```bash

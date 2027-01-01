@@ -44,13 +44,20 @@ export interface MenuPanelProps {
   /** Keep the keyboard on the chosen item when the owner handles the choice
    * itself (a menu that stays open on a refused save, for example). */
   retainFocusOnSelect?: boolean;
+  /** Handle Escape before the menu closes (a submenu page returning to its
+   * parent). Returning true means the owner consumed the press. */
+  onEscape?: () => boolean | void;
   /** Render as a bottom-docked sheet over a scrim instead of anchoring beside a trigger. */
   sheet?: boolean;
   /** Catch outside taps behind an anchored menu on a transparent scrim. */
   backdrop?: "transparent";
+  /** Keep Tab inside the panel (the touch Sheet's rows and actions). */
+  trapTab?: boolean;
   align?: "start" | "end";
   minWidth?: number;
   maxWidth?: number;
+  placement?: "below" | "above";
+  boundary?: () => Element | null;
   class?: string;
   header?: JSX.Element;
   panelRef?: (element: HTMLDivElement) => void;
@@ -114,7 +121,29 @@ export default function MenuPanel(props: MenuPanelProps) {
   );
 
   function onKeyDown(event: KeyboardEvent): void {
+    if (event.key === "Escape" && props.onEscape) {
+      if (props.onEscape() === true) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
     if (event.key === "Tab") {
+      if (props.trapTab) {
+        const items = enabledItems(panel());
+        if (items.length === 0) return;
+        event.preventDefault();
+        const at = items.indexOf(document.activeElement as HTMLElement);
+        const next = event.shiftKey
+          ? at <= 0
+            ? items.length - 1
+            : at - 1
+          : at < 0 || at === items.length - 1
+            ? 0
+            : at + 1;
+        items[next]?.focus();
+        return;
+      }
       // The panel is portaled to the end of the body, so the browser's own Tab
       // would leave the trigger's neighbourhood. Close first, then walk the
       // document's own stop list from the trigger once the panel is gone.
@@ -162,6 +191,8 @@ export default function MenuPanel(props: MenuPanelProps) {
         align={props.align}
         minWidth={props.minWidth}
         maxWidth={props.maxWidth}
+        placement={props.placement}
+        boundary={props.boundary}
         role="menu"
         label={props.label}
         class={["action-menu", props.class ?? ""].filter(Boolean).join(" ")}

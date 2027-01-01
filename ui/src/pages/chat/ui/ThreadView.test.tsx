@@ -55,6 +55,45 @@ const root: Message = {
 const background: NonNullable<ThreadSummary["background"]> = [
   { subagent: "s1", title: "Research", status: "running", run: "sub1" },
 ];
+const questionMessage: Message = {
+  ...root,
+  id: "r-question",
+  thread_id: "t1",
+  author: { kind: "bot", id: "b1" },
+  acting: "u1",
+  text: "Pick a time",
+  card: {
+    kind: "question",
+    question: "q1",
+    input: {
+      text: "Pick a time",
+      detail: "The Group needs a time.",
+      options: ["8:30", "20:00"],
+    },
+  },
+};
+const question: QuestionView = {
+  question: "q1",
+  answer: null,
+  message: "r-question",
+  run: "r1",
+  chat: "g1",
+  bot: "b1",
+  acting: "u1",
+  step: 1,
+  index: 0,
+  call: "ask",
+  input: {
+    text: "Pick a time",
+    detail: "The Group needs a time.",
+    options: ["8:30", "20:00"],
+  },
+  decision: null,
+  expired: false,
+  expires_at: null,
+  closed: false,
+  seq: "2",
+};
 
 function summary(thread: string, items = background): ThreadSummary {
   return {
@@ -578,46 +617,6 @@ describe("ThreadView work row and approvals", () => {
 });
 
 describe("ThreadView question dock and editor", () => {
-  const questionMessage: Message = {
-    ...root,
-    id: "r-question",
-    thread_id: "t1",
-    author: { kind: "bot", id: "b1" },
-    acting: "u1",
-    text: "Pick a time",
-    card: {
-      kind: "question",
-      question: "q1",
-      input: {
-        text: "Pick a time",
-        detail: "The Group needs a time.",
-        options: ["8:30", "20:00"],
-      },
-    },
-  };
-  const question: QuestionView = {
-    question: "q1",
-    answer: null,
-    message: "r-question",
-    run: "r1",
-    chat: "g1",
-    bot: "b1",
-    acting: "u1",
-    step: 1,
-    index: 0,
-    call: "ask",
-    input: {
-      text: "Pick a time",
-      detail: "The Group needs a time.",
-      options: ["8:30", "20:00"],
-    },
-    decision: null,
-    expired: false,
-    expires_at: null,
-    closed: false,
-    seq: "2",
-  };
-
   it("replaces the ordinary composer with one dock and submits a targeted Question decision", async () => {
     const view = threadView({
       messages: [root, questionMessage],
@@ -1837,6 +1836,9 @@ describe("ThreadView Task bar and archived Group", () => {
       return found;
     });
     expect(failedRow.textContent).toContain("Run failed");
+    const input = await waitFor(() => failed.getByRole<HTMLTextAreaElement>("combobox"));
+    flush(() => fireEvent.input(input, { target: { value: "keep this draft" } }));
+    expect(input.value).toBe("keep this draft");
     const primary = within(failedRow).getByRole("button", { name: "Continue" });
     expect(primary.className).toContain("btn--primary");
     flush(() => fireEvent.click(primary));
@@ -1850,6 +1852,7 @@ describe("ThreadView Task bar and archived Group", () => {
     });
     // The press is not an optimistic state change: the failure stays until a read says otherwise.
     expect(failed.container.querySelector("[data-kind]")?.textContent).toContain("Run failed");
+    expect(input.value).toBe("keep this draft");
     cleanup();
 
     const stalled = summary("t1", []);
@@ -1869,6 +1872,76 @@ describe("ThreadView Task bar and archived Group", () => {
     expect(quietRow.textContent).toContain("Not running · 2h ago");
     const quiet = within(quietRow).getByRole("button", { name: "Continue" });
     expect(quiet.className).toContain("btn--quiet");
+    cleanup();
+
+    const reader = {
+      id: "u2",
+      display_name: "Rae",
+      is_admin: false,
+      role: "member",
+    } as Account;
+    const readGroup: Group = {
+      ...group,
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "user", id: "u2" }, role: "read" },
+        { member: { kind: "bot", id: "b1" }, role: "post" },
+      ],
+    };
+    const readOnly = threadView({
+      account: reader,
+      group: readGroup,
+      messages: [root],
+      background: [],
+      tasks: [taskOf({ state: "in_progress" })],
+      summaries: [{ ...summary("t1", []), status: "failed" }, summary("t2", [])],
+    });
+    const readOnlyRow = await waitFor(() => {
+      const found = readOnly.container.querySelector<HTMLElement>("[data-kind]");
+      if (!found) throw new Error("no failed notice row for a read-only reader");
+      return found;
+    });
+    expect(readOnlyRow.textContent).toContain("Run failed");
+    expect(within(readOnlyRow).queryByRole("button", { name: "Continue" })).toBeNull();
+    cleanup();
+
+    const archived = threadView({
+      group: { ...group, archived: true },
+      messages: [root],
+      background: [],
+      tasks: [taskOf({ state: "in_progress" })],
+      summaries: [{ ...summary("t1", []), status: "failed" }, summary("t2", [])],
+    });
+    const archivedRow = await waitFor(() => {
+      const found = archived.container.querySelector<HTMLElement>("[data-kind]");
+      if (!found) throw new Error("no failed notice row for an archived Group");
+      return found;
+    });
+    expect(archivedRow.textContent).toContain("Run failed");
+    expect(within(archivedRow).queryByRole("button", { name: "Continue" })).toBeNull();
+    cleanup();
+
+    const waitingSend = vi.fn(async () => "sent" as const);
+    const waiting = threadView({
+      messages: [root, questionMessage],
+      background: [],
+      tasks: [taskOf({ state: "in_progress" })],
+      summaries: [{ ...summary("t1", []), status: "failed" }, summary("t2", [])],
+      onSend: waitingSend,
+    });
+    const waitingRow = await waitFor(() => {
+      const found = waiting.container.querySelector<HTMLElement>("[data-kind]");
+      if (!found) throw new Error("no failed notice row while a question waits");
+      return found;
+    });
+    expect(waitingRow.textContent).toContain("Run failed");
+    const blocked = within(waitingRow).getByRole<HTMLButtonElement>("button", {
+      name: "Continue",
+    });
+    expect(blocked.disabled).toBe(true);
+    flush(() => fireEvent.click(blocked));
+    await Promise.resolve();
+    expect(waitingSend).not.toHaveBeenCalled();
   });
 
   it("completes directly with no active Run and confirms with an active Run or blocked work", async () => {

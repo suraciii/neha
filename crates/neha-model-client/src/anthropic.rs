@@ -68,8 +68,7 @@ pub(super) async fn anthropic_messages(
                     && (rejects_named_field(&error, "cache_control")
                         || (has_system && rejects_system_field(&error)));
                 let rejected_tools = include_disabled_tools && rejects_tool_choice(&error);
-                let rejected_native =
-                    include_native && web::rejects_native_fields(client, &error, request);
+                let rejected_native = include_native && web::rejects_native_fields(&error, request);
                 if rejected_cache || rejected_tools || rejected_native {
                     include_cache &= !rejected_cache;
                     include_disabled_tools &= !rejected_tools;

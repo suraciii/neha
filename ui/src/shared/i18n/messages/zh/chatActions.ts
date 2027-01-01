@@ -59,6 +59,7 @@ const chatActions: Record<ChatActionsKey, string> = {
   // 按需朗读 Bot 回复：同一个播放器一次只读一条，停止与失败提示在各处保持一致。
   "chatActions.speech.play": "朗读",
   "chatActions.speech.stop": "停止朗读",
+  "chatActions.speech.stopShort": "停止",
   "chatActions.speech.loading": "正在生成语音…",
   "chatActions.speech.failed": "朗读没有成功，请再试一次。",
   "chatActions.speech.rateLimited": "语音合成服务繁忙，请稍后再试。",

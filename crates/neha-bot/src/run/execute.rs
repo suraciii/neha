@@ -1140,6 +1140,15 @@ fn completion_drafts(
             summon,
         )?);
     }
+    if !succeeded {
+        let live_state = state.read().map_err(|_| BotError::internal("state lock"))?;
+        if let Some(live) = live_state.runs.get(&pending.run) {
+            drafts.extend(crate::run::drafts::unfinished_action_drafts(
+                &live_state,
+                live,
+            ));
+        }
+    }
     // A Run that ends in failure leaves no child lane of its Board Task
     drafts.push(crate::run::finish_run_with_code(
         pending.bot.id,
@@ -4440,6 +4449,82 @@ mod tests {
             super::background_step(&stopped, std::future::pending::<()>()).await,
             None,
             "a stopped Space runs no background step"
+        );
+    }
+
+    #[test]
+    fn a_failed_recovered_completion_closes_unfinished_actions() {
+        use neha::model::RunFailureCode;
+        use neha::record::{Author, EventKind};
+        use neha_record::state::BotView;
+
+        let owner = Id::new();
+        let computer = Id::new();
+        let run = Id::new();
+        let bot: BotView = serde_json::from_value(json!({
+            "id": Id::new(),
+            "owner": owner,
+            "name": "Scout",
+            "computer": computer,
+            "chat": Id::new(),
+        }))
+        .unwrap();
+        let mut view = run_view(run);
+        view.bot = bot.id;
+        view.chat = bot.chat;
+        view.acting = owner;
+        view.computer = Some(computer);
+        let action = Id::new();
+        view.actions.push(
+            serde_json::from_value(json!({
+                "id": action,
+                "step": 1,
+                "tool": "write_file",
+                "arguments": {"path": "note.txt", "content": "asked"},
+                "status": "unknown",
+                "output": "",
+                "truncated": false,
+                "omitted_bytes": 0,
+            }))
+            .unwrap(),
+        );
+        let mut state = State::default();
+        state.bots.insert(bot.id, bot.clone());
+        state.runs.insert(run, view.clone());
+        let shared = shared_state(state);
+        let pending = pending_run(&bot, &view, computer);
+
+        let drafts = super::completion_drafts(
+            &shared,
+            &pending,
+            "I could not continue after the interruption".to_owned(),
+            neha::usage::Usage::default(),
+            false,
+            true,
+            None,
+            None,
+            false,
+            Some(RunFailureCode::Interrupted),
+            Some("the recovered action could not be verified".to_owned()),
+            None,
+        )
+        .expect("the failed completion drafts");
+
+        let action_pos = drafts
+            .iter()
+            .position(|draft| {
+                draft.kind == EventKind::ActionFinished && draft.data["action"] == json!(action)
+            })
+            .expect("the unfinished Action gets an ActionFinished");
+        assert_eq!(drafts[action_pos].data["status"], json!("unknown"));
+        assert_eq!(drafts[action_pos].author, Author::Bot(bot.id));
+        let run_pos = drafts
+            .iter()
+            .position(|draft| draft.kind == EventKind::RunFinished)
+            .expect("the failed completion writes RunFinished");
+        assert!(
+            action_pos < run_pos,
+            "the unfinished Action closes before the Run ends"
         );
     }
 }

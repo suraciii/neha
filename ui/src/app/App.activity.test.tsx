@@ -408,8 +408,9 @@ describe("App run activity", () => {
         "the Provider is not reachable",
       ),
     );
-    expect(element<HTMLButtonElement>(view, ".activity__head").getAttribute("aria-expanded")).toBe(
-      "true",
+    // A failure-only Run shows its reason directly with no empty disclosure.
+    expect(element<HTMLHeadingElement | HTMLDivElement>(view, ".activity__head").tagName).toBe(
+      "DIV",
     );
     expect(title(view)).toBe("Failed");
     expect(element(view, ".chat__state--failed").textContent).toBe("Failed");
@@ -1206,17 +1207,19 @@ describe("App run activity", () => {
 
     failRun("r1", { id: "m2", text: "I could not finish this." }, "the shell is not reachable");
     await waitFor(() => expect(title(view)).toBe("Failed"));
-    await waitFor(() =>
-      expect(
-        element<HTMLButtonElement>(view, ".activity__head").getAttribute("aria-expanded"),
-      ).toBe("true"),
-    );
+    const head = element<HTMLButtonElement>(view, ".activity__head");
+    expect(head.getAttribute("aria-expanded")).toBe("false");
     expect(view.container.querySelector(".chat__live")).toBeNull();
-    expect(planRows(view)).toHaveLength(3);
-    expect(element(view, ".activity__label").textContent).toContain("1 / 3");
     expect(element(view, ".chat__stream .activity__reason").textContent).toContain(
       "the shell is not reachable",
     );
+    expect(planRows(view)).toHaveLength(0);
+
+    // The reader can open the Step log on request.
+    flush(() => fireEvent.click(head));
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    expect(planRows(view)).toHaveLength(3);
+    expect(element(view, ".activity__label").textContent).toContain("1 / 3");
   });
 
   it("restores a reopened Chat's plan from the Space's answer", async () => {

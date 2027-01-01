@@ -8,14 +8,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use neha::computer::ProcessInfo;
 use neha::id::Id;
 use tokio::sync::broadcast;
 
 use crate::commands::plane::CommandPlane;
 
-/// How long one background calibrate or process-event sweep pass may run
-/// before the single-flight guard cancels it so a stalled Computer RPC cannot
-/// pile up overlapping tasks.
+/// How long the calibrate RPC listing phase or one process-event sweep pass
+/// may run before it is abandoned so a stalled Computer RPC cannot pile up
+/// overlapping tasks.
 const BACKGROUND_TASK_DEADLINE: Duration = Duration::from_secs(30);
 
 /// Maximum concurrent `ended_elsewhere` reconciliation tasks one calibration
@@ -31,11 +32,11 @@ impl Drop for FlightGuard {
 }
 
 /// Runs `task` in a detached Tokio task if no earlier pass on `in_flight` is
-/// still active, cancelling the pass after `deadline` so a stalled RPC cannot
-/// accumulate overlapping background work.
+/// still active, optionally cancelling the pass after `deadline` so a stalled
+/// RPC cannot accumulate overlapping background work.
 fn spawn_single_flight<F>(
     in_flight: &Arc<AtomicBool>,
-    deadline: Duration,
+    deadline: Option<Duration>,
     label: &'static str,
     task: F,
 ) -> bool
@@ -48,13 +49,18 @@ where
     let guard = FlightGuard(Arc::clone(in_flight));
     tokio::spawn(async move {
         let _guard = guard;
-        if tokio::time::timeout(deadline, task).await.is_err() {
-            tracing::warn!(
-                target: "neha::process",
-                task = label,
-                deadline_secs = deadline.as_secs(),
-                "background process session task timed out"
-            );
+        match deadline {
+            Some(deadline) => {
+                if tokio::time::timeout(deadline, task).await.is_err() {
+                    tracing::warn!(
+                        target: "neha::process",
+                        task = label,
+                        deadline_secs = deadline.as_secs(),
+                        "background process session task timed out"
+                    );
+                }
+            }
+            None => task.await,
         }
     });
     true
@@ -105,7 +111,7 @@ pub(crate) fn spawn(
                     let plane_calibrate = Arc::clone(&plane);
                     spawn_single_flight(
                         &calibrate_flight,
-                        BACKGROUND_TASK_DEADLINE,
+                        None,
                         "calibrate",
                         async move {
                             tokio::select! {
@@ -122,7 +128,7 @@ pub(crate) fn spawn(
                     let holder_sweep = Arc::clone(&holder);
                     spawn_single_flight(
                         &sweep_flight,
-                        BACKGROUND_TASK_DEADLINE,
+                        Some(BACKGROUND_TASK_DEADLINE),
                         "process_events_sweep",
                         async move {
                             tokio::select! {
@@ -154,7 +160,7 @@ pub(crate) fn spawn(
                         let plane_calibrate = Arc::clone(&plane);
                         spawn_single_flight(
                             &calibrate_flight,
-                            BACKGROUND_TASK_DEADLINE,
+                            None,
                             "calibrate",
                             async move {
                                 tokio::select! {
@@ -214,6 +220,15 @@ fn sweep_finished(plane: &CommandPlane) {
 /// sweep is the belt to that braces: a Computer still connected answers its
 /// own list, and a session it no longer runs stops counting as work.
 async fn calibrate(plane: Arc<CommandPlane>) {
+    let background_results = collect_calibration(&plane).await;
+    settle_calibration(&plane, background_results).await;
+}
+
+/// Lists each Computer's processes within the RPC deadline and returns the
+/// background listings that succeeded before the deadline cut the pass.
+async fn collect_calibration(
+    plane: &Arc<CommandPlane>,
+) -> Vec<(Id, String, Vec<String>, Vec<ProcessInfo>)> {
     let sessions = plane.process_sessions();
     let active = sessions.active_sessions();
     let mut groups: std::collections::HashMap<(Id, Id, Id), Vec<String>> =
@@ -224,62 +239,125 @@ async fn calibrate(plane: Arc<CommandPlane>) {
             .or_default()
             .push(session);
     }
+    let rpc_deadline = tokio::time::Instant::now() + BACKGROUND_TASK_DEADLINE;
+    let mut rpc_timed_out = false;
     for ((computer, bot, run), checked) in groups {
+        if plane.is_closed() {
+            break;
+        }
         if let Some(manager) = plane.local_process_manager_if_any(computer) {
-            let listed = manager
-                .list(neha_computer::local::ProcessOwner {
+            let listed = match tokio::time::timeout_at(
+                rpc_deadline,
+                manager.list(neha_computer::local::ProcessOwner {
                     bot: &bot.to_string(),
                     run: &run.to_string(),
-                })
-                .await;
+                }),
+            )
+            .await
+            {
+                Ok(listed) => listed,
+                Err(_) => {
+                    rpc_timed_out = true;
+                    break;
+                }
+            };
             sessions.reconcile(computer, run, &checked, &listed.sessions);
             continue;
         }
         let Some(channel) = plane.links.channel(computer) else {
             continue;
         };
-        let Some(listed) = channel
-            .list_processes(&bot.to_string(), &run.to_string(), None, false)
-            .await
-        else {
-            continue;
+        let listed = match tokio::time::timeout_at(
+            rpc_deadline,
+            channel.list_processes(&bot.to_string(), &run.to_string(), None, false),
+        )
+        .await
+        {
+            Ok(Some(listed)) => listed,
+            Ok(None) => continue,
+            Err(_) => {
+                rpc_timed_out = true;
+                break;
+            }
         };
         sessions.reconcile(computer, run, &checked, &listed.sessions);
     }
     // Background sessions are grouped by their owner key instead of a Run:
     // the question to the Computer is "what does this Bot still run for this
     // owner", and a session the answer omits ended without its notice.
-    let mut backgrounds: std::collections::HashMap<(Id, Id, String), Vec<String>> =
-        std::collections::HashMap::new();
-    for (computer, bot, owner, session) in sessions.active_background_processes() {
-        backgrounds
-            .entry((computer, bot, owner))
-            .or_default()
-            .push(session);
+    let mut background_results: Vec<(Id, String, Vec<String>, Vec<ProcessInfo>)> = Vec::new();
+    if !rpc_timed_out {
+        let mut backgrounds: std::collections::HashMap<(Id, Id, String), Vec<String>> =
+            std::collections::HashMap::new();
+        for (computer, bot, owner, session) in sessions.active_background_processes() {
+            backgrounds
+                .entry((computer, bot, owner))
+                .or_default()
+                .push(session);
+        }
+        for ((computer, bot, owner), checked) in backgrounds {
+            if plane.is_closed() {
+                break;
+            }
+            let listed = if let Some(manager) = plane.local_process_manager_if_any(computer) {
+                match tokio::time::timeout_at(
+                    rpc_deadline,
+                    manager.list_for(&bot.to_string(), "", Some(&owner), true),
+                )
+                .await
+                {
+                    Ok(listed) => listed,
+                    Err(_) => {
+                        rpc_timed_out = true;
+                        break;
+                    }
+                }
+            } else {
+                let Some(channel) = plane.links.channel(computer) else {
+                    continue;
+                };
+                match tokio::time::timeout_at(
+                    rpc_deadline,
+                    channel.list_processes(&bot.to_string(), "", Some(&owner), true),
+                )
+                .await
+                {
+                    Ok(Some(listed)) => listed,
+                    Ok(None) => continue,
+                    Err(_) => {
+                        rpc_timed_out = true;
+                        break;
+                    }
+                }
+            };
+            background_results.push((computer, owner, checked, listed.sessions));
+        }
     }
+    if rpc_timed_out {
+        tracing::warn!(
+            target: "neha::process",
+            event = "process.calibrate_timeout",
+            deadline_secs = BACKGROUND_TASK_DEADLINE.as_secs(),
+            "background process session calibration timed out while listing Computer processes; unpolled sessions stay active for the next pass"
+        );
+    }
+    background_results
+}
+
+/// Reconciles the background listings collected before the RPC deadline and
+/// runs their `ended_elsewhere` tasks outside that deadline.
+async fn settle_calibration(
+    plane: &Arc<CommandPlane>,
+    background_results: Vec<(Id, String, Vec<String>, Vec<ProcessInfo>)>,
+) {
+    let sessions = plane.process_sessions();
     let mut ended_tasks = tokio::task::JoinSet::new();
-    for ((computer, bot, owner), checked) in backgrounds {
+    for (computer, owner, checked, listed) in background_results {
         if plane.is_closed() {
             ended_tasks.abort_all();
             break;
         }
-        let missing = if let Some(manager) = plane.local_process_manager_if_any(computer) {
-            let listed = manager
-                .list_for(&bot.to_string(), "", Some(&owner), true)
-                .await;
-            sessions.reconcile_background(computer, &owner, &checked, &listed.sessions)
-        } else {
-            let Some(channel) = plane.links.channel(computer) else {
-                continue;
-            };
-            let Some(listed) = channel
-                .list_processes(&bot.to_string(), "", Some(&owner), true)
-                .await
-            else {
-                continue;
-            };
-            sessions.reconcile_background(computer, &owner, &checked, &listed.sessions)
-        };
+        let missing = sessions.reconcile_background(computer, &owner, &checked, &listed);
         for session in missing {
             if plane.is_closed() {
                 ended_tasks.abort_all();
@@ -515,7 +593,7 @@ mod tests {
         let started_first = Arc::clone(&started);
         assert!(super::spawn_single_flight(
             &in_flight,
-            Duration::from_secs(5),
+            Some(Duration::from_secs(5)),
             "test_first",
             async move {
                 started_first.fetch_add(1, Ordering::SeqCst);
@@ -529,7 +607,7 @@ mod tests {
         assert!(
             !super::spawn_single_flight(
                 &in_flight,
-                Duration::from_secs(5),
+                Some(Duration::from_secs(5)),
                 "test_overlap",
                 async move {
                     started_overlap.fetch_add(1, Ordering::SeqCst);
@@ -551,7 +629,7 @@ mod tests {
         let started_next = Arc::clone(&started);
         assert!(super::spawn_single_flight(
             &in_flight,
-            Duration::from_secs(5),
+            Some(Duration::from_secs(5)),
             "test_next",
             async move {
                 started_next.fetch_add(1, Ordering::SeqCst);
@@ -642,5 +720,168 @@ mod tests {
         neha_mcp::forget_session_scope(active_run);
         let _ = stop_tx.send(());
         let _ = loop_handle.await;
+    }
+
+    #[tokio::test]
+    async fn calibrate_settles_reconciled_backgrounds_after_the_rpc_deadline() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        use neha_computer::channel::HostFrame;
+        use neha_computer::{ActionResult, ActionStatus, ToolOutput};
+        use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+
+        let space = crate::commands::fixtures::TestSpace::builder()
+            .clock(Arc::new(neha_record::clock::ManualClock::default()))
+            .open()
+            .await;
+        let plane = Arc::clone(&space.plane);
+        let sessions = plane.process_sessions();
+        sessions.set_reconcile_exit_grace(Duration::ZERO);
+        sessions.install_event_scope(neha_bot::process_events::EventScope::from_deps(
+            space.deps(),
+        ));
+
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let acting = Id::new();
+        let now = neha::time::Timestamp::now().as_microseconds() / 1_000;
+        // Four listings answer immediately (so they are reconciled and must be
+        // settled outside the deadline); the rest stay silent until the 30s
+        // RPC deadline cuts the pass, leaving the unpolled groups active.
+        const GROUPS: usize = 126;
+        const ANSWERED: usize = 4;
+        for index in 0..GROUPS {
+            let owner = format!("owner-{index}");
+            let session = format!("bg-{index}");
+            plane
+                .store
+                .processes()
+                .insert_background_process(BackgroundProcessRow {
+                    computer_id: computer,
+                    session_id: session.clone(),
+                    bot_id: bot,
+                    chat_id: chat,
+                    thread_id: None,
+                    origin_message_id: Id::new(),
+                    origin_run_id: None,
+                    externally_tainted: false,
+                    acting_user_id: acting,
+                    owner_key: owner.clone(),
+                    label: String::new(),
+                    command_summary: "sleep 5".to_owned(),
+                    cwd: String::new(),
+                    pty: false,
+                    notify_on_exit: false,
+                    watch_id: None,
+                    watch_idle_secs: None,
+                    watch_max_secs: None,
+                    consecutive_auto_wakes: 0,
+                    status: BackgroundProcessStatus::Running,
+                    exit_code: None,
+                    created_at: now,
+                    updated_at: now,
+                    exited_at: None,
+                    expires_at: None,
+                    agent_tool: None,
+                    agent_session_id: None,
+                    conversation_snapshot: None,
+                })
+                .await
+                .unwrap();
+            sessions.opened_background(computer, bot, &owner, &session, None);
+        }
+
+        let (frames, mut outgoing) = tokio::sync::mpsc::channel(64);
+        let link = plane.links.connect_with_version(
+            computer,
+            frames,
+            crate::computer_link::AccessCapabilities::UNSUPPORTED,
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration::default(),
+            neha_computer::channel::CHANNEL_VERSION,
+            None,
+        );
+        let answered = Arc::new(AtomicUsize::new(0));
+        let responder = {
+            let link = Arc::clone(&link);
+            let answered = Arc::clone(&answered);
+            tokio::spawn(async move {
+                let mut replied = 0;
+                while let Some(frame) = outgoing.recv().await {
+                    let HostFrame::ProcessList { id, .. } = frame else {
+                        continue;
+                    };
+                    if replied >= ANSWERED {
+                        continue;
+                    }
+                    replied += 1;
+                    answered.fetch_add(1, Ordering::SeqCst);
+                    link.deliver(
+                        id,
+                        crate::computer_link::Answer::ActionResult {
+                            result: ActionResult {
+                                status: ActionStatus::Succeeded,
+                                output: ToolOutput::full(r#"{"sessions":[]}"#),
+                                error: None,
+                                usage: Box::new(neha::usage::Usage::default()),
+                            },
+                            picture: None,
+                            ui_preview: None,
+                        },
+                    );
+                }
+            })
+        };
+
+        tokio::time::pause();
+        let background_results = super::collect_calibration(&plane).await;
+        tokio::time::resume();
+        assert_eq!(
+            answered.load(Ordering::SeqCst),
+            ANSWERED,
+            "the responder answered the first four listings"
+        );
+        assert_eq!(background_results.len(), ANSWERED);
+        super::settle_calibration(&plane, background_results).await;
+        assert_eq!(
+            sessions.active_background_processes().len(),
+            GROUPS - ANSWERED,
+            "the reconciled sessions are no longer active"
+        );
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            sessions.wait_for_reconcile_finished(ANSWERED),
+        )
+        .await
+        .expect("the reconciled background ends complete after the RPC deadline");
+        assert_eq!(answered.load(Ordering::SeqCst), ANSWERED);
+
+        let mut exited = 0;
+        for index in 0..GROUPS {
+            let session = format!("bg-{index}");
+            let row = plane
+                .store
+                .processes()
+                .background_process(computer, session.clone())
+                .await
+                .unwrap()
+                .expect("the row stays as a tombstone");
+            if sessions.is_active_background(computer, &session) {
+                assert_eq!(row.status, BackgroundProcessStatus::Running);
+            } else {
+                assert_eq!(row.status, BackgroundProcessStatus::Exited);
+                exited += 1;
+            }
+        }
+        assert_eq!(
+            exited, ANSWERED,
+            "every reconciled missing session leaves no Running row behind"
+        );
+        responder.abort();
+        let _ = responder.await;
     }
 }

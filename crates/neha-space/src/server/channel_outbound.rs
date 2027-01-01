@@ -144,6 +144,71 @@ const BATCH_TICK: Duration = Duration::from_millis(500);
 /// How long a stopping Space keeps flushing buffered cards.
 const SHUTDOWN_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// The most outbound delivery tasks one loop keeps in flight at once.
+const MAX_IN_FLIGHT_DELIVERIES: usize = 64;
+
+/// Owns the outbound loop's delivery tasks and the shutdown signal that can
+/// interrupt backpressure.
+struct DeliveryPool {
+    set: tokio::task::JoinSet<()>,
+    stopping: tokio::sync::broadcast::Receiver<()>,
+    stopped: bool,
+}
+
+impl DeliveryPool {
+    fn new(stopping: tokio::sync::broadcast::Receiver<()>) -> Self {
+        Self {
+            set: tokio::task::JoinSet::new(),
+            stopping,
+            stopped: false,
+        }
+    }
+
+    /// Reaps every completed task handle so finished work never holds a slot.
+    fn reap_completed(&mut self) {
+        while self.set.try_join_next().is_some() {}
+    }
+
+    /// Spawns one delivery unless the loop stopped, waiting for a slot within
+    /// the bound while remaining interruptible by the shutdown signal.
+    async fn spawn<F>(&mut self, task: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        self.reap_completed();
+        if self.stopped {
+            return;
+        }
+        if self.set.len() >= MAX_IN_FLIGHT_DELIVERIES {
+            tokio::select! {
+                biased;
+                _ = self.stopping.recv() => {
+                    self.stopped = true;
+                    return;
+                }
+                _ = self.set.join_next() => {}
+            }
+        }
+        self.set.spawn(task);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.set.is_empty()
+    }
+
+    async fn join_next(&mut self) -> Option<Result<(), tokio::task::JoinError>> {
+        self.set.join_next().await
+    }
+
+    fn abort_all(&mut self) {
+        self.set.abort_all();
+    }
+
+    async fn drain(&mut self) {
+        while self.set.join_next().await.is_some() {}
+    }
+}
+
 /// How often the outbound loop checks the 24-hour window.
 const KEEPALIVE_TICK: Duration = Duration::from_secs(60);
 

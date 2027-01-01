@@ -419,6 +419,51 @@ describe("PackageDetailView", () => {
     expect(onSignIn).toHaveBeenCalledWith("s2", "space");
   });
 
+  it("hides the tool Sign in button when discovery requires a preconfigured OAuth client", async () => {
+    const onOAuthInfo = vi.fn(async () => ({
+      server: "s2",
+      url: "https://mcp.example.com/reports",
+      issuer: "https://github.com/login/oauth",
+      redirect_uri: "https://space.example/api/mcp/signin/be900b6daa968c60/callback",
+      registration_supported: false,
+      scopes_supported: [],
+      sign_in_ready: false,
+      reason: "client_required" as const,
+    }));
+    const { view, onSignIn } = renderPage({ onOAuthInfo });
+
+    await waitFor(() => expect(onOAuthInfo).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(t("plugins.tools.tokenPreferred")),
+    );
+    const tools = element(view, '[data-group="tools"]');
+    expect(tools.textContent).toContain("Connect with an access token in Connections above.");
+    expect(view.queryByRole("button", { name: "Sign in to Reports" })).toBeNull();
+    // The connection section hides its Sign in button and opens the token form.
+    expect(view.getByLabelText(t("integrations.token"))).toBeTruthy();
+    expect(onSignIn).not.toHaveBeenCalled();
+  });
+
+  it("keeps the tool Sign in button when OAuth sign-in is ready", async () => {
+    const onOAuthInfo = vi.fn(async () => ({
+      server: "s2",
+      url: "https://mcp.example.com/reports",
+      issuer: "https://github.com/login/oauth",
+      redirect_uri: "https://space.example/api/mcp/signin/be900b6daa968c60/callback",
+      registration_supported: false,
+      scopes_supported: [],
+      sign_in_ready: true,
+    }));
+    const { view, onSignIn } = renderPage({ onOAuthInfo });
+
+    await waitFor(() => expect(onOAuthInfo).toHaveBeenCalledTimes(1));
+    const signIn = view.getByRole("button", { name: "Sign in to Reports" });
+    expect(element(view, '[data-group="tools"]').contains(signIn)).toBe(true);
+    flush(() => fireEvent.click(signIn));
+    expect(onSignIn).toHaveBeenCalledWith("s2", "space");
+    expect(view.queryByLabelText(t("integrations.token"))).toBeNull();
+  });
+
   it("distinguishes unreachable and failed servers and lets the reader retry", () => {
     const { view, onRetry } = renderPage({
       serverTools: {

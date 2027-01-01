@@ -32,7 +32,10 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
         let _flush_guard = OutboundFlushGuard(Arc::clone(&server));
         let mut receiver = server.events.subscribe();
         let mut channel_stopping = server.subscribe_channel_stopping();
-        let mut outbound = OutboundState::new(server.channels.waiting_batch_window_us());
+        let mut outbound = OutboundState::new(
+            server.channels.waiting_batch_window_us(),
+            server.subscribe_channel_stopping(),
+        );
         catch_up(&server, &mut cursor, &mut outbound).await;
         let mut typing = TypingState::default();
         let mut heartbeat = tokio::time::interval(TELEGRAM_TYPING_INTERVAL);
@@ -40,7 +43,9 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
         let mut keepalive_interval = tokio::time::interval(KEEPALIVE_TICK);
         loop {
             tokio::select! {
-                Some(_) = outbound.deliveries.join_next(), if !outbound.deliveries.is_empty() => {}
+                Some(_) = outbound.deliveries.join_next(), if !outbound.deliveries.is_empty() => {
+                    outbound.deliveries.reap_completed();
+                }
                 received = receiver.recv() => match received {
                     Ok(event) => {
                         if event.seq <= cursor {
@@ -85,7 +90,7 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
                     Err(RecvError::Lagged(_)) => catch_up(&server, &mut cursor, &mut outbound).await,
                     Err(RecvError::Closed) => {
                         outbound.deliveries.abort_all();
-                        while outbound.deliveries.join_next().await.is_some() {}
+                        outbound.deliveries.drain().await;
                         break;
                     }
                 },
@@ -111,12 +116,12 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
                         SHUTDOWN_FLUSH_TIMEOUT,
                         async {
                             flush_on_shutdown(&server, &mut outbound).await;
-                            while outbound.deliveries.join_next().await.is_some() {}
+                            outbound.deliveries.drain().await;
                         },
                     )
                     .await;
                     outbound.deliveries.abort_all();
-                    while outbound.deliveries.join_next().await.is_some() {}
+                    outbound.deliveries.drain().await;
                     break;
                 }
             }
@@ -164,17 +169,17 @@ struct OutboundState {
     /// In-flight outbound delivery tasks owned by this loop; reaped on
     /// completion and drained/aborted on shutdown before `OutboundFlushGuard`
     /// drops.
-    deliveries: tokio::task::JoinSet<()>,
+    deliveries: DeliveryPool,
 }
 
 impl OutboundState {
-    fn new(waiting_window_us: i64) -> Self {
+    fn new(waiting_window_us: i64, channel_stopping: tokio::sync::broadcast::Receiver<()>) -> Self {
         Self {
             waiting: WaitingBatch::new(waiting_window_us),
             escalating: WaitingBatch::new(WAITING_ESCALATION_WINDOW_US),
             terminal: TerminalBatch::default(),
             keepalive: Arc::default(),
-            deliveries: tokio::task::JoinSet::new(),
+            deliveries: DeliveryPool::new(channel_stopping),
         }
     }
 }
@@ -339,7 +344,7 @@ async fn settle_delivered_cards<F>(
     server: &Arc<SpaceServer>,
     kind: DeliveredCardKind,
     card_id: Id,
-    deliveries: &mut tokio::task::JoinSet<()>,
+    deliveries: &mut DeliveryPool,
     status_for: F,
 ) where
     F: Fn(ChannelLocale) -> String + Send + Sync + 'static,
@@ -368,35 +373,38 @@ async fn settle_delivered_cards<F>(
         }
         let server = Arc::clone(server);
         let status_for = Arc::clone(&status_for);
-        deliveries.spawn(async move {
-            let _send = server.channels.lock_send(connection.id).await;
-            let Some(current) = server.channels.connection(connection.id) else {
-                return;
-            };
-            if current.kind != ChannelKind::Telegram || current.status != ChannelStatus::Active {
-                return;
-            }
-            let Ok(client) = server.channels.telegram_client(&current) else {
-                return;
-            };
-            let locale = server.channels.resolve_locale(&current, None).await;
-            let text = status_for(locale);
-            let _ = client
-                .edit_message_text(
-                    &current.external_user_id,
-                    message_id,
-                    &text,
-                    Some(&InlineKeyboard::empty()),
-                )
-                .await;
-        });
+        deliveries
+            .spawn(async move {
+                let _send = server.channels.lock_send(connection.id).await;
+                let Some(current) = server.channels.connection(connection.id) else {
+                    return;
+                };
+                if current.kind != ChannelKind::Telegram || current.status != ChannelStatus::Active
+                {
+                    return;
+                }
+                let Ok(client) = server.channels.telegram_client(&current) else {
+                    return;
+                };
+                let locale = server.channels.resolve_locale(&current, None).await;
+                let text = status_for(locale);
+                let _ = client
+                    .edit_message_text(
+                        &current.external_user_id,
+                        message_id,
+                        &text,
+                        Some(&InlineKeyboard::empty()),
+                    )
+                    .await;
+            })
+            .await;
     }
 }
 
 async fn settle_card_event(
     server: &Arc<SpaceServer>,
     event: &Event,
-    deliveries: &mut tokio::task::JoinSet<()>,
+    deliveries: &mut DeliveryPool,
 ) {
     match event.kind {
         EventKind::ApprovalDecided => {
@@ -524,7 +532,7 @@ async fn settle_card_event(
 async fn settle_takeover_wait(
     server: &Arc<SpaceServer>,
     event: &Event,
-    deliveries: &mut tokio::task::JoinSet<()>,
+    deliveries: &mut DeliveryPool,
 ) {
     let Ok(data) = serde_json::from_value::<RunWaiting>(event.data.clone()) else {
         return;
@@ -595,7 +603,7 @@ async fn delivered_card_is_still_pending(
 async fn settle_run_finished_cards(
     server: &Arc<SpaceServer>,
     event: &Event,
-    deliveries: &mut tokio::task::JoinSet<()>,
+    deliveries: &mut DeliveryPool,
 ) {
     let Ok(data) = serde_json::from_value::<RunFinished>(event.data.clone()) else {
         return;

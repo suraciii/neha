@@ -1,10 +1,10 @@
-import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import type { Message } from "@/shared/api";
 import { runListItem, runTraceResult, space } from "@/test/fakeSpace";
-import { openChat, record, useView } from "@/test/view";
+import { element, openChat, record, useView } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -136,19 +136,21 @@ describe("the finished Run's action count and Automation mark", () => {
     });
     const view = await openChat();
 
-    const entry = await view.findByRole("button", { name: "View process · 3 actions" });
-    const row = entry.closest(".chat__bubble-row");
-    expect(row?.querySelector(".chat__bubble")?.textContent).toBe("Done.");
-    expect(row?.querySelector(".chat__copy")).toBeTruthy();
+    const article = element<HTMLElement>(view, '[data-message="m2"]');
+    const trigger = within(article).getByRole("button", { name: "Message actions" });
+    expect(within(article).getByRole("button", { name: "Copy message" })).toBeTruthy();
+    expect(article.textContent).toContain("Done.");
     expect(view.container.textContent).not.toContain("report.md");
     expect(space.frames.some(({ name }) => name === "run_trace")).toBe(false);
-    fireEvent.click(entry);
+    flush(() => fireEvent.click(trigger));
+    const entry = await screen.findByRole("menuitem", { name: "View process · 3 actions" });
+    flush(() => fireEvent.click(entry));
     const page = await screen.findByRole("dialog", { name: "Work details" });
     await waitFor(() => expect(page.textContent).toContain("Shell command"));
     expect(page.textContent).toContain("printf hi");
     expect(space.frames.some(({ name }) => name === "run_trace")).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    await waitFor(() => expect(document.activeElement).toBe(entry));
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
   it("names the Run's whole call count on the reply entry", async () => {
@@ -171,9 +173,12 @@ describe("the finished Run's action count and Automation mark", () => {
     space.runTraces.r1 = runTraceResult(runListItem({ run: "r1", action_count: 100 }));
     const view = await openChat();
 
-    const entry = await view.findByRole("button", { name: "View process · 100 actions" });
-    expect(entry.textContent).toBe("View process");
-    fireEvent.click(entry);
+    const article = element<HTMLElement>(view, '[data-message="m2"]');
+    const trigger = within(article).getByRole("button", { name: "Message actions" });
+    flush(() => fireEvent.click(trigger));
+    const entry = await screen.findByRole("menuitem", { name: "View process · 100 actions" });
+    expect(entry.textContent).toBe("View process · 100 actions");
+    flush(() => fireEvent.click(entry));
     const page = await screen.findByRole("dialog", { name: "Work details" });
     await waitFor(() => expect(page.textContent).toContain("Work details"));
     expect(page.querySelector(".chat__run-summary")).toBeNull();
@@ -309,8 +314,11 @@ describe("the finished Run's action count and Automation mark", () => {
     );
     const view = await openChat();
 
-    const entry = await view.findByRole("button", { name: "View process · 3 actions" });
-    fireEvent.click(entry);
+    const article = element<HTMLElement>(view, '[data-message="m-failed-actions"]');
+    const trigger = within(article).getByRole("button", { name: "Message actions" });
+    flush(() => fireEvent.click(trigger));
+    const entry = await screen.findByRole("menuitem", { name: "View process · 3 actions" });
+    flush(() => fireEvent.click(entry));
     const page = await screen.findByRole("dialog", { name: "Work details" });
     await waitFor(() => expect(page.textContent).toContain("curl -s https://example.com · exit 1"));
     expect(page.textContent).toContain("sleep 60");

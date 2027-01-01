@@ -71,6 +71,7 @@ const chatActions = {
   // at a time, so Stop and failure rows name the same states everywhere.
   "chatActions.speech.play": "Read aloud",
   "chatActions.speech.stop": "Stop reading",
+  "chatActions.speech.stopShort": "Stop",
   "chatActions.speech.loading": "Loading audio…",
   "chatActions.speech.failed": "Could not read this aloud. Try again.",
   "chatActions.speech.rateLimited": "The speech service is busy. Try again shortly.",
