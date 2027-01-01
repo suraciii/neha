@@ -270,6 +270,30 @@ describe("A5 phone floating chrome", () => {
       declarations(composerCss, ".composer.composer--a5 .composer__input", "grid-row", phoneMedia),
     ).toContain("var(--a5-input-row)");
     expect(
+      declarations(
+        composerCss,
+        ".composer.composer--a5 .composer__draft-layer",
+        "grid-column",
+        phoneMedia,
+      ),
+    ).toContain("var(--a5-input-col)");
+    expect(
+      declarations(
+        composerCss,
+        ".composer.composer--a5 .composer__draft-layer",
+        "grid-row",
+        phoneMedia,
+      ),
+    ).toContain("var(--a5-input-row)");
+    expect(
+      declarations(
+        composerCss,
+        ".composer.composer--a5 .composer__draft-layer",
+        "min-width",
+        phoneMedia,
+      ),
+    ).toContain("0");
+    expect(
       declarations(composerCss, ".composer.composer--a5 .composer__attach", "grid-row", phoneMedia),
     ).toContain("var(--a5-tools-row)");
     expect(
