@@ -79,6 +79,8 @@ export interface FlatRosterProps {
   // Every approval and credential request that waits for the User. A row whose
   // Chat holds one says what waits.
   attention: AttentionEntry[];
+  // The authoritative attention_list waiting count, when the caller has it.
+  waitingRequests?: number;
   // Local Computers the Space says need an update or have one available.
   // Only UpdateRequired can add the inbox entry on its own; UpdateAvailable
   // stays quiet until the sheet is open.
@@ -264,6 +266,7 @@ export function rosterPorts(props: FlatRosterProps): RosterPorts {
       mentionUnread: () => props.mentionUnread,
       relevantPreviews: () => props.relevantPreviews,
       attention: () => props.attention,
+      waitingRequests: () => props.waitingRequests,
       computerUpdates: () => props.computerUpdates,
       attentionGroups: () => props.attentionGroups,
       workspaceFailed: () => props.workspaceFailed,
