@@ -558,6 +558,72 @@ describe("RunDetailsView", () => {
     );
   });
 
+  it("shows a neutral restart note for a restart-closed unknown row", async () => {
+    const marker = "[Service restarted — action result unknown]";
+    const initial = trace({
+      run: runItem({ status: "running" }),
+      steps: [
+        step({
+          step: 1,
+          actions: [
+            action({
+              action: "a1",
+              tool: "shell",
+              status: "unknown",
+              summary: "check state",
+              error: marker,
+            }),
+            action({
+              action: "a2",
+              tool: "read_file",
+              status: "succeeded",
+              summary: "notes.md",
+            }),
+          ],
+        }),
+      ],
+    });
+    const h = setup(initial);
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a1"]')).toBeTruthy(),
+    );
+    const row = element<HTMLElement>(h.view.baseElement, '[data-action="a1"]');
+    const button = within(row).getByRole("button");
+    expect(button?.classList).toContain("run-details__row--noted");
+    expect(button?.classList).not.toContain("run-details__row--error");
+    expect(row.textContent).toContain("Service restarted before this step returned");
+    expect(row.textContent).not.toContain(marker);
+
+    // An ordinary unknown action gets no restart note.
+    const ordinary = setup(
+      trace({
+        run: runItem({ status: "running" }),
+        steps: [
+          step({
+            actions: [
+              action({
+                action: "a9",
+                tool: "shell",
+                status: "unknown",
+                error: "the Computer went offline",
+              }),
+            ],
+          }),
+        ],
+      }),
+    );
+    await waitFor(() =>
+      expect(ordinary.view.baseElement.querySelector('[data-action="a9"]')).toBeTruthy(),
+    );
+    const ordinaryRow = element<HTMLElement>(ordinary.view.baseElement, '[data-action="a9"]');
+    expect(
+      within(ordinaryRow).queryByText("Service restarted before this step returned"),
+    ).toBeNull();
+    expect(within(ordinaryRow).getByRole("button")?.classList).not.toContain(
+      "run-details__row--error",
+    );
+  });
+
   it("shows a running action only while in_progress is true", async () => {
     const initial = trace({
       steps: [

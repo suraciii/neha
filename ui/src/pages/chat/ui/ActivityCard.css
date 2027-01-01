@@ -225,6 +225,14 @@
     color: var(--ink-2);
   }
 
+  /* A Run resumed after a service restart is calm work, not a failure: weak
+     neutral ink with no sweep while the Model picks up from the closed step. */
+  .activity--working.activity--resumed .activity__title {
+    background-image: none;
+    color: var(--ink-3);
+    animation: none;
+  }
+
   /* The inline panel sits under the phrase, indented to the title's column
      with one quiet guide line under the Bot picture. It never raises a card
      inside the stream. */

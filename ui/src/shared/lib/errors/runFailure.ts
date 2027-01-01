@@ -703,3 +703,18 @@ export function offlineFailureBelongsToComputer(
     actionComputer === undefined || actionComputer === null || actionComputer === thisComputerId
   );
 }
+
+// The fixed `error` prefixes the Space writes into an action it closed as
+// `unknown` after a service restart. They mirror the Rust constants in
+// crates/neha-bot/src/run/recovery.rs; the wire keeps the ordinary error field.
+export const RESTART_UNKNOWN_TIER1_MARKER = "[Service restarted — read-only action did not return]";
+export const RESTART_UNKNOWN_TIER2_MARKER = "[Service restarted — action result unknown]";
+
+/** Whether an action's error marks it as closed by a service restart. */
+export function isRestartRecoveredError(error: string | null | undefined): boolean {
+  return (
+    typeof error === "string" &&
+    (error.startsWith(RESTART_UNKNOWN_TIER1_MARKER) ||
+      error.startsWith(RESTART_UNKNOWN_TIER2_MARKER))
+  );
+}

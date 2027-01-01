@@ -44,6 +44,7 @@ import {
   failureLooksLikeOfflineComputer,
   failureLooksLikeQueueExhausted,
   failureLooksLikeWakeTimeout,
+  isRestartRecoveredError,
   offlineFailureBelongsToComputer,
   quotaFailureKey,
   quotaFailureOf,
@@ -420,6 +421,15 @@ function isUserActiveAction(action: ToolAction | undefined): boolean {
     action.server == null &&
     action.status === "failed" &&
     isUserActiveError(action.error)
+  );
+}
+
+// A restart-closed action is the newest action while the Run picks up again:
+// the Model has not started its next action yet. As soon as a newer action
+// arrives, the ordinary working phrase takes over.
+function isRestartRecoveredAction(action: ToolAction | undefined): boolean {
+  return (
+    action?.status === "unknown" && action.server == null && isRestartRecoveredError(action.error)
   );
 }
 
@@ -811,6 +821,11 @@ export default function ActivityCard(props: ActivityCardProps) {
     const last = actions.at(-1);
     return isUserActiveAction(last) ? (last ?? null) : null;
   };
+  const resumedAfterRestart = (): ToolAction | null => {
+    if (!working()) return null;
+    const last = props.activity.actions.at(-1);
+    return isRestartRecoveredAction(last) ? (last ?? null) : null;
+  };
   const latestWindowPreview = () => props.activity.windowPreviews?.[0] ?? null;
   const userActiveLabel = (): string => {
     const action = userActiveAction();
@@ -861,6 +876,7 @@ export default function ActivityCard(props: ActivityCardProps) {
         return t("chat.activity.workingTool", { tool: actionToolName(running) });
       }
       if (userActiveAction()) return userActiveLabel();
+      if (resumedAfterRestart()) return t("chat.activity.resumedAfterRestart");
       const after = afterActionSummary();
       const doing = plan().find((entry) => entry.state === "doing");
       if (doing && done() > 0) {
@@ -1394,7 +1410,7 @@ export default function ActivityCard(props: ActivityCardProps) {
     <article
       class={`activity activity--${
         props.failed ? "failed" : props.stopped ? "stopped" : working() ? "working" : "completed"
-      }`}
+      }${resumedAfterRestart() ? " activity--resumed" : ""}`}
       data-run={props.activity.run}
     >
       <div
