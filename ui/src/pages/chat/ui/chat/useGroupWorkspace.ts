@@ -815,6 +815,9 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
       archivedThreadsCursor = cursorOf(list);
       setArchivedThreadsLoaded(true);
       setArchivedThreadsLoading(false);
+      // The pinned copy is what the deep link read earlier: re-check it against
+      // the Space so a restored or deleted Thread leaves the archived list.
+      if (pinned !== null) void loadArchivedThread(group, pinned.thread.id);
     } catch (reason) {
       if (current !== archivedThreadGeneration) return;
       setArchivedThreadsError(messageFor(reason));
@@ -882,17 +885,30 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
     if (currentGroup !== null && currentGroup !== group) return;
     if (currentGroup === null) setArchivedThreadsGroup(group);
     try {
+      // Only an archived Thread belongs in this list; an active Thread is the
+      // referenced read's job and must never be pinned into the Archived filter.
       const answer = await ports.workspace.commands.command("group_threads_list", {
         group,
-        archived: "include",
+        archived: "only",
         threads: [thread],
       });
       if (group !== untrack(archivedThreadsGroup)) return;
       const list = Array.isArray(answer) ? answer : [];
       const found = list.find(
-        (summary: ThreadSummary) => summary?.thread?.id === thread && summary.thread.chat === group,
+        (summary: ThreadSummary) =>
+          summary?.thread?.id === thread &&
+          summary.thread.chat === group &&
+          summary.thread.archived_at != null,
       );
-      if (found === undefined) return;
+      if (found === undefined) {
+        // A pinned Thread that is no longer archived (restored or deleted)
+        // leaves the archived list with its pin.
+        if (untrack(pinnedArchived)?.thread.id === thread) {
+          setPinnedArchived(null);
+          setArchivedThreads((existing) => existing.filter((item) => item.thread.id !== thread));
+        }
+        return;
+      }
       setPinnedArchived(found);
       setArchivedThreads((existing) =>
         existing.some((item) => item.thread.id === found.thread.id)

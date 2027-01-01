@@ -778,6 +778,51 @@ describe("useGroupWorkspace directory references and history", () => {
     }
   });
 
+  it("never pins an active Thread into the archived list and drops a restored pin", async () => {
+    const { ports, options } = fixture(group);
+    const command = ports.workspace.commands.command as ReturnType<typeof vi.fn>;
+    const archivedBase = threadSummary("t-old", "1");
+    const archived = {
+      ...archivedBase,
+      thread: { ...archivedBase.thread, archived_at: "2026-01-02T00:00:00.000Z" },
+    };
+    let archivedNow = true;
+    command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name !== "group_threads_list") return [];
+      if (Array.isArray(args?.threads)) {
+        return args.archived === "only" &&
+          archivedNow &&
+          (args.threads as string[]).includes("t-old")
+          ? [archived]
+          : [];
+      }
+      if (args?.archived === "only") return archivedNow ? [archived] : [];
+      return [];
+    });
+    let workspace!: ReturnType<typeof useGroupWorkspace>;
+    const dispose = createRoot((dispose) => {
+      workspace = useGroupWorkspace(ports, options);
+      return dispose;
+    });
+    flush();
+    try {
+      await workspace.loadThreads("g1");
+      // An active Thread read by id never joins the archived list.
+      await workspace.loadArchivedThread("g1", "t-active");
+      expect(workspace.archivedThreads()).toHaveLength(0);
+
+      // An archived deep-linked Thread pins, and a later restore drops it.
+      await workspace.loadArchivedThread("g1", "t-old");
+      expect(workspace.archivedThreads().map((item) => item.thread.id)).toEqual(["t-old"]);
+      archivedNow = false;
+      await workspace.loadArchivedThreads("g1", true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(workspace.archivedThreads()).toHaveLength(0);
+    } finally {
+      dispose();
+    }
+  });
+
   it("pages the archived directory with the last Thread cursor", async () => {
     const { ports, options } = fixture(group);
     const firstPage = Array.from({ length: 30 }, (_, index) =>

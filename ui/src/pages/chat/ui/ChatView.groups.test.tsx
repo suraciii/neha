@@ -2466,7 +2466,7 @@ describe("Group Board reading surface", () => {
     const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
       if (name === "group_threads_list") {
         if (Array.isArray(args?.threads)) {
-          return args.archived === "include" && (args.threads as string[]).includes("t-old")
+          return args.archived === "only" && (args.threads as string[]).includes("t-old")
             ? [target]
             : [];
         }
@@ -2496,7 +2496,7 @@ describe("Group Board reading surface", () => {
     await waitFor(() =>
       expect(command).toHaveBeenCalledWith("group_threads_list", {
         group: "g1",
-        archived: "include",
+        archived: "only",
         threads: ["t-old"],
       }),
     );

@@ -12559,7 +12559,7 @@ async fn background_processes_list_window_bounds_and_scopes<F: ContractFixture>(
 
     // Chat-scoped window: every running row in `chat` of this member (across
     // Computers) plus the newest three ended rows of this member.
-    let chat_window = first
+    let chat_window_window = first
         .store
         .background_processes_list_window(list_window_query(
             Some(chat),
@@ -12570,8 +12570,8 @@ async fn background_processes_list_window_bounds_and_scopes<F: ContractFixture>(
             3,
         ))
         .await
-        .unwrap()
-        .summaries;
+        .unwrap();
+    let chat_window = chat_window_window.summaries.clone();
     assert_eq!(
         chat_window
             .iter()
@@ -12588,7 +12588,7 @@ async fn background_processes_list_window_bounds_and_scopes<F: ContractFixture>(
         "a Chat-scoped window keeps every running row and the newest ended rows of the acting User"
     );
     assert!(
-        chat_window.has_more_ended,
+        chat_window_window.has_more_ended,
         "a window that stopped at its ended limit reports older ended rows"
     );
     assert!(
@@ -12771,7 +12771,7 @@ async fn background_processes_list_window_bounds_and_scopes<F: ContractFixture>(
 
     // The history cursor walks ended rows strictly older than the last one
     // already held, newest first.
-    let older = first
+    let older_window = first
         .store
         .background_processes_list_window(BackgroundProcessListQuery {
             chat: Some(chat),
@@ -12784,8 +12784,8 @@ async fn background_processes_list_window_bounds_and_scopes<F: ContractFixture>(
             ended_limit: 8,
         })
         .await
-        .unwrap()
-        .summaries;
+        .unwrap();
+    let older = older_window.summaries.clone();
     assert_eq!(
         older
             .iter()
@@ -12803,7 +12803,7 @@ async fn background_processes_list_window_bounds_and_scopes<F: ContractFixture>(
         "the history cursor keeps every running row and only older ended rows"
     );
     assert!(
-        !older.has_more_ended,
+        !older_window.has_more_ended,
         "a history page with no older ended rows reports no more"
     );
 
