@@ -61,11 +61,11 @@ Removing a skill takes it away from every Bot that enabled it.
 
 ## In the browser client
 
-Skills has no separate page. Open Plugins → Added to list the skills kept for
+Skills has no separate page. Open **Settings → Plugins → Installed** to list the skills kept for
 the Space and for each Bot you own. The old Skills route opens this same view.
 
 Use Manual add to create a custom Skill. An Admin creates a Space Skill; a Bot's
-owner creates a Bot Skill. Added lets the owner turn skills on or off. A custom
+owner creates a Bot Skill. The Installed view lets the owner turn skills on or off. A custom
 Skill offers Edit Skill to the Admin or Bot owner who may change it, and editing
 keeps its Bot enablement.
 
@@ -106,7 +106,7 @@ to be confirmed.
 A Skill saved from a chat follows the same rules as one added from a directory:
 only the Bot's owner saves a Bot Skill, only an Admin saves a Space Skill, the
 Space refuses credentials in the text, and a Skill a Plugin brought stays
-read-only. The saved Skill appears in Plugins → Added and can be edited, turned
+read-only. The saved Skill appears in **Settings → Plugins → Installed** and can be edited, turned
 on or off, or removed there.
 
 The CLI reaches the same confirmation and undo path. A pending draft a Bot

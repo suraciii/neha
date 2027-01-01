@@ -11,13 +11,13 @@
 - [安装指南](install.md) — 对比桌面安装包、Android APK、Linux 压缩包、Docker Compose 与源码构建，以及下载校验与隐私说明。
 - [快速上手](quickstart.md) — 启动 Space、接入模型提供商、与主 Bot 对话并完成首个工具任务。
 - [桌面端使用指南](desktop.md) — 在 macOS 与 Windows 上运行本地 Space、切换 Space、管理本地电脑与远程访问。
-- [Android 使用指南](android.md) — 安装 APK、通过二维码或直连访问配对，并配置 UnifiedPush 推送。
+- [Android 使用指南](android.md) — 安装 APK、通过二维码或直连访问配对，并配置 Hosted Space 内置的 Push Relay 或 UnifiedPush 推送。
 
 ## 日常使用
 
 - [群组协作](groups.md) — 共享聊天记录、成员管理、`@` 提及、话题回复、多 Bot 并行与群组审批。
 - [看板与任务](boards.md) — 使用个人或共享看板协同推进并行任务、任务话题、共享画布与资料库。
-- [交互页面与自定义卡片](pages.md) — 让 Bot 生成结构化卡片或交互式页面报告、预览、导出与分享。
+- [交互页面与视图](pages.md) — 让 Bot 生成交互式页面与视图、预览、导出与分享。
 - [语音输入与朗读（英文）](../voice.md) — 语音输入、口语润色、朗读回复以及实时语音对话。
 - [收发文件（英文）](../files.md) — 在聊天中发送文件、下载交付文件并让 Bot 处理文件。
 - [Bot 模板（英文）](../bot-templates.md) — 将 Bot 分享为模板、发布公开只读模板链接以及导入为新 Bot。
@@ -30,7 +30,7 @@
 - [让 Bot 在电脑上工作（英文）](../tools.md) — 了解 Shell 与文件工具、按 Bot 隔离的工作目录及执行限制。
 - [联网搜索与网页阅读（英文）](../web-search.md) — 让 Bot 搜索网页并读取你发来的页面链接，选择自动、DeepSeek 搜索、Tavily、Brave、SearXNG 等专用后端、模型自带搜索或关闭，配置部署级托管搜索，并了解费用、审批与限制。
 - [观看与控制 Bot 屏幕（英文）](../screen.md) — 实时观看电脑屏幕、使用键鼠或触控控制屏幕，并查看后台进程。
-- [审批机制（英文）](../approvals.md) — 在 Bot 执行动作前审查确认、设置审批方式与付款确认、管理自定义偏好和审批规则，并选择每台电脑的执行方式。
+- [审批机制（英文）](../approvals.md) — 在 Bot 执行动作前审查确认、设置审批方式与付款确认、管理自定义偏好、已保存的权限和审批规则，并选择每台电脑的执行方式。
 - [凭证库（英文）](../vault.md) — 将密钥安全保存在模型上下文之外、响应凭证请求，并管理 MCP 服务器凭证。
 
 ## 自动化与集成
@@ -57,8 +57,8 @@
 - [单套部署托管多个 Space（英文）](../multi-space.md) — 开启多 Space 模式、通过控制台管理 Space 并导入导出数据。
 - [运行 Neha Kubernetes 集群（英文）](../cluster.md) — 部署多节点高可用集群、计算池、节点排空与备份。
 - [存储配置（英文）](../storage.md) — 配置本地存储、S3 兼容对象存储、PostgreSQL 与 Space 加密密钥。
-- [升级与回滚（英文）](../upgrading.md) — 备份、校验、升级、回滚以及在 Beta 与 Stable 通道间切换。
-- [诊断与监控（英文）](../diagnostics.md) — 查看结构化日志、开启 Prometheus 指标并导出脱敏诊断报告。
+- [升级与回滚（英文）](../upgrading.md) — 备份、校验、升级、回滚以及在 Release、Beta 与 Nightly 发布通道间切换。
+- [诊断与监控（英文）](../diagnostics.md) — 查看结构化日志、开启 Prometheus 指标、导出脱敏诊断报告，并用 `neha diag` 诊断运行或聊天。
 
 ## 构建与贡献
 

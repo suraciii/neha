@@ -1,6 +1,6 @@
 # Upgrade a Space
 
-This guide covers backing up, upgrading, and rolling back a Local, Standalone, or Cluster Deployment, as well as switching between Beta and Stable release channels.
+This guide covers backing up, upgrading, and rolling back a Local, Standalone, or Cluster Deployment, as well as moving between the Release, Beta, and Nightly release channels.
 
 Local SQLite deployments and Standalone PostgreSQL deployments (`NEHA_DEPLOYMENT_MODE=standalone` with `NEHA_PG_INIT_DATABASE_URL` and `NEHA_PG_RUNTIME_ROLE`) migrate their databases forward automatically on startup across multiple schema versions from the release's required upgrade stop. Cluster deployments use explicit `neha deployment migrate-schema` commands (`--expand`/`--contract` for zero-downtime rolling upgrades, or `--offline` for maintenance-window multi-version jumps). Neha does not make a backup before migrating and does not support downgrading a migrated database, so always create and verify a backup before upgrading.
 
@@ -60,8 +60,8 @@ A Local Computer stores its pairing file (`computer.json`), Computer MCP configu
 - **Forward-only data upgrades**: Local and Standalone deployments upgrade and contract databases automatically on startup from the release's required upgrade stop; Cluster deployments run `neha deployment migrate-schema --expand` and `--contract` for zero-downtime rolling rollouts or `neha deployment migrate-schema --offline` while all Pods are stopped when jumping across multiple schema versions. An older release always refuses to open data written by a newer release.
 - **Keep components on compatible releases**: upgrade the Space binary and its bundled browser client together. Paired Local Computers inside the supported compatibility window keep working with the features both sides support regardless of upgrade order, and refuse remote downgrades; update the older side before relying on a pairing outside that window. Worker images must match the Space and Supervisor.
 - **Desktop and Android apps update independently**: updating the desktop or Android app does not alter a Space's data, and upgrading a Space does not require reinstalling the shell immediately.
-- **Local Computer update policy**: the database upgrade adds this per-Computer setting. Existing Computers continue to ask before updates, and their owner can choose automatic updates.
-- **Beta previews**: read the release notes in [GitHub Releases](https://github.com/suraciii/neha/releases) or [CHANGELOG.md](../CHANGELOG.md) before upgrading a Beta deployment in case a preview release carries special migration notes.
+- **Local Computer update policy**: each Local Computer has an update policy; its owner chooses **Ask me first** or **Update automatically**. Automatic updates wait until no Bot Run is active.
+- **Preview releases**: read the release notes in [GitHub Releases](https://github.com/suraciii/neha/releases) or [CHANGELOG.md](../CHANGELOG.md) before upgrading a Beta or Nightly deployment, because a preview release can carry special migration notes.
 
 ## Replace the build
 
@@ -157,13 +157,15 @@ sudo chown -R 10001:10001 data
 docker compose up -d
 ```
 
-## Return to the Stable track
+## Leave Beta or Nightly
 
-To move from Beta previews back to Stable releases:
+Release, Beta, and Nightly are separate tracks:
 
-1. Turn off **Receive Beta previews** in the Desktop or Android app (and switch `NEHA_IMAGE_TAG=latest` in Docker Compose when ready).
-2. Turning off Beta never downgrades an installed version. Because a Stable release (`2026.12.0`) sorts newer than its preceding Betas (`2026.12.0-beta.K`), wait for the next Stable release, back up, and upgrade normally.
-3. Never install an older Stable release over data written by a newer Beta; if you need to leave Beta immediately, restore a snapshot taken on the Stable track instead.
+- **Release** builds use `YYYY.M.N`, publish container images under `:latest` and immutable version tags, and update from the official Release feed.
+- **Beta** previews use `YYYY.M.N-beta.K`, publish as GitHub prereleases and as container images under `:beta`, and keep their own track. The Desktop and Android apps have no Beta switch; existing Beta packages keep following the Beta track, and no install downgrades.
+- **Nightly** builds test unreleased changes from `main` with desktop and Android version `0.0.<N>-ci.g<sha7>` and `linux/amd64` container images under `:nightly` and `:nightly-YYYYMMDD-g<sha7>`. They follow only the Nightly feed and never switch to Release or Beta automatically.
+
+To leave Beta, wait for the next Release, back up, and upgrade normally; a Release (`2026.12.0`) sorts newer than its preceding Beta (`2026.12.0-beta.K`). To leave Nightly, install a compatible Release build or restore a backup. On Android, install the signed Release APK directly; its version code is larger, so it replaces a signed Nightly build without uninstalling. In Docker Compose, back up first, then change `NEHA_IMAGE_TAG` from `beta` or `nightly` to `latest` (or an exact Release version) and pull the stack. Never install an older Release over data written by a newer Beta or Nightly; if you need to leave immediately, restore a snapshot taken on the Release track.
 
 ## What an upgrade does not do
 
