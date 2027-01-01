@@ -1475,6 +1475,146 @@ async fn assert_v84_probe_refuses_gaps(admin: &sqlx::PgPool) {
         "restored schema 84 thread/task archive columns must pass the probe"
     );
 }
+
+/// The schema 84 DDL is additive only: the state-change backfill runs through
+/// the Space-scoped helper instead of an unscoped `UPDATE` in `V84_SCHEMA`.
+#[test]
+fn v84_schema_is_additive_without_unscoped_updates() {
+    assert_eq!(V84_SCHEMA.len(), 3);
+    for statement in V84_SCHEMA {
+        let upper = statement.to_ascii_uppercase();
+        assert!(
+            upper.starts_with("ALTER TABLE "),
+            "schema 84 DDL must be additive: {statement}"
+        );
+        assert!(
+            !upper.contains("UPDATE "),
+            "schema 84 DDL must not embed an unscoped UPDATE: {statement}"
+        );
+    }
+}
+
+/// The single-Space backfill fills only null timestamps in its own Space and
+/// succeeds under the `NOBYPASSRLS` runtime role when the Space scope is set.
+#[tokio::test]
+async fn postgres_backfill_task_state_changed_at_is_space_scoped_under_rls() {
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
+    let space_a = neha::id::Id::new();
+    let space_b = neha::id::Id::new();
+    let (with_thread, without_thread, already_set, other_space) = (
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+    );
+
+    for (space, task, thread, created, state_changed_at, with_thread_row) in [
+        (space_a, with_thread, Some("thread-a"), 100_i64, None, true),
+        (space_a, without_thread, None, 200_i64, None, false),
+        (
+            space_a,
+            already_set,
+            Some("thread-set"),
+            300_i64,
+            Some(999_i64),
+            true,
+        ),
+        (space_b, other_space, Some("thread-b"), 400_i64, None, true),
+    ] {
+        if with_thread_row {
+            sqlx::query(
+                "INSERT INTO threads \
+                 (space_id, thread_id, group_id, author, preview, created, created_seq, \
+                  reply_count, participants_json, last_activity, last_activity_seq, \
+                  last_run_status) \
+                 VALUES ($1, $2, 'g1', '{\"kind\":\"user\",\"id\":\"u1\"}', 'preview', \
+                         $3, 1, 0, '[]', 500, 1, 'idle')",
+            )
+            .bind(*space.as_uuid())
+            .bind(thread.unwrap_or(""))
+            .bind(created)
+            .execute(&admin)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO tasks \
+             (space_id, task_id, group_id, root_message_id, thread_id, owner_id, state, \
+              created, changed_seq, tags_json, needs_json, state_changed_at) \
+             VALUES ($1, $2, 'g1', $3, $3, 'u1', 'ready', $4, 1, '[]', '[]', $5)",
+        )
+        .bind(*space.as_uuid())
+        .bind(task.to_string())
+        .bind(thread.unwrap_or("missing-thread"))
+        .bind(created)
+        .bind(state_changed_at)
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
+
+    let mut tx = runtime.begin().await.unwrap();
+    let bypass: bool =
+        sqlx::query_scalar("SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert!(!bypass, "the runtime role must remain NOBYPASSRLS");
+    sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+        .bind(space_a.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let mut exec = neha_sql::db::DbExec::Postgres {
+        conn: &mut tx,
+        space_id: Some(*space_a.as_uuid()),
+    };
+    let updated = crate::schema::backfill_task_state_changed_at(&mut exec)
+        .await
+        .unwrap();
+    assert_eq!(
+        updated, 2,
+        "only null timestamps in the scoped Space change"
+    );
+    let repeated = crate::schema::backfill_task_state_changed_at(&mut exec)
+        .await
+        .unwrap();
+    assert_eq!(repeated, 0, "the backfill is idempotent");
+    tx.commit().await.unwrap();
+
+    let rows: Vec<(String, Option<i64>)> = sqlx::query_as(
+        "SELECT task_id, state_changed_at FROM tasks \
+         WHERE task_id IN ($1, $2, $3, $4)",
+    )
+    .bind(with_thread.to_string())
+    .bind(without_thread.to_string())
+    .bind(already_set.to_string())
+    .bind(other_space.to_string())
+    .fetch_all(&admin)
+    .await
+    .unwrap();
+    let values: BTreeMap<_, _> = rows.into_iter().collect();
+    assert_eq!(values[&with_thread.to_string()], Some(500));
+    assert_eq!(values[&without_thread.to_string()], Some(200));
+    assert_eq!(values[&already_set.to_string()], Some(999));
+    assert_eq!(
+        values[&other_space.to_string()],
+        None,
+        "another Space's null timestamp stays untouched"
+    );
+
+    runtime.close().await;
+    admin.close().await;
+    crate::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
+}
 async fn assert_v65_probe_refuses_gaps(admin: &sqlx::PgPool) {
     let mut connection = admin.acquire().await.unwrap();
     for case in [

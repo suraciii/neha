@@ -106,6 +106,7 @@ export default function TaskDialog(props: TaskDialogProps) {
   const [trail, setTrail] = createSignal<TrailEntry[]>([{ target: props.target, scroll: 0 }]);
   const [tasks, setTasks] = createSignal<TaskView[]>([]);
   const [titles, setTitles] = createSignal<Record<string, string>>({});
+  const [archivedTitles, setArchivedTitles] = createSignal<Record<string, string>>({});
   const [threadSummaries, setThreadSummaries] = createSignal<Record<string, ThreadSummary>>({});
   const [files, setFiles] = createSignal<Record<string, FileSummary>>({});
   const [tasksError, setTasksError] = createSignal<string | null>(null);
@@ -148,6 +149,7 @@ export default function TaskDialog(props: TaskDialogProps) {
   let taskGeneration = 0;
   let tasksGeneration = 0;
   let titlesGeneration = 0;
+  let archivedTitleGeneration = 0;
   let filesGeneration = 0;
   let verificationGeneration = 0;
   let shownTaskKey = "";
@@ -438,7 +440,7 @@ export default function TaskDialog(props: TaskDialogProps) {
 
   function titleForTarget(target: TaskTarget): string {
     const current = shownTask();
-    const list = titles();
+    const list = mergedTitles();
     if (current !== null && current.task === target.task && current.group === target.container) {
       const resolved = taskDisplayTitle(current, list, "");
       if (resolved !== "") return resolved;
@@ -454,6 +456,7 @@ export default function TaskDialog(props: TaskDialogProps) {
     }
     return "";
   }
+  const mergedTitles = () => ({ ...archivedTitles(), ...titles() });
   const heroTitle = () => titleForTarget(currentTarget()) || t("boards.task.untitled");
 
   function userName(id: string | null | undefined): string {
@@ -560,6 +563,28 @@ export default function TaskDialog(props: TaskDialogProps) {
     }
   }
 
+  async function loadArchivedTitles(id: string, commands = props.commands) {
+    const current = ++archivedTitleGeneration;
+    try {
+      const rows = await commands.command("group_threads_list", {
+        group: id,
+        archived: "only",
+      });
+      if (current !== archivedTitleGeneration) return;
+      if (untrack(() => containerId()) !== id) return;
+      const next: Record<string, string> = {};
+      for (const summary of Array.isArray(rows) ? (rows as ThreadSummary[]) : []) {
+        const preview = plainPreview(summary.thread.preview ?? "");
+        if (preview.trim() !== "") next[summary.thread.id] = preview;
+      }
+      setArchivedTitles(next);
+    } catch {
+      if (current !== archivedTitleGeneration) return;
+      if (untrack(() => containerId()) !== id) return;
+      setArchivedTitles({});
+    }
+  }
+
   async function loadFiles(id: string, commands = props.commands) {
     const current = ++filesGeneration;
     try {
@@ -589,6 +614,7 @@ export default function TaskDialog(props: TaskDialogProps) {
       taskGeneration += 1;
       tasksGeneration += 1;
       titlesGeneration += 1;
+      archivedTitleGeneration += 1;
       filesGeneration += 1;
       shownTaskKey = "";
       shownContainerKey = "";
@@ -607,6 +633,7 @@ export default function TaskDialog(props: TaskDialogProps) {
       setTaskBusy(false);
       setTasks([]);
       setTitles({});
+      setArchivedTitles({});
       setThreadSummaries({});
       setFiles({});
       setTasksError(null);
@@ -639,10 +666,12 @@ export default function TaskDialog(props: TaskDialogProps) {
       if (!ready) {
         tasksGeneration += 1;
         titlesGeneration += 1;
+        archivedTitleGeneration += 1;
         filesGeneration += 1;
         shownContainerKey = "";
         setTasks([]);
         setTitles({});
+        setArchivedTitles({});
         setThreadSummaries({});
         setFiles({});
         setTasksError(null);
@@ -653,6 +682,8 @@ export default function TaskDialog(props: TaskDialogProps) {
         shownContainerKey = key;
         setTasks([]);
         setTitles({});
+        archivedTitleGeneration += 1;
+        setArchivedTitles({});
         setThreadSummaries({});
         setFiles({});
         setTasksError(null);
@@ -701,6 +732,28 @@ export default function TaskDialog(props: TaskDialogProps) {
       }
       const current = ++taskGeneration;
       void loadTask(target, current, commands);
+    },
+  );
+
+  // An archived Task without an explicit title borrows its archived Thread's
+  // preview; keep it in its own signal so active title refreshes never erase it.
+  createEffect(
+    () => {
+      const current = shownTask();
+      return [
+        containerReady(),
+        containerId(),
+        current !== null && current.archived_at != null && !current.title?.trim(),
+        props.commands,
+      ] as const;
+    },
+    ([ready, id, untitledArchived, commands]) => {
+      if (!ready || !untitledArchived) {
+        archivedTitleGeneration += 1;
+        setArchivedTitles({});
+        return;
+      }
+      void loadArchivedTitles(id, commands);
     },
   );
 
@@ -765,6 +818,7 @@ export default function TaskDialog(props: TaskDialogProps) {
     taskGeneration += 1;
     tasksGeneration += 1;
     titlesGeneration += 1;
+    archivedTitleGeneration += 1;
     filesGeneration += 1;
     verificationGeneration += 1;
   });
@@ -1113,6 +1167,31 @@ export default function TaskDialog(props: TaskDialogProps) {
           state: "in_progress",
         });
       }
+      if (taskTargetKey(currentTarget()) !== key) return;
+      refreshAfterAction(target);
+    } catch (reason) {
+      if (taskTargetKey(currentTarget()) === key) setActionError(transactionError(reason));
+    } finally {
+      setTaskBusy(false);
+    }
+  }
+
+  async function archiveTask(archived: boolean): Promise<void> {
+    const current = shownTask();
+    if (current === null || taskBusy()) return;
+    const allowed = archived
+      ? permissions()?.canArchive === true
+      : permissions()?.canUnarchive === true;
+    if (!allowed) return;
+    const target = resolvedTarget();
+    const key = taskTargetKey(currentTarget());
+    setTaskBusy(true);
+    setActionError(null);
+    try {
+      await props.commands.command("task_archive", {
+        task: current.task,
+        archived,
+      });
       if (taskTargetKey(currentTarget()) !== key) return;
       refreshAfterAction(target);
     } catch (reason) {
@@ -1579,10 +1658,36 @@ export default function TaskDialog(props: TaskDialogProps) {
             }}
           />
         );
+      case "archive":
+        return (
+          <MenuItem
+            label={t("boards.task.archive")}
+            icon="folder"
+            disabled={taskBusy()}
+            data-task-action="archive"
+            data-task-menu-action="archive"
+            onSelect={() => void archiveTask(true)}
+          />
+        );
+      case "unarchive":
+        return (
+          <MenuItem
+            label={t("boards.task.unarchive")}
+            icon="repeat"
+            disabled={taskBusy()}
+            data-task-action="unarchive"
+            data-task-menu-action="unarchive"
+            onSelect={() => void archiveTask(false)}
+          />
+        );
       case "source":
       case "history":
       case "coding":
         return null;
+      default: {
+        const exhaustive: never = id;
+        return exhaustive;
+      }
     }
   }
 
@@ -1847,6 +1952,28 @@ export default function TaskDialog(props: TaskDialogProps) {
               </p>
             </Show>
           </div>
+          <Show when={shownTask()?.archived_at != null}>
+            <Banner
+              tone="info"
+              role="status"
+              class="task-dialog__archived"
+              action={
+                <Show when={permissions()?.canUnarchive === true}>
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    loading={taskBusy()}
+                    disabled={taskBusy()}
+                    onClick={() => void archiveTask(false)}
+                  >
+                    {t("boards.task.unarchive")}
+                  </Button>
+                </Show>
+              }
+            >
+              {t("thread.archived.banner")}
+            </Banner>
+          </Show>
           <Show when={taskRecovery()}>
             {(recovery) => (
               <div
@@ -1910,7 +2037,7 @@ export default function TaskDialog(props: TaskDialogProps) {
                     archived={containerArchived()}
                     canPost={permissions()?.canPost ?? false}
                     tasks={tasks()}
-                    titles={titles()}
+                    titles={mergedTitles()}
                     tasksError={tasksError()}
                     onRetryTasks={retryTasks}
                     refreshKey={threadRefresh()}
@@ -2184,7 +2311,7 @@ export default function TaskDialog(props: TaskDialogProps) {
             }}
             task={shownTask() ?? undefined}
             tasks={tasks()}
-            titles={titles()}
+            titles={mergedTitles()}
             bots={props.bots}
             commands={props.commands}
             onClose={closeEdit}

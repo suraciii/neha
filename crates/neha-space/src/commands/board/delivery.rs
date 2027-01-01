@@ -157,7 +157,7 @@ pub(crate) async fn delivery_decision_locked(
     bot: Id,
     child: &neha_record::state::RunView,
 ) -> Result<DeliveryDecision, ApiError> {
-    let thread = {
+    let (thread, threaded) = {
         let state = plane
             .state
             .read()
@@ -167,8 +167,22 @@ pub(crate) async fn delivery_decision_locked(
         {
             return Ok(DeliveryDecision::Wait);
         }
-        state.run_thread(child)
+        (
+            state.run_thread(child),
+            state.is_threaded_container(child.chat),
+        )
     };
+    if threaded {
+        let archived = plane
+            .store
+            .reader()
+            .thread(Some(child.chat), thread)
+            .await
+            .map_err(store_error)?;
+        if archived.is_none_or(|thread| thread.archived_at.is_some()) {
+            return Ok(DeliveryDecision::Wait);
+        }
+    }
     let task = plane
         .store
         .reader()

@@ -200,10 +200,12 @@ export default function BoardView(props: BoardViewProps) {
   let snapshotReplyCounts: Record<string, number> = {};
   let snapshotThreadSummaries: Record<string, ThreadSummary> | undefined;
   let archivedTaskGeneration = 0;
+  let archivedTitleGeneration = 0;
   const [archivedTasks, setArchivedTasks] = createSignal<TaskView[]>([]);
   const [archivedTasksLoaded, setArchivedTasksLoaded] = createSignal(false);
   const [archivedTasksLoading, setArchivedTasksLoading] = createSignal(false);
   const [archivedTasksError, setArchivedTasksError] = createSignal<string | null>(null);
+  const [archivedTitles, setArchivedTitles] = createSignal<Record<string, string>>({});
   let moreTrigger: HTMLButtonElement | undefined;
   let mainPane: HTMLDivElement | undefined;
   const [headerElement, setHeaderElement] = createSignal<HTMLElement>();
@@ -307,8 +309,10 @@ export default function BoardView(props: BoardViewProps) {
 
   // A Task's name is its Thread preview. Until that preview is readable, the
   // Thread keeps a neutral title instead of exposing the internal Task ID.
+  const mergedTitles = () => ({ ...archivedTitles(), ...titles() });
   function boardTaskTitle(task: TaskView): string {
-    const preview = titles()[task.root_message] ?? titles()[task.thread];
+    const list = mergedTitles();
+    const preview = list[task.root_message] ?? list[task.thread];
     return preview !== undefined && preview.trim() !== "" ? preview : t("boards.task.untitled");
   }
 
@@ -415,13 +419,47 @@ export default function BoardView(props: BoardViewProps) {
     try {
       const answer = await commands.command("task_list", { board: boardId, archived: "only" });
       if (current !== archivedTaskGeneration) return;
-      setArchivedTasks(Array.isArray(answer) ? answer : []);
+      const rows = Array.isArray(answer) ? (answer as TaskView[]) : [];
+      setArchivedTasks(rows);
       setArchivedTasksLoaded(true);
       setArchivedTasksLoading(false);
+      void loadArchivedTitles(rows, boardId, commands);
     } catch (reason) {
       if (current !== archivedTaskGeneration) return;
       setArchivedTasksError(boardCommandError(reason));
       setArchivedTasksLoading(false);
+    }
+  }
+
+  // An archived Task without an explicit title borrows its Thread preview,
+  // which lives only in the archived Thread list. Keep those previews apart
+  // from `titles` so the active list's refreshes never overwrite them.
+  async function loadArchivedTitles(
+    tasks: TaskView[],
+    boardId = props.boardId,
+    commands = props.commands,
+  ): Promise<void> {
+    const current = ++archivedTitleGeneration;
+    if (!tasks.some((task) => !task.title?.trim())) {
+      setArchivedTitles({});
+      return;
+    }
+    try {
+      const answer = await commands.command("group_threads_list", {
+        group: boardId,
+        archived: "only",
+      });
+      if (current !== archivedTitleGeneration || boardId !== props.boardId) return;
+      const next: Record<string, string> = {};
+      for (const summary of (Array.isArray(answer) ? answer : []) as ThreadSummary[]) {
+        if (summary.thread.chat !== boardId) continue;
+        const preview = plainPreview(summary.thread.preview ?? "");
+        if (preview.trim() !== "") next[summary.thread.id] = preview;
+      }
+      setArchivedTitles(next);
+    } catch {
+      if (current !== archivedTitleGeneration || boardId !== props.boardId) return;
+      setArchivedTitles({});
     }
   }
 
@@ -591,14 +629,48 @@ export default function BoardView(props: BoardViewProps) {
       if (focus.task !== null && focus.task !== undefined) {
         setTab("tasks");
         const wanted = focus.task;
+        const boardId = props.boardId;
         const found = rows.find((known) => known.task === wanted || known.thread === wanted);
         // A Task named by a deep link belongs to the Board's own step: the
         // card replaces that step instead of stacking a second one.
-        if (found) presentTask(found, { origin: "deep-link", replaceHistory: true });
+        if (found) {
+          presentTask(found, { origin: "deep-link", replaceHistory: true });
+          return;
+        }
+        void (async () => {
+          const current = () => props.focus?.request === focus.request && props.boardId === boardId;
+          try {
+            const shown = await props.commands.command("task_show", { task: wanted });
+            if (current() && shown.group === boardId) {
+              presentTask(shown, { origin: "deep-link", replaceHistory: true });
+              return;
+            }
+          } catch {
+            // A Thread root id is not a Task id; the archived list resolves it.
+          }
+          if (!current()) return;
+          try {
+            const answer = await props.commands.command("task_list", {
+              board: boardId,
+              archived: "only",
+            });
+            if (!current()) return;
+            const archived = (Array.isArray(answer) ? (answer as TaskView[]) : []).find(
+              (known) =>
+                known.task === wanted || known.thread === wanted || known.root_message === wanted,
+            );
+            if (archived !== undefined) {
+              presentTask(archived, { origin: "deep-link", replaceHistory: true });
+            }
+          } catch {
+            // Leave the Board on the Tasks list rather than pretending it opened.
+          }
+        })();
         return;
       }
       if (focus.message === null || focus.message === undefined) return;
       const message = focus.message;
+      const boardId = props.boardId;
       const direct = rows.find(
         (known) => known.thread === message || known.root_message === message,
       );
@@ -607,26 +679,51 @@ export default function BoardView(props: BoardViewProps) {
         return;
       }
       void (async () => {
+        const current = () => props.focus?.request === focus.request && props.boardId === boardId;
+        let thread: string | null = null;
         try {
           const page = unpackMessagePage(
             await props.commands.command("conversation_read", {
-              conversation: props.boardId,
+              conversation: boardId,
               message,
             }),
           );
-          if (props.focus?.request !== focus.request) return;
+          if (!current()) return;
           const found = page.messages.find((known) => known.id === message);
-          const thread = found?.thread_id ?? found?.id ?? null;
-          if (thread === null) return;
+          thread = found?.thread_id ?? found?.id ?? null;
+        } catch {
+          // The archived list below can still resolve the Message's Thread.
+        }
+        if (!current()) return;
+        if (thread !== null) {
           const task = rows.find(
             (known) => known.thread === thread || known.root_message === thread,
           );
-          if (task === undefined) return;
-          window.setTimeout(() => {
-            if (props.focus?.request === focus.request) {
-              presentTask(task, { origin: "search" });
-            }
-          }, 0);
+          if (task !== undefined) {
+            window.setTimeout(() => {
+              if (current()) presentTask(task, { origin: "search" });
+            }, 0);
+            return;
+          }
+        }
+        try {
+          const answer = await props.commands.command("task_list", {
+            board: boardId,
+            archived: "only",
+          });
+          if (!current()) return;
+          const archived = (Array.isArray(answer) ? (answer as TaskView[]) : []).find(
+            (known) =>
+              known.task === message ||
+              known.thread === message ||
+              known.root_message === message ||
+              (thread !== null && (known.thread === thread || known.root_message === thread)),
+          );
+          if (archived !== undefined) {
+            window.setTimeout(() => {
+              if (current()) presentTask(archived, { origin: "search" });
+            }, 0);
+          }
         } catch {
           // A failed read leaves the Board on the Tasks list rather than
           // pretending the result opened.
@@ -743,10 +840,12 @@ export default function BoardView(props: BoardViewProps) {
         setTab("tasks");
         setTasks([]);
         archivedTaskGeneration += 1;
+        archivedTitleGeneration += 1;
         setArchivedTasks([]);
         setArchivedTasksLoaded(false);
         setArchivedTasksLoading(false);
         setArchivedTasksError(null);
+        setArchivedTitles({});
         setTasksLoading(true);
         setTasksError(null);
         setTitles({});
@@ -1373,6 +1472,7 @@ export default function BoardView(props: BoardViewProps) {
                     }
                   >
                     <BoardTaskLanes
+                      containerKey={props.boardId}
                       tasks={tasks()}
                       archivedTasks={archivedTasks()}
                       archivedTasksLoaded={archivedTasksLoaded()}
@@ -1395,7 +1495,7 @@ export default function BoardView(props: BoardViewProps) {
                       emptyDescription={
                         archived() ? t("boards.readOnly") : t("boards.tasksEmpty.text")
                       }
-                      titles={titles()}
+                      titles={mergedTitles()}
                       bots={props.bots}
                       deletedBots={current().deleted_bots}
                       filter={taskFilter()}
@@ -1599,7 +1699,7 @@ export default function BoardView(props: BoardViewProps) {
                   mode="create"
                   group={shown()}
                   tasks={tasks()}
-                  titles={titles()}
+                  titles={mergedTitles()}
                   bots={props.bots}
                   commands={props.commands}
                   onClose={() => setTaskFormOpen(false)}
@@ -1621,7 +1721,7 @@ export default function BoardView(props: BoardViewProps) {
                   group={shown()}
                   task={editingTask() ?? undefined}
                   tasks={tasks()}
-                  titles={titles()}
+                  titles={mergedTitles()}
                   bots={props.bots}
                   commands={props.commands}
                   onClose={() => setEditingTask(null)}

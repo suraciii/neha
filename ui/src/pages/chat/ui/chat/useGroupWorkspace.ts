@@ -391,9 +391,13 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
         archived: "only",
       });
       if (current !== archivedTaskGeneration) return;
-      setArchivedTasks(Array.isArray(answer) ? answer : []);
+      const loaded = Array.isArray(answer) ? answer : [];
+      setArchivedTasks(loaded);
       setArchivedTasksLoaded(true);
       setArchivedTasksLoading(false);
+      if (loaded.some((task) => !task.title?.trim())) {
+        void loadArchivedThreads(group);
+      }
     } catch (reason) {
       if (current !== archivedTaskGeneration) return;
       setArchivedTasksError(messageFor(reason));

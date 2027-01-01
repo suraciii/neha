@@ -345,8 +345,18 @@ export default function ThreadView(props: ThreadViewProps) {
       botOwner: taskBotOwner(task, view.team.bots() ?? []),
     });
   });
-  const isArchived = () =>
-    localArchived() ?? (summary()?.thread.archived_at != null || boundTask()?.archived_at != null);
+  const knownServerArchived = (): boolean | null => {
+    const currentSummary = summary();
+    const currentTask = boundTask();
+    if (currentSummary === undefined && currentTask === null) return null;
+    return currentSummary?.thread.archived_at != null || currentTask?.archived_at != null;
+  };
+  const isArchived = () => localArchived() ?? knownServerArchived() === true;
+  createEffect(knownServerArchived, (next, previous) => {
+    if (next !== null && previous !== undefined && next !== previous) {
+      setLocalArchived(null);
+    }
+  });
   const canRestoreArchivedThread = () => {
     if (props.group.archived === true) return false;
     const account = view.workspace.account();
@@ -359,9 +369,10 @@ export default function ThreadView(props: ThreadViewProps) {
     if (!thread) return false;
     if (summary()?.status === "working" || summary()?.status === "waiting") return false;
     const account = view.workspace.account();
+    const mayManage = canManageGroup(props.group, account);
+    const mayPost = canPostGroup(props.group, account);
     return (
-      (thread.author.kind === "user" && thread.author.id === account.id) ||
-      canManageGroup(props.group, account)
+      mayManage || (mayPost && thread.author.kind === "user" && thread.author.id === account.id)
     );
   };
   createEffect(
@@ -2215,6 +2226,7 @@ export default function ThreadView(props: ThreadViewProps) {
                         boundTask()?.task === next.task ? startBoundTask() : Promise.resolve()
                       }
                       onChanged={() => {
+                        setLocalArchived(null);
                         setTaskActionError(null);
                         props.onTaskChanged();
                       }}
