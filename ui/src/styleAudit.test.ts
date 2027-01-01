@@ -83,6 +83,7 @@ describe("the static style audit", () => {
     const found = new Set<number>();
     const pictureGrid = new Set<number>();
     const groupThreadRow = new Set<number>();
+    const groupThreadStalled = new Set<number>();
     const quotaBanner = new Set<number>();
     const threadOrigin = new Set<number>();
     const unparsed: string[] = [];
@@ -94,11 +95,13 @@ describe("the static style audit", () => {
           : path.endsWith("pages/chat/ui/chat/ChatHeader.css") ||
               path.endsWith("pages/chat/ui/chat/MessageTimeline.css")
             ? groupThreadRow
-            : path.endsWith("pages/chat/ui/ChatView.css")
-              ? quotaBanner
-              : path.endsWith("pages/chat/ui/ThreadView.css")
-                ? threadOrigin
-                : found;
+            : path.endsWith("pages/chat/ui/GroupThreads.css")
+              ? groupThreadStalled
+              : path.endsWith("pages/chat/ui/ChatView.css")
+                ? quotaBanner
+                : path.endsWith("pages/chat/ui/ThreadView.css")
+                  ? threadOrigin
+                  : found;
         for (const value of scan.values) thresholds.add(value);
         for (const feature of scan.unparsed) {
           unparsed.push(`${path}: @container ${atRule.params} (${feature})`);
@@ -108,6 +111,7 @@ describe("the static style audit", () => {
     expect(unparsed).toEqual([]);
     expect([...pictureGrid]).toEqual([8 * 44]);
     expect([...groupThreadRow].sort((left, right) => left - right)).toEqual([350, 430, 580, 690]);
+    expect([...groupThreadStalled]).toEqual([367]);
     expect([...quotaBanner]).toEqual([350]);
     // The Thread origin bar drops its thumbnail from 48 to 44 at 359px.
     expect([...threadOrigin]).toEqual([359]);
