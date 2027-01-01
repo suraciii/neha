@@ -193,10 +193,10 @@ export function computerUpdateMessage(
 export type ComputerUpdateOutcome =
   "succeeded" | "rolled_back" | "failed" | "handed_off" | "unfinished" | "timeout";
 
-// The Space clears a Desktop update's in-flight state after its reporting
-// budget, but keeps the last Installing progress and a handoff message. The
-// Computer's normal connection state is authoritative again; this is not a
-// successful install or a failed one.
+// A legacy Desktop shell without remote install stops at Installing and hands
+// the update off; the Space settles it as handed off while keeping that last
+// progress and handoff message. The Computer's normal connection state is
+// authoritative again; this is not a successful install or a failed one.
 export function computerUpdateHandedOff(
   computer: Pick<Computer, "update_status" | "update_capability" | "update_progress">,
 ): boolean {

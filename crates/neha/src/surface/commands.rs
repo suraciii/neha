@@ -1087,6 +1087,17 @@ pub enum CommandCall {
         #[ts(optional)]
         locale: Option<String>,
     },
+    /// Suggests the User's likely next message after a Bot reply.
+    ///
+    /// The answer is read-only: it records no Event, never enters a Run's
+    /// context, and returns no suggestion on any timeout, invalid reply, low
+    /// budget, or failed state gate.
+    ChatNextPrompt(ChatNextPrompt),
+    /// Cancels an in-flight `chat_next_prompt` for one Conversation message.
+    ///
+    /// This command is a fast read so it never waits behind the slow probe it
+    /// cancels.
+    ChatNextPromptCancel(ChatNextPromptCancel),
     /// Reads the caller's Primary Bot digest: the count of waiting requests and
     /// recent unread Board Task results, and one short summary when at least two
     /// of them wait.
@@ -1771,4 +1782,38 @@ where
         None => SpaceLimitPatch::Reset,
         Some(value) => SpaceLimitPatch::Set(value),
     })
+}
+
+/// The arguments of `chat_next_prompt`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ChatNextPrompt {
+    /// The Chat or Group to predict in.
+    pub chat: Id,
+    /// The Group Thread to predict in; absent in a Chat or the main stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread: Option<Id>,
+    /// The Bot reply the suggestion follows.
+    pub last_message_id: Id,
+    /// The reader's language tag; absent falls back to the conversation language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub locale: Option<String>,
+}
+
+/// The arguments of `chat_next_prompt_cancel`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ChatNextPromptCancel {
+    /// The Chat or Group the prediction belongs to.
+    pub chat: Id,
+    /// The Group Thread the prediction belongs to; absent for a Chat or the main stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread: Option<Id>,
+    /// The Bot reply the prediction follows.
+    pub last_message_id: Id,
 }

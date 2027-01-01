@@ -8,7 +8,7 @@ const { CLEANUP_TIMEOUT_MS, STATUS, createUpdater } = require("../src/updater");
 const { hidesOnClose } = require("../src/lifecycle");
 const selection = require("../src/selection");
 const createWindows = require("../src/windows");
-const { createTestShell, flush } = require("./support/shell-harness");
+const { createRecordingTray, createTestShell, flush } = require("./support/shell-harness");
 
 function createLifecycleShell(t, options) {
   const main = createTestShell(t, options);
@@ -1156,4 +1156,173 @@ test("the desktop updater skips its backup while the Local Space awaits recovery
   assert.equal(updaterOptions.shouldBackupDatabase(), false);
   main.ctx.localSpaceRecovery = null;
   assert.equal(updaterOptions.shouldBackupDatabase(), true);
+  assert.equal(typeof updaterOptions.isMainWindowVisible, "function");
+  main.ctx.mainWindow = { isDestroyed: () => false, isVisible: () => false };
+  assert.equal(
+    updaterOptions.isMainWindowVisible(),
+    false,
+    "a hidden window restores hidden after a remote restart",
+  );
+  main.ctx.mainWindow = { isDestroyed: () => false, isVisible: () => true };
+  assert.equal(updaterOptions.isMainWindowVisible(), true);
+});
+
+function startupShell(t, options = {}) {
+  let ready;
+  const windows = [];
+  class StartupWindow extends EventEmitter {
+    constructor(windowOptions) {
+      super();
+      this.options = windowOptions;
+      this.hidden = windowOptions.show === false;
+      this.showCalls = 0;
+      this.focusCalls = 0;
+      this.destroyed = false;
+      this.children = [];
+      this.contentView = {
+        addChildView: () => {},
+        removeChildView: () => {},
+      };
+      windows.push(this);
+    }
+    isDestroyed() {
+      return this.destroyed;
+    }
+    isMinimized() {
+      return false;
+    }
+    restore() {}
+    show() {
+      this.showCalls += 1;
+      this.hidden = false;
+    }
+    focus() {
+      this.focusCalls += 1;
+    }
+    hide() {
+      this.hidden = true;
+    }
+    setTitle() {}
+    getContentSize() {
+      return [1200, 800];
+    }
+    setBackgroundColor() {}
+  }
+  const main = createLifecycleShell(t, {
+    platform: options.platform ?? "darwin",
+    BrowserWindow: StartupWindow,
+    Tray: options.Tray,
+    env: options.env,
+    onReady: (callback) => {
+      ready = callback;
+    },
+    lib: {
+      updater: {
+        PENDING_UPDATE_FILE: "desktop-update-pending.json",
+        PENDING_UPDATE_TTL_MS: 5 * 60 * 1000,
+        createDesktopUpdater: () => ({ subscribe() {}, start() {}, stop() {} }),
+      },
+    },
+  });
+  main.ctx.installUiProtocol = () => {};
+  if (!options.realTray) main.ctx.installTray = () => {};
+  main.ctx.installMenu = () => {};
+  main.ctx.registerIpc = () => {};
+  main.ctx.openSavedSpace = async () => {};
+  main.ctx.startSavedComputerControllers = () => {};
+  main.ctx.markDesktopLinkReady = () => {};
+  main.ctx.handleDeepLinkArgv = () => {};
+  main.ctx.syncCompanion = () => {};
+  main.ctx.spaceMonitor = null;
+  return { main, windows, ready: () => ready() };
+}
+
+function writePendingUpdate(main, pending) {
+  const file = path.join(main.home, "desktop-update-pending.json");
+  fs.writeFileSync(file, typeof pending === "string" ? pending : JSON.stringify(pending));
+  return file;
+}
+
+function pendingUpdate(overrides = {}) {
+  return {
+    fromVersion: "0.2.0",
+    toVersion: "0.2.1",
+    restoreHidden: true,
+    source: "remote",
+    ts: Date.now(),
+    ...overrides,
+  };
+}
+
+test("a fresh pending update marker starts hidden in the tray on macOS and Windows", async (t) => {
+  for (const platform of ["darwin", "win32"]) {
+    const { main, windows, ready } = startupShell(t, { platform });
+    const pendingFile = writePendingUpdate(main, pendingUpdate());
+    await ready();
+    assert.equal(windows.length, 1, platform);
+    assert.equal(windows[0].options.show, false, platform);
+    assert.equal(windows[0].showCalls, 0, platform);
+    assert.equal(windows[0].focusCalls, 0, platform);
+    assert.equal(fs.existsSync(pendingFile), false, `${platform} consumes the marker`);
+  }
+});
+
+test("an expired, future, or malformed pending marker starts visible and is consumed", async (t) => {
+  const cases = [
+    ["expired", pendingUpdate({ ts: Date.now() - 5 * 60 * 1000 - 1_000 })],
+    ["future", pendingUpdate({ ts: Date.now() + 60_000 })],
+    ["restoreHidden false", pendingUpdate({ restoreHidden: false })],
+    ["restoreHidden string", pendingUpdate({ restoreHidden: "true" })],
+    ["missing ts", { ...pendingUpdate(), ts: undefined }],
+    ["malformed", "{"],
+    ["array", "[]"],
+  ];
+  for (const [name, pending] of cases) {
+    const { main, windows, ready } = startupShell(t, { platform: "darwin" });
+    const pendingFile = writePendingUpdate(main, pending);
+    await ready();
+    assert.equal(windows.length, 1, name);
+    assert.equal(windows[0].options.show, true, name);
+    assert.equal(windows[0].showCalls, 0, name);
+    assert.equal(windows[0].focusCalls, 0, name);
+    assert.equal(fs.existsSync(pendingFile), false, `${name} consumes the marker`);
+  }
+});
+
+test("screenshot capture and Linux never start hidden after a pending update marker", async (t) => {
+  for (const scenario of [
+    { platform: "darwin", env: { NEHA_DESKTOP_CAPTURE: "/tmp/neha-capture.png" } },
+    { platform: "linux" },
+  ]) {
+    const { main, windows, ready } = startupShell(t, scenario);
+    const pendingFile = writePendingUpdate(main, pendingUpdate());
+    await ready();
+    assert.equal(windows.length, 1);
+    assert.equal(windows[0].options.show, true);
+    assert.equal(windows[0].showCalls, 0);
+    assert.equal(windows[0].focusCalls, 0);
+    assert.equal(fs.existsSync(pendingFile), false);
+  }
+});
+
+test("second-instance and a tray click reveal a window started hidden after a remote update", async (t) => {
+  const recording = createRecordingTray();
+  const { main, windows, ready } = startupShell(t, {
+    platform: "win32",
+    Tray: recording.Tray,
+    realTray: true,
+  });
+  writePendingUpdate(main, pendingUpdate());
+  await ready();
+  assert.equal(windows[0].options.show, false);
+  assert.equal(windows[0].showCalls, 0);
+  assert.equal(recording.trays.length, 1);
+  assert.equal(typeof recording.trays[0].handlers.click, "function");
+  recording.trays[0].handlers.click();
+  assert.equal(windows[0].showCalls, 1);
+  assert.equal(windows[0].focusCalls, 1);
+  assert.equal(typeof main.handlers.get("second-instance"), "function");
+  main.handlers.get("second-instance")({}, []);
+  assert.equal(windows[0].showCalls, 2);
+  assert.equal(windows[0].focusCalls, 2);
 });

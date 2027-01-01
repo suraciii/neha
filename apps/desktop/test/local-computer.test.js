@@ -511,6 +511,11 @@ test("parses the daemon's control events from its stdout pipe", () => {
     assert.equal(desktopControlStatus(parse("update_required", { reason })), status);
   }
   assert.equal(desktopControlStatus(parse("update_available")), "Update available");
+  assert.deepEqual(parse("desktop_update_ack", { request_id: "update-1" }), {
+    type: "desktop_update_ack",
+    request_id: "update-1",
+  });
+  assert.equal(desktopControlStatus(parse("desktop_update_ack", { request_id: "update-1" })), null);
 
   // The stderr tracing records the shell used to scrape are not control
   // events; the parser accepts only the stdout protocol.
@@ -553,6 +558,10 @@ test("parses the daemon's control events from its stdout pipe", () => {
     line("connect_failed", { reason: "" }),
     line("update_required"),
     line("update_required", { reason: "" }),
+    line("desktop_update_ack"),
+    line("desktop_update_ack", { request_id: "" }),
+    line("desktop_update_ack", { request_id: 7 }),
+    line("desktop_update_ack", { request_id: null }),
   ]) {
     assert.equal(parseDesktopControlEvent(bad), null, bad);
   }
@@ -585,6 +594,7 @@ test("parses every shared golden control event the daemon writes", () => {
           expected_sha256: "ab".repeat(32),
           space_url: "https://space.example.com",
           desktop_feed_ticket: "ticket-1",
+          auto_install: false,
         },
       },
       {
@@ -596,8 +606,22 @@ test("parses every shared golden control event the daemon writes", () => {
           expected_sha256: null,
           space_url: null,
           desktop_feed_ticket: null,
+          auto_install: false,
         },
       },
+      {
+        type: "desktop_update",
+        request: {
+          request_id: "update-auto",
+          target_version: "2027.1.1",
+          manifest_path: "/api/computer/update/manifest",
+          expected_sha256: "ab".repeat(32),
+          space_url: "https://space.example.com",
+          desktop_feed_ticket: "ticket-1",
+          auto_install: true,
+        },
+      },
+      { type: "desktop_update_ack", request_id: "update-auto" },
     ],
   );
   // Pin the wire field set too: a field either side renames, adds, or drops
@@ -614,6 +638,7 @@ test("parses every shared golden control event the daemon writes", () => {
     "target_build_id",
     "target_version",
   ];
+  const desktopUpdateAutoKeys = [...desktopUpdateKeys, "auto_install"].sort();
   assert.deepEqual(
     lines.map((line) => Object.keys(JSON.parse(line)).sort()),
     [
@@ -632,6 +657,8 @@ test("parses every shared golden control event the daemon writes", () => {
       ["event"],
       desktopUpdateKeys,
       desktopUpdateKeys,
+      desktopUpdateAutoKeys,
+      ["event", "request_id"],
     ],
   );
   const statuses = lines.map((line) => {
@@ -652,6 +679,8 @@ test("parses every shared golden control event the daemon writes", () => {
     "Space needs update",
     "Needs update",
     "Update available",
+    null,
+    null,
     null,
     null,
   ]);
@@ -1287,8 +1316,47 @@ test("a daemon's Desktop update event is recognized field by field and nothing e
       expected_sha256: "ab".repeat(32),
       space_url: "https://space.example",
       desktop_feed_ticket: "ticket-1",
+      auto_install: false,
     },
   });
+
+  assert.deepEqual(
+    parseDesktopControlEvent(
+      event({
+        request_id: "update-auto",
+        target_version: "2027.1.1",
+        manifest_path: "/api/computer/update/manifest",
+        expected_sha256: "ab".repeat(32),
+        space_url: "https://space.example",
+        desktop_feed_ticket: "ticket-1",
+        auto_install: true,
+      }),
+    ),
+    {
+      type: "desktop_update",
+      request: {
+        request_id: "update-auto",
+        target_version: "2027.1.1",
+        manifest_path: "/api/computer/update/manifest",
+        expected_sha256: "ab".repeat(32),
+        space_url: "https://space.example",
+        desktop_feed_ticket: "ticket-1",
+        auto_install: true,
+      },
+    },
+  );
+  assert.equal(
+    parseDesktopControlEvent(
+      event({
+        request_id: "u",
+        target_version: "1",
+        manifest_path: "/m",
+        auto_install: "true",
+      }),
+    )?.request.auto_install,
+    false,
+    "auto_install is true only for the boolean true",
+  );
 
   // Without a ticket, digest, or Space origin the request still reaches the
   // shell, which applies its own fallback and refusal rules.
@@ -1303,9 +1371,23 @@ test("a daemon's Desktop update event is recognized field by field and nothing e
         expected_sha256: null,
         space_url: null,
         desktop_feed_ticket: null,
+        auto_install: false,
       },
     },
   );
+
+  assert.deepEqual(
+    parseDesktopControlEvent(JSON.stringify({ event: "desktop_update_ack", request_id: "u-1" })),
+    { type: "desktop_update_ack", request_id: "u-1" },
+  );
+  for (const line of [
+    JSON.stringify({ event: "desktop_update_ack" }),
+    JSON.stringify({ event: "desktop_update_ack", request_id: "" }),
+    JSON.stringify({ event: "desktop_update_ack", request_id: 7 }),
+    JSON.stringify({ event: "desktop_update_ack", request_id: null }),
+  ]) {
+    assert.equal(parseDesktopControlEvent(line), null, line);
+  }
 
   // An event without the request's identity, or the old stderr record shape,
   // is not an update request.

@@ -1719,6 +1719,24 @@ owner: string,
 bot: string, };
 
 /**
+ * Whether a cancellation reached an in-flight next-prompt request.
+ */
+export type ChatNextPromptCancelResult = {
+/**
+ * Whether a flight existed and was cancelled.
+ */
+cancelled: boolean, };
+
+/**
+ * The suggested next message after one Bot reply.
+ */
+export type ChatNextPromptResult = {
+/**
+ * The suggested next message; absent when no suggestion is shown.
+ */
+message?: string, };
+
+/**
  * The Chat a `chat_open` returned.
  */
 export type ChatOpenResult = {
@@ -6043,6 +6061,8 @@ export type CommandResultMap = {
   attention_list: AttentionListResult;
   summon_dismiss: SummonDismissResult;
   chat_suggestions: ChatSuggestionsResult;
+  chat_next_prompt: ChatNextPromptResult;
+  chat_next_prompt_cancel: ChatNextPromptCancelResult;
   digest_snapshot: DigestSnapshotResult;
   digest_ack: DigestAckResult;
   approval_list: Array<ApprovalCard>;

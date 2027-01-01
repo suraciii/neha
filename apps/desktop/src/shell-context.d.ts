@@ -262,7 +262,7 @@ export interface ShellContext {
     kind?: string,
     knownRoot?: string | null,
   ) => WebContentsView;
-  createWindow: () => void;
+  createWindow: (options?: { show?: boolean }) => void;
   evictBeyondCap: () => void;
   goBack: () => boolean;
   goForward: () => boolean;
@@ -634,6 +634,8 @@ export interface ShellContext {
     spaceRunning: boolean;
     computerRunning: boolean;
     remoteSession: boolean;
+    activeActions: boolean;
+    voiceCallActive: boolean;
   };
 
   // --- IPC and custom protocols (ipc.js) ----------------------------------
@@ -649,10 +651,22 @@ export interface ShellContext {
   workspaceMountProblem: (workspace: unknown) => string | null;
 
   // --- Desktop companion (companion.js) ------------------------------------
+  activeVoiceCallState?: () => {
+    active: boolean;
+    spaceKey: string | null;
+    spaceLabel: string;
+    botId: string | null;
+    botName: string | null;
+    phase: string;
+    muted: boolean;
+  };
   broadcastCompanionPreferences?: (payload: unknown) => void;
   broadcastCompanionSettings?: () => void;
   broadcastCompanionState?: () => void;
   closeCompanionBar?: () => void;
+  companion?: {
+    activeVoiceCallState?: () => { active: boolean };
+  };
   companionSettingsView?: () => {
     supported: boolean;
     enabled: boolean;
@@ -746,6 +760,7 @@ export interface ShellLib {
   parseDesktopControlEvent: typeof import("./local-computer").parseDesktopControlEvent;
   desktopControlStatus: typeof import("./local-computer").desktopControlStatus;
   redactLocalComputerLogLine: typeof import("./local-computer").redactLocalComputerLogLine;
+  sendDesktopUpdateProgress: typeof import("./local-computer").sendDesktopUpdateProgress;
   CREDENTIAL_REJECTED: typeof import("./local-computer").CREDENTIAL_REJECTED;
   machineName: typeof import("./local-computer").machineName;
   detectedMachineName: typeof import("./local-computer").detectedMachineName;

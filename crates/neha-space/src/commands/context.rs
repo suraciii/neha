@@ -31,6 +31,7 @@ use crate::commands::bot_ports::{ReviewSource, SpaceProcessManagers};
 use crate::commands::bot_temp_chat_link::TempChatGuard;
 use crate::commands::file_quota::FileQuota;
 use crate::commands::mcp_discovery::McpToolsCache;
+use crate::commands::next_prompt::NextPromptCache;
 use crate::commands::plane::{CommandPlane, member_active};
 use crate::commands::suggestions::SuggestionCache;
 use crate::compute_meter::ComputeMeter;
@@ -238,6 +239,8 @@ pub(crate) struct LlmAssist<'a> {
     pub suggestions: &'a SuggestionCache,
     /// The command layer's in-memory cache of validated digest summaries.
     pub digests: &'a DigestCache,
+    /// The command layer's in-memory cache of validated next-message suggestions.
+    pub next_prompt: &'a NextPromptCache,
 }
 
 /// A command-plane lock a handler holds across its check and its write.
@@ -428,6 +431,7 @@ impl<'a> CommandContext<'a> {
                 assist: &plane.assist,
                 suggestions: &plane.suggestions,
                 digests: &plane.digests,
+                next_prompt: &plane.next_prompt,
             },
             reservations: &plane.quota_reservations,
             unsynced_deployment: &plane.unsynced_deployment,
@@ -781,6 +785,13 @@ impl<'a> CommandContextBuilder<'a> {
     #[cfg(test)]
     pub(crate) fn local_hosted(mut self, local_hosted: Option<&'a LocalSandboxRoot>) -> Self {
         self.context.computers.local_hosted = local_hosted;
+        self
+    }
+
+    /// The Space's Computer update distributor, when a test installs one.
+    #[cfg(test)]
+    pub(crate) fn updates(mut self, updates: Option<&'a Arc<ComputerUpdates>>) -> Self {
+        self.context.computers.updates = updates;
         self
     }
 
