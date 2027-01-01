@@ -7231,29 +7231,20 @@ mod restart_recovery_tests {
     #[tokio::test]
     async fn bot_handoff_source_pauses_at_tier3() {
         let (fixture, group) = Fixture::new("hosted", true).await;
-        let (group, thread_root) = group.expect("a shared group");
-        let source_bot = Id::new();
-        let handoff_command = Id::new();
+        let (group, _thread_root) = group.expect("a shared group");
+        // A Bot-to-Bot handoff queues a User-origin Run anchored to a Message
+        // the source Bot wrote; that Message does not attend the target Run.
         let handoff_message = Id::new();
-        let run = Id::new();
         append(
             &fixture.space,
             vec![
                 EventDraft::new(
                     EventKind::MessageAdded,
-                    Author::Bot(source_bot),
+                    Author::Bot(fixture.bot),
                     json!({
                         "message": handoff_message,
                         "chat": group,
                         "text": "please take over",
-                        "runs": [run],
-                        "mentions": [fixture.bot],
-                        "handoff": {
-                            "root": thread_root,
-                            "hop": 1,
-                            "path": [source_bot, fixture.bot],
-                            "command": handoff_command,
-                        },
                     }),
                 )
                 .acting(fixture.owner),
@@ -7261,39 +7252,9 @@ mod restart_recovery_tests {
             fixture.now,
         )
         .await;
-        append(
-            &fixture.space,
-            vec![
-                EventDraft::new(
-                    EventKind::RunQueued,
-                    Author::Bot(fixture.bot),
-                    json!({
-                        "run": run,
-                        "chat": group,
-                        "bot": fixture.bot,
-                        "command": handoff_command,
-                        "message": handoff_message,
-                        "origin": "user",
-                        "allow_silent": true,
-                    }),
-                )
-                .acting(fixture.owner),
-                EventDraft::new(
-                    EventKind::RunStarted,
-                    Author::Bot(fixture.bot),
-                    json!({
-                        "run": run,
-                        "chat": group,
-                        "bot": fixture.bot,
-                        "command": handoff_command,
-                        "message": handoff_message,
-                    }),
-                )
-                .acting(fixture.owner),
-            ],
-            fixture.now,
-        )
-        .await;
+        let run = fixture
+            .seed_run(group, handoff_message, RunOrigin::User, None, fixture.now)
+            .await;
         let action = Id::new();
         fixture
             .seed_step(
