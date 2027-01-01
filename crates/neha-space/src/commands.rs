@@ -187,6 +187,7 @@ pub(crate) mod skill_save;
 pub(crate) mod space_info;
 pub(crate) mod subagents;
 pub(crate) mod suggestions;
+pub(crate) mod task_status;
 mod vault;
 pub(crate) mod voice_dialog;
 mod web_search;
@@ -567,6 +568,7 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::EntityResolve(_)
         | CommandCall::TaskList { .. }
         | CommandCall::TaskShow { .. }
+        | CommandCall::TaskStatusRefresh { .. }
         | CommandCall::BoardLibrary { .. }
         | CommandCall::BoardList { .. }
         | CommandCall::BoardShow { .. }
@@ -1772,6 +1774,7 @@ mod prompt_tests {
         use neha_record::state::{ChatStatus, MessageView, State};
 
         let message = |chat: Id, author: Author, at: Timestamp, seq: Seq, text: &str| MessageView {
+            task_status: None,
             id: Id::new(),
             chat,
             author,
@@ -1883,6 +1886,7 @@ mod prompt_tests {
         use neha_record::state::{ChatStatus, ColdAccess as _, MessageView, ReplayState};
 
         let message = |chat: Id, author: Author, at: Timestamp, seq: Seq, text: &str| MessageView {
+            task_status: None,
             id: Id::new(),
             chat,
             author,
@@ -1978,6 +1982,7 @@ mod prompt_tests {
         let root = Id::new();
         let other = Id::new();
         let message = |id: Id, text: &str, thread: Id, seq: i64| neha_record::state::MessageView {
+            task_status: None,
             id,
             chat: group,
             author: Author::User(acting),

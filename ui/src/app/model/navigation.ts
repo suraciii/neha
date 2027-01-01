@@ -4,11 +4,11 @@
 // primary replacement, management error, creation eligibility, Plugins).
 import { createSignal } from "solid-js";
 import type { BotPanelEntry, BotPanelIntent, ChatState, createChatRuntime } from "@/pages/chat";
-import { canCreateBotWith, personalBotModel } from "@/pages/chat";
+import { canCreateBotWith, personalBotModel, requestGroupView } from "@/pages/chat";
 import { requestPluginAddUrl, requestPluginFocus } from "@/pages/library";
 import type { SettingsState } from "@/pages/settings";
 import { requestComputerAdd, requestComputerDetail } from "@/pages/settings";
-import type { BoardView, Bot, DeploymentConfig, TaskView } from "@/shared/api";
+import type { AttentionEntry, BoardView, Bot, DeploymentConfig, TaskView } from "@/shared/api";
 import { type Commands, computerOffersScreen, consoleUrl } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
@@ -286,6 +286,7 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
       focus?: string | null;
       message?: string | null;
       origin?: HistoryNavOrigin;
+      waitFocus?: { id: string; kind: AttentionEntry["kind"] };
     } = {},
   ) {
     const group = chatState.groups.find((known) => known.id === groupId);
@@ -306,6 +307,7 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
           overlayHistoryMode: "replace",
         });
       }
+      if (options.waitFocus) route.openGroupThread(group.id, thread, options.waitFocus);
       return;
     }
     const origin = options.origin ?? currentOrigin();
@@ -337,10 +339,25 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     );
     // A ChatView already mounted on this Group keeps its overlay effect; ask
     // it to open the new Thread. A freshly mounted Group restores the Thread
-    // from the atomic history entry above, so it needs no late request that
-    // could outlive a Back or an Up to the Group.
-    if (sameGroup) route.openGroupThread(group.id, thread);
+    // from the atomic history entry above; a wait-focus request is delivered
+    // once the selected Group is still current.
+    const token = options.waitFocus ? beginNavigation() : 0;
+    const chrome = options.waitFocus ? navigationChrome() : "";
+    if (sameGroup) route.openGroupThread(group.id, thread, options.waitFocus);
     await selected;
+    if (!options.waitFocus || sameGroup) return;
+    if (
+      appDisposed ||
+      token !== navigationGeneration ||
+      chrome !== navigationChrome() ||
+      shellState.account === null ||
+      shellState.workspace !== "ready" ||
+      route.view() !== "chats" ||
+      chatState.activeGroup?.id !== group.id
+    ) {
+      return;
+    }
+    route.openGroupThread(group.id, thread, options.waitFocus);
   }
 
   // Opens a Board named by an action Card or an invite landing. A Board the
@@ -604,7 +621,11 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
   // card once the Task's Thread is known. The Board read shows at once; a
   // moved reader or a failed Task read stays on the Board instead of opening a
   // card over another surface.
-  function openBoardTaskFromChat(board: string, task: string) {
+  function openBoardTaskFromChat(
+    board: string,
+    task: string,
+    waitFocus?: { id: string; kind: "approval" | "credential" | "question" | "control" },
+  ) {
     route.openBoard(board, { jump: true });
     const token = beginNavigation();
     const revision = route.navigationRevision();
@@ -623,7 +644,7 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
         if (route.screen().view !== "board" || route.board() !== board) return;
         openTaskCard(
           { container: board, kind: "board", task, thread: shown.thread },
-          { origin: "board" },
+          { origin: "board", ...(waitFocus ? { waitFocus } : {}) },
           shown,
           allBoards().find((known) => known.board === board) ?? null,
         );
@@ -635,14 +656,27 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
 
   // Opens a 1:1 `task_ref` Card's Thread directly in its Group, or its
   // standalone Board Task when the container is a Board.
-  async function openTaskRef(reference: TaskRefCardReference): Promise<string | null> {
+  async function openTaskRef(
+    reference: TaskRefCardReference,
+    waitFocus?: { id: string; kind: "approval" | "credential" | "question" | "control" },
+  ): Promise<string | null> {
+    const focused = waitFocus
+      ? {
+          id: waitFocus.id,
+          kind: (waitFocus.kind === "control"
+            ? "control_request"
+            : waitFocus.kind) as AttentionEntry["kind"],
+        }
+      : undefined;
     if (chatState.groups.some((known) => known.id === reference.group)) {
-      await openGroupThreadTarget(reference.group, reference.thread);
+      await openGroupThreadTarget(reference.group, reference.thread, {
+        waitFocus: focused,
+      });
       return null;
     }
     if (allBoards().some((known) => known.board === reference.group)) {
       beginNavigation();
-      openBoardTaskFromChat(reference.group, reference.task);
+      openBoardTaskFromChat(reference.group, reference.task, waitFocus);
       return null;
     }
     const token = beginNavigation();
@@ -669,14 +703,39 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
       if (!chatState.groups.some((known) => known.id === reference.group)) {
         return t("action.targetUnavailable");
       }
-      await openGroupThreadTarget(reference.group, reference.thread);
+      await openGroupThreadTarget(reference.group, reference.thread, {
+        waitFocus: focused,
+      });
       return null;
     }
     const boardErr = await openBoardTarget(reference.group);
     if (boardErr !== null) return boardErr;
     if (route.board() === reference.group) {
-      openBoardTaskFromChat(reference.group, reference.task);
+      openBoardTaskFromChat(reference.group, reference.task, waitFocus);
     }
+    return null;
+  }
+
+  // Opens one Group's Board tab from a Task Status Card footer.
+  async function openGroupBoard(groupId: string): Promise<string | null> {
+    const group = chatState.groups.find((known) => known.id === groupId);
+    if (!group) return t("action.targetUnavailable");
+    const next: Screen = {
+      chat: group.id,
+      view: "chats",
+      settings: false,
+      search: false,
+      section: null,
+      bot: null,
+      board: null,
+    };
+    route.navigateJump(next, { origin: currentOrigin() });
+    route.setView("chats");
+    requestGroupView(group.id, "board");
+    await chatRuntime.selectGroup(group, null, null, {
+      recordHistory: false,
+      overlayHistoryMode: "replace",
+    });
     return null;
   }
 
@@ -733,6 +792,7 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     openCreatedBot,
     openBoardTaskFromChat,
     openTaskRef,
+    openGroupBoard,
     openBoardRequest,
   };
 }

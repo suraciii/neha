@@ -37,6 +37,11 @@ export interface TaskOpenOptions {
   // the list can restore its focus where that card now lives.
   onClosed?: (taskId: string) => void;
   initialTitle?: string;
+  // A pending native wait card to focus after the Task dialog mounts.
+  waitFocus?: {
+    id: string;
+    kind: "approval" | "credential" | "question" | "control";
+  };
 }
 
 export function taskTargetFor(task: TaskView, boards: readonly BoardView[]): TaskTarget {

@@ -407,6 +407,7 @@ impl ColdStore {
             .map(|message| {
                 let at_boundary = boundary.is_some_and(|view| view.up_to_seq == message.seq);
                 MessageView {
+                    task_status: None,
                     compacted: Some(at_boundary),
                     compacted_summary: boundary
                         .filter(|_| at_boundary)

@@ -1,8 +1,8 @@
 //! The trait adapters that hand a Run to this runtime and the Handoff tool.
 
 use super::redaction::{
-    ViewCardScrubContext, scrub_view_card_for_run, scrub_widget_for_run,
-    verify_deferred_wake_reason_for_run,
+    ViewCardScrubContext, scrub_task_status_card_for_run, scrub_view_card_for_run,
+    scrub_widget_for_run, verify_deferred_wake_reason_for_run,
 };
 use super::*;
 
@@ -726,9 +726,9 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                     )
                                     .await
                                 }
-                                neha_loop::tools::TaskCall::Plan { call, tasks } => {
+                                neha_loop::tools::TaskCall::Plan { call, title, tasks } => {
                                     crate::commands::plan_from_bot(
-                                        write, run, log.chat, &call, tasks,
+                                        write, run, log.chat, &call, action, title, tasks,
                                     )
                                     .await
                                 }
@@ -905,6 +905,19 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         ));
                     };
                     Ok(Box::pin(self.present_view_card(plane, log, action, arguments)).await)
+                }
+                SpaceCall::PresentTaskStatus(arguments) => {
+                    let Some(log) = self.log.as_ref() else {
+                        return Ok(ActionResult::failed(
+                            "the Space presentation run is gone".to_owned(),
+                        ));
+                    };
+                    let Some(plane) = &self.plane else {
+                        return Ok(ActionResult::failed(
+                            "the Space presentation command plane is gone".to_owned(),
+                        ));
+                    };
+                    Ok(Box::pin(self.present_task_status(plane, log, action, arguments)).await)
                 }
                 SpaceCall::PresentWidget(arguments) => {
                     let Some(log) = self.log.as_ref() else {
@@ -1393,6 +1406,678 @@ impl RedactingRuntime<'_> {
         ActionResult::succeeded(ToolOutput::full(
             r#"{"presented":true,"note":"The Card is now on screen. Do not repeat its details in your text reply; add at most one short line of context or follow-up, or end your turn."}"#,
         ))
+    }
+
+    /// Stages one validated, secret-scrubbed Task Status Card for this Run.
+    ///
+    /// Enforces the v5 red lines (no Subagent, no self-ref, no read-only card
+    /// while a native wait is pending, no detail outside a bound Task Thread,
+    /// no single simple item, state-dependent failure/next-step rules) and
+    /// caps each Run at two Cards and at most one `detail` Card.
+    async fn present_task_status(
+        &self,
+        plane: &CommandPlane,
+        log: &RunLog<'_>,
+        action: Id,
+        call: neha_loop::tools::PresentTaskStatusCall,
+    ) -> ActionResult {
+        const MAX_TASK_STATUS_CARDS_PER_RUN: usize = 2;
+        let (run_seq, run_thread, run_automation) = {
+            let Ok(state) = plane.state.read() else {
+                return ActionResult::failed("the Space state is locked".to_owned());
+            };
+            let Some(run) = state.runs.get(&log.run) else {
+                return ActionResult::failed("the run is gone".to_owned());
+            };
+            if run.subagent.is_some() {
+                return ActionResult::failed(
+                    "a Subagent cannot present a Task Status Card".to_owned(),
+                );
+            }
+            if run.bot != log.bot || run.acting != log.acting {
+                return ActionResult::failed(
+                    "this Run cannot present a Task Status Card for another Bot or User".to_owned(),
+                );
+            }
+            let thread = state
+                .is_threaded_container(log.chat)
+                .then(|| state.run_thread(run));
+            (run.seq, thread, state.automation_of(run))
+        };
+        let kind = call.card_kind();
+        let is_detail = matches!(call, neha_loop::tools::PresentTaskStatusCall::Detail { .. });
+        let recorded_total = {
+            let Ok(state) = plane.state.read() else {
+                return ActionResult::failed("the Space state is locked".to_owned());
+            };
+            state
+                .runs
+                .get(&log.run)
+                .map(|run| {
+                    run.actions
+                        .iter()
+                        .filter(|action| {
+                            action.tool == neha_loop::tools::PRESENT_TASK_STATUS
+                                && action.status == neha::record::ActionStatus::Succeeded
+                        })
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+        let recorded_detail = if is_detail {
+            match recorded_cards_of_kind(
+                plane,
+                log.chat,
+                run_thread,
+                log.run,
+                run_seq,
+                neha::record::TASK_DETAIL_CARD_KIND,
+            )
+            .await
+            {
+                Ok(count) => count,
+                Err(error) => return ActionResult::failed(error),
+            }
+        } else {
+            0
+        };
+        let (staged_total, staged_detail) = {
+            let Ok(cards) = log.cards.lock() else {
+                return ActionResult::failed("card lock".to_owned());
+            };
+            let mut total = 0usize;
+            let mut detail = 0usize;
+            for entry in cards.values().flatten() {
+                if entry.kind != neha::record::EventKind::MessageAdded {
+                    continue;
+                }
+                let Some(card_kind) = entry
+                    .data
+                    .get("card")
+                    .and_then(|card| card.get("kind"))
+                    .and_then(Value::as_str)
+                else {
+                    continue;
+                };
+                if matches!(
+                    card_kind,
+                    neha::record::TASK_CARD_KIND
+                        | neha::record::TASK_LIST_CARD_KIND
+                        | neha::record::TASK_DETAIL_CARD_KIND
+                ) {
+                    total += 1;
+                    if card_kind == neha::record::TASK_DETAIL_CARD_KIND {
+                        detail += 1;
+                    }
+                }
+            }
+            (total, detail)
+        };
+        if recorded_total.saturating_add(staged_total) >= MAX_TASK_STATUS_CARDS_PER_RUN {
+            return ActionResult::failed(
+                "at most two Task Status Cards may be presented in one Run".to_owned(),
+            );
+        }
+        if is_detail && recorded_detail.saturating_add(staged_detail) >= 1 {
+            return ActionResult::failed(
+                "at most one Task Status Card detail may be presented in one Run".to_owned(),
+            );
+        }
+
+        let input = match call {
+            neha_loop::tools::PresentTaskStatusCall::Ref { task: task_id } => {
+                let target = match plane.store.reader().task_by_id(task_id).await {
+                    Ok(Some(task)) => task,
+                    Ok(None) => {
+                        return ActionResult::failed("no such readable Task".to_owned());
+                    }
+                    Err(_) => {
+                        return ActionResult::failed("the record could not be read".to_owned());
+                    }
+                };
+                {
+                    let Ok(state) = plane.state.read() else {
+                        return ActionResult::failed("the Space state is locked".to_owned());
+                    };
+                    let Some(run) = state.runs.get(&log.run) else {
+                        return ActionResult::failed("the run is gone".to_owned());
+                    };
+                    if neha_record::state::resolve_readable_target_container(
+                        &state,
+                        run,
+                        Some(target.group),
+                        false,
+                    )
+                    .is_err()
+                    {
+                        return ActionResult::failed("no such readable Task".to_owned());
+                    }
+                    if state.is_threaded_container(log.chat)
+                        && state.run_thread(run) == target.thread
+                    {
+                        return ActionResult::failed(
+                            "you are already in this Task's Thread; reply in text or use mode=detail for multi-item status"
+                                .to_owned(),
+                        );
+                    }
+                }
+                match crate::commands::task_status::thread_activity(
+                    &plane.store,
+                    &plane.state,
+                    target.group,
+                    target.thread,
+                )
+                .await
+                {
+                    Ok(neha::surface::LiveActivity::Waiting) => {
+                        return ActionResult::failed(
+                            "this Task is waiting on an active interactive wait card; do not send a read-only ref card for a pending wait"
+                                .to_owned(),
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        return ActionResult::failed("the record could not be read".to_owned());
+                    }
+                }
+                let preview = if target
+                    .title
+                    .as_deref()
+                    .is_some_and(|title| !title.trim().is_empty())
+                {
+                    String::new()
+                } else {
+                    match plane.store.reader().threads_by_ids(&[target.thread]).await {
+                        Ok(snapshots) => snapshots
+                            .into_iter()
+                            .find(|snapshot| snapshot.thread.chat == target.group)
+                            .map(|snapshot| {
+                                neha::entity_ref::sanitize_display_text(
+                                    &snapshot.thread.preview,
+                                    120,
+                                )
+                            })
+                            .unwrap_or_default(),
+                        Err(_) => String::new(),
+                    }
+                };
+                let title = neha::record::fallback_task_card_title(
+                    target
+                        .title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|title| !title.is_empty()),
+                    &preview,
+                );
+                let reference = neha::record::TaskCardReference {
+                    task: target.task,
+                    group: target.group,
+                    thread: target.thread,
+                    title,
+                    state: target.state,
+                };
+                match serde_json::to_value(reference) {
+                    Ok(value) => value,
+                    Err(error) => return ActionResult::failed(error.to_string()),
+                }
+            }
+            neha_loop::tools::PresentTaskStatusCall::List {
+                title,
+                items,
+                preserve_order,
+                total_count,
+            } => {
+                let mut task_ids: Vec<Id> = Vec::new();
+                let mut thread_pairs: Vec<(Id, Id)> = Vec::new();
+                for item in &items {
+                    if let Some(task) = item.task
+                        && !task_ids.contains(&task)
+                    {
+                        task_ids.push(task);
+                    }
+                    if let Some(thread) = item.thread
+                        && let Some(group) = item.group
+                        && !thread_pairs.contains(&(group, thread))
+                    {
+                        thread_pairs.push((group, thread));
+                    }
+                }
+                let tasks_map = match plane.store.reader().tasks_by_ids(&task_ids).await {
+                    Ok(tasks) => tasks,
+                    Err(_) => {
+                        return ActionResult::failed("the record could not be read".to_owned());
+                    }
+                };
+                let bound_tasks: HashMap<(Id, Id), neha_record::state::TaskView> =
+                    match plane.store.reader().tasks_for_threads(&thread_pairs).await {
+                        Ok(tasks) => tasks
+                            .into_iter()
+                            .map(|task| ((task.group, task.thread), task))
+                            .collect(),
+                        Err(_) => {
+                            return ActionResult::failed("the record could not be read".to_owned());
+                        }
+                    };
+                let mut thread_ids: Vec<Id> = Vec::new();
+                for task in tasks_map.values() {
+                    if !thread_ids.contains(&task.thread) {
+                        thread_ids.push(task.thread);
+                    }
+                }
+                for task in bound_tasks.values() {
+                    if !thread_ids.contains(&task.thread) {
+                        thread_ids.push(task.thread);
+                    }
+                }
+                for (_, thread) in &thread_pairs {
+                    if !thread_ids.contains(thread) {
+                        thread_ids.push(*thread);
+                    }
+                }
+                let thread_map: HashMap<Id, neha_record::store::read::ThreadSnapshot> =
+                    match plane.store.reader().threads_by_ids(&thread_ids).await {
+                        Ok(snapshots) => snapshots
+                            .into_iter()
+                            .map(|snapshot| (snapshot.thread.id, snapshot))
+                            .collect(),
+                        Err(_) => {
+                            return ActionResult::failed("the record could not be read".to_owned());
+                        }
+                    };
+                let built = {
+                    let Ok(state) = plane.state.read() else {
+                        return ActionResult::failed("the Space state is locked".to_owned());
+                    };
+                    let Some(run) = state.runs.get(&log.run) else {
+                        return ActionResult::failed("the run is gone".to_owned());
+                    };
+                    let mut built = Vec::with_capacity(items.len());
+                    for item in items {
+                        if let Some(task_id) = item.task {
+                            let Some(task) = tasks_map.get(&task_id) else {
+                                return ActionResult::failed(
+                                    "a listed Task does not exist or is not readable".to_owned(),
+                                );
+                            };
+                            if neha_record::state::resolve_readable_target_container(
+                                &state,
+                                run,
+                                Some(task.group),
+                                false,
+                            )
+                            .is_err()
+                            {
+                                return ActionResult::failed(
+                                    "a listed Task does not exist or is not readable".to_owned(),
+                                );
+                            }
+                            if let Some(group) = item.group
+                                && group != task.group
+                            {
+                                return ActionResult::failed(
+                                    "a listed Task belongs to a different Group".to_owned(),
+                                );
+                            }
+                            let preview = thread_map
+                                .get(&task.thread)
+                                .filter(|snapshot| snapshot.thread.chat == task.group)
+                                .map(|snapshot| {
+                                    neha::entity_ref::sanitize_display_text(
+                                        &snapshot.thread.preview,
+                                        120,
+                                    )
+                                })
+                                .unwrap_or_default();
+                            let item_title = neha::record::fallback_task_card_title(
+                                task.title
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|title| !title.is_empty()),
+                                &preview,
+                            );
+                            built.push(neha::record::TaskListCardItem {
+                                kind: neha::record::TaskListCardItemKind::Task,
+                                task: Some(task.task),
+                                group: task.group,
+                                thread: task.thread,
+                                title: item_title,
+                                state: Some(task.state),
+                                note: item.note.clone(),
+                                note_state: item.note.as_ref().map(|_| task.state),
+                            });
+                        } else if let Some(thread) = item.thread {
+                            let Some(group) = item.group else {
+                                return ActionResult::failed(
+                                    "a listed Thread needs its Group".to_owned(),
+                                );
+                            };
+                            if neha_record::state::resolve_readable_target_container(
+                                &state,
+                                run,
+                                Some(group),
+                                false,
+                            )
+                            .is_err()
+                            {
+                                return ActionResult::failed(
+                                    "a listed Thread does not exist or is not readable".to_owned(),
+                                );
+                            }
+                            let Some(snapshot) = thread_map
+                                .get(&thread)
+                                .filter(|snapshot| snapshot.thread.chat == group)
+                            else {
+                                return ActionResult::failed(
+                                    "a listed Thread does not exist or is not readable".to_owned(),
+                                );
+                            };
+                            if let Some(task) = bound_tasks.get(&(group, thread)) {
+                                let preview = neha::entity_ref::sanitize_display_text(
+                                    &snapshot.thread.preview,
+                                    120,
+                                );
+                                let item_title = neha::record::fallback_task_card_title(
+                                    task.title
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|title| !title.is_empty()),
+                                    &preview,
+                                );
+                                built.push(neha::record::TaskListCardItem {
+                                    kind: neha::record::TaskListCardItemKind::Task,
+                                    task: Some(task.task),
+                                    group,
+                                    thread,
+                                    title: item_title,
+                                    state: Some(task.state),
+                                    note: item.note.clone(),
+                                    note_state: item.note.as_ref().map(|_| task.state),
+                                });
+                            } else {
+                                let raw = neha::entity_ref::sanitize_display_text(
+                                    &snapshot.thread.preview,
+                                    120,
+                                );
+                                built.push(neha::record::TaskListCardItem {
+                                    kind: neha::record::TaskListCardItemKind::Thread,
+                                    task: None,
+                                    group,
+                                    thread,
+                                    title: if raw.is_empty() {
+                                        "Thread".to_owned()
+                                    } else {
+                                        raw
+                                    },
+                                    state: None,
+                                    note: item.note.clone(),
+                                    note_state: None,
+                                });
+                            }
+                        } else {
+                            return ActionResult::failed(
+                                "each item names a Task or a Thread".to_owned(),
+                            );
+                        }
+                    }
+                    built
+                };
+                let mut seen: std::collections::HashSet<(u8, Id)> =
+                    std::collections::HashSet::new();
+                let mut deduped = Vec::with_capacity(built.len());
+                for item in built {
+                    let key = match item.kind {
+                        neha::record::TaskListCardItemKind::Task => {
+                            (0u8, item.task.expect("validated task"))
+                        }
+                        neha::record::TaskListCardItemKind::Thread => (1u8, item.thread),
+                    };
+                    if seen.insert(key) {
+                        deduped.push(item);
+                    }
+                }
+                if deduped.len() < neha::record::MIN_TASK_LIST_ITEMS {
+                    return ActionResult::failed(
+                        "a task_list Card needs at least two distinct readable items".to_owned(),
+                    );
+                }
+                let input = neha::record::TaskListCardInput {
+                    title,
+                    items: deduped,
+                    preserve_order,
+                    total_count,
+                };
+                match serde_json::to_value(input) {
+                    Ok(value) => value,
+                    Err(error) => return ActionResult::failed(error.to_string()),
+                }
+            }
+            neha_loop::tools::PresentTaskStatusCall::Detail {
+                completed,
+                next_steps,
+                failure_reason,
+                failure_link,
+            } => {
+                let Some(thread) = run_thread else {
+                    return ActionResult::failed(
+                        "mode=detail is only available inside a Thread bound to a Task".to_owned(),
+                    );
+                };
+                let task = match plane.store.reader().task_for_thread(log.chat, thread).await {
+                    Ok(Some(task)) => task,
+                    Ok(None) => {
+                        return ActionResult::failed(
+                            "mode=detail is only available inside a Thread bound to a Task"
+                                .to_owned(),
+                        );
+                    }
+                    Err(_) => {
+                        return ActionResult::failed("the record could not be read".to_owned());
+                    }
+                };
+                let mut failure_reason = failure_reason;
+                if task.state == neha::record::TaskState::Failed && failure_reason.is_none() {
+                    let raw = task.state_reason.as_deref().unwrap_or("");
+                    let cleaned = neha::entity_ref::sanitize_display_text(raw, 80);
+                    if cleaned.is_empty() {
+                        return ActionResult::failed(
+                            "a failed Task needs a failure reason; pass failure_reason".to_owned(),
+                        );
+                    }
+                    failure_reason = Some(cleaned);
+                }
+                if completed.len() + next_steps.len() < 2 && failure_reason.is_none() {
+                    return ActionResult::failed(
+                        "use a short text reply for a single simple item instead of a Task Status Card"
+                            .to_owned(),
+                    );
+                }
+                match crate::commands::task_status::thread_activity(
+                    &plane.store,
+                    &plane.state,
+                    log.chat,
+                    thread,
+                )
+                .await
+                {
+                    Ok(neha::surface::LiveActivity::Waiting) => {
+                        return ActionResult::failed(
+                            "an interactive wait card is already active in this Thread; let the User act on that card instead of posting a Task Status Card"
+                                .to_owned(),
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        return ActionResult::failed("the record could not be read".to_owned());
+                    }
+                }
+                let failure = match task.state {
+                    neha::record::TaskState::Completed => {
+                        if !next_steps.is_empty()
+                            || failure_reason.is_some()
+                            || failure_link.is_some()
+                        {
+                            return ActionResult::failed(
+                                "a completed Task cannot carry next steps or a failure reason"
+                                    .to_owned(),
+                            );
+                        }
+                        None
+                    }
+                    neha::record::TaskState::Failed => {
+                        let reason = match failure_reason {
+                            Some(reason) => reason,
+                            None => {
+                                let raw = task.state_reason.as_deref().unwrap_or("");
+                                let cleaned = neha::entity_ref::sanitize_display_text(raw, 80);
+                                if cleaned.is_empty() {
+                                    return ActionResult::failed(
+                                        "a failed Task needs a failure reason; pass failure_reason"
+                                            .to_owned(),
+                                    );
+                                }
+                                cleaned
+                            }
+                        };
+                        Some(neha::record::TaskDetailFailure {
+                            reason,
+                            link: failure_link,
+                        })
+                    }
+                    neha::record::TaskState::Blocked => {
+                        if failure_reason.is_some() || failure_link.is_some() {
+                            return ActionResult::failed(
+                                "failure_reason is only valid when the Task failed".to_owned(),
+                            );
+                        }
+                        if next_steps
+                            .iter()
+                            .any(|step| step.owner == neha::record::TaskDetailNextStepOwner::Bot)
+                        {
+                            return ActionResult::failed(
+                                "a blocked Task cannot carry a Bot next step".to_owned(),
+                            );
+                        }
+                        None
+                    }
+                    neha::record::TaskState::InProgress | neha::record::TaskState::Claimed => {
+                        if failure_reason.is_some() || failure_link.is_some() {
+                            return ActionResult::failed(
+                                "failure_reason is only valid when the Task failed".to_owned(),
+                            );
+                        }
+                        None
+                    }
+                    _ => {
+                        return ActionResult::failed(
+                            "mode=detail requires a Task in progress, blocked, failed, or completed"
+                                .to_owned(),
+                        );
+                    }
+                };
+                let input = neha::record::TaskDetailCardInput {
+                    task: task.task,
+                    group: task.group,
+                    thread: task.thread,
+                    state: task.state,
+                    completed,
+                    next_steps,
+                    failure,
+                };
+                match serde_json::to_value(input) {
+                    Ok(value) => value,
+                    Err(error) => return ActionResult::failed(error.to_string()),
+                }
+            }
+        };
+
+        let (extra_computers, pinned_candidates) = {
+            let Ok(granted) = self.granted.lock() else {
+                return ActionResult::failed("granted computer lock".to_owned());
+            };
+            let mut computers = Vec::with_capacity(granted.len());
+            let mut candidates = Vec::with_capacity(granted.len() + 1);
+            if let Some(pinned) = self.inner.pinned_workspace() {
+                candidates.push((self.computer, pinned));
+            }
+            for (&computer, (_, runtime)) in granted.iter() {
+                computers.push(computer);
+                if let Some(pinned) = runtime.pinned_workspace() {
+                    candidates.push((computer, pinned));
+                }
+            }
+            (computers, candidates)
+        };
+        let extra_prefixes = {
+            let Ok(state) = self.state.read() else {
+                return ActionResult::failed("the Space state is locked".to_owned());
+            };
+            let shared_container = state.is_threaded_container(log.chat);
+            pinned_candidates
+                .into_iter()
+                .filter_map(|(computer, pinned)| {
+                    let hide = state.computers.get(&computer).is_none_or(|comp| {
+                        comp.kind == "local" && (comp.owner != self.acting || shared_container)
+                    });
+                    hide.then_some(pinned)
+                })
+                .collect()
+        };
+        let input = match scrub_task_status_card_for_run(
+            ViewCardScrubContext {
+                state: self.state,
+                store: self.store,
+                secrets: self.secrets,
+                plane: self.plane,
+                run_secret: self.secret.as_deref(),
+                computer: self.computer,
+                extra_computers,
+                extra_prefixes,
+                bot: self.bot,
+                acting: self.acting,
+                run: self.run,
+            },
+            kind,
+            input,
+        )
+        .await
+        {
+            Ok(input) => input,
+            Err(error) => return ActionResult::failed(error),
+        };
+        let card = neha::record::CardData {
+            kind: kind.to_owned(),
+            file: None,
+            input: Some(input),
+            result: None,
+            csp: None,
+            server: None,
+            permissions: None,
+            question: None,
+        };
+        if let Err(error) = card.validate() {
+            return ActionResult::failed(error.to_string());
+        }
+        let draft = neha_record::conversation::drafts::MessageDraft::bot_card(
+            log.bot,
+            log.acting,
+            log.chat,
+            Id::new(),
+            String::new(),
+            Some(log.run),
+            card,
+        )
+        .automation(run_automation)
+        .into_draft();
+        let Ok(mut cards) = log.cards.lock() else {
+            return ActionResult::failed("card lock".to_owned());
+        };
+        cards.insert(action, vec![draft]);
+        let receipt = json!({
+            "presented": true,
+            "kind": kind,
+            "note": "The Task Status Card is now on screen. Do not repeat its tasks, statuses, or items in text; add at most one short line only for details outside the Card, or end your turn."
+        });
+        ActionResult::succeeded(ToolOutput::full(receipt.to_string()))
     }
 
     /// Stages one validated, secret-scrubbed inline interactive HTML widget

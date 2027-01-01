@@ -219,6 +219,7 @@ macro_rules! with_command_results {
             "task_set_state" => $crate::responses::TaskStateResult,
             "task_list" => ::std::vec::Vec<$crate::state::TaskView>,
             "task_show" => $crate::state::TaskView,
+            "task_status_refresh" => ::neha::surface::TaskStatusRefreshResult,
             "task_cancel" => $crate::responses::TaskStateResult,
             "task_reopen" => $crate::responses::TaskStateResult,
             "task_complete" => $crate::responses::TaskStateResult,

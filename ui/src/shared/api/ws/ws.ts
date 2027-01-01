@@ -192,6 +192,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "task_set_state",
   "task_list",
   "task_show",
+  "task_status_refresh",
   "task_cancel",
   "task_reopen",
   "task_complete",

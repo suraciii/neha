@@ -12,7 +12,16 @@ import {
   stopVoiceSession,
 } from "@/shared/voice";
 import { domRect } from "@/test/readingLayout";
-import { createMessageActionsController, MessageActions } from "./messageActions";
+import {
+  createMessageActionsController,
+  GroupBylineActions,
+  type GroupBylineFacts,
+  GroupContinuedActions,
+  groupBylineMenuItems,
+  groupSheetMoreItems,
+  groupSheetQuickItems,
+  MessageActions,
+} from "./messageActions";
 
 vi.mock("@/shared/voice", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/shared/voice")>();
@@ -293,7 +302,7 @@ describe("MessageActions smart copy", () => {
     }
   });
 
-  it("keeps Group copy failure transient and out of the Group toolbar row", async () => {
+  it("keeps Group Thread copy failure transient and out of the Thread toolbar row", async () => {
     const write = vi.fn().mockRejectedValueOnce(new Error("denied")).mockResolvedValue(undefined);
     clipboard(write, vi.fn().mockRejectedValueOnce(new Error("denied")));
     const view = render(() => <MessageActions variant="group" compact={false} text={source} />);
@@ -641,9 +650,164 @@ describe("MessageActions desktop and sheet item sets", () => {
       dispose();
     }
   });
+
+  it("builds Group byline and Sheet sets from the same capabilities and permissions", () => {
+    let actions!: ReturnType<typeof createMessageActionsController>;
+    const dispose = createRoot((dispose) => {
+      actions = createMessageActionsController({
+        text: "Hello",
+        botId: "b1",
+        botName: "Scout",
+        messageId: "m1",
+        commands: voiceCommands(),
+        summary: { run: "r1", action_count: 2 } as RunSummary,
+        onOpenRun: () => {},
+      });
+      return dispose;
+    });
+    try {
+      const reply = vi.fn();
+      const promote = vi.fn();
+      const bot = {
+        author: "Scout",
+        bot: true,
+        root: true,
+        hasTask: false,
+        canPost: true,
+        hideReply: false,
+        reply,
+        promote,
+      };
+      expect(
+        groupBylineMenuItems(bot, actions, false, () => undefined).map((i) => i.label),
+      ).toEqual(["Track as Task", "Copy Markdown", "View process · 2 actions"]);
+      expect(groupBylineMenuItems(bot, actions, true, () => undefined).map((i) => i.label)).toEqual(
+        [
+          "Track as Task",
+          "Copy message",
+          "Copy Markdown",
+          "Read aloud",
+          "View process · 2 actions",
+        ],
+      );
+      expect(groupSheetQuickItems(bot, actions).map((i) => i.label)).toEqual([
+        "Reply",
+        "Copy",
+        "Read aloud",
+      ]);
+      expect(groupSheetMoreItems(bot, actions, () => undefined).map((i) => i.label)).toEqual([
+        "Track as Task",
+        "Copy Markdown",
+        "View process · 2 actions",
+      ]);
+
+      const human = { ...bot, author: "Ada", bot: false };
+      expect(groupBylineMenuItems(human, actions, false, () => undefined)).toEqual([]);
+      expect(
+        groupBylineMenuItems(human, actions, true, () => undefined).map((i) => i.label),
+      ).toEqual(["Track as Task", "Copy message"]);
+      expect(groupSheetQuickItems(human, actions).map((i) => i.label)).toEqual(["Reply", "Copy"]);
+      expect(groupSheetMoreItems(human, actions, () => undefined).map((i) => i.label)).toEqual([
+        "Track as Task",
+      ]);
+
+      const readOnly = { ...human, canPost: false };
+      expect(groupSheetMoreItems(readOnly, actions, () => undefined)).toEqual([]);
+      expect(
+        groupBylineMenuItems(readOnly, actions, true, () => undefined).map((i) => i.label),
+      ).toEqual(["Copy message"]);
+    } finally {
+      dispose();
+    }
+  });
 });
 
 describe("MessageActions read aloud", () => {
+  it("shows loading and playback on a continuation without disabling its menu", () => {
+    let actions!: ReturnType<typeof createMessageActionsController>;
+    const onOpen = vi.fn();
+    const view = render(() => {
+      actions = createMessageActionsController({
+        text: source,
+        botId: "b1",
+        messageId: "m2",
+        commands: voiceCommands(),
+      });
+      return (
+        <GroupContinuedActions controller={actions} label="Scout" open={false} onOpen={onOpen} />
+      );
+    });
+    const trigger = view.getByRole("button", { name: "Scout" });
+    flush(() => actions.toggleSpeech());
+    expect(trigger.getAttribute("aria-busy")).toBe("true");
+    expect(trigger.getAttribute("aria-label")).toContain("Loading audio");
+    flush(() => emitSpeech({ status: "playing" }));
+    expect(trigger.getAttribute("aria-label")).toContain("Stop reading");
+    expect(trigger.getAttribute("aria-haspopup")).toBe("menu");
+    flush(() => fireEvent.click(trigger));
+    expect(onOpen).toHaveBeenCalledWith(trigger);
+    flush(() => emitSpeech({ status: "ended" }));
+    expect(trigger.getAttribute("aria-label")).toBe("Scout");
+  });
+
+  it("keeps narrow byline Reply and More mounted and focused across speech states", () => {
+    let actions!: ReturnType<typeof createMessageActionsController>;
+    const dispose = createRoot((done) => {
+      actions = createMessageActionsController({
+        text: "Hello",
+        botId: "b1",
+        botName: "Scout",
+        messageId: "m1",
+        commands: voiceCommands(),
+      });
+      return done;
+    });
+    const facts: GroupBylineFacts = {
+      author: "Scout",
+      bot: true,
+      root: true,
+      hasTask: false,
+      canPost: true,
+      hideReply: false,
+      reply: () => {},
+      promote: () => {},
+      narrow: true,
+      hasText: true,
+      menuOpen: false,
+      onOpenMenu: () => {},
+    };
+    const view = render(() => (
+      <GroupBylineActions
+        controller={actions}
+        facts={facts}
+        items={groupBylineMenuItems(facts, actions, true, () => undefined)}
+      />
+    ));
+    try {
+      const reply = view.getByRole("button", { name: "Reply to Scout" });
+      const more = view.getByRole("button", { name: /^Message actions/ });
+      more.focus();
+      expect(document.activeElement).toBe(more);
+
+      flush(() => actions.toggleSpeech());
+      expect(view.getByRole("button", { name: /^Message actions/ })).toBe(more);
+      expect(view.getByRole("button", { name: "Reply to Scout" })).toBe(reply);
+      expect(document.activeElement).toBe(more);
+
+      flush(() => emitSpeech({ status: "playing" }));
+      expect(view.getByRole("button", { name: /^Message actions/ })).toBe(more);
+      expect(view.getByRole("button", { name: "Reply to Scout" })).toBe(reply);
+      expect(document.activeElement).toBe(more);
+
+      flush(() => actions.toggleSpeech());
+      expect(view.getByRole("button", { name: /^Message actions/ })).toBe(more);
+      expect(document.activeElement).toBe(more);
+    } finally {
+      view.unmount();
+      dispose();
+    }
+  });
+
   it("offers read aloud only for a Bot message with text on a capable Space", async () => {
     const view = render(() => (
       <MessageActions

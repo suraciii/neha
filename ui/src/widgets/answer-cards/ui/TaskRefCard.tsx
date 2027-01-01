@@ -1,60 +1,106 @@
-import { createEffect, createMemo, createSignal, createUniqueId, onCleanup, Show } from "solid-js";
-import type { Card, TaskState } from "@/shared/api";
+import { createMemo, createSignal, onCleanup, Show } from "solid-js";
+import type { Card, TaskStatusEntryHydration } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { taskStateLabelKey, taskStateTone } from "@/shared/lib/domain";
-import Badge from "@/shared/ui/Badge";
-import Button from "@/shared/ui/Button";
 import { CardPlaceholder } from "@/shared/ui/CardPlaceholder";
 import Icon from "@/shared/ui/Icon";
+import {
+  activeWaitPointer,
+  deriveTaskStatusPresentation,
+  fallbackTaskRefEntry,
+  resolveTaskStatusRowReason,
+  shouldShowAssignee,
+  type TaskStatusIconName,
+  taskStatusWord,
+} from "../model/taskStatusCard";
 import { type TaskRefCardReference, taskRefCardReference } from "./taskRefCardReference";
-import "./TaskRefCard.css";
+import "./TaskStatusCard.css";
+
+export interface TaskOpenWaitFocus {
+  id: string;
+  kind: "approval" | "credential" | "question" | "control";
+}
 
 export interface TaskRefCardProps {
   card: Card;
-  // Optional live lookups so a 1:1 Chat Card reflects the Task's current state,
-  // readable title, and Group name once known, falling back to the snapshot.
-  liveState?: (reference: TaskRefCardReference) => TaskState | null | undefined;
-  liveTitle?: (reference: TaskRefCardReference) => string | null | undefined;
-  groupName?: (groupId: string) => string | null | undefined;
-  onOpen?: (reference: TaskRefCardReference) => Promise<string | null> | string | null;
+  hydration?: TaskStatusEntryHydration | null;
+  currentChatBotId?: string | null;
+  inSameGroup?: boolean;
+  groupName?: string;
+  onOpen?: (
+    reference: TaskRefCardReference,
+    waitFocus?: TaskOpenWaitFocus,
+  ) => Promise<string | null> | string | null;
 }
 
-// A compact clickable Task anchor inside a 1:1 Bot Chat (or Thread): names the
-// Task, its current lifecycle pill, and its Group, and opens the Task's own
-// Thread directly.
+export function TaskStatusIcon(props: {
+  icon: TaskStatusIconName;
+  size?: "sm" | "md";
+  class?: string;
+}) {
+  return (
+    <Show
+      when={props.icon !== "hash"}
+      fallback={
+        <span class={props.class ?? "tsc-glyph"} aria-hidden="true">
+          #
+        </span>
+      }
+    >
+      <Icon
+        name={props.icon as Exclude<TaskStatusIconName, "hash">}
+        size={props.size ?? "sm"}
+        class={props.class}
+      />
+    </Show>
+  );
+}
+
+// The single-Task layout of the shared Task Status Card shell: one whole-card
+// button that opens the target Thread (and focuses its pending wait card).
 export default function TaskRefCard(props: TaskRefCardProps) {
   const reference = createMemo(() => taskRefCardReference(props.card));
   const [notice, setNotice] = createSignal<string | null>(null);
   const [opening, setOpening] = createSignal(false);
-  const titleId = createUniqueId();
   let generation = 0;
   let disposed = false;
-
-  createEffect(
-    () => reference()?.task,
-    () => {
-      generation += 1;
-      setNotice(null);
-      setOpening(false);
-    },
-  );
   onCleanup(() => {
     disposed = true;
     generation += 1;
   });
 
-  async function open(ref: TaskRefCardReference): Promise<void> {
-    if (opening() || !props.onOpen) return;
+  const entry = createMemo<TaskStatusEntryHydration | null>(() => {
+    const ref = reference();
+    if (!ref) return null;
+    const hydrated = props.hydration;
+    if (hydrated && hydrated.kind === "task" && hydrated.task === ref.task) return hydrated;
+    return fallbackTaskRefEntry(ref);
+  });
+  const derived = createMemo(() => {
+    const current = entry();
+    return current ? deriveTaskStatusPresentation(current, "compact") : null;
+  });
+
+  async function open(): Promise<void> {
+    const ref = reference();
+    const currentEntry = entry();
+    if (!ref || opening() || !props.onOpen) return;
     const current = ++generation;
     setOpening(true);
     setNotice(null);
     try {
-      const said = await Promise.resolve(props.onOpen(ref));
+      const liveReference = {
+        ...ref,
+        title: currentEntry?.title.trim() || ref.title,
+        state: currentEntry?.state ?? ref.state,
+      };
+      const said = await Promise.resolve(
+        props.onOpen(liveReference, activeWaitPointer(currentEntry ?? undefined)),
+      );
       if (disposed || current !== generation) return;
       if (typeof said === "string" && said !== "") setNotice(said);
     } catch {
       if (disposed || current !== generation) return;
-      setNotice(t("action.targetUnavailable"));
+      setNotice(t("taskStatus.unavailable"));
     } finally {
       if (!disposed && current === generation) setOpening(false);
     }
@@ -62,59 +108,83 @@ export default function TaskRefCard(props: TaskRefCardProps) {
 
   return (
     <Show when={reference()} fallback={<CardPlaceholder kind={props.card.kind} />}>
-      {(parsed) => {
-        const state = () => props.liveState?.(parsed()) ?? parsed().state;
-        const displayTitle = () => props.liveTitle?.(parsed())?.trim() || parsed().title;
-        const containerName = () => props.groupName?.(parsed().group) ?? null;
-        return (
-          <article
-            class="task-ref-card"
-            data-task-ref={parsed().task}
-            data-task-state={state()}
-            tabindex={-1}
-          >
-            <div class="task-ref-card__row">
-              <Icon name="kanban" size="sm" class="task-ref-card__icon" />
-              <div class="task-ref-card__body">
-                <div class="task-ref-card__title" id={titleId}>
-                  {displayTitle()}
-                </div>
-                <div class="task-ref-card__meta">
-                  <Badge
-                    tone={taskStateTone(state())}
-                    class={`task-ref-card__state task-ref-card__state--${state()}`}
-                  >
-                    {t(taskStateLabelKey(state()))}
-                  </Badge>
-                  <Show when={containerName()}>
-                    {(name) => <span class="task-ref-card__group">{name()}</span>}
+      {(parsed) => (
+        <Show when={entry()}>
+          {(current) => {
+            const shownEntry = () => current();
+            const state = () => derived()!;
+            const displayTitle = () =>
+              shownEntry().title.trim() ||
+              parsed().title.trim() ||
+              t("taskStatus.aria.taskFallback");
+            const showAssignee = () =>
+              shouldShowAssignee({
+                layout: "compact",
+                entry: shownEntry(),
+                currentChatBotId: props.currentChatBotId,
+                groupBotCount: shownEntry().group_bot_count,
+              });
+            const showGroup = () =>
+              props.inSameGroup !== true &&
+              (shownEntry().group_name.trim() !== "" || (props.groupName?.trim() ?? "") !== "");
+            const reason = () => resolveTaskStatusRowReason(shownEntry());
+            return (
+              <button
+                type="button"
+                class="task-status-card task-status-card--compact tsc-compact"
+                data-task-ref={parsed().task}
+                data-task-state={shownEntry().state ?? parsed().state}
+                data-task-status={state().stateKey}
+                aria-label={t("taskStatus.aria.openTask", { title: displayTitle() })}
+                aria-busy={opening() ? "true" : "false"}
+                onClick={() => void open()}
+              >
+                <TaskStatusIcon
+                  icon={state().icon}
+                  class={
+                    state().icon === "hash"
+                      ? "tsc-glyph"
+                      : `task-status-card__icon task-status-card__icon--${state().tone}`
+                  }
+                />
+                <span class="task-status-card__body">
+                  <span class="task-status-card__title task-status-card__title--compact">
+                    {displayTitle()}
+                  </span>
+                  <span class="task-status-card__state-line">
+                    <span
+                      class={`task-status-card__state task-status-card__state--${state().tone}`}
+                    >
+                      {taskStatusWord(state())}
+                    </span>
+                    <Show when={showAssignee() && shownEntry().assignee_name}>
+                      {(name) => <span class="task-status-card__meta">{name()}</span>}
+                    </Show>
+                    <Show when={showGroup()}>
+                      <span class="task-status-card__meta">
+                        {shownEntry().group_name.trim() || props.groupName?.trim()}
+                      </span>
+                    </Show>
+                  </span>
+                  <Show when={reason()}>
+                    {(line) => <span class="task-status-card__reason">{line()}</span>}
                   </Show>
-                </div>
-              </div>
-              <Show when={props.onOpen}>
-                <Button
-                  variant="quiet"
-                  size="sm"
-                  iconEnd="arrow-right"
-                  loading={opening()}
-                  disabled={opening()}
-                  ariaDescribedBy={titleId}
-                  onClick={() => void open(parsed())}
-                >
-                  {t("task.ref.open")}
-                </Button>
-              </Show>
-            </div>
-            <Show when={notice()}>
-              {(said) => (
-                <p class="task-ref-card__notice" role="status">
-                  {said()}
-                </p>
-              )}
-            </Show>
-          </article>
-        );
-      }}
+                  <Show when={notice()}>
+                    {(said) => (
+                      <span class="task-status-card__notice" role="status">
+                        {said()}
+                      </span>
+                    )}
+                  </Show>
+                </span>
+                <Show when={props.onOpen}>
+                  <Icon name="chevron-right" size="sm" class="task-status-card__chevron" />
+                </Show>
+              </button>
+            );
+          }}
+        </Show>
+      )}
     </Show>
   );
 }

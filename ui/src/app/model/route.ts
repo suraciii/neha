@@ -22,6 +22,7 @@ import {
   type SettingsSection,
 } from "@/pages/settings";
 import type {
+  AttentionEntry,
   BoardView,
   Bot,
   Chat,
@@ -591,6 +592,7 @@ export function createRoute(deps: RouteDeps) {
     group: string;
     thread: string;
     request: number;
+    waitFocus?: { id: string; kind: AttentionEntry["kind"] };
   } | null>(null);
   let threadRequests = 0;
   // A request from another surface to open one Group's Members sheet, even
@@ -1127,10 +1129,19 @@ export function createRoute(deps: RouteDeps) {
 
   // A Task chosen outside its Group first opens the Group, then asks the
   // mounted ChatView to open the same ThreadView every other surface uses.
-  function openGroupThread(group: string, thread: string) {
+  function openGroupThread(
+    group: string,
+    thread: string,
+    waitFocus?: { id: string; kind: AttentionEntry["kind"] },
+  ) {
     noteNavigation();
     clearStrayPage();
-    setThreadRequest({ group, thread, request: ++threadRequests });
+    setThreadRequest({
+      group,
+      thread,
+      request: ++threadRequests,
+      ...(waitFocus ? { waitFocus } : {}),
+    });
   }
 
   function clearThreadRequest() {

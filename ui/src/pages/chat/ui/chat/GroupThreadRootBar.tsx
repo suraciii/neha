@@ -1,4 +1,4 @@
-import { Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type {
   BotPicture,
@@ -30,8 +30,17 @@ export function GroupAvatarFace(avatarProps: { avatar: GroupAvatar }) {
   );
 }
 
-export interface GroupThreadRootBarProps {
+export interface GroupThreadRootBarProps extends GroupThreadRootFacts {
   message: Message;
+  phone: boolean;
+  groupAvatar: (
+    author: { kind: "user" | "bot"; id: string } | null | undefined,
+  ) => GroupAvatar | null;
+  replyLabel: (count: number) => string;
+  onOpen: () => void;
+}
+
+export interface GroupThreadRootFacts {
   summary: ThreadSummary | undefined;
   unread: UnreadThreadSummary | undefined;
   draft: boolean;
@@ -39,13 +48,59 @@ export interface GroupThreadRootBarProps {
   liveCoding: { running: number; bot: string | null } | null;
   waitingThreadIds?: ReadonlySet<string>;
   rootTask: TaskView | undefined;
-  phone: boolean;
   connectionUncertain?: boolean;
-  groupAvatar: (
-    author: { kind: "user" | "bot"; id: string } | null | undefined,
-  ) => GroupAvatar | null;
-  replyLabel: (count: number) => string;
-  onOpen: () => void;
+}
+
+export interface GroupThreadRootState {
+  showReplies: boolean;
+  isWaiting: boolean;
+  isRunning: boolean;
+  isFailed: boolean;
+  state: "settled" | "running" | "waiting" | "failed";
+  showRow: boolean;
+}
+
+// The one truth for whether a Group root draws its topic row and which of the
+// five states it names. The row component and the desktop continuation
+// boundary both read it, so a late summary splits a run exactly when the row
+// appears.
+export function groupThreadRootState(
+  facts: GroupThreadRootFacts,
+  messageId: string,
+): GroupThreadRootState {
+  const replyCount = facts.summary?.thread.reply_count ?? 0;
+  const showReplies =
+    facts.summary !== undefined && (replyCount > 0 || facts.draft || facts.unread !== undefined);
+  const uncertain = facts.connectionUncertain === true;
+  const waiting = uncertain ? undefined : facts.waiting;
+  const liveCoding = uncertain ? null : facts.liveCoding;
+  const runningCoding = liveCoding?.running ?? 0;
+  const isWaiting =
+    !uncertain && (waiting !== undefined || facts.waitingThreadIds?.has(messageId) === true);
+  const isRunning = (() => {
+    if (uncertain || isWaiting) return false;
+    if (runningCoding > 0) return true;
+    return facts.summary !== undefined && threadHasLiveWork(facts.summary, runningCoding);
+  })();
+  const isFailed =
+    !isWaiting &&
+    !isRunning &&
+    (facts.summary?.status === "failed" || facts.rootTask?.state === "failed");
+  const state: GroupThreadRootState["state"] = isWaiting
+    ? "waiting"
+    : isRunning
+      ? "running"
+      : isFailed
+        ? "failed"
+        : "settled";
+  return {
+    showReplies,
+    isWaiting,
+    isRunning,
+    isFailed,
+    state,
+    showRow: showReplies || isWaiting || isRunning || isFailed,
+  };
 }
 
 // The Group stream's Thread root row: the reply count, latest author, unread
@@ -56,31 +111,14 @@ export function GroupThreadRootBar(props: GroupThreadRootBarProps) {
   const summary = () => props.summary;
   const unread = () => props.unread;
   const replyCount = () => summary()?.thread.reply_count ?? 0;
-  // A settled topic draws its row once it has replies, a draft, or unread
-  // replies. A running or waiting topic draws one while live even if the
-  // summary has not landed yet.
-  const showReplies = () =>
-    summary() !== undefined && (replyCount() > 0 || props.draft || unread() !== undefined);
   const uncertain = () => props.connectionUncertain === true;
   const waiting = () => (uncertain() ? undefined : props.waiting);
   const liveCoding = () => (uncertain() ? null : props.liveCoding);
   const runningCoding = () => liveCoding()?.running ?? 0;
-  const isWaiting = () =>
-    !uncertain() &&
-    (waiting() !== undefined || props.waitingThreadIds?.has(props.message.id) === true);
-  const isRunning = () => {
-    if (uncertain() || isWaiting()) return false;
-    if (runningCoding() > 0) return true;
-    const current = summary();
-    return current !== undefined && threadHasLiveWork(current, runningCoding());
-  };
-  const isFailed = () =>
-    !isWaiting() &&
-    !isRunning() &&
-    (summary()?.status === "failed" || props.rootTask?.state === "failed");
-  const state = (): "settled" | "running" | "waiting" | "failed" =>
-    isWaiting() ? "waiting" : isRunning() ? "running" : isFailed() ? "failed" : "settled";
-  const showRow = () => showReplies() || isWaiting() || isRunning() || isFailed();
+  const rootState = createMemo(() => groupThreadRootState(props, props.message.id));
+  const state = () => rootState().state;
+  const showRow = () => rootState().showRow;
+  const isWaiting = () => rootState().isWaiting;
   const localizedPreview = (raw: string) => {
     const copy = localizedFailureCopy(raw, undefined, locale());
     return copy === null ? raw : t(copy.key, copy.params);

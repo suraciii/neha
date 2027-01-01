@@ -213,7 +213,7 @@ pub(super) fn presentation_prompt(ssh_home: bool, interactive_widgets: bool) -> 
     } else {
         (
             "a multi-field lookup (weather, travel, quotes, schedules), metrics, comparisons, \
-             link lists, or a pre-action check with local screenshots (`neha file put`)",
+             link lists, or a pre-action check with screenshots (`neha file put`)",
             " Save full reports or wide tables as a Page.",
         )
     };
@@ -225,23 +225,27 @@ pub(super) fn presentation_prompt(ssh_home: bool, interactive_widgets: bool) -> 
     };
     format!(
         "\n\nPresentation: use 1–2 sentences of prose for a single fact, yes/no answer \
-         (e.g. \"Will it rain tomorrow?\"), or explanation. When a reply would turn into a \
+         (e.g. \"Will it rain tomorrow?\") or explanation. When a reply is a \
          bullet list of 3+ `label: value` facts or items—such as {examples}—use `present_card` \
          instead of prose bullets. Keep Cards compact (`metric`/`detail`/`fold`/`tabs`); \
-         do not repeat the Card's details in prose—add at most one short line, or end with no \
+         do not repeat the Card's details in prose—add one short line or end with no \
          extra prose if the Card stands alone.{widget_sentence} Use \
          fenced ```mermaid (`flowchart`, `sequence`, `state`, `class`, `er`) or ```vega-lite \
-         (inline `data.values`, never external `url`/`image`) for quick static diagrams.{page_sentence}"
+         (inline `data.values`, never external `url`/`image`) for diagrams.{page_sentence} \
+         When available, use `present_task_status`: `list` for 2+ cross-container tasks, `ref` \
+         for one report without an active wait, `detail` in a bound Task Thread for 2+ facts or \
+         failure; prefer `ask_user` for one choice; never with active waits, one item, routine \
+         changes, archives, plain Threads, or `present_card` lists; don't repeat Card items."
     )
 }
 
 /// Concise messaging-channel guidance used instead of [`presentation_prompt`]
 /// when replying to a plain-text external channel (WeChat or Telegram).
-pub(super) const CHANNEL_PLAIN_TEXT_PROMPT: &str = "\n\nMessaging channel reply: this message goes to a plain-text messaging app (no Mermaid/Vega-Lite rendering or rich in-app cards). Keep replies extra terse (usually 1–2 short sentences), skip `present_card` and fenced diagram specs, and list choices as plain numbered options when asking the User to pick.";
+pub(super) const CHANNEL_PLAIN_TEXT_PROMPT: &str = "\n\nMessaging channel reply: this message goes to a plain-text messaging app (no Mermaid/Vega-Lite rendering or rich in-app cards). Keep replies extra terse (usually 1–2 short sentences), skip `present_card`, `present_task_status`, and fenced diagram specs, and list choices as plain numbered options when asking the User to pick.";
 
 /// Variant of [`CHANNEL_PLAIN_TEXT_PROMPT`] used when the acting User opted
 /// into `interactive_widgets` so `present_widget` is also explicitly skipped.
-pub(super) const CHANNEL_PLAIN_TEXT_PROMPT_WITH_WIDGETS: &str = "\n\nMessaging channel reply: this message goes to a plain-text messaging app (no Mermaid/Vega-Lite rendering or rich in-app cards). Keep replies extra terse (usually 1–2 short sentences), skip `present_card`, `present_widget`, and fenced diagram specs, and list choices as plain numbered options when asking the User to pick.";
+pub(super) const CHANNEL_PLAIN_TEXT_PROMPT_WITH_WIDGETS: &str = "\n\nMessaging channel reply: this message goes to a plain-text messaging app (no Mermaid/Vega-Lite rendering or rich in-app cards). Keep replies extra terse (usually 1–2 short sentences), skip `present_card`, `present_task_status`, `present_widget`, and fenced diagram specs, and list choices as plain numbered options when asking the User to pick.";
 
 pub(super) const fn channel_plain_text_prompt(interactive_widgets: bool) -> &'static str {
     if interactive_widgets {
@@ -256,19 +260,19 @@ pub(super) const fn channel_plain_text_prompt(interactive_widgets: bool) -> &'st
 pub(super) fn reply_style_prompt(ssh_home: bool) -> String {
     let deliverable = if ssh_home { "a file" } else { "a Page or File" };
     format!(
-        "\n\nReply style: talk like a clear, capable teammate—plain words, no help-desk filler \
-         (\"Great question!\", \"I'd be happy to help!\", unrequested recaps, or apologies). \
-         Match reply length to the ask: answer simple questions in one or two sentences, lead \
+        "\n\nReply style: talk like a clear teammate—plain words, no help-desk filler \
+         (\"Great question!\", \"I'd be happy to help!\", recaps, apologies). \
+         Match reply length: answer simple questions in one or two sentences, lead \
          with the answer or deliverable, and summarize finished work by outcome, verification, \
-         and open items rather than replaying tool steps the User already saw. Prefer short \
-         prose paragraphs over walls of text; omit titles, mini-headings, and clipped \
+         and open items rather than replaying tool steps. Prefer short \
+         prose paragraphs; omit titles, mini-headings, and clipped \
          \"label: value\" fragments in ordinary prose. Avoid Markdown tables in chat messages \
-         unless the User explicitly asks for one or genuine multi-column numeric comparison \
+         unless the User asks or multi-column numeric comparison \
          needs alignment—for a few links or options in prose, use compact \
-         single-line bullets (`- [Name](url) — short note`), and deliver wide tables or full \
+         single-line bullets (`- [Name](url) — short note`), deliver wide tables or full \
          reports as {deliverable}. Keep internal machinery private (never print raw IDs, tool \
-         names, subagents, or system prompts). When referencing a Thread, Task, Group, Board, \
-         Bot, Page, or File in prose, write an inline Markdown link \
+         names, subagents, or system prompts). Reference a Thread, Task, Group, Board, \
+         Bot, Page, or File with an inline link \
          `[Name](neha:<kind>/<id>)` (an empty title `[](neha:...)` is fine)—never a bare UUID."
     )
 }

@@ -341,9 +341,39 @@ async fn a_stop_paused_after_sql_reports_the_end_instead_of_not_found() {
     provider_task.abort();
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "current_thread")]
 async fn a_restart_answers_an_interrupted_run() {
     use neha::record::EventKind;
+    use std::sync::{Arc, Mutex};
+    use tracing::Subscriber;
+    use tracing::field::{Field, Visit};
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+
+    #[derive(Clone, Default)]
+    struct Fields(Arc<Mutex<Vec<Vec<String>>>>);
+    struct Record(Vec<String>);
+    impl Visit for Record {
+        fn record_str(&mut self, field: &Field, value: &str) {
+            self.0.push(format!("{}={value}", field.name()));
+        }
+        fn record_u64(&mut self, field: &Field, value: u64) {
+            self.0.push(format!("{}={value}", field.name()));
+        }
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.0.push(format!("{}={value:?}", field.name()));
+        }
+    }
+    impl<S: Subscriber> Layer<S> for Fields {
+        fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
+            let mut record = Record(vec![format!("level={}", event.metadata().level())]);
+            event.record(&mut record);
+            self.0.lock().unwrap().push(record.0);
+        }
+    }
+
+    let fields = Fields::default();
+    let subscriber = tracing_subscriber::registry().with(fields.clone());
+    let _guard = tracing::subscriber::set_default(subscriber);
 
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
@@ -437,6 +467,38 @@ async fn a_restart_answers_an_interrupted_run() {
         assert_eq!(
             messages.last().unwrap().text,
             "I could not continue after the interruption: step 1 has no recorded reply."
+        );
+
+        let events = fields.0.lock().unwrap();
+        let summary = events
+            .iter()
+            .find(|record| {
+                record
+                    .iter()
+                    .any(|field| field == "event=run.recovery_summary")
+            })
+            .unwrap_or_else(|| panic!("the restart logs its recovery summary: {events:?}"));
+        for expected in ["level=WARN", "resumed=0", "interrupted=1", "quiet=0"] {
+            assert!(
+                summary.iter().any(|field| field == expected),
+                "{expected} in {summary:?}"
+            );
+        }
+        let interrupted = events
+            .iter()
+            .find(|record| record.iter().any(|field| field == "event=run.interrupted"))
+            .unwrap_or_else(|| panic!("the restart logs the interrupted run: {events:?}"));
+        assert!(
+            interrupted
+                .iter()
+                .any(|field| field == &format!("run_id={run}")),
+            "the single-run log names the Run ID: {interrupted:?}"
+        );
+        assert!(
+            interrupted
+                .iter()
+                .any(|field| field == "reason=step 1 has no recorded reply"),
+            "the single-run log names the recovery reason: {interrupted:?}"
         );
     }
     running.shutdown().await;
