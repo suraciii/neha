@@ -61,6 +61,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
   const [archivedTasksLoading, setArchivedTasksLoading] = createSignal(false);
   const [archivedTasksError, setArchivedTasksError] = createSignal<string | null>(null);
   const [titles, setTitles] = createSignal<Record<string, string>>({});
+  const [archivedTitles, setArchivedTitles] = createSignal<Record<string, string>>({});
   const [replyCounts, setReplyCounts] = createSignal<Record<string, number>>({});
   const [threadSummaries, setThreadSummaries] = createSignal<Record<string, ThreadSummary>>({});
   const [loadedThreadContainers, setLoadedThreadContainers] = createSignal<ReadonlySet<string>>(
@@ -82,6 +83,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
   const now = createNowTicker();
   let generation = 0;
   let archivedGeneration = 0;
+  let archivedTitleGeneration = 0;
   let disposed = false;
   let filterTrigger: HTMLButtonElement | undefined;
   let filterPanel: HTMLDivElement | undefined;
@@ -90,6 +92,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
     disposed = true;
     generation += 1;
     archivedGeneration += 1;
+    archivedTitleGeneration += 1;
   });
 
   const processList = createProcessList(props.commands, () => ({ all: true }));
@@ -349,9 +352,11 @@ export default function AllTasksView(props: AllTasksViewProps) {
     try {
       const answer = await props.commands.command("task_list", { archived: "only" });
       if (current !== archivedGeneration) return;
-      setArchivedTasks(Array.isArray(answer) ? answer : []);
+      const rows = Array.isArray(answer) ? (answer as TaskView[]) : [];
+      setArchivedTasks(rows);
       setArchivedTasksLoaded(true);
       setArchivedTasksLoading(false);
+      void loadArchivedTitles(rows);
     } catch (reason) {
       if (current !== archivedGeneration) return;
       setArchivedTasksError(messageFor(reason));
@@ -359,10 +364,46 @@ export default function AllTasksView(props: AllTasksViewProps) {
     }
   }
 
+  // Archived Tasks without an explicit title borrow their archived Thread's
+  // preview. Keep these in their own signal so active list refreshes never
+  // overwrite them.
+  async function loadArchivedTitles(tasks: TaskView[]): Promise<void> {
+    const current = ++archivedTitleGeneration;
+    const untitled = tasks.filter((task) => !task.title?.trim());
+    if (untitled.length === 0) {
+      setArchivedTitles({});
+      return;
+    }
+    const groups = [...new Set(untitled.map((task) => task.group))];
+    try {
+      const chunks = await Promise.all(
+        groups.map(async (group) => {
+          try {
+            const answer = await props.commands.command("group_threads_list", {
+              group,
+              archived: "only",
+            });
+            return taskTitlesFromThreads(Array.isArray(answer) ? (answer as ThreadSummary[]) : []);
+          } catch {
+            return {} as Record<string, string>;
+          }
+        }),
+      );
+      if (current !== archivedTitleGeneration || disposed) return;
+      const merged: Record<string, string> = {};
+      for (const chunk of chunks) Object.assign(merged, chunk);
+      setArchivedTitles(merged);
+    } catch {
+      if (current !== archivedTitleGeneration || disposed) return;
+      setArchivedTitles({});
+    }
+  }
+
   createEffect(
     () => [props.events(), props.openings()] as const,
     () => {
       void load();
+      if (untrack(archivedTasksLoaded)) void loadArchivedTasks(true);
     },
   );
 
@@ -397,7 +438,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
   });
 
   function openTask(task: TaskView): void {
-    const resolved = taskDisplayTitle(task, titles(), "");
+    const resolved = taskDisplayTitle(task, mergedTitles(), "");
     const initialTitle = resolved !== "" ? resolved : undefined;
     props.onOpenTask(task, {
       origin: "overview",
@@ -421,6 +462,14 @@ export default function AllTasksView(props: AllTasksViewProps) {
 
   const showLoading = () => loading() && tasks().length === 0 && error() === null;
   const showList = () => tasks().length > 0 || (!loading() && error() === null);
+  const mergedTitles = () => ({ ...archivedTitles(), ...titles() });
+  const hasArchivedTasks = createMemo(
+    () =>
+      props.boards.some((board) => board.has_archived_tasks === true) ||
+      props.archivedBoards.some((board) => board.has_archived_tasks === true) ||
+      props.groups.some((group) => group.has_archived_tasks === true) ||
+      archivedTasks().length > 0,
+  );
 
   return (
     <section class="all-tasks boards-page" data-all-tasks="" aria-label={t("all.title")}>
@@ -522,11 +571,11 @@ export default function AllTasksView(props: AllTasksViewProps) {
             archivedTasksLoading={archivedTasksLoading()}
             archivedTasksError={archivedTasksError()}
             onLoadArchived={
-              tasks().length > 0 || archivedTasksLoaded()
+              tasks().length > 0 || archivedTasksLoaded() || hasArchivedTasks()
                 ? (force) => loadArchivedTasks(force)
                 : undefined
             }
-            titles={titles()}
+            titles={mergedTitles()}
             bots={props.bots}
             filter={filter()}
             requestEntries={requestEntries()}
@@ -575,7 +624,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
             groups={props.groups}
             boards={props.boards}
             tasks={tasks()}
-            titles={titles()}
+            titles={mergedTitles()}
             bots={props.bots}
             commands={props.commands}
             onClose={() => closeCreate(true)}
@@ -600,7 +649,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
               }}
               task={target().task}
               tasks={tasks()}
-              titles={titles()}
+              titles={mergedTitles()}
               bots={props.bots}
               commands={props.commands}
               onClose={() => setEditing(null)}

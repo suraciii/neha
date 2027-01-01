@@ -212,6 +212,7 @@ export function applyGroupBoardEvent(host: GroupEventHost, event: RecordEvent): 
     }
     host.taskChanged();
     host.refreshGroups();
+    host.boardChanged();
     return true;
   }
   if (isTaskBoardEvent(event.kind)) {

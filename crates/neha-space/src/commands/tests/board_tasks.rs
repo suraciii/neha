@@ -5078,4 +5078,323 @@ mod honest_lifecycle {
             .unwrap();
         assert_eq!(promoted["state"], json!("ready"));
     }
+
+    #[tokio::test]
+    async fn read_role_member_cannot_archive_own_thread_or_task() {
+        let scope = TaskSpace::open().await;
+        let member = crate::identity::Account {
+            id: Id::new(),
+            ..account(false)
+        };
+        let member_session = crate::identity::Session {
+            id: Id::new(),
+            kind: "web".to_owned(),
+            name: String::new(),
+            created_at: 0,
+            last_seen: 0,
+            credential_source: None,
+            channel_kind: None,
+        };
+        scope
+            .space
+            .record(
+                Id::new(),
+                "seed-read-role-archive-member",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(member.id),
+                        json!({"display_name": "Linus", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupGrantSet,
+                        Author::User(scope.owner.id),
+                        json!({
+                            "group": scope.group,
+                            "principal": {"kind": "user", "id": member.id},
+                            "role": "post",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotAccessChanged,
+                        Author::User(scope.owner.id),
+                        json!({
+                            "bot": scope.scout,
+                            "access": {"kind": "everyone"},
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let created = crate::commands::execute(
+            &scope.space.context(),
+            &member,
+            &member_session,
+            Id::new(),
+            CommandCall::TaskCreate {
+                group: scope.group,
+                title: Some("Member's Task".to_owned()),
+                text: "Member work".to_owned(),
+                state: Some(neha::record::TaskState::Ready),
+                start_run: None,
+                assignee: Some(scope.scout),
+                tags: Vec::new(),
+                needs: Vec::new(),
+                file_ids: None,
+                source_chat: None,
+            },
+        )
+        .await
+        .unwrap()
+        .result;
+        let task: Id = serde_json::from_value(created["task"].clone()).unwrap();
+        let task_root: Id = serde_json::from_value(created["message"].clone()).unwrap();
+        crate::commands::execute(
+            &scope.space.context(),
+            &member,
+            &member_session,
+            Id::new(),
+            CommandCall::TaskComplete {
+                task,
+                summary: Some("done".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+        let plain_root = Id::new();
+        scope
+            .space
+            .record(
+                Id::new(),
+                "member-authored-thread",
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(member.id),
+                    json!({"message": plain_root, "chat": scope.group, "text": "Member thread"}),
+                )],
+                json!({}),
+            )
+            .await;
+
+        scope
+            .user(CommandCall::GroupGrantSet {
+                group: scope.group,
+                principal: neha::record::GroupPrincipal::User { id: member.id },
+                role: neha::record::GroupRole::Read,
+            })
+            .await
+            .unwrap();
+
+        let thread_refused = crate::commands::execute(
+            &scope.space.context(),
+            &member,
+            &member_session,
+            Id::new(),
+            CommandCall::ThreadArchive {
+                chat: scope.group,
+                thread: task_root,
+                archived: true,
+            },
+        )
+        .await
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!(thread_refused.code(), ErrorCode::Forbidden);
+        let task_refused = crate::commands::execute(
+            &scope.space.context(),
+            &member,
+            &member_session,
+            Id::new(),
+            CommandCall::TaskArchive {
+                task,
+                archived: true,
+            },
+        )
+        .await
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!(task_refused.code(), ErrorCode::Forbidden);
+        let plain_refused = crate::commands::execute(
+            &scope.space.context(),
+            &member,
+            &member_session,
+            Id::new(),
+            CommandCall::ThreadArchive {
+                chat: scope.group,
+                thread: plain_root,
+                archived: true,
+            },
+        )
+        .await
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!(plain_refused.code(), ErrorCode::Forbidden);
+
+        // A Group manager keeps the authority the read-only owner/initiator lost.
+        scope
+            .user(CommandCall::ThreadArchive {
+                chat: scope.group,
+                thread: task_root,
+                archived: true,
+            })
+            .await
+            .unwrap();
+        scope
+            .user(CommandCall::ThreadArchive {
+                chat: scope.group,
+                thread: task_root,
+                archived: false,
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn unauthorized_task_writes_do_not_disclose_archived_existence() {
+        let scope = TaskSpace::open().await;
+        let member = crate::identity::Account {
+            id: Id::new(),
+            ..account(false)
+        };
+        scope
+            .space
+            .record(
+                Id::new(),
+                "seed-task-oracle-member",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(member.id),
+                        json!({"display_name": "Linus", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupGrantSet,
+                        Author::User(scope.owner.id),
+                        json!({
+                            "group": scope.group,
+                            "principal": {"kind": "user", "id": member.id},
+                            "role": "post",
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let (active_task, _) = create_ready(&scope, Vec::new()).await;
+        let (archived_task, _) = create_ready(&scope, Vec::new()).await;
+        scope
+            .user(CommandCall::TaskComplete {
+                task: archived_task,
+                summary: Some("done".to_owned()),
+            })
+            .await
+            .unwrap();
+        scope
+            .user(CommandCall::TaskArchive {
+                task: archived_task,
+                archived: true,
+            })
+            .await
+            .unwrap();
+        let session = crate::identity::Session {
+            id: Id::new(),
+            kind: "web".to_owned(),
+            name: String::new(),
+            created_at: 0,
+            last_seen: 0,
+            credential_source: None,
+            channel_kind: None,
+        };
+        let update = |task| CommandCall::TaskUpdate {
+            task,
+            title: Some("Denied".to_owned()),
+            clear_title: None,
+            clear_assignee: None,
+            assignee: None,
+            tags: None,
+            needs: None,
+        };
+        let active_error = crate::commands::execute(
+            &scope.space.context(),
+            &member,
+            &session,
+            Id::new(),
+            update(active_task),
+        )
+        .await
+        .map(|_| ())
+        .unwrap_err();
+        let archived_error = crate::commands::execute(
+            &scope.space.context(),
+            &member,
+            &session,
+            Id::new(),
+            update(archived_task),
+        )
+        .await
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!(active_error.code(), ErrorCode::Forbidden);
+        assert_eq!(
+            archived_error.code(),
+            active_error.code(),
+            "an archived Task must not answer differently to an unauthorized writer"
+        );
+
+        let run = scope.run_in(scope.group).await;
+        let board_run = BoardRun {
+            bot: scope.scout,
+            run,
+            acting: member.id,
+        };
+        let set_state = crate::commands::set_state_from_bot(
+            scope.write(),
+            BoardRun { ..board_run },
+            scope.group,
+            Id::new(),
+            false,
+            archived_task,
+            Some(neha::record::TaskState::Ready),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            set_state.code(),
+            ErrorCode::Forbidden,
+            "set_state_from_bot checks ownership before disclosing archive state"
+        );
+        let settle = crate::commands::settle_from_bot(
+            scope.write(),
+            BoardRun { ..board_run },
+            scope.group,
+            archived_task,
+            neha::record::TaskState::Failed,
+            Some("failed".to_owned()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            settle.code(),
+            ErrorCode::Forbidden,
+            "settle_from_bot checks ownership before disclosing archive state"
+        );
+        let complete = crate::commands::complete_from_bot(
+            scope.write(),
+            BoardRun { ..board_run },
+            scope.group,
+            archived_task,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            complete.code(),
+            ErrorCode::Forbidden,
+            "complete_from_bot checks ownership before disclosing archive state"
+        );
+    }
 }

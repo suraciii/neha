@@ -238,9 +238,6 @@ async fn load_managed_task(
     account: &Account,
 ) -> Result<TaskView, ApiError> {
     let view = load_task(store, task_id).await?;
-    if view.archived_at.is_some() {
-        return Err(ApiError::conflict("the Task is archived; restore it first"));
-    }
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     if state.boards.contains_key(&view.group) || !state.groups.contains_key(&view.group) {
         group_post(&state, view.group, account.id)?;
@@ -254,6 +251,9 @@ async fn load_managed_task(
         return Err(ApiError::forbidden(
             "only the Task owner or a Group manager changes it",
         ));
+    }
+    if view.archived_at.is_some() {
+        return Err(ApiError::conflict("the Task is archived; restore it first"));
     }
     Ok(view)
 }
