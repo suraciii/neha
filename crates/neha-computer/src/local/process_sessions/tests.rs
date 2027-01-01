@@ -236,7 +236,7 @@ async fn a_coding_agent_session_answers_its_conversation_with_the_written_prompt
         turn.status,
         neha::coding_conversation::CodingTurnStatus::Completed
     );
-    assert_eq!(turn.live_status, None);
+    assert!(turn.reply_times.is_empty());
     let read = manager
         .read(
             owner,
@@ -3207,9 +3207,11 @@ async fn a_resumed_agent_session_reads_the_transcript_increment_while_running_an
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     assert_eq!(
-        running.live_status,
-        Some(neha::coding_conversation::CodingLiveStatus::Working)
+        running.status,
+        neha::coding_conversation::CodingTurnStatus::Running
     );
+    assert!(running.replies.is_empty());
+    assert!(!running.live_replies_unavailable);
     assert!(!format!("{running:?}").contains("PRIVATE_OLD"));
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -3227,8 +3229,10 @@ async fn a_resumed_agent_session_reads_the_transcript_increment_while_running_an
         neha::coding_conversation::CodingTurnStatus::Completed
     );
     assert_eq!(exited.replies, vec!["Fresh final reply.".to_owned()]);
+    let reply_at: neha::time::Timestamp = "2026-12-30T12:00:05Z".parse().unwrap();
+    assert_eq!(exited.reply_times, vec![Some(reply_at)]);
     assert_eq!(exited.agent_session_id.as_deref(), Some("agy-int-1"));
-    assert_eq!(exited.live_status, None);
+    assert!(!exited.live_replies_unavailable);
     assert!(!exited.no_turn_recorded);
     assert!(!format!("{exited:?}").contains("PRIVATE_OLD"));
     manager.shutdown_and_wait().await;
