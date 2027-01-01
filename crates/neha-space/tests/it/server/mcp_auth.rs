@@ -23,10 +23,7 @@ fn ticketed_bind_url(started: &serde_json::Value, origin: &str, sign_in: Id) -> 
     let ticket = url
         .strip_prefix(&prefix)
         .unwrap_or_else(|| panic!("the bind URL names the sign-in and its ticket: {sign_in}"));
-    assert!(
-        ticket.len() >= 22,
-        "the bind ticket carries at least 128 random bits"
-    );
+    assert_eq!(ticket.len(), 43, "the bind ticket carries 256 random bits");
     assert!(
         ticket
             .bytes()
@@ -55,6 +52,45 @@ async fn bind_request(
         request = request.header("cookie", cookie);
     }
     request.send().await.unwrap()
+}
+
+/// Finishes the sign-in a successful bind started and returns its finished
+/// page body.
+async fn finish_browser_sign_in(
+    client: &reqwest::Client,
+    running: &Running,
+    authorization_server: &str,
+    bind: reqwest::Response,
+) -> String {
+    assert_eq!(bind.status(), reqwest::StatusCode::FOUND);
+    let cookie = bind
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .expect("the bind sets a cookie")
+        .split(';')
+        .next()
+        .expect("the cookie's name and value")
+        .to_owned();
+    let location = bind
+        .headers()
+        .get("location")
+        .and_then(|value| value.to_str().ok())
+        .expect("the bind redirects");
+    let state = query_parameter(location, "state").expect("the redirect carries a state");
+    let finished = client
+        .get(sign_in_callback(running, authorization_server))
+        .query(&[
+            ("code", "fake-code"),
+            ("state", state.as_str()),
+            ("iss", authorization_server),
+        ])
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(finished.status(), reqwest::StatusCode::OK);
+    finished.text().await.unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -706,10 +742,66 @@ async fn an_external_origin_sign_in_follows_the_socket_origin() {
     )
     .await;
     let sign_in: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
-    let _ticket = ticketed_bind_url(&started, EXTERNAL_ORIGIN, sign_in);
+    let ticket = ticketed_bind_url(&started, EXTERNAL_ORIGIN, sign_in);
 
     let client = no_redirect_http_client();
     let flow_cookie_name = test_support::sign_in_cookie_name(sign_in);
+    // A ticket stays bound to the origin that started the flow: the local
+    // origin refuses it without setting a cookie or spending the ticket.
+    let local_ticket_bind = client
+        .get(format!("{}/api/mcp/signin/bind", running.browser_url()))
+        .query(&[("sign_in", sign_in.to_string()), ("ticket", ticket.clone())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(local_ticket_bind.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(
+        local_ticket_bind.headers().get("set-cookie").is_none(),
+        "a wrong-origin ticket bind sets no cookie"
+    );
+    let body = local_ticket_bind.text().await.unwrap();
+    assert!(body.contains("failed"), "{body}");
+    assert!(
+        !body.contains(&ticket) && !body.contains(&sign_in.to_string()),
+        "the failure page names neither the ticket nor the sign-in: {body}"
+    );
+    // The external origin accepts the ticket without a Space session cookie
+    // and sets the Secure binding cookie.
+    let ticket_bind = client
+        .get(format!("http://{}/api/mcp/signin/bind", running.addr))
+        .header(reqwest::header::HOST, EXTERNAL_HOST)
+        .query(&[("sign_in", sign_in.to_string()), ("ticket", ticket.clone())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ticket_bind.status(), reqwest::StatusCode::FOUND);
+    let ticket_cookie = ticket_bind
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .expect("the external ticket bind sets the flow's nonce cookie");
+    assert!(
+        ticket_cookie.contains("Secure"),
+        "an HTTPS ticket bind sets a Secure cookie: {ticket_cookie}"
+    );
+    assert_eq!(
+        ticket_cookie
+            .split(';')
+            .next()
+            .and_then(|pair| pair.split_once('=').map(|(name, _)| name)),
+        Some(flow_cookie_name.as_str())
+    );
+    // The ticket is spent; a second external ticket bind fails while pending.
+    let reused = client
+        .get(format!("http://{}/api/mcp/signin/bind", running.addr))
+        .header(reqwest::header::HOST, EXTERNAL_HOST)
+        .query(&[("sign_in", sign_in.to_string()), ("ticket", ticket)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reused.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(reused.headers().get("set-cookie").is_none());
+
     let bind = client
         .get(format!("http://{}/api/mcp/signin/bind", running.addr))
         .header(reqwest::header::HOST, EXTERNAL_HOST)
@@ -2710,12 +2802,22 @@ async fn an_android_sign_in_bind_returns_to_the_app_on_the_finished_page() {
         .get("content-security-policy")
         .and_then(|value| value.to_str().ok())
         .expect("the Android return page states its script policy");
-    assert!(
-        csp.contains("script-src 'unsafe-inline'"),
-        "the fixed return script is allowed: {csp}"
+    assert_eq!(
+        csp,
+        "default-src 'none'; script-src 'sha256-cg9ECaeSiu6vOWH/X71rlNsUhmA2OHhfATF94/OQrq0='; \
+base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "the Android return page allows only its fixed script hash"
     );
     let body = finished.text().await.unwrap();
     assert!(body.contains("finished"), "{body}");
+    assert!(
+        body.contains("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"),
+        "the return page keeps the return link tappable on a phone: {body}"
+    );
+    assert!(
+        body.contains("<script>window.location.assign(\"neha://auth-done\");</script>"),
+        "the return script matches its CSP hash: {body}"
+    );
     assert!(
         body.contains("neha://auth-done"),
         "the finished page returns to the app: {body}"
@@ -2737,6 +2839,7 @@ mod bind_ticket_logs {
 
     use tracing::Subscriber;
     use tracing::field::{Field, Visit};
+    use tracing::span::{Attributes, Id, Record};
     use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 
     #[derive(Clone, Default)]
@@ -2766,6 +2869,18 @@ mod bind_ticket_logs {
                 format!("target={}", event.metadata().target()),
             ]);
             event.record(&mut record);
+            self.0.lock().unwrap().push(record.0);
+        }
+
+        fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, _context: Context<'_, S>) {
+            let mut record = Recorded(vec![format!("span={}", id.into_u64())]);
+            attrs.record(&mut record);
+            self.0.lock().unwrap().push(record.0);
+        }
+
+        fn on_record(&self, id: &Id, values: &Record<'_>, _context: Context<'_, S>) {
+            let mut record = Recorded(vec![format!("span_record={}", id.into_u64())]);
+            values.record(&mut record);
             self.0.lock().unwrap().push(record.0);
         }
     }
@@ -2831,6 +2946,10 @@ async fn a_sign_in_bind_ticket_never_reaches_the_logs() {
     assert!(!logs.is_empty(), "the capture saw the request's log events");
     let rendered = logs.rendered();
     assert!(
+        rendered.contains("/api/mcp/signin/bind"),
+        "the capture saw the bind route's request log: {rendered}"
+    );
+    assert!(
         !rendered.contains(&ticket),
         "no log carries the bind ticket"
     );
@@ -2838,6 +2957,322 @@ async fn a_sign_in_bind_ticket_never_reaches_the_logs() {
     assert!(
         !rendered.contains(&sign_in.to_string()),
         "no log carries the sign-in id"
+    );
+
+    socket.close(None).await.unwrap();
+    mcp_task.abort();
+    as_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_cookie_and_ticket_sign_in_bind_boundaries() {
+    let (
+        mcp_url,
+        _authorization_server,
+        _tokens,
+        _forms,
+        _calls,
+        _registrations,
+        mcp_task,
+        as_task,
+    ) = fake_sign_in_landscape().await;
+    let (_dir, running, invite) = running().await;
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap();
+    let mut socket = open_socket(&running, token).await;
+    let ada_cookie = browser_session(&running, "Ada").await;
+    add_joined_account(&running, "Grace").await;
+    let grace_cookie = browser_session(&running, "Grace").await;
+    let origin = test_support::browser_origin(&running);
+    let client = no_redirect_http_client();
+
+    // Another account's valid session cookie cannot bind Ada's flow even when
+    // the request also carries Ada's valid ticket; the ticket stays unspent.
+    let started = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpSignInStart(neha::surface::McpSignInStart {
+            server: None,
+            name: Some("docs-foreign-session".to_owned()),
+            url: Some(mcp_url.clone()),
+            scope: None,
+            redirect_uri: None,
+        }),
+    )
+    .await;
+    let sign_in: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
+    let ticket = ticketed_bind_url(&started, &origin, sign_in);
+    let foreign = bind_request(client, &origin, sign_in, Some(&ticket), Some(&grace_cookie)).await;
+    assert_eq!(foreign.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(foreign.headers().get("set-cookie").is_none());
+    let still_valid = bind_request(client, &origin, sign_in, Some(&ticket), None).await;
+    assert_eq!(
+        still_valid.status(),
+        reqwest::StatusCode::FOUND,
+        "the refused foreign session did not spend the ticket"
+    );
+    assert!(still_valid.headers().get("set-cookie").is_some());
+
+    // An invalid or expired Space session cookie does not block the ticket
+    // path: the request has no valid session and binds with the ticket.
+    let started = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpSignInStart(neha::surface::McpSignInStart {
+            server: None,
+            name: Some("docs-invalid-session".to_owned()),
+            url: Some(mcp_url.clone()),
+            scope: None,
+            redirect_uri: None,
+        }),
+    )
+    .await;
+    let sign_in: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
+    let ticket = ticketed_bind_url(&started, &origin, sign_in);
+    let fallback = bind_request(
+        client,
+        &origin,
+        sign_in,
+        Some(&ticket),
+        Some("neha_session_not-a-token"),
+    )
+    .await;
+    assert_eq!(fallback.status(), reqwest::StatusCode::FOUND);
+    assert!(fallback.headers().get("set-cookie").is_some());
+
+    // A session-cookie bind spends the same flow's unexpired ticket.
+    let started = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpSignInStart(neha::surface::McpSignInStart {
+            server: None,
+            name: Some("docs-session-spends".to_owned()),
+            url: Some(mcp_url),
+            scope: None,
+            redirect_uri: None,
+        }),
+    )
+    .await;
+    let sign_in: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
+    let ticket = ticketed_bind_url(&started, &origin, sign_in);
+    let session_bind = bind_request(client, &origin, sign_in, None, Some(&ada_cookie)).await;
+    assert_eq!(session_bind.status(), reqwest::StatusCode::FOUND);
+    assert!(session_bind.headers().get("set-cookie").is_some());
+    let after = bind_request(client, &origin, sign_in, Some(&ticket), None).await;
+    assert_eq!(after.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(after.headers().get("set-cookie").is_none());
+    let body = after.text().await.unwrap();
+    assert!(body.contains("failed"), "{body}");
+    assert!(
+        !body.contains(&ticket) && !body.contains(&sign_in.to_string()),
+        "the failure page names neither the ticket nor the sign-in: {body}"
+    );
+    let status = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpSignInStatus { sign_in },
+    )
+    .await;
+    assert_eq!(
+        status["state"],
+        json!("pending"),
+        "a session bind alone leaves the flow pending"
+    );
+
+    socket.close(None).await.unwrap();
+    mcp_task.abort();
+    as_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_bind_ticket_requires_a_browser_origin() {
+    let (
+        mcp_url,
+        _authorization_server,
+        _tokens,
+        _forms,
+        _calls,
+        _registrations,
+        mcp_task,
+        as_task,
+    ) = fake_sign_in_landscape().await;
+    let (_dir, running, invite) = running().await;
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap();
+    let mut socket = open_socket(&running, token).await;
+    let origin = test_support::browser_origin(&running);
+    let client = no_redirect_http_client();
+
+    let started = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpSignInStart(neha::surface::McpSignInStart {
+            server: None,
+            name: Some("docs-origin".to_owned()),
+            url: Some(mcp_url),
+            scope: None,
+            redirect_uri: None,
+        }),
+    )
+    .await;
+    let sign_in: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
+    let ticket = ticketed_bind_url(&started, &origin, sign_in);
+    let port = running.addr.port();
+
+    // A bare loopback alias owns no browser cookie and is refused before the
+    // ticket is spent or any cookie is set.
+    for host in [format!("127.0.0.1:{port}"), format!("localhost:{port}")] {
+        let refused = client
+            .get(format!("http://{}/api/mcp/signin/bind", running.addr))
+            .header(reqwest::header::HOST, &host)
+            .query(&[("sign_in", sign_in.to_string()), ("ticket", ticket.clone())])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            refused.status(),
+            reqwest::StatusCode::BAD_REQUEST,
+            "a loopback alias {host} is not a browser origin"
+        );
+        assert!(refused.headers().get("set-cookie").is_none());
+        let body = refused.text().await.unwrap();
+        assert!(body.contains("failed"), "{body}");
+        assert!(
+            !body.contains(&ticket) && !body.contains(&sign_in.to_string()),
+            "the failure page names neither the ticket nor the sign-in: {body}"
+        );
+    }
+    let accepted = bind_request(client, &origin, sign_in, Some(&ticket), None).await;
+    assert_eq!(
+        accepted.status(),
+        reqwest::StatusCode::FOUND,
+        "the alias refusals did not spend the ticket"
+    );
+    assert!(accepted.headers().get("set-cookie").is_some());
+
+    socket.close(None).await.unwrap();
+    mcp_task.abort();
+    as_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_bind_app_return_is_reset_and_ignored_for_other_clients() {
+    let (mcp_url, authorization_server, _tokens, _forms, _calls, _registrations, mcp_task, as_task) =
+        fake_sign_in_landscape().await;
+    let (_dir, running, invite) = running().await;
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap();
+    let mut socket = open_socket(&running, token).await;
+    let ada_cookie = browser_session(&running, "Ada").await;
+    let origin = test_support::browser_origin(&running);
+    let client = no_redirect_http_client();
+
+    // A non-android app_return value is ignored.
+    let started = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpSignInStart(neha::surface::McpSignInStart {
+            server: None,
+            name: Some("docs-web-return".to_owned()),
+            url: Some(mcp_url.clone()),
+            scope: None,
+            redirect_uri: None,
+        }),
+    )
+    .await;
+    let sign_in: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
+    let ticket = ticketed_bind_url(&started, &origin, sign_in);
+    let bind = client
+        .get(format!("{origin}/api/mcp/signin/bind"))
+        .query(&[
+            ("sign_in", sign_in.to_string()),
+            ("ticket", ticket),
+            ("app_return", "web".to_owned()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    let body = finish_browser_sign_in(client, &running, &authorization_server, bind).await;
+    assert!(body.contains("finished"), "{body}");
+    assert!(
+        !body.contains("neha://auth-done"),
+        "a non-android marker does not return to the app: {body}"
+    );
+
+    // A failed bind with app_return=android does not mark the flow.
+    let started = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpSignInStart(neha::surface::McpSignInStart {
+            server: None,
+            name: Some("docs-failed-return".to_owned()),
+            url: Some(mcp_url.clone()),
+            scope: None,
+            redirect_uri: None,
+        }),
+    )
+    .await;
+    let sign_in: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
+    let ticket = ticketed_bind_url(&started, &origin, sign_in);
+    let refused = client
+        .get(format!("{origin}/api/mcp/signin/bind"))
+        .query(&[
+            ("sign_in", sign_in.to_string()),
+            (
+                "ticket",
+                "not-the-bind-ticket-000000000000000000000".to_owned(),
+            ),
+            ("app_return", "android".to_owned()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(refused.headers().get("set-cookie").is_none());
+    let bind = bind_request(client, &origin, sign_in, Some(&ticket), None).await;
+    let body = finish_browser_sign_in(client, &running, &authorization_server, bind).await;
+    assert!(body.contains("finished"), "{body}");
+    assert!(
+        !body.contains("neha://auth-done"),
+        "a failed bind does not mark app_return: {body}"
+    );
+
+    // Re-binding the same pending flow without the marker resets app_return.
+    let started = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpSignInStart(neha::surface::McpSignInStart {
+            server: None,
+            name: Some("docs-reset-return".to_owned()),
+            url: Some(mcp_url),
+            scope: None,
+            redirect_uri: None,
+        }),
+    )
+    .await;
+    let sign_in: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
+    let ticket = ticketed_bind_url(&started, &origin, sign_in);
+    let first = client
+        .get(format!("{origin}/api/mcp/signin/bind"))
+        .query(&[
+            ("sign_in", sign_in.to_string()),
+            ("ticket", ticket),
+            ("app_return", "android".to_owned()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), reqwest::StatusCode::FOUND);
+    let rebound = bind_request(client, &origin, sign_in, None, Some(&ada_cookie)).await;
+    assert_eq!(rebound.status(), reqwest::StatusCode::FOUND);
+    let body = finish_browser_sign_in(client, &running, &authorization_server, rebound).await;
+    assert!(body.contains("finished"), "{body}");
+    assert!(
+        !body.contains("neha://auth-done"),
+        "a rebind without the marker resets app_return: {body}"
     );
 
     socket.close(None).await.unwrap();

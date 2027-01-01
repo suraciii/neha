@@ -2648,7 +2648,7 @@ const app: Record<AppKey, string> = {
   "plugins.connection.oauth.deploymentNote":
     "这个客户端由部署提供。在这里保存会覆盖本 Space 的配置。",
   "plugins.connection.oauth.githubGuide":
-    "在 GitHub 的「设置 → 开发者 → OAuth 应用 → 新建 OAuth 应用」创建 OAuth 应用，并把上方的重定向地址原样填入该应用的授权回调地址。",
+    "在 GitHub 的「设置 → 开发者 → OAuth 应用 → 新建 OAuth 应用」中创建 OAuth 应用，并把上方的重定向地址原样填入该应用的授权回调地址。",
   "plugins.connection.oauth.githubGuideLink": "打开 GitHub 开发者设置",
   "plugins.connection.oauth.githubGuideScopes":
     "推荐授权范围：{scopes}；如需刷新令牌，再加上 {offlineAccess}。",

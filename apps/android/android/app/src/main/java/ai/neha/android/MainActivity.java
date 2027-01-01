@@ -402,7 +402,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     }
 
     private SurfaceThemePolicy.ResolvedTheme visiblePageTheme() {
-        if (auth != null) return authTheme;
+        if (authVisible()) return authTheme;
         if (rootView != null) return rootTheme;
         if (
             space != null &&
@@ -474,7 +474,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     }
 
     private WebView visibleRemoteWebView() {
-        if (auth != null) return auth;
+        if (authVisible()) return auth;
         if (rootView != null) return rootView;
         if (
             space != null &&
@@ -485,6 +485,11 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             return space;
         }
         return null;
+    }
+
+    /** Whether the temporary auth window is shown, not parked behind the system browser. */
+    private boolean authVisible() {
+        return auth != null && !authHiddenForMcpBrowser;
     }
 
     private void refreshVisibleTheme() {
@@ -1301,6 +1306,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             if (auth == null || authLayer == null) return;
             authHiddenForMcpBrowser = true;
             authLayer.setVisibility(View.GONE);
+            refreshVisibleTheme();
         });
     }
 
@@ -1939,10 +1945,13 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
 
     /**
      * A provider sign-in needs one browser: the Space's bind page sets a nonce
-     * cookie and the provider's callback reads it. Opening the provider in the
-     * system browser would leave that cookie in another jar, so the Space
-     * would refuse the callback. This window shares the app's cookie jar and
-     * has no native bridge.
+     * cookie and the provider's callback reads it. Account linking and a bind
+     * URL without a ticket keep this window, which shares the app's cookie jar
+     * and has no native bridge; a ticketed MCP bind URL is handed to Chrome
+     * Custom Tabs by {@link AuthWebViewClient} so the system browser's GitHub
+     * session can be used. Opening an unticketed bind URL in the system
+     * browser would leave the nonce cookie in another jar, so the Space would
+     * refuse the callback.
      */
     boolean openAuthWindow(Message resultMsg) {
         runOnUiThread(() -> {
@@ -2056,13 +2065,14 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                 public void handleOnBackPressed() {
                     boolean localVisible = local != null && local.getVisibility() == View.VISIBLE;
                     boolean spaceVisible = space != null && space.getVisibility() == View.VISIBLE;
+                    boolean authShown = authVisible();
                     boolean needsSpaceLookup =
-                        auth == null && rootView == null && !localVisible && spaceVisible;
+                        !authShown && rootView == null && !localVisible && spaceVisible;
                     String localShown = localVisible ? local.getUrl() : null;
                     String spaceShown = needsSpaceLookup ? space.getUrl() : null;
                     SpaceList spaces = needsSpaceLookup ? new SpaceStore(MainActivity.this).spaces() : null;
                     SpaceNavigationPolicy.BackAction action = SpaceNavigationPolicy.resolveBackAction(
-                        auth != null,
+                        authShown,
                         rootView != null,
                         rootView != null && rootView.canGoBack(),
                         localVisible,

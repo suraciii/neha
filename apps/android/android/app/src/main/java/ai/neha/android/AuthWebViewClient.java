@@ -23,6 +23,7 @@ final class AuthWebViewClient extends WebViewClient {
     private final MainActivity activity;
     private boolean sawSignIn;
     private boolean handedOff;
+    private boolean handoffAttempted;
 
     AuthWebViewClient(MainActivity activity) {
         this.activity = activity;
@@ -35,12 +36,15 @@ final class AuthWebViewClient extends WebViewClient {
         if (scheme.equals("http") || scheme.equals("https")) {
             String target = url.toString();
             if (activity.isSpaceAddress(target)) {
-                if (request.isForMainFrame() && !handedOff) {
+                if (request.isForMainFrame() && !handedOff && !handoffAttempted) {
                     String handoff = McpSignInHandoff.androidBindUrl(target);
-                    if (handoff != null && activity.startMcpSignInInBrowser(handoff)) {
-                        handedOff = true;
-                        activity.hideAuthForMcpBrowser();
-                        return true;
+                    if (handoff != null) {
+                        handoffAttempted = true;
+                        if (activity.startMcpSignInInBrowser(handoff)) {
+                            handedOff = true;
+                            activity.hideAuthForMcpBrowser();
+                            return true;
+                        }
                     }
                 }
                 if (isSignIn(url)) {
@@ -77,16 +81,19 @@ final class AuthWebViewClient extends WebViewClient {
     @Override
     public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
         if (handedOff || url == null) return;
-        if (activity.isSpaceAddress(url)) {
+        if (sawSignIn) return;
+        if (!handoffAttempted && activity.isSpaceAddress(url)) {
             String handoff = McpSignInHandoff.androidBindUrl(url);
-            if (handoff != null && activity.startMcpSignInInBrowser(handoff)) {
-                handedOff = true;
-                view.stopLoading();
-                activity.hideAuthForMcpBrowser();
-                return;
+            if (handoff != null) {
+                handoffAttempted = true;
+                if (activity.startMcpSignInInBrowser(handoff)) {
+                    handedOff = true;
+                    view.stopLoading();
+                    activity.hideAuthForMcpBrowser();
+                    return;
+                }
             }
         }
-        if (sawSignIn) return;
         Uri uri = Uri.parse(url);
         String scheme = lower(uri.getScheme());
         if ((scheme.equals("http") || scheme.equals("https")) && !activity.isSpaceAddress(url)) {

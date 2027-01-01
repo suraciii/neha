@@ -129,7 +129,8 @@ pub(crate) struct PendingSignIn {
 
 /// A browser flow's one-time bind ticket.
 pub(crate) struct BindTicket {
-    /// The random value the bind URL carries.
+    /// The random value the bind URL carries: 32 random bytes, base64url
+    /// without padding (43 characters).
     pub(crate) value: String,
     /// When the start issued it.
     pub(crate) issued_at: Instant,
@@ -913,6 +914,7 @@ pub(super) async fn mcp_sign_in_start(
                     )
                 {
                     pending.plan.state.clear();
+                    pending.bind_ticket = None;
                     pending.status = SignInStatus::Failed {
                         reason: SIGN_IN_REPLACED.to_owned(),
                     };

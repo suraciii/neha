@@ -17,7 +17,9 @@ use crate::commands::{
     SIGN_IN_CANCELLED, SIGN_IN_EXPIRED, SIGN_IN_INCOMPLETE, SIGN_IN_TTL, SignInStatus,
 };
 
-use super::{SpaceServer, browser_session, cookie_token, request_origin};
+use super::{
+    ResolvedOrigin, SpaceServer, browser_session, cookie_token, request_origin, resolve_headers,
+};
 
 /// The fixed refusal of a Client ID Metadata Document request.
 ///
@@ -91,14 +93,16 @@ const SIGN_IN_FAILED_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta 
 /// and refreshes its status. The link stays visible for a browser that blocks
 /// a script-initiated navigation to an app scheme.
 const SIGN_IN_FINISHED_ANDROID_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
 <title>MCP sign-in finished</title></head><body><h1>MCP sign-in finished</h1>\
 <p>The Space stored the credential. Returning to Neha.</p>\
 <p><a href=\"neha://auth-done\">Return to Neha</a></p>\
 <script>window.location.assign(\"neha://auth-done\");</script></body></html>";
 
 /// The document policy the Android handoff's finished page needs for its one
-/// fixed script. It loads nothing, submits nothing, and may not be framed.
-const SIGN_IN_ANDROID_PAGE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; \
+/// fixed script, allowed by its exact SHA-256 hash. It loads nothing, submits
+/// nothing, and may not be framed.
+const SIGN_IN_ANDROID_PAGE_CSP: &str = "default-src 'none'; script-src 'sha256-cg9ECaeSiu6vOWH/X71rlNsUhmA2OHhfATF94/OQrq0='; \
 base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 fn sign_in_page(status: StatusCode, page: &'static str) -> Response {
@@ -207,15 +211,16 @@ fn binding_cookie_matches_nonce(cookie: Option<&str>, nonce: Option<&str>) -> bo
 ///
 /// A browser without the Space session (the Desktop shell's external browser
 /// or Android's Chrome Custom Tabs) may bind the same flow with the one-time
-/// ticket the start put on the bind URL. The ticket is at least 128 random
-/// bits, lasts at most 120 seconds, is spent by the
-/// first successful bind, and is checked under the sign-ins lock with the flow
+/// ticket the start put on the bind URL. The ticket is 256 random bits (43
+/// base64url characters), lasts at most 120 seconds, is spent by the first
+/// successful bind, and is checked under the sign-ins lock with the flow
 /// record: only a pending, unexpired flow on the origin that started it and
 /// with its binding nonce still stored binds. The answer sets the same nonce
 /// cookie and redirects to the provider with `Referrer-Policy: no-referrer`,
 /// so the ticket never leaves the first-party bind URL. A failed bind answers
 /// the same fixed page without the ticket or the sign-in id, and the ticket is
-/// never logged.
+/// never logged. A bare loopback alias (`127.0.0.1`, `localhost`, `[::1]`) is
+/// not a browser origin and is refused before the flow or ticket is touched.
 ///
 /// A command line flow is different: the authenticated command line is the
 /// initiator, and its finish is an authenticated command, so the browser that
@@ -253,7 +258,6 @@ pub(super) async fn mcp_sign_in_bind(
     headers: HeaderMap,
     Query(query): Query<SignInBindQuery>,
 ) -> Response {
-    let browser_origin = request_origin(&server, &headers);
     let app_return = query.app_return.as_deref() == Some("android");
     // A command line flow's browser needs no Space session, so first read which
     // kind of flow the URL names. Only that immutable flag is read here; the
@@ -265,10 +269,21 @@ pub(super) async fn mcp_sign_in_bind(
             .get(&query.sign_in)
             .is_some_and(|pending| pending.cli)
     };
-    let nonce = if cli {
+    // A browser flow binds only on a browser-facing origin: a bare loopback
+    // alias owns no session or binding cookie, so it is refused before the
+    // flow record or its ticket is touched.
+    let resolved = if cli {
         None
     } else {
-        server.oauth.nonce(&browser_origin, query.sign_in).await
+        match resolve_headers(&server, &headers).filter(ResolvedOrigin::is_browser) {
+            Some(resolved) => Some(resolved),
+            None => return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE),
+        }
+    };
+    let browser_origin = resolved.as_ref().map(|resolved| resolved.origin.clone());
+    let nonce = match browser_origin.as_deref() {
+        Some(origin) => server.oauth.nonce(origin, query.sign_in).await,
+        None => None,
     };
     // Authenticate the initiating browser before the flow's record is read: the
     // identity lookup may wait, and a flow a second start replaces while it does
@@ -304,6 +319,9 @@ pub(super) async fn mcp_sign_in_bind(
     // sign-in nor the account it belongs to. A command line flow's bind is
     // authenticated by the command that started it, not by this browser.
     if !pending.cli {
+        let Some(browser_origin) = browser_origin.as_deref() else {
+            return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
+        };
         // The browser must come back to the origin that started the flow and
         // to the nonce that origin stored. Redirecting without a binding
         // would hand the browser to the provider with no cookie and leave the
@@ -324,14 +342,15 @@ pub(super) async fn mcp_sign_in_bind(
         // ticket is spent even when the session cookie authenticated this
         // request: a copied URL cannot bind the flow from another browser.
         pending.bind_ticket = None;
-        if app_return {
-            // Android's Custom Tabs handoff names the app on the bind URL so
-            // the finished callback page can return through the fixed
-            // `neha://auth-done` deep link. It changes no validation.
-            pending.app_return = true;
-        }
+        // Android's Custom Tabs handoff names the app on the bind URL so the
+        // finished callback page can return through the fixed
+        // `neha://auth-done` deep link. It changes no validation; a rebind
+        // without the marker resets it.
+        pending.app_return = app_return;
     }
-    let secure = server.request_secure(&headers);
+    let secure = resolved
+        .as_ref()
+        .is_some_and(|resolved| resolved.secure_cookie);
     let mut response = StatusCode::FOUND.into_response();
     let response_headers = response.headers_mut();
     // The nonce cookie is the browser flow's binding, and its name carries this

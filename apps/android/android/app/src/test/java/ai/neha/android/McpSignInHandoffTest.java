@@ -1,6 +1,7 @@
 package ai.neha.android;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 
 import org.junit.Test;
@@ -77,5 +78,58 @@ public final class McpSignInHandoffTest {
             )
         );
         assertNull(McpSignInHandoff.androidBindUrl("neha://auth-done"));
+    }
+
+    @Test
+    public void refusesDirectSpaceBridgeAndPeerOrigins() {
+        String query = "/api/mcp/signin/bind?sign_in=" + SIGN_IN + "&ticket=" + TICKET;
+        assertNull(
+            McpSignInHandoff.androidBindUrl(
+                "http://neha-peer-abcdefghijklmnop.localhost:7612" + query
+            )
+        );
+        assertNull(
+            McpSignInHandoff.androidBindUrl(
+                "https://abcdefghijklmnop.p2p.neha.invalid" + query
+            )
+        );
+    }
+
+    @Test
+    public void acceptsOnlyExactSignInAndTicketParameters() {
+        String base = "https://neha.example.com/api/mcp/signin/bind";
+        String valid = base + "?sign_in=" + SIGN_IN + "&ticket=" + TICKET;
+        assertEquals(valid + "&app_return=android", McpSignInHandoff.androidBindUrl(valid));
+        assertNull(McpSignInHandoff.androidBindUrl(valid + "&extra=1"));
+        assertNull(McpSignInHandoff.androidBindUrl(valid + "&app%5Freturn=android"));
+        assertNull(McpSignInHandoff.androidBindUrl(valid + "&"));
+        assertNull(
+            McpSignInHandoff.androidBindUrl(
+                base + "?sign_in=" + SIGN_IN + "&&ticket=" + TICKET
+            )
+        );
+        assertNull(
+            McpSignInHandoff.androidBindUrl(
+                base + "?sign_in=" + SIGN_IN + "&ticket=" + TICKET + "&ticket=" + TICKET
+            )
+        );
+        assertNull(
+            McpSignInHandoff.androidBindUrl(base + "?sign_in=" + SIGN_IN + "&ticket")
+        );
+    }
+
+    @Test
+    public void enforcesTicketLengthBounds() {
+        String prefix = "https://neha.example.com/api/mcp/signin/bind?sign_in=" + SIGN_IN + "&ticket=";
+        assertNull(McpSignInHandoff.androidBindUrl(prefix + ticket(21)));
+        assertNotNull(McpSignInHandoff.androidBindUrl(prefix + ticket(22)));
+        assertNotNull(McpSignInHandoff.androidBindUrl(prefix + ticket(128)));
+        assertNull(McpSignInHandoff.androidBindUrl(prefix + ticket(129)));
+    }
+
+    private static String ticket(int length) {
+        StringBuilder sb = new StringBuilder(length);
+        for (int i = 0; i < length; i++) sb.append('a');
+        return sb.toString();
     }
 }

@@ -83,7 +83,7 @@ Space's session and a provider sign-in still work.
 - **External links** open in the system browser. The Space's pages stay in
   their WebView; a provider sign-in page gets a temporary window of its own or
   the system browser.
-- **External OIDC sign-in via Chrome Custom Tabs.** Same-origin
+- **External OIDC and MCP sign-in via Chrome Custom Tabs.** Same-origin
   `/api/host/oauth/<provider>/start` navigations and unauthenticated
   `/space-invite#<token>` links on deployments with external providers start a
   `/api/host/connect` handoff (keeping `__Secure-neha_connect` strictly in

@@ -42,6 +42,13 @@ final class McpSignInHandoff {
         } catch (IllegalArgumentException invalid) {
             return null;
         }
+        // A Direct Space's bridge and peer origins belong to the in-app
+        // WebView: the bridge gate cookie is only in Android's CookieManager
+        // and .p2p.neha.invalid is not resolvable by an external browser.
+        String origin = parsed.origin();
+        if (BridgeGate.isBridgeOrigin(origin)) return null;
+        String host = SpaceAddress.hostnameOf(origin);
+        if (host != null && host.endsWith(DirectTarget.PEER_SUFFIX)) return null;
         URI uri = parseUri(parsed.page());
         if (uri == null || uri.isOpaque()) return null;
         String path = uri.getRawPath();
@@ -63,7 +70,7 @@ final class McpSignInHandoff {
             } else if ("ticket".equals(key)) {
                 if (ticket != null) return null;
                 ticket = value;
-            } else if (APP_RETURN_PARAM.equals(key)) {
+            } else {
                 return null;
             }
         }
