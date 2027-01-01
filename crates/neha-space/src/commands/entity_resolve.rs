@@ -404,7 +404,8 @@ fn resolve_task(
                 .filter(|title| !title.is_empty())
         })
         .unwrap_or_default();
-    let (container_id, container_kind, archived) = container_fields(state, task.group);
+    let (container_id, container_kind, container_archived) = container_fields(state, task.group);
+    let archived = container_archived || task.archived_at.is_some();
     Some(ResolvedEntity {
         id,
         kind: EntityRefKind::Task,
@@ -436,7 +437,8 @@ fn resolve_thread(
     let title = bound
         .and_then(|task| task.title.clone())
         .unwrap_or_else(|| sanitize_title(&thread.preview));
-    let (container_id, container_kind, archived) = container_fields(state, thread.chat);
+    let (container_id, container_kind, container_archived) = container_fields(state, thread.chat);
+    let archived = container_archived || thread.archived_at.is_some();
     Some(ResolvedEntity {
         id,
         kind: EntityRefKind::Thread,

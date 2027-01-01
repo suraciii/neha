@@ -5,7 +5,7 @@ use neha::record::{
     Author, BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
     BoardGrantSet, BoardUpdated, Event, GroupBoardSet, GroupMemberRef, GroupPrincipal, GroupRole,
     NotificationScope, TaskCreated, TaskState, TaskStateChanged, TaskTransitionSource, TaskUpdated,
-    ThreadArchived,
+    ThreadArchiveSource, ThreadArchived,
 };
 use std::collections::HashSet;
 
@@ -506,6 +506,24 @@ where
         .tasks()
         .find(|task| task.group == data.chat && task.thread == data.thread)
         .map(|task| (task.task, task.owner, task.state));
+    if data.source == Some(ThreadArchiveSource::Auto) {
+        if !data.archived {
+            return Err("an automatic Thread archive cannot restore a Thread".to_owned());
+        }
+        let Some((_, _, task_state)) = bound_task else {
+            return Err("an automatic Thread archive requires a bound Task".to_owned());
+        };
+        if !matches!(task_state, TaskState::Completed | TaskState::Canceled) {
+            return Err(
+                "only a completed or canceled Task can be archived automatically".to_owned(),
+            );
+        }
+        if state.container_owner(data.chat) != Some(actor) {
+            return Err(
+                "an automatic Thread archive must be authored by the container owner".to_owned(),
+            );
+        }
+    }
     let role = state.container_role(data.chat, actor);
     let may_post = role.is_some_and(|role| {
         role.includes(neha::record::GroupRole::Post)
@@ -513,10 +531,11 @@ where
     });
     let may_manage = role.is_some_and(|role| role.includes(neha::record::GroupRole::Manage));
     if data.archived {
-        let allowed = match bound_task {
-            Some((_, owner, _)) => owner == actor || may_manage,
-            None => matches!(root_author, Author::User(id) if id == actor) || may_manage,
+        let owner_or_author = match bound_task {
+            Some((_, owner, _)) => owner == actor,
+            None => matches!(root_author, Author::User(id) if id == actor),
         };
+        let allowed = may_manage || (may_post && owner_or_author);
         if !allowed {
             return Err(
                 "only the Task owner, the Thread initiator, or a manager changes its archive state"
@@ -2229,5 +2248,256 @@ mod honest_lifecycle_tests {
             "the reducer refuses a Task on an archived Thread: {error}"
         );
         assert!(state.task(task).is_none());
+    }
+
+    #[test]
+    fn read_role_member_cannot_archive_thread_or_bound_task() {
+        let mut state = ReplayState::default();
+        let owner = Id::new();
+        let member = Id::new();
+        a_user(&mut state, owner, 1);
+        let (group, _) = a_thread(&mut state, owner, 2);
+        a_user(&mut state, member, 12);
+        state
+            .apply(&event(
+                EventKind::GroupGrantSet,
+                Author::User(owner),
+                json!({
+                    "group": group,
+                    "principal": {"kind": "user", "id": member},
+                    "role": "post",
+                }),
+                13,
+            ))
+            .unwrap();
+        let task_thread = Id::new();
+        state
+            .apply(&event(
+                EventKind::MessageAdded,
+                Author::User(member),
+                json!({"message": task_thread, "chat": group, "text": "member task"}),
+                14,
+            ))
+            .unwrap();
+        let task = Id::new();
+        state
+            .apply(&event(
+                EventKind::TaskCreated,
+                Author::User(member),
+                json!({
+                    "task": task,
+                    "group": group,
+                    "root_message": task_thread,
+                    "owner": member,
+                    "state": "ready",
+                }),
+                15,
+            ))
+            .unwrap();
+        let plain_thread = Id::new();
+        state
+            .apply(&event(
+                EventKind::MessageAdded,
+                Author::User(member),
+                json!({"message": plain_thread, "chat": group, "text": "member thread"}),
+                16,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::GroupGrantSet,
+                Author::User(owner),
+                json!({
+                    "group": group,
+                    "principal": {"kind": "user", "id": member},
+                    "role": "read",
+                }),
+                17,
+            ))
+            .unwrap();
+        for (thread, seq) in [(task_thread, 18), (plain_thread, 19)] {
+            let error = state
+                .apply(&event(
+                    EventKind::ThreadArchived,
+                    Author::User(member),
+                    json!({"chat": group, "thread": thread, "archived": true}),
+                    seq,
+                ))
+                .unwrap_err();
+            assert!(
+                error.contains("archive state"),
+                "a read-only Task owner or Thread initiator must be refused: {error}"
+            );
+        }
+        // A manager keeps archive authority.
+        state
+            .apply(&event(
+                EventKind::ThreadArchived,
+                Author::User(owner),
+                json!({"chat": group, "thread": plain_thread, "archived": true}),
+                20,
+            ))
+            .unwrap();
+        let _ = Seq::ZERO;
+    }
+    #[test]
+    fn automatic_thread_archive_requires_owner_terminal_task_and_archive() {
+        let mut state = ReplayState::default();
+        let owner = Id::new();
+        a_user(&mut state, owner, 1);
+        let (group, thread) = a_thread(&mut state, owner, 2);
+        let task = Id::new();
+        a_task(&mut state, owner, group, thread, task);
+        state
+            .apply(&event(
+                EventKind::TaskStateChanged,
+                Author::User(owner),
+                json!({"task": task, "state": "completed", "by": owner}),
+                13,
+            ))
+            .unwrap();
+        state
+            .apply(&event(
+                EventKind::ThreadArchived,
+                Author::User(owner),
+                json!({
+                    "chat": group,
+                    "thread": thread,
+                    "archived": true,
+                    "source": "auto",
+                }),
+                14,
+            ))
+            .unwrap();
+        assert!(
+            state
+                .cold()
+                .thread_value(group, thread)
+                .unwrap()
+                .archived_at
+                .is_some()
+        );
+        assert!(state.task(task).unwrap().archived_at.is_some());
+    }
+
+    #[test]
+    fn automatic_thread_archive_refuses_restore_missing_task_and_nonterminal_task() {
+        let mut state = ReplayState::default();
+        let owner = Id::new();
+        a_user(&mut state, owner, 1);
+        let (group, thread) = a_thread(&mut state, owner, 2);
+
+        // A plain Thread without a Task never auto-archives.
+        let error = state
+            .apply(&event(
+                EventKind::ThreadArchived,
+                Author::User(owner),
+                json!({
+                    "chat": group,
+                    "thread": thread,
+                    "archived": true,
+                    "source": "auto",
+                }),
+                13,
+            ))
+            .unwrap_err();
+        assert!(
+            error.contains("bound Task"),
+            "the reducer refuses an automatic archive without a Task: {error}"
+        );
+
+        let task = Id::new();
+        a_task(&mut state, owner, group, thread, task);
+        // A ready Task cannot auto-archive.
+        let error = state
+            .apply(&event(
+                EventKind::ThreadArchived,
+                Author::User(owner),
+                json!({
+                    "chat": group,
+                    "thread": thread,
+                    "archived": true,
+                    "source": "auto",
+                }),
+                14,
+            ))
+            .unwrap_err();
+        assert!(
+            error.contains("completed or canceled"),
+            "the reducer refuses an automatic archive of an active Task: {error}"
+        );
+
+        state
+            .apply(&event(
+                EventKind::TaskStateChanged,
+                Author::User(owner),
+                json!({"task": task, "state": "completed", "by": owner}),
+                15,
+            ))
+            .unwrap();
+        // Auto never restores a Thread.
+        let error = state
+            .apply(&event(
+                EventKind::ThreadArchived,
+                Author::User(owner),
+                json!({
+                    "chat": group,
+                    "thread": thread,
+                    "archived": false,
+                    "source": "auto",
+                }),
+                16,
+            ))
+            .unwrap_err();
+        assert!(
+            error.contains("cannot restore"),
+            "the reducer refuses an automatic restore: {error}"
+        );
+        assert!(
+            state
+                .cold()
+                .thread_value(group, thread)
+                .unwrap()
+                .archived_at
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn automatic_thread_archive_must_be_authored_by_the_container_owner() {
+        let mut state = ReplayState::default();
+        let owner = Id::new();
+        let member = Id::new();
+        a_user(&mut state, owner, 1);
+        a_user(&mut state, member, 2);
+        let (group, thread) = a_thread(&mut state, owner, 3);
+        let task = Id::new();
+        // The member owns the Task, but the Group belongs to the owner.
+        a_task(&mut state, member, group, thread, task);
+        state
+            .apply(&event(
+                EventKind::TaskStateChanged,
+                Author::User(member),
+                json!({"task": task, "state": "completed", "by": member}),
+                13,
+            ))
+            .unwrap();
+        let error = state
+            .apply(&event(
+                EventKind::ThreadArchived,
+                Author::User(member),
+                json!({
+                    "chat": group,
+                    "thread": thread,
+                    "archived": true,
+                    "source": "auto",
+                }),
+                14,
+            ))
+            .unwrap_err();
+        assert!(
+            error.contains("container owner"),
+            "the reducer refuses an automatic archive authored by a non-owner: {error}"
+        );
     }
 }

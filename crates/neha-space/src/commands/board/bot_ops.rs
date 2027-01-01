@@ -1066,9 +1066,6 @@ pub(crate) async fn set_state_from_bot(
         ));
     }
     let view = load_task(store, task_id).await?;
-    if view.archived_at.is_some() {
-        return Err(ApiError::conflict("the Task is archived; restore it first"));
-    }
     if view.group != group {
         return Err(ApiError::not_found("no such Task in this Group or Board"));
     }
@@ -1083,6 +1080,9 @@ pub(crate) async fn set_state_from_bot(
                 "only the Task owner or a Group manager changes its state",
             ));
         }
+    }
+    if view.archived_at.is_some() {
+        return Err(ApiError::conflict("the Task is archived; restore it first"));
     }
     if view.state == TaskState::Canceled {
         return Err(ApiError::invalid_argument(
@@ -1572,9 +1572,6 @@ pub(crate) async fn settle_from_bot(
         live.chat
     };
     let view = load_task(store, task_id).await?;
-    if view.archived_at.is_some() {
-        return Err(ApiError::conflict("the Task is archived; restore it first"));
-    }
     // A bound Run settles only the Task it owns. Separately, an unbound
     // `in_progress` Task whose assignee Bot reports failure has no claim to
     // resolve, so it follows the explicit completion authority instead.
@@ -1608,6 +1605,9 @@ pub(crate) async fn settle_from_bot(
         if view.owner != acting {
             return Err(ApiError::forbidden("the Task belongs to another User"));
         }
+    }
+    if view.archived_at.is_some() {
+        return Err(ApiError::conflict("the Task is archived; restore it first"));
     }
     let result = json!({"task": task_id, "state": target});
     let command = Id::new();
@@ -1744,9 +1744,6 @@ pub(crate) async fn complete_from_bot(
         return Err(ApiError::conflict("the Run already ended"));
     }
     let view = load_task(store, task_id).await?;
-    if view.archived_at.is_some() {
-        return Err(ApiError::conflict("the Task is archived; restore it first"));
-    }
     if view.group != group {
         return Err(ApiError::not_found("no such Task in this Group or Board"));
     }
@@ -1762,6 +1759,9 @@ pub(crate) async fn complete_from_bot(
                 "only the Task owner or a Group manager completes it",
             ));
         }
+    }
+    if view.archived_at.is_some() {
+        return Err(ApiError::conflict("the Task is archived; restore it first"));
     }
     if view.state == TaskState::Canceled {
         return Err(ApiError::invalid_argument(

@@ -152,6 +152,16 @@ describe("Task completion and state permissions", () => {
     });
     expect(ready.canArchive).toBe(false);
     expect(ready.canUnarchive).toBe(false);
+    const readOwner = taskPermissions({
+      kind: "group",
+      group: group({
+        owner: "u1",
+        members: [{ member: { kind: "user", id: "u2" }, role: "read" }],
+      }),
+      task: task("completed", { group: "g1", owner: "u2" }),
+      account: reader,
+    });
+    expect(readOwner.canArchive).toBe(false);
     const readerArchived = taskPermissions({
       kind: "board",
       board: board({ members: [{ member: { kind: "user", id: "u2" }, role: "read" }] }),

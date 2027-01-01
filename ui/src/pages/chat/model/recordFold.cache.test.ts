@@ -805,4 +805,33 @@ describe("the record fold's conversation cache patches", () => {
     handleRecordEvent(host, event("neha.board.deleted", { board: "board1" }));
     expect(threadCache.getThread("board1", "root")).toBeUndefined();
   });
+
+  it("clears local Thread unread and marks inactive caches dirty for a Thread archive event", () => {
+    const { cache, threadCache, host, chatState } = setup();
+    chatState.unreadThreads = {
+      g1: { t1: { thread: "t1", latest_seq: "19" } as never },
+    };
+    cache.save(
+      "g1",
+      snapshot("g1", {
+        kind: "group",
+        conversation: group("g1"),
+      }),
+    );
+    threadCache.saveGroup("g1", { summaries: [], tasks: [] });
+
+    handleRecordEvent(
+      host,
+      event(
+        "neha.thread.archived",
+        { chat: "g1", thread: "t1", archived: true, source: "manual" },
+        "20",
+      ),
+    );
+    expect(chatState.unreadThreads.g1).toBeUndefined();
+    expect(chatState.readSeqs["g1/t1"]).toBe("20");
+    expect(host.scheduler.queueAttentionRefresh).toHaveBeenCalledTimes(1);
+    expect(threadCache.getGroup("g1")?.dirty).toBe(true);
+    expect(cache.get("g1")?.dirty).toBe(true);
+  });
 });

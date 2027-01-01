@@ -267,6 +267,7 @@ interface Fixture {
   bots?: Bot[];
   tasks?: TaskView[];
   titles?: Record<string, string>;
+  archivedTitles?: Record<string, string>;
   threadStatus?: ThreadSummary["status"];
   threadLastActivity?: string;
   threadNextWakeAt?: string;
@@ -341,7 +342,9 @@ function renderDialog(options: Fixture = {}) {
       case "task_list":
         return tasks;
       case "group_threads_list":
-        return Object.entries(titles).map(([id, preview]): ThreadSummary => {
+        return Object.entries(
+          args.archived === "only" ? (options.archivedTitles ?? {}) : titles,
+        ).map(([id, preview]): ThreadSummary => {
           return {
             thread: {
               id,
@@ -387,6 +390,8 @@ function renderDialog(options: Fixture = {}) {
         return { task: args.task, state: "canceled" };
       case "task_complete":
         return { task: args.task, state: "completed" };
+      case "task_archive":
+        return { task: args.task, archived: args.archived };
       case "task_reopen":
         return { task: args.task, state: "ready" };
       case "run_stop":
@@ -467,6 +472,123 @@ function called(command: ReturnType<typeof vi.fn>, name: string): Array<Record<s
 }
 
 describe("TaskDialog", () => {
+  it("offers Archive and Restore in the menu and restores an archived Task from its banner", async () => {
+    const completed = taskOf({ state: "completed", title: "Done work" });
+    const fixture = renderDialog({ tasks: [completed] });
+    const dialog = await waitFor(() => within(document.body).getByRole("dialog"));
+    flush(() =>
+      fireEvent.click(
+        within(dialog).getByRole<HTMLButtonElement>("button", { name: /More actions/ }),
+      ),
+    );
+    const archive = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>('[data-task-action="archive"]');
+      if (!found) throw new Error("no archive action in the Task card menu");
+      return found;
+    });
+    flush(() => fireEvent.click(archive));
+    await waitFor(() =>
+      expect(called(fixture.command, "task_archive")).toContainEqual({
+        task: "t1",
+        archived: true,
+      }),
+    );
+    fixture.view.unmount();
+
+    const archived = taskOf({
+      state: "completed",
+      title: "Done work",
+      archived_at: "2026-01-02T00:00:00.000Z",
+    });
+    const restored = renderDialog({ tasks: [archived] });
+    await waitFor(() =>
+      expect(document.body.textContent).toContain(
+        "Archived · Sending a new message restores it to the list",
+      ),
+    );
+    const restoredDialog = await waitFor(() => within(document.body).getByRole("dialog"));
+    const restore = await waitFor(() =>
+      within(restoredDialog).getByRole<HTMLButtonElement>("button", { name: "Restore" }),
+    );
+    flush(() => fireEvent.click(restore));
+    await waitFor(() =>
+      expect(called(restored.command, "task_archive")).toContainEqual({
+        task: "t1",
+        archived: false,
+      }),
+    );
+    flush(() =>
+      fireEvent.click(
+        within(restoredDialog).getByRole<HTMLButtonElement>("button", { name: /More actions/ }),
+      ),
+    );
+    const unarchive = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>('[data-task-action="unarchive"]');
+      if (!found) throw new Error("no unarchive action in the Task card menu");
+      return found;
+    });
+    flush(() => fireEvent.click(unarchive));
+    await waitFor(() =>
+      expect(called(restored.command, "task_archive").length).toBeGreaterThanOrEqual(2),
+    );
+    restored.view.unmount();
+
+    const readBoard: BoardView = {
+      ...board,
+      members: [{ member: { kind: "user", id: "u1" }, role: "read" }],
+    };
+    const readOnly = renderDialog({ board: readBoard, tasks: [archived] });
+    await waitFor(() =>
+      expect(document.body.textContent).toContain(
+        "Archived · Sending a new message restores it to the list",
+      ),
+    );
+    const readOnlyDialog = await waitFor(() => within(document.body).getByRole("dialog"));
+    expect(within(readOnlyDialog).queryByRole("button", { name: "Restore" })).toBeNull();
+  });
+
+  it("names an archived Task without an explicit title from the archived Thread preview", async () => {
+    const archived = taskOf({
+      state: "completed",
+      archived_at: "2026-01-02T00:00:00.000Z",
+    });
+    const fixture = renderDialog({
+      tasks: [archived],
+      titles: {},
+      initialTitle: null,
+      archivedTitles: { m1: "Archived thread preview" },
+    });
+    await waitFor(() =>
+      expect(
+        within(document.body).getByRole<HTMLHeadingElement>("heading", { level: 1 }).textContent,
+      ).toBe("Archived thread preview"),
+    );
+    expect(called(fixture.command, "group_threads_list")).toContainEqual({
+      group: "board1",
+      archived: "only",
+    });
+    fixture.view.unmount();
+
+    const titled = taskOf({
+      state: "completed",
+      title: "Explicit archived title",
+      archived_at: "2026-01-02T00:00:00.000Z",
+    });
+    const explicit = renderDialog({
+      tasks: [titled],
+      titles: {},
+      initialTitle: null,
+    });
+    await waitFor(() =>
+      expect(
+        within(document.body).getByRole<HTMLHeadingElement>("heading", { level: 1 }).textContent,
+      ).toBe("Explicit archived title"),
+    );
+    expect(
+      called(explicit.command, "group_threads_list").filter((args) => args.archived === "only"),
+    ).toEqual([]);
+  });
+
   it("opens as a labelled dialog with the first snapshot and focuses a non-input control", async () => {
     const gate = deferred();
     const fixture = renderDialog({
@@ -576,6 +698,28 @@ describe("TaskDialog", () => {
       ),
     );
     expect(waking.view.container.querySelector("[data-task-recovery]")).toBeNull();
+    waking.view.unmount();
+
+    const failing = renderDialog({
+      tasks: [taskOf({ state: "in_progress" })],
+      threadStatus: "failed",
+      reject: { message_send: new ProtocolError("closed", "network") },
+    });
+    await waitFor(() => expect(element(failing.view, "[data-task-recovery]")).toBeTruthy());
+    const failingRow = element<HTMLElement>(failing.view, "[data-task-recovery]");
+    flush(() =>
+      fireEvent.click(
+        within(failingRow).getByRole("button", { name: t("chat.activity.continue") }),
+      ),
+    );
+    await waitFor(() => {
+      const alerts = screen.getAllByRole("alert");
+      expect(alerts.some((alert) => alert.textContent?.includes(t("error.unreachable")))).toBe(
+        true,
+      );
+    });
+    expect(called(failing.command, "message_send")).toHaveLength(1);
+    failing.view.unmount();
   });
 
   it("uses Group run signals and hides live state while the connection is uncertain", async () => {
@@ -810,7 +954,7 @@ describe("TaskDialog", () => {
       },
       {
         task: taskOf({ state: "completed" }),
-        expected: ["reopen", "open-source", "edit"],
+        expected: ["reopen", "open-source", "edit", "archive"],
         separators: 1,
       },
       {
@@ -825,7 +969,7 @@ describe("TaskDialog", () => {
       },
       {
         task: taskOf({ state: "canceled" }),
-        expected: ["open-source", "edit"],
+        expected: ["open-source", "edit", "archive"],
         separators: 0,
       },
     ];

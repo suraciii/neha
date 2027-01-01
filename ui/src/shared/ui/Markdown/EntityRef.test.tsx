@@ -415,6 +415,32 @@ describe("Markdown inline entity references", () => {
     }
   });
 
+  it("marks an archived entity at the end of its tooltip without changing the open target", () => {
+    const archivedThread = entity("thread", ID, "Archived topic", {
+      subtitle: "neha-dev",
+      archived: true,
+    });
+    const archivedTask = entity("task", OTHER, "Archived task", { archived: true });
+    const activeTask = entity("task", ID, "Active task");
+    const { resolver, open } = makeResolver(
+      resolvedMap([archivedThread, archivedTask, activeTask]),
+    );
+    const view = renderWith(
+      [`[t](neha:thread/${ID})`, `[k](neha:task/${OTHER})`, `[a](neha:task/${ID})`].join(" "),
+      resolver,
+    );
+    const buttons = view.getAllByRole<HTMLButtonElement>("button");
+    expect(focusTooltip(buttons[0]!)?.textContent).toBe("Thread · neha-dev · Archived");
+    fireEvent.blur(buttons[0]!);
+    flush();
+    expect(focusTooltip(buttons[1]!)?.textContent).toBe("Task · Open task · Archived");
+    fireEvent.blur(buttons[1]!);
+    flush();
+    expect(focusTooltip(buttons[2]!)?.textContent).toBe("Task · Open task");
+    fireEvent.click(buttons[0]!);
+    expect(open).toHaveBeenCalledWith(archivedThread);
+  });
+
   it("degrades to safe plain text with no provider and leaves refused neha URIs refused", () => {
     const view = render(() => (
       <Markdown

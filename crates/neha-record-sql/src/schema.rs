@@ -1278,6 +1278,37 @@ pub const VERSION_EIGHTY_FOUR_STATEMENTS: &[&str] = &[
     "CREATE INDEX tasks_group_archived ON tasks(group_id, archived_at)",
     "UPDATE tasks SET state_changed_at = COALESCE((SELECT t.last_activity FROM threads t WHERE t.group_id = tasks.group_id AND t.thread_id = tasks.thread_id), created) WHERE state_changed_at IS NULL",
 ];
+
+/// Backfills one Space's schema 84 `tasks.state_changed_at` from each bound
+/// Thread's last activity (or the Task's creation time when no Thread row
+/// exists), leaving already-populated timestamps untouched.
+///
+/// PostgreSQL callers must run inside a transaction with the Space's
+/// `neha.space_id` scope set and pass a Space-scoped [`DbExec`] so the update
+/// satisfies forced row-level security under a `NOBYPASSRLS` role. SQLite
+/// runs the same fallback without the tenant column.
+pub async fn backfill_task_state_changed_at(exec: &mut DbExec<'_>) -> Result<u64, SchemaError> {
+    let mut query = exec.sql();
+    if exec.dialect().is_postgres() {
+        query
+            .push(
+                "UPDATE tasks SET state_changed_at = COALESCE((SELECT t.last_activity \
+                 FROM threads t WHERE t.space_id = tasks.space_id \
+                 AND t.group_id = tasks.group_id AND t.thread_id = tasks.thread_id), \
+                 tasks.created) WHERE ",
+            )
+            .where_space_of("tasks")
+            .push("tasks.state_changed_at IS NULL");
+    } else {
+        query.push(
+            "UPDATE tasks SET state_changed_at = COALESCE((SELECT t.last_activity \
+             FROM threads t WHERE t.group_id = tasks.group_id \
+             AND t.thread_id = tasks.thread_id), tasks.created) \
+             WHERE tasks.state_changed_at IS NULL",
+        );
+    }
+    exec.execute(query).await.map_err(schema_database)
+}
 fn parse_workspace_meta_seq(value: &str, key: &str) -> Result<Seq, SchemaError> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(SchemaError::Database(format!(

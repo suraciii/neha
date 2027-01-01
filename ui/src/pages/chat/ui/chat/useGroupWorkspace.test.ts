@@ -1,6 +1,6 @@
 import { createRoot, createSignal, flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Account, Commands, Group, Message } from "@/shared/api";
+import type { Account, Commands, Group, Message, TaskView, ThreadSummary } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import type { GroupMainView } from "../../model/groupView";
 import { createThreadCache } from "../../model/threadCache";
@@ -360,6 +360,65 @@ describe("useGroupWorkspace in a one-to-one Chat", () => {
         group: "g1",
         archived: "only",
       });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("loads archived Thread previews when an archived Task has no explicit title", async () => {
+    const { ports, options } = fixture({ ...group, has_archived_tasks: true });
+    const command = ports.workspace.commands.command as ReturnType<typeof vi.fn>;
+    const archivedTask = {
+      task: "t1",
+      group: "g1",
+      root_message: "m1",
+      thread: "m1",
+      owner: "u1",
+      assignee: null,
+      tags: [],
+      needs: [],
+      state: "completed",
+      active_run: null,
+      claimed_by: null,
+      created: "2026-01-01T00:00:00.000Z",
+      changed_seq: "1",
+      archived_at: "2026-01-02T00:00:00.000Z",
+    } as TaskView;
+    const archivedThread = {
+      thread: {
+        id: "m1",
+        chat: "g1",
+        author: { kind: "user", id: "u1" },
+        preview: "Archived preview",
+        created: "2026-01-01T00:00:00.000Z",
+        created_seq: "1",
+        reply_count: 0,
+        participants: [{ kind: "user", id: "u1" }],
+        last_activity: "2026-01-01T00:00:00.000Z",
+        last_activity_seq: "1",
+        archived_at: "2026-01-02T00:00:00.000Z",
+      },
+      status: "idle",
+    } as ThreadSummary;
+    command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "task_list" && args?.archived === "only") return [archivedTask];
+      if (name === "group_threads_list" && args?.archived === "only") return [archivedThread];
+      return [];
+    });
+    let workspace!: ReturnType<typeof useGroupWorkspace>;
+    const dispose = createRoot((dispose) => {
+      workspace = useGroupWorkspace(ports, options);
+      return dispose;
+    });
+    flush();
+    try {
+      await workspace.loadArchivedTasks("g1");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(command).toHaveBeenCalledWith("group_threads_list", {
+        group: "g1",
+        archived: "only",
+      });
+      expect(workspace.archivedThreads()).toHaveLength(1);
     } finally {
       dispose();
     }

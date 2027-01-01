@@ -335,6 +335,15 @@ pub trait StateAccess: StateCollections {
         )
     }
 
+    /// Returns the Owner of a Group or standalone Board.
+    fn container_owner(&self, id: Id) -> Option<Id> {
+        match self.container_kind(id)? {
+            ContainerKind::Group => Some(self.group(&id)?.owner),
+            ContainerKind::Board => Some(self.board(&id)?.owner),
+            ContainerKind::Chat => None,
+        }
+    }
+
     /// Returns whether `container` carries the trust of a private 1:1 Chat.
     ///
     /// Delegates to [`super::is_solo_owner_container`], the one authority, so

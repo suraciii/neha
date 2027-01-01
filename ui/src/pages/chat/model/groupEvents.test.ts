@@ -22,6 +22,7 @@ function host(initial: Group[], active = initial[0] ?? null) {
     if (nextActive !== undefined) activeGroup = nextActive;
   });
   const refreshGroups = vi.fn();
+  const boardChanged = vi.fn();
   const stub: GroupEventHost = {
     read: () => ({ groups, activeGroup }),
     write,
@@ -31,9 +32,9 @@ function host(initial: Group[], active = initial[0] ?? null) {
     retireActiveChat: vi.fn(),
     accountId: () => "u1",
     taskChanged: vi.fn(),
-    boardChanged: vi.fn(),
+    boardChanged,
   };
-  return { host: stub, write, refreshGroups, active: () => activeGroup };
+  return { host: stub, write, refreshGroups, boardChanged, active: () => activeGroup };
 }
 
 function canvasEvent(data: Record<string, unknown>): RecordEvent {
@@ -180,7 +181,7 @@ describe("Group creation events", () => {
 });
 
 describe("Thread archive events", () => {
-  it("refreshes the roster and task lists when a Thread is archived", () => {
+  it("refreshes the roster, task lists, and boards without guessing has_archived_tasks", () => {
     const world = host([group()]);
     const event = {
       seq: "10",
@@ -193,7 +194,8 @@ describe("Thread archive events", () => {
     expect(applyGroupBoardEvent(world.host, event)).toBe(true);
     expect(world.host.taskChanged).toHaveBeenCalledTimes(1);
     expect(world.host.refreshGroups).toHaveBeenCalledTimes(1);
-    expect(world.write).toHaveBeenCalledTimes(1);
-    expect(world.write.mock.calls[0]?.[0][0]?.has_archived_tasks).toBe(true);
+    expect(world.host.boardChanged).toHaveBeenCalledTimes(1);
+    expect(world.write).not.toHaveBeenCalled();
+    expect(world.host.read().groups[0]?.has_archived_tasks).toBeUndefined();
   });
 });

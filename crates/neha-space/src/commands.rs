@@ -66,8 +66,8 @@ pub(crate) use crate::commit::{
 };
 pub(crate) use board::{
     BoardCreateInput, BoardRun, BoardWrite, TaskCreateOptions, ThreadLiveSummary,
-    apply_thread_live_fields, attach_from_bot, board_archive, board_canvas_save, board_create,
-    board_delete, board_grant, board_grant_landing, board_update, complete_from_bot,
+    apply_thread_live_fields, archive_blocker, attach_from_bot, board_archive, board_canvas_save,
+    board_create, board_delete, board_grant, board_grant_landing, board_update, complete_from_bot,
     create_from_bot, list_from_bot, list_tasks_with_live_from_bot, plan_from_bot,
     require_thread_archive_writable, schedule_container, schedule_for_bot,
     schedule_ready_containers, set_state_from_bot, settle_from_bot, task_create_from_bot,
@@ -81,6 +81,7 @@ mod accounts;
 mod admission;
 pub(crate) mod approval_exceptions;
 pub(crate) mod approvals;
+pub(crate) mod archive_loop;
 pub(crate) mod attention;
 pub(crate) mod authority;
 mod billing;

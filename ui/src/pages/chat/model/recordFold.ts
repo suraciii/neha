@@ -20,7 +20,13 @@ import { applyGroupBoardEvent } from "./groupEvents";
 import { previewableCard, readAutomation, readHandoff } from "./messages";
 import { isPageEvent } from "./pages";
 import { questionDecision, questionRequested } from "./questions";
-import { applyLiveMessageUnread, isSoloOwnerGroup, isTabVisible, maxSeq } from "./readState";
+import {
+  applyLiveMessageUnread,
+  applyLocalThreadRead,
+  isSoloOwnerGroup,
+  isTabVisible,
+  maxSeq,
+} from "./readState";
 import type { RecordHost } from "./recordHost";
 import {
   actionOf,
@@ -442,6 +448,16 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         host.threadCache?.evictThreadsByConversation(revokedBoardId);
       }
     }
+    if (event.kind === "neha.thread.archived") {
+      const thread = typeof event.data.thread === "string" ? event.data.thread : null;
+      if (event.data.archived === true && chat !== null && thread !== null) {
+        applyLocalThreadRead(host.setChatState, chat, thread, event.seq);
+      }
+      if (chat !== null && chat !== (host.activeId?.() ?? null)) {
+        host.threadCache?.markGroupDirty(chat);
+        if (!host.isBoardConversation(chat)) host.cache?.markDirty(chat);
+      }
+    }
     if (
       event.kind === "neha.task.created" &&
       event.data.owner === host.accountId() &&
@@ -466,7 +482,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       event.kind === "neha.board.deleted" ||
       // A Board Task that reached a terminal state may enter the digest's
       // recent outcomes; one authoritative read brings its title and links.
-      event.kind === "neha.task.state_changed"
+      event.kind === "neha.task.state_changed" ||
+      // Archiving a Thread moves it out of the active stream and clears its
+      // unread/attention projections.
+      event.kind === "neha.thread.archived"
     ) {
       host.scheduler.queueAttentionRefresh();
     }
