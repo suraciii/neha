@@ -872,8 +872,12 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                                     files={slice()?.files ?? {}}
                                     tasks={props.tasks}
                                     taskStatus={message.task_status ?? null}
+                                    messageAt={message.at}
                                     groups={props.groups}
                                     boards={props.boards}
+                                    currentGroupId={props.item.conversationId}
+                                    currentThreadId={props.item.threadId ?? null}
+                                    onOpenTaskDetail={props.actions.openTaskRef}
                                     canPromote={false}
                                     onOpenTaskRef={props.actions.openTaskRef}
                                     onOpenAction={props.actions.openAction}

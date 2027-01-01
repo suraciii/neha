@@ -1,7 +1,15 @@
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { BoardView, Bot, Group, Message, TaskView, ThreadSummary } from "@/shared/api";
+import type {
+  Approval,
+  BoardView,
+  Bot,
+  Group,
+  Message,
+  TaskView,
+  ThreadSummary,
+} from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
 import {
@@ -427,6 +435,190 @@ describe("App Tasks and Boards", () => {
         { group: "g-proj", archived: false },
       ]),
     );
+  });
+
+  it("opens the in-place wait deck on the matching attention card from a 1:1 summary row", async () => {
+    const groupId = "0190a5b0-0000-7000-8000-0000000000a1";
+    const threadId = "0190a5b0-0000-7000-8000-0000000000a2";
+    const waitTask = "0190a5b0-0000-7000-8000-0000000000a3";
+    const group = groupFixture({ id: groupId, name: "Neha Dev" });
+    const root = messageFixture(threadId, "Redesign mobile details", groupId);
+    space.groups = [group];
+    space.groupMessages = [root];
+    space.groupThreads = [summaryFixture(root)];
+    const approval = {
+      approval: "a1",
+      run: "r1",
+      bot: space.bot.id,
+      chat: space.chat.id,
+      action: "act1",
+      step: 1,
+      tool: "shell",
+      summary: "Run preview build",
+      reason: "rule",
+      seq: "9",
+    } as Approval;
+    space.approvals = [approval];
+    const wait = { id: "a1", kind: "approval" as const, summary: "Run preview build" };
+    space.messages = [
+      {
+        id: "dm-summary",
+        chat: space.chat.id,
+        author: { kind: "bot", id: space.bot.id },
+        acting: null,
+        text: "",
+        at: "2027-01-01T09:00:00.000Z",
+        seq: "10",
+        run: null,
+        file: null,
+        card: {
+          kind: "task_list",
+          input: {
+            title: "Daily summary",
+            items: [
+              {
+                kind: "task",
+                task: waitTask,
+                group: groupId,
+                thread: threadId,
+                title: "Build mobile preview",
+                state: "in_progress",
+              },
+            ],
+            preserve_order: false,
+            summary_bar: true,
+          },
+        },
+        task_status: {
+          hidden: false,
+          items: [
+            {
+              kind: "task",
+              task: waitTask,
+              group: groupId,
+              thread: threadId,
+              title: "Build mobile preview",
+              group_name: "Neha Dev",
+              group_bot_count: 1,
+              state: "in_progress",
+              activity: "waiting",
+              active_wait: wait,
+            },
+          ],
+        },
+      },
+    ];
+    const view = await openChat();
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-task-status="taskStatus.state.needsYou"]'),
+      ).toBeTruthy(),
+    );
+    const row = view.container.querySelector<HTMLButtonElement>("[data-task-status]")!;
+    expect(row.textContent).toContain("Review");
+    expect(row.getAttribute("aria-haspopup")).toBe("dialog");
+    row.focus();
+    flush(() => fireEvent.click(row));
+    await waitFor(() => expect(screen.getByRole("dialog", { name: "Needs you" })).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="a1"]')).toBeTruthy());
+    expect(view.container.querySelector('[aria-label="Close Thread"]')).toBeNull();
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Needs you" })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(row));
+    expect(view.container.querySelector('[aria-label="Close Thread"]')).toBeNull();
+    expect(view.container.querySelector("[data-task-status]")).toBeTruthy();
+  });
+
+  it("falls back to the target Thread when a 1:1 wait pointer is expired or absent", async () => {
+    const groupId = "0190a5b0-0000-7000-8000-0000000000b1";
+    const threadId = "0190a5b0-0000-7000-8000-0000000000b2";
+    const expiredTask = "0190a5b0-0000-7000-8000-0000000000b3";
+    const blockedTask = "0190a5b0-0000-7000-8000-0000000000b4";
+    const group = groupFixture({ id: groupId, name: "Neha Dev" });
+    const root = messageFixture(threadId, "Redesign mobile details", groupId);
+    space.groups = [group];
+    space.groupMessages = [root];
+    space.groupThreads = [summaryFixture(root)];
+    space.messages = [
+      {
+        id: "dm-expired",
+        chat: space.chat.id,
+        author: { kind: "bot", id: space.bot.id },
+        acting: null,
+        text: "",
+        at: "2027-01-01T09:00:00.000Z",
+        seq: "10",
+        run: null,
+        file: null,
+        card: {
+          kind: "task_list",
+          input: {
+            title: "Daily summary",
+            items: [
+              {
+                kind: "task",
+                task: expiredTask,
+                group: groupId,
+                thread: threadId,
+                title: "Build mobile preview",
+                state: "in_progress",
+              },
+              {
+                kind: "task",
+                task: blockedTask,
+                group: groupId,
+                thread: threadId,
+                title: "Open decision",
+                state: "blocked",
+              },
+            ],
+            preserve_order: false,
+            summary_bar: true,
+          },
+        },
+        task_status: {
+          hidden: false,
+          items: [
+            {
+              kind: "task",
+              task: expiredTask,
+              group: groupId,
+              thread: threadId,
+              title: "Build mobile preview",
+              group_name: "Neha Dev",
+              group_bot_count: 1,
+              state: "in_progress",
+              activity: "waiting",
+              active_wait: { id: "gone", kind: "approval", summary: "Expired approval" },
+            },
+            {
+              kind: "task",
+              task: blockedTask,
+              group: groupId,
+              thread: threadId,
+              title: "Open decision",
+              group_name: "Neha Dev",
+              group_bot_count: 1,
+              state: "blocked",
+              activity: "idle",
+            },
+          ],
+        },
+      },
+    ];
+    const view = await openChat();
+    const rows = await waitFor(() => {
+      const found = [...view.container.querySelectorAll<HTMLButtonElement>("[data-task-status]")];
+      expect(found).toHaveLength(2);
+      return found;
+    });
+    expect(rows[0]?.textContent).not.toContain("Review");
+    expect(rows[0]?.getAttribute("aria-haspopup")).toBeNull();
+    flush(() => fireEvent.click(rows[0]!));
+    await waitFor(() =>
+      expect(view.container.querySelector('[aria-label="Close Thread"]')).toBeTruthy(),
+    );
+    expect(view.container.textContent).toContain("Redesign mobile details");
   });
 
   it("lets a Group manager cancel and the Task owner reopen a completed Task from ThreadView", async () => {

@@ -76,7 +76,13 @@
   .tsc-link:focus-visible,
   .tsc-row:focus-visible,
   .tsc-fold:focus-visible,
-  .tsc-footer:focus-visible {
+  .tsc-footer:focus-visible,
+  .tsc-sum-row:focus-visible,
+  .tsc-sum-bucket:focus-visible,
+  .tsc-sum-all:focus-visible,
+  .tsc-sum-fold:focus-visible,
+  .tsc-sum-exit:focus-visible,
+  .tsc-locator-open:focus-visible {
     box-shadow: var(--focus-ring);
   }
 
@@ -84,10 +90,25 @@
     .tsc-link:focus-visible,
     .tsc-row:focus-visible,
     .tsc-fold:focus-visible,
-    .tsc-footer:focus-visible {
+    .tsc-footer:focus-visible,
+    .tsc-sum-row:focus-visible,
+    .tsc-sum-bucket:focus-visible,
+    .tsc-sum-all:focus-visible,
+    .tsc-sum-fold:focus-visible,
+    .tsc-sum-exit:focus-visible,
+    .tsc-locator-open:focus-visible {
       box-shadow: none;
       outline: 2px solid Highlight;
       outline-offset: 2px;
+    }
+
+    .tsc-sum-bucket[aria-pressed="true"]::after {
+      background: Highlight;
+      forced-color-adjust: none;
+    }
+
+    .tsc-sum-bucket[aria-pressed="true"] .tsc-sum-label {
+      text-decoration: underline;
     }
   }
 
@@ -453,6 +474,716 @@
     .task-status-card--compact {
       gap: var(--sp-2);
       padding: var(--sp-2) var(--sp-3);
+    }
+  }
+
+  .task-status-card--summary,
+  .task-status-card--detail {
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .task-status-card--detail {
+    font-size: var(--text-md);
+    line-height: 1.55;
+  }
+
+  .tsc-sum-head {
+    padding: var(--sp-2) var(--sp-4) var(--sp-1);
+  }
+
+  .tsc-sum-scope {
+    margin: var(--sp-1) 0 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+
+  .tsc-sum-calm {
+    margin: var(--sp-2) 0 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .tsc-sum-range,
+  .tsc-sum-draft-heading {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0 var(--sp-1);
+    margin: 0;
+    padding: var(--sp-1) var(--sp-4) 0;
+    border-top: 1px solid var(--card-line);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tsc-sum-range > :first-child,
+  .tsc-sum-draft-heading {
+    color: var(--ink-2);
+    font-weight: 500;
+  }
+
+  .tsc-sum-range + .tsc-sum-rows,
+  .tsc-sum-draft-heading + .tsc-sum-rows {
+    border-top: 0;
+  }
+
+  .tsc-sum-draft-heading {
+    padding-top: var(--sp-2);
+  }
+
+  .tsc-sum-strip {
+    display: flex;
+    align-items: stretch;
+    min-inline-size: 0;
+    min-width: 0;
+    margin: 0 var(--sp-2);
+    padding: 0;
+    border: 0;
+  }
+
+  .tsc-sum-all {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-1);
+    min-height: var(--h-composer);
+    padding: 0 var(--sp-2) 0 var(--sp-1);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.4;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .tsc-sum-bucket {
+    position: relative;
+    display: flex;
+    flex: 1 0 auto;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-1);
+    min-height: var(--h-composer);
+    padding: var(--sp-1) 0 var(--sp-2);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .tsc-sum-count {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: 600;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tsc-sum-bucket[data-bucket="backlog"],
+  .tsc-sum-bucket[data-bucket="backlog"] .tsc-sum-count {
+    color: var(--ink-3);
+  }
+
+  .tsc-sum-bucket .tsc-sum-label {
+    order: -1;
+  }
+
+  .tsc-sum-bucket .tsc-sum-count-icon {
+    display: none;
+  }
+
+  .tsc-sum-bucket .tsc-sum-bucket-icon {
+    order: -2;
+  }
+
+  .tsc-sum-strip button + .tsc-sum-bucket::before {
+    position: absolute;
+    top: 26%;
+    bottom: 30%;
+    left: 0;
+    width: 1px;
+    background: var(--card-line);
+    content: "";
+  }
+
+  .tsc-sum-bucket[aria-pressed="true"]::after {
+    position: absolute;
+    right: var(--sp-2);
+    bottom: 0;
+    left: var(--sp-2);
+    height: 2px;
+    border-radius: var(--r-sm);
+    background: var(--ink);
+    content: "";
+  }
+
+  .tsc-sum-bucket[aria-pressed="true"],
+  .tsc-sum-bucket[aria-pressed="true"] .tsc-sum-count {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .tsc-sum-strip:has([aria-pressed="true"])
+    [aria-pressed="false"]
+    :is(.tsc-sum-label, .tsc-sum-count, .tsc-sum-count-icon, .tsc-sum-bucket-icon) {
+    color: var(--ink-3);
+    font-weight: 400;
+  }
+
+  .tsc-sum-bucket[data-bucket="needs_you"] :is(.tsc-sum-bucket-icon, .tsc-sum-count-icon) {
+    color: var(--warning);
+  }
+
+  .tsc-sum-bucket[data-bucket="failed"] :is(.tsc-sum-bucket-icon, .tsc-sum-count-icon) {
+    color: var(--danger);
+  }
+
+  .tsc-sum-bucket[data-bucket="completed"] :is(.tsc-sum-bucket-icon, .tsc-sum-count-icon) {
+    color: var(--success);
+  }
+
+  .tsc-sum-rows {
+    display: grid;
+    gap: 0;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid var(--card-line);
+  }
+
+  .tsc-sum-item {
+    position: relative;
+    min-width: 0;
+  }
+
+  .tsc-sum-item + .tsc-sum-item::before {
+    position: absolute;
+    top: 0;
+    right: var(--sp-4);
+    left: 42px;
+    height: 1px;
+    background: var(--card-line);
+    content: "";
+  }
+
+  .tsc-sum-row {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr) 16px;
+    align-items: start;
+    gap: var(--sp-2);
+    width: 100%;
+    min-width: 0;
+    min-height: var(--h-composer);
+    padding: var(--sp-2) var(--sp-4);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .tsc-sum-row:has(.tsc-sum-trail--respond) {
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+  }
+
+  .tsc-sum-marker {
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: var(--sp-6);
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .tsc-sum-marker--warning {
+    color: var(--warning);
+  }
+
+  .tsc-sum-marker--danger {
+    color: var(--danger);
+  }
+
+  .tsc-sum-marker--success {
+    color: var(--success);
+  }
+
+  .tsc-sum-marker--neutral {
+    color: var(--ink-3);
+  }
+
+  .tsc-sum-copy {
+    display: grid;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .tsc-sum-title {
+    display: -webkit-box;
+    overflow: hidden;
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: 500;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .tsc-sum-row[data-task-status="taskStatus.state.completed"] .tsc-sum-title {
+    color: var(--ink-2);
+  }
+
+  .tsc-sum-meta,
+  .tsc-sum-reason {
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .tsc-sum-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--sp-1);
+  }
+
+  .tsc-sum-meta > * + *::before {
+    margin-right: var(--sp-1);
+    color: var(--ink-4);
+    content: "·";
+  }
+
+  .tsc-sum-meta .tsc-sum-place {
+    color: var(--ink-4);
+  }
+
+  .tsc-sum-state {
+    color: var(--ink-2);
+    font-weight: 500;
+  }
+
+  .tsc-sum-state--danger {
+    color: var(--danger);
+  }
+
+  .tsc-sum-state--success {
+    color: var(--success);
+  }
+
+  .tsc-sum-reason {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .tsc-sum-time,
+  .tsc-sum-archived {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tsc-sum-archived {
+    color: var(--ink-4);
+  }
+
+  .tsc-sum-trail {
+    display: inline-flex;
+    align-self: center;
+    align-items: center;
+    gap: var(--sp-1);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+
+  .tsc-sum-trail--respond {
+    color: var(--ink-2);
+  }
+
+  .tsc-sum-fold,
+  .tsc-sum-exit {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-1);
+    width: 100%;
+    min-height: var(--h-composer);
+    padding: var(--sp-1) var(--sp-3);
+    border: 0;
+    border-top: 1px solid var(--card-line);
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink-3);
+    font: inherit;
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    cursor: pointer;
+  }
+
+  .tsc-sum-exit {
+    flex-wrap: wrap;
+    gap: 0 var(--sp-1);
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tsc-sum-exit-link {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .tsc-sum-drafts {
+    min-width: 0;
+  }
+
+  .tsc-locator {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: var(--h-composer);
+    padding-left: var(--sp-4);
+    border-bottom: 1px solid var(--card-line);
+    line-height: 1.4;
+  }
+
+  .tsc-locator-title {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tsc-locator-place {
+    flex: 0 0 auto;
+    max-width: 25%;
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tsc-locator-place::before {
+    margin-right: var(--sp-1);
+    content: "·";
+  }
+
+  .tsc-locator-open {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-1);
+    min-height: var(--h-composer);
+    margin-left: auto;
+    padding: 0 var(--sp-3) 0 var(--sp-1);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.4;
+    cursor: pointer;
+  }
+
+  .task-status-card--detail .task-status-card__head {
+    align-items: center;
+    padding: var(--sp-3) var(--sp-4);
+    border-bottom: 1px solid var(--card-line);
+  }
+
+  .task-status-card--detail .task-status-card__status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--sp-1);
+  }
+
+  .tsc-completed-at {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    white-space: nowrap;
+  }
+
+  .task-status-card--detail .tsc-problem {
+    border-bottom: 1px solid var(--card-line);
+  }
+
+  .task-status-card--detail .task-status-card__section {
+    gap: 0;
+  }
+
+  .task-status-card--detail .task-status-card__section-label {
+    margin: 0 var(--sp-4);
+    padding-top: var(--sp-3);
+  }
+
+  .task-status-card--detail .task-status-card__fact,
+  .task-status-card--detail .task-status-card__failure {
+    align-items: center;
+    padding: var(--sp-1) var(--sp-4);
+    font-size: var(--text-md);
+    line-height: 1.45;
+  }
+
+  .task-status-card__fact.tsc-fact--plain {
+    grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  }
+
+  .task-status-card--detail .task-status-card__facts {
+    padding-bottom: var(--sp-1);
+  }
+
+  .task-status-card--detail .tsc-next-step-lead {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .task-status-card--detail .tsc-failed-next {
+    border-top: 1px solid var(--card-line);
+    padding-block: var(--sp-1);
+  }
+
+  .task-status-card--detail .tsc-failed-next .task-status-card__fact {
+    padding-top: 0;
+  }
+
+  .tsc-attempt {
+    margin: 0 var(--sp-4) var(--sp-2);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .tsc-detail-fold {
+    padding-inline: var(--sp-4);
+  }
+
+  @container task-status (max-width: 440px) {
+    .tsc-sum-head {
+      padding: var(--sp-2) var(--sp-3) var(--sp-1);
+    }
+
+    .tsc-sum-range,
+    .tsc-sum-draft-heading {
+      padding-inline: var(--sp-3);
+    }
+
+    .tsc-sum-strip {
+      margin: 0 var(--sp-1);
+    }
+
+    .tsc-sum-bucket {
+      flex-direction: column;
+      gap: var(--sp-1);
+      padding-block: var(--sp-1) var(--sp-2);
+    }
+
+    .tsc-sum-bucket .tsc-sum-label {
+      order: 0;
+    }
+
+    .tsc-sum-bucket .tsc-sum-count-icon {
+      display: block;
+    }
+
+    .tsc-sum-bucket .tsc-sum-bucket-icon {
+      display: none;
+    }
+
+    .tsc-sum-all {
+      padding-inline: 0 var(--sp-1);
+    }
+
+    .tsc-sum-count {
+      gap: var(--sp-1);
+      font-size: var(--text-title);
+      line-height: 1.3;
+    }
+
+    .tsc-sum-row {
+      padding-inline: var(--sp-3);
+    }
+
+    .tsc-sum-item + .tsc-sum-item::before {
+      inset-inline: 38px var(--sp-3);
+    }
+
+    .tsc-locator {
+      gap: var(--sp-1);
+      padding-left: var(--sp-3);
+    }
+
+    .tsc-locator-open {
+      padding-right: var(--sp-2);
+    }
+
+    .task-status-card--detail .task-status-card__head {
+      padding: var(--sp-2) var(--sp-3);
+    }
+
+    .task-status-card--detail .task-status-card__section-label {
+      margin-inline: var(--sp-3);
+    }
+
+    .tsc-attempt {
+      margin-inline: var(--sp-3);
+    }
+
+    .task-status-card--detail .task-status-card__fact,
+    .task-status-card--detail .task-status-card__failure {
+      padding-inline: var(--sp-3);
+    }
+
+    .tsc-detail-fold {
+      padding-inline: var(--sp-3);
+    }
+
+    .tsc-sum-strip:lang(en):has(> :nth-child(6)) {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .tsc-sum-strip:lang(en):has(> :nth-child(6)) .tsc-sum-bucket {
+      flex-direction: row;
+      gap: var(--sp-1);
+      padding: 0;
+    }
+
+    .tsc-sum-strip:lang(en):has(> :nth-child(6)) .tsc-sum-bucket:nth-child(n + 4) {
+      border-top: 1px solid var(--card-line);
+    }
+
+    .tsc-sum-strip:lang(en):has(> :nth-child(6)) .tsc-sum-bucket:nth-child(4)::before {
+      display: none;
+    }
+
+    .tsc-sum-strip:lang(en):has(> :nth-child(6)) .tsc-sum-bucket-icon {
+      display: block;
+    }
+
+    .tsc-sum-strip:lang(en):has(> :nth-child(6)) .tsc-sum-count-icon {
+      display: none;
+    }
+
+    .tsc-sum-strip:lang(en):has(> :nth-child(6)) .tsc-sum-label {
+      order: -1;
+    }
+
+    .tsc-sum-strip:lang(en):has(> :nth-child(6)) .tsc-sum-count {
+      font-size: var(--text-lg);
+    }
+  }
+
+  @media (max-width: 360px) {
+    .tsc-sum-strip:has(> :nth-child(5)) {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      margin: 0 var(--sp-2);
+    }
+
+    .tsc-sum-strip:has(> :nth-child(5)) button {
+      flex-direction: row;
+      grid-column: span 2;
+      gap: var(--sp-1);
+      padding: 0;
+    }
+
+    .tsc-sum-strip:has(> :nth-child(5)) .tsc-sum-bucket:nth-child(n + 4) {
+      border-top: 1px solid var(--card-line);
+    }
+
+    .tsc-sum-strip:has(> :nth-child(5):last-child) .tsc-sum-bucket:nth-child(n + 4) {
+      grid-column: span 3;
+    }
+
+    .tsc-sum-strip:has(> :nth-child(5)) button.tsc-sum-bucket:nth-child(4)::before {
+      display: none;
+    }
+
+    .tsc-sum-strip:has(> :nth-child(5)) .tsc-sum-bucket-icon {
+      display: block;
+      order: -2;
+    }
+
+    .tsc-sum-strip:has(> :nth-child(5)) .tsc-sum-count-icon {
+      display: none;
+    }
+
+    .tsc-sum-strip:has(> :nth-child(5)) .tsc-sum-label {
+      order: -1;
+    }
+
+    .tsc-sum-strip:has(> :nth-child(5)) .tsc-sum-count {
+      font-size: var(--text-md);
+    }
+
+    .tsc-sum-strip:lang(en):has(> :nth-child(5)) .tsc-sum-bucket {
+      flex-direction: column;
+      gap: 0;
+      padding-block: var(--sp-1);
+    }
+
+    .tsc-sum-strip:lang(en):has(> :nth-child(5)) .tsc-sum-label {
+      order: 0;
+    }
+
+    .tsc-sum-strip:lang(en):has(> :nth-child(5)) .tsc-sum-count-icon {
+      display: block;
+    }
+
+    .tsc-sum-strip:lang(en):has(> :nth-child(5)) .tsc-sum-bucket-icon {
+      display: none;
+    }
+
+    .tsc-sum-strip:lang(en):has(> :nth-child(4):last-child) {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+    }
+
+    .tsc-sum-strip:lang(en):has(> :nth-child(4):last-child)
+      button.tsc-sum-bucket:nth-child(3)::before {
+      display: none;
+    }
+
+    .tsc-sum-exit {
+      padding-inline: var(--sp-2);
     }
   }
 }

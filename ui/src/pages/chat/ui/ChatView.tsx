@@ -72,9 +72,12 @@ import SplitResizer from "@/shared/ui/SplitResizer";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import type { VoiceSessionWaitKind } from "@/shared/voice";
 import {
+  parseTaskDetailCardInput,
   parseTaskListCardInput,
+  TASK_DETAIL_CARD_KIND,
   TASK_LIST_CARD_KIND,
   TASK_REF_CARD_KIND,
+  type TaskOpenWaitFocus,
   taskListCardHasEmptyItems,
   taskRefCardReference,
 } from "@/widgets/answer-cards";
@@ -880,6 +883,13 @@ export default function ChatView(props: ChatViewProps) {
     return true;
   };
   const unavailable = () => ports.team.chat()?.bot_usable === false;
+  const canOpenWaitInPlace = (wait: TaskOpenWaitFocus): boolean => {
+    if (ports.team.group()) return false;
+    const kind = wait.kind === "control" ? "control_request" : wait.kind;
+    return (ports.workspace.attentionEntries() ?? []).some(
+      (entry) => attentionId(entry) === wait.id && entry.kind === kind,
+    );
+  };
 
   // A 1:1 Chat opened from a link or a reload may not have read the Computer
   // list yet. When its Bot's Hosted Computer queues, or a failed Run says the
@@ -941,6 +951,9 @@ export default function ChatView(props: ChatViewProps) {
           if (item.kind === "task") addTask(item.task);
           else addThread(item.group, item.thread);
         }
+      } else if (card.kind === TASK_DETAIL_CARD_KIND) {
+        const input = parseTaskDetailCardInput(card);
+        if (input) addTask(input.task);
       }
     }
     return { tasks, threads };
@@ -1005,6 +1018,14 @@ export default function ChatView(props: ChatViewProps) {
           ) {
             addThread(item.group, item.thread);
           }
+        }
+      } else if (card.kind === TASK_DETAIL_CARD_KIND) {
+        const input = parseTaskDetailCardInput(card);
+        if (!input) continue;
+        const key = `task:${input.task}`;
+        if (covered.has(key)) continue;
+        if (!hydrated((entry) => entry.kind === "task" && entry.task === input.task)) {
+          addTask(input.task);
         }
       }
     }
@@ -1179,6 +1200,18 @@ export default function ChatView(props: ChatViewProps) {
         if (entry) items.push(entry);
       }
       return { items, hidden: items.length === 0 };
+    }
+    if (card.kind === TASK_DETAIL_CARD_KIND) {
+      const input = parseTaskDetailCardInput(card);
+      if (!input) return undefined;
+      const key = `task:${input.task}`;
+      if (loaded && covered.has(key)) {
+        const entry = cached[key];
+        return entry ? { items: [entry], hidden: false } : { items: [], hidden: true };
+      }
+      if (server?.hidden === true) return { items: [], hidden: true };
+      const entry = server?.items.find((item) => item.kind === "task" && item.task === input.task);
+      return entry ? { items: [entry], hidden: false } : null;
     }
     return undefined;
   }
@@ -2541,6 +2574,9 @@ export default function ChatView(props: ChatViewProps) {
     },
     get taskStatusOf() {
       return taskStatusForMessage;
+    },
+    get canOpenWaitInPlace() {
+      return canOpenWaitInPlace;
     },
     get canTrackFromChat() {
       return hasTrackTargetsFromChat();

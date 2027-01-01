@@ -20,7 +20,12 @@ import { type Commands, computerOffersScreen, consoleUrl } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { computerDisplayName } from "@/shared/lib/computers";
-import { type TaskOpenOptions, type TaskTarget, taskTargetFor } from "@/shared/lib/domain";
+import {
+  attentionId,
+  type TaskOpenOptions,
+  type TaskTarget,
+  taskTargetFor,
+} from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import {
   type ActionTarget,
@@ -40,6 +45,9 @@ export interface AppNavigationInputs {
   settingsState: SettingsState;
   route: ReturnType<typeof createRoute>;
   chatRuntime: ReturnType<typeof createChatRuntime>;
+  attentionEntries: () => readonly AttentionEntry[];
+  openBoardInbox: (focusAttentionId?: string | null) => void;
+  boardInboxOpen: () => boolean;
   allBoards: () => BoardView[];
   taskCard: TaskCardController;
   runDetails: { reset: () => void };
@@ -693,6 +701,22 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     reference: TaskRefCardReference,
     waitFocus?: { id: string; kind: "approval" | "credential" | "question" | "control" },
   ): Promise<string | null> {
+    if (
+      waitFocus &&
+      chatState.activeChat !== null &&
+      chatState.activeGroup === null &&
+      route.view() === "chats" &&
+      !inputs.boardInboxOpen()
+    ) {
+      const expectedKind = waitFocus.kind === "control" ? "control_request" : waitFocus.kind;
+      const answerable = inputs
+        .attentionEntries()
+        .some((entry) => attentionId(entry) === waitFocus.id && entry.kind === expectedKind);
+      if (answerable) {
+        inputs.openBoardInbox(waitFocus.id);
+        return null;
+      }
+    }
     const focused = waitFocus
       ? {
           id: waitFocus.id,

@@ -25,6 +25,7 @@ export interface BoardDialogsDeps {
 export function createBoardDialogs(deps: BoardDialogsDeps) {
   const { boards } = deps;
   const [newBoardOpen, setNewBoardOpen] = createSignal(false);
+  const [boardInboxFocus, setBoardInboxFocus] = createSignal<string | null>(null);
   // The Task form waiting for the Board it asked to create. It stays mounted
   // while the Board form covers it, so the answer returns straight to it.
   const [boardReturn, setBoardReturn] = createSignal<((created: string | null) => void) | null>(
@@ -65,6 +66,7 @@ export function createBoardDialogs(deps: BoardDialogsDeps) {
     setBoardSettings(null);
     setBoardInfo(null);
     setBoardConfirm(null);
+    setBoardInboxFocus(null);
   }
 
   // A Board row action reads the Board from the shell's own lists, so the
@@ -142,6 +144,15 @@ export function createBoardDialogs(deps: BoardDialogsDeps) {
     suspended: deps.inboxSuspended,
   });
 
+  function showBoardInbox(focusAttentionId: string | null = null): void {
+    setBoardInboxFocus(focusAttentionId);
+    boardInbox.show();
+  }
+
+  function clearBoardInboxFocus(): void {
+    setBoardInboxFocus(null);
+  }
+
   return {
     newBoardOpen,
     boardReturn,
@@ -152,6 +163,9 @@ export function createBoardDialogs(deps: BoardDialogsDeps) {
     boardConfirm,
     setBoardConfirm,
     boardInbox,
+    boardInboxFocus,
+    showBoardInbox,
+    clearBoardInboxFocus,
     openBoardForm,
     closeBoardForm,
     resetBoardForm,

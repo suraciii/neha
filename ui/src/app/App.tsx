@@ -979,6 +979,9 @@ export default function App() {
     boardConfirm,
     setBoardConfirm,
     boardInbox,
+    boardInboxFocus,
+    showBoardInbox,
+    clearBoardInboxFocus,
     closeBoardForm,
     boardById,
     archiveBoard,
@@ -1014,7 +1017,7 @@ export default function App() {
       return;
     }
     if (hasTriageWork()) {
-      boardInbox.show();
+      showBoardInbox();
       return;
     }
     flashTriageStatus(t("triage.shortcut.empty"));
@@ -1024,7 +1027,7 @@ export default function App() {
       resumeTriage();
       return;
     }
-    boardInbox.show();
+    showBoardInbox();
   }
   function atSettingsAddress(): boolean {
     const path = location.pathname.replace(/\/+$/, "");
@@ -1060,7 +1063,7 @@ export default function App() {
     forceCloseTriageCoveringOverlays();
     if (taskCard.state() !== null) taskCard.close();
     setTriageSuspended(false);
-    if (isMobile() && !boardInbox.recorded()) boardInbox.show();
+    if (isMobile() && !boardInbox.recorded()) showBoardInbox();
   }
   function backThroughTriageOverlay(): void {
     pendingTriageResume?.cancel();
@@ -1118,7 +1121,7 @@ export default function App() {
     closeTriageCoveringOverlays();
     if (taskCard.state() !== null) taskCard.close();
     setTriageSuspended(false);
-    if (isMobile() && !boardInbox.recorded()) boardInbox.show();
+    if (isMobile() && !boardInbox.recorded()) showBoardInbox();
   }
   function onTriagePopState(): void {
     if (!triageSuspended()) return;
@@ -1236,6 +1239,7 @@ export default function App() {
         setTriageSuspended(false);
         setTriageReturn(null);
         clearTriageStatus();
+        clearBoardInboxFocus();
       }
     },
   );
@@ -1520,6 +1524,9 @@ export default function App() {
     settingsState,
     route,
     chatRuntime,
+    attentionEntries: () => chatRuntime.attentionEntries(),
+    openBoardInbox: showBoardInbox,
+    boardInboxOpen: () => boardInbox.open(),
     allBoards,
     taskCard,
     runDetails,
@@ -2603,6 +2610,7 @@ export default function App() {
                           <FaultBoundary modal onClose={() => boardInbox.close()}>
                             <Loading fallback={null}>
                               <BoardRequestsSheet
+                                focusAttentionId={boardInboxFocus()}
                                 entries={attentionEntries()}
                                 summons={chatState.attentionSummons}
                                 taskRequests={chatState.attentionTaskRequests}
