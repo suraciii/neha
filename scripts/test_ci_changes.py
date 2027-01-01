@@ -55,6 +55,11 @@ def test_pure_docs_skips_code_builds() -> None:
         assert active(classify_paths([arch_script])) == {"docs", "rust"}, arch_script
 
 
+def test_doctest_scanner_scripts_are_registered() -> None:
+    assert active(classify_paths(["scripts/doctest_scan.py"])) == {"docs", "rust"}
+    assert active(classify_paths(["scripts/test_doctest_scan.py"])) == {"docs"}
+
+
 def test_ui_only_skips_rust_and_shells() -> None:
     assert active(classify_paths(["ui/src/pages/chat/ui/ChatPage.tsx"])) == {"docs", "ui"}
 
@@ -590,6 +595,7 @@ def test_git_diff_and_github_output() -> None:
 def main() -> int:
     tests = [
         test_pure_docs_skips_code_builds,
+        test_doctest_scanner_scripts_are_registered,
         test_ui_only_skips_rust_and_shells,
         test_generated_wire_types_runs_ui_and_rust,
         test_shared_cross_runtime_fixtures_enable_all_consumers,

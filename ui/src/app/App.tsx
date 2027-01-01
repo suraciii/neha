@@ -1,3 +1,4 @@
+import { Portal } from "@solidjs/web";
 import {
   createEffect,
   createMemo,
@@ -41,6 +42,7 @@ import { createRunDetailsOverlay } from "@/app/model/runDetailsOverlay";
 import { createSession } from "@/app/model/session";
 import { emptyShellState, type ShellState } from "@/app/model/store";
 import { createTaskCardController, screenKey } from "@/app/model/taskCard";
+import type { TriageConversationTarget } from "@/app/shell/BoardRequestsSheet";
 import Boot from "@/app/shell/Boot";
 import ConnectHintBanner from "@/app/shell/ConnectHintBanner";
 import DesktopAppBanner from "@/app/shell/DesktopAppBanner";
@@ -80,7 +82,6 @@ import {
   GroupActionDialog,
   PlanPeekView,
   RunDetailsView,
-  requestPageOpen,
   setDraft,
   unavailableTemplatePluginNames,
 } from "@/pages/chat";
@@ -134,11 +135,13 @@ import {
   wasAppInstalled,
   watchAppInstalled,
 } from "@/shared/lib/browser";
+import { computerUpdateBlocksConnection } from "@/shared/lib/computers";
 import {
   type AttentionGroups,
   EMPTY_ATTENTION_GROUPS,
   isSoloOwnerBoard,
   isSoloOwnerContainer,
+  locateBoardRequestTask,
   projectAttentionGroups,
   revokedBoardIdForViewer,
   taskTargetFor,
@@ -153,15 +156,19 @@ import {
 } from "@/shared/lib/flags";
 import { modelSourceLabel } from "@/shared/lib/models";
 import {
+  type BoundedHistoryBackHandle,
   browserLocation,
   createHistoryDialog,
   normalizeDeviceCode,
   parseActionDsl,
   parseLandingQuery,
   returnToFromLocation,
+  stepHistoryBackBounded,
+  stepHistoryBounded,
 } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
 import FaultBoundary from "@/shared/ui/FaultBoundary";
+import Icon from "@/shared/ui/Icon";
 import { EntityRefProvider } from "@/shared/ui/Markdown";
 import PushPromptBanner, {
   createPushPromptAttempt,
@@ -335,6 +342,25 @@ export default function App() {
   // The Board request inbox is an overlay over the Chat; a pending Composer
   // focus request must not land behind it.
   const [boardInboxOpen, setBoardInboxOpen] = createSignal(false);
+  // The triage deck stays mounted behind the shell's return bar while the
+  // reader visits a full conversation or takes control of a screen.
+  const [triageSuspended, setTriageSuspended] = createSignal(false);
+  const [triageSuspendMode, setTriageSuspendMode] = createSignal<"conversation" | "control">(
+    "conversation",
+  );
+  const [triageReturn, setTriageReturn] = createSignal<{
+    remaining: number;
+    currentHandled: boolean;
+  } | null>(null);
+  const [triageStatus, setTriageStatus] = createSignal<string | null>(null);
+  let triageStatusTimer: number | undefined;
+  let pendingTriageResume: BoundedHistoryBackHandle | null = null;
+  let triageBackHandler: (() => boolean) | null = null;
+  // Set only while the return bar is unwinding history to the deck; manual
+  // Backs inside Settings, a conversation, or an inner overlay must not resume.
+  let resumingTriage = false;
+  let triageResumeHops = 0;
+  const MAX_TRIAGE_RESUME_HOPS = 4;
   // The one-step device link belongs to the page until a decision. Keeping it
   // outside the settings store lets a signed-out browser sign in without losing
   // the code, while leaving the URL keeps nothing behind.
@@ -446,6 +472,8 @@ export default function App() {
         flagsStatus: shellState.flagsStatus,
       }),
     dismissUnrecordedOverlays: () => dismissUnrecordedOverlays(),
+    openTriage: () => openTriageFromShortcut(),
+    triageSuspended: () => triageSuspended(),
   });
   const {
     isMobile,
@@ -930,7 +958,8 @@ export default function App() {
     closeBoard,
     allBoards,
     isMobile,
-    digestAck,
+    onInboxBack: () => triageBackHandler?.() ?? false,
+    inboxSuspended: triageSuspended,
   });
   const {
     newBoardOpen,
@@ -948,10 +977,243 @@ export default function App() {
     deleteBoard,
     refreshBoardSheet,
   } = boardDialogs;
+  function clearTriageStatus(): void {
+    if (triageStatusTimer !== undefined) {
+      window.clearTimeout(triageStatusTimer);
+      triageStatusTimer = undefined;
+    }
+    setTriageStatus(null);
+  }
+  function flashTriageStatus(message: string): void {
+    clearTriageStatus();
+    setTriageStatus(message);
+    triageStatusTimer = window.setTimeout(() => {
+      triageStatusTimer = undefined;
+      setTriageStatus(null);
+    }, 3_000);
+  }
+  // Cmd/Ctrl+J opens the deck when anything waits or a blocking Computer
+  // update needs attention; otherwise it answers with a quiet status hint.
+  function hasTriageWork(): boolean {
+    if ((chatRuntime?.waitingRequests?.() ?? 0) > 0) return true;
+    return (computerUpdates() ?? []).some((notice) =>
+      computerUpdateBlocksConnection(notice.status),
+    );
+  }
+  function openTriageFromShortcut(): void {
+    if (triageSuspended()) {
+      resumeTriage();
+      return;
+    }
+    if (hasTriageWork()) {
+      boardInbox.show();
+      return;
+    }
+    flashTriageStatus(t("triage.shortcut.empty"));
+  }
+  function showTriageDeck(): void {
+    if (triageSuspended()) {
+      resumeTriage();
+      return;
+    }
+    boardInbox.show();
+  }
+  function atSettingsAddress(): boolean {
+    const path = location.pathname.replace(/\/+$/, "");
+    return path === "/settings" || path.startsWith("/settings/");
+  }
+  function closeTriageCoveringOverlays(): void {
+    if (searchOpen()) closeSearch();
+    if (settingsOpen()) closeSettings();
+    if (fileOverlay() !== null) closeFileOverlay();
+  }
+  function forceCloseTriageCoveringOverlays(): void {
+    if (searchOpen()) closeSearch({ force: true });
+    if (settingsOpen()) closeSettings({ force: true });
+    if (fileOverlay() !== null) resetFileOverlay();
+  }
+  function triageOverlayHistorySteps(): number {
+    const state = history.state as {
+      nehaSettingsSubpage?: { depth?: unknown };
+    } | null;
+    const depth = state?.nehaSettingsSubpage?.depth;
+    const subpages = depth === 1 || depth === 2 ? depth : 0;
+    let steps = 0;
+    if (settingsOpen() && (isMobile() || atSettingsAddress())) {
+      steps += 1 + (isMobile() ? subpages : 0);
+    }
+    if (searchOpen() && isMobile()) steps += 1;
+    if (fileOverlay() !== null && fileOverlayDialog.recorded()) steps += 1;
+    return steps;
+  }
+  function finishTriageResumeFromOverlay(): void {
+    resumingTriage = false;
+    triageResumeHops = 0;
+    forceCloseTriageCoveringOverlays();
+    if (taskCard.state() !== null) taskCard.close();
+    setTriageSuspended(false);
+    if (isMobile() && !boardInbox.recorded()) boardInbox.show();
+  }
+  function backThroughTriageOverlay(): void {
+    pendingTriageResume?.cancel();
+    const steps = triageOverlayHistorySteps();
+    if (steps === 0) {
+      pendingTriageResume = null;
+      finishTriageResumeFromOverlay();
+      return;
+    }
+    pendingTriageResume = stepHistoryBounded(-steps, () => {
+      pendingTriageResume = null;
+      finishTriageResumeFromOverlay();
+    });
+  }
+  // The return bar brings the deck back. On a phone the full-conversation
+  // step sits above the deck's own history step, so stepping back restores
+  // both the screen and the sheet marker; the fallback pushes a fresh step.
+  function resumeTriage(): void {
+    if (!triageSuspended()) return;
+    // A Board Task card pushes a history entry over the deck's step and copies
+    // the sheet marker from the entry beneath it, so the marker alone cannot
+    // tell us we are back on the deck.
+    const onTaskCardStep =
+      (history.state as { nehaTaskCard?: unknown } | null)?.nehaTaskCard === true;
+    const coveringOverlay = settingsOpen() || searchOpen() || fileOverlay() !== null;
+    // On a phone (and a desktop /settings/... link) Settings, Search, and File
+    // preview own a history step. Step back through it and let popstate close
+    // the overlay before onTriagePopState restores the deck; closing them
+    // synchronously would start an async history.back() under a fresh deck
+    // step and land back on the overlay. Only a missing popstate falls back to
+    // forcing the overlays closed here.
+    if (coveringOverlay && (isMobile() || atSettingsAddress())) {
+      resumingTriage = true;
+      triageResumeHops = 0;
+      backThroughTriageOverlay();
+      return;
+    }
+    if (
+      isMobile() &&
+      triageSuspendMode() === "conversation" &&
+      !coveringOverlay &&
+      (!boardInbox.recorded() || onTaskCardStep)
+    ) {
+      resumingTriage = true;
+      triageResumeHops = 0;
+      pendingTriageResume?.cancel();
+      pendingTriageResume = stepHistoryBackBounded(() => {
+        pendingTriageResume = null;
+        finishTriageResumeFromOverlay();
+      });
+      return;
+    }
+    resumingTriage = false;
+    triageResumeHops = 0;
+    closeTriageCoveringOverlays();
+    if (taskCard.state() !== null) taskCard.close();
+    setTriageSuspended(false);
+    if (isMobile() && !boardInbox.recorded()) boardInbox.show();
+  }
+  function onTriagePopState(): void {
+    if (!triageSuspended()) return;
+    if (isMobile()) {
+      const state = history.state as {
+        nehaTaskCard?: unknown;
+        nehaBoardInbox?: unknown;
+      } | null;
+      const onDeckStep = boardInbox.recorded() || state?.nehaBoardInbox === true;
+      // A Task card or a child overlay inside the suspended conversation
+      // consumed this Back; wait for the deck's own step before resuming.
+      if (state?.nehaTaskCard === true) return;
+      if (!onDeckStep) {
+        // A manual Back inside Settings or the suspended conversation must not
+        // be hijacked into resuming the deck.
+        if (!resumingTriage) return;
+        if (settingsOpen() || searchOpen() || fileOverlay() !== null) {
+          backThroughTriageOverlay();
+          return;
+        }
+        if (triageSuspendMode() === "conversation" && triageResumeHops < MAX_TRIAGE_RESUME_HOPS) {
+          triageResumeHops += 1;
+          pendingTriageResume?.cancel();
+          pendingTriageResume = stepHistoryBackBounded(() => {
+            pendingTriageResume = null;
+            finishTriageResumeFromOverlay();
+          });
+          return;
+        }
+        finishTriageResumeFromOverlay();
+        return;
+      }
+    }
+    pendingTriageResume?.cancel();
+    pendingTriageResume = null;
+    finishTriageResumeFromOverlay();
+  }
+  function openTriageFullConversation(target: TriageConversationTarget): void {
+    setTriageSuspendMode("conversation");
+    setTriageSuspended(true);
+    if (target.conversationKind === "board") {
+      if (target.taskId) {
+        const snapshot = boards.tasks().find((task) => task.task === target.taskId) ?? null;
+        openTaskCard(
+          {
+            container: target.conversationId,
+            kind: "board",
+            task: target.taskId,
+            thread: target.threadId ?? "",
+          },
+          { origin: "sheet", replaceHistory: false },
+          snapshot,
+        );
+      } else if (target.requestId) {
+        const entry = attentionEntries().find((known) => attentionId(known) === target.requestId);
+        const task =
+          entry === undefined
+            ? null
+            : locateBoardRequestTask(entry, target.conversationId, boards.tasks());
+        if (task !== null) {
+          openTaskCard(
+            {
+              container: target.conversationId,
+              kind: "board",
+              task: task.task,
+              thread: task.thread,
+            },
+            { origin: "sheet", replaceHistory: false },
+            task,
+          );
+        } else {
+          openBoardRequest(target.conversationId, target.requestId, { replace: false });
+        }
+      } else {
+        openBoardRequest(target.conversationId, null, { replace: false });
+      }
+      return;
+    }
+    if (target.conversationKind === "group" && target.threadId) {
+      void openGroupThreadTarget(target.conversationId, target.threadId, {
+        focus: target.requestId ?? null,
+        message: target.messageId ?? null,
+      });
+      return;
+    }
+    void navigation.openConversationTarget(
+      { id: target.conversationId },
+      { focus: target.requestId ?? null, message: target.messageId ?? null },
+    );
+  }
   createEffect(
     () => boardInbox.open(),
     (open) => {
       setBoardInboxOpen(open);
+      if (!open) {
+        pendingTriageResume?.cancel();
+        pendingTriageResume = null;
+        resumingTriage = false;
+        triageResumeHops = 0;
+        setTriageSuspended(false);
+        setTriageReturn(null);
+        clearTriageStatus();
+      }
     },
   );
   dismissUnrecordedOverlays = () => {
@@ -1784,7 +2046,7 @@ export default function App() {
       "",
       `${location.pathname}${rest === "" ? "" : `?${rest}`}${location.hash}`,
     );
-    boardInbox.show();
+    showTriageDeck();
   });
 
   onSettled(() => {
@@ -1795,6 +2057,7 @@ export default function App() {
     syncEntry();
     window.addEventListener("popstate", readDeviceRouteIntoState);
     window.addEventListener("popstate", syncEntry);
+    window.addEventListener("popstate", onTriagePopState);
     window.addEventListener("focus", refreshInvitationCountOnFocus);
     void boot();
   });
@@ -1830,6 +2093,12 @@ export default function App() {
     chatRuntime.dispose();
     void commands.close();
     window.removeEventListener("popstate", readDeviceRouteIntoState);
+    window.removeEventListener("popstate", onTriagePopState);
+    pendingTriageResume?.cancel();
+    pendingTriageResume = null;
+    resumingTriage = false;
+    triageResumeHops = 0;
+    if (triageStatusTimer !== undefined) window.clearTimeout(triageStatusTimer);
     window.removeEventListener("popstate", syncEntry);
     window.removeEventListener("focus", refreshInvitationCountOnFocus);
   });
@@ -1982,7 +2251,7 @@ export default function App() {
         onAutomations: () => chooseSettingsSection("automations"),
         onOpenComputers: openComputerPairing,
         onOpenComputerSettings: openComputerSettings,
-        onOpenAttentionSheet: () => boardInbox.show(),
+        onOpenAttentionSheet: () => showTriageDeck(),
         peopleEvents,
         onOpenAction: openActionTarget,
         onGroupSettings: (group) => setGroupSettings(group),
@@ -2096,7 +2365,17 @@ export default function App() {
                 >
                   {(account) => (
                     <EntityRefProvider value={entityRefStore}>
-                      <div class={shellClass()} style={paneWidths.style()}>
+                      <div
+                        class={`${shellClass()}${triageSuspended() ? " app--triage-return" : ""}`}
+                        style={paneWidths.style()}
+                      >
+                        <Show when={triageStatus()}>
+                          {(message) => (
+                            <p class="triage-hint" data-triage-hint role="status">
+                              {message()}
+                            </p>
+                          )}
+                        </Show>
                         <Roster
                           data={{
                             bots: () => chatState.bots,
@@ -2114,6 +2393,7 @@ export default function App() {
                             mentionUnread: () => chatState.mentionUnread,
                             relevantPreviews: () => chatState.relevantPreviews,
                             attention: attentionEntries,
+                            waitingRequests: () => chatRuntime.waitingRequests(),
                             computerUpdates,
                             attentionGroups,
                             workspaceFailed: () => shellState.workspace === "failed",
@@ -2247,7 +2527,7 @@ export default function App() {
                           }}
                           nav={{
                             onSearch: () => openSearch(),
-                            onOpenAttention: () => boardInbox.show(),
+                            onOpenAttention: () => showTriageDeck(),
                             onSettings: () => openSettings(),
                             onOpenAccountSettings: () => chooseSettingsSection("account"),
                             onOpenModelsSettings: openModelsSettings,
@@ -2292,6 +2572,7 @@ export default function App() {
                                 outcomes={chatState.recentOutcomes}
                                 boards={allBoards()}
                                 groups={chatState.groups}
+                                chats={chatState.chats}
                                 attentionGroups={attentionGroups()}
                                 users={chatState.users}
                                 bots={chatState.bots}
@@ -2300,8 +2581,28 @@ export default function App() {
                                 account={account()}
                                 commands={commands}
                                 vaultEntries={settingsState.vault}
+                                summons={chatState.attentionSummons}
+                                taskRequests={chatState.attentionTaskRequests}
+                                attentionItems={chatState.attentionItems}
+                                notificationMuted={notificationMuted}
+                                tasks={boards.tasks()}
+                                pageEvents={pageEvents()}
+                                soloLocal={soloLocal()}
+                                publicPagesEnabled={publicPagesEnabled()}
+                                conversationCache={chatRuntime.conversationCache}
+                                threadCache={chatRuntime.threadCache}
+                                offline={offline()}
+                                suspended={triageSuspended()}
+                                onTriageState={(state) => setTriageReturn(state)}
+                                onRegisterBack={(handler) => {
+                                  triageBackHandler = handler;
+                                }}
+                                onOpenFullConversation={openTriageFullConversation}
+                                onOpenTaskRef={navigation.openTaskRef}
+                                onOpenAction={openActionTarget}
                                 onOpenComputer={(computer) => {
-                                  boardInbox.dismiss();
+                                  setTriageSuspendMode("conversation");
+                                  setTriageSuspended(true);
                                   openComputerSettings(computer);
                                 }}
                                 onOpenApprovalsSettings={openApprovalsSettings}
@@ -2372,55 +2673,25 @@ export default function App() {
                                     snapshot,
                                   );
                                 }}
-                                onOpenPage={(page, outcome) => {
-                                  const replaces = boardInbox.recorded();
-                                  boardInbox.dismiss();
-                                  if (
-                                    chatState.groups.some((group) => group.id === outcome.board)
-                                  ) {
-                                    requestPageOpen(outcome.board, page);
-                                    route.navigateReplacingTransient(
-                                      {
-                                        chat: outcome.board,
-                                        view: "chats",
-                                        settings: false,
-                                        search: false,
-                                        section: null,
-                                        bot: null,
-                                        board: null,
-                                      },
-                                      {
-                                        ownsStep: replaces,
-                                        overlay: { kind: "page", page },
-                                        origin: navigation.currentOrigin(),
-                                      },
-                                    );
-                                    setView("chats");
-                                    const group = chatState.groups.find(
-                                      (known) => known.id === outcome.board,
-                                    );
-                                    if (group) {
-                                      void selectGroup(group, null, null, {
-                                        recordHistory: false,
-                                        overlayHistoryMode: "replace",
-                                      });
-                                    }
-                                    return;
-                                  }
-                                  openBoard(outcome.board, {
-                                    replace: replaces,
-                                    focus: { tab: "library", page },
-                                  });
-                                }}
                                 onChanged={() => refreshAttention()}
                                 onMarkSeen={() => void digestAck()}
                                 onControlRequest={async (bot, run, request, decision) => {
-                                  await openControlRequest(bot, run, request, decision);
-                                  // The Chat replaced the phone's sheet entry, so
-                                  // hiding the sheet leaves no Back marker behind.
-                                  boardInbox.dismiss();
+                                  setTriageSuspendMode("control");
+                                  setTriageSuspended(true);
+                                  try {
+                                    await openControlRequest(bot, run, request, decision);
+                                  } catch (reason) {
+                                    setTriageSuspended(false);
+                                    throw reason;
+                                  }
                                 }}
                                 onClose={() => {
+                                  pendingTriageResume?.cancel();
+                                  pendingTriageResume = null;
+                                  resumingTriage = false;
+                                  triageResumeHops = 0;
+                                  setTriageSuspended(false);
+                                  setTriageReturn(null);
                                   boardInbox.close();
                                 }}
                               />
@@ -3184,6 +3455,35 @@ export default function App() {
                           )
                         }
                       </Show>
+                      <Portal>
+                        <Show when={triageSuspended()}>
+                          <div
+                            class="triage-return"
+                            data-triage-return
+                            data-inert-exempt
+                            role="status"
+                          >
+                            <button
+                              type="button"
+                              class="triage-return__button"
+                              onClick={resumeTriage}
+                            >
+                              <Icon name="arrow-left" size="sm" />
+                              <span>
+                                {triageReturn()?.currentHandled
+                                  ? (triageReturn()?.remaining ?? 0) > 0
+                                    ? t("triage.return.handledNext", {
+                                        count: triageReturn()?.remaining ?? 0,
+                                      })
+                                    : t("triage.return.handledDone")
+                                  : t("triage.return.resume", {
+                                      count: triageReturn()?.remaining ?? 0,
+                                    })}
+                              </span>
+                            </button>
+                          </div>
+                        </Show>
+                      </Portal>
                     </EntityRefProvider>
                   )}
                 </Show>

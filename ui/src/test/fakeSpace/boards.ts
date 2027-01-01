@@ -91,6 +91,7 @@ export interface BoardTaskState {
   }[];
   taskCancels: string[];
   taskReopens: string[];
+  taskCompletes: string[];
 }
 
 export function resetBoardTask(state: BoardTaskState): void {
@@ -111,6 +112,7 @@ export function resetBoardTask(state: BoardTaskState): void {
   state.taskSetStates = [];
   state.taskCancels = [];
   state.taskReopens = [];
+  state.taskCompletes = [];
 }
 
 export function boardState() {
@@ -172,6 +174,7 @@ export function boardState() {
     }[],
     taskCancels: [] as string[],
     taskReopens: [] as string[],
+    taskCompletes: [] as string[],
   };
 }
 
@@ -210,6 +213,7 @@ type BoardTaskName =
   | "task_show"
   | "task_cancel"
   | "task_reopen"
+  | "task_complete"
   | "task_archive"
   | "task_archive_completed";
 
@@ -982,6 +986,30 @@ export function boardTaskCommand(
         by: account.id,
       });
       return { task: next.task, state: next.state } satisfies CommandResultMap["task_cancel"];
+    }
+    case "task_complete": {
+      const asked = args as { task: string };
+      const known = state.tasks.find((task) => task.task === asked.task);
+      if (!known) throw refuse("not_found", "no such Task");
+      requireTask(known);
+      if (known.state === "completed" || known.state === "canceled") {
+        throw refuse("invalid_argument", "a finished or canceled Task cannot be completed again");
+      }
+      state.taskCompletes.push(asked.task);
+      const next: TaskView = {
+        ...known,
+        state: "completed",
+        active_run: null,
+        claimed_by: null,
+        changed_seq: String(state.seq + 1),
+      };
+      state.tasks = state.tasks.map((task) => (task.task === next.task ? next : task));
+      emit("neha.task.state_changed", {
+        task: next.task,
+        state: next.state,
+        by: account.id,
+      });
+      return { task: next.task, state: next.state } satisfies CommandResultMap["task_complete"];
     }
     case "task_reopen": {
       const asked = args as { task: string };
