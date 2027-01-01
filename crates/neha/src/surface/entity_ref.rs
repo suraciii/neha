@@ -85,7 +85,7 @@ pub struct ResolvedEntity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub bot_picture: Option<BotPicture>,
-    /// Whether the holding Group or Board is archived.
+    /// Whether the entity or its holding Group or Board is archived.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub archived: bool,

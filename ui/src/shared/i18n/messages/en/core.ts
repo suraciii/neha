@@ -314,6 +314,7 @@ const core = {
   "canvas.unsaved": "Unsaved",
   "canvas.updated": "Updated by {name} · {time}",
   "canvas.version": "v{revision}",
+  "chat.entityRef.archived": "Archived",
   "chat.entityRef.kind.board": "Board",
   "chat.entityRef.kind.bot": "Bot",
   "chat.entityRef.kind.file": "File",

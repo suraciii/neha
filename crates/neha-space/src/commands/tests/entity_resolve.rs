@@ -667,6 +667,125 @@ async fn item_bounds_are_strict_and_duplicates_are_answered_once() {
 }
 
 #[tokio::test]
+async fn archived_threads_and_tasks_are_marked_archived() {
+    let space = TestSpace::open().await;
+    let f = fixture(&space).await;
+    let before = query(
+        &space,
+        f.owner,
+        Role::Owner,
+        vec![
+            EntityResolveQuery {
+                id: f.task,
+                kind: Some(EntityRefKind::Task),
+            },
+            EntityResolveQuery {
+                id: f.thread_task,
+                kind: Some(EntityRefKind::Thread),
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(!find(&before, f.task, EntityRefKind::Task).archived);
+    assert!(!find(&before, f.thread_task, EntityRefKind::Thread).archived);
+
+    space
+        .record(
+            Id::new(),
+            "entity-resolve-archive",
+            vec![
+                EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::User(f.owner),
+                    json!({"task": f.task, "state": "completed", "by": f.owner}),
+                ),
+                EventDraft::new(
+                    EventKind::ThreadArchived,
+                    Author::User(f.owner),
+                    json!({
+                        "chat": f.group,
+                        "thread": f.thread_task,
+                        "archived": true,
+                        "source": "auto",
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let after = query(
+        &space,
+        f.owner,
+        Role::Owner,
+        vec![
+            EntityResolveQuery {
+                id: f.task,
+                kind: Some(EntityRefKind::Task),
+            },
+            EntityResolveQuery {
+                id: f.thread_task,
+                kind: Some(EntityRefKind::Thread),
+            },
+            EntityResolveQuery {
+                id: f.task_fallback,
+                kind: Some(EntityRefKind::Task),
+            },
+            EntityResolveQuery {
+                id: f.thread_preview,
+                kind: Some(EntityRefKind::Thread),
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(find(&after, f.task, EntityRefKind::Task).archived);
+    assert!(find(&after, f.thread_task, EntityRefKind::Thread).archived);
+    assert!(!find(&after, f.task_fallback, EntityRefKind::Task).archived);
+    assert!(!find(&after, f.thread_preview, EntityRefKind::Thread).archived);
+
+    // An archived container still marks its entities archived.
+    let other = TestSpace::open().await;
+    let g = fixture(&other).await;
+    other
+        .record(
+            Id::new(),
+            "entity-resolve-container-archive",
+            vec![EventDraft::new(
+                EventKind::GroupArchived,
+                Author::User(g.owner),
+                json!({"group": g.group, "archived": true}),
+            )],
+            json!({}),
+        )
+        .await;
+    let container = query(
+        &other,
+        g.owner,
+        Role::Owner,
+        vec![
+            EntityResolveQuery {
+                id: g.group,
+                kind: Some(EntityRefKind::Group),
+            },
+            EntityResolveQuery {
+                id: g.task,
+                kind: Some(EntityRefKind::Task),
+            },
+            EntityResolveQuery {
+                id: g.thread_task,
+                kind: Some(EntityRefKind::Thread),
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(find(&container, g.group, EntityRefKind::Group).archived);
+    assert!(find(&container, g.task, EntityRefKind::Task).archived);
+    assert!(find(&container, g.thread_task, EntityRefKind::Thread).archived);
+}
+
+#[tokio::test]
 async fn titles_are_trimmed_and_truncated_to_120_chars() {
     let space = TestSpace::open().await;
     let f = fixture(&space).await;

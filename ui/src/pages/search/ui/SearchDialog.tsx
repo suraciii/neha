@@ -230,6 +230,9 @@ function ResultRow(props: {
       <span class="search__row-body">
         <span class="search__row-title">
           <Highlighted text={primary()} query={props.query} plain={primaryPlain()} />
+          <Show when={props.result.archived === true}>
+            <span class="search__row-archived">{t("search.row.archived")}</span>
+          </Show>
         </span>
         <Show when={secondary()}>
           {(snippet) => (
