@@ -1271,6 +1271,7 @@ async fn a_lost_channel_cancels_the_running_action() {
         capabilities: Vec::new(),
         max_background_processes: None,
         max_background_processes_pinned: None,
+        desktop_auto_install: None,
     };
     socket
         .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
@@ -1453,6 +1454,7 @@ async fn connect_daemon(address: std::net::SocketAddr, workspace: &Path) -> Test
         capabilities: Vec::new(),
         max_background_processes: None,
         max_background_processes_pinned: None,
+        desktop_auto_install: None,
     };
     socket
         .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))

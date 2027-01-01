@@ -1979,8 +1979,10 @@ async fn computer_updates_reach_attention_digest_and_summary_for_their_owner_onl
             state.computers[&required].clone(),
         )
     };
+    let mut private_view = views.0.clone();
+    private_view.desktop_auto_install = Some(true);
     let visible = crate::commands::viewed_computer_for(
-        &views.0,
+        &private_view,
         &space.plane.runtime,
         &space.plane.links,
         &space.plane.ssh,
@@ -1997,6 +1999,7 @@ async fn computer_updates_reach_attention_digest_and_summary_for_their_owner_onl
     assert!(visible.update_target_version.is_none());
     assert!(visible.update_target_build_id.is_none());
     assert!(visible.missing_capabilities.is_none());
+    assert!(visible.desktop_auto_install.is_none());
     let blocked = crate::commands::viewed_computer_for(
         &views.1,
         &space.plane.runtime,
