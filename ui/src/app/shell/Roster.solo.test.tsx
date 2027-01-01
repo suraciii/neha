@@ -549,6 +549,9 @@ describe("the solo stage's one status and the dock's send gate", () => {
     expect(soloStatus(running.view)?.textContent).toBe(
       t("roster.solo.workingSteps", { done: 2, total: 4 }),
     );
+    const runningClip = soloStatus(running.view)?.querySelector("span");
+    expect(runningClip?.classList.contains("roster__solo-clip")).toBe(true);
+    expect(runningClip?.textContent).toBe(t("roster.solo.workingSteps", { done: 2, total: 4 }));
     expect(soloStatus(running.view)?.classList.contains("roster__state--working")).toBe(true);
     expect(avatarOf(stage(running.view)).classList.contains("bav--unread")).toBe(true);
     cleanup();
@@ -734,6 +737,9 @@ describe("the solo stage's one status and the dock's send gate", () => {
     const status = soloStatus(view);
     expect(status?.getAttribute("data-solo-state")).toBe("offline");
     expect(status?.textContent).toBe(t("roster.solo.localComputerOffline"));
+    const offlineClip = status?.querySelector("span");
+    expect(offlineClip?.classList.contains("roster__solo-clip")).toBe(true);
+    expect(offlineClip?.textContent).toBe(t("roster.solo.localComputerOffline"));
     expect(status?.querySelector("svg")).toBeTruthy();
     expect(avatarOf(stage(view)).classList.contains("bav--waiting")).toBe(false);
     expect(dockEntry(view)).toBeTruthy();

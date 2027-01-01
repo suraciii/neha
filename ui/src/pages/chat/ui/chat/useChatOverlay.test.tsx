@@ -1,5 +1,6 @@
 import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { currentHistoryOverlay, dismissHistoryOverlay } from "@/shared/lib/navigation";
 import type { GroupAction } from "../GroupActionDialog";
 import { chatPortsFromFlat } from "./chatPorts.testkit";
 import { useChatOverlay } from "./useChatOverlay";
@@ -468,6 +469,123 @@ describe("useChatOverlay Back across a same-Group Page and Thread", () => {
         await vi.advanceTimersByTimeAsync(300);
         expect(threadId()).toBeNull();
         expect((history.state as { nehaOverlay?: unknown } | null)?.nehaOverlay).toBeUndefined();
+      } finally {
+        dispose();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("useChatOverlay overlay dismissal and close cancellation", () => {
+  it("dismisses the mounted overlay stack synchronously without touching history", () => {
+    history.replaceState({ chat: "g1" }, "");
+    const { overlay, dispose, threadId } = mountOverlay(() => false, {
+      compactThread: () => true,
+    });
+    try {
+      flush(() => overlay.openThread("t1"));
+      flush(() => overlay.showPage("pg1"));
+      expect(overlay.openPage()).toBe("pg1");
+      expect(threadId()).toBe("t1");
+      expect(currentHistoryOverlay("g1")).toEqual({
+        kind: "page",
+        page: "pg1",
+        thread: "t1",
+      });
+      const recorded = history.state;
+
+      dismissHistoryOverlay("other");
+      expect(overlay.openPage()).toBe("pg1");
+      expect(threadId()).toBe("t1");
+
+      dismissHistoryOverlay("g1");
+      expect(currentHistoryOverlay("g1")).toBeNull();
+      flush();
+      expect(overlay.openPage()).toBeNull();
+      expect(threadId()).toBeNull();
+      expect(history.state).toEqual(recorded);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("cancels a pending Page close when a new Page opens and lets the new Page close", async () => {
+    vi.useFakeTimers();
+    try {
+      history.replaceState({ chat: "g1" }, "");
+      const { overlay, dispose } = mountOverlay(() => false, {
+        compactThread: () => true,
+      });
+      try {
+        flush(() => overlay.showPage("pg1"));
+        const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+        const first = overlay.closePage();
+        const second = overlay.closePage();
+        if (!(first instanceof Promise) || !(second instanceof Promise)) {
+          throw new Error("closePage did not wait for history");
+        }
+        expect(back).toHaveBeenCalledTimes(1);
+
+        flush(() => overlay.showPage("pg2"));
+        expect(overlay.openPage()).toBe("pg2");
+        await vi.advanceTimersByTimeAsync(300);
+        await Promise.all([first, second]);
+        expect(overlay.openPage()).toBe("pg2");
+        expect(back).toHaveBeenCalledTimes(1);
+        expect(history.state).toMatchObject({
+          nehaOverlay: { kind: "page", page: "pg2" },
+        });
+
+        const closing = overlay.closePage();
+        if (!(closing instanceof Promise)) throw new Error("closePage did not wait for history");
+        expect(back).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(300);
+        await closing;
+        expect(overlay.openPage()).toBeNull();
+        expect(back).toHaveBeenCalledTimes(2);
+      } finally {
+        dispose();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels a pending Thread close when the same or another Thread opens", async () => {
+    vi.useFakeTimers();
+    try {
+      history.replaceState({ chat: "g1" }, "");
+      const { overlay, dispose, threadId } = mountOverlay(() => false, {
+        compactThread: () => true,
+      });
+      try {
+        flush(() => overlay.openThread("t1"));
+        const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+
+        flush(() => overlay.closeThread());
+        expect(back).toHaveBeenCalledTimes(1);
+        flush(() => overlay.openThread("t1"));
+        await vi.advanceTimersByTimeAsync(300);
+        expect(threadId()).toBe("t1");
+        expect(history.state).toMatchObject({
+          nehaOverlay: { kind: "thread", thread: "t1" },
+        });
+
+        flush(() => overlay.closeThread());
+        expect(back).toHaveBeenCalledTimes(2);
+        flush(() => overlay.openThread("t2"));
+        await vi.advanceTimersByTimeAsync(300);
+        expect(threadId()).toBe("t2");
+        expect(history.state).toMatchObject({
+          nehaOverlay: { kind: "thread", thread: "t2" },
+        });
+
+        flush(() => overlay.closeThread());
+        expect(back).toHaveBeenCalledTimes(3);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(threadId()).toBeNull();
       } finally {
         dispose();
       }

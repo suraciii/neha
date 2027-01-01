@@ -23,6 +23,7 @@ import {
   openScout,
   openSearch,
   pageCardMessage,
+  resolveEntity,
   resolveThread,
   resultOf,
   searchDialog,
@@ -1743,5 +1744,100 @@ describe("Thread back navigation across containers", () => {
     await goBack();
     await waitFor(() => expect(view.getByRole("region", { name: "Launch Board" })).toBeTruthy());
     expect(view.container.querySelector("#thread-pane")).toBeNull();
+  });
+
+  it("closes a same-Group PageViewer link without pushing a dirty history step", async () => {
+    const groupId = "0190a5b0-1234-7abc-8def-1234567890ad";
+    mobile();
+    space.groups = [groupOf(groupId, "Launch")];
+    space.groupThreads = [];
+    const page = pageOf({ id: "pg-same-link", chat: groupId, title: "Group report" });
+    space.pages = [page];
+    space.pageContents[page.id] = "<!doctype html><html><body>Group report</body></html>";
+    space.groupMessages = [pageCardMessage("m-page", groupId, page.id)];
+    resolveEntity({ id: groupId, kind: "group", title: "Launch", navigable: true });
+    serveFiles();
+
+    const view = await openScout();
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await waitForChatName(view, "Launch");
+    await clickPageCard(view);
+    await waitFor(() =>
+      expect(document.querySelector(`[data-page-viewer="${page.id}"]`)).toBeTruthy(),
+    );
+    const push = vi.spyOn(window.history, "pushState");
+    try {
+      await dispatchPageLink(page.id, `neha:group/${groupId}`);
+      await waitFor(() => expect(document.querySelector("[data-page-viewer]")).toBeNull());
+      await waitFor(() => expect(history.state?.nehaOverlay).toBeUndefined());
+      expect(history.state).toMatchObject({ chat: groupId, view: "chats" });
+      expect(push).not.toHaveBeenCalled();
+    } finally {
+      push.mockRestore();
+    }
+  });
+
+  it("closes a same-Group ThreadView link and leaves a clean history step", async () => {
+    const groupId = "0190a5b0-1234-7abc-8def-1234567890ad";
+    mobile();
+    space.groups = [groupOf(groupId, "Launch")];
+    space.groupThreads = [];
+    seedGroupThread(groupId, T1, "Thread root", [
+      messageOf("r-group-link", groupId, `[Launch](neha:group/${groupId})`, { thread_id: T1 }),
+    ]);
+    resolveEntity({ id: groupId, kind: "group", title: "Launch", navigable: true });
+
+    const view = await openScout();
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await waitForChatName(view, "Launch");
+    await waitFor(() =>
+      expect(view.container.querySelector(`article[data-message="${T1}"]`)).toBeTruthy(),
+    );
+    openThreadFromStream(view, T1);
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeTruthy());
+    const link = await waitFor(() => {
+      const reply = threadPane(view).querySelector<HTMLElement>(
+        'article[data-message="r-group-link"]',
+      );
+      if (!reply) throw new Error("no reply in ThreadView");
+      return within(reply).getByRole<HTMLButtonElement>("button", { name: /Launch/ });
+    });
+    flush(() => fireEvent.click(link));
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeNull());
+    await waitFor(() => expect(history.state?.nehaOverlay).toBeUndefined());
+    expect(history.state).toMatchObject({ chat: groupId, view: "chats" });
+
+    await goBack();
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeTruthy());
+  });
+
+  it("restores a docked PageViewer after Back from a Board link", async () => {
+    const boardId = "01a2badf-226b-7770-9c89-89afef9eaf17";
+    desktop();
+    space.boards = [boardFixture({ board: boardId })];
+    const page = pageOf({ id: "pg-board-link", chat: "h1", title: "Board link report" });
+    space.pages = [page];
+    space.pageContents[page.id] = "<!doctype html><html><body>Board link report</body></html>";
+    space.messages = [pageCardMessage("m-page", "h1", page.id)];
+    resolveEntity({ id: boardId, kind: "board", title: "Launch Board", navigable: true });
+    serveFiles();
+
+    const view = await openScout();
+    await clickPageCard(view);
+    const viewer = () =>
+      view.container.querySelector<HTMLElement>(`[data-page-viewer="${page.id}"]`);
+    await waitFor(() => expect(viewer()?.classList.contains("page-viewer--docked")).toBe(true));
+    await dispatchPageLink(page.id, `neha:board/${boardId}`);
+    await waitFor(() => expect(view.getByRole("region", { name: "Launch Board" })).toBeTruthy());
+    expect(history.state).toMatchObject({ chat: "h1", view: "board", board: boardId });
+
+    await goBack();
+    await waitFor(() => expect(viewer()?.classList.contains("page-viewer--docked")).toBe(true));
+    await waitForChatName(view, "Scout");
+    expect(history.state).toMatchObject({
+      chat: "h1",
+      view: "chats",
+      nehaOverlay: { kind: "page", page: page.id },
+    });
   });
 });
