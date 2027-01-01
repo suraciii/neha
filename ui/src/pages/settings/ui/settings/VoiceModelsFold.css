@@ -121,7 +121,9 @@
       font-size: var(--text-sm);
     }
 
-    .voice-models__picker:has(:focus-visible) .voice-models__identity {
+    :where(html:not([data-input-modality="pointer"]))
+      .voice-models__picker:has(:focus-visible)
+      .voice-models__identity {
       border-color: var(--ink);
       box-shadow: var(--focus-ring);
     }

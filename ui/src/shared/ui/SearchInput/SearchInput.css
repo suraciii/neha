@@ -19,19 +19,20 @@
   }
 
   .search-input:hover:not(:has(.search-input__field:disabled)):not(
-    :has(.search-input__field:focus-visible)
+    :has(.search-input__field:focus)
   ) {
     border-color: var(--control-line);
   }
 
-  /* A pointer press focuses the field without drawing the keyboard ring; only a
-     keyboard focus-visible focus turns the shell on. */
-  .search-input:has(.search-input__field:focus-visible) {
+  /* Focus provides the editing feedback on the shell; keyboard modality plus
+     :focus-visible adds the shared ring, while pointer focus stays on ink. */
+  .search-input:has(.search-input__field:focus) {
     border-color: var(--ink);
   }
 
   @media (forced-colors: none) {
-    .search-input:has(.search-input__field:focus-visible) {
+    :where(html:not([data-input-modality="pointer"]))
+      .search-input:has(.search-input__field:focus-visible) {
       box-shadow: var(--focus-ring);
     }
   }

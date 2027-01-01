@@ -406,7 +406,13 @@
     box-shadow: var(--elev-composer);
   }
 
-  .companion-bar__pill:has(.companion-bar__input:focus),
+  @media (forced-colors: none) {
+    :where(html[data-input-modality="pointer"])
+      .companion-bar__pill:has(.companion-bar__input:focus) {
+      box-shadow: var(--elev-composer-focus);
+    }
+  }
+
   .companion-bar__pill.is-drop-target {
     box-shadow: var(--elev-composer-focus);
   }
@@ -477,10 +483,16 @@
   }
 
   @media (forced-colors: none) {
-    .companion-bar__bot-btn:focus-visible,
-    .companion-bar__space-btn:focus-visible,
-    .companion-bar__chip-preview-btn:focus-visible,
-    .companion-bar__history-toggle:focus-visible {
+    :where(html:not([data-input-modality="pointer"]))
+      .companion-bar__pill:has(.companion-bar__input:focus-visible) {
+      box-shadow: var(--focus-ring);
+    }
+
+    :where(html:not([data-input-modality="pointer"])) .companion-bar__bot-btn:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .companion-bar__space-btn:focus-visible,
+    :where(html:not([data-input-modality="pointer"]))
+      .companion-bar__chip-preview-btn:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .companion-bar__history-toggle:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }
@@ -612,6 +624,10 @@
 
     .companion-bar__pill:has(.companion-bar__input:focus),
     .companion-bar__pill.is-drop-target {
+      outline: 2px solid Highlight;
+    }
+
+    .companion-bar__pill:has(.companion-bar__input:focus-visible) {
       outline: 2px solid Highlight;
     }
   }

@@ -54,10 +54,12 @@
     white-space: nowrap;
   }
 
-  .wait-jump:focus-visible,
-  .wait-slot .wait-jump:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: 2px;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .wait-jump:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .wait-slot .wait-jump:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
   }
 
   @media (width <= 900px) {

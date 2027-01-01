@@ -69,7 +69,7 @@
   }
 
   @media (forced-colors: none) {
-    .action-menu__item:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .action-menu__item:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }

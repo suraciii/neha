@@ -330,6 +330,431 @@ async function verifyThreadStyles(browser, baseUrl) {
   );
 }
 
+
+const FOCUS_MOBILE_VIEWPORTS = [
+  { id: "focus-390-light", width: 390, height: 844, theme: "light" },
+  { id: "focus-320-dark", width: 320, height: 720, theme: "dark" },
+];
+
+const FOCUS_DESKTOP_VIEWPORTS = [
+  { id: "focus-1440-light", width: 1440, height: 900, theme: "light" },
+  { id: "focus-1440-dark", width: 1440, height: 900, theme: "dark" },
+];
+
+async function focusTokens(page) {
+  return page.evaluate(() => {
+    const probe = document.createElement("div");
+    document.body.append(probe);
+    const readShadow = (value) => {
+      probe.style.cssText = "";
+      probe.style.boxShadow = value;
+      return getComputedStyle(probe).boxShadow;
+    };
+    const readColor = (value) => {
+      probe.style.cssText = "";
+      probe.style.color = value;
+      return getComputedStyle(probe).color;
+    };
+    const tokens = {
+      ring: readShadow("var(--focus-ring)"),
+      composerFocus: readShadow("var(--elev-composer-focus)"),
+      composerRest: readShadow("var(--elev-composer)"),
+      ink: readColor("var(--ink)"),
+      ink3: readColor("var(--ink-3)"),
+      focusColor: readColor("var(--focus)"),
+    };
+    probe.remove();
+    return tokens;
+  });
+}
+
+async function focusActive(page) {
+  return page.evaluate(() => {
+    const active = document.activeElement;
+    const style = active ? getComputedStyle(active) : null;
+    return {
+      focus: active?.getAttribute?.("data-focus") ?? null,
+      id: active?.id ?? null,
+      tag: active?.tagName ?? null,
+      className: typeof active?.className === "string" ? active.className : null,
+      focusVisible: active?.matches?.(":focus-visible") ?? false,
+      modality: document.documentElement.dataset.inputModality ?? null,
+      boxShadow: style?.boxShadow ?? null,
+      outlineStyle: style?.outlineStyle ?? null,
+      outlineWidth: style?.outlineWidth ?? null,
+      outlineColor: style?.outlineColor ?? null,
+      borderTopColor: style?.borderTopColor ?? null,
+      menuFirst: Boolean(document.querySelector('[data-focus="menu-first"]')),
+    };
+  });
+}
+
+async function focusStyle(page, selector) {
+  return page.evaluate((target) => {
+    const element = document.querySelector(target);
+    if (!element) return null;
+    const style = getComputedStyle(element);
+    return {
+      boxShadow: style.boxShadow,
+      outlineStyle: style.outlineStyle,
+      outlineWidth: style.outlineWidth,
+      outlineColor: style.outlineColor,
+      borderTopColor: style.borderTopColor,
+    };
+  }, selector);
+}
+
+function hasBlueFocus(style, tokens) {
+  if (!style) return false;
+  const shadowBlue = style.boxShadow?.includes(tokens.focusColor) ?? false;
+  const outlineBlue =
+    style.outlineStyle !== "none" &&
+    style.outlineWidth !== "0px" &&
+    (style.outlineColor?.includes(tokens.focusColor) ?? false);
+  return shadowBlue || outlineBlue;
+}
+
+function assertFocus(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+async function settleFocus(page) {
+  await page.evaluate(async () => {
+    const animations = document.getAnimations().filter((animation) => {
+      const timing = animation.effect?.getTiming();
+      return timing?.iterations !== Infinity;
+    });
+    await Promise.all(animations.map((animation) => animation.finished.catch(() => {})));
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  await page.waitForTimeout(30);
+}
+
+async function focusCenter(page, selector) {
+  const locator = page.locator(selector);
+  await locator.scrollIntoViewIfNeeded();
+  const box = await locator.boundingBox();
+  assertFocus(box, `missing focus fixture ${selector}`);
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
+async function focusTouchTap(cdp, page, selector) {
+  const { x, y } = await focusCenter(page, selector);
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x, y, id: 1, radiusX: 1, radiusY: 1, force: 1 }],
+  });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await page.waitForTimeout(40);
+  await settleFocus(page);
+}
+
+async function focusMouseClick(cdp, page, selector) {
+  const { x, y } = await focusCenter(page, selector);
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+  await cdp.send("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    x,
+    y,
+    button: "left",
+    clickCount: 1,
+  });
+  await cdp.send("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    x,
+    y,
+    button: "left",
+    clickCount: 1,
+  });
+  await page.waitForTimeout(40);
+  await settleFocus(page);
+}
+
+async function focusKey(cdp, page, key, code, vk, modifiers = 0, text) {
+  const base = { key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers };
+  await cdp.send("Input.dispatchKeyEvent", {
+    type: text ? "keyDown" : "rawKeyDown",
+    ...base,
+    ...(text ? { text, unmodifiedText: text } : {}),
+  });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
+  await page.waitForTimeout(40);
+  await settleFocus(page);
+}
+
+async function focusTabTo(cdp, page, selector, { shift = false, max = 10 } = {}) {
+  for (let step = 0; step < max; step += 1) {
+    await focusKey(cdp, page, "Tab", "Tab", 9, shift ? 8 : 0);
+    const hit = await page.evaluate((target) => document.activeElement?.matches(target), selector);
+    if (hit) {
+      await settleFocus(page);
+      return;
+    }
+  }
+  const active = await focusActive(page);
+  throw new Error(`could not Tab to ${selector} (active=${JSON.stringify(active)})`);
+}
+
+async function openFocusSample(page, baseUrl, theme) {
+  await page.goto(`${baseUrl}?theme=${theme}`, { waitUntil: "networkidle" });
+  await page.waitForFunction(() => document.documentElement.dataset.geometryReady === "1", undefined, {
+    timeout: 8000,
+  });
+  await settleFocus(page);
+}
+
+async function verifyFocusMobile(browser, baseUrl, vp) {
+  const context = await browser.newContext({
+    viewport: { width: vp.width, height: vp.height },
+    colorScheme: vp.theme,
+    hasTouch: true,
+    isMobile: true,
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(`pageerror: ${error.stack ?? error.message}`));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(`console.error: ${message.text()}`);
+  });
+  const cdp = await context.newCDPSession(page);
+  try {
+    // Touch tap -> pointer modality, elevation only; typing and IME keep it.
+    await openFocusSample(page, baseUrl, vp.theme);
+    const tokens = await focusTokens(page);
+    await focusTouchTap(cdp, page, '[data-focus="composer-input"]');
+    let active = await focusActive(page);
+    let pill = await focusStyle(page, '[data-surface="focus-composer"] .composer__pill');
+    assertFocus(active.focus === "composer-input", `${vp.id}: tap did not focus the composer input (${JSON.stringify(active)})`);
+    assertFocus(active.focusVisible, `${vp.id}: touched textarea should still match :focus-visible (${JSON.stringify(active)})`);
+    assertFocus(active.modality === "pointer", `${vp.id}: touch tap must set pointer modality (${JSON.stringify(active)})`);
+    assertFocus(pill?.boxShadow === tokens.composerFocus, `${vp.id}: touched pill should show the pointer elevation (got ${pill?.boxShadow}; expected ${tokens.composerFocus})`);
+    assertFocus(!hasBlueFocus(pill, tokens), `${vp.id}: touched pill painted a blue ring (${pill?.boxShadow})`);
+
+    await cdp.send("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "a",
+      code: "KeyA",
+      text: "a",
+      unmodifiedText: "a",
+      windowsVirtualKeyCode: 65,
+      nativeVirtualKeyCode: 65,
+    });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65 });
+    await settleFocus(page);
+    active = await focusActive(page);
+    pill = await focusStyle(page, '[data-surface="focus-composer"] .composer__pill');
+    assertFocus(active.modality === "pointer", `${vp.id}: typing in a pointer-focused textarea must stay pointer (${JSON.stringify(active)})`);
+    assertFocus(pill?.boxShadow === tokens.composerFocus && !hasBlueFocus(pill, tokens), `${vp.id}: typing painted the pill blue (${pill?.boxShadow})`);
+
+    await cdp.send("Input.imeSetComposition", { text: "周", selectionStart: 1, selectionEnd: 1 });
+    await cdp.send("Input.insertText", { text: "周a" });
+    await settleFocus(page);
+    active = await focusActive(page);
+    pill = await focusStyle(page, '[data-surface="focus-composer"] .composer__pill');
+    const draft = await page.inputValue('[data-focus="composer-input"]');
+    assertFocus(draft.includes("周a"), `${vp.id}: IME composition did not insert text (draft=${JSON.stringify(draft)})`);
+    assertFocus(active.modality === "pointer", `${vp.id}: IME composition switched the modality (${JSON.stringify(active)})`);
+    assertFocus(pill?.boxShadow === tokens.composerFocus && !hasBlueFocus(pill, tokens), `${vp.id}: IME composition painted the pill blue (${pill?.boxShadow})`);
+
+    // Tab / Shift+Tab, button focus, pointer and keyboard send refocus.
+    await openFocusSample(page, baseUrl, vp.theme);
+    await focusTouchTap(cdp, page, '[data-focus="composer-before"]');
+    await focusTabTo(cdp, page, '[data-focus="composer-attach"]');
+    active = await focusActive(page);
+    pill = await focusStyle(page, '[data-surface="focus-composer"] .composer__pill');
+    assertFocus(active.modality === "keyboard" && active.focus === "composer-attach", `${vp.id}: Tab to + did not stay keyboard (${JSON.stringify(active)})`);
+    assertFocus(active.focusVisible && active.boxShadow === tokens.ring, `${vp.id}: Tab-focused + did not paint the ring (${active.boxShadow}; expected ${tokens.ring})`);
+    assertFocus(pill?.boxShadow === tokens.composerRest && !hasBlueFocus(pill, tokens), `${vp.id}: focusing + lit the composer pill (${pill?.boxShadow})`);
+
+    await focusKey(cdp, page, "Tab", "Tab", 9);
+    active = await focusActive(page);
+    pill = await focusStyle(page, '[data-surface="focus-composer"] .composer__pill');
+    assertFocus(active.focus === "composer-input" && active.modality === "keyboard", `${vp.id}: Tab did not land on the composer input in keyboard mode (${JSON.stringify(active)})`);
+    assertFocus(pill?.boxShadow === tokens.ring, `${vp.id}: keyboard-focused composer pill did not paint the ring (${pill?.boxShadow}; expected ${tokens.ring})`);
+    assertFocus(!hasBlueFocus(active, tokens), `${vp.id}: inner textarea painted its own ring (${active.boxShadow})`);
+
+    await focusKey(cdp, page, "Tab", "Tab", 9);
+    active = await focusActive(page);
+    pill = await focusStyle(page, '[data-surface="focus-composer"] .composer__pill');
+    assertFocus(active.focus === "composer-send" && active.modality === "keyboard", `${vp.id}: Tab did not land on Send (${JSON.stringify(active)})`);
+    assertFocus(active.focusVisible && active.boxShadow === tokens.ring, `${vp.id}: Tab-focused Send did not paint the ring (${active.boxShadow})`);
+    assertFocus(pill?.boxShadow === tokens.composerRest && !hasBlueFocus(pill, tokens), `${vp.id}: focusing Send lit the composer pill (${pill?.boxShadow})`);
+
+    await focusKey(cdp, page, "Tab", "Tab", 9, 8);
+    active = await focusActive(page);
+    pill = await focusStyle(page, '[data-surface="focus-composer"] .composer__pill');
+    assertFocus(active.focus === "composer-input" && active.modality === "keyboard", `${vp.id}: Shift+Tab did not return to the composer input (${JSON.stringify(active)})`);
+    assertFocus(pill?.boxShadow === tokens.ring, `${vp.id}: Shift+Tab back to the textarea lost the ring (${pill?.boxShadow})`);
+
+    await focusTouchTap(cdp, page, '[data-focus="composer-send"]');
+    active = await focusActive(page);
+    pill = await focusStyle(page, '[data-surface="focus-composer"] .composer__pill');
+    assertFocus(active.focus === "composer-input" && active.modality === "pointer", `${vp.id}: pointer Send did not refocus in pointer mode (${JSON.stringify(active)})`);
+    assertFocus(pill?.boxShadow === tokens.composerFocus && !hasBlueFocus(pill, tokens), `${vp.id}: pointer Send refocus painted the pill blue (${pill?.boxShadow})`);
+
+    await openFocusSample(page, baseUrl, vp.theme);
+    await focusTouchTap(cdp, page, '[data-focus="composer-before"]');
+    await focusTabTo(cdp, page, '[data-focus="composer-send"]');
+    await focusKey(cdp, page, "Enter", "Enter", 13, 0, "\r");
+    active = await focusActive(page);
+    pill = await focusStyle(page, '[data-surface="focus-composer"] .composer__pill');
+    assertFocus(active.focus === "composer-input" && active.modality === "keyboard", `${vp.id}: keyboard Send did not refocus in keyboard mode (${JSON.stringify(active)})`);
+    assertFocus(pill?.boxShadow === tokens.ring, `${vp.id}: keyboard Send refocus lost the pill ring (${pill?.boxShadow}; expected ${tokens.ring})`);
+
+    // Escape then touch the same + (step 10): FV stays true, ring stays off.
+    await openFocusSample(page, baseUrl, vp.theme);
+    await focusTouchTap(cdp, page, '[data-focus="composer-attach"]');
+    active = await focusActive(page);
+    assertFocus(active.focus === "menu-first" && active.modality === "pointer", `${vp.id}: pointer + did not focus the first menu item in pointer mode (${JSON.stringify(active)})`);
+    assertFocus(!hasBlueFocus(active, tokens), `${vp.id}: pointer-opened menu first item painted blue (${JSON.stringify(active)})`);
+    await focusKey(cdp, page, "Escape", "Escape", 27);
+    active = await focusActive(page);
+    assertFocus(active.focus === "composer-attach" && active.modality === "keyboard", `${vp.id}: Escape did not restore + in keyboard mode (${JSON.stringify(active)})`);
+    assertFocus(active.boxShadow === tokens.ring, `${vp.id}: Escape-restored + lost its ring (${active.boxShadow})`);
+    await focusTouchTap(cdp, page, '[data-focus="composer-attach"]');
+    active = await focusActive(page);
+    assertFocus(active.focus === "menu-first" && active.modality === "pointer", `${vp.id}: second touch on + did not reopen the menu in pointer mode (${JSON.stringify(active)})`);
+    assertFocus(active.focusVisible, `${vp.id}: step 10 menu first item should keep :focus-visible=true (${JSON.stringify(active)})`);
+    assertFocus(active.boxShadow === "none" && active.outlineStyle === "none", `${vp.id}: step 10 menu first item painted a ring (shadow=${active.boxShadow}, outline=${active.outlineStyle})`);
+
+    // Pointer-opened sent image: Escape returns with data-pointer-return and no ring (step 36).
+    await openFocusSample(page, baseUrl, vp.theme);
+    await focusTouchTap(cdp, page, '[data-focus="image"]');
+    const pointerReturn = await page.getAttribute('[data-focus="image"]', "data-pointer-return");
+    active = await focusActive(page);
+    assertFocus(pointerReturn === "true", `${vp.id}: pointer-opened image missed data-pointer-return (${pointerReturn})`);
+    assertFocus(active.focus === "lightbox-close", `${vp.id}: pointer-opened lightbox did not focus its close control (${JSON.stringify(active)})`);
+    await focusKey(cdp, page, "Escape", "Escape", 27);
+    active = await focusActive(page);
+    assertFocus(active.focus === "image" && active.modality === "keyboard", `${vp.id}: Escape did not return focus to the sent image (${JSON.stringify(active)})`);
+    assertFocus(active.focusVisible, `${vp.id}: step 36 image should keep :focus-visible=true (${JSON.stringify(active)})`);
+    assertFocus(active.boxShadow === "none" && active.outlineStyle === "none", `${vp.id}: step 36 pointer-return image painted a ring (shadow=${active.boxShadow}, outline=${active.outlineStyle})`);
+
+    // Keyboard-opened sent image: Escape returns with the blue ring kept.
+    await openFocusSample(page, baseUrl, vp.theme);
+    await focusTouchTap(cdp, page, '[data-focus="image-before"]');
+    await focusTabTo(cdp, page, '[data-focus="image"]');
+    await focusKey(cdp, page, "Enter", "Enter", 13, 0, "\r");
+    active = await focusActive(page);
+    assertFocus(active.focus === "lightbox-close" && active.modality === "keyboard", `${vp.id}: keyboard-opened lightbox did not focus close in keyboard mode (${JSON.stringify(active)})`);
+    await focusKey(cdp, page, "Escape", "Escape", 27);
+    active = await focusActive(page);
+    const keyboardReturn = await page.getAttribute('[data-focus="image"]', "data-pointer-return");
+    assertFocus(active.focus === "image" && active.modality === "keyboard", `${vp.id}: keyboard image Escape return lost focus/mode (${JSON.stringify(active)})`);
+    assertFocus(keyboardReturn === null, `${vp.id}: keyboard-opened image should not carry data-pointer-return (${keyboardReturn})`);
+    assertFocus(active.boxShadow === tokens.ring, `${vp.id}: keyboard image Escape return lost the blue ring (${active.boxShadow}; expected ${tokens.ring})`);
+
+    // Step 16: after keyboard focus, touching the same trigger reopens the
+    // lightbox in pointer mode; the focused close control stays ringless.
+    await focusTouchTap(cdp, page, '[data-focus="image"]');
+    active = await focusActive(page);
+    assertFocus(active.focus === "lightbox-close" && active.modality === "pointer", `${vp.id}: step 16 touch reopen did not focus close in pointer mode (${JSON.stringify(active)})`);
+    assertFocus(active.boxShadow === "none" && active.outlineStyle === "none", `${vp.id}: step 16 pointer-opened lightbox close painted a ring (shadow=${active.boxShadow}, outline=${active.outlineStyle})`);
+
+    // Group composer: pointer tap shows elevation, Tab/Shift+Tab shows the ring.
+    await openFocusSample(page, baseUrl, vp.theme);
+    await focusTouchTap(cdp, page, '[data-focus="group-input"]');
+    active = await focusActive(page);
+    let groupPill = await focusStyle(page, '[data-surface="focus-group"] .composer__pill');
+    assertFocus(active.focus === "group-input" && active.modality === "pointer", `${vp.id}: group tap did not stay pointer (${JSON.stringify(active)})`);
+    assertFocus(groupPill?.boxShadow === tokens.composerFocus && !hasBlueFocus(groupPill, tokens), `${vp.id}: group pointer pill should show elevation only (${groupPill?.boxShadow})`);
+    await focusKey(cdp, page, "Tab", "Tab", 9, 8);
+    await focusKey(cdp, page, "Tab", "Tab", 9);
+    active = await focusActive(page);
+    groupPill = await focusStyle(page, '[data-surface="focus-group"] .composer__pill');
+    assertFocus(active.focus === "group-input" && active.modality === "keyboard", `${vp.id}: group Shift+Tab/Tab did not return to input in keyboard mode (${JSON.stringify(active)})`);
+    assertFocus(groupPill?.boxShadow === tokens.ring, `${vp.id}: group keyboard pill lost its ring (${groupPill?.boxShadow})`);
+
+    // Task reply: focus-within ink-3 on pointer, shell ring on keyboard.
+    await focusTouchTap(cdp, page, '[data-focus="task-input"]');
+    active = await focusActive(page);
+    let taskShell = await focusStyle(page, '[data-surface="focus-task"] .task-dialog__type');
+    assertFocus(active.focus === "task-input" && active.modality === "pointer", `${vp.id}: task tap did not stay pointer (${JSON.stringify(active)})`);
+    assertFocus(taskShell?.borderTopColor === tokens.ink3 && !hasBlueFocus(taskShell, tokens), `${vp.id}: task pointer shell should keep ink-3 without a ring (border=${taskShell?.borderTopColor}, shadow=${taskShell?.boxShadow})`);
+    await focusKey(cdp, page, "Tab", "Tab", 9);
+    await focusKey(cdp, page, "Tab", "Tab", 9, 8);
+    active = await focusActive(page);
+    taskShell = await focusStyle(page, '[data-surface="focus-task"] .task-dialog__type');
+    assertFocus(active.focus === "task-input" && active.modality === "keyboard", `${vp.id}: task Tab/Shift+Tab did not return in keyboard mode (${JSON.stringify(active)})`);
+    assertFocus(taskShell?.boxShadow === tokens.ring, `${vp.id}: task keyboard shell lost its ring (${taskShell?.boxShadow})`);
+
+    // Mobile text input and search shell: pointer ink without ring.
+    await focusTouchTap(cdp, page, "#focus-name-input");
+    active = await focusActive(page);
+    assertFocus(active.id === "focus-name-input" && active.modality === "pointer", `${vp.id}: mobile input tap did not stay pointer (${JSON.stringify(active)})`);
+    assertFocus(active.boxShadow === "none" && active.borderTopColor === tokens.ink, `${vp.id}: mobile input pointer focus should show ink without a ring (border=${active.borderTopColor}, shadow=${active.boxShadow})`);
+    await focusTouchTap(cdp, page, "#focus-search-input");
+    active = await focusActive(page);
+    const mobileSearch = await focusStyle(page, '[data-surface="focus-inputs"] .search-input');
+    assertFocus(active.id === "focus-search-input" && active.modality === "pointer", `${vp.id}: mobile search tap did not stay pointer (${JSON.stringify(active)})`);
+    assertFocus(mobileSearch?.borderTopColor === tokens.ink && mobileSearch?.boxShadow === "none", `${vp.id}: mobile search pointer focus should show ink without a ring (border=${mobileSearch?.borderTopColor}, shadow=${mobileSearch?.boxShadow})`);
+
+    assertFocus(errors.length === 0, `${vp.id}: page errors: ${errors.join("; ")}`);
+    process.stdout.write(`ui-geometry: PASS ${vp.id}\n`);
+  } finally {
+    await context.close();
+  }
+}
+
+async function verifyFocusDesktop(browser, baseUrl, vp) {
+  const context = await browser.newContext({
+    viewport: { width: vp.width, height: vp.height },
+    colorScheme: vp.theme,
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(`pageerror: ${error.stack ?? error.message}`));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(`console.error: ${message.text()}`);
+  });
+  const cdp = await context.newCDPSession(page);
+  try {
+    await openFocusSample(page, baseUrl, vp.theme);
+    const tokens = await focusTokens(page);
+
+    await focusMouseClick(cdp, page, "#focus-name-input");
+    let active = await focusActive(page);
+    assertFocus(active.id === "focus-name-input" && active.modality === "pointer", `${vp.id}: mouse click on .input did not set pointer (${JSON.stringify(active)})`);
+    assertFocus(active.focusVisible, `${vp.id}: clicked .input should still match :focus-visible (${JSON.stringify(active)})`);
+    assertFocus(active.boxShadow === "none" && active.borderTopColor === tokens.ink, `${vp.id}: clicked .input should show ink without a ring (border=${active.borderTopColor}, shadow=${active.boxShadow})`);
+
+    await focusMouseClick(cdp, page, "#focus-search-input");
+    active = await focusActive(page);
+    const searchShell = await focusStyle(page, '[data-surface="focus-inputs"] .search-input');
+    assertFocus(active.id === "focus-search-input" && active.modality === "pointer", `${vp.id}: mouse click on search did not set pointer (${JSON.stringify(active)})`);
+    assertFocus(active.focusVisible && active.boxShadow === "none", `${vp.id}: clicked search field painted a ring (${active.boxShadow})`);
+    assertFocus(searchShell?.borderTopColor === tokens.ink && searchShell?.boxShadow === "none", `${vp.id}: clicked search shell should show ink without a ring (border=${searchShell?.borderTopColor}, shadow=${searchShell?.boxShadow})`);
+
+    await focusMouseClick(cdp, page, '[data-focus="input-before"]');
+    await focusKey(cdp, page, "Tab", "Tab", 9);
+    active = await focusActive(page);
+    assertFocus(active.id === "focus-name-input" && active.modality === "keyboard", `${vp.id}: Tab did not reach .input in keyboard mode (${JSON.stringify(active)})`);
+    assertFocus(active.focusVisible && active.boxShadow === tokens.ring, `${vp.id}: Tab-focused .input did not paint the ring (${active.boxShadow}; expected ${tokens.ring})`);
+    assertFocus(active.borderTopColor === tokens.ink, `${vp.id}: Tab-focused .input lost its ink edge (${active.borderTopColor})`);
+
+    await focusMouseClick(cdp, page, "#focus-name-input");
+    active = await focusActive(page);
+    assertFocus(active.modality === "pointer" && active.boxShadow === "none", `${vp.id}: mouse re-click on .input kept a ring (${active.modality}, ${active.boxShadow})`);
+
+    assertFocus(errors.length === 0, `${vp.id}: page errors: ${errors.join("; ")}`);
+    process.stdout.write(`ui-geometry: PASS ${vp.id}\n`);
+  } finally {
+    await context.close();
+  }
+}
+
+async function verifyFocusModality(browser, baseUrl) {
+  for (const vp of FOCUS_MOBILE_VIEWPORTS) {
+    await verifyFocusMobile(browser, baseUrl, vp);
+  }
+  for (const vp of FOCUS_DESKTOP_VIEWPORTS) {
+    await verifyFocusDesktop(browser, baseUrl, vp);
+  }
+  process.stdout.write(
+    `ui-geometry: focus modality ok: ${FOCUS_MOBILE_VIEWPORTS.length + FOCUS_DESKTOP_VIEWPORTS.length}/${FOCUS_MOBILE_VIEWPORTS.length + FOCUS_DESKTOP_VIEWPORTS.length} viewports passed\n`,
+  );
+}
+
 async function main() {
   const { chromium } = await import("playwright");
   const prebuiltDist = process.env.NEHA_BROWSER_GATE_PREBUILT_DIST
@@ -551,6 +976,7 @@ async function main() {
       await context.close();
     }
     await verifyThreadStyles(browser, baseUrl);
+    await verifyFocusModality(browser, baseUrl);
     process.stdout.write(
       `ui-geometry: ok: ${VIEWPORTS.length}/${VIEWPORTS.length} viewports passed\n`,
     );

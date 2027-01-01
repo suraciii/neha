@@ -45,13 +45,10 @@
     text-decoration: none;
   }
 
-  .host__brand:focus-visible {
-    border-radius: var(--r-sm);
-    box-shadow: var(--focus-ring);
-  }
-
   @media (forced-colors: none) {
-    .host__brand:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .host__brand:focus-visible {
+      border-radius: var(--r-sm);
+      box-shadow: var(--focus-ring);
       outline: none;
     }
   }
@@ -400,9 +397,11 @@
     text-underline-offset: 2px;
   }
 
-  .host__space-open-title:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: 2px;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .host__space-open-title:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
   }
 
   .host__space-open-title:disabled {
@@ -1990,12 +1989,9 @@
     font-weight: 600;
   }
 
-  .console__nav-item:focus-visible {
-    box-shadow: var(--focus-ring);
-  }
-
   @media (forced-colors: none) {
-    .console__nav-item:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .console__nav-item:focus-visible {
+      box-shadow: var(--focus-ring);
       outline: none;
     }
   }

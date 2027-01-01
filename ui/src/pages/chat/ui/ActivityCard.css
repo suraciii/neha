@@ -644,13 +644,13 @@
   /* A keyboard stop follows the shape of its control instead of drawing a
      second, larger frame around it. Forced colors keep the native outline. */
   @media (forced-colors: none) {
-    .activity__head:focus-visible,
-    .activity__preview:focus-visible,
-    .activity__row:focus-visible,
-    .activity__earlier:focus-visible,
-    .activity__details:focus-visible,
-    .activity__view-full:focus-visible,
-    .activity__files .file-card:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .activity__head:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .activity__preview:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .activity__row:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .activity__earlier:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .activity__details:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .activity__view-full:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .activity__files .file-card:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }

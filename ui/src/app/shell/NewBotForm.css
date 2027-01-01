@@ -62,9 +62,11 @@
     opacity: 0.6;
   }
 
-  .create-bot__picture:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: 2px;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .create-bot__picture:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
   }
 
   .create-bot__preview {
@@ -165,9 +167,11 @@
     opacity: 0.6;
   }
 
-  .create-bot__line:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: -2px;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .create-bot__line:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: -2px;
+    }
   }
 
   .create-bot__line > .icon {

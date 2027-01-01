@@ -14,12 +14,14 @@ import {
   reloadAfterBrowserHandoff,
   restoreShellRoute,
 } from "@/shared/lib/browser";
+import { installInputModality } from "@/shared/lib/interaction";
 import { isConsoleAddress } from "@/shared/lib/navigation";
 import FaultBoundary from "@/shared/ui/FaultBoundary";
 import App from "./App";
 
 installPreloadReload();
 restoreShellRoute();
+installInputModality();
 
 const root = document.getElementById("root");
 if (!root) throw new Error("The root element is missing.");

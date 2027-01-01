@@ -175,13 +175,19 @@
    it reads in the display's own white ink instead of the accent, which
    vanishes on the black ground. */
 
-  .screen__viewport canvas[tabindex="0"]:focus-visible,
-  .screen__view canvas[tabindex="0"]:focus-visible {
-    /* noVNC sets `outline: none` inline; the panel clears that inline style
-       when it attaches or replaces the canvas, and the tab-order attribute
-       scopes the ring to the watched canvas. */
-    outline: 2px solid var(--focus);
-    outline-offset: -2px;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"]))
+      .screen__viewport
+      canvas[tabindex="0"]:focus-visible,
+    :where(html:not([data-input-modality="pointer"]))
+      .screen__view
+      canvas[tabindex="0"]:focus-visible {
+      /* noVNC sets `outline: none` inline; the panel clears that inline style
+         when it attaches or replaces the canvas, and the tab-order attribute
+         scopes the ring to the watched canvas. */
+      outline: 2px solid var(--focus);
+      outline-offset: -2px;
+    }
   }
 
   /* The input bridge is an invisible field at the viewport origin. It holds
@@ -334,11 +340,13 @@
     white-space: nowrap;
   }
 
-  .screen__actions button:focus-visible,
-  .screen__retry:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: 2px;
-    box-shadow: none;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .screen__actions button:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .screen__retry:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+      box-shadow: none;
+    }
   }
 
   .screen__retry:hover:not(:disabled) {
@@ -713,10 +721,12 @@
     transform: translateY(-50%);
   }
 
-  .screen__edge-scroll:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: -2px;
-    box-shadow: none;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .screen__edge-scroll:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: -2px;
+      box-shadow: none;
+    }
   }
 
   /* Who holds the screen, and the one action that changes it: Take control, or
@@ -828,7 +838,7 @@
   /* The pressed option's lift would otherwise hide the shared keyboard ring
      on the same button; the focused option swaps the lift for the ring. */
   @media (forced-colors: none) {
-    .screen__mode-btn--on:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .screen__mode-btn--on:focus-visible {
       box-shadow: var(--focus-ring);
     }
   }

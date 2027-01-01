@@ -693,6 +693,20 @@ const INSET_SHADOWS: readonly { path: string; selector: string; value: RegExp }[
   },
 ];
 
+const KEYBOARD_MODALITY_GATE = ':where(html:not([data-input-modality="pointer"]))';
+const POINTER_MODALITY_GATE = ':where(html[data-input-modality="pointer"])';
+
+// The modality gate is a zero-specificity :where() wrapper around the root
+// attribute, so the rest of the selector keeps its own weight and its own
+// target comparisons. Strip only that known prefix.
+function stripModalityGate(selector: string): string {
+  const normalized = selector.trim().replace(/\s+/g, " ");
+  if (normalized.startsWith(`${KEYBOARD_MODALITY_GATE} `)) {
+    return normalized.slice(KEYBOARD_MODALITY_GATE.length + 1);
+  }
+  return normalized;
+}
+
 function shadowFindings(entries: FlatRule[]): string[] {
   const findings: string[] = [];
   for (const entry of entries) {
@@ -701,6 +715,7 @@ function shadowFindings(entries: FlatRule[]): string[] {
     // the resting `.base` with the ring too, so the focus exemption belongs to
     // the focus arm only, never to the whole declaration.
     for (const selector of entry.selectors) {
+      const bareSelector = stripModalityGate(selector);
       // A keyboard focus stop is the one place the shared ring may stack on a
       // bordered field; a focus-within field and a pointer-focus elevation are
       // not focus stops and keep their own surface rules.
@@ -717,7 +732,7 @@ function shadowFindings(entries: FlatRule[]): string[] {
             const paired = FOCUS_ELEVATION_SHADOWS.some(
               (allowed) =>
                 entry.path === allowed.path &&
-                selector === allowed.selector &&
+                bareSelector === allowed.selector &&
                 allowed.value.test(value),
             );
             if (!paired) findings.push(where);
@@ -735,7 +750,7 @@ function shadowFindings(entries: FlatRule[]): string[] {
           GRAPHIC_SHADOWS.some(
             (allowed) =>
               entry.path === allowed.path &&
-              selector === allowed.selector &&
+              bareSelector === allowed.selector &&
               allowed.value.test(value),
           )
         ) {
@@ -745,7 +760,7 @@ function shadowFindings(entries: FlatRule[]): string[] {
           INSET_SHADOWS.some(
             (allowed) =>
               entry.path === allowed.path &&
-              selector === allowed.selector &&
+              bareSelector === allowed.selector &&
               allowed.value.test(value),
           )
         ) {
@@ -798,9 +813,10 @@ function approxSpecificity(selector: string): number {
 }
 
 function focusVisibleTargetClasses(selector: string): string[] {
-  const at = selector.indexOf(":focus-visible");
+  const bare = stripModalityGate(selector);
+  const at = bare.indexOf(":focus-visible");
   if (at < 0) return [];
-  const before = selector.slice(0, at);
+  const before = bare.slice(0, at);
   const compound =
     before
       .split(/[\s>+~(,]+/)
@@ -821,10 +837,12 @@ function isSameElementFocusRule(selector: string): boolean {
 }
 
 function withoutFocusVisible(selector: string): string {
-  return selector
-    .replace(/:focus-visible/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  return stripModalityGate(
+    selector
+      .replace(/:focus-visible/g, "")
+      .replace(/\s+/g, " ")
+      .trim(),
+  );
 }
 
 function isFocusableControl(selector: string): boolean {
@@ -859,7 +877,7 @@ function focusRingFindings(entries: FlatRule[]): string[] {
           FOCUS_ELEVATION_SHADOWS.some(
             (allowed) =>
               entry.path === allowed.path &&
-              selector === allowed.selector &&
+              stripModalityGate(selector) === allowed.selector &&
               allowed.value.test(value),
           )
         );
@@ -921,7 +939,57 @@ function focusRingFindings(entries: FlatRule[]): string[] {
 }
 
 function normalizedSelector(selector: string): string {
-  return selector.trim().replace(/\s+/g, " ");
+  return stripModalityGate(selector);
+}
+
+// Every normal-color focus stop that paints the app focus ring must name the
+// keyboard modality on the root, inside @media (forced-colors: none); forced
+// colors keep their native Highlight outline. Pointer-only activation rules
+// (for example the composer's elevation lift) do not paint the ring and are
+// checked by the composer layout tests instead.
+function focusModalityFindings(entries: FlatRule[]): string[] {
+  const findings: string[] = [];
+  const drawsRing = (entry: FlatRule): boolean =>
+    entry.declarations.some((declaration) => {
+      const value = declaration.value.trim();
+      if (declaration.prop === "box-shadow") return value.includes("var(--focus-ring)");
+      if (declaration.prop === "outline" || declaration.prop === "outline-color") {
+        return value.includes("var(--focus)");
+      }
+      if (declaration.prop === "border-color") return value.includes("var(--focus)");
+      return false;
+    });
+  for (const entry of entries) {
+    if (!drawsRing(entry)) continue;
+    const inForcedColorsNone = entry.media.some((query) => /forced-colors\s*:\s*none/.test(query));
+    const inForcedColorsActive = entry.media.some((query) =>
+      /forced-colors\s*:\s*active/.test(query),
+    );
+    for (const selector of entry.selectors) {
+      if (!/:focus-visible|:focus-within/.test(selector)) continue;
+      if (inForcedColorsActive) {
+        findings.push(`${entry.path}: ${selector} paints the app focus ring under forced-colors`);
+        continue;
+      }
+      const normalized = selector.trim().replace(/\s+/g, " ");
+      if (!normalized.startsWith(`${KEYBOARD_MODALITY_GATE} `)) {
+        if (selector.includes("data-input-modality")) {
+          findings.push(
+            `${entry.path}: ${selector} must gate focus rings only through ${KEYBOARD_MODALITY_GATE} on html`,
+          );
+        } else {
+          findings.push(`${entry.path}: ${selector} paints a focus ring without the keyboard gate`);
+        }
+        continue;
+      }
+      if (!inForcedColorsNone) {
+        findings.push(
+          `${entry.path}: ${selector} gates a focus ring outside @media (forced-colors: none)`,
+        );
+      }
+    }
+  }
+  return findings;
 }
 
 const S1_SPACING_TARGETS: {
@@ -3337,6 +3405,90 @@ describe("the stylesheet invariants", () => {
     ]);
   });
 
+  it("gates every normal-color focus ring provider to keyboard modality and forced-colors: none", () => {
+    expect(focusModalityFindings(flat)).toEqual([]);
+
+    const fixture = fixtureEntries(`
+      @layer primitives {
+        @media (forced-colors: none) {
+          :where(html:not([data-input-modality="pointer"])) .probe-gated:focus-visible {
+            box-shadow: var(--focus-ring);
+          }
+          :where(html:not([data-input-modality="pointer"])) .probe-gated-outline:focus-visible {
+            outline: 2px solid var(--focus);
+          }
+        }
+        .probe-ungated:focus-visible { box-shadow: var(--focus-ring); }
+        .probe-wrong-parent[data-input-modality="pointer"]:focus-visible {
+          box-shadow: var(--focus-ring);
+        }
+        :where(body:not([data-input-modality="pointer"])) .probe-body:focus-visible {
+          box-shadow: var(--focus-ring);
+        }
+        :where(html[data-input-modality="pointer"]) .probe-pointer-gate:focus-visible {
+          box-shadow: var(--focus-ring);
+        }
+        :where(html:not([data-input-modality="pointer"])) .probe-no-forced:focus-visible {
+          box-shadow: var(--focus-ring);
+        }
+        @media (forced-colors: active) {
+          .probe-forced:focus-visible { outline: 2px solid Highlight; }
+        }
+      }
+    `);
+    expect(focusModalityFindings(fixture)).toEqual([
+      "fixture.css: .probe-ungated:focus-visible paints a focus ring without the keyboard gate",
+      'fixture.css: .probe-wrong-parent[data-input-modality="pointer"]:focus-visible must gate focus rings only through :where(html:not([data-input-modality="pointer"])) on html',
+      'fixture.css: :where(body:not([data-input-modality="pointer"])) .probe-body:focus-visible must gate focus rings only through :where(html:not([data-input-modality="pointer"])) on html',
+      'fixture.css: :where(html[data-input-modality="pointer"]) .probe-pointer-gate:focus-visible must gate focus rings only through :where(html:not([data-input-modality="pointer"])) on html',
+      'fixture.css: :where(html:not([data-input-modality="pointer"])) .probe-no-forced:focus-visible gates a focus ring outside @media (forced-colors: none)',
+    ]);
+
+    const gated = fixtureEntries(`
+      @layer primitives {
+        .probe-kept { box-shadow: var(--elev-card); }
+        @media (forced-colors: none) {
+          :where(html:not([data-input-modality="pointer"])) .probe-kept:focus-visible {
+            box-shadow: var(--focus-ring);
+          }
+        }
+      }
+    `);
+    expect(focusRingFindings(gated)).toEqual([]);
+  });
+
+  it("clears both outline and box-shadow for every pointer-return focus stop in normal colors", () => {
+    const violations: string[] = [];
+    const cleared = new Map<string, Set<string>>();
+    for (const entry of flat) {
+      for (const selector of entry.selectors) {
+        if (!/\[data-pointer-return\]:focus-visible/.test(selector)) continue;
+        if (!entry.media.some((query) => /forced-colors\s*:\s*none/.test(query))) {
+          violations.push(`${entry.path}: ${selector} is outside @media (forced-colors: none)`);
+        }
+        const key = `${entry.path} :: ${selector}`;
+        const props = cleared.get(key) ?? new Set<string>();
+        cleared.set(key, props);
+        for (const declaration of entry.declarations) {
+          if (declaration.prop !== "outline" && declaration.prop !== "box-shadow") continue;
+          if (declaration.value.trim() !== "none") {
+            violations.push(
+              `${entry.path}: ${selector} sets ${declaration.prop}: ${declaration.value.trim()}`,
+            );
+            continue;
+          }
+          props.add(declaration.prop);
+        }
+      }
+    }
+    expect(cleared.size).toBeGreaterThan(0);
+    for (const [key, props] of cleared) {
+      if (!props.has("outline")) violations.push(`${key} never clears outline`);
+      if (!props.has("box-shadow")) violations.push(`${key} never clears box-shadow`);
+    }
+    expect(violations).toEqual([]);
+  });
+
   it("retires every shadow-named token", () => {
     for (const selector of [":root", ':root[data-theme="dark"]']) {
       const tokens = customProps(selector);
@@ -4731,16 +4883,26 @@ describe("the single Primary Bot home styles", () => {
     expect(soloDecl(".roster__solo-entry", "box-shadow")).toBe(
       "0 0 0 1px var(--solo-edge), var(--elev-composer)",
     );
-    expect(soloDecl(".roster__solo-entry:focus-visible", "box-shadow")).toBe(
-      "var(--focus-ring), var(--elev-composer-focus)",
-    );
+    expect(
+      soloDecl(
+        ':where(html:not([data-input-modality="pointer"])) .roster__solo-entry:focus-visible',
+        "box-shadow",
+        /forced-colors\s*:\s*none/,
+      ),
+    ).toBe("var(--focus-ring), var(--elev-composer-focus)");
     expect(soloDecl(".roster__solo-entry .icon", "width")).toBe("20px");
     expect(soloDecl(".roster__solo-entry .icon", "height")).toBe("20px");
     expect(soloDecl(".roster__solo-setup", "min-height")).toBe("var(--h-composer)");
     expect(soloDecl(".roster__solo-setup", "padding")).toBe("0 var(--sp-6)");
     expect(soloDecl(".roster__solo-setup", "border-radius")).toBe("var(--r-pill)");
     expect(soloDecl(".roster__solo-setup", "box-shadow")).toBe("inset 0 0 0 1px var(--solo-edge)");
-    expect(soloDecl(".roster__solo-setup:focus-visible", "box-shadow")).toBe("var(--focus-ring)");
+    expect(
+      soloDecl(
+        ':where(html:not([data-input-modality="pointer"])) .roster__solo-setup:focus-visible',
+        "box-shadow",
+        /forced-colors\s*:\s*none/,
+      ),
+    ).toBe("var(--focus-ring)");
   });
 
   it("sizes the stage portrait and name for phone 1a, phone 1b, and desktop 1a", () => {

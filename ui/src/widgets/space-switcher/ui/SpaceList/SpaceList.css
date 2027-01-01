@@ -84,7 +84,10 @@
   }
 
   @media (forced-colors: none) {
-    .spacelist--compact .spacelist__open:focus-visible .spacemark {
+    :where(html:not([data-input-modality="pointer"]))
+      .spacelist--compact
+      .spacelist__open:focus-visible
+      .spacemark {
       box-shadow: var(--focus-ring);
     }
   }

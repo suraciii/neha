@@ -156,11 +156,13 @@
     color: var(--ink);
   }
 
-  .group-reading__choice:focus-visible,
-  .group-reading__filter:focus-visible,
-  .group-threads__row:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: -2px;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .group-reading__choice:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .group-reading__filter:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .group-threads__row:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: -2px;
+    }
   }
 
   .group-threads__body {
@@ -848,8 +850,12 @@
   }
 
   @media (max-width: 900px) and (forced-colors: none) {
-    .group-threads .group-reading__filter:focus-visible,
-    .chat__group-views .group-reading__filter:focus-visible {
+    :where(html:not([data-input-modality="pointer"]))
+      .group-threads
+      .group-reading__filter:focus-visible,
+    :where(html:not([data-input-modality="pointer"]))
+      .chat__group-views
+      .group-reading__filter:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }
@@ -861,7 +867,9 @@
       outline: 1px solid var(--control-line);
     }
 
-    .group-threads .group-reading__filter:focus-visible {
+    :where(html:not([data-input-modality="pointer"]))
+      .group-threads
+      .group-reading__filter:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }

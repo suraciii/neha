@@ -397,9 +397,12 @@
     background: var(--accent-wash);
   }
 
-  .bot-settings__share:focus-visible:not(:disabled) {
-    outline: 2px solid var(--focus);
-    outline-offset: 2px;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"]))
+      .bot-settings__share:focus-visible:not(:disabled) {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
   }
 
   .bot-settings__share-badge {
@@ -522,7 +525,8 @@
   }
 
   @media (forced-colors: none) {
-    .bot-settings__edit-note:has(.bot-settings__instructions:focus-visible) {
+    :where(html:not([data-input-modality="pointer"]))
+      .bot-settings__edit-note:has(.bot-settings__instructions:focus-visible) {
       box-shadow: var(--focus-ring);
     }
   }
@@ -636,15 +640,18 @@
     background: var(--accent-wash);
   }
 
-  button.bot-settings__row:focus-visible {
-    box-shadow: none;
-    outline: 2px solid var(--focus);
-    outline-offset: -4px;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) button.bot-settings__row:focus-visible {
+      box-shadow: none;
+      outline: 2px solid var(--focus);
+      outline-offset: -4px;
+    }
   }
 
   @media (forced-colors: active) {
     button.bot-settings__row:focus-visible {
-      outline-color: Highlight;
+      outline: 2px solid Highlight;
+      outline-offset: -4px;
     }
   }
 

@@ -35,7 +35,8 @@
      holds, because the label itself never takes focus. A button chip keeps the
      global keyboard-only ring. */
   @media (forced-colors: none) {
-    .chip--button:where(:has(input:focus-visible)) {
+    :where(html:not([data-input-modality="pointer"]))
+      .chip--button:where(:has(input:focus-visible)) {
       box-shadow: var(--focus-ring);
     }
   }

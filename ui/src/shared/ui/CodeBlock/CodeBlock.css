@@ -60,7 +60,8 @@
       outline: none;
     }
 
-    .code-block:has(.code-block__pre:focus-visible) {
+    :where(html:not([data-input-modality="pointer"]))
+      .code-block:has(.code-block__pre:focus-visible) {
       box-shadow: var(--focus-ring);
     }
   }

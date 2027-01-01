@@ -23,8 +23,10 @@
     -webkit-tap-highlight-color: transparent;
   }
 
-  .chat-quote-take:focus-visible {
-    box-shadow: var(--focus-ring);
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .chat-quote-take:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
   }
 
   .chat-quote-take:hover:not(:disabled) {
