@@ -13,6 +13,7 @@ import type {
 import { setLocale } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { usageOf } from "@/test/builders";
+import { declValue, findRules, flatten, readAllSheets } from "@/test/cssAudit";
 import { type ActiveWorkFocus, historyTimeLabel } from "../../model/activeWork";
 import ActivityTab from "./ActivityTab";
 
@@ -259,7 +260,7 @@ describe("ActivityTab recent work rows", () => {
     ]);
     const completed = await waitFor(() =>
       view.getByRole("button", {
-        name: `Release notes · Completed · Chat · ${dateTimeLabel(started)} · 3m`,
+        name: `Release notes · Completed · Releases · ${dateTimeLabel(started)} · 3m`,
       }),
     );
     expect(completed.querySelector('[role="img"]')?.getAttribute("aria-label")).toBe("Completed");
@@ -402,6 +403,57 @@ describe("ActivityTab recent work rows", () => {
     expect(view.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 
+  it("shows page two and focuses the first new row when retrying a failed page", async () => {
+    const firstPage = Array.from({ length: 20 }, (_, index) =>
+      run({
+        run: `r${index + 1}`,
+        title: `Run ${index + 1}`,
+        started_at: new Date(2026, 0, 1, 10, 0).toISOString(),
+        duration_ms: 1_000,
+      }),
+    );
+    const older = [
+      run({
+        run: "r21",
+        title: "Run 21",
+        started_at: new Date(2026, 0, 1, 9, 0).toISOString(),
+        duration_ms: 2_000,
+      }),
+      run({
+        run: "r22",
+        title: "Run 22",
+        started_at: new Date(2026, 0, 1, 8, 0).toISOString(),
+        duration_ms: 3_000,
+      }),
+    ];
+    let failPage = true;
+    const runList = vi.fn((args: { before_seq?: string }): RunListAnswer => {
+      if (args.before_seq !== "older") return { runs: firstPage, next_cursor: "older" };
+      if (failPage) throw new Error("page two unavailable");
+      return { runs: older, next_cursor: null };
+    });
+    const view = renderTab([], null, undefined, { runList });
+    const rows = () => view.getAllByRole("button", { name: /^Run \d+ · Completed/ });
+    await waitFor(() => expect(rows()).toHaveLength(6));
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Load more" })));
+    expect(rows()).toHaveLength(20);
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Load more" })));
+    const alert = await waitFor(() => view.getByRole("alert"));
+    expect(alert.textContent).toContain("Could not load recent work.");
+    expect(rows()).toHaveLength(20);
+    expect(runList).toHaveBeenCalledTimes(2);
+
+    failPage = false;
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
+    await waitFor(() => expect(rows()).toHaveLength(22));
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(runList).toHaveBeenCalledTimes(3);
+    expect(runList.mock.calls[2]?.[0]).toEqual({ bot: "b1", limit: 20, before_seq: "older" });
+    await waitFor(() => expect(document.activeElement?.textContent).toContain("Run 21"));
+  });
+
   it("keeps an inline alert and a 44px retry when recent work fails to load", async () => {
     let fail = true;
     const runList = vi.fn((): RunListAnswer => {
@@ -430,6 +482,48 @@ describe("ActivityTab recent work rows", () => {
     const idleWithUsage = renderTab([], null, undefined, { usage: usageWithSince() });
     await waitFor(() => expect(idleWithUsage.getByText("No work yet.")).toBeTruthy());
     expect(idleWithUsage.queryByText("The Bot shows its progress in its Chat.")).toBeNull();
+    cleanup();
+
+    const busyConcurrency = renderTab([], null, {
+      active_main: 1,
+      queued_main: 0,
+      effective_limit: 3,
+    });
+    await waitFor(() => expect(busyConcurrency.getByText("No work yet.")).toBeTruthy());
+    expect(busyConcurrency.queryByText("The Bot shows its progress in its Chat.")).toBeNull();
+    cleanup();
+
+    const busyElsewhere = renderTab([], null, undefined, {
+      activeWork: {
+        bot: "b1",
+        executing_main: 1,
+        max_concurrent_runs_per_bot: 3,
+        queued_main: 0,
+        waiting_main: 0,
+        opaque_busy_count: 0,
+        runs: [
+          {
+            run: "r-other",
+            chat: "h2",
+            bot: "b1",
+            message: "m1",
+            title: "Other chat work",
+            origin: "user",
+            status: "running",
+            can_stop: true,
+            can_view_process: true,
+            action_count: 0,
+            has_reasoning: false,
+            has_details: false,
+            total_tokens: 0,
+          },
+        ],
+      },
+      current: { chat: "h1", thread: null },
+    });
+    await waitFor(() => expect(busyElsewhere.getByText("No work yet.")).toBeTruthy());
+    expect(busyElsewhere.getByRole("button", { name: /^Active ·/ })).toBeTruthy();
+    expect(busyElsewhere.queryByText("The Bot shows its progress in its Chat.")).toBeNull();
   });
 
   it("adds the Active entry only when aggregate and drills into the native subpage", async () => {
@@ -548,6 +642,61 @@ describe("ActivityTab concurrency", () => {
     });
     await waitFor(() => expect(view.getByText("No work yet.")).toBeTruthy());
     expect(view.queryByText("Concurrency")).toBeNull();
+  });
+});
+
+describe("ActivityTab layout styles", () => {
+  const sheets = readAllSheets();
+  const path = "pages/chat/ui/botPanel/ActivityTab.css";
+
+  it("puts the section gap and top inset on the activity column, not the drill host", () => {
+    const host = findRules('.bot-settings--detail[data-bot-page="activity"]', { path }, sheets);
+    expect(host.some((rule) => declValue(rule, "padding-top") === "0")).toBe(true);
+    expect(host.some((rule) => declValue(rule, "gap") !== undefined)).toBe(false);
+
+    const column = findRules(".bot-activity:not([hidden])", { path }, sheets);
+    expect(
+      column.some(
+        (rule) =>
+          declValue(rule, "display") === "grid" &&
+          declValue(rule, "gap") === "var(--gap-section)" &&
+          declValue(rule, "min-width") === "0" &&
+          declValue(rule, "padding-top") === "var(--sp-6)",
+      ),
+    ).toBe(true);
+
+    const phone = findRules(
+      ".bot-activity:not([hidden])",
+      { path, media: "(max-width: 900px)" },
+      sheets,
+    );
+    expect(phone.some((rule) => declValue(rule, "padding-top") === "var(--sp-4)")).toBe(true);
+  });
+
+  it("scopes overrides of ActiveWork.css activity rows under the activity column", () => {
+    const activity = sheets.find((sheet) => sheet.path === path);
+    const activeWork = sheets.find((sheet) => sheet.path === "pages/chat/ui/active/ActiveWork.css");
+    if (!activity || !activeWork) throw new Error("missing activity stylesheets");
+    const legacyClasses = new Set<string>();
+    for (const entry of flatten(activeWork)) {
+      for (const selector of entry.selectors) {
+        for (const match of selector.matchAll(
+          /\.(bot-recent-runs__[\w-]+|bot-activity__active-row)/g,
+        )) {
+          if (match[1]) legacyClasses.add(match[1]);
+        }
+      }
+    }
+    expect(legacyClasses.size).toBeGreaterThan(0);
+    const activitySelectors = flatten(activity).flatMap((entry) => entry.selectors);
+    const unscoped = activitySelectors.filter(
+      (selector) =>
+        [...legacyClasses].some((name) => selector.includes(`.${name}`)) &&
+        !selector.startsWith(".bot-activity "),
+    );
+    expect(unscoped).toEqual([]);
+    expect(activitySelectors).toContain(".bot-activity .bot-activity__active-row");
+    expect(activitySelectors).toContain(".bot-activity .bot-recent-runs__row");
   });
 });
 

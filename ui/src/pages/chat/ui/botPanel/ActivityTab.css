@@ -9,7 +9,13 @@
   }
 
   .bot-settings--detail[data-bot-page="activity"] {
+    padding-top: 0;
+  }
+
+  .bot-activity:not([hidden]) {
+    display: grid;
     gap: var(--gap-section);
+    min-width: 0;
     padding-top: var(--sp-6);
   }
 
@@ -42,7 +48,7 @@
   }
 
   @media (max-width: 900px) {
-    .bot-settings--detail[data-bot-page="activity"] {
+    .bot-activity:not([hidden]) {
       padding-top: var(--sp-4);
     }
   }
@@ -81,7 +87,7 @@
     text-align: end;
   }
 
-  .bot-activity__active-row {
+  .bot-activity .bot-activity__active-row {
     min-height: max(var(--h-ctl-lg), calc(var(--sp-8) + var(--sp-1)));
   }
 
@@ -287,7 +293,7 @@
   /* Recent work: 64px rows with the result at the start, the work title and
      its place/time/duration beside it, and a chevron at the far end. */
 
-  .bot-recent-runs__row {
+  .bot-activity .bot-recent-runs__row {
     display: grid;
     grid-template-columns: var(--sp-4) minmax(0, 1fr) auto;
     align-items: center;
@@ -304,15 +310,15 @@
     transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
-  .bot-recent-runs__row + .bot-recent-runs__row {
+  .bot-activity .bot-recent-runs__row + .bot-recent-runs__row {
     border-top: 1px solid var(--line);
   }
 
-  .bot-recent-runs__row:hover {
+  .bot-activity .bot-recent-runs__row:hover {
     background: var(--ink-hover-soft);
   }
 
-  .bot-recent-runs__result {
+  .bot-activity .bot-recent-runs__result {
     display: grid;
     place-items: center;
     align-self: start;
@@ -321,26 +327,26 @@
     color: var(--ink-4);
   }
 
-  .bot-recent-runs__result--completed {
+  .bot-activity .bot-recent-runs__result--completed {
     color: var(--success);
   }
 
-  .bot-recent-runs__result--failed {
+  .bot-activity .bot-recent-runs__result--failed {
     color: var(--danger);
   }
 
-  .bot-recent-runs__result--stopped,
-  .bot-recent-runs__result--canceled {
+  .bot-activity .bot-recent-runs__result--stopped,
+  .bot-activity .bot-recent-runs__result--canceled {
     color: var(--ink-4);
   }
 
-  .bot-recent-runs__text {
+  .bot-activity .bot-recent-runs__text {
     display: grid;
     gap: var(--gap-detail);
     min-width: 0;
   }
 
-  .bot-recent-runs__title {
+  .bot-activity .bot-recent-runs__title {
     overflow: hidden;
     font-size: var(--text-md);
     font-weight: 500;
@@ -349,7 +355,7 @@
     white-space: nowrap;
   }
 
-  .bot-recent-runs__meta {
+  .bot-activity .bot-recent-runs__meta {
     display: flex;
     align-items: baseline;
     gap: var(--gap-detail);
@@ -361,33 +367,33 @@
     white-space: nowrap;
   }
 
-  .bot-recent-runs__meta > * {
+  .bot-activity .bot-recent-runs__meta > * {
     flex: none;
   }
 
-  .bot-recent-runs__meta .bot-recent-runs__place {
+  .bot-activity .bot-recent-runs__meta .bot-recent-runs__place {
     flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  .bot-recent-runs__meta time {
+  .bot-activity .bot-recent-runs__meta time {
     font-family: inherit;
     font-variant-numeric: tabular-nums;
   }
 
-  .bot-recent-runs__duration {
+  .bot-activity .bot-recent-runs__duration {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
 
-  .bot-recent-runs__chev {
+  .bot-activity .bot-recent-runs__chev {
     flex: none;
     color: var(--ink-4);
   }
 
-  .bot-recent-runs__error {
+  .bot-activity .bot-recent-runs__error {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -397,19 +403,19 @@
     font-size: var(--text-sm);
   }
 
-  .bot-recent-runs__retry,
-  .bot-recent-runs__more {
+  .bot-activity .bot-recent-runs__retry,
+  .bot-activity .bot-recent-runs__more {
     min-height: max(var(--h-ctl-lg), calc(var(--sp-8) + var(--sp-1)));
   }
 
-  .bot-recent-runs__retry {
+  .bot-activity .bot-recent-runs__retry {
     min-width: max(var(--h-ctl-lg), calc(var(--sp-8) + var(--sp-1)));
     padding-inline: var(--sp-2);
     color: var(--ink);
     font-weight: 500;
   }
 
-  .bot-recent-runs__more {
+  .bot-activity .bot-recent-runs__more {
     width: 100%;
     justify-content: flex-start;
     margin-top: var(--sp-4);
@@ -455,22 +461,22 @@
   }
 
   @media (forced-colors: active) {
-    .bot-activity__active-row,
+    .bot-activity .bot-activity__active-row,
     .bot-activity__tools,
     .bot-activity__plan,
-    .bot-recent-runs__row,
-    .bot-recent-runs__retry,
-    .bot-recent-runs__more {
+    .bot-activity .bot-recent-runs__row,
+    .bot-activity .bot-recent-runs__retry,
+    .bot-activity .bot-recent-runs__more {
       outline: 1px solid ButtonText;
       outline-offset: -1px;
     }
 
-    .bot-activity__active-row:focus-visible,
+    .bot-activity .bot-activity__active-row:focus-visible,
     .bot-activity__tools:focus-visible,
     .bot-activity__plan:focus-visible,
-    .bot-recent-runs__row:focus-visible,
-    .bot-recent-runs__retry:focus-visible,
-    .bot-recent-runs__more:focus-visible {
+    .bot-activity .bot-recent-runs__row:focus-visible,
+    .bot-activity .bot-recent-runs__retry:focus-visible,
+    .bot-activity .bot-recent-runs__more:focus-visible {
       outline: 2px solid Highlight;
       outline-offset: -2px;
     }
@@ -479,7 +485,7 @@
       background: CanvasText;
     }
 
-    .bot-recent-runs__row + .bot-recent-runs__row {
+    .bot-activity .bot-recent-runs__row + .bot-recent-runs__row {
       border-top-color: CanvasText;
     }
   }

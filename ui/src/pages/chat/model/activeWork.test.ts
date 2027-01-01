@@ -346,4 +346,12 @@ describe("activity history formatting", () => {
     expect(historyTimeLabel(undefined, now, tz, "en-US")).toBe("");
     expect(historyTimeLabel("not a time", now, tz, "en-US")).toBe("");
   });
+
+  it("falls back to the reader's clock for an unknown time zone", () => {
+    const now = new Date("2026-12-31T03:04:00.000Z");
+    const localZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    expect(historyTimeLabel("2026-12-29T09:12:00+08:00", now, "Not/AZone", "en-US")).toBe(
+      historyTimeLabel("2026-12-29T09:12:00+08:00", now, localZone, "en-US"),
+    );
+  });
 });

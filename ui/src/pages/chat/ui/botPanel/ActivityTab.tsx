@@ -156,10 +156,18 @@ function ActionStatusMark(props: { action: RunActivity["actions"][number]; pulse
 
 const usageDateFormatters = new Map<string, Intl.DateTimeFormat>();
 
-function usageDateFormatter(key: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+function usageDateFormatter(
+  key: string,
+  tz: string,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
   let formatter = usageDateFormatters.get(key);
   if (formatter === undefined) {
-    formatter = new Intl.DateTimeFormat("en-US", options);
+    try {
+      formatter = new Intl.DateTimeFormat("en-US", { ...options, timeZone: tz });
+    } catch {
+      formatter = new Intl.DateTimeFormat("en-US", options);
+    }
     usageDateFormatters.set(key, formatter);
   }
   return formatter;
@@ -169,8 +177,7 @@ function usageDateLabel(value: string, language: Locale, tz: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
   if (language === "zh-CN") {
-    const parts = usageDateFormatter(`${tz}|numeric`, {
-      timeZone: tz,
+    const parts = usageDateFormatter(`${tz}|numeric`, tz, {
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
@@ -178,8 +185,7 @@ function usageDateLabel(value: string, language: Locale, tz: string): string {
     const field = (type: string): string => parts.find((part) => part.type === type)?.value ?? "";
     return `${field("year")}-${field("month")}-${field("day")}`;
   }
-  return usageDateFormatter(`${tz}|short`, {
-    timeZone: tz,
+  return usageDateFormatter(`${tz}|short`, tz, {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -258,13 +264,21 @@ export default function ActivityTab(props: ActivityTabProps) {
       });
       if (generation !== recentGeneration) return null;
       let added: RunListItem[] = [];
+      let total = 0;
       setRecentRuns((previous) => {
         const kept = before === null ? [] : previous;
         const seen = new Set(kept.map((entry) => entry.run));
         added = answer.runs.filter((entry) => !seen.has(entry.run));
+        total = kept.length + added.length;
         return [...kept, ...added];
       });
-      if (before === null) setVisibleCount(RECENT_PAGE_SIZE);
+      if (before === null) {
+        setVisibleCount(RECENT_PAGE_SIZE);
+      } else if (added.length > 0) {
+        setVisibleCount(total);
+        const firstNew = added[0];
+        if (firstNew) focusAfterRender(() => rowRefs.get(firstNew.run));
+      }
       setRecentCursor(answer.next_cursor ?? null);
       setConcurrency(answer.concurrency ?? null);
       setRecentState("ready");
@@ -335,7 +349,7 @@ export default function ActivityTab(props: ActivityTabProps) {
   function recentRecordLabel(entry: RunListItem, kind: ReturnType<typeof resultKindOf>): string {
     const title = recentTitle(entry);
     const status = resultLabelOf(kind);
-    const source = recentOrigin(entry);
+    const source = entry.conversation_name?.trim() || recentOrigin(entry);
     const time = entry.started_at ? dateTimeLabel(entry.started_at) : "";
     const duration = historyDuration(entry.duration_ms);
     if (time !== "" && duration !== "") {
@@ -357,11 +371,7 @@ export default function ActivityTab(props: ActivityTabProps) {
     const cursor = recentCursor();
     const bot = props.botId();
     if (cursor === null || bot === "") return;
-    const added = await readRecentRuns(bot, cursor);
-    if (added === null) return;
-    setVisibleCount(recentRuns().length);
-    const firstNew = added[0];
-    if (firstNew) focusAfterRender(() => rowRefs.get(firstNew.run));
+    await readRecentRuns(bot, cursor);
   }
 
   function retryRecentRuns() {
@@ -412,6 +422,9 @@ export default function ActivityTab(props: ActivityTabProps) {
     plan().length === 0 &&
     actions().length === 0 &&
     failure() === null &&
+    !showEntry() &&
+    (concurrency()?.active_main ?? 0) === 0 &&
+    (concurrency()?.queued_main ?? 0) === 0 &&
     recentState() === "ready" &&
     recentRuns().length === 0 &&
     !props.usage().since;

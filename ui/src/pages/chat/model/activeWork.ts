@@ -253,12 +253,16 @@ const monthDayFormatters = new Map<string, Intl.DateTimeFormat>();
 function datePartsFormatter(tz: string): Intl.DateTimeFormat {
   let formatter = datePartFormatters.get(tz);
   if (formatter === undefined) {
-    formatter = new Intl.DateTimeFormat("en-US", {
-      timeZone: tz,
+    const options: Intl.DateTimeFormatOptions = {
       year: "numeric",
       month: "numeric",
       day: "numeric",
-    });
+    };
+    try {
+      formatter = new Intl.DateTimeFormat("en-US", { ...options, timeZone: tz });
+    } catch {
+      formatter = new Intl.DateTimeFormat("en-US", options);
+    }
     datePartFormatters.set(tz, formatter);
   }
   return formatter;
@@ -275,12 +279,16 @@ function monthDayFormatter(tz: string, withYear: boolean): Intl.DateTimeFormat {
   const key = `${tz}|${withYear ? "year" : "day"}`;
   let formatter = monthDayFormatters.get(key);
   if (formatter === undefined) {
-    formatter = new Intl.DateTimeFormat("en-US", {
-      timeZone: tz,
+    const options: Intl.DateTimeFormatOptions = {
       month: "short",
       day: "numeric",
       ...(withYear ? { year: "numeric" } : {}),
-    });
+    };
+    try {
+      formatter = new Intl.DateTimeFormat("en-US", { ...options, timeZone: tz });
+    } catch {
+      formatter = new Intl.DateTimeFormat("en-US", options);
+    }
     monthDayFormatters.set(key, formatter);
   }
   return formatter;
