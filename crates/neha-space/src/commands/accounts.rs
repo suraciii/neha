@@ -13,7 +13,7 @@ use serde_json::json;
 use super::authority::{members, owns_space, require_still_administers};
 use crate::error::{ApiError, identity_error};
 use crate::identity::Account;
-use neha_record::state::{State, UserView};
+use neha_record::state::{RunView, State, UserView};
 use neha_space_api::responses::{
     SpaceConcurrencyUsage, SpaceLimitEntry, SpaceLimitSource, SpaceLimitsUpdateResult,
     SpaceLimitsView, SpaceQuotasUpdateResult, SpaceSettings, SpaceUpdateResult, UserRoleResult,
@@ -507,16 +507,41 @@ fn limits_view(
     }
 }
 
+/// Whether one Run occupies a concurrency slot now. With no live Run pump
+/// (fixtures and shutdown), its recorded Running status is the only signal; a
+/// live pump parks Runs it has not started yet while their status still reads
+/// Running.
+fn run_is_executing(run: &RunView, pumped: bool, runs: &neha_bot::run::RunQueue) -> bool {
+    if run.status != RunStatus::Running {
+        return false;
+    }
+    !pumped || runs.has_active_run(run.id)
+}
+
 /// Counts Space-wide concurrency occupancy for an administrator's view.
-fn concurrency_usage(state: &State) -> SpaceConcurrencyUsage {
+fn concurrency_usage(
+    state: &State,
+    pumped: bool,
+    runs: &neha_bot::run::RunQueue,
+) -> SpaceConcurrencyUsage {
     let count = |predicate: &dyn Fn(&neha_record::state::RunView) -> bool| -> u32 {
         u32::try_from(state.runs.values().filter(|run| predicate(run)).count()).unwrap_or(u32::MAX)
     };
     SpaceConcurrencyUsage {
-        running_main: count(&|run| run.subagent.is_none() && run.status == RunStatus::Running),
-        queued_main: count(&|run| run.subagent.is_none() && run.status == RunStatus::Queued),
-        running_subagents: count(&|run| run.subagent.is_some() && run.status == RunStatus::Running),
-        queued_subagents: count(&|run| run.subagent.is_some() && run.status == RunStatus::Queued),
+        running_main: count(&|run| run.subagent.is_none() && run_is_executing(run, pumped, runs)),
+        queued_main: count(&|run| {
+            run.subagent.is_none()
+                && (run.status == RunStatus::Queued
+                    || (run.status == RunStatus::Running && !run_is_executing(run, pumped, runs)))
+        }),
+        running_subagents: count(&|run| {
+            run.subagent.is_some() && run_is_executing(run, pumped, runs)
+        }),
+        queued_subagents: count(&|run| {
+            run.subagent.is_some()
+                && (run.status == RunStatus::Queued
+                    || (run.status == RunStatus::Running && !run_is_executing(run, pumped, runs)))
+        }),
         active_automations: count(&|run| {
             run.origin == RunOrigin::Automation && run.status.is_active()
         }),
@@ -524,15 +549,24 @@ fn concurrency_usage(state: &State) -> SpaceConcurrencyUsage {
 }
 
 /// Returns whether current active work exceeds any of the resolved limits.
-fn active_above_limit(state: &State, resolved: neha::config::ResolvedConcurrencyLimits) -> bool {
+fn active_above_limit(
+    state: &State,
+    resolved: neha::config::ResolvedConcurrencyLimits,
+    pumped: bool,
+    runs: &neha_bot::run::RunQueue,
+) -> bool {
     let mut running_main = std::collections::HashMap::<Id, usize>::new();
     let mut active_subagents = std::collections::HashMap::<Id, usize>::new();
     let mut active_automations = 0usize;
     for run in state.runs.values() {
-        if run.subagent.is_none() && run.status == RunStatus::Running {
+        if run.subagent.is_none() && run_is_executing(run, pumped, runs) {
             *running_main.entry(run.bot).or_default() += 1;
         }
-        if run.subagent.is_some() && run.status.is_active() && run.status != RunStatus::Queued {
+        if run.subagent.is_some()
+            && run.status.is_active()
+            && run.status != RunStatus::Queued
+            && (run.status != RunStatus::Running || run_is_executing(run, pumped, runs))
+        {
             *active_subagents.entry(run.bot).or_default() += 1;
         }
         if run.origin == RunOrigin::Automation && run.status.is_active() {
@@ -630,6 +664,8 @@ pub(super) async fn space_limits_update(
         neha::config::AUTOMATIONS_CONCURRENT_RANGE,
         ceilings.automations_concurrent,
     )?;
+    let pumped = context.run_wake.is_some();
+    let runs = context.core.runs;
     let (new_override, old_view, result) = {
         let state = context
             .core
@@ -656,14 +692,14 @@ pub(super) async fn space_limits_update(
             &context.core.config.limits,
             &context.core.config.ceilings,
             stored.as_ref(),
-            Some(concurrency_usage(&state)),
+            Some(concurrency_usage(&state, pumped, runs)),
         );
         let resolved = context
             .core
             .config
             .limits
             .resolve_concurrency(stored.as_ref(), &context.core.config.ceilings);
-        let active_above = active_above_limit(&state, resolved);
+        let active_above = active_above_limit(&state, resolved, pumped, runs);
         (
             new_override,
             old_view,
@@ -835,6 +871,8 @@ pub(super) async fn space_settings(
         .await
         .unwrap_or_default();
 
+    let pumped = context.run_wake.is_some();
+    let runs = context.core.runs;
     read(context.core.state, |state| {
         let effective_default_id = crate::model::deployment::effective_space_default_model_id(
             state,
@@ -876,7 +914,7 @@ pub(super) async fn space_settings(
                         .users
                         .get(&user_id)
                         .is_some_and(|user| user.role.administers())
-                        .then(|| concurrency_usage(state))
+                        .then(|| concurrency_usage(state, pumped, runs))
                 }),
             )),
         })
@@ -1759,5 +1797,184 @@ mod tests {
             .filter(|run| run.bot == bot && run.status == RunStatus::Running)
             .count();
         assert_eq!(active, 2, "lowering the limit never interrupts active Runs");
+    }
+
+    #[tokio::test]
+    async fn parked_running_runs_leave_active_concurrency_when_a_pump_is_live() {
+        use neha::config::LimitsConfig;
+        use neha::surface::{RunList, RunListResult, SpaceLimitPatch};
+
+        let space = TestSpace::builder()
+            .limits(LimitsConfig {
+                max_concurrent_runs_per_bot: 2,
+                ..LimitsConfig::default()
+            })
+            .live_runs()
+            .open()
+            .await;
+        let (owner, _, _) = seed_space_limits_users(&space).await;
+        let account = Account {
+            id: owner,
+            display_name: "Ada".to_owned(),
+            is_admin: true,
+            role: neha::role::Role::Owner,
+        };
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        space
+            .record(
+                Id::new(),
+                "parked-concurrency-bot",
+                vec![
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let queued = space.queue_run_for_test(bot, chat, owner);
+        {
+            let mut state = space.state.write().unwrap();
+            let queued_view = state.runs.get(&queued).expect("queued run").clone();
+            for seq in 2..=3 {
+                let mut running = queued_view.clone();
+                running.id = Id::new();
+                running.seq = neha::seq::Seq::from_i64(seq).unwrap();
+                running.status = RunStatus::Running;
+                state.runs.insert(running.id, running);
+            }
+        }
+
+        // Without a live Run pump, Running status is the only executing signal.
+        let idle_context = space.context();
+        let idle_view: SpaceSettings = serde_json::from_value(
+            space_settings(&idle_context.accounts_env(), Some(owner))
+                .await
+                .unwrap()
+                .result,
+        )
+        .unwrap();
+        let idle_usage = idle_view
+            .limits
+            .expect("limits")
+            .usage
+            .expect("admin usage");
+        assert_eq!(idle_usage.running_main, 2);
+        assert_eq!(idle_usage.queued_main, 1);
+        let idle_list: RunListResult = serde_json::from_value(
+            crate::commands::runs::run_list(
+                &idle_context.runs_env(),
+                &account,
+                RunList {
+                    bot: Some(bot),
+                    ..RunList::default()
+                },
+            )
+            .await
+            .unwrap()
+            .result,
+        )
+        .unwrap();
+        let idle_concurrency = idle_list.concurrency.expect("concurrency");
+        assert_eq!(idle_concurrency.active_main, 2);
+        assert_eq!(idle_concurrency.queued_main, 1);
+        let idle_update: SpaceLimitsUpdateResult = serde_json::from_value(
+            space_limits_update(
+                &idle_context.accounts_env(),
+                &account,
+                Id::new(),
+                "lower-idle".to_owned(),
+                SpaceLimitPatch::Set(1),
+                SpaceLimitPatch::Keep,
+                SpaceLimitPatch::Keep,
+            )
+            .await
+            .unwrap()
+            .result,
+        )
+        .unwrap();
+        assert!(idle_update.active_above_limit);
+
+        // With a live pump and no pump executing those Runs, they are parked:
+        // they occupy the lane queue, not a concurrency slot.
+        let pumped_context = space
+            .context_builder()
+            .run_wake(Some(Arc::new(space.deps().clone())))
+            .build();
+        let pumped_view: SpaceSettings = serde_json::from_value(
+            space_settings(&pumped_context.accounts_env(), Some(owner))
+                .await
+                .unwrap()
+                .result,
+        )
+        .unwrap();
+        let pumped_usage = pumped_view
+            .limits
+            .expect("limits")
+            .usage
+            .expect("admin usage");
+        assert_eq!(pumped_usage.running_main, 0);
+        assert_eq!(pumped_usage.queued_main, 3);
+        let pumped_list: RunListResult = serde_json::from_value(
+            crate::commands::runs::run_list(
+                &pumped_context.runs_env(),
+                &account,
+                RunList {
+                    bot: Some(bot),
+                    ..RunList::default()
+                },
+            )
+            .await
+            .unwrap()
+            .result,
+        )
+        .unwrap();
+        let pumped_concurrency = pumped_list.concurrency.expect("concurrency");
+        assert_eq!(pumped_concurrency.active_main, 0);
+        assert_eq!(pumped_concurrency.queued_main, 3);
+        let pumped_update: SpaceLimitsUpdateResult = serde_json::from_value(
+            space_limits_update(
+                &pumped_context.accounts_env(),
+                &account,
+                Id::new(),
+                "lower-pumped".to_owned(),
+                SpaceLimitPatch::Set(1),
+                SpaceLimitPatch::Keep,
+                SpaceLimitPatch::Keep,
+            )
+            .await
+            .unwrap()
+            .result,
+        )
+        .unwrap();
+        assert!(!pumped_update.active_above_limit);
+        let usage = pumped_update.limits.usage.expect("usage");
+        assert_eq!(usage.running_main, 0);
+        assert_eq!(usage.queued_main, 3);
     }
 }

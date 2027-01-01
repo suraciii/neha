@@ -2497,6 +2497,12 @@ impl WorkerRuntime {
         })
     }
 
+    /// Drops only the background wake one yielded Run left behind, leaving a
+    /// live predecessor's wake in the same Conversation intact.
+    pub(crate) fn clear_deferred_wake_for_run(&self, run_id: Id) -> bool {
+        self.retain_deferred_wakes(|known| known.yielded_run_id != run_id)
+    }
+
     /// Drops every wake one moved or deleted Bot left behind.
     pub(crate) fn clear_deferred_wakes_for_bot(&self, bot_id: Id) {
         self.retain_deferred_wakes(|known| known.bot_id != bot_id);

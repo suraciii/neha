@@ -268,36 +268,42 @@ pub(crate) fn queued_status_line(
 }
 
 /// The single light notice sent once a channel message has stayed queued for
-/// five seconds, naming how to cancel it. No ETA and no exclamation.
+/// five seconds, naming how to cancel it only when `/stop` would cancel this
+/// queued Run itself. No ETA and no exclamation.
 pub(crate) fn queued_light_notice(
     locale: ChannelLocale,
     busy_elsewhere: bool,
     position: u32,
     bot_name: &str,
+    can_stop_cancel: bool,
 ) -> String {
     let ahead = position.saturating_sub(1);
-    match (locale, busy_elsewhere) {
+    let notice = match (locale, busy_elsewhere) {
         (ChannelLocale::Zh, true) => {
-            format!("{bot_name} 正在其他对话中运行，你的消息已排队，发送 /stop 可取消。")
+            format!("{bot_name} 正在其他对话中运行，你的消息已排队。")
         }
-        (ChannelLocale::En, true) => format!(
-            "{bot_name} is busy in another conversation; your message is queued. Send /stop to cancel."
-        ),
-        (ChannelLocale::Zh, false) if ahead == 0 => {
-            "你的消息已排队，发送 /stop 可取消。".to_owned()
+        (ChannelLocale::En, true) => {
+            format!("{bot_name} is busy in another conversation; your message is queued.")
         }
-        (ChannelLocale::Zh, false) => {
-            format!("前面还有 {ahead} 个请求，你的消息已排队，发送 /stop 可取消。")
-        }
-        (ChannelLocale::En, false) if ahead == 0 => {
-            "Your message is queued. Send /stop to cancel.".to_owned()
-        }
+        (ChannelLocale::Zh, false) if ahead == 0 => "你的消息已排队。".to_owned(),
+        (ChannelLocale::Zh, false) => format!("前面还有 {ahead} 个请求，你的消息已排队。"),
+        (ChannelLocale::En, false) if ahead == 0 => "Your message is queued.".to_owned(),
         (ChannelLocale::En, false) if ahead == 1 => {
-            "There is 1 request ahead; your message is queued. Send /stop to cancel.".to_owned()
+            "There is 1 request ahead; your message is queued.".to_owned()
         }
-        (ChannelLocale::En, false) => format!(
-            "There are {ahead} requests ahead; your message is queued. Send /stop to cancel."
+        (ChannelLocale::En, false) => {
+            format!("There are {ahead} requests ahead; your message is queued.")
+        }
+    };
+    if !can_stop_cancel {
+        return notice;
+    }
+    match locale {
+        ChannelLocale::Zh => format!(
+            "{}，发送 /stop 可取消。",
+            notice.strip_suffix('。').unwrap_or(&notice)
         ),
+        ChannelLocale::En => format!("{notice} Send /stop to cancel."),
     }
 }
 
@@ -1290,20 +1296,25 @@ mod tests {
             }
             for busy in [false, true] {
                 for position in [1, 2] {
-                    let notice = queued_light_notice(locale, busy, position, "Scout");
-                    assert!(!notice.contains('!'), "{notice}");
-                    assert!(notice.contains("/stop"), "{notice}");
+                    for can_stop_cancel in [false, true] {
+                        let notice =
+                            queued_light_notice(locale, busy, position, "Scout", can_stop_cancel);
+                        assert!(!notice.contains('!'), "{notice}");
+                        assert_eq!(notice.contains("/stop"), can_stop_cancel, "{notice}");
+                    }
                 }
             }
         }
         assert!(
-            queued_light_notice(ChannelLocale::Zh, true, 1, "Scout").contains("正在其他对话中运行")
+            queued_light_notice(ChannelLocale::Zh, true, 1, "Scout", true)
+                .contains("正在其他对话中运行")
         );
         assert!(
-            queued_light_notice(ChannelLocale::Zh, false, 2, "Scout").contains("前面还有 1 个请求")
+            queued_light_notice(ChannelLocale::Zh, false, 2, "Scout", true)
+                .contains("前面还有 1 个请求")
         );
         assert!(
-            !queued_light_notice(ChannelLocale::Zh, false, 2, "Scout")
+            !queued_light_notice(ChannelLocale::Zh, false, 2, "Scout", true)
                 .contains("正在其他对话中运行")
         );
         assert_eq!(
@@ -1313,6 +1324,41 @@ mod tests {
         assert_eq!(
             queued_request_cancelled(ChannelLocale::En),
             "Cancelled the queued request."
+        );
+    }
+
+    #[test]
+    fn queued_light_notice_offers_stop_only_when_it_would_cancel_the_queued_run() {
+        for locale in [ChannelLocale::Zh, ChannelLocale::En] {
+            for busy in [false, true] {
+                for position in [1, 2, 3] {
+                    let offered = queued_light_notice(locale, busy, position, "Scout", true);
+                    assert!(offered.contains("/stop"), "{offered}");
+                    let plain = queued_light_notice(locale, busy, position, "Scout", false);
+                    assert!(!plain.contains("/stop"), "{plain}");
+                    assert!(!plain.contains('!'), "{plain}");
+                }
+            }
+        }
+        assert_eq!(
+            queued_light_notice(ChannelLocale::Zh, false, 2, "Scout", false),
+            "前面还有 1 个请求，你的消息已排队。"
+        );
+        assert_eq!(
+            queued_light_notice(ChannelLocale::Zh, true, 1, "Scout", false),
+            "Scout 正在其他对话中运行，你的消息已排队。"
+        );
+        assert_eq!(
+            queued_light_notice(ChannelLocale::En, false, 1, "Scout", false),
+            "Your message is queued."
+        );
+        assert_eq!(
+            queued_light_notice(ChannelLocale::En, true, 1, "Scout", false),
+            "Scout is busy in another conversation; your message is queued."
+        );
+        assert_eq!(
+            queued_light_notice(ChannelLocale::En, false, 2, "Scout", true),
+            "There is 1 request ahead; your message is queued. Send /stop to cancel."
         );
     }
 
@@ -1352,9 +1398,12 @@ mod tests {
             queued_status_line(ChannelLocale::Zh, 0, false, "Ada"),
             queued_status_line(ChannelLocale::Zh, 1, true, "Ada"),
             queued_status_line(ChannelLocale::Zh, 1, false, "Ada"),
-            queued_light_notice(ChannelLocale::Zh, true, 1, "Ada"),
-            queued_light_notice(ChannelLocale::Zh, false, 1, "Ada"),
-            queued_light_notice(ChannelLocale::Zh, false, 2, "Ada"),
+            queued_light_notice(ChannelLocale::Zh, true, 1, "Ada", true),
+            queued_light_notice(ChannelLocale::Zh, false, 1, "Ada", true),
+            queued_light_notice(ChannelLocale::Zh, false, 2, "Ada", true),
+            queued_light_notice(ChannelLocale::Zh, true, 1, "Ada", false),
+            queued_light_notice(ChannelLocale::Zh, false, 1, "Ada", false),
+            queued_light_notice(ChannelLocale::Zh, false, 2, "Ada", false),
             approval_allowed(ChannelLocale::Zh).to_owned(),
             approval_always_allowed(ChannelLocale::Zh).to_owned(),
             approval_denied(ChannelLocale::Zh).to_owned(),
