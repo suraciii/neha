@@ -111,7 +111,8 @@ export interface RemoteAccessConfig {
   relayUrl: string;
   externalOrigin: string;
   port: number;
-  preventSleep: boolean;
+  // Optional on save: omitting it keeps the saved local keep-awake tier.
+  preventSleep?: boolean;
   trustedProxies: string;
   // Write-only: sent only when the User entered a new invite token. Never
   // returned in a view or echoed back to the page.
@@ -124,7 +125,9 @@ export interface RemoteAccessConfig {
 
 /** Remote Access as the shell has it now, with the state only the shell knows. */
 export interface RemoteAccessView
-  extends Omit<RemoteAccessConfig, "relayToken" | "clearRelayToken"> {
+  extends Omit<RemoteAccessConfig, "relayToken" | "clearRelayToken" | "preventSleep"> {
+  // The saved local keep-awake tier, mirrored from the desktop power block.
+  preventSleep: boolean;
   // The loopback origin the Local Space answers on, when it is running.
   localOrigin: string | null;
   // Whether the Local Space behind Remote Access is running.

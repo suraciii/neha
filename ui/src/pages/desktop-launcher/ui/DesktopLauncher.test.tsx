@@ -854,7 +854,6 @@ describe("DesktopLauncher", () => {
         relayUrl: "",
         externalOrigin: "",
         port: 7337,
-        preventSleep: true,
         trustedProxies: "127.0.0.1,::1",
       }),
     );
@@ -1384,7 +1383,6 @@ describe("DesktopLauncher", () => {
         relayUrl: "https://relay.example.com",
         externalOrigin: "https://proxy.example",
         port: 8123,
-        preventSleep: true,
         trustedProxies: "10.0.0.1",
         clearRelayToken: true,
       }),
@@ -1724,7 +1722,6 @@ describe("DesktopLauncher", () => {
         relayUrl: "https://relay.example.com",
         externalOrigin: "https://proxy.example",
         port: 8123,
-        preventSleep: true,
         trustedProxies: "10.0.0.1",
       }),
     );

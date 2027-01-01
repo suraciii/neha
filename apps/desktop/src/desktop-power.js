@@ -202,6 +202,7 @@ function createDesktopPowerShell({ ctx, electron }) {
       };
     }
     const view = updateDesktopPower();
+    ctx.broadcastRemoteAccessChanged?.(ctx.remoteAccessView());
     return { ok: true, view };
   }
 

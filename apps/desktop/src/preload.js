@@ -302,7 +302,6 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
         enabled: config?.enabled === true,
         externalOrigin: typeof config?.externalOrigin === "string" ? config.externalOrigin : "",
         port: config?.port,
-        preventSleep: config?.preventSleep !== false,
         // Undefined leaves the saved list in place; the main process falls
         // back to the previous value instead of forcing an empty list.
         trustedProxies:
@@ -314,6 +313,10 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
       // legacy proxy payload. A new invite token is write-only and only
       // crosses when the page passes a string; clearing the saved token is a
       // write-only boolean request that only crosses when explicitly true.
+      // Omitting preventSleep keeps the saved local keep-awake tier.
+      if (config?.preventSleep !== undefined) {
+        payload.preventSleep = config.preventSleep !== false;
+      }
       if (typeof config?.mode === "string") payload.mode = config.mode;
       if (typeof config?.relayUrl === "string") payload.relayUrl = config.relayUrl;
       if (typeof config?.relayToken === "string") payload.relayToken = config.relayToken;

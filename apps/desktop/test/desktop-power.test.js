@@ -206,7 +206,9 @@ test("the launcher IPC reads and saves power only for the trusted launcher page"
   const saved = write(trusted, { preventAutoLock: true });
   assert.equal(saved.ok, true);
   assert.equal(saved.view.preventAutoLock, true);
-  assert.deepEqual(sent.at(-1), [CHANNELS.desktopPowerChanged, saved.view]);
+  assert.deepEqual(sent.at(-2), [CHANNELS.desktopPowerChanged, saved.view]);
+  assert.equal(sent.at(-1)[0], CHANNELS.remoteAccessChanged);
+  assert.equal(sent.at(-1)[1].preventSleep, true);
 
   // A Space page, a subframe, or a non-launcher sender cannot read or change
   // these device-local switches.

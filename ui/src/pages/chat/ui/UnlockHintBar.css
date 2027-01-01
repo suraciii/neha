@@ -26,10 +26,6 @@
   }
 
   @media (max-width: 900px) {
-    .chat--single .chat__conversation:has(.chat__unlock-hint) {
-      --dock-depth: 108px;
-    }
-
     .chat--single .dock > .chat__unlock-hint {
       width: min(100%, var(--chat-read));
       margin-inline: auto;

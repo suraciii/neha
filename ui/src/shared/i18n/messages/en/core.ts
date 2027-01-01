@@ -611,7 +611,6 @@ const core = {
   "desktop.power.preventAutoLockNote":
     "Keeps the display from auto-locking while plugged in so you can operate desktop apps from your phone. Manual lock still works immediately. Recommended only in private spaces.",
   "desktop.power.saveFailed": "Desktop power settings could not be saved.",
-  "desktop.remoteAccess.preventSleep": "Keep this computer awake while Remote Access is on",
   "desktop.remoteAccess.proxies": "Trusted proxies",
   "desktop.remoteAccess.proxiesError":
     "Enter trusted proxies as IP addresses, IP ranges, or hostnames (for example 127.0.0.1,::1), separated by commas, at most 512 characters.",

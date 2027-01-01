@@ -559,7 +559,6 @@ const core: Record<CoreKey, string> = {
   "desktop.power.preventAutoLockNote":
     "插电时保持屏幕不自动锁屏，方便从手机操作桌面应用；手动锁屏仍会立即生效。仅建议在安全的私人环境开启。",
   "desktop.power.saveFailed": "无法保存桌面电源设置。",
-  "desktop.remoteAccess.preventSleep": "远程访问开启时让这台电脑保持唤醒",
   "desktop.remoteAccess.proxies": "可信代理",
   "desktop.remoteAccess.proxiesError":
     "请输入可信代理的 IP 地址、IP 范围或主机名（例如 127.0.0.1,::1），用逗号分隔，最多 512 个字符。",

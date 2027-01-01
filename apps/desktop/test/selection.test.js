@@ -2113,3 +2113,17 @@ test("desktop power settings default on for keep-awake, off for auto-lock, and m
   assert.equal(JSON.stringify(serialize(emptyModel())).includes("desktopPower"), false);
   assert.equal(setDesktopPower(model, { keepAwake: true }).remoteAccess.preventSleep, true);
 });
+
+test("saving Remote Access without preventSleep keeps the current keep-awake tier", () => {
+  const configured = withRemoteAccess(emptyModel(), {
+    enabled: true,
+    mode: "proxy",
+    externalOrigin: "https://pc.example",
+  });
+  const saved = setDesktopPower(configured, { keepAwake: false });
+  const validated = validateRemoteAccess({ enabled: true }, remoteAccessConfig(saved));
+  assert.equal("message" in validated, false);
+  const merged = withRemoteAccess(saved, validated.config);
+  assert.deepEqual(desktopPowerConfig(merged), { keepAwake: false, preventAutoLock: false });
+  assert.equal(merged.remoteAccess.preventSleep, false);
+});

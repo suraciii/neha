@@ -713,7 +713,6 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
       relayUrl: relayUrlValue,
       externalOrigin: originValue,
       port: portValue,
-      preventSleep: view()?.preventSleep !== false,
       trustedProxies: proxiesValue,
     };
     // Send the write-only token only when the User entered a new one.
@@ -742,7 +741,6 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
       relayUrl: canonicalRelayUrl(savedRelay) ?? savedRelay,
       externalOrigin: viewExternalOrigin(current),
       port: viewPort(current),
-      preventSleep: current.preventSleep,
       trustedProxies: viewTrustedProxies(current),
       clearRelayToken: true,
     };
