@@ -110,7 +110,7 @@ Neutral paper structure + soft 5–10% semantic tints, not stark wireframes:
 - `window.neha.theme` / `window.neha.onThemeChange(cb)` — current `"light"`/
   `"dark"` theme and live subscription.
 - `window.neha.resize(heightPx)` — optional height hint (auto-measured by
-  `ResizeObserver`, clamped 120–560px inline).
+  `ResizeObserver`, clamped 120–640px inline, capped to viewport height).
 - `window.neha.proposeMessage(text)` — propose a follow-up message behind an
   explicit plaintext confirmation bar.
 - `window.neha.copy(text)` — copy text to clipboard.

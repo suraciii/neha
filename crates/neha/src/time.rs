@@ -377,6 +377,13 @@ mod tests {
         assert_eq!(shanghai.date, "2026-12-22");
         assert_eq!(shanghai.time, "07:30");
         assert_eq!(shanghai.weekday, "Tuesday");
+        // A non-integer offset zone lands on the same local day at 05:00.
+        let kolkata = instant
+            .local_datetime("Asia/Kolkata")
+            .expect("half-hour zone");
+        assert_eq!(kolkata.date, "2026-12-22");
+        assert_eq!(kolkata.time, "05:00");
+        assert_eq!(kolkata.weekday, "Tuesday");
         assert!(instant.local_datetime("Not/AZone").is_none());
     }
 

@@ -214,33 +214,18 @@ prompt_source?: string,
  */
 label?: string,
 /**
- * Whether this turn's command redirected the coding agent's output away
- * from the process output, when the Space can tell.
- */
-output_redirected?: boolean,
-/**
  * The agent's reply paragraphs, in order.
  */
 replies?: Array<string>,
 /**
- * What the agent is doing now; present only while the turn runs.
+ * When each reply was recorded, aligned with `replies`; empty means
+ * every reply's time is unknown.
  */
-live_status?: CodingLiveStatus,
+reply_times?: Array<string | null>,
 /**
- * How many structured tool actions were observed in the retained stream;
- * present only while the turn runs.
+ * Whether the running turn objectively cannot show live replies yet.
  */
-activity_count?: number,
-/**
- * Whether the running turn has emitted non-empty stdout without
- * structured JSON events; present only while the turn runs.
- */
-unstructured_output?: boolean,
-/**
- * When the running process last emitted output; present only while the
- * turn runs.
- */
-last_activity_at?: string,
+live_replies_unavailable?: boolean,
 /**
  * The concise failure or refused-action reason, when it failed.
  */
@@ -1093,14 +1078,6 @@ limit?: number | null, };
  * The agent that produced one conversation.
  */
 export type CodingAgentKind = "dsh" | "pi" | "codex" | "claude" | "agy" | "opencode";
-
-/**
- * What a running coding agent is doing right now.
- *
- * These are display words for one transient line; they are never stored, and
- * a finished turn has none.
- */
-export type CodingLiveStatus = "waiting" | "reading" | "editing" | "running_command" | "searching" | "working";
 
 /**
  * Whether one agent's session id reached a terminal state.

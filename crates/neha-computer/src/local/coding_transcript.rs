@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 use neha::coding_conversation::{
     CodingAgentKind, CodingConversationTurn, detect_coding_agent_command,
@@ -184,8 +184,6 @@ impl TranscriptActivityRegistry {
 pub(crate) struct TranscriptObservation {
     /// `None` when no safe transcript could be read; `Some` is readable.
     pub(crate) slice: Option<TranscriptSlice>,
-    /// The transcript file's newest modification instant.
-    pub(crate) last_activity_at: Option<Timestamp>,
 }
 
 struct TrackerState {
@@ -453,11 +451,7 @@ impl TranscriptTracker {
                     if slice.session_id.is_none() {
                         slice.session_id = Some(id);
                     }
-                    let last = slice.last_activity_at;
-                    TranscriptObservation {
-                        slice: Some(slice),
-                        last_activity_at: last,
-                    }
+                    TranscriptObservation { slice: Some(slice) }
                 }
                 None => TranscriptObservation::default(),
             },
@@ -589,7 +583,6 @@ fn read_file_observation(
         Ok(Some(read)) => read,
         Ok(None) | Err(_) => return None,
     };
-    let mtime = read.mtime;
     let (mut slice, truncated) = if kind == CodingAgentKind::Dsh {
         if read.bytes.is_empty() {
             if running
@@ -601,11 +594,7 @@ fn read_file_observation(
                     slice.session_id = Some(id.to_owned());
                 }
                 slice.truncated |= read.truncated;
-                let last_activity_at = modified.and_then(system_time_to_timestamp).or(mtime);
-                return Some(TranscriptObservation {
-                    slice: Some(slice),
-                    last_activity_at,
-                });
+                return Some(TranscriptObservation { slice: Some(slice) });
             }
             (TranscriptSlice::default(), false)
         } else {
@@ -630,10 +619,7 @@ fn read_file_observation(
         slice.session_id = Some(id.to_owned());
     }
     slice.truncated |= read.truncated || truncated;
-    Some(TranscriptObservation {
-        slice: Some(slice),
-        last_activity_at: mtime,
-    })
+    Some(TranscriptObservation { slice: Some(slice) })
 }
 
 impl LocalRuntime {
@@ -1036,12 +1022,6 @@ fn file_modified_before(path: &Path, started_at: SystemTime) -> bool {
     std::fs::symlink_metadata(path)
         .and_then(|metadata| metadata.modified())
         .is_ok_and(|modified| modified < started_at)
-}
-
-fn system_time_to_timestamp(time: SystemTime) -> Option<Timestamp> {
-    let duration = time.duration_since(UNIX_EPOCH).ok()?;
-    let micros = i64::try_from(duration.as_micros()).ok()?;
-    Timestamp::from_microseconds(micros)
 }
 
 enum LocateOutcome {
@@ -1780,7 +1760,6 @@ fn read_plain_metadata(
 
 struct BoundedRead {
     bytes: Vec<u8>,
-    mtime: Option<Timestamp>,
     truncated: bool,
 }
 
@@ -1802,7 +1781,6 @@ fn read_from_opened_file(
     if start > len {
         return Err("transcript file is shorter than the requested offset".to_owned());
     }
-    let mtime = metadata.modified().ok().and_then(system_time_to_timestamp);
     file.seek(SeekFrom::Start(start))
         .map_err(|_| "transcript file could not be read".to_owned())?;
     let available = len - start;
@@ -1813,7 +1791,6 @@ fn read_from_opened_file(
         .map_err(|_| "transcript file could not be read".to_owned())?;
     Ok(BoundedRead {
         bytes,
-        mtime,
         truncated: available > limit as u64,
     })
 }

@@ -3,10 +3,12 @@ import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Card, EntityRefKind, ResolvedEntity, SendOutcome } from "@/shared/api";
 import { EntityRefProvider, type EntityRefResolver } from "@/shared/ui/Markdown";
+import { declValue, findRules, mediaQueries, readAllSheets } from "@/test/cssAudit";
 import { assembleExportHtml, clearWidgetAssetCache, loadWidgetHtml } from "../model/widgetAssets";
 import {
   clampWidgetHeight,
   MAX_WIDGET_COPY_CHARS,
+  MAX_WIDGET_DISPLAY_HEIGHT,
   safeWidgetDownloadFilename,
   safeWidgetExternalUrl,
   WIDGET_CARD_KIND,
@@ -96,6 +98,13 @@ describe("widgetCardReference & helpers", () => {
     expect(clampWidgetHeight(20)).toBe(120);
     expect(clampWidgetHeight(999)).toBe(560);
     expect(clampWidgetHeight(undefined)).toBe(320);
+    expect(clampWidgetHeight(Number.NaN)).toBe(320);
+    expect(clampWidgetHeight(320.2)).toBe(321);
+    expect(clampWidgetHeight(999, MAX_WIDGET_DISPLAY_HEIGHT)).toBe(640);
+    expect(clampWidgetHeight(20, MAX_WIDGET_DISPLAY_HEIGHT)).toBe(120);
+    expect(clampWidgetHeight(undefined, MAX_WIDGET_DISPLAY_HEIGHT)).toBe(320);
+    expect(clampWidgetHeight(Number.NaN, MAX_WIDGET_DISPLAY_HEIGHT)).toBe(320);
+    expect(clampWidgetHeight(320.2, MAX_WIDGET_DISPLAY_HEIGHT)).toBe(321);
 
     expect(safeWidgetDownloadFilename("report.csv")).toBe("report.csv");
     expect(safeWidgetDownloadFilename("../dir/data.JSON")).toBe("data.JSON");
@@ -165,6 +174,7 @@ describe("InlineWidgetCard", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     clearWidgetPool();
     clearWidgetAssetCache();
   });
@@ -496,7 +506,7 @@ describe("InlineWidgetCard", () => {
       ),
     );
 
-    // Resize messages received while fullscreen must not latch inline height to 560px.
+    // Resize messages received while fullscreen must not latch inline height to 640px.
     flush(() =>
       window.dispatchEvent(
         new MessageEvent("message", {
@@ -514,6 +524,37 @@ describe("InlineWidgetCard", () => {
     await waitFor(() =>
       expect(document.activeElement).toBe(view.getByRole("button", { name: "Expand" })),
     );
+  });
+
+  it("clamps inline resize messages to the 640px display cap", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<div>grow</div>", { status: 200 })),
+    );
+    const view = render(() => <InlineWidgetCard card={widgetCard()} messageId="msg-resize" />);
+    const frame = (await waitFor(() => view.getByTitle("Compound Interest"))) as HTMLIFrameElement;
+
+    flush(() =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          origin: window.location.origin,
+          data: { neha: "widget-message", payload: { type: "resize", height: 900 } },
+        }),
+      ),
+    );
+    expect((frame.parentElement as HTMLElement).style.height).toBe("640px");
+
+    flush(() =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          origin: window.location.origin,
+          data: { neha: "widget-message", payload: { type: "resize", height: 200 } },
+        }),
+      ),
+    );
+    expect((frame.parentElement as HTMLElement).style.height).toBe("200px");
   });
 
   it("opens all seven entity kinds directly and closes the expanded view first", async () => {
@@ -647,5 +688,24 @@ describe("InlineWidgetCard", () => {
     } finally {
       restoreActivation();
     }
+  });
+});
+
+describe("InlineWidgetCard styles", () => {
+  it("caps the inline viewport by viewport height without the old 420px breakpoint", () => {
+    const sheets = readAllSheets();
+    const path = "widgets/answer-cards/ui/InlineWidgetCard.css";
+    const allRules = findRules(/./, { path }, sheets);
+    expect(allRules.some((rule) => declValue(rule, "max-height") === "420px")).toBe(false);
+
+    const viewportRules = findRules(
+      ".widget-card:not(.widget-card--expanded) .widget-card__viewport",
+      { path },
+      sheets,
+    );
+    expect(viewportRules.map((rule) => declValue(rule, "max-height"))).toEqual([
+      "min(640px, 72dvh)",
+    ]);
+    expect(viewportRules.map((rule) => mediaQueries(rule))).toEqual([[]]);
   });
 });

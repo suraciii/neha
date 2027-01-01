@@ -19,6 +19,11 @@ use crate::client::{self, Credential};
 
 const DIAG_SCHEMA: &str = "neha-run-diag/1";
 const DEFAULT_CHAT_LIMIT: u32 = 10;
+// Mirrors the two fixed restart-closure markers in
+// `crates/neha-bot/src/run/recovery.rs`; `neha-app` does not depend on
+// `neha-bot`, and both values are part of the persisted error contract.
+const RESTART_UNKNOWN_TIER1_MARKER: &str = "[Service restarted — read-only action did not return]";
+const RESTART_UNKNOWN_TIER2_MARKER: &str = "[Service restarted — action result unknown]";
 
 pub(super) async fn run(
     credential: &Credential,
@@ -291,6 +296,16 @@ fn ordered_steps(steps: &[TraceStep]) -> Vec<&TraceStep> {
     ordered
 }
 
+fn is_restart_recovered_unknown_action(action: &TraceAction) -> bool {
+    action.status == ActionStatus::Unknown
+        && action.server.is_none()
+        && action.in_progress != Some(true)
+        && action.error.as_deref().is_some_and(|error| {
+            error.starts_with(RESTART_UNKNOWN_TIER1_MARKER)
+                || error.starts_with(RESTART_UNKNOWN_TIER2_MARKER)
+        })
+}
+
 fn unfinished_actions(run: &RunListItem, steps: &[TraceStep]) -> Vec<Anomaly> {
     if !run.status.is_terminal() {
         return Vec::new();
@@ -299,7 +314,9 @@ fn unfinished_actions(run: &RunListItem, steps: &[TraceStep]) -> Vec<Anomaly> {
     for step in ordered_steps(steps) {
         for action in &step.actions {
             let in_progress = action.in_progress == Some(true);
-            if action.status == ActionStatus::Unknown || in_progress {
+            if (action.status == ActionStatus::Unknown || in_progress)
+                && !is_restart_recovered_unknown_action(action)
+            {
                 let state = if in_progress {
                     "in_progress"
                 } else {
@@ -380,7 +397,9 @@ fn context_pressure_high(
 }
 
 fn action_failed(action: &TraceAction) -> bool {
-    matches!(action.status, ActionStatus::Failed | ActionStatus::TimedOut) || action.error.is_some()
+    !is_restart_recovered_unknown_action(action)
+        && (matches!(action.status, ActionStatus::Failed | ActionStatus::TimedOut)
+            || action.error.is_some())
 }
 
 fn repeated_tool_errors(run: &RunListItem, steps: &[TraceStep]) -> Vec<Anomaly> {

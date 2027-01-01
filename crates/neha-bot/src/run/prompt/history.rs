@@ -436,13 +436,16 @@ pub fn history_messages_for_run(
     history_messages_from_snapshot(&snapshot, state.hot(), run_message, &HashMap::new())
 }
 
-/// Returns the deterministic date and timezone cue for an ordinary Run's
-/// trigger Message, derived strictly from the recorded Message timestamp and
-/// the Run's recorded session timezone (never wall-clock time).
+/// Returns the deterministic date, local clock time, and timezone cue for an
+/// ordinary Run's trigger Message, derived strictly from the Run's enqueue time
+/// (falling back to the recorded trigger Message timestamp) and the Run's
+/// recorded session timezone (never wall-clock time).
 ///
 /// Automation Runs already carry their full scheduled and current timestamp,
 /// ProcessEvent Runs append an independent wake turn, and placeholder epoch
-/// timestamps (`UNIX_EPOCH`) emit no date cue.
+/// timestamps (`UNIX_EPOCH`) emit no date/time cue. A SubagentDelivery Run
+/// reuses its parent's anchor Message and keeps the date-only cue on that
+/// anchor so each delivery never changes the cached history prefix.
 pub(super) fn trigger_date_note(
     snapshot: &HistorySnapshot,
     state: &State,
@@ -460,19 +463,42 @@ pub(super) fn trigger_date_note(
     {
         return None;
     }
+    let origin = run.map(|run| run.origin);
+    let (at, include_time) = if origin == Some(RunOrigin::SubagentDelivery) {
+        (trigger.at, false)
+    } else {
+        let queued_at = run
+            .and_then(|run| run.queued_at)
+            .filter(|at| *at != Timestamp::UNIX_EPOCH);
+        (queued_at.unwrap_or(trigger.at), true)
+    };
     if let Some(tz) = run.and_then(|run| run.session_time_zone.as_deref())
-        && let Some(local) = trigger.at.local_datetime(tz)
+        && let Some(local) = at.local_datetime(tz)
     {
-        return Some(format!(
-            "[Current date: {} ({}), timezone: {tz}]",
-            local.date, local.weekday
-        ));
+        return Some(if include_time {
+            format!(
+                "[Current date: {} ({}) {}, timezone: {tz}]",
+                local.date, local.weekday, local.time
+            )
+        } else {
+            format!(
+                "[Current date: {} ({}), timezone: {tz}]",
+                local.date, local.weekday
+            )
+        });
     }
-    let local = trigger.at.local_datetime("UTC")?;
-    Some(format!(
-        "[Current date: {} ({}), timezone: UTC]",
-        local.date, local.weekday
-    ))
+    let local = at.local_datetime("UTC")?;
+    Some(if include_time {
+        format!(
+            "[Current date: {} ({}) {}, timezone: UTC]",
+            local.date, local.weekday, local.time
+        )
+    } else {
+        format!(
+            "[Current date: {} ({}), timezone: UTC]",
+            local.date, local.weekday
+        )
+    })
 }
 
 /// Builds history only from the rows in one projected snapshot.

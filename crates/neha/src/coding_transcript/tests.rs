@@ -112,7 +112,7 @@ const OPENCODE_FIXTURE: &str = concat!(
 );
 
 #[test]
-fn six_agent_golden_fixtures_reduce_prompt_replies_activity_and_entry() {
+fn six_agent_golden_fixtures_reduce_prompt_replies_times_and_entry() {
     let agy = parse_agy_transcript(AGY_FIXTURE, None);
     assert_eq!(agy.session_id.as_deref(), Some("agy-synthetic-1"));
     assert_eq!(agy.cwd.as_deref(), Some("/workspace/demo"));
@@ -121,16 +121,16 @@ fn six_agent_golden_fixtures_reduce_prompt_replies_activity_and_entry() {
         Some("请检查渲染管线中未展开的命令表达式。")
     );
     assert_eq!(agy.replies, vec!["已定位问题并完成修复。".to_owned()]);
+    assert_eq!(agy.reply_times, vec![Some(at("2026-12-30T12:00:05Z"))]);
     assert_eq!(agy.status, Some(CodingTurnStatus::Completed));
-    assert_eq!(agy.live_status, None);
-    assert_eq!(agy.activity_count, 1);
     assert!(agy.entered_session);
     let agy_running = parse_agy_transcript(
         &AGY_FIXTURE.lines().take(2).collect::<Vec<_>>().join("\n"),
         None,
     );
-    assert_eq!(agy_running.live_status, Some(CodingLiveStatus::Working));
-    assert_eq!(agy_running.activity_count, 1);
+    assert!(agy_running.replies.is_empty());
+    assert!(agy_running.reply_times.is_empty());
+    assert_eq!(agy_running.status, None);
 
     let claude = parse_claude_transcript(CLAUDE_FIXTURE, None);
     assert_eq!(claude.session_id.as_deref(), Some("claude-synthetic-1"));
@@ -143,9 +143,14 @@ fn six_agent_golden_fixtures_reduce_prompt_replies_activity_and_entry() {
             "Parser fixed.".to_owned()
         ]
     );
-    assert_eq!(claude.activity_count, 1);
+    assert_eq!(
+        claude.reply_times,
+        vec![
+            Some(at("2026-12-30T12:00:03Z")),
+            Some(at("2026-12-30T12:00:04Z"))
+        ]
+    );
     assert_eq!(claude.status, Some(CodingTurnStatus::Completed));
-    assert_eq!(claude.live_status, None);
     assert!(claude.entered_session);
 
     let codex = parse_codex_transcript(CODEX_FIXTURE, None);
@@ -156,9 +161,8 @@ fn six_agent_golden_fixtures_reduce_prompt_replies_activity_and_entry() {
         Some("Refactor the transcript reader.")
     );
     assert_eq!(codex.replies, vec!["Refactor complete.".to_owned()]);
-    assert_eq!(codex.activity_count, 1);
+    assert_eq!(codex.reply_times, vec![Some(at("2026-12-30T12:00:04Z"))]);
     assert_eq!(codex.status, Some(CodingTurnStatus::Completed));
-    assert_eq!(codex.live_status, None);
     assert!(codex.entered_session);
 
     let pi = parse_pi_transcript(PI_FIXTURE, None);
@@ -172,9 +176,14 @@ fn six_agent_golden_fixtures_reduce_prompt_replies_activity_and_entry() {
             "Handler fixed.".to_owned()
         ]
     );
-    assert_eq!(pi.activity_count, 1);
+    assert_eq!(
+        pi.reply_times,
+        vec![
+            Some(at("2026-12-30T12:00:01Z")),
+            Some(at("2026-12-30T12:00:02Z"))
+        ]
+    );
     assert_eq!(pi.status, Some(CodingTurnStatus::Completed));
-    assert_eq!(pi.live_status, None);
     assert!(pi.entered_session);
 
     let dsh = parse_dsh_transcript(DSH_FIXTURE, Some(DSH_PROJCACHE), None);
@@ -188,9 +197,8 @@ fn six_agent_golden_fixtures_reduce_prompt_replies_activity_and_entry() {
         dsh.replies,
         vec!["It decodes each appended frame.".to_owned()]
     );
-    assert_eq!(dsh.activity_count, 1);
+    assert_eq!(dsh.reply_times, vec![Some(at("2026-12-30T12:00:02Z"))]);
     assert_eq!(dsh.status, Some(CodingTurnStatus::Completed));
-    assert_eq!(dsh.live_status, None);
     assert!(dsh.entered_session);
 
     let opencode = parse_opencode_export(OPENCODE_FIXTURE, None).expect("a known export shape");
@@ -204,7 +212,7 @@ fn six_agent_golden_fixtures_reduce_prompt_replies_activity_and_entry() {
         opencode.replies,
         vec!["It retries once after a timeout.".to_owned()]
     );
-    assert_eq!(opencode.activity_count, 1);
+    assert_eq!(opencode.reply_times, vec![Some(at("2026-12-30T12:00:01Z"))]);
     assert!(opencode.entered_session);
 }
 
@@ -261,7 +269,10 @@ fn transcript_metadata_and_agy_history_and_dsh_projcache_reduce() {
         Some(DSH_PROJCACHE),
         None,
     );
-    assert_eq!(live.live_status, Some(CodingLiveStatus::Working));
+    assert_eq!(live.cwd.as_deref(), Some("/workspace/demo"));
+    assert!(live.replies.is_empty());
+    assert!(live.reply_times.is_empty());
+    assert_eq!(live.status, None);
 }
 
 #[test]
@@ -272,7 +283,7 @@ fn opencode_window_excludes_messages_outside_the_turn() {
     let slice = parse_opencode_export(OPENCODE_FIXTURE, Some(&window)).expect("known export");
     assert_eq!(slice.prompt.as_deref(), Some("Summarize the retry logic."));
     assert!(slice.replies.is_empty());
-    assert_eq!(slice.activity_count, 0);
+    assert!(slice.reply_times.is_empty());
     assert!(slice.entered_session);
 }
 
@@ -289,6 +300,7 @@ fn codex_event_messages_are_a_fallback_when_response_items_carry_no_text() {
     let slice = parse_codex_transcript(text, None);
     assert_eq!(slice.prompt.as_deref(), Some("Fallback codex prompt."));
     assert_eq!(slice.replies, vec!["Fallback codex reply.".to_owned()]);
+    assert_eq!(slice.reply_times, vec![Some(at("2026-12-30T12:00:01Z"))]);
     assert_eq!(slice.status, Some(CodingTurnStatus::Completed));
 }
 
@@ -326,6 +338,7 @@ fn a_transcript_slice_never_exposes_bytes_before_its_watermark() {
     let slice = parse_agy_transcript(&full[watermark..], None);
     assert_eq!(slice.prompt.as_deref(), Some("Current public turn."));
     assert_eq!(slice.replies, vec!["Current public reply.".to_owned()]);
+    assert_eq!(slice.reply_times, vec![Some(at("2026-12-30T12:00:05Z"))]);
     let rendered = format!("{slice:?}");
     assert!(!rendered.contains("PRIVATE_OLD"));
 }
@@ -345,7 +358,6 @@ fn an_empty_increment_yields_no_turn_recorded_only_when_transcript_is_readable()
         false,
         &stream,
         Some(&empty),
-        Some(at("2026-12-30T12:00:05Z")),
     );
     assert!(turn.no_turn_recorded);
     assert_eq!(turn.prompt, None);
@@ -358,7 +370,6 @@ fn an_empty_increment_yields_no_turn_recorded_only_when_transcript_is_readable()
         "",
         false,
         &stream,
-        None,
         None,
     );
     assert!(!unreadable.no_turn_recorded);
@@ -374,7 +385,6 @@ fn an_empty_increment_yields_no_turn_recorded_only_when_transcript_is_readable()
         false,
         &replied,
         None,
-        None,
     );
     assert_eq!(fallback.replies, vec!["streamed".to_owned()]);
     assert!(!fallback.no_turn_recorded);
@@ -385,7 +395,6 @@ fn an_empty_increment_yields_no_turn_recorded_only_when_transcript_is_readable()
         false,
         &replied,
         Some(&empty),
-        None,
     );
     assert!(!turn.no_turn_recorded);
     assert_eq!(turn.replies, vec!["streamed".to_owned()]);
@@ -401,7 +410,6 @@ fn an_empty_increment_yields_no_turn_recorded_only_when_transcript_is_readable()
         false,
         &stream,
         Some(&truncated),
-        None,
     );
     assert!(!turn.no_turn_recorded);
     assert!(!CodingTranscriptSlice::from_slice("conv-1", &truncated).no_turn_recorded);
@@ -413,16 +421,14 @@ fn merge_rules_prefer_transcript_prompt_and_follow_running_or_exited_replies() {
         session_id: Some("conv-1".to_owned()),
         prompt: Some("Transcript prompt".to_owned()),
         replies: vec!["Transcript reply".to_owned()],
+        reply_times: vec![Some(at("2026-12-30T12:00:03Z"))],
         user_messages: 1,
         entered_session: true,
-        activity_count: 2,
         ..TranscriptSlice::default()
     };
     let running_stream = CodingConversationTurn {
         prompt: Some("Stream prompt".to_owned()),
         replies: vec!["Streamed reply that is much longer than disk".to_owned()],
-        live_status: Some(CodingLiveStatus::Reading),
-        activity_count: 1,
         status: CodingTurnStatus::Running,
         ..CodingConversationTurn::default()
     };
@@ -433,15 +439,13 @@ fn merge_rules_prefer_transcript_prompt_and_follow_running_or_exited_replies() {
         true,
         &running_stream,
         Some(&transcript),
-        Some(at("2026-12-30T12:00:05Z")),
     );
     assert_eq!(running.prompt.as_deref(), Some("Transcript prompt"));
     assert_eq!(
         running.replies,
         vec!["Streamed reply that is much longer than disk".to_owned()]
     );
-    assert_eq!(running.live_status, Some(CodingLiveStatus::Reading));
-    assert_eq!(running.activity_count, 2);
+    assert!(running.reply_times.is_empty());
 
     let lagging_stream = CodingConversationTurn {
         replies: vec!["Short".to_owned()],
@@ -455,9 +459,9 @@ fn merge_rules_prefer_transcript_prompt_and_follow_running_or_exited_replies() {
         true,
         &lagging_stream,
         Some(&transcript),
-        Some(at("2026-12-30T12:00:05Z")),
     );
     assert_eq!(running.replies, vec!["Transcript reply".to_owned()]);
+    assert_eq!(running.reply_times, vec![Some(at("2026-12-30T12:00:03Z"))]);
 
     let exited_stream = CodingConversationTurn {
         prompt: Some("Stream prompt".to_owned()),
@@ -472,31 +476,29 @@ fn merge_rules_prefer_transcript_prompt_and_follow_running_or_exited_replies() {
         false,
         &exited_stream,
         Some(&transcript),
-        Some(at("2026-12-30T12:00:05Z")),
     );
     assert_eq!(exited.replies, vec!["Transcript reply".to_owned()]);
-    assert_eq!(exited.live_status, None);
-    assert_eq!(exited.activity_count, 0);
+    assert_eq!(exited.reply_times, vec![Some(at("2026-12-30T12:00:03Z"))]);
     assert_eq!(exited.agent_session_id.as_deref(), Some("conv-1"));
     assert!(!exited.no_turn_recorded);
 }
 
 #[test]
-fn merge_promotes_a_silent_stream_from_transcript_and_stays_deterministic() {
+fn merge_uses_the_reply_times_of_whichever_side_wins_and_stays_deterministic() {
     let transcript = TranscriptSlice {
         prompt: Some("Transcript prompt".to_owned()),
+        replies: vec!["Transcript reply".to_owned()],
+        reply_times: vec![Some(at("2026-12-30T12:00:04Z"))],
         user_messages: 1,
         entered_session: true,
-        live_status: Some(CodingLiveStatus::Working),
-        last_activity_at: Some(at("2026-12-30T12:00:04Z")),
         ..TranscriptSlice::default()
     };
     let stream = CodingConversationTurn {
-        live_status: Some(CodingLiveStatus::Waiting),
+        replies: vec!["Stream reply from the retained ring".to_owned()],
+        reply_times: vec![Some(at("2026-12-30T12:00:02Z"))],
         status: CodingTurnStatus::Running,
         ..CodingConversationTurn::default()
     };
-    let mtime = at("2026-12-30T12:00:05Z");
     let first = merge_stream_and_transcript(
         CodingAgentKind::Agy,
         "agy --resume conv-1 -p \"task\" > /tmp/run.log 2>&1",
@@ -504,7 +506,6 @@ fn merge_promotes_a_silent_stream_from_transcript_and_stays_deterministic() {
         true,
         &stream,
         Some(&transcript),
-        Some(mtime),
     );
     let second = merge_stream_and_transcript(
         CodingAgentKind::Agy,
@@ -513,24 +514,142 @@ fn merge_promotes_a_silent_stream_from_transcript_and_stays_deterministic() {
         true,
         &stream,
         Some(&transcript),
-        Some(mtime),
     );
     assert_eq!(first, second);
-    assert_eq!(first.live_status, Some(CodingLiveStatus::Working));
-    assert_eq!(first.last_activity_at, Some(mtime));
     assert_eq!(first.prompt.as_deref(), Some("Transcript prompt"));
+    assert_eq!(
+        first.replies,
+        vec!["Stream reply from the retained ring".to_owned()]
+    );
+    assert_eq!(first.reply_times, vec![Some(at("2026-12-30T12:00:02Z"))]);
+    assert!(!first.live_replies_unavailable);
 
-    let both_silent = merge_stream_and_transcript(
+    let silent_stream = CodingConversationTurn {
+        status: CodingTurnStatus::Running,
+        ..CodingConversationTurn::default()
+    };
+    let transcript_only = merge_stream_and_transcript(
+        CodingAgentKind::Agy,
+        "agy --resume conv-1 -p \"task\" > /tmp/run.log 2>&1",
+        "",
+        true,
+        &silent_stream,
+        Some(&transcript),
+    );
+    assert_eq!(transcript_only.replies, vec!["Transcript reply".to_owned()]);
+    assert_eq!(
+        transcript_only.reply_times,
+        vec![Some(at("2026-12-30T12:00:04Z"))]
+    );
+    assert!(!transcript_only.live_replies_unavailable);
+
+    let undated_transcript = TranscriptSlice {
+        replies: vec!["Transcript reply".to_owned()],
+        ..TranscriptSlice::default()
+    };
+    let undated = merge_stream_and_transcript(
         CodingAgentKind::Agy,
         "agy --resume conv-1 -p \"task\"",
         "",
-        true,
-        &stream,
-        Some(&TranscriptSlice::default()),
-        Some(mtime),
+        false,
+        &silent_stream,
+        Some(&undated_transcript),
     );
-    assert_eq!(both_silent.live_status, Some(CodingLiveStatus::Waiting));
-    assert_eq!(both_silent.last_activity_at, None);
+    assert_eq!(undated.replies, vec!["Transcript reply".to_owned()]);
+    assert!(undated.reply_times.is_empty());
+}
+
+#[test]
+fn live_replies_unavailable_follows_the_observability_truth_table() {
+    let running_unstructured = CodingConversationTurn {
+        status: CodingTurnStatus::Running,
+        stream_structured: false,
+        stream_unstructured: true,
+        ..CodingConversationTurn::default()
+    };
+    let running_structured = CodingConversationTurn {
+        status: CodingTurnStatus::Running,
+        stream_structured: true,
+        stream_unstructured: false,
+        ..CodingConversationTurn::default()
+    };
+    let running_silent = CodingConversationTurn {
+        status: CodingTurnStatus::Running,
+        ..CodingConversationTurn::default()
+    };
+    let redirect = "agy --resume conv-1 -p \"task\" > /tmp/run.log 2>&1";
+    let direct = "agy --resume conv-1 -p \"task\"";
+
+    // Redirected output with no readable log.
+    let redirected = merge_stream_and_transcript(
+        CodingAgentKind::Agy,
+        redirect,
+        "",
+        true,
+        &running_silent,
+        None,
+    );
+    assert!(redirected.live_replies_unavailable);
+
+    // Unstructured bytes with no readable log.
+    let unstructured = merge_stream_and_transcript(
+        CodingAgentKind::Agy,
+        direct,
+        "",
+        true,
+        &running_unstructured,
+        None,
+    );
+    assert!(unstructured.live_replies_unavailable);
+
+    // Structured stream events prove live replies are observable.
+    let structured = merge_stream_and_transcript(
+        CodingAgentKind::Agy,
+        redirect,
+        "",
+        true,
+        &running_structured,
+        None,
+    );
+    assert!(!structured.live_replies_unavailable);
+
+    // A readable native transcript keeps the reply position blank.
+    let readable = merge_stream_and_transcript(
+        CodingAgentKind::Agy,
+        redirect,
+        "",
+        true,
+        &running_unstructured,
+        Some(&TranscriptSlice::default()),
+    );
+    assert!(!readable.live_replies_unavailable);
+
+    // An ended turn never carries the running-only fact.
+    let ended = merge_stream_and_transcript(
+        CodingAgentKind::Agy,
+        redirect,
+        "",
+        false,
+        &CodingConversationTurn {
+            status: CodingTurnStatus::Completed,
+            stream_structured: false,
+            stream_unstructured: true,
+            ..CodingConversationTurn::default()
+        },
+        None,
+    );
+    assert!(!ended.live_replies_unavailable);
+
+    // No bytes and no redirect is not evidence of invisibility.
+    let silent = merge_stream_and_transcript(
+        CodingAgentKind::Agy,
+        direct,
+        "",
+        true,
+        &running_silent,
+        None,
+    );
+    assert!(!silent.live_replies_unavailable);
 }
 
 #[test]
@@ -553,7 +672,6 @@ fn merge_rejects_shell_expression_prompts_and_falls_back_to_command_or_stdin() {
         false,
         &stream,
         Some(&transcript),
-        None,
     );
     assert_eq!(turn.prompt, None);
     assert_eq!(turn.prompt_source.as_deref(), Some("brief.txt"));
@@ -565,7 +683,6 @@ fn merge_rejects_shell_expression_prompts_and_falls_back_to_command_or_stdin() {
         true,
         &CodingConversationTurn::default(),
         None,
-        None,
     );
     assert_eq!(fallback.prompt.as_deref(), Some("stdin instruction"));
 }
@@ -576,6 +693,7 @@ fn merged_turns_stay_within_the_sixteen_kib_budget() {
     let transcript = TranscriptSlice {
         prompt: Some("P".repeat(8_000)),
         replies: vec![huge_reply.clone()],
+        reply_times: vec![Some(at("2026-12-30T12:00:03Z"))],
         user_messages: 1,
         entered_session: true,
         truncated: false,
@@ -594,32 +712,47 @@ fn merged_turns_stay_within_the_sixteen_kib_budget() {
         false,
         &stream,
         Some(&transcript),
-        None,
     );
     assert!(serde_json::to_string(&turn).unwrap().len() <= MAX_TRANSCRIPT_TURN_BYTES);
     assert!(turn.truncated);
+    assert_eq!(turn.replies.len(), 1);
+    assert_eq!(turn.reply_times.len(), 1);
+    assert_eq!(turn.reply_times[0], Some(at("2026-12-30T12:00:03Z")));
     let slice = CodingTranscriptSlice::from_slice("conv-1", &transcript);
     let json = serde_json::to_string(&slice).unwrap();
     let decoded: CodingTranscriptSlice = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, slice);
+    assert_eq!(decoded.reply_times, vec![Some(at("2026-12-30T12:00:03Z"))]);
 }
 
 #[test]
 fn transcript_reply_count_is_bounded_and_keeps_the_newest_replies() {
     let mut text = String::new();
     for index in 0..100 {
+        let minute = index / 60;
+        let second = index % 60;
         text.push_str(&format!(
-            "{{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-12-30T12:00:00Z\",\"content\":\"reply {index}\"}}\n"
+            "{{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-12-30T12:{minute:02}:{second:02}Z\",\"content\":\"reply {index}\"}}\n"
         ));
     }
     let slice = parse_agy_transcript(&text, None);
     assert_eq!(slice.replies.len(), 64);
+    assert_eq!(slice.replies.first().map(String::as_str), Some("reply 36"));
     assert_eq!(slice.replies.last().map(String::as_str), Some("reply 99"));
+    assert_eq!(slice.reply_times.len(), 64);
+    assert_eq!(
+        slice.reply_times.first().copied().flatten(),
+        Some(at("2026-12-30T12:00:36Z"))
+    );
+    assert_eq!(
+        slice.reply_times.last().copied().flatten(),
+        Some(at("2026-12-30T12:01:39Z"))
+    );
     assert!(slice.truncated);
 }
 
 #[test]
-fn agy_tool_call_steps_count_activity_and_are_not_terminal() {
+fn agy_tool_call_steps_are_not_terminal_and_add_no_replies() {
     let mut text = String::new();
     text.push_str(
         "{\"type\":\"USER_INPUT\",\"conversation_id\":\"agy-tools-1\",\"created_at\":\"2026-12-30T12:00:00Z\",\"content\":\"<USER_REQUEST>Inspect the tools.</USER_REQUEST>\"}\n",
@@ -629,28 +762,25 @@ fn agy_tool_call_steps_count_activity_and_are_not_terminal() {
     );
     let interim = parse_agy_transcript(&text, None);
     assert_eq!(interim.prompt.as_deref(), Some("Inspect the tools."));
-    assert_eq!(interim.activity_count, 1);
-    assert_eq!(interim.live_status, Some(CodingLiveStatus::Reading));
     assert_eq!(interim.status, None);
     assert!(interim.replies.is_empty());
+    assert!(interim.reply_times.is_empty());
 
     text.push_str(
         "{\"type\":\"PLANNER_RESPONSE\",\"conversation_id\":\"agy-tools-1\",\"status\":\"DONE\",\"created_at\":\"2026-12-30T12:00:02Z\",\"tool_calls\":[{\"tool_name\":\"edit_file\"},{\"name\":\"run_command\"}]}\n",
     );
     let interim = parse_agy_transcript(&text, None);
-    assert_eq!(interim.activity_count, 3);
-    assert_eq!(interim.live_status, Some(CodingLiveStatus::RunningCommand));
     assert_eq!(interim.status, None);
     assert!(interim.replies.is_empty());
+    assert!(interim.reply_times.is_empty());
 
     text.push_str(
         "{\"type\":\"PLANNER_RESPONSE\",\"conversation_id\":\"agy-tools-1\",\"status\":\"DONE\",\"created_at\":\"2026-12-30T12:00:05Z\",\"content\":\"All done.\"}\n",
     );
     let finished = parse_agy_transcript(&text, None);
-    assert_eq!(finished.activity_count, 3);
     assert_eq!(finished.status, Some(CodingTurnStatus::Completed));
-    assert_eq!(finished.live_status, None);
     assert_eq!(finished.replies, vec!["All done.".to_owned()]);
+    assert_eq!(finished.reply_times, vec![Some(at("2026-12-30T12:00:05Z"))]);
 }
 
 #[test]
@@ -677,6 +807,7 @@ fn agy_truncated_fallback_markers_are_stripped_and_flagged() {
         Some("Instruction head\ninstruction tail")
     );
     assert_eq!(slice.replies, vec!["Reply head\nreply tail".to_owned()]);
+    assert_eq!(slice.reply_times, vec![Some(at("2026-12-30T12:00:05Z"))]);
     assert!(slice.truncated);
     let rendered = format!("{slice:?}");
     assert!(!rendered.contains("<truncated"), "{rendered}");
@@ -715,7 +846,6 @@ fn merge_passes_through_transcript_failure_without_overriding_stopped_or_stream_
         false,
         &completed_stream,
         Some(&failed),
-        None,
     );
     assert_eq!(turn.status, CodingTurnStatus::Failed);
     assert_eq!(turn.error.as_deref(), Some("agent tool failed"));
@@ -731,7 +861,6 @@ fn merge_passes_through_transcript_failure_without_overriding_stopped_or_stream_
         false,
         &stopped_stream,
         Some(&failed),
-        None,
     );
     assert_eq!(stopped.status, CodingTurnStatus::Stopped);
     assert_eq!(stopped.error, None);
@@ -748,64 +877,78 @@ fn merge_passes_through_transcript_failure_without_overriding_stopped_or_stream_
         false,
         &stream_error,
         Some(&failed),
-        None,
     );
     assert_eq!(kept.status, CodingTurnStatus::Completed);
     assert_eq!(kept.error.as_deref(), Some("stream already failed"));
 }
 
 #[test]
-fn merge_does_not_treat_stream_activity_timestamp_as_progress() {
+fn merge_clears_transient_stream_flags() {
     let stream = CodingConversationTurn {
-        live_status: Some(CodingLiveStatus::Waiting),
-        last_activity_at: Some(at("2026-12-30T12:00:04Z")),
+        replies: vec!["streamed".to_owned()],
         status: CodingTurnStatus::Running,
+        stream_structured: true,
+        stream_unstructured: true,
         ..CodingConversationTurn::default()
     };
-    let turn = merge_stream_and_transcript(
+    let merged = merge_stream_and_transcript(
         CodingAgentKind::Agy,
         "agy --resume conv-1 -p \"task\"",
         "",
         true,
         &stream,
-        Some(&TranscriptSlice::default()),
-        Some(at("2026-12-30T12:00:05Z")),
+        None,
     );
-    assert_eq!(turn.live_status, Some(CodingLiveStatus::Waiting));
-    assert_eq!(turn.last_activity_at, None);
+    assert!(!merged.stream_structured);
+    assert!(!merged.stream_unstructured);
+    let decoded: CodingConversationTurn =
+        serde_json::from_str(&serde_json::to_string(&merged).unwrap()).unwrap();
+    assert_eq!(decoded, merged);
 }
 
 #[test]
-fn merge_keeps_transcript_specific_tool_status_when_stream_is_silent() {
-    for status in [
-        CodingLiveStatus::Reading,
-        CodingLiveStatus::Editing,
-        CodingLiveStatus::RunningCommand,
-        CodingLiveStatus::Searching,
-    ] {
-        let transcript = TranscriptSlice {
-            prompt: Some("Transcript prompt".to_owned()),
-            user_messages: 1,
-            entered_session: true,
-            live_status: Some(status),
-            activity_count: 3,
-            ..TranscriptSlice::default()
-        };
-        let stream = CodingConversationTurn {
-            live_status: Some(CodingLiveStatus::Waiting),
-            status: CodingTurnStatus::Running,
-            ..CodingConversationTurn::default()
-        };
-        let turn = merge_stream_and_transcript(
-            CodingAgentKind::Agy,
-            "agy --resume conv-1 -p \"task\"",
-            "",
-            true,
-            &stream,
-            Some(&transcript),
-            Some(at("2026-12-30T12:00:05Z")),
-        );
-        assert_eq!(turn.live_status, Some(status));
-        assert_eq!(turn.activity_count, 3);
-    }
+fn fit_turn_budget_normalizes_mismatched_reply_times_even_under_budget() {
+    let mut turn = CodingConversationTurn {
+        replies: vec!["one".to_owned(), "two".to_owned()],
+        reply_times: vec![Some(at("2026-12-30T12:00:03Z"))],
+        status: CodingTurnStatus::Completed,
+        ..CodingConversationTurn::default()
+    };
+    fit_turn_budget(&mut turn);
+    assert!(!turn.truncated);
+    assert_eq!(turn.replies.len(), 2);
+    assert!(turn.reply_times.is_empty());
+}
+
+#[test]
+fn fit_turn_budget_drops_oldest_replies_and_times_together() {
+    let large = "x".repeat(9 * 1024);
+    let larger = "z".repeat(9 * 1024);
+    let mut turn = CodingConversationTurn {
+        replies: vec!["oldest".to_owned(), large, larger, "newest".to_owned()],
+        reply_times: vec![
+            Some(at("2026-12-30T12:00:01Z")),
+            Some(at("2026-12-30T12:00:02Z")),
+            Some(at("2026-12-30T12:00:03Z")),
+            Some(at("2026-12-30T12:00:04Z")),
+        ],
+        status: CodingTurnStatus::Completed,
+        ..CodingConversationTurn::default()
+    };
+    fit_turn_budget(&mut turn);
+    assert!(turn.truncated);
+    assert_eq!(turn.replies.len(), turn.reply_times.len());
+    assert_eq!(turn.replies.last().map(String::as_str), Some("newest"));
+    assert_eq!(
+        turn.reply_times.last().copied().flatten(),
+        Some(at("2026-12-30T12:00:04Z"))
+    );
+}
+
+#[test]
+fn undated_transcript_replies_fold_reply_times_to_empty() {
+    let text = "{\"type\":\"PLANNER_RESPONSE\",\"conversation_id\":\"agy-undated\",\"status\":\"DONE\",\"content\":\"Undated reply.\"}\n";
+    let slice = parse_agy_transcript(text, None);
+    assert_eq!(slice.replies, vec!["Undated reply.".to_owned()]);
+    assert!(slice.reply_times.is_empty());
 }

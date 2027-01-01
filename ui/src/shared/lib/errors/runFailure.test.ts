@@ -9,6 +9,7 @@ import {
   failureLooksLikeOfflineComputer,
   failureLooksLikeQueueExhausted,
   failureLooksLikeWakeTimeout,
+  isRestartRecoveredError,
   isTransientRunFailure,
   localizedFailureCopy,
   offlineFailureBelongsToComputer,
@@ -55,6 +56,24 @@ describe("failureLooksLikeModel", () => {
     ]) {
       expect(failureLooksLikeModel(failure), String(failure)).toBe(false);
     }
+  });
+});
+
+describe("isRestartRecoveredError", () => {
+  it("matches only the two fixed Space restart markers", () => {
+    expect(isRestartRecoveredError("[Service restarted — read-only action did not return]")).toBe(
+      true,
+    );
+    expect(isRestartRecoveredError("[Service restarted — action result unknown]")).toBe(true);
+    expect(
+      isRestartRecoveredError(
+        "[Service restarted — action result unknown]\nThe Space restarted while this action was in flight.",
+      ),
+    ).toBe(true);
+    expect(isRestartRecoveredError("the Computer went offline")).toBe(false);
+    expect(isRestartRecoveredError("")).toBe(false);
+    expect(isRestartRecoveredError(null)).toBe(false);
+    expect(isRestartRecoveredError(undefined)).toBe(false);
   });
 });
 

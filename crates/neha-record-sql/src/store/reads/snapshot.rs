@@ -615,6 +615,31 @@ pub async fn read_projection_snapshot_with_batch(
                 .transpose()?;
             Ok(ReadResponse::Run(Box::new(view)))
         }
+        ReadRequest::ThreadHasNewerSucceededRun {
+            chat,
+            thread,
+            run,
+            seq,
+            finished_at,
+        } => {
+            let mut q = exec.sql();
+            q.push("SELECT EXISTS(SELECT 1 FROM runs WHERE ")
+                .where_space()
+                .push("chat_id = ")
+                .bind(chat)
+                .push(" AND thread_id = ")
+                .bind(thread)
+                .push(" AND subagent IS NULL AND run_id != ")
+                .bind(run)
+                .push(" AND status = 'succeeded' AND (seq > ")
+                .bind(seq.as_i64())
+                .push(" OR finished_at > ")
+                .bind(finished_at.as_microseconds())
+                .push("))");
+            Ok(ReadResponse::ThreadHasNewerSucceededRun(
+                exec.fetch_bool(q).await?,
+            ))
+        }
         ReadRequest::RunIdentity { run } => {
             let mut q = exec.sql();
             q.push(
@@ -648,6 +673,28 @@ pub async fn read_projection_snapshot_with_batch(
         ReadRequest::RunOriginAutomation { run, queued_seq } => {
             Ok(ReadResponse::RunOriginAutomation(
                 read_run_origin_automation(exec, run, queued_seq).await?,
+            ))
+        }
+        ReadRequest::RecentRestartRecoveryBootCount { since } => {
+            let mut q = exec.sql();
+            q.push("SELECT DISTINCT fingerprint FROM commands WHERE ")
+                .where_space()
+                .push("created_at >= ")
+                .bind(since.as_microseconds())
+                .push(" AND fingerprint LIKE 'recover.restart:%'");
+            let mut boots = HashSet::new();
+            for row in &exec.fetch_all(q).await? {
+                let fingerprint = row.get_str("fingerprint")?;
+                if let Some(boot) = fingerprint
+                    .strip_prefix("recover.restart:")
+                    .and_then(|rest| rest.split(':').next())
+                    .filter(|boot| !boot.is_empty())
+                {
+                    boots.insert(boot.to_owned());
+                }
+            }
+            Ok(ReadResponse::RestartRecoveryBootCount(
+                u64::try_from(boots.len()).unwrap_or(u64::MAX),
             ))
         }
         ReadRequest::Runs(request) => Ok(ReadResponse::Runs(read_runs(exec, request).await?)),

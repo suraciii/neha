@@ -37,9 +37,6 @@ pub(super) struct SessionState {
     pub(super) terminal: Option<vt100::Parser>,
     /// When this session last produced output, for an unwatched idle limit.
     pub(super) last_output_at: Option<tokio::time::Instant>,
-    /// Wall-clock timestamp of the latest output chunk, surfaced as live
-    /// heartbeat recency in the coding conversation reader.
-    pub(super) last_output_wall_at: Option<neha::time::Timestamp>,
     /// When this session's last one-shot watch was spent or fired.
     ///
     /// The unwatched idle limit counts from whichever came last, the output or
@@ -501,7 +498,6 @@ struct ConversationSnapshot {
     exit_code: Option<i32>,
     signal: Option<i32>,
     lost_bytes: u64,
-    last_activity_at: Option<neha::time::Timestamp>,
 }
 
 impl ConversationSnapshot {
@@ -517,7 +513,6 @@ impl ConversationSnapshot {
             // bytes before it. A stderr eviction says nothing about that line,
             // so counting both would throw away a whole reply that survived.
             lost_bytes: state.stdout.retained_start(),
-            last_activity_at: state.last_output_wall_at,
         }
     }
 }
@@ -539,7 +534,6 @@ fn conversation_turn_from(
         signal: snapshot.signal,
         running: !snapshot.exited,
         lost_bytes: snapshot.lost_bytes,
-        last_activity_at: snapshot.last_activity_at,
     };
     parse_coding_conversation_turn(kind, &input)
 }
@@ -622,7 +616,6 @@ impl Session {
                 Stream::Stderr => state.stderr.push(bytes),
             }
             state.last_output_at = Some(tokio::time::Instant::now());
-            state.last_output_wall_at = Some(neha::time::Timestamp::now());
             if self.watch_armed.load(Ordering::Relaxed) {
                 // Only a new byte can change a watch's marker: without this
                 // flag the supervisor would have to re-render the terminal
@@ -829,7 +822,6 @@ impl Session {
             running,
             &stream,
             observation.slice.as_ref(),
-            observation.last_activity_at,
         )))
     }
 
@@ -856,7 +848,6 @@ impl Session {
             running,
             &stream,
             observation.slice.as_ref(),
-            observation.last_activity_at,
         );
         Ok(ProcessReply {
             watch_id: None,
@@ -2244,11 +2235,12 @@ mod tests {
             ]
         );
         assert_eq!(turn.status, CodingTurnStatus::Completed);
-        assert_eq!(turn.live_status, None);
+        assert!(turn.reply_times.is_empty());
+        assert!(!turn.live_replies_unavailable);
     }
 
     #[test]
-    fn a_running_dsh_session_reports_what_it_is_doing() {
+    fn a_running_dsh_session_reports_its_replies_and_observability() {
         let mut state = SessionState::default();
         state.stdout.push(DSH_RUNNING.as_bytes());
         let snapshot = ConversationSnapshot::from_state(&state, "fix it".to_owned());
@@ -2256,9 +2248,13 @@ mod tests {
         let turn = conversation_turn_from(DSH_COMMAND, kind, &snapshot);
         assert_eq!(turn.status, CodingTurnStatus::Running);
         assert_eq!(
-            turn.live_status,
-            Some(neha::coding_conversation::CodingLiveStatus::Reading)
+            turn.replies,
+            vec!["I will check the paste handler.".to_owned()]
         );
+        assert!(turn.reply_times.is_empty());
+        assert!(turn.stream_structured);
+        assert!(!turn.stream_unstructured);
+        assert!(!turn.live_replies_unavailable);
     }
 
     #[test]

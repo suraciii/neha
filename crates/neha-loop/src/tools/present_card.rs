@@ -105,9 +105,9 @@ pub fn present_card_spec() -> ToolSpec {
     ToolSpec {
         name: PRESENT_CARD.to_owned(),
         description: "Show a compact Card instead of a 3+ item label:value bullet list—lookups \
-                      (weather, travel, quotes), metrics, comparisons, link lists, or image checks. \
-                      Use prose for 1-2 sentence answers/explanations and a Page for full reports. \
-                      Never repeat Card details in text. Max 2/Run."
+                      (weather, travel, quotes), metrics, comparisons, link lists, or image \
+                      checks. Call this tool; `[Card]` text never renders. Use prose for 1-2 \
+                      sentences and a Page for reports. Never repeat Card details. Max 2/Run."
             .to_owned(),
         parameters: json!({
             "type": "object",
@@ -225,6 +225,13 @@ mod tests {
             serialized.len() <= 3_200,
             "present_card schema must stay compact across every turn (was {} bytes)",
             serialized.len()
+        );
+        assert!(
+            spec.description.contains("`[Card]` text never renders")
+                && spec.description.len() < 300,
+            "present_card description must forbid literal [Card] text within 300 bytes (was {} bytes): {}",
+            spec.description.len(),
+            spec.description
         );
     }
 

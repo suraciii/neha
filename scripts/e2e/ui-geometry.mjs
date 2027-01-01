@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Lightweight 2-viewport real-Chromium geometry gate for dense forms and
-// toolbars (Vault payment card, Computer MCP env rows, Plugins directory search).
+// Lightweight 3-viewport real-Chromium geometry gate for dense forms,
+// toolbars, and the A5 phone composer (Vault payment card, Computer MCP env
+// rows, Plugins directory search, A5 composer rails).
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
@@ -22,11 +23,16 @@ const MIME = {
 
 const VIEWPORTS = [
   { id: "320-dark", width: 320, height: 720, theme: "dark" },
+  { id: "390-light", width: 390, height: 844, theme: "light" },
   { id: "1440-light", width: 1440, height: 900, theme: "light" },
 ];
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
+}
+
+function near(actual, expected, tolerance = 1) {
+  return Math.abs(actual - expected) <= tolerance;
 }
 
 async function main() {
@@ -164,10 +170,94 @@ async function main() {
         );
       }
 
+      if (vp.width <= 560) {
+        await page.locator('[data-surface="composer-a5"]').scrollIntoViewIfNeeded();
+        const composer = await page.evaluate(() => {
+          const surface = document.querySelector('[data-surface="composer-a5"]');
+          const pill = surface?.querySelector(".composer__pill");
+          const draftLayer = surface?.querySelector(".composer__draft-layer");
+          const input = surface?.querySelector("textarea.composer__input");
+          const attach = surface?.querySelector("button.composer__attach");
+          const stop = surface?.querySelector("button.composer__stop");
+          if (!pill || !draftLayer || !input || !attach || !stop) return null;
+          const rect = (element) => {
+            const box = element.getBoundingClientRect();
+            return {
+              left: box.left,
+              right: box.right,
+              top: box.top,
+              bottom: box.bottom,
+              width: box.width,
+              height: box.height,
+            };
+          };
+          const hits = (element) => {
+            const box = element.getBoundingClientRect();
+            const target = document.elementFromPoint(
+              box.left + box.width / 2,
+              box.top + box.height / 2,
+            );
+            return target !== null && (target === element || element.contains(target));
+          };
+          return {
+            pill: rect(pill),
+            draftLayer: rect(draftLayer),
+            input: rect(input),
+            attach: rect(attach),
+            stop: rect(stop),
+            attachHit: hits(attach),
+            stopHit: hits(stop),
+          };
+        });
+        assert(composer, `${vp.id}: missing composer A5 fixture`);
+        assert(
+          near(composer.draftLayer.left, composer.input.left) &&
+            near(composer.draftLayer.right, composer.input.right) &&
+            near(composer.draftLayer.top, composer.input.top) &&
+            near(composer.draftLayer.bottom, composer.input.bottom),
+          `${vp.id}: A5 draft layer and textarea rects differ (draft=${composer.draftLayer.left.toFixed(1)},${composer.draftLayer.top.toFixed(1)} ${composer.draftLayer.width.toFixed(1)}x${composer.draftLayer.height.toFixed(1)}; input=${composer.input.left.toFixed(1)},${composer.input.top.toFixed(1)} ${composer.input.width.toFixed(1)}x${composer.input.height.toFixed(1)})`,
+        );
+        assert(
+          near(composer.pill.height, 52),
+          `${vp.id}: A5 pill height ${composer.pill.height.toFixed(1)}px, expected 52px`,
+        );
+        assert(
+          near(composer.attach.width, 44) && near(composer.stop.width, 44),
+          `${vp.id}: A5 rails should be 44px (attach=${composer.attach.width.toFixed(1)}, stop=${composer.stop.width.toFixed(1)})`,
+        );
+        assert(
+          composer.input.height >= 44 - 0.5,
+          `${vp.id}: A5 textarea height ${composer.input.height.toFixed(1)}px below 44px`,
+        );
+        assert(
+          near(composer.input.left - composer.attach.right, 4),
+          `${vp.id}: A5 attach-to-field gap ${(composer.input.left - composer.attach.right).toFixed(1)}px, expected 4px (attach.right=${composer.attach.right.toFixed(1)}, input.left=${composer.input.left.toFixed(1)})`,
+        );
+        assert(
+          near(composer.stop.left - composer.input.right, 4),
+          `${vp.id}: A5 field-to-stop gap ${(composer.stop.left - composer.input.right).toFixed(1)}px, expected 4px (input.right=${composer.input.right.toFixed(1)}, stop.left=${composer.stop.left.toFixed(1)})`,
+        );
+        assert(
+          near(composer.input.width, composer.pill.width - 2 * (4 + 44 + 4)),
+          `${vp.id}: A5 textarea width ${composer.input.width.toFixed(1)}px, expected ${(composer.pill.width - 2 * (4 + 44 + 4)).toFixed(1)}px for pill width ${composer.pill.width.toFixed(1)}px`,
+        );
+        assert(
+          composer.attach.right <= composer.input.left + 0.5 &&
+            composer.input.right <= composer.stop.left + 0.5,
+          `${vp.id}: A5 draft overlaps rails (attach.right=${composer.attach.right.toFixed(1)}, input=[${composer.input.left.toFixed(1)}, ${composer.input.right.toFixed(1)}], stop.left=${composer.stop.left.toFixed(1)})`,
+        );
+        assert(
+          composer.attachHit && composer.stopHit,
+          `${vp.id}: A5 rail hit test failed (attach=${composer.attachHit}, stop=${composer.stopHit})`,
+        );
+      }
+
       process.stdout.write(`ui-geometry: PASS ${vp.id}\n`);
       await context.close();
     }
-    process.stdout.write("ui-geometry: ok: 2/2 viewports passed\n");
+    process.stdout.write(
+      `ui-geometry: ok: ${VIEWPORTS.length}/${VIEWPORTS.length} viewports passed\n`,
+    );
   } finally {
     if (browser) await browser.close();
     if (server) await new Promise((resolveClose) => server.close(resolveClose));

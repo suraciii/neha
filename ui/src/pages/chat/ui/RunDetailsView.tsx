@@ -32,6 +32,7 @@ import {
   budgetFailureCopy,
   failureLooksLikeModel,
   failureLooksLikeWakeTimeout,
+  isRestartRecoveredError,
   localizedFailureCopy,
 } from "@/shared/lib/errors";
 import {
@@ -1523,9 +1524,16 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                                       row.status === "failed" || row.status === "timed_out"
                                         ? actionErrorLine(action, undefined, errorComputerName())
                                         : "";
+                                    const restartNote = () =>
+                                      row.status === "unknown" &&
+                                      action.server == null &&
+                                      isRestartRecoveredError(action.error)
+                                        ? t("runDetails.action.interruptedByRestart")
+                                        : "";
                                     const suffix = () => actionSuffix(action);
                                     const group = () => computerGroups().get(action.action);
                                     const failed = () => errorLine() !== "";
+                                    const noted = () => restartNote() !== "";
                                     return (
                                       <>
                                         <Show when={group()}>
@@ -1550,7 +1558,11 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                                           <button
                                             type="button"
                                             class={`run-details__row ${
-                                              failed() ? "run-details__row--error" : ""
+                                              failed()
+                                                ? "run-details__row--error"
+                                                : noted()
+                                                  ? "run-details__row--noted"
+                                                  : ""
                                             }`}
                                             onClick={(event) =>
                                               openSheet(
@@ -1570,7 +1582,9 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                                             />
                                             <span
                                               class={`run-details__action-main ${
-                                                failed() ? "run-details__action-main--stack" : ""
+                                                failed() || noted()
+                                                  ? "run-details__action-main--stack"
+                                                  : ""
                                               }`}
                                             >
                                               <span class="run-details__action-text">
@@ -1619,6 +1633,11 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                                               <Show when={failed()}>
                                                 <span class="run-details__error-line">
                                                   {errorLine()}
+                                                </span>
+                                              </Show>
+                                              <Show when={noted()}>
+                                                <span class="run-details__note-line">
+                                                  {restartNote()}
                                                 </span>
                                               </Show>
                                             </span>
