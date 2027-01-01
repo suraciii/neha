@@ -33,6 +33,10 @@ pub const MAX_TASK_LIST_TITLE_CHARS: usize = 60;
 /// The longest one-line status note a `task_list` item carries, in characters.
 pub const MAX_TASK_STATUS_NOTE_CHARS: usize = 80;
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// The largest total a truncated `task_list` Card reports.
 pub const MAX_TASK_LIST_TOTAL_COUNT: u32 = 10_000;
 
@@ -197,6 +201,9 @@ pub struct TaskListCardInput {
     /// The true total when `items` is truncated, at most 20 items are stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_count: Option<u32>,
+    /// Whether the client shows a compact summary count bar above the list.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub summary_bar: bool,
 }
 
 impl TaskListCardInput {
@@ -251,6 +258,8 @@ impl TryFrom<Value> for TaskListCardInput {
             preserve_order: bool,
             #[serde(default)]
             total_count: Option<u32>,
+            #[serde(default)]
+            summary_bar: bool,
         }
         let raw: Raw = serde_json::from_value(value)
             .map_err(|error| EventDataError::Data(format!("invalid task_list Card: {error}")))?;
@@ -259,6 +268,7 @@ impl TryFrom<Value> for TaskListCardInput {
             items: raw.items,
             preserve_order: raw.preserve_order,
             total_count: raw.total_count,
+            summary_bar: raw.summary_bar,
         };
         input.validate()?;
         Ok(input)
@@ -813,6 +823,60 @@ mod tests {
         let parsed = TaskListCardInput::from_json_value(&truncated).expect("truncated list");
         assert_eq!(parsed.total_count, Some(9));
         assert!(!parsed.preserve_order);
+    }
+
+    #[test]
+    fn task_list_summary_bar_serializes_only_when_true_and_refuses_bad_values() {
+        let task = Id::new();
+        let group = Id::new();
+        let thread = Id::new();
+        let thread2 = Id::new();
+        let base = task_list_json(json!([
+            task_item(task, group, thread),
+            thread_item(group, thread2)
+        ]));
+
+        let omitted = TaskListCardInput::from_json_value(&base).expect("omitted summary_bar");
+        assert!(!omitted.summary_bar);
+        let omitted_value = serde_json::to_value(&omitted).expect("serializes");
+        assert!(omitted_value.get("summary_bar").is_none());
+        assert!(
+            !serde_json::to_string(&omitted)
+                .unwrap()
+                .contains("summary_bar")
+        );
+
+        let mut explicit_false = base.clone();
+        explicit_false["summary_bar"] = json!(false);
+        let parsed_false =
+            TaskListCardInput::from_json_value(&explicit_false).expect("false summary_bar");
+        assert!(!parsed_false.summary_bar);
+        assert_eq!(parsed_false, omitted);
+        assert_eq!(
+            serde_json::to_value(&parsed_false).expect("serializes"),
+            omitted_value
+        );
+
+        let mut enabled = base.clone();
+        enabled["summary_bar"] = json!(true);
+        let parsed_true = TaskListCardInput::from_json_value(&enabled).expect("true summary_bar");
+        assert!(parsed_true.summary_bar);
+        let enabled_value = serde_json::to_value(&parsed_true).expect("serializes");
+        assert_eq!(enabled_value.get("summary_bar"), Some(&json!(true)));
+        assert_eq!(
+            serde_json::to_value(TaskListCardInput::from_json_value(&enabled_value).unwrap())
+                .unwrap(),
+            enabled_value
+        );
+
+        let mut null = base.clone();
+        null["summary_bar"] = Value::Null;
+        assert!(TaskListCardInput::from_json_value(&null).is_err());
+        for bad in [json!("yes"), json!(1), json!(0), json!([])] {
+            let mut invalid = base.clone();
+            invalid["summary_bar"] = bad;
+            assert!(TaskListCardInput::from_json_value(&invalid).is_err());
+        }
     }
 
     #[test]

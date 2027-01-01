@@ -858,6 +858,26 @@ pub(crate) async fn enrich_task_status_cards(
                 let Ok(detail) = TaskDetailCardInput::from_json_value(input) else {
                     continue;
                 };
+                let readable = state
+                    .read()
+                    .map(|state| state.reads_container(detail.group, account))
+                    .unwrap_or(false);
+                if !readable {
+                    if let Some(object) = card
+                        .input
+                        .as_mut()
+                        .and_then(serde_json::Value::as_object_mut)
+                    {
+                        object.remove("completed");
+                        object.remove("next_steps");
+                        object.remove("failure");
+                    }
+                    message.task_status = Some(TaskStatusHydration {
+                        items: Vec::new(),
+                        hidden: true,
+                    });
+                    continue;
+                }
                 let Some(entry) = hydrated
                     .get(&TaskStatusTargetKey::Task(detail.task))
                     .cloned()

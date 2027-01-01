@@ -4368,6 +4368,7 @@ fn task_status_cards_degrade_to_plain_text_without_ids_or_entity_uris() {
         items: list_items,
         preserve_order: false,
         total_count: Some(12),
+        summary_bar: false,
     };
     let mut hydration_items = vec![
         TaskStatusEntryHydration {
@@ -4605,6 +4606,7 @@ fn task_status_cards_degrade_to_plain_text_without_ids_or_entity_uris() {
             items: items[..3].to_vec(),
             preserve_order: false,
             total_count: Some(12),
+            summary_bar: false,
         },
         hydration: Some(TaskStatusHydration {
             items: hydration_items[..2].to_vec(),
