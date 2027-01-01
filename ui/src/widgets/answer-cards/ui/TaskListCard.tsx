@@ -7,9 +7,11 @@ import {
   activeWaitPointer,
   deriveTaskStatusPresentation,
   fallbackListItemEntry,
+  isTerminalTaskState,
   listVisibleCount,
   parseTaskListCardInput,
   resolveTaskStatusRowReason,
+  shouldShowArchivedTag,
   shouldShowAssignee,
   shouldShowListFooter,
   sortTaskStatusListItems,
@@ -179,9 +181,7 @@ export default function TaskListCard(props: TaskListCardProps) {
                             (candidate) =>
                               candidate.entry.group === row.entry.group &&
                               candidate.entry.assignee_id !== undefined &&
-                              candidate.entry.state !== "completed" &&
-                              candidate.entry.state !== "failed" &&
-                              candidate.entry.state !== "canceled",
+                              !isTerminalTaskState(candidate.entry.state),
                           )
                           .map((candidate) => candidate.entry.assignee_id as string),
                       });
@@ -215,6 +215,11 @@ export default function TaskListCard(props: TaskListCardProps) {
                               </Show>
                               <Show when={groups().size > 1 && row.entry.group_name.trim() !== ""}>
                                 <span class="task-status-card__meta">{row.entry.group_name}</span>
+                              </Show>
+                              <Show when={shouldShowArchivedTag(row.entry)}>
+                                <span class="task-status-card__meta">
+                                  · {t("taskStatus.archived")}
+                                </span>
                               </Show>
                             </span>
                             <Show when={reason()}>

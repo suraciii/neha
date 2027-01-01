@@ -8,7 +8,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 
 | Subdomain | Kind | Problem | Context and what it owns |
 | --- | --- | --- | --- |
-| Bot | Core | Handing work to an intimate teammate that remembers how you work, keeps working while you are away, and drives specialist tools on your behalf | Bot: Bot (Approval rule, Approval exception, Memory entry, the Bot's own Skills, Automation), Run (Step, Plan, Action), Approval |
+| Bot | Core | Handing work to an intimate teammate that remembers how you work, keeps working while you are away, and drives specialist tools on your behalf | Bot: Bot (Bot Conversation, Approval rule, Approval exception, Memory entry, the Bot's own Skills, Automation), Run (Step, Plan, Action), Approval |
 | Computer | Core | Letting a Bot act on a machine its owner controls—running commands, software, long-running processes, and specialist tools—under the owner's permission | Computer: Computer (Working directory, credential, Local and SSH execution policy, Computer MCP servers), Screen |
 | Messaging | Core | Getting words, Files, and Cards to the other side, and seeing what happened while away | Messaging: Chat, Group, Message (File, Card), Notification |
 | Board | Core | Organizing a multi-track or long-horizon undertaking in one solo or shared place, opened only when conversation is not enough | Board: Board (Grants, Canvas, Tasks, Library, archive state, claimants), Task (state, active run, dependencies), Handoff; the Board context schedules every Task, including Tasks on Group Threads |
@@ -184,8 +184,12 @@ An app a User carries that shows a one-time code from a seed sealed with the Con
 _Avoid_: TOTP, MFA, second factor, 2FA, one-time password
 
 **Bot**:
-Neha's own agent: a persistent identity with memory and a Computer that takes work and returns results. The vision calls it a teammate.
+Neha's own agent: a persistent identity with memory and a Computer that takes work and returns results. The vision calls it a teammate. A Bot keeps one Bot Conversation in each Chat and in each Thread it takes part in.
 _Avoid_: teammate (as a term), agent (when meaning Neha's own), assistant
+
+**Bot Conversation**:
+The long conversation a Bot keeps in one Chat or Thread. A Bot has one Bot Conversation in each Chat and in each Thread it takes part in; N Bots in one Thread have N Bot Conversations. It holds that Bot's conversation there — its Messages, Steps, and Actions; the Acting Users of its Runs share that conversation and its context, while each Run still acts for one Acting User. A Run's end never ends it. A Bot Conversation is not a Bot, a Subagent, a Thread, a Task, or the Bot's Memory.
+_Avoid_: Bot session, per-Thread session, chat session
 
 **Space management**:
 The capability of a User's single Primary Bot to inspect metadata and organize that User's Bots, Computers, Groups, and Boards, including cross-Board overviews, routing notes or Tasks to a readable Board, and reading the Member list. Under the Approval gate it extends to admitting new Members: a Space Owner's or Admin's Primary Bot may create a Space invitation that admits an Account as a Member only, by default once within seven days, and that may land the new Member on a Board or Group the inviting User manages; that invitation always asks once, never becomes a lasting Allow rule, and its link never enters the Bot's context or the Record, so the inviting User copies it from the Invitation Card or receives it once through a Chat channel. A step that needs the User's own hands, such as entering a credential, authorizing a Plugin, pairing a Computer, or changing account security, comes back as a Card that only opens the page or dialog and never submits anything. A Space's ultimate authority is never delegated to a Bot: deleting the Space, transferring it, making an Admin, changing another User's password or resetting their Authenticator, and reading another User's Chat or Vault entries stay with a User's own hands in an app, a browser, or the CLI, or with the Operator on the Control Plane, and the Primary Bot may only explain the rule or open the way. It belongs only to that one built-in Primary Bot. Its owner never changes it for another Bot, so Space management never moves. Sharing a Bot never shares Space management, a Subagent never has it, and a Skill adds none of this authority.
@@ -256,8 +260,12 @@ The durable file tree one Computer works in, and the only working directory it h
 _Avoid_: Workspace (as the Computer's file tree), home, volume, sandbox disk, working folder, default working folder
 
 **Run**:
-One pass of a Bot's loop, from a request to a reply or a failure. A Run holds Steps and the Actions the Bot took. Every Run has a wall-clock limit and an Action limit, and reaching either stops it before its next Action. A Bot runs at most one active Run in each Chat and in each Thread of a Group or Board, while different Chats and Threads may run in parallel up to the Bot's concurrency limit; a waiting Run holds neither its lane nor a concurrency slot, and a Screen is exclusively leased to one Run at a time.
+One pass of a Bot's loop, from a request to a reply or a failure. A Run belongs to one Bot Conversation and acts for one Acting User; its end never ends the Bot Conversation. A Run holds Steps and the Actions the Bot took. Every Run has a wall-clock limit and an Action limit, and reaching either stops it before its next Action. A Bot runs at most one active Run in each Chat and in each Thread of a Group or Board, while different Chats and Threads may run in parallel up to the Bot's concurrency limit; a waiting Run holds neither its lane nor a concurrency slot, and a Screen is exclusively leased to one Run at a time.
 _Avoid_: turn, job, execution
+
+**User Stop**:
+A User ending an active Run by stopping it. It ends the Run, not the Bot Conversation; a Task-bound Run stopped by a User leaves the Task `paused` for the User to continue.
+_Avoid_: cancel (as the User action), abort, kill
 
 **Unattended Run**:
 A Run that no User's Message started, including a Run started by a Bot's Message or another non-User source.
@@ -400,7 +408,7 @@ The conversation between one User and one Bot. Each User allowed to use a Bot ha
 _Avoid_: home, DM, 1:1, main chat, private chat
 
 **Conversation**:
-A Chat, a Group, or a Board Thread context, named together when a rule applies to any of them: a Run belongs to one, a Message is written into one, and a client follows one at a time. Each kind remains distinct; a Conversation reference names one and owns only the stream and access boundary they share.
+A Chat, a Group, or a Board Thread context, named together when a rule applies to any of them: a Message is written into one, and a client follows one at a time. Each kind remains distinct; a Conversation reference names one and owns only the stream and access boundary they share. A Bot's own conversation in one of them is a Bot Conversation.
 _Avoid_: thread, channel, room, chat (as the term for both), context window
 
 **Chat channel**:
@@ -436,7 +444,7 @@ A unit of a Chat's, Group's, or Board Thread's stream, written by a User or a Bo
 _Avoid_: post, event, reply (as the unit)
 
 **Thread**:
-The context, steer, and concurrency boundary inside a Group or Board: one top-level Root Message and its single-level Replies. Under a Task, it is the work log; Runs in the same Thread stay serial while sibling Threads may run in parallel up to the Bot's concurrency limit. A Chat has no Threads.
+The shared room and the steer and concurrency boundary inside a Group or Board: one top-level Root Message and its single-level Replies. Under a Task, it is the work log; it is not itself a Bot Conversation, and each Bot in a Thread has its own Bot Conversation there. A Bot's Runs in the same Thread stay serial while sibling Threads may run in parallel up to the Bot's concurrency limit. A Chat has no Threads.
 _Avoid_: nested thread, thread (as a Chat or Group)
 
 **Mute**:
@@ -492,7 +500,7 @@ A Card a Bot shows with `present_action`: one action bar whose button only opens
 _Avoid_: deep link, button card, navigation card
 
 **Task**:
-Work state bound 1:1 to a Board or Group Thread Root: a state (`draft`, `waiting`, `ready`, `claimed`, `in_progress`, `blocked`, `completed`, `failed`, or `canceled`), an optional readable title, an owner, an optional assignee Bot, and optional tags and dependencies. The Thread is the work log. A `draft` Task sits in Backlog for parked ideas or interactive shaping and is never auto-claimed or auto-completed until moved to `ready`. Promoting or attaching a Group Thread Root makes that Root a Task in place (preserving its replies and Files) or seeds a linked Task on a standalone Board; a Task in place must name an assignee Bot. A Task tracks work that runs in parallel, hands off, or waits.
+Work state bound 1:1 to a Board or Group Thread Root: a state (`draft`, `waiting`, `ready`, `claimed`, `in_progress`, `blocked`, `paused`, `completed`, `failed`, or `canceled`), an optional readable title, an owner, an optional assignee Bot, and optional tags and dependencies. The Thread is the work log. A `draft` Task sits in Backlog for parked ideas or interactive shaping and is never auto-claimed or auto-completed until moved to `ready`. A `paused` Task was stopped by a User and waits for the User to continue; it is never auto-claimed or auto-completed until the User resumes it. Promoting or attaching a Group Thread Root makes that Root a Task in place (preserving its replies and Files) or seeds a linked Task on a standalone Board; a Task in place must name an assignee Bot. A Task tracks work that runs in parallel, hands off, or waits.
 _Avoid_: ticket, issue, work item, job
 
 **Handoff**:

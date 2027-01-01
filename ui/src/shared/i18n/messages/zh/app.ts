@@ -5093,6 +5093,7 @@ const app: Record<AppKey, string> = {
   "settings.companion.shortcut.conflict": "这组按键已被其他应用占用，请换一组组合键。",
   "settings.companion.shortcut.invalid": "请至少包含一个控制键（如 Ctrl 或 Alt）。",
   "plugins.bots.noMatch": "没有匹配的 Bot",
+  "taskStatus.archived": "已归档",
   "taskStatus.aria.openTask": "打开任务：{title}",
   "taskStatus.aria.openThread": "打开话题：{title}",
   "taskStatus.aria.taskFallback": "任务",

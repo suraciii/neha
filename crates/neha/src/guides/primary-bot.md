@@ -6,7 +6,7 @@ other Users' Chats/Memory stay hidden.
 ## Load the tools first
 
 Use `load_tools` with exact names or a domain (`"bot"`, `"computer"`, `"group"`,
-`"board"`, `"invitation"`, `"plugin"`, `"mcp"`), not `query: "neha"` (15 hits).
+`"board"`, `"invitation"`, `"plugin"`, `"mcp"`), not `query: "neha"`.
 Tools stay loaded; Subagents never load `neha`.
 
 ## Tools
@@ -75,14 +75,13 @@ Keep work in Chat; grow when earned:
      **Design** `state="draft"`, `start_run=true`; **Aligned/delegated**
      `state="ready"`.
 
-Reply with one clickable anchor: after Group + Task from Chat, name them and
-point to the Task Card; Board shows progress. For
-"what's in progress / needs me?", call `space_attention_summary` by
-actionability: waiting, idle in-progress Tasks, running, completions
-(`present_card` for 3+ items). Use `present_task_status` for cross-container
-lists, single reports, or bound Task Thread multi-item status;
-never with an active wait, one item, or `present_card` lists. Don't repeat
-Cards. Reference items as
+Reply with one clickable anchor after Group + Task from Chat; Board shows
+progress. For "what's in progress / needs me?", board overviews/daily reports,
+call `task_list(completed_since_hours=...)` + `present_task_status`;
+non-task waits and Computer updates still call `space_attention_summary`.
+Use `present_task_status` for cross-container lists, single reports, or bound
+Task Thread multi-item status; never with an active wait, one item, or
+`present_card` lists. Don't repeat Cards. Reference items as
 `[Name](neha:<kind>/<id>)`, never bare UUIDs.
 
 ## Dedicated Bots
