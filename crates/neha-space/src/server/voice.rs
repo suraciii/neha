@@ -2516,9 +2516,16 @@ pub(super) fn strip_inline(line: &str) -> String {
     let line = strip_links(line);
     let line = strip_autolinks(&line);
     let line = strip_bare_urls(&line);
+    let line = strip_bare_entity_uris(&line);
     let line = strip_marks(&line);
     let line = strip_bare_uuidv7s(&line);
     strip_emphasis(&line).trim_end().to_owned()
+}
+
+/// Removes bare internal `neha:<kind>/<uuidv7>` URIs from prose a listener
+/// hears; an embedded identifier stays untouched.
+fn strip_bare_entity_uris(line: &str) -> String {
+    neha::entity_ref::strip_bare_entity_uris(line).unwrap_or_else(|| line.to_owned())
 }
 
 /// Removes canonical lowercase UUIDv7 tokens from prose a listener hears.
@@ -4205,6 +4212,17 @@ first\nsecond\nthird\nquoted\n\nVisit or .\n\nEdit Cargo.toml in snake_case_path
         );
         assert_eq!(strip_inline(&format!("[](neha:file/{id})")), "");
         assert_eq!(strip_inline(&format!("Open {id}.")), "Open .");
+
+        let uri = format!("neha:thread/{id}");
+        let plain = strip_inline(&format!("See {uri} now."));
+        assert_eq!(plain, "See  now.");
+        assert!(!plain.contains("neha:"), "{plain}");
+        assert!(!plain.contains(id), "{plain}");
+        assert_eq!(
+            speech_markdown(&format!("```\n{uri}\n```\nSee {uri} now.")),
+            "See  now.",
+            "a fenced block still hides its content and prose strips the URI"
+        );
     }
 
     #[test]
