@@ -1,104 +1,230 @@
 @layer pages {
-  /* Recent runs is a hairline list in the Activity tab, never a card in the
-   panel. Its rows keep the standard details-row geometry and touch floor. */
+  /* The Activity page reads as one quiet column: two small static facts above,
+     the work history as the visual lead, and Usage below it. */
+
+  /* The page body keeps no top padding on this page, so a sticky section head
+     pins flush under the page head; the Activity column owns the top inset. */
+  .bot-panel[data-bot-section="activity"] .page__body {
+    padding-top: 0;
+  }
+
+  .bot-settings--detail[data-bot-page="activity"] {
+    padding-top: 0;
+  }
+
+  .bot-activity:not([hidden]) {
+    display: grid;
+    gap: var(--gap-section);
+    min-width: 0;
+    padding-top: var(--sp-6);
+  }
+
+  .bot-settings--detail[data-bot-page="activity"] .bot-section {
+    display: block;
+    min-width: 0;
+  }
+
+  .bot-settings--detail[data-bot-page="activity"] .bot-section__title {
+    display: flex;
+    align-items: center;
+    min-height: var(--sp-7);
+    color: var(--ink-2);
+    font-size: var(--text-lg);
+    line-height: var(--lh-base);
+  }
+
+  .bot-settings--detail[data-bot-page="activity"] .bot-recent-runs .bot-section__title {
+    color: var(--ink);
+    font-size: var(--text-title);
+  }
+
+  .bot-settings--detail[data-bot-page="activity"]
+    :is(.bot-recent-runs, .bot-usage)
+    > .bot-section__title {
+    position: sticky;
+    top: 0;
+    z-index: var(--z-sticky);
+    background: var(--sidebar);
+  }
+
+  @media (max-width: 900px) {
+    .bot-activity:not([hidden]) {
+      padding-top: var(--sp-4);
+    }
+  }
+
+  /* Current work: compact key/value rows, a disclosure for the plan, and the
+     current Run's tool disclosure at the end of the same section. */
 
   .bot-activity__concurrency {
     font-variant-numeric: tabular-nums;
   }
 
-  .bot-recent-runs__row {
-    width: 100%;
-    min-height: var(--h-ctl-md);
-    text-align: left;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft);
+  .bot-activity__current > .detail-row {
+    border-top: 1px solid var(--line);
   }
 
-  .bot-recent-runs__row:hover {
+  .bot-activity__current > :first-child {
+    border-top: 0;
+  }
+
+  .bot-activity__fact {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--gap-item);
+    padding: 0;
+    min-height: calc(var(--sp-7) + var(--sp-1));
+  }
+
+  .bot-activity__fact .detail-row__label {
+    color: var(--ink-3);
+    font-weight: 400;
+  }
+
+  .bot-activity__fact .detail-row__value {
+    justify-self: end;
+    color: var(--ink-2);
+    text-align: end;
+  }
+
+  .bot-activity .bot-activity__active-row {
+    min-height: max(var(--h-ctl-lg), calc(var(--sp-8) + var(--sp-1)));
+  }
+
+  .bot-activity__tools,
+  .bot-activity__plan {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--gap-item);
+    width: 100%;
+    min-height: max(var(--h-ctl-lg), calc(var(--sp-8) + var(--sp-1)));
+    padding: 0;
+    border: 0;
+    border-top: 1px solid var(--line);
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--text-md);
+    font-weight: 500;
+    text-align: start;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .bot-activity__tools:hover,
+  .bot-activity__plan:hover {
     background: var(--ink-hover-soft);
   }
 
-  .bot-recent-runs__dot {
+  .bot-activity__row-label {
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .bot-activity__row-value {
+    display: inline-flex;
+    align-items: center;
+    justify-self: end;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    max-width: 100%;
+    color: var(--ink-2);
+    text-align: end;
+  }
+
+  .bot-activity__tool-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bot-activity__chev {
+    color: var(--ink-4);
+  }
+
+  .bot-activity__mark {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: var(--sp-4);
+    height: var(--sp-4);
+    color: var(--ink-4);
+  }
+
+  .bot-activity__mark--succeeded,
+  .bot-activity__mark--running {
+    color: var(--success);
+  }
+
+  .bot-activity__mark--failed {
+    color: var(--danger);
+  }
+
+  .bot-activity__dot {
     display: inline-block;
-    width: 7px;
-    height: 7px;
-    margin-right: 8px;
+    width: var(--sp-2);
+    height: var(--sp-2);
     border-radius: 50%;
     background: currentColor;
   }
 
-  .bot-recent-runs__error {
-    display: flex;
-    flex-wrap: wrap;
+  .bot-activity__dot--pulse {
+    animation: bot-activity-breathe var(--dur-pulse) var(--ease-soft) infinite;
+  }
+
+  @keyframes bot-activity-breathe {
+    50% {
+      transform: scale(0.8);
+    }
+  }
+
+  .bot-activity__steps {
+    display: grid;
+    padding-block: var(--sp-2);
+  }
+
+  .bot-activity__step {
+    display: grid;
+    grid-template-columns: var(--sp-4) minmax(0, 1fr) auto;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
-    color: var(--danger);
-    font-size: var(--text-sm);
+    gap: var(--gap-cluster);
+    min-height: var(--sp-7);
+    padding: 0;
+    color: var(--ink-2);
+    font-size: var(--text-md);
   }
 
-  .bot-recent-runs__retry,
-  .bot-recent-runs__more {
-    min-height: var(--h-ctl-md);
+  .bot-activity__step-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
-  .bot-recent-runs__more {
-    justify-self: start;
-  }
-
-  .bot-recent-runs__status {
-    margin-left: var(--sp-2);
+  .bot-activity__step-index {
     color: var(--ink-4);
     font-size: var(--text-sm);
+    white-space: nowrap;
   }
 
-  .bot-recent-runs__status--failed {
-    color: var(--danger);
-  }
-
-  .bot-recent-runs__chev {
-    margin-left: auto;
-    color: var(--ink-4);
-    font-size: var(--text-lg);
-  }
-
-  /* What a Run is doing now, and why it stopped. */
-
-  .bot-status {
-    font-weight: 500;
-  }
-
-  .bot-status--working {
-    color: var(--accent-2);
-  }
-
-  .bot-status--waiting {
-    color: var(--attention);
-  }
-
-  .bot-status--failed {
-    color: var(--danger);
-  }
-
-  .bot-status--idle {
-    color: var(--ink-4);
-  }
-
-  /* A Run's plan: one line per entry, its mark, its title and its state. */
+  /* A Run's plan: one 32px line per entry, its mark, its title and its state. */
 
   .bot-plan {
     display: grid;
-    list-style: none;
+    margin: 0;
     padding: 0;
+    list-style: none;
   }
 
   .bot-plan__entry {
     display: grid;
-    grid-template-columns: 16px minmax(0, 1fr) auto;
-    gap: var(--sp-3);
-    align-items: baseline;
-    padding: 9px 0;
+    grid-template-columns: var(--sp-4) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-height: var(--sp-7);
+    padding: 0;
   }
 
   .bot-plan__entry + .bot-plan__entry {
@@ -108,8 +234,8 @@
   .bot-plan__mark {
     display: grid;
     place-items: center;
-    width: 16px;
-    height: 16px;
+    width: var(--sp-4);
+    height: var(--sp-4);
     color: var(--accent-2);
   }
 
@@ -140,5 +266,227 @@
   .bot-plan__state {
     color: var(--ink-4);
     font-size: var(--text-sm);
+  }
+
+  /* What a Run is doing now, and why it stopped. */
+
+  .bot-status {
+    font-weight: 500;
+  }
+
+  .bot-status--working {
+    color: var(--accent-2);
+  }
+
+  .bot-status--waiting {
+    color: var(--attention);
+  }
+
+  .bot-status--failed {
+    color: var(--danger);
+  }
+
+  .bot-status--idle {
+    color: var(--ink-4);
+  }
+
+  /* Recent work: 64px rows with the result at the start, the work title and
+     its place/time/duration beside it, and a chevron at the far end. */
+
+  .bot-activity .bot-recent-runs__row {
+    display: grid;
+    grid-template-columns: var(--sp-4) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--gap-cluster);
+    width: 100%;
+    min-height: max(calc(2 * var(--sp-7)), var(--h-ctl-lg));
+    padding: var(--sp-2) 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .bot-activity .bot-recent-runs__row + .bot-recent-runs__row {
+    border-top: 1px solid var(--line);
+  }
+
+  .bot-activity .bot-recent-runs__row:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .bot-activity .bot-recent-runs__result {
+    display: grid;
+    place-items: center;
+    align-self: start;
+    width: var(--sp-4);
+    margin-top: var(--sp-1);
+    color: var(--ink-4);
+  }
+
+  .bot-activity .bot-recent-runs__result--completed {
+    color: var(--success);
+  }
+
+  .bot-activity .bot-recent-runs__result--failed {
+    color: var(--danger);
+  }
+
+  .bot-activity .bot-recent-runs__result--stopped,
+  .bot-activity .bot-recent-runs__result--canceled {
+    color: var(--ink-4);
+  }
+
+  .bot-activity .bot-recent-runs__text {
+    display: grid;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .bot-activity .bot-recent-runs__title {
+    overflow: hidden;
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: var(--lh-base);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bot-activity .bot-recent-runs__meta {
+    display: flex;
+    align-items: baseline;
+    gap: var(--gap-detail);
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: var(--lh-snug);
+    white-space: nowrap;
+  }
+
+  .bot-activity .bot-recent-runs__meta > * {
+    flex: none;
+  }
+
+  .bot-activity .bot-recent-runs__meta .bot-recent-runs__place {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .bot-activity .bot-recent-runs__meta time {
+    font-family: inherit;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bot-activity .bot-recent-runs__duration {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bot-activity .bot-recent-runs__chev {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .bot-activity .bot-recent-runs__error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    color: var(--danger);
+    font-size: var(--text-sm);
+  }
+
+  .bot-activity .bot-recent-runs__retry,
+  .bot-activity .bot-recent-runs__more {
+    min-height: max(var(--h-ctl-lg), calc(var(--sp-8) + var(--sp-1)));
+  }
+
+  .bot-activity .bot-recent-runs__retry {
+    min-width: max(var(--h-ctl-lg), calc(var(--sp-8) + var(--sp-1)));
+    padding-inline: var(--sp-2);
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .bot-activity .bot-recent-runs__more {
+    width: 100%;
+    justify-content: flex-start;
+    margin-top: var(--sp-4);
+    padding-inline: var(--sp-6) 0;
+    gap: var(--gap-detail);
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+
+  /* Usage: one unit in the sticky section head, the coverage on its right, and
+     three groups that each disclose five counters on demand. */
+
+  .bot-usage {
+    font-variant-numeric: tabular-nums;
+    overflow-anchor: none;
+  }
+
+  .bot-usage > .bot-section__title {
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0 var(--sp-2);
+  }
+
+  .bot-usage__caption {
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .bot-usage__unit,
+  .bot-usage__coverage {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 400;
+  }
+
+  .bot-usage__coverage {
+    margin-inline-start: auto;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  @media (forced-colors: active) {
+    .bot-activity .bot-activity__active-row,
+    .bot-activity__tools,
+    .bot-activity__plan,
+    .bot-activity .bot-recent-runs__row,
+    .bot-activity .bot-recent-runs__retry,
+    .bot-activity .bot-recent-runs__more {
+      outline: 1px solid ButtonText;
+      outline-offset: -1px;
+    }
+
+    .bot-activity .bot-activity__active-row:focus-visible,
+    .bot-activity__tools:focus-visible,
+    .bot-activity__plan:focus-visible,
+    .bot-activity .bot-recent-runs__row:focus-visible,
+    .bot-activity .bot-recent-runs__retry:focus-visible,
+    .bot-activity .bot-recent-runs__more:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+
+    .bot-activity__dot {
+      background: CanvasText;
+    }
+
+    .bot-activity .bot-recent-runs__row + .bot-recent-runs__row {
+      border-top-color: CanvasText;
+    }
   }
 }

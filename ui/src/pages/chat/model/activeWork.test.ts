@@ -10,6 +10,8 @@ import {
   countParts,
   countsLabel,
   createActiveWorkController,
+  historyDuration,
+  historyTimeLabel,
   isAggregate,
   isAggregateAt,
   isSoloAt,
@@ -309,5 +311,47 @@ describe("createActiveWorkController", () => {
     flush();
     expect(controller.data()).toBeNull();
     dispose();
+  });
+});
+
+describe("activity history formatting", () => {
+  it("formats durations with nonzero seconds kept and missing values empty", () => {
+    setLocale("en-US");
+    expect(historyDuration(16_000)).toBe("16s");
+    expect(historyDuration(137_000)).toBe("2m 17s");
+    expect(historyDuration(3_381_000)).toBe("56m 21s");
+    expect(historyDuration(3_900_000)).toBe("1h 5m");
+    expect(historyDuration(120_000)).toBe("2m");
+    expect(historyDuration(3_600_000)).toBe("1h");
+    expect(historyDuration(undefined)).toBe("");
+    expect(historyDuration(Number.NaN)).toBe("");
+  });
+
+  it("names calendar days relative to today in the viewer's zone", () => {
+    const now = new Date("2026-12-31T03:04:00.000Z");
+    const tz = "Asia/Shanghai";
+    expect(historyTimeLabel("2026-12-31T02:04:00+08:00", now, tz, "en-US")).toBe("02:04");
+    expect(historyTimeLabel("2026-12-30T23:37:00+08:00", now, tz, "en-US")).toBe("Yesterday 23:37");
+    expect(historyTimeLabel("2026-12-29T09:12:00+08:00", now, tz, "en-US")).toBe("Dec 29 09:12");
+    expect(historyTimeLabel("2025-12-30T09:12:00+08:00", now, tz, "en-US")).toBe(
+      "Dec 30, 2025 09:12",
+    );
+    expect(historyTimeLabel("2026-12-30T23:37:00+08:00", now, tz, "zh-CN")).toBe("昨天 23:37");
+    expect(historyTimeLabel("2026-12-29T09:12:00+08:00", now, tz, "zh-CN")).toBe(
+      "12 月 29 日 09:12",
+    );
+    expect(historyTimeLabel("2025-12-30T09:12:00+08:00", now, tz, "zh-CN")).toBe(
+      "2025 年 12 月 30 日 09:12",
+    );
+    expect(historyTimeLabel(undefined, now, tz, "en-US")).toBe("");
+    expect(historyTimeLabel("not a time", now, tz, "en-US")).toBe("");
+  });
+
+  it("falls back to the reader's clock for an unknown time zone", () => {
+    const now = new Date("2026-12-31T03:04:00.000Z");
+    const localZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    expect(historyTimeLabel("2026-12-29T09:12:00+08:00", now, "Not/AZone", "en-US")).toBe(
+      historyTimeLabel("2026-12-29T09:12:00+08:00", now, localZone, "en-US"),
+    );
   });
 });

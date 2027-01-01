@@ -10,6 +10,8 @@ export interface DisclosureProps {
   title?: string;
   /** Rich trigger content; takes precedence over `title`. */
   summary?: JSX.Element;
+  /** Accessible name for the trigger when the rich summary is not self-describing. */
+  summaryLabel?: string;
   /** Extra class for the trigger `<summary>`, for caller-owned row styling. */
   summaryClass?: string;
   /** Id of the region the trigger controls when the caller renders that region outside the fold. */
@@ -66,6 +68,7 @@ export default function Disclosure(props: DisclosureProps) {
       {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: <summary> conveys the expanded state of its <details>. */}
       <summary
         class={["disclosure__trigger", props.summaryClass ?? ""].filter(Boolean).join(" ")}
+        aria-label={props.summaryLabel}
         aria-expanded={isOpen() ? "true" : "false"}
         aria-controls={props.controls ?? contentId()}
         onClick={(event) => {
