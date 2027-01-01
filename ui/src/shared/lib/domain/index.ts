@@ -158,13 +158,24 @@ export {
 } from "./tasks";
 export {
   attentionEntryConversation,
+  type ConversationWaitingAction,
+  type ConversationWaitingSummary,
   compareWaitingEntries,
+  conversationWaitingForMe,
   type GroupWaiting,
   groupWaitingForMe,
+  SUMMON_KIND_KEYS,
+  type SummonKindValue,
+  summonActionLabel,
+  summonKindKey,
+  summonKindLabel,
   WAITING_KIND_KEYS,
   WAITING_ORDER,
   type WaitingKind,
+  waitingKindActionKey,
+  waitingKindActionLabel,
   waitingPriority,
+  waitingSummaryLabel,
 } from "./waiting";
 export {
   classifyWidgetLink,

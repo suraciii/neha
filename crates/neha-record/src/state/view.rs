@@ -761,6 +761,13 @@ pub struct ComputerView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub max_background_processes_pinned: Option<bool>,
+    /// Whether this Desktop installs updates automatically when idle.
+    ///
+    /// The record never holds this: commands overlay what the live channel
+    /// reported. Only the owner sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub desktop_auto_install: Option<bool>,
     /// The latest stage of the update this Local Computer is applying or
     /// last applied, when its owner may see it.
     ///

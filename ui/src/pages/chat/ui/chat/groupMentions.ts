@@ -4,6 +4,10 @@
 // reading as a mention.
 const BEFORE = /[\s([{,，。：:;；!?！？]/;
 const AFTER = /[\s)\]},，。：:;；!?！？]/;
+// A verified human display name may sit directly against Chinese text or
+// full-width punctuation; the wire already confirmed the mention id.
+const USER_BEFORE = /[\s([{,，。：:;；!?！？（）【】《》、\p{Script=Han}]/u;
+const USER_AFTER = /[\s)\]},，。：:;；!?！？（）【】《》、\p{Script=Han}]/u;
 
 export function isMentionBoundaryBefore(text: string, index: number): boolean {
   return index === 0 || BEFORE.test(text[index - 1] ?? "");
@@ -11,6 +15,14 @@ export function isMentionBoundaryBefore(text: string, index: number): boolean {
 
 export function isMentionBoundaryAfter(text: string, index: number): boolean {
   return index === text.length || AFTER.test(text[index] ?? "");
+}
+
+export function isUserMentionBoundaryBefore(text: string, index: number): boolean {
+  return index === 0 || USER_BEFORE.test(text[index - 1] ?? "");
+}
+
+export function isUserMentionBoundaryAfter(text: string, index: number): boolean {
+  return index === text.length || USER_AFTER.test(text[index] ?? "");
 }
 
 // Whether a draft addresses a member or all Bots by name. Composer notices

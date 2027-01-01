@@ -14,8 +14,10 @@ import type {
   Message,
   QuestionView,
   RunActivity,
+  SummonAttentionItem,
   TaskView,
   ThreadSummary,
+  User,
   VaultRequest,
 } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
@@ -165,6 +167,10 @@ function threadView(
     activities?: RunActivity[];
     groupApprovals?: ChatFlatProps["groupApprovals"];
     attentionEntries?: ChatFlatProps["attentionEntries"];
+    attentionSummons?: ChatFlatProps["attentionSummons"];
+    handledSummons?: ChatFlatProps["handledSummons"];
+    onSummonDismissed?: ChatFlatProps["onSummonDismissed"];
+    onRefreshAttention?: ChatFlatProps["onRefreshAttention"];
     background?: NonNullable<ThreadSummary["background"]>;
     credentials?: VaultRequest[];
     processes?: CommandResultMap["background_process_list"]["sessions"];
@@ -197,6 +203,7 @@ function threadView(
     onRefreshThreads?: () => Promise<ThreadSummary[] | null>;
     threadCache?: ThreadCache;
     bots?: Bot[];
+    users?: User[];
     onEditTask?: (task: TaskView, options?: { thenSetReady?: boolean }) => void;
     onTaskChanged?: () => void;
     connectionUncertain?: boolean;
@@ -302,7 +309,7 @@ function threadView(
     conversationId: "g1:t1",
     conversationLoaded: true,
     account: viewer,
-    users: [],
+    users: options.users ?? [],
     commands,
     pageEvents: 0,
     bot: null,
@@ -312,6 +319,10 @@ function threadView(
     groupApprovals: options.groupApprovals ?? [],
     activities: options.activities ?? [],
     attentionEntries: options.attentionEntries ?? [],
+    attentionSummons: options.attentionSummons ?? [],
+    handledSummons: options.handledSummons,
+    onSummonDismissed: options.onSummonDismissed,
+    onRefreshAttention: options.onRefreshAttention,
     computer: null,
     localComputerId: null,
     messages: options.parentMessages ?? [],
@@ -626,10 +637,10 @@ describe("ThreadView work row and approvals", () => {
     });
 
     // The Thread's Card asks the User for a value while off-screen, so its
-    // header carries the same warm jump capsule.
+    // header carries the frameless remaining-count jump link.
     await waitFor(() => expect(view.container.querySelector(".credential")).toBeTruthy());
-    const jump = view.getByRole("button", { name: "Credential needed" });
-    expect(jump.textContent).toContain("Credential needed");
+    const jump = view.getByRole("button", { name: "1 more pending" });
+    expect(jump.textContent).toContain("1 more pending");
     expect(view.container.textContent).not.toContain("Waiting");
   });
 });
@@ -1545,6 +1556,129 @@ describe("ThreadView message bubble menu", () => {
     );
     const promote = view.command.mock.calls.find(([name]) => name === "task_promote");
     expect(promote?.[1]).not.toHaveProperty("title");
+  });
+});
+
+describe("ThreadView soft summon waits", () => {
+  const botReply: Message = {
+    ...root,
+    id: "r1",
+    thread_id: "t1",
+    author: { kind: "bot", id: "b1" },
+    text: "Pick one",
+    seq: "r1",
+    at: "2026-01-01T09:05:00.000Z",
+  };
+  const summon: SummonAttentionItem = {
+    summon: "s1",
+    message: "r1",
+    conversation: "g1",
+    conversation_kind: "group",
+    thread: "t1",
+    bot: "b1",
+    run: "r1",
+    kind: "decision",
+    reason: "Pick a rollout",
+    users: [],
+    tasks: [],
+    waiting_on: "u1",
+    created_at: "2026-01-01T09:05:00.000Z",
+    seq: "2",
+  };
+
+  it("counts a soft summon in the Thread wait jump and focuses its message", async () => {
+    const view = threadView({
+      messages: [root, botReply],
+      attentionSummons: [summon],
+    });
+    const article = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('[data-wait-card="summon:s1"]');
+      if (!found) throw new Error("no summon message");
+      return found;
+    });
+    expect(article.querySelector("[data-summon-head]")).toBeTruthy();
+    expect(article.textContent).toContain("@you · Decision");
+    const jump = await waitFor(() => view.getByRole("button", { name: "1 more pending" }));
+    flush(() => fireEvent.click(jump));
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-wait-card")).toBe("summon:s1"),
+    );
+  });
+
+  it("keeps an active root summon out of the phone source collapse and ignores handled summons", async () => {
+    const botRoot: Message = {
+      ...root,
+      author: { kind: "bot", id: "b1" },
+      text: "Pick one",
+    };
+    const rootSummon: SummonAttentionItem = {
+      ...summon,
+      summon: "s-root",
+      message: "t1",
+      thread: "t1",
+    };
+    const mobileView = threadView({
+      mobile: true,
+      messages: [botRoot],
+      attentionSummons: [rootSummon],
+    });
+    const rootArticle = await waitFor(() => {
+      const found = mobileView.container.querySelector<HTMLElement>('article[data-message="t1"]');
+      if (!found) throw new Error("no root article");
+      return found;
+    });
+    expect(rootArticle.querySelector("[data-summon-head]")).toBeTruthy();
+    cleanup();
+
+    const handledView = threadView({
+      messages: [root, botReply],
+      attentionSummons: [summon],
+      handledSummons: { r1: true },
+    });
+    await waitFor(() =>
+      expect(handledView.container.querySelector('article[data-message="r1"]')).toBeTruthy(),
+    );
+    expect(handledView.container.querySelector("[data-wait-card]")).toBeNull();
+    expect(handledView.container.querySelector("[data-summon-head]")).toBeNull();
+    expect(handledView.queryByRole("button", { name: "1 more pending" })).toBeNull();
+  });
+
+  it("shows the phone WaitJump bar above the composer and focuses the summon message", async () => {
+    const view = threadView({
+      mobile: true,
+      messages: [root, botReply],
+      attentionSummons: [summon],
+    });
+    const jump = await waitFor(() => view.getByRole("button", { name: "1 more pending" }));
+    expect(jump.closest("[data-offscreen-wait]")).toBeTruthy();
+    flush(() => fireEvent.click(jump));
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-wait-card")).toBe("summon:s1"),
+    );
+  });
+
+  it("renders a verified human mention chip in a Thread reply", async () => {
+    const mentionReply: Message = {
+      ...root,
+      id: "r-mention",
+      thread_id: "t1",
+      author: { kind: "user", id: "u2" },
+      text: "请@Ada看一下",
+      mentions: ["u1"],
+      seq: "r-mention",
+      at: "2026-01-01T09:06:00.000Z",
+    };
+    const view = threadView({
+      messages: [root, mentionReply],
+      users: [{ id: "u2", display_name: "Lin" } as User],
+    });
+    const article = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('article[data-message="r-mention"]');
+      if (!found) throw new Error("no reply article");
+      return found;
+    });
+    const chip = article.querySelector('[data-mention-kind="user"]');
+    expect(chip?.textContent).toBe("@Ada");
   });
 });
 

@@ -464,9 +464,7 @@ describe("App with a Chat the Space already knows", () => {
     const view = await openChat();
 
     // The page follows the Run the Space named, and waits on its approval.
-    await waitFor(() =>
-      expect(view.getByRole("button", { name: "2 waiting for you" })).toBeTruthy(),
-    );
+    await waitFor(() => expect(view.getByRole("button", { name: "2 pending" })).toBeTruthy());
     space.resume([]);
     await waitFor(() => expect(space.runShows).toEqual(["r1", "r1"]));
 

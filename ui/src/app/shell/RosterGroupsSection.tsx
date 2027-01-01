@@ -6,7 +6,7 @@ import type { Accessor } from "solid-js";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { AttentionEntry, NotificationScope } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import type { GroupWaiting } from "@/shared/lib/domain";
+import { conversationWaitingForMe, type GroupWaiting } from "@/shared/lib/domain";
 import IconButton from "@/shared/ui/IconButton";
 import type { PopoverPoint } from "@/shared/ui/Popover";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -91,6 +91,13 @@ export default function RosterGroupsSection(props: RosterGroupsSectionProps) {
         <For each={visibleGroups()}>
           {(group) => {
             const waiting = () => props.rows.groupWaitingByConversation().get(group.id) ?? null;
+            const waitingSummary = () =>
+              conversationWaitingForMe(
+                group.id,
+                props.data.attention(),
+                props.data.attentionSummons?.() ?? [],
+                props.data.attentionTaskRequests?.() ?? [],
+              );
             const entry = () =>
               waiting()?.targetEntry ?? props.rows.attentionByConversation().get(group.id);
             const press = props.rows.rowPressHandlers(
@@ -119,9 +126,13 @@ export default function RosterGroupsSection(props: RosterGroupsSectionProps) {
                   preview={props.data.previews()[group.id]}
                   relevantPreview={props.data.relevantPreviews()?.[group.id]}
                   hasMention={props.data.mentionUnread()?.[group.id] === true}
-                  muted={props.chrome.notifications.muted(scope())}
+                  muted={
+                    props.chrome.notifications.muted({ kind: "space" }) ||
+                    props.chrome.notifications.muted(scope())
+                  }
                   unread={props.data.unread()[group.id] === true}
                   waiting={waiting()}
+                  waitingSummary={waitingSummary()}
                   onOpen={() => props.actions.onGroup?.(group, entry())}
                   triggers={press.handlers}
                   mobile={props.chrome.mobile()}

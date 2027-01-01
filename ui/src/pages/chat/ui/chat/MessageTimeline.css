@@ -2353,6 +2353,109 @@
   }
 }
 
+@layer pages {
+  /* A soft summon keeps the same neutral paper bubble as every other Bot
+     message: only the 3px leading bar, one short header and the weak dismiss
+     action carry the summon. A dismissed Message leaves one quiet check under
+     its text; replying restores the plain bubble. */
+  .chat__bubble.chat__bubble--bot.chat__bubble--summon,
+  .chat--single .chat__bubble--bot.chat__bubble--summon,
+  .chat__stream--group .chat__bubble.chat__bubble--summon {
+    position: relative;
+    padding-top: 0;
+    background: var(--sidebar);
+    color: var(--ink);
+  }
+
+  .chat__summon-bar {
+    position: absolute;
+    inset-block: var(--sp-3);
+    inset-inline-start: 0;
+    width: 3px;
+    border-radius: var(--r-sm);
+    background: var(--warning-bar);
+    pointer-events: none;
+  }
+
+  .chat__summon-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    min-height: var(--h-composer);
+  }
+
+  .chat__summon-label {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--warning);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    line-height: var(--lh-base);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat__summon-dismiss {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--h-composer);
+    height: var(--h-composer);
+    padding: 0 var(--sp-1);
+    border: 0;
+    background: transparent;
+    color: var(--ink-3);
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: var(--lh-base);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color var(--dur-fast) var(--ease-soft);
+  }
+
+  .chat__summon-dismiss:hover:not(:disabled),
+  .chat__summon-dismiss:focus-visible {
+    color: var(--ink);
+  }
+
+  .chat__summon-dismiss:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+
+  .chat__summon-dismiss:disabled {
+    cursor: default;
+    color: var(--ink-4);
+  }
+
+  .chat__summon-error {
+    margin: 0 0 var(--sp-1);
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+    overflow-wrap: anywhere;
+  }
+
+  .chat__summon-handled {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-1);
+    margin-top: var(--sp-1);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+  }
+
+  .chat__summon-handled .icon {
+    width: var(--sp-4);
+    height: var(--sp-4);
+  }
+}
+
 @layer primitives {
   /* The empty Chat shows the Bot's d20 at 40px (48px on a phone), so a Group's
      empty state matches it instead of stacking thumbnails. */
@@ -3633,6 +3736,11 @@
   }
 
   @media (forced-colors: active) {
+    .chat__summon-bar {
+      background: Highlight;
+      forced-color-adjust: none;
+    }
+
     .chat__stream:focus-visible {
       outline: 2px solid Highlight;
     }

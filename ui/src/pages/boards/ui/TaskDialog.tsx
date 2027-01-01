@@ -107,6 +107,15 @@ export default function TaskDialog(props: TaskDialogProps) {
   const menuId = createUniqueId();
 
   const [trail, setTrail] = createSignal<TrailEntry[]>([{ target: props.target, scroll: 0 }]);
+  const [rootFocusMessage, setRootFocusMessage] = createSignal<string | null>(
+    props.focusMessage ?? null,
+  );
+  createEffect(
+    () => props.focusMessage ?? null,
+    (message) => {
+      setRootFocusMessage(message);
+    },
+  );
   const [tasks, setTasks] = createSignal<TaskView[]>([]);
   const [titles, setTitles] = createSignal<Record<string, string>>({});
   const [archivedTitles, setArchivedTitles] = createSignal<Record<string, string>>({});
@@ -630,6 +639,7 @@ export default function TaskDialog(props: TaskDialogProps) {
       if (key === lastRootKey) return;
       lastRootKey = key;
       pendingRestore = null;
+      setRootFocusMessage(props.focusMessage ?? null);
       taskGeneration += 1;
       tasksGeneration += 1;
       titlesGeneration += 1;
@@ -870,6 +880,7 @@ export default function TaskDialog(props: TaskDialogProps) {
   function openRelated(related: TaskView) {
     const source = currentTarget();
     if (related.task === source.task || related.group !== source.container) return;
+    setRootFocusMessage(null);
     const leavingKey = taskTargetKey(source);
     const scroll = scrollEl?.scrollTop ?? 0;
     pendingRestore = null;
@@ -2108,6 +2119,10 @@ export default function TaskDialog(props: TaskDialogProps) {
                     readBaselineSeq={props.readBaselineSeq}
                     unreadThreads={props.unreadThreads?.[target.container]}
                     onMarkThreadRead={props.onMarkThreadRead}
+                    focusMessage={trail().length === 1 ? rootFocusMessage() : null}
+                    onFocusMessageConsumed={(message) => {
+                      if (rootFocusMessage() === message) setRootFocusMessage(null);
+                    }}
                   />
                 )}
               </Show>

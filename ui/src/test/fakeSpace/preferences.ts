@@ -259,9 +259,7 @@ export function preferencesCommand(ctx: FakeContext, name: string, args: unknown
       // The Space derives one L1 list from live state; the fake answers the
       // waiting items its fixtures hold using the same authority rules.
       const items = fakeAttentionItems(account.id);
-      const waiting =
-        space.waitingRequestsOverride ??
-        items.length + space.attentionSummons.length + space.attentionTaskRequests.length;
+      const waiting = space.waitingRequestsOverride ?? fakeWaitingCount();
       return {
         items,
         recent_outcomes: space.recentOutcomes,
@@ -269,14 +267,12 @@ export function preferencesCommand(ctx: FakeContext, name: string, args: unknown
         computer_updates: space.computerUpdateNotices,
         summons: space.attentionSummons,
         task_requests: space.attentionTaskRequests,
-        waiting_requests: waiting,
+        ...(waiting > 0 ? { waiting_requests: waiting } : {}),
       } satisfies CommandResultMap["attention_list"];
     }
     case "digest_snapshot": {
       space.digestCalls += 1;
-      const waiting =
-        space.waitingRequestsOverride ??
-        fakeWaitingCount() + space.attentionSummons.length + space.attentionTaskRequests.length;
+      const waiting = space.waitingRequestsOverride ?? fakeWaitingCount({ includeMuted: true });
       const unread = space.recentOutcomes.length;
       const backlog = waiting + unread;
       const base: DigestSnapshotResult = {

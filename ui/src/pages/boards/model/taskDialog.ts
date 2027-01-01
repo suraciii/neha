@@ -26,6 +26,7 @@ export interface TaskDialogProps {
   // stale snapshot over it.
   initialTask?: TaskView | null;
   initialTitle?: string | null;
+  focusMessage?: string | null;
   account: Account;
   boards: BoardView[];
   groups: Group[];

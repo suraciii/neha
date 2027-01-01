@@ -1,4 +1,12 @@
-import type { Account, AttentionEntry, BoardTaskOutcome, BoardView, Group } from "@/shared/api";
+import type {
+  Account,
+  AttentionEntry,
+  BoardTaskOutcome,
+  BoardView,
+  Group,
+  SummonAttentionItem,
+  TaskRequestAttentionItem,
+} from "@/shared/api";
 import { compareSeq } from "@/shared/lib/primitives";
 import { canPostBoard, canReadBoard } from "./boards";
 import { canPostGroup } from "./groupAuthority";
@@ -11,6 +19,10 @@ import { canPostGroup } from "./groupAuthority";
 export interface AttentionGroupsInput {
   // The authoritative, audience-filtered waiting requests, in their order.
   entries: readonly AttentionEntry[];
+  // Soft summons that wait for the signed-in User, in their order.
+  summons?: readonly SummonAttentionItem[];
+  // Blocked or failed Task requests that wait for the signed-in User.
+  taskRequests?: readonly TaskRequestAttentionItem[];
   // The recent unread terminal Task outcomes the Space named for this User.
   outcomes: readonly BoardTaskOutcome[];
   // Active and archived Boards the reader can see, so archiving or a lost
@@ -32,6 +44,10 @@ export interface AttentionGroupCounts {
 export interface AttentionGroups {
   // Waiting requests are kept exactly as the Space ordered and filtered them.
   readonly waiting: readonly AttentionEntry[];
+  // Soft summons (`ping_user` / blocked-only) waiting on the User.
+  readonly summons: readonly SummonAttentionItem[];
+  // Blocked or failed Tasks waiting on the User.
+  readonly taskRequests: readonly TaskRequestAttentionItem[];
   // Failed Tasks this User may reopen from the current container authority.
   readonly retryable: readonly BoardTaskOutcome[];
   // Failed Tasks that are still readable but cannot be retried here: a lost
@@ -54,6 +70,8 @@ export interface OutcomeDeliverable {
 
 export const EMPTY_ATTENTION_GROUPS: AttentionGroups = {
   waiting: [],
+  summons: [],
+  taskRequests: [],
   retryable: [],
   progress: [],
   done: [],
@@ -98,6 +116,8 @@ function snapshotOutcome(outcome: BoardTaskOutcome): BoardTaskOutcome {
 
 export function projectAttentionGroups(input: AttentionGroupsInput): AttentionGroups {
   const { account, boards, groups, entries } = input;
+  const summons = input.summons ?? [];
+  const taskRequests = input.taskRequests ?? [];
   const retryable: BoardTaskOutcome[] = [];
   const progress: BoardTaskOutcome[] = [];
   const done: BoardTaskOutcome[] = [];
@@ -134,11 +154,13 @@ export function projectAttentionGroups(input: AttentionGroupsInput): AttentionGr
 
   return {
     waiting: [...entries],
+    summons: [...summons],
+    taskRequests: [...taskRequests],
     retryable,
     progress,
     done,
     counts: {
-      waiting: entries.length,
+      waiting: entries.length + summons.length + taskRequests.length,
       retryable: retryable.length,
       progress: progress.length,
       done: done.length,

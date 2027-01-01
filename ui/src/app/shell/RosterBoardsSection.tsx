@@ -1,6 +1,7 @@
 import { For, onCleanup, Show } from "solid-js";
 import type { BoardView } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { type ConversationWaitingSummary, waitingSummaryLabel } from "@/shared/lib/domain";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import type { PopoverPoint } from "@/shared/ui/Popover";
@@ -8,16 +9,18 @@ import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { createRowPressScope } from "./rowPress";
 
 // The Board list in the roster. It owns only the active/archived filter; the
-// Board data, row menu, and open callback stay with the roster. Waiting
-// requests live in the Space-wide sheet, so a Board row never repeats them.
-// Each row offers the shared row menu through right-click, the platform menu
-// key, a touch long press, and the quiet `…` action.
+// Board data, row menu, and open callback stay with the roster. A Board row
+// carries the same unified waiting summary as a Group row, and the Space-wide
+// sheet holds every request. Each row offers the shared row menu through
+// right-click, the platform menu key, a touch long press, and the quiet `…`
+// action.
 export default function RosterBoardsSection(props: {
   boards?: BoardView[];
   archivedBoards?: BoardView[];
   boardSummaries?: Record<string, { working: boolean; openCount: number }>;
   unread?: Record<string, boolean>;
   waiting?: Record<string, boolean>;
+  waitingSummary?: Record<string, ConversationWaitingSummary>;
   muted?: (board: BoardView) => boolean;
   activeBoardId?: string | null;
   onBoard?: (board: BoardView) => void;
@@ -75,10 +78,20 @@ export default function RosterBoardsSection(props: {
           {(board) => {
             const active = () =>
               Boolean(props.activeBoardId) && props.activeBoardId === board.board;
-            const isWaiting = () => props.waiting?.[board.board] === true;
+            const summary = () => props.waitingSummary?.[board.board] ?? null;
+            const isWaiting = () => summary() !== null || props.waiting?.[board.board] === true;
             const isUnread = () => props.unread?.[board.board] === true;
             const isMuted = () => props.muted?.(board) === true;
-            const dotKind = () => (isWaiting() ? "waiting" : isUnread() ? "unread" : null);
+            const dotKind = () =>
+              isMuted()
+                ? null
+                : summary()?.tone === "bad"
+                  ? "danger"
+                  : isWaiting()
+                    ? "waiting"
+                    : isUnread()
+                      ? "unread"
+                      : null;
             const menuEnabled = () => props.onOpenMenu !== undefined;
             const menuOpen = () => props.menuOpen?.(board) === true;
             function openMenuAt(anchor: HTMLElement, point: PopoverPoint | null) {
@@ -93,7 +106,7 @@ export default function RosterBoardsSection(props: {
             return (
               <div class="roster__board-item">
                 <button
-                  class={`roster__row roster__row--board${active() ? " is-active" : ""}${isUnread() && !isWaiting() ? " is-unread" : ""}${isMuted() ? " is-muted" : ""}`}
+                  class={`roster__row roster__row--board${active() ? " is-active" : ""}${isUnread() && !isWaiting() ? " is-unread" : ""}${isWaiting() ? " is-waiting" : ""}${isMuted() ? " is-muted" : ""}`}
                   type="button"
                   aria-current={active() ? "page" : undefined}
                   aria-keyshortcuts="ContextMenu Shift+F10"
@@ -136,15 +149,31 @@ export default function RosterBoardsSection(props: {
                     </span>
                     <Show when={!active() || props.mobile}>
                       <Show
-                        when={working(board.board)}
-                        fallback={<span class="roster__preview">{subline(board)}</span>}
+                        when={summary()}
+                        fallback={
+                          <Show
+                            when={working(board.board)}
+                            fallback={<span class="roster__preview">{subline(board)}</span>}
+                          >
+                            <span
+                              class="roster__state roster__state--working"
+                              data-board-working="true"
+                            >
+                              {t("chat.working")}
+                            </span>
+                          </Show>
+                        }
                       >
-                        <span
-                          class="roster__state roster__state--working"
-                          data-board-working="true"
-                        >
-                          {t("chat.working")}
-                        </span>
+                        {(current) => (
+                          <span
+                            class={`roster__state roster__state--waiting${
+                              current().tone === "bad" ? " roster__state--danger" : ""
+                            }`}
+                            data-roster-state="waiting"
+                          >
+                            {waitingSummaryLabel(current())}
+                          </span>
+                        )}
                       </Show>
                     </Show>
                   </span>

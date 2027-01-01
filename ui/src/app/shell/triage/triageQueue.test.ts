@@ -450,6 +450,68 @@ describe("the triage queue model", () => {
     expect(spaceMuted).toEqual([]);
   });
 
+  it("filters board- and Bot-muted items including Task requests", () => {
+    const boards = [
+      board("bd1", "Launch Board"),
+      board("bd2", "Ops Board"),
+      board("bd3", "Growth Board"),
+      board("bd4", "Open Board"),
+    ];
+    const bots = [bot("b1", "Scout"), bot("b2", "Builder")];
+    const input = {
+      entries: [approvalEntry("a1", "h1")],
+      summons: [
+        summon("s-board", "bd1", {
+          conversation_kind: "board",
+          bot: "b2",
+          thread: "th-s-board",
+        }),
+        summon("s-bot", "g1", { bot: "b1", thread: "th-s-bot" }),
+      ],
+      taskRequests: [
+        taskRequest("t-board", "bd2", { bot: "b2", thread: "th-t-board" }),
+        taskRequest("t-bot", "bd3", { bot: "b1", thread: "th-t-bot" }),
+        taskRequest("t-open", "bd4", { bot: "b2", thread: "th-t-open" }),
+      ],
+      boards,
+      groups: [group("g1", "Launch")],
+      bots,
+    };
+    const all = buildTriageItems(input);
+    expect(all.map((known) => known.key)).toEqual(
+      expect.arrayContaining([
+        "a1",
+        "summon:s-board",
+        "summon:s-bot",
+        "task:t-board",
+        "task:t-bot",
+        "task:t-open",
+      ]),
+    );
+
+    const boardMuted = buildTriageItems({
+      ...input,
+      notificationMuted: (scope) =>
+        scope.kind === "board" && (scope.board === "bd1" || scope.board === "bd2"),
+    });
+    expect(boardMuted.map((known) => known.key)).not.toContain("summon:s-board");
+    expect(boardMuted.map((known) => known.key)).not.toContain("task:t-board");
+    expect(boardMuted.map((known) => known.key)).toEqual(
+      expect.arrayContaining(["a1", "summon:s-bot", "task:t-bot", "task:t-open"]),
+    );
+
+    const botMuted = buildTriageItems({
+      ...input,
+      notificationMuted: (scope) => scope.kind === "bot" && scope.bot === "b1",
+    });
+    expect(botMuted.map((known) => known.key)).not.toContain("a1");
+    expect(botMuted.map((known) => known.key)).not.toContain("summon:s-bot");
+    expect(botMuted.map((known) => known.key)).not.toContain("task:t-bot");
+    expect(botMuted.map((known) => known.key)).toEqual(
+      expect.arrayContaining(["summon:s-board", "task:t-board", "task:t-open"]),
+    );
+  });
+
   it("does not let a suppressed summon swallow another topic's Task or duplicate a topic", () => {
     const groups = [group("g1", "Launch")];
     const bots = [bot("b1", "Scout"), bot("b2", "Builder")];

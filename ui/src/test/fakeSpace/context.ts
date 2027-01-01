@@ -60,7 +60,7 @@ export interface FakeContext {
   boardFor: (id: string) => BoardView | undefined;
   groupRole: (group: Group) => GroupRole | null;
   fakeAttentionItems: (viewerId: string) => AttentionItem[];
-  fakeWaitingCount: () => number;
+  fakeWaitingCount: (options?: { includeMuted?: boolean }) => number;
   requireGroupPost: (group: Group) => void;
   requireTask: (task: TaskView) => TaskView;
   requireTaskManager: (task: TaskView) => void;

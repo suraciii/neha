@@ -360,7 +360,7 @@ describe("App with Questions", () => {
     );
   });
 
-  it("counts a Group Question in the roster, Group row, and title", async () => {
+  it("counts a Group Question in the Group row and title without mirroring it on the Bot row", async () => {
     const group: Group = {
       id: "g1",
       owner: "u1",
@@ -379,10 +379,10 @@ describe("App with Questions", () => {
     const botState = () =>
       rosterRow(view, "Scout").querySelector(".roster__state")?.textContent ?? "";
 
-    // The one attention list names the Bot and the Group, so the title, the
-    // Bot's roster row, and the Group's row all say the same thing.
+    // A Group Question lights the Group row and the title; the 1:1 Bot row
+    // keeps its own private preview.
     await waitFor(() => expect(document.title).toBe("(1) localhost — Neha"));
-    await waitFor(() => expect(botState()).toBe("Waiting on you: Bot has a question"));
+    await waitFor(() => expect(botState()).toBe(""));
     const groupState = () =>
       view.container.querySelector(".roster__row--group .roster__state")?.textContent ?? "";
     await waitFor(() => expect(groupState()).toBe("Question for you"));

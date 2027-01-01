@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Bot,
   Group,
+  SummonAttentionItem,
+  TaskRequestAttentionItem,
   TaskState,
   TaskView,
   ThreadSummary,
@@ -278,6 +280,241 @@ describe("Group Thread directory", () => {
       }),
     );
     expect(rowIds(view)).toEqual(["t1", "t2", "t3"]);
+  });
+
+  it("filters soft summons, failed Task requests, and mentions as waiting with distinct row tones", async () => {
+    const summon: SummonAttentionItem = {
+      summon: "s-summon",
+      message: "m-summon",
+      conversation: "g1",
+      conversation_kind: "group",
+      thread: "t-summon",
+      bot: "b1",
+      run: "r1",
+      kind: "decision",
+      reason: "Pick a rollout",
+      users: [],
+      tasks: [],
+      waiting_on: "u1",
+      created_at: "2026-01-01T09:00:00.000Z",
+      seq: "1",
+    };
+    const taskRequest: TaskRequestAttentionItem = {
+      task: "tk-fail",
+      board: "g1",
+      conversation_kind: "group",
+      board_name: "Launch",
+      thread: "t-fail",
+      title: "Sync files",
+      kind: "failed",
+      state: "in_progress",
+      reason: "Network down",
+      bot: "b1",
+      waiting_on: "u1",
+      created_at: "2026-01-01T09:00:00.000Z",
+      seq: "2",
+    };
+    const view = directory({
+      threads: [
+        summary("t-summon", "Summon topic", "u1", "idle"),
+        summary("t-fail", "Failed topic", "u1", "idle"),
+        summary("t-mention", "Mention topic", "u2", "idle"),
+        summary("t-unread", "Ordinary unread", "u2", "idle"),
+      ],
+      waitingByThread: new Map(),
+      summons: [summon],
+      taskRequests: [taskRequest],
+      unreadThreads: {
+        "t-mention": { ...unread("t-mention", "Mention topic"), has_mention: true },
+        "t-unread": unread("t-unread", "Ordinary unread"),
+      },
+    });
+
+    await chooseFilter(view, "Waiting on you");
+    expect(rowIds(view).sort()).toEqual(["t-fail", "t-mention", "t-summon"]);
+    expect(matching(view, "Summon topic")?.textContent).toContain("@you · Decision");
+    expect(
+      matching(view, "Summon topic")
+        ?.querySelector("[data-thread-dot]")
+        ?.getAttribute("data-thread-dot"),
+    ).toBe("warning");
+    expect(matching(view, "Failed topic")?.textContent).toContain("Failed");
+    expect(
+      matching(view, "Failed topic")
+        ?.querySelector("[data-thread-dot]")
+        ?.getAttribute("data-thread-dot"),
+    ).toBe("danger");
+    expect(matching(view, "Mention topic")?.textContent).toContain("@you");
+    expect(matching(view, "Ordinary unread")).toBeUndefined();
+  });
+
+  it("keeps blocked Task requests, summons, waiting cards, and failures in one priority order", () => {
+    const blockedTask = taskOf("tk-blocked", "t-blocked", "blocked");
+    const blockedRequest: TaskRequestAttentionItem = {
+      task: "tk-blocked",
+      board: "g1",
+      conversation_kind: "group",
+      board_name: "Launch",
+      thread: "t-blocked",
+      title: "Sync files",
+      kind: "blocked",
+      state: "blocked",
+      reason: "Needs input",
+      bot: "b1",
+      waiting_on: "u1",
+      created_at: "2026-01-01T09:00:00.000Z",
+      seq: "2",
+    };
+    const failedRequest: TaskRequestAttentionItem = {
+      ...blockedRequest,
+      task: "tk-failed",
+      thread: "t-failed",
+      title: "Sync failed",
+      kind: "failed",
+      state: "failed",
+      seq: "3",
+    };
+    const blockedOnSummon: TaskRequestAttentionItem = {
+      ...blockedRequest,
+      task: "tk-summon",
+      thread: "t-summon",
+      title: "Sync summon",
+      seq: "5",
+    };
+    const summon: SummonAttentionItem = {
+      summon: "s-blocked",
+      message: "m-blocked",
+      conversation: "g1",
+      conversation_kind: "group",
+      thread: "t-summon",
+      bot: "b1",
+      run: "r1",
+      kind: "decision",
+      reason: "Pick a rollout",
+      users: [],
+      tasks: ["tk-summon"],
+      waiting_on: "u1",
+      created_at: "2026-01-01T09:00:00.000Z",
+      seq: "4",
+    };
+    const rootSummon: SummonAttentionItem = {
+      ...summon,
+      summon: "s-root",
+      message: "t-root",
+      thread: null,
+      kind: "advice",
+    };
+    const summonOnWait: SummonAttentionItem = {
+      ...summon,
+      summon: "s-wait",
+      message: "m-wait",
+      thread: "t-wait",
+      tasks: ["tk-wait"],
+      seq: "6",
+    };
+    for (const width of [1024, 390]) {
+      viewport.setWidth(width);
+      const view = directory({
+        threads: [
+          summary("t-blocked", "Blocked request topic", "u1", "idle"),
+          summary("t-summon", "Blocked summon topic", "u1", "idle"),
+          summary("t-wait", "Blocked wait topic", "u1", "idle"),
+          summary("t-failed", "Blocked failure topic", "u1", "idle"),
+          summary("t-root", "Root summon topic", "u1", "idle"),
+        ],
+        tasks: [
+          blockedTask,
+          taskOf("tk-summon", "t-summon", "blocked"),
+          taskOf("tk-wait", "t-wait", "blocked"),
+          taskOf("tk-failed", "t-failed", "failed"),
+        ],
+        waitingByThread: new Map([
+          ["t-wait", { prompt: "Approve?", bot: "b1", kind: "approval" as const }],
+          ["t-failed", { prompt: "Approve failed?", bot: "b1", kind: "approval" as const }],
+        ]),
+        summons: [summon, rootSummon, summonOnWait],
+        taskRequests: [blockedRequest, failedRequest, blockedOnSummon],
+      });
+
+      const blocked = matching(view, "Blocked request topic")!;
+      expect(blocked.textContent).toContain("@you · Confirm");
+      expect(blocked.textContent).not.toContain("@you · Decision");
+      expect(blocked.textContent).not.toContain("Failed");
+      expect(blocked.querySelector("[data-thread-dot]")?.getAttribute("data-thread-dot")).toBe(
+        "warning",
+      );
+      const summonRow = matching(view, "Blocked summon topic")!;
+      expect(summonRow.textContent).toContain("@you · Decision");
+      expect(summonRow.textContent).not.toContain("@you · Confirm");
+      expect(summonRow.textContent?.match(/@you · Decision/g)).toHaveLength(1);
+      expect(summonRow.querySelector("[data-thread-dot]")?.getAttribute("data-thread-dot")).toBe(
+        "warning",
+      );
+      const waitRow = matching(view, "Blocked wait topic")!;
+      expect(waitRow.textContent).toContain("Approval needed");
+      expect(waitRow.textContent).not.toContain("@you · Decision");
+      expect(waitRow.textContent?.match(/Approval needed/g)).toHaveLength(1);
+      expect(waitRow.querySelector("[data-thread-dot]")?.getAttribute("data-thread-dot")).toBe(
+        "warning",
+      );
+      const failedRow = matching(view, "Blocked failure topic")!;
+      expect(failedRow.textContent).toContain("Failed");
+      expect(failedRow.textContent).not.toContain("Approval needed");
+      expect(failedRow.textContent?.match(/Failed/g)).toHaveLength(1);
+      expect(failedRow.querySelector("[data-thread-dot]")?.getAttribute("data-thread-dot")).toBe(
+        "danger",
+      );
+      expect(failedRow.getAttribute("aria-label")?.match(/Failed/g)).toHaveLength(1);
+      expect(matching(view, "Root summon topic")?.textContent).toContain("@you · Input");
+      cleanup();
+    }
+    viewport.setWidth(390);
+  });
+
+  it("returns to All and hides the waiting chip when the last waiting item resolves", async () => {
+    const summon: SummonAttentionItem = {
+      summon: "s-last",
+      message: "m-last",
+      conversation: "g1",
+      conversation_kind: "group",
+      thread: "t1",
+      bot: "b1",
+      run: "r1",
+      kind: "decision",
+      reason: "Pick",
+      users: [],
+      tasks: [],
+      waiting_on: "u1",
+      created_at: "2026-01-01T09:00:00.000Z",
+      seq: "1",
+    };
+    const [extra, setExtra] = createSignal<{
+      summons: SummonAttentionItem[];
+      waiting: Map<string, { prompt: string; bot: string; kind: "approval" }>;
+    }>({ summons: [summon], waiting: new Map() });
+    const view = render(() => (
+      <GroupThreads
+        group={group}
+        users={users}
+        bots={bots}
+        threads={threads}
+        loaded
+        loading={false}
+        error={null}
+        onRetry={() => {}}
+        onOpen={() => {}}
+        accountId="u1"
+        waitingByThread={extra().waiting}
+        summons={extra().summons}
+      />
+    ));
+    expect(view.container.querySelector(".group-reading__choice--waiting")).toBeTruthy();
+    await chooseFilter(view, "Waiting on you");
+    expect(rowIds(view)).toEqual(["t1"]);
+
+    flush(() => setExtra({ summons: [], waiting: new Map() }));
+    await waitFor(() => expect(rowIds(view)).toEqual(["t1", "t2", "t3"]));
+    expect(view.container.querySelector(".group-reading__choice--waiting")).toBeNull();
   });
 
   it("sinks unarchived completed and canceled task threads below active work", () => {
@@ -1074,7 +1311,7 @@ describe("Group Thread directory", () => {
 
     const request = rows.find((row) => row.dataset.threadId === "t-wait-int")!;
     expect(request.textContent).toContain("话题");
-    expect(request.textContent).toContain("等你审批");
+    expect(request.textContent).toContain("需要审批");
     expect(request.textContent).not.toContain("服务刚刚重启");
     expect(request.getAttribute("aria-label")).toContain("话题");
     expect(request.getAttribute("aria-label")).not.toContain("服务刚刚重启");

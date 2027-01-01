@@ -287,6 +287,23 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   // A summon arrives or leaves for this User: the Space's attention list owns
   // the count in the title and Dock, so the page reads it again.
   if (event.kind === "neha.summon.added" || event.kind === "neha.summon.dismissed") {
+    if (event.kind === "neha.summon.dismissed") {
+      // A shared Group broadcasts the dismissal to every member, but the
+      // Space stores dismissals per account. Only the dismissing account may
+      // treat the summon as handled locally.
+      const user = typeof event.data.user === "string" ? event.data.user : null;
+      if (user === null || user !== host.accountId()) return;
+      const summon = typeof event.data.summon === "string" ? event.data.summon : null;
+      const message =
+        summon === null
+          ? null
+          : (host.chat.attentionSummons?.find((item) => item.summon === summon)?.message ?? null);
+      if (message !== null) {
+        host.setChatState((draft) => {
+          draft.handledSummons[message] = true;
+        });
+      }
+    }
     host.scheduler.queueAttentionRefresh();
     return;
   }

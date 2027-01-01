@@ -1798,8 +1798,22 @@ fn connect_computer(
     computer: Id,
     version: u32,
 ) -> tokio::sync::mpsc::Receiver<neha_computer::channel::HostFrame> {
+    connect_computer_with_hello(
+        space,
+        computer,
+        version,
+        crate::computer_link::HelloMetadata::default(),
+    )
+}
+
+fn connect_computer_with_hello(
+    space: &TestSpace,
+    computer: Id,
+    version: u32,
+    metadata: crate::computer_link::HelloMetadata,
+) -> tokio::sync::mpsc::Receiver<neha_computer::channel::HostFrame> {
     let (frames, incoming) = tokio::sync::mpsc::channel(8);
-    let _link = space.plane.links.connect_with_version(
+    let _link = space.plane.links.connect_with_hello(
         computer,
         frames,
         crate::computer_link::AccessCapabilities::SUPPORTED,
@@ -1808,6 +1822,7 @@ fn connect_computer(
         crate::computer_link::ScreenDeclaration::default(),
         version,
         None,
+        metadata,
     );
     incoming
 }
@@ -1821,7 +1836,15 @@ async fn computer_updates_reach_attention_digest_and_summary_for_their_owner_onl
 
     // Owner's Local Computers in each visible update state.
     let available = seed_computer(&space, owner.id, "local", "Alpha").await;
-    let _available_incoming = connect_computer(&space, available, 27);
+    let _available_incoming = connect_computer_with_hello(
+        &space,
+        available,
+        27,
+        crate::computer_link::HelloMetadata {
+            desktop_auto_install: Some(true),
+            ..Default::default()
+        },
+    );
     let required = seed_computer(&space, owner.id, "local", "Blocked").await;
     let (frames, _incoming) = tokio::sync::mpsc::channel(8);
     let _maintenance = space
@@ -1979,6 +2002,21 @@ async fn computer_updates_reach_attention_digest_and_summary_for_their_owner_onl
             state.computers[&required].clone(),
         )
     };
+    let owner_view = crate::commands::viewed_computer_for(
+        &views.0,
+        &space.plane.runtime,
+        &space.plane.links,
+        &space.plane.ssh,
+        None,
+        None,
+        owner.id,
+        owner.id,
+    );
+    assert_eq!(
+        owner_view.desktop_auto_install,
+        Some(true),
+        "the owner sees the Desktop's declared automatic-update setting"
+    );
     let visible = crate::commands::viewed_computer_for(
         &views.0,
         &space.plane.runtime,
@@ -1997,6 +2035,7 @@ async fn computer_updates_reach_attention_digest_and_summary_for_their_owner_onl
     assert!(visible.update_target_version.is_none());
     assert!(visible.update_target_build_id.is_none());
     assert!(visible.missing_capabilities.is_none());
+    assert!(visible.desktop_auto_install.is_none());
     let blocked = crate::commands::viewed_computer_for(
         &views.1,
         &space.plane.runtime,
@@ -3912,6 +3951,147 @@ async fn attention_summon_targets_cover_a_blocked_task_only_for_targeted_users()
     assert_eq!(requests[0]["task"], json!(task));
     assert_eq!(requests[0]["kind"], "blocked");
     assert_eq!(requests[0]["waiting_on"], json!(other.id));
+}
+
+#[tokio::test]
+async fn attention_dismissing_a_merged_summon_hides_its_blocked_task() {
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+    let (group, root, bot) = seed_attention_group(&space, &owner, Some(&other), "Dismiss").await;
+    let task = Id::new();
+    let summon = Id::new();
+    space
+        .record(
+            Id::new(),
+            "dismiss-merged-summon",
+            blocked_task_summon_drafts(owner.id, bot, group, root, task, summon, Vec::new(), None),
+            json!({}),
+        )
+        .await;
+
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    assert_eq!(list(&listed, "summons").len(), 1, "{listed}");
+    assert!(list(&listed, "task_requests").is_empty(), "{listed}");
+    assert_eq!(listed["waiting_requests"], json!(1), "{listed}");
+
+    let dismissed = command(&space, &owner, CommandCall::SummonDismiss { summon }).await;
+    assert_eq!(dismissed, json!({"dismissed": summon}));
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    assert!(list(&listed, "summons").is_empty(), "{listed}");
+    assert!(
+        list(&listed, "task_requests").is_empty(),
+        "dismissing the merged summon also hides its blocked Task: {listed}"
+    );
+    assert_eq!(
+        listed.get("waiting_requests"),
+        None,
+        "the dismissed request leaves the unmuted T1 count: {listed}"
+    );
+    let other_listed = command(&space, &other, CommandCall::AttentionList).await;
+    let other_requests = list(&other_listed, "task_requests");
+    assert_eq!(
+        other_requests.len(),
+        1,
+        "another Post member still sees the blocked Task request: {other_listed}"
+    );
+    assert_eq!(other_requests[0]["task"], json!(task));
+    assert_eq!(other_requests[0]["kind"], "blocked");
+
+    // Unblocking and blocking the Task again moves changed_seq past the
+    // dismissal, so the Task request returns without a new summon.
+    space
+        .record(
+            Id::new(),
+            "reblock-after-dismiss",
+            vec![
+                draft(
+                    EventKind::TaskStateChanged,
+                    Author::User(owner.id),
+                    json!({"task": task, "state": "ready", "by": owner.id, "source": "user"}),
+                ),
+                draft(
+                    EventKind::TaskStateChanged,
+                    Author::User(owner.id),
+                    json!({
+                        "task": task,
+                        "state": "blocked",
+                        "by": owner.id,
+                        "reason": "Needs input again",
+                        "source": "user",
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    assert!(list(&listed, "summons").is_empty(), "{listed}");
+    let requests = list(&listed, "task_requests");
+    assert_eq!(requests.len(), 1, "{listed}");
+    assert_eq!(requests[0]["task"], json!(task));
+    assert_eq!(listed["waiting_requests"], json!(1), "{listed}");
+}
+
+#[tokio::test]
+async fn attention_multi_target_summon_dismissal_is_per_account() {
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+    let (group, root, bot) = seed_attention_group(&space, &owner, Some(&other), "Dismiss").await;
+    let task = Id::new();
+    let summon = Id::new();
+    space
+        .record(
+            Id::new(),
+            "multi-target-summon",
+            blocked_task_summon_drafts(
+                owner.id,
+                bot,
+                group,
+                root,
+                task,
+                summon,
+                vec![owner.id, other.id],
+                None,
+            ),
+            json!({}),
+        )
+        .await;
+
+    for account in [&owner, &other] {
+        let listed = command(&space, account, CommandCall::AttentionList).await;
+        let summons = list(&listed, "summons");
+        assert_eq!(summons.len(), 1, "{account:?}: {listed}");
+        assert_eq!(summons[0]["summon"], json!(summon), "{listed}");
+    }
+
+    let dismissed = command(&space, &owner, CommandCall::SummonDismiss { summon }).await;
+    assert_eq!(dismissed, json!({"dismissed": summon}));
+    let owner_listed = command(&space, &owner, CommandCall::AttentionList).await;
+    assert!(list(&owner_listed, "summons").is_empty(), "{owner_listed}");
+    assert!(
+        list(&owner_listed, "task_requests").is_empty(),
+        "the owner's dismissal also hides the merged blocked Task: {owner_listed}"
+    );
+    let other_listed = command(&space, &other, CommandCall::AttentionList).await;
+    let other_summons = list(&other_listed, "summons");
+    assert_eq!(
+        other_summons.len(),
+        1,
+        "another target still sees the summon: {other_listed}"
+    );
+    assert_eq!(other_summons[0]["summon"], json!(summon), "{other_listed}");
+
+    command(&space, &other, CommandCall::SummonDismiss { summon }).await;
+    let other_listed = command(&space, &other, CommandCall::AttentionList).await;
+    assert!(list(&other_listed, "summons").is_empty(), "{other_listed}");
+    assert!(
+        list(&other_listed, "task_requests").is_empty(),
+        "{other_listed}"
+    );
 }
 
 #[tokio::test]

@@ -125,9 +125,11 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
     }
   }
 
-  /** Whether this launch should stay hidden in the tray after a remote restart. */
-  function shouldRestoreHidden() {
-    const pending = consumePendingUpdate();
+  /**
+   * Whether this launch should stay hidden in the tray after a restart.
+   * @param {Record<string, unknown> | null} [pending]
+   */
+  function shouldRestoreHidden(pending = consumePendingUpdate()) {
     if (pending === null) return false;
     if (!keepsRunningPlatform(process.platform)) return false;
     if (process.env.NEHA_DESKTOP_CAPTURE) return false;
@@ -371,7 +373,8 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
           ctx.clearOpenedFiles?.();
           ctx.loadSavedState();
           ctx.installTray();
-          if (shouldRestoreHidden()) ctx.createWindow({ show: false });
+          const pendingUpdate = consumePendingUpdate();
+          if (shouldRestoreHidden(pendingUpdate)) ctx.createWindow({ show: false });
           else ctx.createWindow();
           ctx.registerIpc();
           // The first pairing read happens while a Space opens; a cold binary
@@ -405,11 +408,24 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
               return ctx.mainWindow?.isVisible?.() !== false;
             },
             localState: ctx.updaterLocalState,
+            initialPending: pendingUpdate,
+            locale: () => ctx.effectiveLocale(),
+            appName: ctx.appIdentity?.productName ?? "Neha",
             log: ctx.log,
             logger: ctx.desktopLog.scope("updater"),
             openExternal: (/** @type {string} */ url) => shell.openExternal(url),
           });
+          const currentAutoInstall = () => ctx.desktopUpdater?.getState?.()?.autoInstall === true;
+          let lastAutoInstall = currentAutoInstall();
           ctx.desktopUpdater.subscribe(() => {
+            const nextAutoInstall = currentAutoInstall();
+            if (nextAutoInstall !== lastAutoInstall) {
+              lastAutoInstall = nextAutoInstall;
+              for (const controller of ctx.computerControllers.values()) {
+                if (!ctx.controllerDaemonLive?.(controller)) continue;
+                ctx.restartControllerDaemon?.(controller, { deferIfBusy: true });
+              }
+            }
             ctx.installMenu();
             ctx.broadcastUpdaterState();
           });
