@@ -53,6 +53,7 @@ export default function CodeBlock(props: CodeBlockProps) {
           label={t("chat.markdown.copyCode")}
           copiedLabel={t("chat.markdown.copied")}
           failedLabel={t("chat.markdown.copyFailed")}
+          preferAbove
           fallbackElement={() => codeRef}
         />
       </div>

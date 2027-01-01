@@ -1334,7 +1334,7 @@ describe("ChatHeader phone Group coding count", () => {
     expect(onOpenCoding).toHaveBeenCalledTimes(1);
   });
 
-  it("draws no fake running count with zero conversations or on a wide desktop Group", async () => {
+  it("draws no fake running count with zero conversations and keeps the count in a desktop Group's options", async () => {
     groupPhoneViewport();
     const idle = header({
       group,
@@ -1364,6 +1364,8 @@ describe("ChatHeader phone Group coding count", () => {
     const desktopItem = await waitFor(() =>
       element<HTMLButtonElement>(desktop.baseElement, '[data-phone-action="coding"]'),
     );
-    expect(desktopItem.querySelector(".action-menu__count")).toBeNull();
+    expect(desktopItem.querySelector(".action-menu__count")?.textContent).toBe(
+      t("chat.coding.count", { count: 2 }),
+    );
   });
 });

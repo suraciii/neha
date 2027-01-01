@@ -255,6 +255,7 @@ export function TooltipPopover(props: {
   tooltipId: string;
   content: string | undefined;
   onClose: () => void;
+  preferAbove?: boolean;
 }) {
   return (
     <Popover
@@ -263,6 +264,7 @@ export function TooltipPopover(props: {
       onClose={props.onClose}
       escapeLayer={false}
       align="start"
+      placement={props.preferAbove ? "above-if-fits" : "below"}
       maxWidth={280}
       class="tooltip-popover"
     >

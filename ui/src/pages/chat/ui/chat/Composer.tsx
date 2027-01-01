@@ -1264,17 +1264,36 @@ export default function Composer(props: ComposerProps) {
     const id = bots[0].member.id;
     return view.team.bots()?.find((bot) => bot.id === id)?.name ?? null;
   };
-  const shownPlaceholder = () =>
-    view.session.draft() === "" && props.holdHint && idlePrompt() ? props.holdHint : fieldLabel();
-  createEffect(
-    () =>
-      view.session.draft() === "" && props.holdHint && shownPlaceholder() === props.holdHint
-        ? props.holdHint
-        : null,
-    (shown) => {
-      if (shown !== null) props.onHoldHintShown?.();
-    },
-  );
+  const emptyEditableField = () =>
+    view.session.draft() === "" &&
+    composer.attachments().length === 0 &&
+    !composer.mentionOpen() &&
+    !composing() &&
+    !dictating() &&
+    !voiceOpen() &&
+    canPost();
+  // Only the main Group stream shares the lesson. It keeps its own field
+  // layout: `idlePrompt` also controls the single Chat's phone clipping.
+  const holdHintState = () => {
+    if (!props.holdHint) return null;
+    if (!groupMain()) return idlePrompt() && view.session.draft() === "" ? "shown" : null;
+    const idle =
+      !props.placeholder &&
+      !props.submitting &&
+      view.session.status() === "idle" &&
+      !view.session.busy() &&
+      !specialWait() &&
+      !status.myQuestionWaiting() &&
+      status.queueLabel() === null &&
+      !composer.uploading() &&
+      emptyEditableField();
+    return idle ? "shown" : "blocked";
+  };
+  createEffect(holdHintState, (state) => {
+    if (state === "shown") props.onHoldHintShown?.();
+    // A scroll during a wait must not spend the lesson when the wait ends.
+    if (state === "blocked") props.onHoldHintDismiss?.();
+  });
   const fieldLabel = () => {
     if (props.modelBlockedPlaceholder) return props.modelBlockedPlaceholder;
     if (props.placeholder) return props.placeholder;
@@ -1303,30 +1322,16 @@ export default function Composer(props: ComposerProps) {
       name: bot.name,
     });
   };
-  const nextPromptVisible = () => {
-    const controller = props.nextPrompt;
-    if (!controller) return false;
-    if (view.session.draft() !== "") return false;
-    if (composer.attachments().length !== 0) return false;
-    if (composer.mentionOpen() || composing() || dictating() || voiceOpen()) return false;
-    if (!canPost()) return false;
-    if (!view.team.group() && !view.team.bot()) return false;
-    if (shownPlaceholder() !== fieldLabel()) return false;
-    return controller.suggestion() !== null;
-  };
+  const nextPromptAllowed = () =>
+    emptyEditableField() &&
+    (view.team.group() != null || view.team.bot() != null) &&
+    holdHintState() !== "shown";
+  const nextPromptVisible = () => props.nextPrompt?.suggestion() != null && nextPromptAllowed();
   const nextPromptQueuedVisible = () =>
     !narrow() &&
     props.nextPrompt?.pending() === true &&
     props.nextPrompt.focused() &&
-    view.session.draft() === "" &&
-    composer.attachments().length === 0 &&
-    !composer.mentionOpen() &&
-    !composing() &&
-    !dictating() &&
-    !voiceOpen() &&
-    canPost() &&
-    shownPlaceholder() === fieldLabel() &&
-    (view.team.group() !== null || view.team.bot() !== null);
+    nextPromptAllowed();
   const nextGhostText = () =>
     nextPromptVisible() && !narrow() ? (props.nextPrompt?.suggestion() ?? null) : null;
   const nextChipText = () =>
@@ -1336,7 +1341,8 @@ export default function Composer(props: ComposerProps) {
   function nextPromptHintVisible(): boolean {
     return nextGhostText() !== null;
   }
-  const inputPlaceholder = () => (nextGhostText() !== null ? "" : shownPlaceholder());
+  const inputPlaceholder = () =>
+    nextGhostText() !== null ? "" : holdHintState() === "shown" ? props.holdHint : fieldLabel();
   createEffect(
     () => props.nextPrompt?.acceptedText() ?? null,
     (text) =>

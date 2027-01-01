@@ -789,15 +789,20 @@ describe("ChatView coding conversations", () => {
       messages: [root, otherRoot],
       commands,
     });
-    const summary = await waitFor(() =>
-      element<HTMLButtonElement>(screen.container, ".coding-summary"),
+    expect(screen.container.querySelector(".coding-summary")).toBeNull();
+    const more = await waitFor(() =>
+      screen.getByRole("button", { name: "More actions for Launch" }),
     );
-    expect(summary.textContent).toContain("3 running");
+    flush(() => fireEvent.click(more));
+    const codingEntry = await waitFor(() =>
+      element<HTMLButtonElement>(screen.baseElement, '[data-phone-action="coding"]'),
+    );
+    expect(codingEntry.textContent).toContain("3 running");
     expect(screen.container.querySelectorAll(".coding-entry--message")).toHaveLength(0);
     const rootRow = await waitFor(() => screen.getByRole("button", { name: /Plan the release/ }));
     expect(rootRow.textContent).toContain("×2");
     expect(rootRow.querySelector('use[href="/sprite.svg#i-coding"]')).toBeTruthy();
-    flush(() => fireEvent.click(summary));
+    flush(() => fireEvent.click(codingEntry));
 
     const directory = await waitFor(() => element<HTMLElement>(document.body, ".coding-dir"));
     expect(element<HTMLElement>(directory, ".dialog__title").textContent).toBe("Coding chats");
@@ -1216,9 +1221,17 @@ describe("ChatView coding conversations", () => {
     expect(screen.getByRole("button", { name: /Topic two/ }).textContent).toContain("×1");
     expect(screen.container.querySelectorAll(".coding-entry--message")).toHaveLength(0);
 
-    // Open directory from summary bar -> select row -> Back (←) returns to the directory,
+    // Open directory from the Group options -> select row -> Back (←) returns to the directory,
     // then select again -> Close (×) closes BOTH reader and directory.
-    fireEvent.click(screen.getByRole("button", { name: /2 running/ }));
+    const more = await waitFor(() =>
+      screen.getByRole("button", { name: "More actions for Launch" }),
+    );
+    flush(() => fireEvent.click(more));
+    const codingEntry = await waitFor(() =>
+      element<HTMLButtonElement>(screen.baseElement, '[data-phone-action="coding"]'),
+    );
+    expect(codingEntry.textContent).toContain("2 running");
+    fireEvent.click(codingEntry);
     const dir = await waitFor(() => {
       const found = document.body.querySelector<HTMLElement>('[role="dialog"]');
       if (!found) throw new Error("expected directory dialog");
@@ -1302,11 +1315,10 @@ describe("ChatView coding conversations", () => {
       messages: [root1],
       commands,
     });
-    const summaryBtn = await waitFor(() => {
-      const summary = screen.container.querySelector<HTMLButtonElement>(".coding-summary");
-      if (!summary) throw new Error("expected the running coding summary");
-      return summary;
-    });
+    expect(screen.container.querySelector(".coding-summary")).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "More actions for Launch" })).toBeTruthy(),
+    );
 
     // Switch Group to Board view via More menu.
     flush(() => fireEvent.click(screen.getByRole("button", { name: "More actions for Launch" })));
@@ -1316,8 +1328,13 @@ describe("ChatView coding conversations", () => {
     flush(() => fireEvent.click(boardAction));
     await waitFor(() => expect(screen.container.querySelector("#group-board-panel")).toBeTruthy());
 
-    // Open directory from summary bar while in Board view -> open Checkout fix.
-    fireEvent.click(summaryBtn);
+    // Open directory from the Group options while in Board view -> open Checkout fix.
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "More actions for Launch" })));
+    const codingEntry = await waitFor(() =>
+      element<HTMLButtonElement>(screen.baseElement, '[data-phone-action="coding"]'),
+    );
+    expect(codingEntry.textContent).toContain("2 running");
+    fireEvent.click(codingEntry);
     const dir = await waitFor(() => {
       const found = document.body.querySelector<HTMLElement>('[role="dialog"]');
       if (!found) throw new Error("expected directory dialog");
