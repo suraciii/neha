@@ -1356,6 +1356,7 @@ impl SpaceServer {
                 assist: crate::assist_llm::Assist::new(Arc::clone(&model)),
                 suggestions: crate::commands::suggestions::SuggestionCache::new(),
                 digests: crate::commands::attention::DigestCache::new(),
+                next_prompt: crate::commands::next_prompt::NextPromptCache::new(),
                 catalog,
                 events,
                 deferred_wake_changes: tokio::sync::broadcast::channel(128).0,

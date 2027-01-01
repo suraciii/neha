@@ -1591,7 +1591,7 @@ mod tests {
         };
 
         let id = Id::new();
-        // All 16 outbound/remote probe commands belong in SlowProbe.
+        // All 17 outbound/remote probe commands belong in SlowProbe.
         let slow_probes = [
             CommandCall::ComputerMcpTest {
                 computer: id,
@@ -1626,6 +1626,12 @@ mod tests {
                 bot: id,
                 locale: None,
             },
+            CommandCall::ChatNextPrompt(neha::surface::ChatNextPrompt {
+                chat: id,
+                thread: None,
+                last_message_id: id,
+                locale: None,
+            }),
             CommandCall::DigestSnapshot { locale: None },
             CommandCall::WebSearchTest { personal: false },
             CommandCall::McpPreviewUrl(
@@ -1669,6 +1675,11 @@ mod tests {
             CommandCall::SpaceInfo,
             CommandCall::ProviderList,
             CommandCall::ModelList,
+            CommandCall::ChatNextPromptCancel(neha::surface::ChatNextPromptCancel {
+                chat: id,
+                thread: None,
+                last_message_id: id,
+            }),
         ] {
             assert_eq!(
                 dispatch_class(&cmd),

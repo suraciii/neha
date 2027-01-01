@@ -1003,6 +1003,44 @@ protocol: ProviderProtocol,
 limit?: number, };
 
 /**
+ * The arguments of `chat_next_prompt`.
+ */
+export type ChatNextPrompt = {
+/**
+ * The Chat or Group to predict in.
+ */
+chat: string,
+/**
+ * The Group Thread to predict in; absent in a Chat or the main stream.
+ */
+thread?: string,
+/**
+ * The Bot reply the suggestion follows.
+ */
+last_message_id: string,
+/**
+ * The reader's language tag; absent falls back to the conversation language.
+ */
+locale?: string, };
+
+/**
+ * The arguments of `chat_next_prompt_cancel`.
+ */
+export type ChatNextPromptCancel = {
+/**
+ * The Chat or Group the prediction belongs to.
+ */
+chat: string,
+/**
+ * The Group Thread the prediction belongs to; absent for a Chat or the main stream.
+ */
+thread?: string,
+/**
+ * The Bot reply the prediction follows.
+ */
+last_message_id: string, };
+
+/**
  * A frame a client sends.
  *
  * The command payload is the largest variant by design: a frame is decoded
@@ -1900,7 +1938,7 @@ bot: string,
 /**
  * The reader's language, `zh` or `en`; absent reads as `en`.
  */
-locale?: string, } } | { "name": "digest_snapshot", "args": {
+locale?: string, } } | { "name": "chat_next_prompt", "args": ChatNextPrompt } | { "name": "chat_next_prompt_cancel", "args": ChatNextPromptCancel } | { "name": "digest_snapshot", "args": {
 /**
  * The reader's language, `zh` or `en`; absent reads as `en`.
  */

@@ -26,6 +26,11 @@
     margin-inline: calc(-1 * var(--sp-2));
   }
 
+  .composer--group.composer--composed .composer__draft-layer {
+    flex: 1 0 100%;
+    order: -1;
+  }
+
   .composer--group.composer--composed .composer__input {
     flex: 1 0 100%;
     order: -1;

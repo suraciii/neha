@@ -46,7 +46,6 @@ pub struct ClusterNode {
     draining: AtomicBool,
     heartbeat: std::sync::Mutex<Option<JoinHandle<()>>>,
     watchdog: std::sync::Mutex<Option<JoinHandle<()>>>,
-    #[cfg(any(test, feature = "test-support"))]
     heartbeat_stop: tokio::sync::watch::Sender<bool>,
 }
 
@@ -143,7 +142,6 @@ impl ClusterNode {
             draining: AtomicBool::new(false),
             heartbeat: std::sync::Mutex::new(None),
             watchdog: std::sync::Mutex::new(None),
-            #[cfg(any(test, feature = "test-support"))]
             heartbeat_stop: tokio::sync::watch::channel(false).0,
         });
         Ok(Self::spawn_tasks(node, renewal))
@@ -159,32 +157,25 @@ impl ClusterNode {
         F: Fn(Arc<Self>) -> BoxFuture<'static, Result<(), StoreError>> + Send + Sync + 'static,
     {
         let heartbeat_node = Arc::downgrade(&node);
-        #[cfg(any(test, feature = "test-support"))]
         let mut heartbeat_stop = node.heartbeat_stop.subscribe();
         let heartbeat = tokio::spawn(async move {
             let mut interval = tokio::time::interval(HEARTBEAT);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                #[cfg(any(test, feature = "test-support"))]
-                {
-                    if *heartbeat_stop.borrow() {
-                        break;
-                    }
-                    tokio::select! {
-                        biased;
-                        _ = heartbeat_stop.wait_for(|stopped| *stopped) => break,
-                        _ = interval.tick() => {}
-                    }
+                if *heartbeat_stop.borrow() {
+                    break;
                 }
-                #[cfg(not(any(test, feature = "test-support")))]
-                interval.tick().await;
+                tokio::select! {
+                    biased;
+                    _ = heartbeat_stop.wait_for(|stopped| *stopped) => break,
+                    _ = interval.tick() => {}
+                }
                 let Some(node) = heartbeat_node.upgrade() else {
                     break;
                 };
                 if node.is_fenced() {
                     break;
                 }
-                #[cfg(any(test, feature = "test-support"))]
                 if *heartbeat_stop.borrow() {
                     break;
                 }
@@ -291,6 +282,21 @@ impl ClusterNode {
         Ok(())
     }
 
+    /// Stops heartbeats and removes this Pod's row after every Space has unloaded.
+    pub async fn leave(&self) -> Result<(), StoreError> {
+        self.draining.store(true, Ordering::SeqCst);
+        self.stop_tasks().await;
+        tokio::time::timeout(
+            RENEW_TIMEOUT,
+            sqlx::query("DELETE FROM cluster_nodes WHERE pod_id = $1")
+                .bind(self.pod_id)
+                .execute(&self.pool),
+        )
+        .await
+        .map_err(|_| StoreError::Database(sqlx::Error::PoolTimedOut))??;
+        Ok(())
+    }
+
     /// Returns whether this Pod stopped accepting new Spaces.
     #[must_use]
     pub fn is_draining(&self) -> bool {
@@ -329,11 +335,8 @@ impl ClusterNode {
     }
 
     /// Stops the heartbeat and watchdog tasks and waits for any in-flight
-    /// renewal to finish on PostgreSQL before returning, so no late renewal
-    /// can race an expiry a test controls directly.
-    #[cfg(any(test, feature = "test-support"))]
-    #[allow(dead_code)]
-    pub async fn stop_heartbeat_for_test(&self) {
+    /// renewal to finish on PostgreSQL before returning.
+    async fn stop_tasks(&self) {
         self.heartbeat_stop.send_replace(true);
         let heartbeat = self.heartbeat.lock().expect("Pod heartbeat task").take();
         let watchdog = self.watchdog.lock().expect("Pod watchdog task").take();
@@ -346,6 +349,15 @@ impl ClusterNode {
         if let Some(watchdog) = watchdog {
             let _ = watchdog.await;
         }
+    }
+
+    /// Stops the heartbeat and watchdog tasks and waits for any in-flight
+    /// renewal to finish on PostgreSQL before returning, so no late renewal
+    /// can race an expiry a test controls directly.
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(dead_code)]
+    pub async fn stop_heartbeat_for_test(&self) {
+        self.stop_tasks().await;
     }
 
     /// Makes the watchdog's monotonic deadline reachable without sleeping.
