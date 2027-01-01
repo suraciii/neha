@@ -92,9 +92,10 @@ export default function DeferredWakeBar(props: DeferredWakeBarProps) {
       load();
       const unsubscribe = commands.onDeferredWakeChanged((changedChat, changedThread) => {
         if (disposed) return;
+        const containerLevel = changedThread == null || changedThread === "";
         if (
           changedChat === "" ||
-          (changedChat === chatId && (changedThread ?? "") === (threadId ?? ""))
+          (changedChat === chatId && (containerLevel || changedThread === threadId))
         ) {
           load();
         }

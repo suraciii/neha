@@ -391,18 +391,35 @@ pub(super) async fn verify_deferred_wake_reason_for_run(
             "the Space could not verify this schedule_wake reason against its Vault".to_owned()
         }
     })?;
-    if contains_embedded_base64_secret(&secrets, reason)
-        || secrets.scrub_text(reason) != reason
-        || secrets.contains_unredacted_in_text(reason)
-    {
+    let carries_secret = |text: &str| {
+        contains_embedded_base64_secret(&secrets, text)
+            || secrets.scrub_text(text) != text
+            || secrets.contains_unredacted_in_text(text)
+    };
+    // Check the raw reason first so a multi-line Vault value cannot hide behind
+    // the whitespace normalization that `sanitize_reason` applies below.
+    if carries_secret(reason) {
+        return Err("schedule_wake reason must not contain a secret or credential".to_owned());
+    }
+    let normalized = crate::commands::deferred_wake::sanitize_reason(reason).ok_or_else(|| {
+        format!(
+            "schedule_wake reason must be non-empty and at most {} characters",
+            neha_loop::tools::MAX_WAKE_REASON_CHARS
+        )
+    })?;
+    // Re-check after normalization so control characters cannot split a
+    // space-bearing secret or path that is later rejoined on storage.
+    if carries_secret(&normalized) {
         return Err("schedule_wake reason must not contain a secret or credential".to_owned());
     }
     let cleaned = if normalized_prefixes.is_empty() {
-        reason.to_owned()
+        normalized
     } else {
-        hide_workspace_paths(reason, &normalized_prefixes)
+        hide_workspace_paths(&normalized, &normalized_prefixes)
     };
-    if secrets.contains_unredacted_in_text(&cleaned) {
+    if contains_embedded_base64_secret(&secrets, &cleaned)
+        || secrets.contains_unredacted_in_text(&cleaned)
+    {
         return Err("schedule_wake reason must not contain a secret or credential".to_owned());
     }
     Ok(cleaned)
@@ -814,6 +831,47 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
             }
         })
     }
+
+    fn scrub_schedule_wake<'a>(
+        &'a self,
+        arguments: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+        Box::pin(async move {
+            let Ok(neha_loop::tools::Call::Space(neha_loop::SpaceCall::ScheduleWake(call))) =
+                neha_loop::tools::parse(neha_loop::tools::SCHEDULE_WAKE, &arguments.to_string())
+            else {
+                return json!({"redacted": true});
+            };
+            match call {
+                neha_loop::tools::ScheduleWakeCall::Cancel => json!({"cancel": true}),
+                neha_loop::tools::ScheduleWakeCall::Schedule {
+                    delay_seconds,
+                    reason,
+                } => {
+                    let ctx = ViewCardScrubContext {
+                        state: self.state,
+                        store: self.store,
+                        secrets: self.secrets,
+                        plane: self.plane,
+                        run_secret: self.secret.as_deref(),
+                        computer: self.computer,
+                        extra_computers: Vec::new(),
+                        extra_prefixes: Vec::new(),
+                        bot: self.bot,
+                        acting: self.acting,
+                        run: self.run,
+                    };
+                    match verify_deferred_wake_reason_for_run(ctx, &reason).await {
+                        Ok(cleaned) => json!({
+                            "delay_seconds": delay_seconds,
+                            "reason": cleaned,
+                        }),
+                        Err(_) => json!({"redacted": true}),
+                    }
+                }
+            }
+        })
+    }
 }
 
 impl RedactingRuntime<'_> {
@@ -1100,6 +1158,28 @@ mod tests {
 
     use super::VaultReasoningRedactor;
     use crate::commands::fixtures::TestSpace;
+
+    fn wake_scrub_context<'a>(
+        space: &'a TestSpace,
+        computer: Id,
+        bot: Id,
+        owner: Id,
+        run: Id,
+    ) -> super::ViewCardScrubContext<'a> {
+        super::ViewCardScrubContext {
+            state: &space.plane.state,
+            store: space.plane.store.backend(),
+            secrets: Some(&space.plane.secrets),
+            plane: Some(&space.plane),
+            run_secret: None,
+            computer,
+            extra_computers: Vec::new(),
+            extra_prefixes: Vec::new(),
+            bot,
+            acting: owner,
+            run,
+        }
+    }
 
     /// One Space with an owner, a Local Computer, a Bot, a Chat, and a started
     /// Run, plus the ids those events created.
@@ -1694,6 +1774,105 @@ mod tests {
         assert_eq!(
             scrubbed,
             vec!["paid with [redacted] and [redacted]".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn schedule_wake_scrub_checks_raw_and_normalized_reason_and_fails_closed() {
+        let (space, owner, computer, bot, _chat, run) = protocol_space().await;
+        let spaced = Id::new();
+        let multiline = Id::new();
+        save_entry(
+            &space,
+            owner,
+            spaced,
+            "spaced-key",
+            "vault pass phrase 42",
+            VaultBots::All,
+            None,
+            None,
+        )
+        .await;
+        save_entry(
+            &space,
+            owner,
+            multiline,
+            "multiline-key",
+            "line-one\nline-two",
+            VaultBots::All,
+            None,
+            None,
+        )
+        .await;
+        let redactor = VaultReasoningRedactor::new(
+            None,
+            Vec::new(),
+            &space.plane.state,
+            space.plane.store.backend(),
+            Some(&space.plane.secrets),
+            computer,
+            bot,
+            owner,
+            run,
+        );
+
+        // Control characters and extra whitespace are normalized in the
+        // returned reason.
+        assert_eq!(
+            redactor
+                .scrub_schedule_wake(&json!({
+                    "delay_seconds": 60,
+                    "reason": "  Wait\tfor\u{0}CI   checks  ",
+                }))
+                .await,
+            json!({"delay_seconds": 60, "reason": "Wait for CI checks"})
+        );
+        assert_eq!(
+            redactor.scrub_schedule_wake(&json!({"cancel": true})).await,
+            json!({"cancel": true})
+        );
+        for bad in [
+            json!({"delay_seconds": 10, "reason": "too soon"}),
+            json!({"delay_seconds": 60, "reason": "ok", "extra": true}),
+            json!({"reason": "missing delay"}),
+        ] {
+            assert_eq!(
+                redactor.scrub_schedule_wake(&bad).await,
+                json!({"redacted": true}),
+                "{bad}"
+            );
+        }
+
+        // A secret split by a control character is caught after normalization.
+        assert_eq!(
+            redactor
+                .scrub_schedule_wake(&json!({
+                    "delay_seconds": 60,
+                    "reason": "see vault\u{0}pass phrase 42 now",
+                }))
+                .await,
+            json!({"redacted": true})
+        );
+
+        // The raw check catches a multi-line Vault value before normalization.
+        let ctx = wake_scrub_context(&space, computer, bot, owner, run);
+        assert!(
+            super::verify_deferred_wake_reason_for_run(ctx, "see line-one\nline-two now")
+                .await
+                .is_err()
+        );
+        let ctx = wake_scrub_context(&space, computer, bot, owner, run);
+        assert!(
+            super::verify_deferred_wake_reason_for_run(ctx, "see vault\u{0}pass phrase 42")
+                .await
+                .is_err()
+        );
+        let ctx = wake_scrub_context(&space, computer, bot, owner, run);
+        assert_eq!(
+            super::verify_deferred_wake_reason_for_run(ctx, "  Wait\tfor\u{0}CI  ")
+                .await
+                .expect("a clean reason is normalized"),
+            "Wait for CI"
         );
     }
 }
