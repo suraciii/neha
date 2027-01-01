@@ -284,6 +284,15 @@ computer: string,
  */
 bot: string,
 /**
+ * The Bot's current name, from the Space's in-memory state.
+ */
+bot_name?: string,
+/**
+ * The name of the Group or Board the process belongs to, when the caller
+ * may inspect it. A 1:1 Chat has no separate name.
+ */
+conversation_name?: string,
+/**
  * Whether it still runs.
  */
 status: BackgroundProcessStatus,
@@ -393,7 +402,12 @@ export type BackgroundProcessListResult = {
 /**
  * The processes the caller may see.
  */
-sessions: Array<BackgroundProcessItem>, };
+sessions: Array<BackgroundProcessItem>,
+/**
+ * The Computer's current background-process limit, when the list was
+ * filtered to one Computer and its limit is known.
+ */
+computer_background_limit?: number, };
 
 /**
  * One rendered terminal screen.
@@ -2484,7 +2498,12 @@ working_dir?: string | null,
  * The Hosted Computer's desktop resolution after the change; absent
  * changes only who may use it.
  */
-screen_geometry?: ScreenGeometry | null, };
+screen_geometry?: ScreenGeometry | null,
+/**
+ * A Local Computer's new background-process limit (1–100); absent leaves
+ * it unchanged. Applied live by the Computer without a Record event.
+ */
+max_background_processes?: number, };
 
 /**
  * Which container an entity lives in.

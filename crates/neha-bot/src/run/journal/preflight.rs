@@ -581,6 +581,8 @@ mod tests {
             update_capability: None,
             missing_capabilities: None,
             update_progress: None,
+            max_background_processes: None,
+            max_background_processes_pinned: None,
         }
     }
 

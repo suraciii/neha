@@ -995,15 +995,59 @@ async fn shutdown_waits_for_a_rejoin_drain_and_marks_the_published_identity_drai
         drained.load(std::sync::atomic::Ordering::SeqCst),
         "the rejoining identity was published before the cluster task was aborted"
     );
+    assert!(
+        next.is_draining(),
+        "shutdown marks the rejoining identity draining before leaving"
+    );
+    let remaining: Option<bool> =
+        sqlx::query_scalar("SELECT draining FROM cluster_nodes WHERE pod_id = $1")
+            .bind(next_pod_id)
+            .fetch_optional(pool.as_ref())
+            .await
+            .unwrap();
+    assert_eq!(
+        remaining, None,
+        "shutdown removes the cluster membership row after every tail stops"
+    );
+
+    // `finish_cluster_task` still persists the draining marker before
+    // `leave_cluster_node` removes the row.
+    let marker = neha_record_sql::postgres::cluster::ClusterNode::start(
+        neha_record_sql::postgres::heartbeat_pool_from(&pool)
+            .await
+            .unwrap(),
+        "127.0.0.1:7339".to_owned(),
+        "default",
+    )
+    .await
+    .unwrap();
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.placement =
+            SpacePlacement::cluster_with_node_for_test(Role::All, Arc::clone(&marker));
+    });
+    let done = tokio::spawn(async {});
+    while !done.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    hosting.finish_cluster_task(done).await;
     let draining: bool = sqlx::query_scalar("SELECT draining FROM cluster_nodes WHERE pod_id = $1")
-        .bind(next_pod_id)
+        .bind(marker.pod_id())
         .fetch_one(pool.as_ref())
         .await
         .unwrap();
     assert!(
         draining,
-        "shutdown repeats the idempotent drain for the active rejoin identity"
+        "finish_cluster_task persists the rejoin identity's draining marker"
     );
+    hosting.leave_cluster_node().await;
+    let remaining: Option<bool> =
+        sqlx::query_scalar("SELECT draining FROM cluster_nodes WHERE pod_id = $1")
+            .bind(marker.pod_id())
+            .fetch_optional(pool.as_ref())
+            .await
+            .unwrap();
+    assert_eq!(remaining, None, "leave removes the drained membership row");
+    drop(marker);
     drop(hosting);
     drop(old);
     drop(next);
@@ -1187,6 +1231,69 @@ async fn a_rejoin_that_races_shutdown_is_not_published() {
     );
     admin.close().await;
     observer.close().await;
+    pool.close().await;
+    neha_record_sql::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn leaving_a_cluster_node_removes_only_its_row_without_waiting_for_the_ttl() {
+    let Some(url) = neha_record_sql::postgres::test_database_url() else {
+        eprintln!("skipping PostgreSQL cluster leave test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let control = neha_record_sql::postgres::control_pool_from(&pool)
+        .await
+        .unwrap();
+    let leaving = neha_record_sql::postgres::cluster::ClusterNode::start(
+        control.clone(),
+        "127.0.0.1:7337".to_owned(),
+        "default",
+    )
+    .await
+    .unwrap();
+    let staying = neha_record_sql::postgres::cluster::ClusterNode::start(
+        control,
+        "127.0.0.1:7338".to_owned(),
+        "default",
+    )
+    .await
+    .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    assert_eq!(
+        crate::postgres::migrate_schema::any_active_nodes(&mut connection)
+            .await
+            .unwrap(),
+        2
+    );
+
+    leaving.leave().await.unwrap();
+    assert_eq!(
+        crate::postgres::migrate_schema::any_active_nodes(&mut connection)
+            .await
+            .unwrap(),
+        1,
+        "the departed Pod's row is gone immediately, without waiting for the lease TTL"
+    );
+    let rows: Vec<uuid::Uuid> = sqlx::query_scalar("SELECT pod_id FROM cluster_nodes")
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+    assert_eq!(rows, vec![staying.pod_id()]);
+
+    staying.leave().await.unwrap();
+    assert_eq!(
+        crate::postgres::migrate_schema::any_active_nodes(&mut connection)
+            .await
+            .unwrap(),
+        0,
+        "no active node remains once the last Pod leaves"
+    );
+    drop(connection);
+    drop(leaving);
+    drop(staying);
     pool.close().await;
     neha_record_sql::postgres::drop_test_schema(&url, &schema)
         .await

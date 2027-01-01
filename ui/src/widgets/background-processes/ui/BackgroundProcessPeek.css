@@ -26,6 +26,11 @@
     color: var(--ink);
   }
 
+  .process-peek--empty:hover {
+    background: transparent;
+    color: var(--ink-2);
+  }
+
   .process-peek :where(.icon) {
     flex: none;
     color: var(--ink-4);
@@ -77,6 +82,58 @@
     overflow-wrap: anywhere;
   }
 
+  .process-peek__machine-reading {
+    flex: none;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .process-peek__notice {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gap-cluster);
+    margin: var(--sp-1) 0 var(--sp-2);
+    padding: var(--sp-3) var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--sunken);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .process-peek__notice > .icon {
+    flex: none;
+    margin-top: 1px;
+    color: var(--ink-3);
+  }
+
+  .process-peek__notice-body {
+    display: grid;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .process-peek__adjust {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    width: fit-content;
+    min-height: var(--h-ctl-lg);
+    padding: 0 var(--sp-1);
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-weight: 500;
+  }
+
+  .process-peek__adjust:hover {
+    text-decoration: underline;
+  }
+
   .process-peek__dot {
     flex: none;
     width: 6px;
@@ -120,6 +177,11 @@
     background: transparent;
   }
 
+  .process-peek__cell--static .process-actions {
+    flex: none;
+    margin-inline-start: auto;
+  }
+
   .process-peek__mark {
     display: inline-flex;
     flex: none;
@@ -136,12 +198,40 @@
 
   /* A long name wraps rather than hiding its end: the row is the one place
      the reader learns what the process is. */
-  .process-peek__title {
+  .process-peek__text {
+    display: flex;
     flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .process-peek__title {
     min-width: 0;
     font-weight: 500;
     line-height: 1.4;
     overflow-wrap: anywhere;
+  }
+
+  .process-peek__attribution {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.35;
+  }
+
+  .process-peek__bot,
+  .process-peek__conversation {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .process-peek__attribution-sep {
+    color: var(--ink-4);
   }
 
   .process-peek__time {

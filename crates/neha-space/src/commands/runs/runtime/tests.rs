@@ -342,6 +342,8 @@ fn computer_view(id: Id, kind: &str) -> neha_record::state::ComputerView {
         update_capability: None,
         missing_capabilities: None,
         update_progress: None,
+        max_background_processes: None,
+        max_background_processes_pinned: None,
     }
 }
 
@@ -1845,6 +1847,19 @@ fn remote_runtime(
     tokio::sync::mpsc::Receiver<neha_computer::channel::HostFrame>,
     Arc<ComputerLink>,
 ) {
+    remote_runtime_with_timeout(computer, bot, version, Duration::from_secs(5))
+}
+
+fn remote_runtime_with_timeout(
+    computer: Id,
+    bot: Id,
+    version: u32,
+    timeout: Duration,
+) -> (
+    Arc<RunRuntime>,
+    tokio::sync::mpsc::Receiver<neha_computer::channel::HostFrame>,
+    Arc<ComputerLink>,
+) {
     let (frames, outgoing) = tokio::sync::mpsc::channel(8);
     let link = crate::computer_link::ComputerLinks::new().connect_with_version(
         computer,
@@ -1860,7 +1875,7 @@ fn remote_runtime(
         Arc::clone(&link),
         bot,
         Arc::new(std::sync::atomic::AtomicU64::new(0)),
-        Duration::from_secs(5),
+        timeout,
     );
     (Arc::new(RunRuntime::Remote(runtime)), outgoing, link)
 }
@@ -3234,6 +3249,311 @@ async fn process_read_wait_releases_early_on_user_steer_without_killing_process(
     assert_eq!(stopped.status, neha_computer::ActionStatus::Succeeded);
 }
 
+/// A blocking foreground `process_read(wait_ms = 300_000, wait_for_exit =
+/// true)` releases early when the Pod begins draining, returning buffered
+/// output without waiting out the read or killing the process.
+#[tokio::test(flavor = "multi_thread")]
+async fn process_read_wait_releases_early_on_pod_drain_without_killing_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let message = Id::new();
+    {
+        let mut state = space.state.write().unwrap();
+        let mut bot_v = bot_view();
+        bot_v.id = bot;
+        bot_v.owner = owner;
+        bot_v.computer = computer;
+        state.bots.insert(bot, bot_v);
+        let mut comp = computer_view(computer, "local");
+        comp.owner = owner;
+        comp.working_dir = dir.path().display().to_string();
+        state.computers.insert(computer, comp);
+        state.chats.insert(
+            chat,
+            neha_record::state::ChatView {
+                id: chat,
+                owner,
+                bot,
+                status: neha_record::state::ChatStatus::Idle,
+                active_run: Some(run),
+                plan: None,
+                waiting: None,
+                background: None,
+                last_message_preview: None,
+            },
+        );
+        let mut rv = run_view(None);
+        rv.id = run;
+        rv.chat = chat;
+        rv.bot = bot;
+        rv.acting = owner;
+        rv.computer = Some(computer);
+        rv.message = message;
+        rv.status = RunStatus::Running;
+        state.runs.insert(run, rv);
+    }
+    let local = neha_computer::LocalRuntime::new(dir.path().to_path_buf())
+        .unwrap()
+        .with_process_manager(space.plane.local_process_manager(computer));
+    let inner = Arc::new(RunRuntime::Managed(local));
+    let groups = GroupLocks::default();
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+
+    let start_cmd = if cfg!(windows) {
+        "Write-Output 'started'; Start-Sleep -Seconds 20"
+    } else {
+        "echo started; sleep 20"
+    };
+    let started = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Start {
+                command: start_cmd.to_owned(),
+                cwd: None,
+                pty: false,
+                wait_ms: 2_000,
+                background: false,
+                label: None,
+                notify_on_exit: false,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        started.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{started:?}"
+    );
+    let started_reply: neha_computer::ProcessReply =
+        serde_json::from_str(&started.output.text).unwrap();
+    assert!(!started_reply.exited);
+    let session = started_reply.session.clone();
+
+    let runs = space.plane.runs.clone();
+    let drain_task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        runs.begin_drain();
+    });
+
+    let t0 = std::time::Instant::now();
+    let read = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Read {
+                session: session.clone(),
+                stdout_cursor: None,
+                stderr_cursor: None,
+                wait_ms: 300_000,
+                wait_for_exit: true,
+                view: neha_computer::ProcessReadView::Stream,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    let elapsed = t0.elapsed();
+    drain_task.await.unwrap();
+
+    assert_eq!(
+        read.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{read:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "pod drain should release the 300s read early, took {elapsed:?}"
+    );
+    let read_reply: neha_computer::ProcessReply = serde_json::from_str(&read.output.text).unwrap();
+    assert!(
+        !read_reply.exited,
+        "releasing the read on drain must not kill the process"
+    );
+    let buffered = format!("{}{}", started_reply.stdout.text, read_reply.stdout.text);
+    assert!(
+        buffered.contains("started"),
+        "the buffered output is returned: {buffered:?}"
+    );
+
+    let stopped = rt
+        .run_process(None, neha_computer::ProcessCall::Stop { session })
+        .await;
+    assert_eq!(stopped.status, neha_computer::ActionStatus::Succeeded);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn process_read_drain_grace_times_out_a_silent_computer_before_dispatch() {
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let (inner, mut outgoing, _link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let groups = GroupLocks::default();
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    space.plane.process_sessions().opened_background(
+        computer,
+        bot,
+        "owner-a",
+        "silent",
+        Some(Arc::new(super::LaunchSecrets::default())),
+    );
+    space.plane.runs.begin_drain();
+
+    let responder = tokio::spawn(async move {
+        let frame = outgoing.recv().await.expect("drain ProcessRead");
+        assert!(
+            matches!(frame, neha_computer::channel::HostFrame::ProcessRead { .. }),
+            "expected ProcessRead, got {frame:?}"
+        );
+        std::future::pending::<()>().await;
+    });
+
+    let t0 = tokio::time::Instant::now();
+    let read = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Read {
+                session: "silent".to_owned(),
+                stdout_cursor: None,
+                stderr_cursor: None,
+                wait_ms: 300_000,
+                wait_for_exit: true,
+                view: neha_computer::ProcessReadView::Stream,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(read.status, neha_computer::ActionStatus::Failed, "{read:?}");
+    assert!(
+        read.error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("before the Space drained"),
+        "{read:?}"
+    );
+    assert!(
+        t0.elapsed() < Duration::from_secs(10),
+        "the drain grace bounds the zero-wait read: took {:?}",
+        t0.elapsed()
+    );
+    responder.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn process_read_steer_collection_is_not_truncated_by_drain_grace() {
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let (inner, mut outgoing, link) = remote_runtime_with_timeout(
+        computer,
+        bot,
+        neha_computer::channel::CHANNEL_VERSION,
+        Duration::from_secs(30),
+    );
+    let groups = GroupLocks::default();
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    space.plane.process_sessions().opened_background(
+        computer,
+        bot,
+        "owner-a",
+        "steered",
+        Some(Arc::new(super::LaunchSecrets::default())),
+    );
+
+    let events = space.plane.events.clone();
+    let state = space.state.clone();
+    let responder = tokio::spawn(async move {
+        let first = outgoing.recv().await.expect("blocking ProcessRead");
+        let neha_computer::channel::HostFrame::ProcessRead { .. } = first else {
+            panic!("expected ProcessRead, got {first:?}");
+        };
+        let steer_msg = Id::new();
+        state
+            .write()
+            .unwrap()
+            .run_steers
+            .entry(run)
+            .or_default()
+            .push(steer_msg);
+        let _ = events.send(Arc::new(neha::record::Event {
+            seq: Seq::from_i64(99).unwrap(),
+            kind: EventKind::RunSteered,
+            version: neha::record::KIND_VERSION,
+            at: neha::time::Timestamp::now(),
+            author: Author::User(owner),
+            acting: Some(owner),
+            command: None,
+            data: json!({"run": run, "message": steer_msg}),
+        }));
+        let (id, session) = loop {
+            match outgoing.recv().await.expect("steer collection frame") {
+                neha_computer::channel::HostFrame::ProcessRead { id, session, .. } => {
+                    break (id, session);
+                }
+                neha_computer::channel::HostFrame::Cancel { .. } => {}
+                other => panic!("expected ProcessRead, got {other:?}"),
+            }
+        };
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let reply = neha_computer::ProcessReply {
+            watch_id: None,
+            session,
+            stdout: neha_computer::local::ProcessChunk::default(),
+            stderr: neha_computer::local::ProcessChunk::default(),
+            exited: false,
+            exit_code: None,
+            signal: None,
+            pty: false,
+            screen: None,
+            written: 0,
+            note: None,
+            conversation: None,
+        };
+        link.deliver(id, answer(&serde_json::to_string(&reply).unwrap()));
+    });
+
+    let t0 = tokio::time::Instant::now();
+    let read = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Read {
+                session: "steered".to_owned(),
+                stdout_cursor: None,
+                stderr_cursor: None,
+                wait_ms: 300_000,
+                wait_for_exit: true,
+                view: neha_computer::ProcessReadView::Stream,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        read.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{read:?}"
+    );
+    assert!(
+        !read
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("drained"),
+        "a normal steer is not reported as a drain: {read:?}"
+    );
+    assert!(
+        t0.elapsed() < Duration::from_secs(10),
+        "a normal steer waits for its normal answer: took {:?}",
+        t0.elapsed()
+    );
+    responder.await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn background_process_read_enforces_async_wait_cap_and_allows_exited_drain() {
     let dir = tempfile::tempdir().unwrap();
@@ -4578,6 +4898,101 @@ async fn process_start_notes_a_masked_exit_code_without_blocking() {
         assert!(
             parsed.note.is_none(),
             "{command} must not get a masking reminder: {:?}",
+            parsed.note
+        );
+    }
+}
+
+#[tokio::test]
+async fn process_start_notes_redirected_coding_output_without_blocking() {
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let groups = GroupLocks::default();
+    let (inner, _outgoing, _link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    let launch = Arc::new(super::LaunchSecrets::default());
+    let scrubber = process_scrubber(None, &launch, &[]);
+    let reply = |session: &str, note: Option<&str>| neha_computer::ProcessReply {
+        watch_id: None,
+        session: session.to_owned(),
+        stdout: neha_computer::local::ProcessChunk {
+            cursor: 0,
+            next_cursor: 2,
+            text: "ok".to_owned(),
+            lost_bytes: 0,
+            at_end: false,
+            full_output_path: None,
+        },
+        stderr: neha_computer::local::ProcessChunk::default(),
+        exited: false,
+        exit_code: None,
+        signal: None,
+        pty: false,
+        screen: None,
+        conversation: None,
+        written: 0,
+        note: note.map(str::to_owned),
+    };
+    let start = |command: &str| neha_computer::ProcessCall::Start {
+        command: command.to_owned(),
+        cwd: None,
+        pty: false,
+        wait_ms: 0,
+        background: false,
+        label: None,
+        notify_on_exit: false,
+        watch_idle_secs: None,
+        watch_max_secs: None,
+    };
+
+    let redirected = start("dsh --profile headless --json -p hi >> out.log");
+    let result = runtime
+        .window_process_result(WindowProcessResult {
+            computer,
+            call: &redirected,
+            result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+                serde_json::to_string(&reply("s-redirect", Some("existing note"))).unwrap(),
+            )),
+            scrubber: &scrubber,
+            launch: Some(Arc::clone(&launch)),
+            connection: None,
+            owner_key: None,
+        })
+        .await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    let parsed: neha_computer::ProcessReply = serde_json::from_str(&result.output.text).unwrap();
+    let note = parsed.note.expect("the redirected-output notice");
+    assert!(note.contains("existing note"), "{note}");
+    assert!(note.contains("stdout is redirected to a file"), "{note}");
+    assert!(
+        note.contains("live coding chat view and streaming output are unavailable"),
+        "{note}"
+    );
+    assert!(!parsed.exited, "the notice does not block the start");
+
+    for (command, session) in [
+        ("dsh --profile headless --json -p hi", "s-clean"),
+        ("sh ./run.sh >> out.log", "s-shell"),
+    ] {
+        let call = start(command);
+        let result = runtime
+            .window_process_result(WindowProcessResult {
+                computer,
+                call: &call,
+                result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+                    serde_json::to_string(&reply(session, None)).unwrap(),
+                )),
+                scrubber: &scrubber,
+                launch: Some(Arc::clone(&launch)),
+                connection: None,
+                owner_key: None,
+            })
+            .await;
+        let parsed: neha_computer::ProcessReply =
+            serde_json::from_str(&result.output.text).unwrap();
+        assert!(
+            parsed.note.is_none(),
+            "{command} must not get a redirect notice: {:?}",
             parsed.note
         );
     }
@@ -7938,6 +8353,94 @@ async fn shared_computer_caps_a_non_owner_member_across_conversations() {
         Some(
             "You already have 8/8 running background processes on this shared Computer (2 in this conversation). Starts are not queued. Do not sleep or poll; stop one here with process_stop, or call schedule_wake to retry later."
         )
+    );
+}
+
+/// A store read failure on the shared-member capacity check fails open: the
+/// Computer's own machine-wide limit remains the hard cap, so a store hiccup
+/// must not block a shared member from starting a process.
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_user_capacity_read_failure_fails_open() {
+    let (space, _owner, computer, bot, chat, run) = protocol_space().await;
+    let member = Id::new();
+    {
+        let mut state = space.state.write().unwrap();
+        state.runs.get_mut(&run).unwrap().acting = member;
+    }
+    let groups = GroupLocks::default();
+    let (inner, mut outgoing, link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(&space, (member, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    rt.deps = Some(space.deps());
+
+    let responder = tokio::spawn(async move {
+        let frame = tokio::time::timeout(Duration::from_secs(5), outgoing.recv())
+            .await
+            .expect("the process start frame arrives")
+            .expect("the link stays open");
+        let neha_computer::HostFrame::ProcessStart { id, .. } = frame else {
+            panic!("expected ProcessStart, got {frame:?}");
+        };
+        let reply = neha_computer::ProcessReply {
+            watch_id: None,
+            session: "fail-open-bg".to_owned(),
+            stdout: neha_computer::local::ProcessChunk::default(),
+            stderr: neha_computer::local::ProcessChunk::default(),
+            exited: false,
+            exit_code: None,
+            signal: None,
+            pty: false,
+            screen: None,
+            written: 0,
+            note: None,
+            conversation: None,
+        };
+        link.deliver(
+            id,
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+                    serde_json::to_string(&reply).unwrap(),
+                )),
+                picture: None,
+                ui_preview: None,
+            },
+        );
+    });
+
+    let _refuse = neha_record_sql::store::refuse_next_background_computer_list_for_test(computer);
+    let started = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Start {
+                command: "sleep 30".to_owned(),
+                cwd: None,
+                pty: false,
+                wait_ms: 0,
+                background: true,
+                label: Some("fail-open".to_owned()),
+                notify_on_exit: true,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    responder.await.unwrap();
+    assert_eq!(
+        started.status,
+        neha_computer::ActionStatus::Succeeded,
+        "a failed capacity read must not block the start: {started:?}"
+    );
+    let rows = space
+        .plane
+        .store
+        .processes()
+        .background_processes_for_computer(computer)
+        .await
+        .unwrap();
+    assert!(
+        rows.iter().any(|row| row.session_id == "fail-open-bg"),
+        "the started background process is recorded"
     );
 }
 

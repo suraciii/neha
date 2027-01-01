@@ -11,7 +11,7 @@ For product vision and architectural contracts, see [specs/](../specs/) and [CON
 - [Install Neha](install.md) — Choose a Desktop installer, Android APK, Linux archive, Docker Compose stack, or source build, and verify downloads.
 - [Quick start](quickstart.md) — Start a Space, connect a model provider, chat with your Primary Bot, and run your first tool task.
 - [Use Neha Desktop](desktop.md) — Run a Local Space, switch Spaces, manage your Local Computer, and configure Remote Access on macOS and Windows.
-- [Use Neha on Android](android.md) — Install the APK, pair by QR or Direct Access, and enable UnifiedPush notifications.
+- [Use Neha on Android](android.md) — Install the APK, pair by QR or Direct Access, and enable Push Relay (built in on Hosted Spaces) or UnifiedPush notifications.
 
 ## Daily work
 
@@ -19,7 +19,7 @@ For product vision and architectural contracts, see [specs/](../specs/) and [CON
 - [Boards and Tasks](boards.md) — Coordinate parallel work with solo or shared Boards, Task threads, a shared Canvas, and a Library.
 - [Voice input and read-aloud](voice.md) — Dictate messages, tidy spoken drafts, read replies aloud, and opt into real-time voice conversations.
 - [Send and receive Files](files.md) — Attach Files in Chats, download deliverables, and let Bots work with Files.
-- [Pages](pages.md) — Ask a Bot for interactive reports, preview and share them, and manage versions.
+- [Pages](pages.md) — Ask a Bot for interactive reports and views, preview and share them, and manage versions.
 - [Bot templates](bot-templates.md) — Share a Bot as a template, publish a read-only public Bot template link, and import one as a new Bot.
 - [Memory](memory.md) — Understand Bot working instructions, Guidelines, and Notes, and view or clear saved memories.
 - [Usage, billing, and quotas](usage.md) — Inspect token usage and costs, view folded Run traces, and configure Member limits or hosted credits.
@@ -30,7 +30,7 @@ For product vision and architectural contracts, see [specs/](../specs/) and [CON
 - [Let a Bot work on its Computer](tools.md) — Understand shell and file tools, per-Bot folders, and execution limits.
 - [Web search and page reading](web-search.md) — Let Bots search the web and read pages, choose Automatic, a dedicated backend (DeepSeek Search, Tavily, Brave, or SearXNG), built-in search, or Off, configure Deployment hosted search, and understand the costs, approvals, and limits.
 - [Watch and control a Bot's Screen](screen.md) — Watch a Computer's screen live, take control with mouse, keyboard, or touch, and inspect running processes.
-- [Approvals](approvals.md) — Review actions before a Bot runs them, set the approval mode and payment confirmation, manage Approval exceptions and Approval rules, and choose each computer's execution policy.
+- [Approvals](approvals.md) — Review actions before a Bot runs them, set the approval mode and payment confirmation, manage custom preferences, saved permissions, and approval rules, and choose each computer's execution policy.
 - [Vault](vault.md) — Store credentials safely outside model context, answer Credential requests, and manage MCP server secrets.
 
 ## Automation and integrations
@@ -57,8 +57,8 @@ For product vision and architectural contracts, see [specs/](../specs/) and [CON
 - [Host many Spaces on one deployment](multi-space.md) — Enable multi-Space mode, manage Spaces from the Console, and export or import Spaces.
 - [Operate a Neha Cluster](cluster.md) — Run multi-node Kubernetes deployments with HA Supervisors, compute pools, node drains, and backups.
 - [Storage](storage.md) — Configure local storage, S3-compatible object stores, PostgreSQL, and Space encryption keys.
-- [Upgrade a Space](upgrading.md) — Back up, verify, upgrade, roll back, and switch between Beta and Stable release channels.
-- [Diagnostics](diagnostics.md) — Read structured logs, enable Prometheus metrics, and generate redacted support reports.
+- [Upgrade a Space](upgrading.md) — Back up, verify, upgrade, roll back, and move between Release, Beta, and Nightly release channels.
+- [Diagnostics](diagnostics.md) — Read structured logs, enable Prometheus metrics, generate redacted support reports, and diagnose a Run or Chat with `neha diag`.
 
 ## Building and contributing
 

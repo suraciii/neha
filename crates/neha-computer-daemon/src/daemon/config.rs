@@ -127,6 +127,14 @@ pub struct Config {
         skip_serializing_if = "is_default_max_background_processes"
     )]
     pub max_background_processes: usize,
+    /// Whether `max_background_processes` came from the launch option or
+    /// `NEHA_MAX_BACKGROUND_PROCESSES` instead of the saved pairing record.
+    ///
+    /// Never serialized: a saved record stays editable in Settings, while a
+    /// launch option pins the value for this run and a Hosted Worker's
+    /// container environment always pins it.
+    #[serde(skip)]
+    pub max_background_processes_pinned: bool,
     /// Whether this machine explicitly trusts this Space's self-built binary.
     ///
     /// This is a local opt-in stored in the pairing record. It is combined
@@ -226,6 +234,7 @@ impl Config {
             token,
             workspace,
             max_background_processes,
+            max_background_processes_pinned: true,
             trust_space_builds: false,
             direct: None,
             bridge: None,
@@ -632,6 +641,7 @@ mod tests {
                 gate_cookie: "_neha_bridge_gate=gate-secret".to_owned(),
                 peer_origin: "https://peer.p2p.neha.invalid".to_owned(),
             }),
+            max_background_processes_pinned: false,
         }
     }
 
@@ -1047,9 +1057,11 @@ mod tests {
             config.max_background_processes,
             super::DEFAULT_MAX_BACKGROUND_PER_COMPUTER
         );
+        assert!(config.max_background_processes_pinned);
 
         let config = load(Some("7")).expect("the worker config loads");
         assert_eq!(config.max_background_processes, 7);
+        assert!(config.max_background_processes_pinned);
 
         for unusable in ["0", "-1", "many"] {
             assert!(

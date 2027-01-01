@@ -129,9 +129,16 @@ impl Drop for FencedSocketWaitGuard {
     }
 }
 
+/// How long a Standalone drain waits for its Hosted Computer workers to stop
+/// before continuing with the checkpoint.
+const STOP_WORKERS_DRAIN_GRACE: Duration = Duration::from_secs(5);
+
 /// Stops every Hosted Computer worker for this Space without closing the server.
-async fn stop_hosted_workers(server: &SpaceServer) -> Result<(), String> {
-    let computers: Vec<Id> = server
+///
+/// A drain skips an Asleep worker whose channel is offline: there is nothing
+/// running to stop, and the Supervisor may be unreachable during deployment.
+async fn stop_hosted_workers(server: &SpaceServer, skip_asleep: bool) -> Result<(), String> {
+    let hosted: Vec<Id> = server
         .state
         .read()
         .map(|state| {
@@ -146,20 +153,48 @@ async fn stop_hosted_workers(server: &SpaceServer) -> Result<(), String> {
     let Some(workers) = server.worker_runtime.clone() else {
         return Ok(());
     };
-    let mut first_error = None;
+    let computers: Vec<Id> = hosted
+        .into_iter()
+        .filter(|computer| {
+            !(skip_asleep
+                && workers.phase(*computer) == crate::workers::WorkerPhase::Asleep
+                && !server.links.online(*computer))
+        })
+        .collect();
+    let mut stops = tokio::task::JoinSet::new();
     for computer in computers {
-        // A reconcile task may still be finishing a Supervisor call for
-        // this Computer. Continue stopping the remaining Workers on error
-        // so one failed stop cannot orphan the rest.
-        let _lifecycle = workers.lock_lifecycle(computer).await;
-        if let Err(error) = workers.stop(computer).await {
-            tracing::warn!(
-                target: "neha::hosting",
-                computer = %computer,
-                error = %error,
-                "a Hosted Computer worker did not stop for a stopping Space"
-            );
-            first_error.get_or_insert_with(|| "a Hosted Computer worker could not stop".to_owned());
+        let workers = Arc::clone(&workers);
+        stops.spawn(async move {
+            // A reconcile task may still be finishing a Supervisor call for
+            // this Computer. Continue stopping the remaining Workers on error
+            // so one failed stop cannot orphan the rest.
+            let _lifecycle = workers.lock_lifecycle(computer).await;
+            (computer, workers.stop(computer).await)
+        });
+    }
+    let mut first_error = None;
+    while let Some(joined) = stops.join_next().await {
+        match joined {
+            Ok((_, Ok(()))) => {}
+            Ok((computer, Err(error))) => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    computer = %computer,
+                    error = %error,
+                    "a Hosted Computer worker did not stop for a stopping Space"
+                );
+                first_error
+                    .get_or_insert_with(|| "a Hosted Computer worker could not stop".to_owned());
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    error = %error,
+                    "a Hosted Computer worker stop task failed for a stopping Space"
+                );
+                first_error
+                    .get_or_insert_with(|| "a Hosted Computer worker could not stop".to_owned());
+            }
         }
     }
     match first_error {
@@ -171,7 +206,7 @@ async fn stop_hosted_workers(server: &SpaceServer) -> Result<(), String> {
 /// Stops every Hosted Computer worker before a Space stops serving.
 async fn park_workers(server: &SpaceServer) -> Result<(), String> {
     server.close();
-    stop_hosted_workers(server).await
+    stop_hosted_workers(server, false).await
 }
 
 /// Closes a partially activated Space and releases its lease unless fenced.
@@ -740,7 +775,21 @@ impl HostedSpace {
                     };
                 }
                 let parked_workers = if !handoff {
-                    let _ = stop_hosted_workers(&self.server).await;
+                    if tokio::time::timeout(
+                        STOP_WORKERS_DRAIN_GRACE,
+                        stop_hosted_workers(&self.server, true),
+                    )
+                    .await
+                    .is_err()
+                    {
+                        tracing::warn!(
+                            target: "neha::hosting",
+                            event = "hosting.drain_stop_workers_timeout",
+                            space = %self.server.space_id,
+                            timeout_s = STOP_WORKERS_DRAIN_GRACE.as_secs(),
+                            "stopping Hosted Computer workers exceeded the drain cap; continuing checkpoint"
+                        );
+                    }
                     true
                 } else {
                     false
@@ -1432,6 +1481,135 @@ mod tests {
         assert!(
             meter.awake_since(computer).is_none(),
             "stop_and_flush_billing performs the single authoritative post-drain flush"
+        );
+    }
+
+    async fn open_test_worker_space(
+        dir: &std::path::Path,
+        config: neha_supervisor_client::WorkerConfig,
+    ) -> HostedSpace {
+        let home = Home::open(dir.to_path_buf()).expect("open test home");
+        let server = SpaceServer::open_with_storage_for_test(
+            home,
+            Storage::Local,
+            crate::config::WorkerPlan::Supervisor(Box::new(config)),
+        )
+        .await
+        .expect("open worker-backed space");
+        HostedSpace::from_server_for_test(Arc::new(server))
+    }
+
+    fn insert_hosted_computer(server: &SpaceServer, id: Id, owner: Id) {
+        let view: neha_record::state::ComputerView = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "owner": owner,
+            "kind": "hosted",
+            "online": false,
+            "working_dir": "/tmp/hosted",
+            "name": "Hosted",
+            "sharing": "exclusive",
+            "space": false,
+        }))
+        .expect("a Hosted Computer view");
+        server
+            .state
+            .write()
+            .expect("Space state lock")
+            .computers
+            .insert(id, view);
+    }
+
+    #[tokio::test]
+    async fn drain_stop_workers_skips_asleep_offline_hosted_computers() {
+        let supervisor = neha_supervisor_client::test_support::FakeSupervisor::start().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let hosted = open_test_worker_space(
+            dir.path(),
+            supervisor.config("supervisor-secret", Duration::from_secs(3_600)),
+        )
+        .await;
+        let owner = Id::new();
+        let asleep = Id::new();
+        let active = Id::new();
+        insert_hosted_computer(&hosted.server, asleep, owner);
+        insert_hosted_computer(&hosted.server, active, owner);
+        let runtime = hosted
+            .server
+            .worker_runtime
+            .as_ref()
+            .expect("the Supervisor plan builds a Worker runtime");
+        runtime.set_phase(active, crate::workers::WorkerPhase::Awake);
+        assert_eq!(runtime.phase(asleep), crate::workers::WorkerPhase::Asleep);
+        assert!(!hosted.server.links.online(asleep));
+
+        let outcome = hosted
+            .unload(UnloadMode::Drain {
+                budget: Duration::from_millis(50),
+                handoff: false,
+            })
+            .await;
+        assert!(outcome.checkpoint_result.is_ok());
+        assert!(outcome.parked_workers);
+
+        let calls = supervisor.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.path == format!("/v1/workers/{active}/stop")),
+            "the active Hosted Computer is stopped: {calls:?}"
+        );
+        assert!(
+            calls
+                .iter()
+                .all(|call| !call.path.contains(&asleep.to_string())),
+            "the asleep offline Hosted Computer receives no Supervisor request: {calls:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn drain_stop_workers_is_bounded_when_supervisor_is_unreachable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = neha_supervisor_client::WorkerConfig::for_test(
+            "http://127.0.0.1:9",
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3_600),
+        )
+        .with_connect_retry(
+            Duration::from_millis(10),
+            Duration::from_millis(40),
+            Duration::from_secs(12),
+        );
+        let hosted = open_test_worker_space(dir.path(), config).await;
+        let owner = Id::new();
+        let runtime = hosted
+            .server
+            .worker_runtime
+            .as_ref()
+            .expect("the Supervisor plan builds a Worker runtime");
+        for _ in 0..4 {
+            let computer = Id::new();
+            insert_hosted_computer(&hosted.server, computer, owner);
+            runtime.set_phase(computer, crate::workers::WorkerPhase::Awake);
+        }
+
+        let t0 = std::time::Instant::now();
+        let outcome = hosted
+            .unload(UnloadMode::Drain {
+                budget: Duration::from_millis(50),
+                handoff: false,
+            })
+            .await;
+        let elapsed = t0.elapsed();
+        assert!(
+            outcome.checkpoint_result.is_ok(),
+            "the checkpoint still commits after the stop cap: {:?}",
+            outcome.checkpoint_result
+        );
+        assert!(outcome.parked_workers);
+        assert!(
+            elapsed < STOP_WORKERS_DRAIN_GRACE + Duration::from_secs(4),
+            "four unreachable Hosted Computers must not wait out 4 x 12s: took {elapsed:?}"
         );
     }
 }

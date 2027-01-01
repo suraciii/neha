@@ -507,6 +507,7 @@ async fn an_exclusive_computer_can_be_made_shared() {
             sharing: Some(ComputerSharing::Shared),
             working_dir: None,
             screen_geometry: None,
+            max_background_processes: None,
         }),
     )
     .await;
@@ -522,6 +523,7 @@ async fn an_exclusive_computer_can_be_made_shared() {
             sharing: Some(ComputerSharing::Exclusive),
             working_dir: None,
             screen_geometry: None,
+            max_background_processes: None,
         }),
     )
     .await;
@@ -542,6 +544,7 @@ async fn an_exclusive_computer_can_be_made_shared() {
             sharing: Some(ComputerSharing::Exclusive),
             working_dir: None,
             screen_geometry: None,
+            max_background_processes: None,
         }),
     )
     .await;

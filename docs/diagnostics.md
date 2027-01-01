@@ -48,7 +48,7 @@ and trace identifiers, and is the one a log pipeline reads.
 ## Read one line
 
 ```json
-{"timestamp":"2026-11-28T21:07:55.123456Z","level":"INFO","target":"neha::space","event":"space.start","message":"the Space is serving","service":"neha-space","service_version":"2026.12.1","deployment_environment":"production","version":"2026.12.1","schema_version":16,"protocol_version":4,"addr":"127.0.0.1:7337","public_origin":"","storage_kind":"local","worker_mode":false,"ui":false}
+{"timestamp":"2026-11-28T21:07:55.123456Z","level":"INFO","target":"neha::space","event":"space.start","message":"the Space is serving","service":"neha-space","service_version":"2026.12.1","deployment_environment":"production","version":"2026.12.1","addr":"127.0.0.1:7337","public_origin":"","storage_kind":"local","worker_mode":false,"ui":false}
 ```
 
 The `event` name is the stable part. The `message` is for a person and may
@@ -70,7 +70,7 @@ Computer and MCP server calls, so `grep` for the id connects the lines.
 
 | Event | Meaning |
 | --- | --- |
-| `space.start` | the Space serves, with the build, schema, address, and storage kind |
+| `space.start` | the Space serves, with the build, address, and storage kind |
 | `space.stop` | a stop signal arrived, with the reason and uptime |
 | `space.start.failed` | the Space could not start; the line names the phase and the report |
 | `diag.panic` | a thread panicked, with the source location |
@@ -130,16 +130,15 @@ neha diagnostics          # a Markdown report to paste into an issue
 neha diagnostics --json   # the same report for a script
 ```
 
-It names the build, schema and protocol versions, OS and architecture,
-uptime, whether the listener is loopback or public, the File store kind, worker
-mode, counts of accounts, Bots, Chats, Computers (online/offline), runs
-(queued/running/waiting) and pending approvals, the last ten runs (identifier,
-Bot, status, cursor, token usage), and the logging and metrics switches. The
-`configuration.log` field reports only `off`, a plain level, `default`, or
-`custom`: a custom `NEHA_LOG` directive can name private targets, so its text is
-not echoed. It never contains message text, display names, paths, prompts, tool
-arguments, credentials, or raw error strings. The Admin only can fetch it; a
-Member receives 403.
+It names the build, OS and architecture, uptime, whether the listener is
+loopback or public, the File store kind, worker mode, counts of accounts, Bots,
+Chats, Computers (online/offline), runs (queued/running/waiting) and pending
+approvals, the last ten runs (identifier, Bot, status, cursor, token usage), and
+the logging and metrics switches. The `configuration.log` field reports only
+`off`, a plain level, `default`, or `custom`: a custom `NEHA_LOG` directive can
+name private targets, so its text is not echoed. It never contains message text,
+display names, paths, prompts, tool arguments, credentials, or raw error
+strings. The Admin only can fetch it; a Member receives 403.
 
 ## Diagnose a Run or Chat
 
@@ -165,9 +164,9 @@ Space's home:
 ```
 
 The directory is readable only by the user and on Unix the file is mode 0600.
-The report contains the build, the schema and protocol version, the start
-phase, an error kind, and a typed summary of the failure. The summary names the
-failed step and leaves out the original error text, which can quote a
+The report contains the build, the start phase, an error kind, and a typed
+summary of the failure. The summary names the failed step and leaves out the
+original error text, which can quote a
 configuration value, a path, or a provider response. The same failure prints
 one `space.start.failed` line with the report path; when the report cannot be
 written, that line carries a `write_error` instead.

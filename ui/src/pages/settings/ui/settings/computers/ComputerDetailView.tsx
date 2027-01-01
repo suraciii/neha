@@ -30,6 +30,7 @@ import { ComputerUpdateControls, ComputerUpdatePolicyControl } from "@/widgets/c
 import ComputerBotsSection from "./ComputerBotsSection";
 import ComputerInfoSection from "./ComputerInfoSection";
 import ComputerPermissionSection from "./ComputerPermissionSection";
+import ComputerProcessesSection from "./ComputerProcessesSection";
 import ComputerRecoverySection from "./ComputerRecoverySection";
 import { ComputerPolicySection, ComputerScreenSection } from "./ComputerRuntimeSection";
 import ComputerWorkspaceSection from "./ComputerWorkspaceSection";
@@ -840,6 +841,10 @@ export default function ComputerDetailView(props: {
 
       <ComputerBotsSection ctx={ctx} computer={computer} />
 
+      <Show when={computer().kind !== "ssh" ? sectionProps.commands : undefined} keyed>
+        {(commands) => <ComputerProcessesSection computer={computer()} commands={commands} />}
+      </Show>
+
       <Show when={showsPermissions()}>
         <section class="computer-group" aria-labelledby="computer-permissions-title">
           <h3 class="computer-section__title" id="computer-permissions-title">
@@ -906,6 +911,7 @@ export default function ComputerDetailView(props: {
             />
           ) : undefined
         }
+        onSetBackgroundLimit={sectionProps.onSetBackgroundLimit}
         onGetMcpConfig={sectionProps.onGetMcpConfig}
         onSetMcpConfig={sectionProps.onSetMcpConfig}
         onTestMcp={sectionProps.onTestMcp}

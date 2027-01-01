@@ -2786,6 +2786,18 @@ pub mod test_support {
             std::time::Instant::now() - (super::SIGN_IN_TTL + std::time::Duration::from_secs(1));
     }
 
+    /// Ages one pending browser sign-in's bind ticket past its usable life.
+    pub async fn expire_sign_in_ticket(running: &Running, sign_in: neha::id::Id) {
+        let mut signins = running.server.signins.lock().await;
+        let pending = signins.get_mut(&sign_in).expect("the flow is pending");
+        let ticket = pending
+            .bind_ticket
+            .as_mut()
+            .expect("a browser flow carries a bind ticket");
+        ticket.issued_at = std::time::Instant::now()
+            - (crate::commands::BIND_TICKET_TTL + std::time::Duration::from_secs(1));
+    }
+
     /// The fixed explanation one failed browser sign-in reports, if it failed.
     pub async fn sign_in_failure(running: &Running, sign_in: neha::id::Id) -> Option<String> {
         let signins = running.server.signins.lock().await;

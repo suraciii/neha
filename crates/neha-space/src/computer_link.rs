@@ -270,6 +270,13 @@ pub enum Answer {
         /// Why it could not change the directory; absent on success.
         error: Option<String>,
     },
+    /// The Computer answered a background-process limit change request.
+    MaxBackgroundProcessesUpdated {
+        /// The limit the Computer now applies; absent on failure.
+        limit: Option<usize>,
+        /// Why it could not change the limit; absent on success.
+        error: Option<String>,
+    },
     /// The Computer listed one MCP server's tools.
     McpTools {
         /// The tools listed; empty when the server reported an error.
@@ -509,6 +516,9 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
             workspace,
             error,
         } => Some((id, Answer::WorkspaceUpdated { workspace, error })),
+        DeviceFrame::MaxBackgroundProcessesUpdated { id, limit, error } => {
+            Some((id, Answer::MaxBackgroundProcessesUpdated { limit, error }))
+        }
         DeviceFrame::McpTools {
             id, tools, error, ..
         } => Some((

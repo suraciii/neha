@@ -37,8 +37,7 @@ final class DeepLinkCoordinator {
         DeepLink link = DeepLink.parseUri(dataString);
         if (link == null) return false;
         if (link.kind() == DeepLink.Kind.AUTH_DONE) {
-            CustomTabsAuth auth = activity.customTabsAuth();
-            if (auth != null) auth.pokePoll();
+            activity.onAuthDone();
             return true;
         }
         if (link.kind() == DeepLink.Kind.JOIN) {

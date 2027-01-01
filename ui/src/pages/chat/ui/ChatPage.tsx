@@ -298,6 +298,7 @@ export default function ChatPage(props: ChatPageProps) {
     onOpenChannels,
     onAutomations,
     onOpenComputers,
+    onOpenComputerSettings,
     peopleEvents,
     onOpenAction,
     onGroupSettings,
@@ -1274,6 +1275,7 @@ export default function ChatPage(props: ChatPageProps) {
                 screenOpen={!leavingChat() && screenOpen()}
                 screenState={!leavingChat() && screenOpen() ? screenState() : null}
                 onWatch={watchScreen}
+                onOpenComputerSettings={onOpenComputerSettings}
                 onOpenRun={onOpenRun}
                 onOpenPlan={currentPlan() ? openPlanPeek : undefined}
                 groupIds={groups().map((group) => group.id)}

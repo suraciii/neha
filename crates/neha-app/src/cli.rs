@@ -38,7 +38,7 @@ mod migrate_db;
 mod migrate_schema;
 mod notifications;
 mod operator;
-mod output;
+pub(crate) mod output;
 mod pages;
 mod plugin;
 mod preferences;

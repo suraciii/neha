@@ -751,6 +751,8 @@ mod automation {
                     update_capability: None,
                     missing_capabilities: None,
                     update_progress: None,
+                    max_background_processes: None,
+                    max_background_processes_pinned: None,
                 },
             );
             let (events, _) = tokio::sync::broadcast::channel(64);
@@ -2287,6 +2289,8 @@ mod process_events {
             update_capability: None,
             missing_capabilities: None,
             update_progress: None,
+            max_background_processes: None,
+            max_background_processes_pinned: None,
         }
     }
 

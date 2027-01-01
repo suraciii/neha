@@ -157,6 +157,8 @@ export default function ComputersWorkbench(props: ComputersWorkbenchProps) {
         onApplyComputerUpdate={props.onApplyComputerUpdate}
         onReadComputer={props.onReadComputer}
         onSetWorkspace={props.onSetWorkspace}
+        onSetBackgroundLimit={props.onSetBackgroundLimit}
+        commands={props.commands}
         onGetMcpConfig={props.onGetMcpConfig}
         onSetMcpConfig={props.onSetMcpConfig}
         onSetScreenGeometry={props.onSetScreenGeometry}

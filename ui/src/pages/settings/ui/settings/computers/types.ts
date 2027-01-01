@@ -3,6 +3,7 @@ import type { Accessor, Setter } from "solid-js";
 import type {
   Account,
   Bot,
+  Commands,
   Computer,
   ComputerMcpConfigResult,
   ComputerMcpServerConfig,
@@ -147,6 +148,8 @@ export interface ComputersSectionProps extends SectionProps {
   onReadComputer: (computer: string) => Promise<Computer | null>;
   /** Writes a Local Computer's working directory for its Bots. */
   onSetWorkspace: (computer: Computer, workspace: string) => Promise<WriteOutcome>;
+  onSetBackgroundLimit: (computer: Computer, limit: number) => Promise<WriteOutcome>;
+  commands?: Commands;
   /** Reads a Computer's complete owner-only local MCP server table. */
   onGetMcpConfig: (computer: Computer) => Promise<ComputerMcpConfigResult>;
   /** Replaces a Computer's local MCP server table and hot-reloads it. */

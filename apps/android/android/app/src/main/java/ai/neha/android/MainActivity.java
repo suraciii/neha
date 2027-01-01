@@ -149,6 +149,8 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     private FrameLayout authLayer;
     private WebView auth;
     private Button authClose;
+    /** Whether the auth window is hidden while the system browser finishes an MCP sign-in. */
+    private boolean authHiddenForMcpBrowser;
     private FrameLayout rootLayer;
     private WebView rootView;
     private int rootHandoffGeneration;
@@ -322,7 +324,11 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         if (space != null && spaceRequested && space.getVisibility() != View.GONE && rootView == null) {
             space.onResume();
         }
-        if (auth != null) auth.onResume();
+        if (authHiddenForMcpBrowser && auth != null) {
+            closeAuth();
+        } else if (auth != null) {
+            auth.onResume();
+        }
         if (rootView != null) rootView.onResume();
         if (updater != null) updater.onResume();
         if (customTabsAuth != null) customTabsAuth.pokePoll();
@@ -396,7 +402,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     }
 
     private SurfaceThemePolicy.ResolvedTheme visiblePageTheme() {
-        if (auth != null) return authTheme;
+        if (authVisible()) return authTheme;
         if (rootView != null) return rootTheme;
         if (
             space != null &&
@@ -468,7 +474,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     }
 
     private WebView visibleRemoteWebView() {
-        if (auth != null) return auth;
+        if (authVisible()) return auth;
         if (rootView != null) return rootView;
         if (
             space != null &&
@@ -479,6 +485,11 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             return space;
         }
         return null;
+    }
+
+    /** Whether the temporary auth window is shown, not parked behind the system browser. */
+    private boolean authVisible() {
+        return auth != null && !authHiddenForMcpBrowser;
     }
 
     private void refreshVisibleTheme() {
@@ -1280,6 +1291,31 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         customTabsAuth.startOAuth(rootOrigin, provider, targetUrl, reloadRootOverlay);
     }
 
+    /** Opens a ticketed MCP sign-in bind URL in Chrome Custom Tabs or the system browser. */
+    boolean startMcpSignInInBrowser(String url) {
+        return CustomTabsAuth.openCustomTabOrBrowser(this, url);
+    }
+
+    /**
+     * Hides the temporary auth window while the system browser finishes the
+     * MCP sign-in. The hidden window stays alive so the page's popup is not
+     * reported closed while the flow is still polling.
+     */
+    void hideAuthForMcpBrowser() {
+        runOnUiThread(() -> {
+            if (auth == null || authLayer == null) return;
+            authHiddenForMcpBrowser = true;
+            authLayer.setVisibility(View.GONE);
+            refreshVisibleTheme();
+        });
+    }
+
+    /** Handles the fixed zero-secret {@code neha://auth-done} return from the browser. */
+    void onAuthDone() {
+        if (customTabsAuth != null) customTabsAuth.pokePoll();
+        closeAuth();
+    }
+
     /** Applies an approved Custom Tabs OIDC session by reloading the active surface. */
     void onCustomTabsOAuthApproved(String rootOrigin, String targetUrl, boolean reloadRootOverlay) {
         // The sign-in made this deployment's Host Session current; refresh its
@@ -1909,10 +1945,13 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
 
     /**
      * A provider sign-in needs one browser: the Space's bind page sets a nonce
-     * cookie and the provider's callback reads it. Opening the provider in the
-     * system browser would leave that cookie in another jar, so the Space
-     * would refuse the callback. This window shares the app's cookie jar and
-     * has no native bridge.
+     * cookie and the provider's callback reads it. Account linking and a bind
+     * URL without a ticket keep this window, which shares the app's cookie jar
+     * and has no native bridge; a ticketed MCP bind URL is handed to Chrome
+     * Custom Tabs by {@link AuthWebViewClient} so the system browser's GitHub
+     * session can be used. Opening an unticketed bind URL in the system
+     * browser would leave the nonce cookie in another jar, so the Space would
+     * refuse the callback.
      */
     boolean openAuthWindow(Message resultMsg) {
         runOnUiThread(() -> {
@@ -1996,6 +2035,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         auth = null;
         authLayer = null;
         authClose = null;
+        authHiddenForMcpBrowser = false;
         authTheme = SurfaceThemePolicy.ResolvedTheme.UNKNOWN;
         if (view != null) view.stopLoading();
         if (layer != null && layer.getParent() instanceof ViewGroup) {
@@ -2025,13 +2065,14 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                 public void handleOnBackPressed() {
                     boolean localVisible = local != null && local.getVisibility() == View.VISIBLE;
                     boolean spaceVisible = space != null && space.getVisibility() == View.VISIBLE;
+                    boolean authShown = authVisible();
                     boolean needsSpaceLookup =
-                        auth == null && rootView == null && !localVisible && spaceVisible;
+                        !authShown && rootView == null && !localVisible && spaceVisible;
                     String localShown = localVisible ? local.getUrl() : null;
                     String spaceShown = needsSpaceLookup ? space.getUrl() : null;
                     SpaceList spaces = needsSpaceLookup ? new SpaceStore(MainActivity.this).spaces() : null;
                     SpaceNavigationPolicy.BackAction action = SpaceNavigationPolicy.resolveBackAction(
-                        auth != null,
+                        authShown,
                         rootView != null,
                         rootView != null && rootView.canGoBack(),
                         localVisible,

@@ -25,6 +25,49 @@ async fn pause_geometry_precheck(command: Id) {
 /// change.
 pub(super) const WORKSPACE_CHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long a Local Computer's daemon has to acknowledge a background-process
+/// limit change.
+pub(super) const BACKGROUND_LIMIT_CHANGE_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(10);
+
+/// Validates one requested background-process limit against the shared bounds.
+fn validate_background_process_limit(limit: u32) -> Result<(), ApiError> {
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    if (neha::computer::MIN_MAX_BACKGROUND_PROCESSES..=neha::computer::MAX_MAX_BACKGROUND_PROCESSES)
+        .contains(&limit)
+    {
+        Ok(())
+    } else {
+        Err(ApiError::invalid_argument(format!(
+            "the background process limit must be between {} and {}",
+            neha::computer::MIN_MAX_BACKGROUND_PROCESSES,
+            neha::computer::MAX_MAX_BACKGROUND_PROCESSES
+        )))
+    }
+}
+
+/// Checks that one Local Computer's daemon is online and supports live
+/// background-process limit changes.
+fn local_background_limit_link(
+    context: &ComputersEnv<'_>,
+    current: &ComputerView,
+) -> Result<Arc<ComputerLink>, ApiError> {
+    let link = context.computers.links.link(current.id).ok_or_else(|| {
+        ApiError::invalid_argument(
+            "This computer is offline. Connect it before changing its background process limit.",
+        )
+    })?;
+    if !link.has_capability(neha::computer::MAX_BACKGROUND_PROCESSES_CAPABILITY) {
+        return Err(ApiError::invalid_argument(
+            neha::computer::feature_unavailable_refusal(
+                &current.name,
+                neha::computer::ComputerFeature::BackgroundProcessLimit,
+            ),
+        ));
+    }
+    Ok(link)
+}
+
 /// Closes a Computer's channel unless the size change it carried was recorded.
 ///
 /// A size change that ends without a committed `ComputerUpdated` may have
@@ -77,6 +120,11 @@ fn validate_computer_update(
     if view.owner != account.id {
         return Err(ApiError::not_found("no such Computer"));
     }
+    if arguments.max_background_processes.is_some() && view.kind != "local" {
+        return Err(ApiError::invalid_argument(
+            "only a Local Computer's owner changes its background process limit",
+        ));
+    }
     let sharing = arguments.sharing.unwrap_or(view.sharing);
     match view.kind.as_str() {
         "local" => {
@@ -89,6 +137,16 @@ fn validate_computer_update(
                 return Err(ApiError::invalid_argument(
                     "a Local Computer's sharing cannot change; its owner changes only its working directory",
                 ));
+            }
+            if arguments.max_background_processes.is_some() && arguments.working_dir.is_some() {
+                return Err(ApiError::invalid_argument(
+                    "a Local Computer update changes either its working directory or its background process limit, not both",
+                ));
+            }
+            if let Some(limit) = arguments.max_background_processes {
+                validate_background_process_limit(limit)?;
+                local_background_limit_link(context, &view)?;
+                return Ok((view, None));
             }
             if arguments.working_dir.is_none() {
                 return Err(ApiError::invalid_argument(
@@ -201,6 +259,9 @@ pub(crate) async fn computer_update(
     // the machine; an SSH Computer's default remote directory is recorded
     // directly, like its own settings command.
     if precheck_view.kind == "local" {
+        if arguments.max_background_processes.is_some() {
+            return local_background_limit_update(context, account, arguments, precheck_view).await;
+        }
         return local_workspace_update(
             WorkspaceUpdate {
                 context,
@@ -411,6 +472,107 @@ pub(crate) async fn computer_update(
         queued: Vec::new(),
         events: appended.events,
     })
+}
+
+/// Changes a Local Computer's background-process limit through its daemon.
+///
+/// The daemon validates, persists, and applies the new value without stopping
+/// running processes. The Space records no event and writes no SQL: the limit
+/// is a runtime fact the daemon reports in its greeting and acknowledges here.
+async fn local_background_limit_update(
+    context: &ComputersEnv<'_>,
+    account: &Account,
+    arguments: ComputerUpdate,
+    current: ComputerView,
+) -> Result<Outcome, ApiError> {
+    let limit = arguments
+        .max_background_processes
+        .ok_or_else(|| ApiError::internal("a Local Computer limit update names a limit"))?;
+    validate_background_process_limit(limit)?;
+    let limit = usize::try_from(limit)
+        .map_err(|_| ApiError::invalid_argument("the background process limit is out of range"))?;
+    // Reuse the per-Computer control gate so a limit change and a workspace
+    // change for the same Computer serialize without blocking other Computers.
+    let _change = context.core.locks.workspace_change(current.id).await;
+    let (current, _) = {
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        validate_computer_update(context, account, &state, &arguments)?
+    };
+    let link = local_background_limit_link(context, &current)?;
+    let request = context.computers.links.next_id();
+    let answer = match tokio::time::timeout(
+        BACKGROUND_LIMIT_CHANGE_TIMEOUT,
+        link.set_max_background_processes(request, limit),
+    )
+    .await
+    {
+        Ok(answer) => answer,
+        Err(_) => {
+            return Err(ApiError::unavailable(
+                "the Computer did not answer the background process limit change in time; check that it is still connected, then try again",
+            ));
+        }
+    };
+    let applied = match answer {
+        Answer::MaxBackgroundProcessesUpdated {
+            limit: Some(applied),
+            error: None,
+        } => {
+            if applied != limit {
+                return Err(ApiError::internal(
+                    "the Computer applied a different background process limit than requested",
+                ));
+            }
+            applied
+        }
+        Answer::MaxBackgroundProcessesUpdated {
+            error: Some(reason),
+            ..
+        } => return Err(ApiError::invalid_argument(reason)),
+        Answer::MaxBackgroundProcessesUpdated {
+            limit: None,
+            error: None,
+        } => {
+            return Err(ApiError::internal(
+                "the Computer answered the background process limit change with neither a limit nor a reason",
+            ));
+        }
+        Answer::Gone(_) => {
+            return Err(ApiError::invalid_argument(
+                "This computer went offline before it changed its background process limit. Connect it, then try again.",
+            ));
+        }
+        Answer::Failed(reason) => {
+            return Err(ApiError::internal(format!(
+                "the Computer refused the background process limit change: {reason}"
+            )));
+        }
+        _ => {
+            return Err(ApiError::internal(
+                "the Computer answered the background process limit change with an unexpected frame",
+            ));
+        }
+    };
+    context
+        .computers
+        .links
+        .set_max_background_processes(current.id, applied);
+    let mut updated = current.clone();
+    updated.max_background_processes = u32::try_from(applied).ok();
+    let result = serde_json::to_value(viewed_computer(
+        &updated,
+        context.computers.runtime,
+        context.computers.links,
+        context.computers.ssh,
+        context.computers.worker.map(AsRef::as_ref),
+        context.computers.compute_meter,
+    ))
+    .map_err(json_error)?;
+    Outcome::read(result)
 }
 
 /// The command, account, and arguments one Workspace change carries.

@@ -62,15 +62,15 @@ The card never becomes a lasting allow rule, and Auto review never skips it.
 The request accepts one remote MCP address only, never a repository, package,
 custom header, or code. An address already installed and enabled in the Space
 is reused, keeping its connection; only the Bot binding changes when needed.
-A disabled Plugin must be re-enabled in Plugins first. The Space's custom MCP
+A disabled Plugin must be re-enabled in **Settings → Plugins** first. The Space's custom MCP
 URL and hostname policies apply.
 
 **Preview or add personally.** A Member can preview an address from the
 Primary Bot in a one-to-one Chat, and any Bot in its owner's one-to-one Chat
 can offer the same preview card. The card shows the address and opens the
-Plugins preview without adding anything: an Admin can install it for the Space,
+**Settings → Plugins** preview without adding anything: an Admin can install it for the Space,
 and a Member can add it personally when custom MCP URLs are enabled. When the
-server needs sign-in, connect it in Plugins and return to the same Chat; the
+server needs sign-in, connect it in **Settings → Plugins** and return to the same Chat; the
 next message can use the new tools, with no new Chat.
 
 An Operator may also restrict new remote MCP server URLs by hostname with
@@ -158,7 +158,7 @@ and `--send-resource true|false`. An omitted method uses
 secret from `NEHA_MCP_OAUTH_SECRET`; an explicit `--auth-method none`
 configures a public client without reading `NEHA_MCP_OAUTH_SECRET` or
 prompting for a secret, and `none` refuses a supplied one. The same options are
-in the OAuth client settings for an HTTP server in the Plugins page, and
+in the OAuth client settings for an HTTP server in the **Settings → Plugins** page, and
 `mcp oauth show` reports the chosen method and resource switch.
 
 `mcp oauth show` prints the client's public metadata and the exact Redirect URI
@@ -289,7 +289,7 @@ Plugin brings a server, and
 [Computers](computer.md#computer-mcp-servers) covers Computer MCP.
 
 A record written before the retirement still opens: its `stdio` server appears
-in `neha mcp list` and the Plugins view as not connected with the same fixed
+in `neha mcp list` and the **Settings → Plugins** view as not connected with the same fixed
 sentence, and its discovery and calls are refused with that sentence rather than
 launching a process. `neha mcp add` requires an HTTP address, so no command
 attaches a credential to a `stdio` server any more.
@@ -308,13 +308,13 @@ offers is not offered to the run.
 
 ## In the browser client
 
-Plugins → Added lists the MCP servers the Space and you hold, the installed
+**Settings → Plugins → Installed** lists the MCP servers the Space and you hold, the installed
 Plugins, and the Bots that use each server. Every signed-in User can browse
-Plugins and read their details.
+**Settings → Plugins** and read their details.
 
 A server row shows its connection state, who connected it, and where it comes
 from: an HTTP server's address, or — for a historical `stdio` row — its
-recorded command line and working directory. Added also lists custom MCP servers
+recorded command line and working directory. Installed also lists custom MCP servers
 and Skills.
 
 | Reason | Label | Meaning |
@@ -341,12 +341,12 @@ personal Local Deployment keeps the same URL preview and synthesized Plugin
 flow while hiding the Space/personal scope choice. A Member's personal server
 (or an Admin choosing personal scope) probes the URL first to show its
 suggested name, tools, and sign-in requirement before adding or signing in,
-opens the new server in Added, and enables it once for a single owned Bot (or
-the Bot whose settings opened Plugins). When the Deployment's Operator disables
+opens the new server in Installed, and enables it once for a single owned Bot (or
+the Bot whose settings opened **Settings → Plugins**). When the Deployment's Operator disables
 custom MCP URLs, the form is hidden and says directory and index packages
 remain available.
 
-When the Deployment enables a public MCP directory, Discover offers **Search
+When the Deployment enables a public MCP directory, **Settings → Plugins → Discover** offers **Search
 public MCP directory**. A search runs only when submitted, needs at least three
 characters, and labels each result as an official verified domain, an official
 publisher, or a community registry entry. Choosing a result previews the live
@@ -406,7 +406,7 @@ run and the other servers and Skills usable. A public HTTP server can be called
 without a credential.
 
 A Bot reads an enabled server that discovery could not reach as its name and
-one fixed reason. The Bot asks the user to reconnect it in Plugins and does not
+one fixed reason. The Bot asks the user to reconnect it in **Settings → Plugins** and does not
 claim it has no such tool.
 
 Each HTTP MCP server accepts up to 512 tools across at most 32 pages; a larger
@@ -443,7 +443,7 @@ with `resources/read`. The Space relays both with the reader's credential or
 the Space's, never with the credential of the Account that sent the message.
 The card asks for confirmation before the Space calls a tool that declares
 `destructiveHint`. A server that needs authentication shows a quiet connect
-hint in the card, with a control that opens Plugins. The Space refuses a
+hint in the card, with a control that opens **Settings → Plugins**. The Space refuses a
 resource outside `ui://`.
 
 The card starts inline in the Chat with a quiet expand control. The reader

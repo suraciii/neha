@@ -738,6 +738,8 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
                 update_capability: None,
                 missing_capabilities: None,
                 update_progress: None,
+                max_background_processes: None,
+                max_background_processes_pinned: None,
             },
         );
     // A strictly lazy Space provisions a Worker only for demand. The Wake is
@@ -2884,8 +2886,15 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
                     update_capability: None,
                     missing_capabilities: None,
                     update_progress: None,
+                    max_background_processes: None,
+                    max_background_processes_pinned: None,
                 },
             );
+        // A running Hosted Computer is what a Standalone drain stops; an
+        // asleep offline one is skipped.
+        neha_space::server::test_support::worker_runtime(&runtime.server)
+            .expect("the Space runs workers")
+            .set_phase(computer, neha_space::workers::WorkerPhase::Awake);
         computer
     };
 

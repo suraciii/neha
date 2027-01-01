@@ -236,6 +236,7 @@ function defaults(): Props {
       onApplyComputerUpdate: async () => null,
       onReadComputer: async () => null,
       onSetWorkspace: async () => ({ ok: true }),
+      onSetBackgroundLimit: async () => ({ ok: true }),
       onGetMcpConfig: async () => ({ servers: [] }),
       onSetMcpConfig: async () => ({ servers: [] }),
       onSetScreenGeometry: async () => true,
