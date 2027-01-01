@@ -135,6 +135,16 @@ export function shortcutLayerCount(): number {
   return layerCount();
 }
 
+/** The id of the surface that owns the keyboard right now. */
+export function shortcutLayerTopId(): string | null {
+  return layers.at(-1)?.id ?? null;
+}
+
+/** Whether the named surface is the top keyboard owner. */
+export function isTopShortcutLayer(id: string): boolean {
+  return shortcutLayerTopId() === id;
+}
+
 /**
  * Registers the surface Escape closes next; returns the registration's remover.
  *

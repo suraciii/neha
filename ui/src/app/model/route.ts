@@ -224,6 +224,8 @@ export interface RouteDeps {
   // Opens the waiting triage deck from Cmd/Ctrl+J, or shows a quiet status
   // hint when nothing waits.
   openTriage?: () => void;
+  // Whether the triage deck is suspended behind a conversation or Task card.
+  triageSuspended?: () => boolean;
 }
 
 type ChatShortcutRow = { bot: Bot; chat?: never } | { bot?: never; chat: Chat };
@@ -1701,6 +1703,13 @@ export function createRoute(deps: RouteDeps) {
         if (closeShortcutLayer()) event.preventDefault();
         return;
       }
+      // While the deck is suspended, Cmd/Ctrl+J brings it back even when a
+      // dialog or full conversation owns the keyboard layer.
+      if (press.id === "triage" && deps.triageSuspended?.() === true) {
+        event.preventDefault();
+        deps.openTriage?.();
+        return;
+      }
       // A dialog holds the keyboard: Escape closes it, and no other shortcut
       // reaches the client behind it.
       if (searchOpen() || settingsOpen() || shortcutLayerCount() > 0) return;
@@ -1714,7 +1723,7 @@ export function createRoute(deps: RouteDeps) {
       // A wide window's unrecorded overlays (the waiting sheet, Run details)
       // never owned a history step, so a Back/Forward that moves the screen
       // beneath them closes them instead of leaving them over another surface.
-      if (!isMobile()) deps.dismissUnrecordedOverlays?.();
+      if (!isMobile() && deps.triageSuspended?.() !== true) deps.dismissUnrecordedOverlays?.();
       // The entry the User landed on names the screen it showed, so a Back or a
       // Forward restores that screen: out of a detail, out of a surface, out of
       // a Chat, in that order.

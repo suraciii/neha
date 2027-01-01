@@ -1,11 +1,16 @@
 @layer shell {
   .triage-layer {
     position: fixed;
-    inset: 0;
+    top: var(--viewport-top, 0);
+    right: 0;
+    bottom: 0;
+    left: 0;
     z-index: var(--z-dialog);
     display: grid;
     place-items: center;
+    height: var(--viewport-height, 100%);
     padding: var(--sp-6);
+    overscroll-behavior: contain;
     background: var(--scrim);
   }
 
@@ -73,6 +78,14 @@
 
   .triage__progress:hover {
     background: var(--ink-hover);
+  }
+
+  .triage__progress--static {
+    cursor: default;
+  }
+
+  .triage__progress--static:hover {
+    background: var(--sunken);
   }
 
   .triage__progress:focus-visible {
@@ -1179,7 +1192,7 @@
     top: var(--safe-top);
     right: var(--safe-right);
     left: var(--safe-left);
-    z-index: var(--z-overlay);
+    z-index: var(--z-portal);
     display: flex;
     align-items: center;
     height: var(--h-composer);
@@ -1287,6 +1300,12 @@
       display: none;
     }
 
+    .triage__full-spacer {
+      display: inline-block;
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+    }
+
     .triage__messages {
       gap: var(--gap-item);
       padding: var(--sp-3) var(--sp-4);
@@ -1343,6 +1362,12 @@
     .triage__full-link span {
       display: none;
     }
+
+    .triage__full-spacer {
+      display: inline-block;
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -1361,6 +1386,16 @@
     .triage-panel {
       outline: 1px solid CanvasText;
     }
+
+    .triage__meter i {
+      background: Highlight;
+      forced-color-adjust: none;
+    }
+
+    .triage__qitem--active::before {
+      background: Highlight;
+      forced-color-adjust: none;
+    }
   }
 }
 
@@ -1376,6 +1411,7 @@
     .triage-panel button[aria-label],
     .triage-panel .triage__full-link {
       min-width: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
     }
   }
 }

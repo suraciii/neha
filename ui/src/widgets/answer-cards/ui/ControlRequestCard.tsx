@@ -28,6 +28,8 @@ interface ControlRequestCardProps {
   localAssistance?: boolean;
   // A retained Chat whose Bot is no longer available shows details only.
   readOnly?: boolean;
+  // The connection is offline: decisions stay visible but disabled.
+  offline?: boolean;
   onDecide: (takeControl: boolean, localAssistance?: boolean) => void;
 }
 
@@ -94,12 +96,19 @@ export default function ControlRequestCard(props: ControlRequestCardProps) {
         <div class="approval__actions">
           <Button
             variant="primary"
-            disabled={props.pending || (!props.localAssistance && !props.canControl)}
+            disabled={
+              props.pending ||
+              props.offline === true ||
+              (!props.localAssistance && !props.canControl)
+            }
             onClick={() => props.onDecide(true, props.localAssistance)}
           >
             {takeLabel()}
           </Button>
-          <Button disabled={props.pending} onClick={() => props.onDecide(false)}>
+          <Button
+            disabled={props.pending || props.offline === true}
+            onClick={() => props.onDecide(false)}
+          >
             {notNowLabel()}
           </Button>
         </div>

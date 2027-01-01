@@ -5,7 +5,7 @@
 import { createEffect, createSignal, untrack } from "solid-js";
 import type { ConversationCache, ThreadCache } from "@/pages/chat";
 import type { Chat, Commands, FileSummary, Group, Message, MessagePage } from "@/shared/api";
-import { isGroup, unpackMessagePage } from "@/shared/api";
+import { unpackMessagePage } from "@/shared/api";
 import { messageFiles } from "@/shared/lib/chat";
 import { messageFor } from "@/shared/lib/errors";
 import { compareSeq } from "@/shared/lib/primitives";
@@ -46,6 +46,7 @@ export interface TriageSliceReader {
   loadEarlier(ref: TriageSliceRef): Promise<boolean>;
   peek(ref: TriageSliceRef): TriageSliceEntry | undefined;
   prefetch(items: readonly TriageItem[]): void;
+  dispose(): void;
 }
 
 export function triageSliceKey(ref: TriageSliceRef): string {
@@ -185,52 +186,6 @@ export function createTriageSliceReader(options: TriageSliceReaderOptions): Tria
     };
   }
 
-  function saveSlice(
-    ref: TriageSliceRef,
-    messages: readonly Message[],
-    files: Record<string, FileSummary>,
-    hasEarlier: boolean,
-    olderCursor: string | null,
-  ): void {
-    if (ref.threadId !== null && ref.threadId !== "") {
-      options.threadCache?.saveThread(ref.conversationId, ref.threadId, {
-        kind: ref.conversationKind,
-        messages,
-        hasEarlierMessages: hasEarlier,
-        olderCursor,
-      });
-      return;
-    }
-    if (ref.conversationKind === "board") return;
-    const cache = options.conversationCache;
-    if (cache === undefined) return;
-    const existing = cache.get(ref.conversationId);
-    const listed =
-      options.chats?.().find((chat) => chat.id === ref.conversationId) ??
-      options.groups?.().find((group) => group.id === ref.conversationId);
-    const conversation = existing?.conversation ?? listed;
-    if (conversation === undefined) return;
-    const kind = isGroup(conversation) ? "group" : "chat";
-    if (kind !== ref.conversationKind) return;
-    cache.save(ref.conversationId, {
-      kind,
-      conversation,
-      messages,
-      hasEarlierMessages: hasEarlier,
-      olderCursor,
-      files: { ...(existing?.files ?? {}), ...files },
-      approvals: existing?.approvals ?? [],
-      credentials: existing?.credentials ?? [],
-      bot: existing?.bot ?? null,
-      computer: existing?.computer ?? null,
-      computerGeneration: existing?.computerGeneration ?? 0,
-      activity: existing?.activity ?? null,
-      stoppedActivity: existing?.stoppedActivity ?? null,
-      dirty: existing?.dirty ?? false,
-      gapped: existing?.gapped ?? false,
-    });
-  }
-
   async function loadFiles(
     ref: TriageSliceRef,
     messages: readonly Message[],
@@ -249,28 +204,32 @@ export function createTriageSliceReader(options: TriageSliceReaderOptions): Tria
     }
   }
 
-  async function fetchTail(ref: TriageSliceRef, key: string, generation: number, silent: boolean) {
+  async function fetchTail(ref: TriageSliceRef, key: string, generation: number) {
     try {
       const page = await readPage(options.commands, ref, {
         limit: TRIAGE_TAIL_LIMIT,
       });
       if (generations.get(key) !== generation) return;
       let latest: Message[] = [...page.messages];
+      let focusDetached = false;
       if (ref.focusMessageId && !latest.some((message) => message.id === ref.focusMessageId)) {
         const focused = await readFocusMessage(options.commands, ref);
         if (generations.get(key) !== generation) return;
-        if (focused !== null) latest = mergeMessages(latest, [focused]);
+        if (focused !== null) {
+          latest = mergeMessages(latest, [focused]);
+          focusDetached = true;
+        }
       }
       const previous = untrack(entries)[key];
       const messages = mergeMessages(previous?.messages ?? [], latest);
       const files = await loadFiles(ref, messages, previous?.files ?? {});
       if (generations.get(key) !== generation) return;
       const previousHadEarlier = previous?.hasEarlier === true && previous.olderCursor !== null;
-      const hasEarlier = page.has_more || previousHadEarlier;
+      const hasEarlier = page.has_more || focusDetached || previousHadEarlier;
       const olderCursor = previousHadEarlier
         ? previous.olderCursor
-        : page.has_more
-          ? (page.older_cursor ?? messages[0]?.seq ?? null)
+        : hasEarlier
+          ? (page.older_cursor ?? page.messages[0]?.seq ?? null)
           : null;
       patchEntry(key, {
         messages,
@@ -281,12 +240,11 @@ export function createTriageSliceReader(options: TriageSliceReaderOptions): Tria
         loading: false,
         error: null,
       });
-      saveSlice(ref, messages, files, hasEarlier, olderCursor);
     } catch (reason) {
       if (generations.get(key) !== generation) return;
       patchEntry(key, {
         loading: false,
-        ...(silent ? {} : { error: messageFor(reason) }),
+        error: messageFor(reason),
       });
     } finally {
       if (generations.get(key) === generation) inFlight.delete(key);
@@ -309,12 +267,12 @@ export function createTriageSliceReader(options: TriageSliceReaderOptions): Tria
         cached === null ? emptyEntry(key, true) : { ...emptyEntry(key, true), ...cached };
       patchEntry(key, seed);
     } else {
-      patchEntry(key, { loading: true, error: null });
+      patchEntry(key, { loading: true, loadingEarlier: false, error: null });
     }
     inFlight.add(key);
     const generation = (generations.get(key) ?? 0) + 1;
     generations.set(key, generation);
-    void fetchTail(ref, key, generation, ensureOptions.silent === true);
+    void fetchTail(ref, key, generation);
   }
 
   async function loadEarlier(ref: TriageSliceRef): Promise<boolean> {
@@ -328,17 +286,22 @@ export function createTriageSliceReader(options: TriageSliceReaderOptions): Tria
     ) {
       return false;
     }
+    const generation = generations.get(key) ?? 0;
     patchEntry(key, { loadingEarlier: true });
     try {
       const page = await readPage(options.commands, ref, {
         beforeSeq: entry.olderCursor,
         limit: TRIAGE_EARLIER_LIMIT,
       });
+      if (generations.get(key) !== generation) return false;
       const current = untrack(entries)[key] ?? entry;
       const messages = mergeMessages(current.messages, page.messages);
       const files = await loadFiles(ref, messages, current.files);
+      if (generations.get(key) !== generation) return false;
       const hasEarlier = page.has_more;
-      const olderCursor = page.has_more ? (page.older_cursor ?? messages[0]?.seq ?? null) : null;
+      const olderCursor = page.has_more
+        ? (page.older_cursor ?? page.messages[0]?.seq ?? null)
+        : null;
       patchEntry(key, {
         messages,
         files,
@@ -347,9 +310,9 @@ export function createTriageSliceReader(options: TriageSliceReaderOptions): Tria
         loadingEarlier: false,
         error: null,
       });
-      saveSlice(ref, messages, files, hasEarlier, olderCursor);
       return page.messages.length > 0;
     } catch (reason) {
+      if (generations.get(key) !== generation) return false;
       patchEntry(key, {
         loadingEarlier: false,
         error: messageFor(reason),
@@ -368,15 +331,27 @@ export function createTriageSliceReader(options: TriageSliceReaderOptions): Tria
     }
   }
 
-  return { ensure, loadEarlier, peek, prefetch };
+  function dispose(): void {
+    for (const key of inFlight) {
+      generations.set(key, (generations.get(key) ?? 0) + 1);
+    }
+    inFlight.clear();
+    setEntries({});
+  }
+
+  return { ensure, loadEarlier, peek, prefetch, dispose };
 }
 
 // The per-card hook: seeds from the shared cache, revalidates in the
 // background, and exposes the tail plus an upward earlier-message loader.
 export function useTriageSlice(ref: () => TriageSliceRef | null, reader: TriageSliceReader) {
   createEffect(
-    () => ref(),
-    (current) => {
+    () => {
+      const current = ref();
+      return current === null ? null : triageSliceKey(current);
+    },
+    () => {
+      const current = untrack(ref);
       if (current !== null) reader.ensure(current);
     },
   );

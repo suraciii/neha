@@ -2183,4 +2183,43 @@ describe("Summon attention refreshes", () => {
 
     expect(world.queueAttentionRefresh).not.toHaveBeenCalled();
   });
+  it("queues an attention refresh for mute changes, approval requests, and Vault events", () => {
+    const world = summonHost();
+    world.host.setVaultEvents = vi.fn();
+    world.host.vault = { refreshVault: vi.fn() } as unknown as RecordHost["vault"];
+    world.host.notifications.applyEvent = () => true;
+    handleRecordEvent(world.host, {
+      seq: "6",
+      kind: "neha.notification.muted",
+      version: 1,
+      at: "2026-01-02T10:00:05.000Z",
+      author: { kind: "user", id: "u1" },
+      acting: "u1",
+      data: { user: "u1", scope: { kind: "group", group: "g1" }, muted: true },
+    } as unknown as RecordEvent);
+    expect(world.queueAttentionRefresh).toHaveBeenCalledTimes(1);
+
+    world.host.notifications.applyEvent = () => false;
+    handleRecordEvent(world.host, {
+      seq: "7",
+      kind: "neha.approval.requested",
+      version: 1,
+      at: "2026-01-02T10:00:06.000Z",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      data: {},
+    } as unknown as RecordEvent);
+    expect(world.queueAttentionRefresh).toHaveBeenCalledTimes(2);
+
+    handleRecordEvent(world.host, {
+      seq: "8",
+      kind: "neha.vault.removed",
+      version: 1,
+      at: "2026-01-02T10:00:07.000Z",
+      author: { kind: "user", id: "u1" },
+      acting: "u1",
+      data: { entry: "e1" },
+    } as unknown as RecordEvent);
+    expect(world.queueAttentionRefresh).toHaveBeenCalledTimes(3);
+  });
 });

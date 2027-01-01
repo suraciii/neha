@@ -307,6 +307,7 @@ describe("App triage coordination", () => {
     flush(() => fireEvent.click(within(returnBar(view)!).getByRole("button")));
     await waitFor(() => expect(deckDialog()).toBeTruthy());
     expect(document.querySelector("[data-triage-finish]")).toBeTruthy();
+    expect(history.state?.nehaBoardInbox).toBe(true);
   });
 
   it("keeps the deck open with an inline error when Take control is stale", async () => {
@@ -419,6 +420,11 @@ describe("App triage coordination", () => {
       expect(view.baseElement.querySelector('[data-computer="p1"]')).toBeTruthy(),
     );
     expect(queryDeckDialog()).toBeNull();
+    await waitFor(() => expect(returnBar(view)).toBeTruthy());
+    flush(() => fireEvent.click(within(returnBar(view)!).getByRole("button")));
+    await waitFor(() => expect(queryDeckDialog()).toBeTruthy());
+    expect(document.querySelector("[data-triage-finish]")).toBeTruthy();
+    expect(returnBar(view)).toBeNull();
   });
 
   it("previews a completed Page over the finish card without losing the deck state", async () => {
@@ -450,5 +456,71 @@ describe("App triage coordination", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Launch Report" })).toBeNull());
     expect(document.querySelector("[data-triage-finish]")).toBeTruthy();
     expect(queryDeckDialog()).toBeTruthy();
+  });
+  it("resumes a suspended deck from Cmd/Ctrl+J while the full conversation is open", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.questions = [question("q1", "h1")];
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-triage-full-top]")));
+    await waitFor(() => expect(returnBar(view)).toBeTruthy());
+    expect(queryDeckDialog()).toBeNull();
+    flush(() => fireEvent.keyDown(document.body, { key: "j", metaKey: true }));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    expect(returnBar(view)).toBeNull();
+  });
+
+  it("restores the suspended deck when the desktop browser goes Back", async () => {
+    history.replaceState(null, "", "/");
+    space.questions = [question("q1", "h1")];
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-triage-full-desktop]")));
+    await waitFor(() => expect(returnBar(view)).toBeTruthy());
+    history.back();
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    expect(returnBar(view)).toBeNull();
+  });
+
+  it("folds and dismisses the digest card without acknowledging outcomes", async () => {
+    space.boards = [boardFixture()];
+    space.questions = [question("q1", "h1")];
+    space.recentOutcomes = [outcome()];
+    space.digestSnapshot = {
+      summary: "One task finished while you were away.",
+      summary_source: "model",
+      fingerprint: "fp-fold",
+    };
+    away();
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        within(element(view, "[data-digest-card]")).getByRole("button", {
+          name: "Collapse digest",
+        }),
+      ),
+    );
+    expect(framesNamed("digest_ack")).toHaveLength(0);
+    flush(() =>
+      fireEvent.click(
+        within(element(view, "[data-digest-card]")).getByRole("button", {
+          name: "Dismiss digest",
+        }),
+      ),
+    );
+    await waitFor(() => expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull());
+    expect(framesNamed("digest_ack")).toHaveLength(1);
+    expect(framesNamed("digest_ack")[0]?.args).toEqual({ up_to_seq: "10" });
   });
 });

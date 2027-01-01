@@ -175,7 +175,7 @@ describe("the triage slice reader", () => {
     })();
   });
 
-  it("seeds from the shared caches and saves the refreshed tail back", async () => {
+  it("seeds from the shared caches and refreshes read-only without writing them", async () => {
     const cached = message("m-old", "s1", "cached");
     const fresh = message("m-new", "s2", "fresh");
     const snapshot = {
@@ -253,17 +253,10 @@ describe("the triage slice reader", () => {
       await vi.waitFor(() => expect(reader.peek(ref)?.loaded).toBe(true));
       expect(reader.peek(ref)?.messages.map((known) => known.id)).toEqual(["m-old"]);
       release();
-      await vi.waitFor(() => expect(save).toHaveBeenCalled());
-      expect(save).toHaveBeenCalledWith(
-        "h1",
-        expect.objectContaining({
-          messages: expect.arrayContaining([
-            expect.objectContaining({ id: "m-old" }),
-            expect.objectContaining({ id: "m-new" }),
-          ]),
-          approvals: [{ approval: "a1" }],
-        }),
+      await vi.waitFor(() =>
+        expect(reader.peek(ref)?.messages.map((known) => known.id)).toEqual(["m-old", "m-new"]),
       );
+      expect(save).not.toHaveBeenCalled();
       const threadRef: TriageSliceRef = {
         conversationId: "g1",
         conversationKind: "group",
@@ -273,7 +266,7 @@ describe("the triage slice reader", () => {
       await vi.waitFor(() =>
         expect(reader.peek(threadRef)?.messages.map((known) => known.id)).toContain("m-old"),
       );
-      await vi.waitFor(() => expect(threadCache.saveThread).toHaveBeenCalled());
+      expect(threadCache.saveThread).not.toHaveBeenCalled();
     })();
   });
 
@@ -319,5 +312,56 @@ describe("the triage slice reader", () => {
       );
       expect(triageRefOfItem(items[1]!).conversationId).toBe("g1");
     })();
+  });
+  it("keeps a detached focus message local and never writes the shared caches", async () => {
+    const save = vi.fn();
+    const saveThread = vi.fn();
+    const conversationCache = {
+      get: () => undefined,
+      save,
+    };
+    const threadCache = { getThread: () => undefined, saveThread };
+    const { commands, calls } = commandsWith(async (name, args) => {
+      if (name !== "chat_read") return [];
+      const asked = args as { message?: string; before_seq?: string };
+      if (asked.message === "m-old") {
+        return { messages: [message("m-old", "s1", "old focus")], has_more: false };
+      }
+      if (asked.before_seq !== undefined) {
+        return { messages: [message("m-mid", "s2", "middle")], has_more: false };
+      }
+      return {
+        messages: [message("m-new", "s3", "newest")],
+        has_more: true,
+        older_cursor: "s2",
+      };
+    });
+    const reader = createTriageSliceReader({
+      commands,
+      conversationCache: conversationCache as never,
+      threadCache: threadCache as never,
+    });
+    const ref: TriageSliceRef = {
+      conversationId: "h1",
+      conversationKind: "chat",
+      threadId: null,
+      focusMessageId: "m-old",
+    };
+    reader.ensure(ref);
+    await vi.waitFor(() => expect(reader.peek(ref)?.loaded).toBe(true));
+    expect(reader.peek(ref)?.messages.map((known) => known.id)).toEqual(["m-old", "m-new"]);
+    expect(reader.peek(ref)?.olderCursor).toBe("s2");
+    expect(save).not.toHaveBeenCalled();
+    expect(saveThread).not.toHaveBeenCalled();
+    expect(await reader.loadEarlier(ref)).toBe(true);
+    expect(reader.peek(ref)?.messages.map((known) => known.id)).toEqual([
+      "m-old",
+      "m-mid",
+      "m-new",
+    ]);
+    expect(calls.some((call) => call.name === "read_mark")).toBe(false);
+    expect(calls.some((call) => call.name === "presence_report")).toBe(false);
+    reader.dispose();
+    await vi.waitFor(() => expect(reader.peek(ref)).toBeUndefined());
   });
 });

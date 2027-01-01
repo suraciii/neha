@@ -33,6 +33,7 @@ import type {
   ControlDecision,
   Group,
   GroupApproval,
+  NotificationScope,
   OutgoingDraftValues,
   QuestionDecision,
   QuestionView,
@@ -62,8 +63,6 @@ import {
 import {
   type AttentionGroups,
   attentionId,
-  isSoloOwnerBoard,
-  isSoloOwnerContainer,
   outcomeDeliverables,
   projectAttentionGroups,
 } from "@/shared/lib/domain";
@@ -73,8 +72,8 @@ import {
   createMediaQuery,
   createNowTicker,
   holdFocusIn,
+  isTopShortcutLayer,
   openShortcutLayer,
-  shortcutLayerCount,
   useReducedMotion,
 } from "@/shared/lib/interaction";
 import type { ActionTarget } from "@/shared/lib/navigation";
@@ -88,12 +87,14 @@ import type { TaskRefCardReference } from "@/widgets/answer-cards";
 import PageViewer from "@/widgets/page-viewer";
 import ConversationSlice, { type TriageConversationActions } from "./ConversationSlice";
 import {
+  approvalCanLast,
   buildTriageItems,
   EXPIRY_SOON_MS,
   evaluateVerticalSwipe,
   moveKeyToEnd,
   partitionQueue,
   reconcileTriageOrder,
+  machineOwnerFirstUse as sharedMachineOwnerFirstUse,
   summarizeHandled,
   type TriageConversationTarget,
   type TriageItem,
@@ -126,7 +127,7 @@ export interface BoardRequestsSheetProps {
   summons?: SummonAttentionItem[];
   taskRequests?: TaskRequestAttentionItem[];
   attentionItems?: AttentionItem[];
-  waitingRequests?: number;
+  notificationMuted?: (scope: NotificationScope) => boolean;
   tasks?: TaskView[];
   pageEvents?: number;
   soloLocal?: boolean;
@@ -136,12 +137,12 @@ export interface BoardRequestsSheetProps {
   offline?: boolean;
   suspended?: boolean;
   onTriageState?: (state: { remaining: number; currentHandled: boolean }) => void;
+  onRegisterBack?: (handler: (() => boolean) | null) => void;
   onOpenApprovalsSettings?: () => void;
   onOpen: (board: string, request: string) => void;
   onOpenConversation?: (entry: AttentionEntry) => void;
   onOpenFullConversation?: (target: TriageConversationTarget) => void;
   onOpenOutcome: (outcome: BoardTaskOutcome) => void;
-  onOpenPage?: (page: string, outcome: BoardTaskOutcome) => void;
   onOpenComputer?: (computer: string) => void;
   onOpenTaskRef?: (reference: TaskRefCardReference) => Promise<string | null> | string | null;
   onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
@@ -193,6 +194,7 @@ function kindIcon(kind: TriageItem["kind"]): IconName {
 
 export default function TriageDeck(props: BoardRequestsSheetProps) {
   const titleId = createUniqueId();
+  const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const localizedFailure = (raw: string): string => {
     const copy = localizedFailureCopy(
       raw,
@@ -216,6 +218,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       chats: props.chats,
       bots: props.bots,
       attentionItems: props.attentionItems,
+      notificationMuted: props.notificationMuted,
+      now: now(),
     }),
   );
   const itemsByKey = createMemo(() => new Map(items().map((item) => [item.key, item])));
@@ -240,7 +244,6 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   const [busyKey, setBusyKey] = createSignal<string | null>(null);
   const [settling, setSettling] = createSignal<{ key: string; label: string } | null>(null);
   const [error, setError] = createSignal<{ key: string; message: string } | null>(null);
-  const [failedKey, setFailedKey] = createSignal<string | null>(null);
   const [removedNotice, setRemovedNotice] = createSignal<
     { key: "triage.status.expired" | "triage.status.elsewhere" } | { text: string } | null
   >(null);
@@ -282,9 +285,9 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     groups: () => props.groups ?? [],
   });
 
-  const offline = () => props.offline === true;
-  const phoneOffline = () =>
-    offline() || (typeof navigator !== "undefined" && navigator.onLine === false);
+  const offline = () =>
+    props.offline === true || (typeof navigator !== "undefined" && navigator.onLine === false);
+  const phoneOffline = offline;
 
   const computers = () => {
     const known = props.computers;
@@ -346,12 +349,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   const motionItems = createMemo(() => {
     const state = motion();
     if (state === null) return null;
-    const map = itemsByKey();
-    const snapshots = itemSnapshots();
-    return {
-      outgoing: map.get(state.outgoing) ?? snapshots.get(state.outgoing) ?? null,
-      incoming: map.get(state.incoming) ?? snapshots.get(state.incoming) ?? null,
-    };
+    return { outgoing: state.outgoing, incoming: state.incoming };
   });
   const progress = createMemo(() => triageProgress(order(), currentKey(), handledCount()));
   const showFinish = () => order().length === 0 || finishPreview();
@@ -412,7 +410,6 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   });
 
   function fail(key: string, reason: unknown) {
-    setFailedKey(key);
     setError({ key, message: messageFor(reason) });
     setOrder((current) => (current.includes(key) ? current : [...current, key]));
     setCurrentKey(key);
@@ -449,7 +446,6 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       }
       setSettling(null);
       setBusyKey(null);
-      setFailedKey((current) => (current === key ? null : current));
     }, ADVANCE_MS);
   }
 
@@ -457,8 +453,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   // with a gentle +1, an item answered elsewhere or expired leaves the queue,
   // and the current card moves to its nearest remaining neighbour.
   createEffect(
-    () => ({ keys: liveKeys(), map: itemsByKey(), failed: failedKey() }),
-    ({ keys, map, failed }) => {
+    () => ({ keys: liveKeys(), map: itemsByKey(), busy: busyKey() }),
+    ({ keys, map, busy }) => {
       setItemSnapshots((current) => {
         const next = new Map(current);
         for (const [key, item] of map) next.set(key, item);
@@ -466,13 +462,20 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       });
       const wasInitialized = untrack(initialized);
       const previousCurrent = untrack(currentKey);
-      const effectiveKeys =
-        failed !== null && failed === previousCurrent && !keys.includes(failed)
-          ? [...keys, failed]
-          : keys;
+      // A command in flight already owns the card it is settling; wait for its
+      // own success/failure path instead of advancing under it when the live
+      // list drops the item first.
+      if (
+        busy !== null &&
+        busy === previousCurrent &&
+        !keys.includes(busy) &&
+        untrack(settling) === null
+      ) {
+        return;
+      }
       const result = reconcileTriageOrder({
         previousOrder: untrack(order),
-        liveKeys: effectiveKeys,
+        liveKeys: keys,
         currentKey: previousCurrent,
         handledKeys: untrack(handledKeys),
         settlingKey: untrack(settling)?.key ?? null,
@@ -491,21 +494,39 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         }, FLASH_MS);
       }
       if (result.currentRemoved && previousCurrent !== null) {
+        const failedError = untrack(error);
+        if (failedError?.key === previousCurrent) {
+          setFinishError(failedError.message);
+          setError(null);
+        }
         const snapshot = untrack(itemSnapshots).get(previousCurrent) ?? map.get(previousCurrent);
         const deadline = parseTime(snapshot?.expiresAt ?? null);
-        setRemovedNotice({
-          key:
-            deadline !== null && deadline <= Date.now()
-              ? "triage.status.expired"
-              : "triage.status.elsewhere",
-        });
-        if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
-        noticeTimer = window.setTimeout(() => {
-          noticeTimer = undefined;
-          setRemovedNotice(null);
-        }, NOTICE_MS);
-        if (untrack(() => props.suspended) === true && previousCurrent === suspendedKey) {
+        const expired = deadline !== null && deadline <= Date.now();
+        const suspendedCurrent =
+          untrack(() => props.suspended) === true && previousCurrent === suspendedKey;
+        if (suspendedCurrent) {
           setSuspendedHandled(true);
+          if (!expired) {
+            const already = untrack(handledKeys).has(previousCurrent);
+            if (!already) {
+              setHandledKeys((known) => {
+                const next = new Set(known);
+                next.add(previousCurrent);
+                return next;
+              });
+              setHandledCount((count) => count + 1);
+            }
+          }
+        }
+        if (!suspendedCurrent || expired) {
+          setRemovedNotice({
+            key: expired ? "triage.status.expired" : "triage.status.elsewhere",
+          });
+          if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
+          noticeTimer = window.setTimeout(() => {
+            noticeTimer = undefined;
+            setRemovedNotice(null);
+          }, NOTICE_MS);
         }
       }
     },
@@ -558,6 +579,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
 
   onCleanup(() => {
     disposed = true;
+    reader.dispose();
     clearAdvanceTimer();
     if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
     if (flashTimer !== undefined) window.clearTimeout(flashTimer);
@@ -571,33 +593,6 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     }
     if (busyKey() === key || settling() !== null || moving()) return false;
     return true;
-  }
-
-  function boardFor(id: string): BoardView | null {
-    return props.boards.find((known) => known.board === id) ?? null;
-  }
-
-  function machineOwnerFirstUse(approval: Approval): boolean {
-    return (
-      (approval.reason === "first_use_local" ||
-        approval.reason === "app_access" ||
-        approval.reason === "app_foreground") &&
-      (computers() ?? []).some(
-        (computer) => computer.id === approval.computer && computer.owner === props.account.id,
-      )
-    );
-  }
-
-  function cardLasting(entry: AttentionEntry, approval: Approval): boolean {
-    if (entry.conversation === null) {
-      const board = entry.conversationId ? boardFor(entry.conversationId) : null;
-      return board !== null && isSoloOwnerBoard(board, props.account.id);
-    }
-    if ("members" in entry.conversation) {
-      return isSoloOwnerContainer(entry.conversation, props.account.id);
-    }
-    const bot = props.bots?.find((known) => known.id === approval.bot);
-    return bot === undefined || bot.owner === props.account.id;
   }
 
   async function decideApproval(
@@ -619,7 +614,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         ? allow && approval.can_last === true && lasting
         : !carriesDraft &&
           allow &&
-          (cardLasting(entry, approval) || machineOwnerFirstUse(approval)) &&
+          (approvalCanLast(entry, approval, props.boards, props.bots, props.account.id) ||
+            sharedMachineOwnerFirstUse(approval, computers(), props.account.id)) &&
           lasting;
       const values =
         allow && carriesDraft && outgoingDraft !== undefined
@@ -668,6 +664,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   async function answerCredential(
     entry: AttentionEntry,
     run: () => Promise<void>,
+    label: string = t("triage.submitted"),
   ): Promise<string | null> {
     const key = attentionId(entry);
     if (offline()) return t("triage.offline");
@@ -676,7 +673,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     setError(null);
     try {
       await run();
-      settleSuccess(key, t("triage.submitted"));
+      settleSuccess(key, label);
       props.onChanged();
       return null;
     } catch (reason) {
@@ -704,7 +701,6 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (request === null || botId === null) {
       fail(key, t("chat.controlRequest.stale"));
       props.onChanged();
-      settleSuccess(key, t("triage.done"));
       return;
     }
     setBusyKey(key);
@@ -755,17 +751,14 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
 
   async function acceptReview(item: TriageItem): Promise<void> {
     if (item.summon === undefined) return;
+    const tasks = item.summon.tasks ?? [];
+    if (tasks.length === 0) return;
     if (!guardWrite(item.key)) return;
     setBusyKey(item.key);
     setError(null);
     try {
-      const tasks = item.summon.tasks ?? [];
-      if (tasks.length === 0) {
-        await props.commands.command("summon_dismiss", { summon: item.summon.summon });
-      } else {
-        for (const task of tasks) {
-          await props.commands.command("task_complete", { task });
-        }
+      for (const task of tasks) {
+        await props.commands.command("task_complete", { task });
       }
       settleSuccess(item.key, t("triage.accepted"));
       props.onChanged();
@@ -820,14 +813,26 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
 
   async function sendReply(item: TriageItem, text: string): Promise<void> {
     if (offline()) throw new Error(t("triage.offline"));
-    await props.commands.command("message_send", {
-      chat: item.conversationId,
-      text,
-      ...(item.threadId ? { reply_to: item.threadId } : {}),
-      locale: locale(),
-    });
-    settleSuccess(item.key, t("triage.sent"));
-    props.onChanged();
+    if (busyKey() !== null || settling() !== null || moving()) {
+      throw new Error(t("triage.reply.failed"));
+    }
+    setBusyKey(item.key);
+    setError(null);
+    try {
+      await props.commands.command("message_send", {
+        chat: item.conversationId,
+        text,
+        ...(item.threadId ? { reply_to: item.threadId } : {}),
+        locale: locale(),
+      });
+      settleSuccess(item.key, t("triage.sent"));
+      props.onChanged();
+    } catch (reason) {
+      fail(item.key, reason);
+      throw reason;
+    } finally {
+      setBusyKey(null);
+    }
   }
 
   function openFullConversationFor(item: TriageItem | null): void {
@@ -867,9 +872,13 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         });
       }),
     declineCredential: (entry, request) =>
-      answerCredential(entry, async () => {
-        await props.commands.command("vault_decline", { request: request.request });
-      }),
+      answerCredential(
+        entry,
+        async () => {
+          await props.commands.command("vault_decline", { request: request.request });
+        },
+        t("triage.denied"),
+      ),
     decideControl: (entry, takeControl, localAssistance) =>
       void decideControl(entry, takeControl, localAssistance),
     ackSummon: (item) => void ackSummon(item),
@@ -889,7 +898,6 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (busyKey() !== null || settling() !== null || moving()) return;
     setCurrentKey(key);
     setError(null);
-    setFailedKey(null);
     setFinishPreview(false);
     setDirectoryOpen(false);
   }
@@ -915,7 +923,6 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     const index = currentOrder.indexOf(key);
     const nextKey = nextOrder[Math.min(index, nextOrder.length - 1)] ?? nextOrder[0] ?? null;
     setError(null);
-    setFailedKey(null);
     setMoved(null);
     if (reducedMotion() || nextKey === null) {
       setOrder(nextOrder);
@@ -928,8 +935,19 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (motionTimer !== undefined) window.clearTimeout(motionTimer);
     motionTimer = window.setTimeout(() => {
       motionTimer = undefined;
-      setOrder(nextOrder);
-      setCurrentKey(nextKey);
+      const currentOrder = untrack(order);
+      const live = new Set(liveKeys());
+      if (!live.has(key) || !currentOrder.includes(key)) {
+        setMotion(null);
+        setMoving(false);
+        return;
+      }
+      const latestOrder = moveKeyToEnd(currentOrder, key);
+      const latestIndex = currentOrder.indexOf(key);
+      const latestKey =
+        latestOrder[Math.min(latestIndex, latestOrder.length - 1)] ?? latestOrder[0] ?? null;
+      setOrder(latestOrder);
+      setCurrentKey(latestKey);
       setMoved({ key, previousOrder: currentOrder });
       setMotion(null);
       setMoving(false);
@@ -940,23 +958,18 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     const state = moved();
     if (state === null) return;
     const live = new Set(liveKeys());
-    const restored = state.previousOrder.filter((key) => live.has(key) || key === state.key);
-    setOrder(restored);
-    setCurrentKey(state.key);
-    setMoved(null);
-  }
-
-  function handleEscape(): void {
-    const active = document.activeElement;
-    if (
-      active instanceof HTMLElement &&
-      panel?.contains(active) &&
-      active.closest("textarea, input, select, [contenteditable]:not([contenteditable='false'])")
-    ) {
-      active.blur();
-      return;
+    const restored = state.previousOrder.filter((key) => live.has(key) && key !== state.key);
+    for (const key of order()) {
+      if (live.has(key) && key !== state.key && !restored.includes(key)) restored.push(key);
     }
-    props.onClose();
+    if (live.has(state.key)) {
+      const originalIndex = state.previousOrder.indexOf(state.key);
+      const insertAt = Math.max(0, Math.min(originalIndex, restored.length));
+      restored.splice(insertAt, 0, state.key);
+    }
+    setOrder(restored);
+    setCurrentKey(live.has(state.key) ? state.key : (restored[0] ?? null));
+    setMoved(null);
   }
 
   function routineApproval(): Approval | null {
@@ -975,7 +988,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   function onDocumentKeyDown(event: KeyboardEvent): void {
     if (props.suspended === true) return;
     if (event.defaultPrevented) return;
-    if (shortcutLayerCount() > 1) return;
+    if (!isTopShortcutLayer("triage")) return;
     const target = event.target;
     const typing = isTypingTarget(target);
     const onControl =
@@ -1059,8 +1072,28 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         return;
       }
       const releaseTrap = holdFocusIn({ panel: () => panel, fallback: () => panel });
-      const shortcutLayer = { id: "triage", close: handleEscape };
-      const releaseLayer = openShortcutLayer(shortcutLayer);
+      let releaseLayer = () => {};
+      const shortcutLayer = {
+        id: "triage",
+        close: () => {
+          const active = document.activeElement;
+          if (
+            active instanceof HTMLElement &&
+            panel?.contains(active) &&
+            active.closest(
+              "textarea, input, select, [contenteditable]:not([contenteditable='false'])",
+            )
+          ) {
+            active.blur();
+            // The shortcut layer popped before asking; put it back so the
+            // next Escape still closes the deck and no key leaks through.
+            releaseLayer = openShortcutLayer(shortcutLayer);
+            return;
+          }
+          props.onClose();
+        },
+      };
+      releaseLayer = openShortcutLayer(shortcutLayer);
       document.addEventListener("keydown", onDocumentKeyDown);
       const focusPanel = () => {
         if (!panel?.isConnected) return;
@@ -1076,6 +1109,49 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     },
   );
 
+  // Make the shell behind the portal inert while the deck is showing, and
+  // return focus to the control that opened it when the deck closes.
+  createEffect(
+    () => props.suspended === true,
+    (suspended) => {
+      if (suspended) return;
+      const root = document.getElementById("root");
+      if (root === null) return;
+      const wasInert = root.inert;
+      root.inert = true;
+      return () => {
+        root.inert = wasInert;
+      };
+    },
+  );
+  onCleanup(() => {
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+  });
+
+  createEffect(
+    () => props.onRegisterBack,
+    (register) => {
+      if (register === undefined) return;
+      const handler = () => {
+        if (previewPage() !== null) {
+          setPreviewPage(null);
+          return true;
+        }
+        if (helpOpen()) {
+          setHelpOpen(false);
+          return true;
+        }
+        if (directoryOpen()) {
+          setDirectoryOpen(false);
+          return true;
+        }
+        return false;
+      };
+      register(handler);
+      return () => register(null);
+    },
+  );
+
   // Mobile vertical swipe: up puts the current card last; down returns to the
   // previous card (or pulls a just-moved card back from the receipt).
   let gesture: {
@@ -1087,6 +1163,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     atTop: boolean;
     atBottom: boolean;
     fromReceipt: boolean;
+    lastDx: number;
+    lastDy: number;
   } | null = null;
 
   function onPointerDown(event: PointerEvent & { currentTarget: HTMLDivElement }): void {
@@ -1094,7 +1172,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (showFinish() || moving() || settling() !== null || busyKey() !== null) return;
     if (replyFocused() || replyBusy()) return;
     if (document.activeElement?.closest(".triage__reply")) return;
-    if (shortcutLayerCount() > 1) return;
+    if (isTypingTarget(document.activeElement)) return;
+    if (!isTopShortcutLayer("triage")) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest(INTERACTIVE_SELECTOR)) return;
     const scrollable = target?.closest(".triage__slice, .triage__request") as
@@ -1118,6 +1197,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       atTop,
       atBottom,
       fromReceipt,
+      lastDx: 0,
+      lastDy: 0,
     };
   }
 
@@ -1126,6 +1207,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (active === null || event.pointerId !== active.pointerId) return;
     const dx = event.clientX - active.startX;
     const dy = event.clientY - active.startY;
+    active.lastDx = dx;
+    active.lastDy = dy;
     if (drag() === null && Math.abs(dy) < 8) return;
     if (drag() === null && Math.abs(dy) < Math.abs(dx)) return;
     if (active.fromScrollable && ((dy < 0 && !active.atBottom) || (dy > 0 && !active.atTop))) {
@@ -1135,6 +1218,9 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       }
       return;
     }
+    // Reduced motion and a single-card round never paint a free drag offset;
+    // the gesture still evaluates on release.
+    if (reducedMotion() || order().length <= 1) return;
     setDrag({ dx, dy });
   }
 
@@ -1142,7 +1228,11 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     const active = gesture;
     if (active === null || event.pointerId !== active.pointerId) return;
     gesture = null;
-    const offset = drag();
+    const offset =
+      drag() ??
+      (active.lastDx !== 0 || active.lastDy !== 0
+        ? { dx: active.lastDx, dy: active.lastDy }
+        : null);
     setDrag(null);
     if (offset === null) return;
     const action = evaluateVerticalSwipe({
@@ -1254,6 +1344,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       setFileNotice(t("attention.retry.queued"));
     } catch (reason) {
       setFinishError(messageFor(reason));
+      props.onChanged();
     } finally {
       setOutcomeBusy(null);
     }
@@ -1606,41 +1697,48 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   );
 
   const slideFor = (
-    item: TriageItem,
+    key: string,
     options: { pending?: boolean; active?: boolean; class?: string },
-  ): JSX.Element => (
-    <div class={`triage__slide-host${options.class ? ` ${options.class}` : ""}`}>
-      <ConversationSlice
-        item={item}
-        reader={reader}
-        commands={props.commands}
-        account={props.account}
-        users={props.users}
-        bots={props.bots}
-        computers={computers()}
-        groups={props.groups}
-        boards={props.boards}
-        vaultEntries={props.vaultEntries}
-        tasks={props.tasks}
-        pageEvents={props.pageEvents}
-        active={options.active !== false && props.suspended !== true}
-        pending={options.pending === true || pending()}
-        offline={offline()}
-        localComputer={localComputer()}
-        now={now()}
-        settledLabel={options.active !== false ? settledLabel() : null}
-        error={options.active !== false ? currentError() : null}
-        focusReplyToken={options.active !== false ? replyFocusToken() : 0}
-        onReplyBusyChange={(busy) => {
-          if (options.active !== false) setReplyBusy(busy);
-        }}
-        onReplyFocusChange={(focused) => {
-          if (options.active !== false) setReplyFocused(focused);
-        }}
-        actions={actions}
-      />
-    </div>
-  );
+  ): JSX.Element => {
+    const item = createMemo(() => itemsByKey().get(key) ?? itemSnapshots().get(key) ?? null);
+    return (
+      <Show when={item()}>
+        {(resolved) => (
+          <div class={`triage__slide-host${options.class ? ` ${options.class}` : ""}`}>
+            <ConversationSlice
+              item={resolved()}
+              reader={reader}
+              commands={props.commands}
+              account={props.account}
+              users={props.users}
+              bots={props.bots}
+              computers={computers()}
+              groups={props.groups}
+              boards={props.boards}
+              vaultEntries={props.vaultEntries}
+              tasks={props.tasks}
+              pageEvents={props.pageEvents}
+              active={options.active !== false && props.suspended !== true}
+              pending={options.pending === true || pending()}
+              offline={offline()}
+              localComputer={localComputer()}
+              now={now()}
+              settledLabel={options.active !== false ? settledLabel() : null}
+              error={options.active !== false ? currentError() : null}
+              focusReplyToken={options.active !== false ? replyFocusToken() : 0}
+              onReplyBusyChange={(busy) => {
+                if (options.active !== false) setReplyBusy(busy);
+              }}
+              onReplyFocusChange={(focused) => {
+                if (options.active !== false) setReplyFocused(focused);
+              }}
+              actions={actions}
+            />
+          </div>
+        )}
+      </Show>
+    );
+  };
 
   return (
     <Portal>
@@ -1657,30 +1755,26 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
           ref={panel}
           role="dialog"
           aria-modal="true"
-          aria-label={t("triage.title")}
+          aria-labelledby={titleId}
+          data-focus-owner={titleId}
           tabindex={-1}
           data-triage-deck
         >
+          <h2 id={titleId} class="sr-only">
+            {t("triage.title")}
+          </h2>
           <Show
             when={phone()}
             fallback={
               <header class="triage__top">
                 <div class="triage__top-lead">
-                  <h2 class="triage__heading" id={titleId}>
-                    {t("triage.title")}
-                  </h2>
+                  <h2 class="triage__heading">{t("triage.title")}</h2>
                   <Show when={!showFinish() || order().length > 0}>
-                    <button
-                      type="button"
-                      class="triage__progress"
-                      aria-label={progressAria()}
-                      onClick={openQueueDirectory}
-                    >
+                    <span class="triage__progress triage__progress--static">
                       <span>
                         {progress().position} / {progress().total}
                       </span>
-                      <Icon name="chevron-down" size="sm" />
-                    </button>
+                    </span>
                   </Show>
                   <Show when={plusFlash() > 0}>
                     <span class="triage__plus" role="status">
@@ -1746,16 +1840,20 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
                   +{plusFlash()}
                 </span>
               </Show>
-              <button
-                type="button"
-                class="triage__full-link"
-                data-triage-full-top
-                disabled={showFinish() || currentItem() === null}
-                onClick={() => openFullConversationFor(currentItem())}
+              <Show
+                when={!showFinish() && currentItem() !== null}
+                fallback={<span class="triage__full-spacer" aria-hidden="true" />}
               >
-                <Icon name="arrow-up-right" size="sm" />
-                <span>{t("triage.fullChat")}</span>
-              </button>
+                <button
+                  type="button"
+                  class="triage__full-link"
+                  data-triage-full-top
+                  onClick={() => openFullConversationFor(currentItem())}
+                >
+                  <Icon name="arrow-up-right" size="sm" />
+                  <span>{t("triage.fullChat")}</span>
+                </button>
+              </Show>
               <Show when={!showFinish() || order().length > 0}>
                 <div class="triage__meter" aria-hidden="true">
                   <i style={{ width: `${progressPercent()}%` }} />
@@ -1797,8 +1895,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
                           }`}
                           style={slideStyle()}
                         >
-                          <Show when={currentItem()} keyed>
-                            {(item) => slideFor(item, {})}
+                          <Show when={currentKey()} keyed>
+                            {(key) => slideFor(key, {})}
                           </Show>
                         </div>
                       }
@@ -1806,8 +1904,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
                       {(pair) => (
                         <>
                           <Show when={pair.outgoing} keyed>
-                            {(item) =>
-                              slideFor(item, {
+                            {(key) =>
+                              slideFor(key, {
                                 active: false,
                                 pending: true,
                                 class: "triage__slide-host--outgoing",
@@ -1815,8 +1913,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
                             }
                           </Show>
                           <Show when={pair.incoming} keyed>
-                            {(item) =>
-                              slideFor(item, {
+                            {(key) =>
+                              slideFor(key, {
                                 active: false,
                                 pending: true,
                                 class: "triage__slide-host--incoming",
@@ -1926,9 +2024,21 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
                   </dd>
                 </div>
                 <div class="triage__key-row">
+                  <dt>{t("triage.keys.reply")}</dt>
+                  <dd>
+                    <kbd>R</kbd>
+                  </dd>
+                </div>
+                <div class="triage__key-row">
                   <dt>{t("triage.keys.select")}</dt>
                   <dd>
-                    <kbd>1–3 / A–C</kbd>
+                    <kbd>A–F</kbd>
+                  </dd>
+                </div>
+                <div class="triage__key-row">
+                  <dt>{t("triage.keys.submit")}</dt>
+                  <dd>
+                    <kbd>Ctrl / ⌘ + Enter</kbd>
                   </dd>
                 </div>
                 <div class="triage__key-row">

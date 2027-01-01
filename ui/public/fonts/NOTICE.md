@@ -45,8 +45,9 @@ Font License, Version 1.1. The full license text is in `OFL.txt`.
     `common` to `core` for the Thread pane's resize label. `序` (U+5E8F) moved from `common` to `core`
     for the Active work list's `前序未完` queue reason. `精` (U+7CBE) moved from `common` to
     `core` for the Activity page's exact-count copy. `逐` (U+9010), `尾` (U+5C3E), `剩` (U+5269),
-    `晓` (U+6653), `捷` (U+6377), and `顺` (U+987A) joined `core` for the morning triage deck copy.
-  - `common` (2,878 code points): remaining GB2312 Level-1 Simplified Chinese
+    `晓` (U+6653), `捷` (U+6377), and `顺` (U+987A) moved from `common` to `core` for the
+    morning triage deck copy.
+  - `common` (2,872 code points): remaining GB2312 Level-1 Simplified Chinese
     characters (3,887 combined with `core`). Loaded on demand.
   - `ext` (2,999 code points): GB2312 Level-2 Simplified Chinese characters
     (6,886 combined across all three tiers). Loaded on demand.

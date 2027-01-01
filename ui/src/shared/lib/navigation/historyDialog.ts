@@ -118,7 +118,9 @@ export function createHistoryDialog({
       history.replaceState(markedState(baseState), "");
       return;
     }
-    if (wasOpen) return;
+    // An open dialog whose marker was replaced away (for example by a Chat
+    // handoff that erased the entry) records a fresh step instead of leaving
+    // the phone with no Back target.
     baseState = { ...((history.state ?? {}) as HistoryState) };
     history.pushState(markedState(baseState), "");
   }
@@ -178,9 +180,10 @@ export function createHistoryDialog({
     closing = false;
     const next = recorded();
     if (wasOpen && !next && !wasClosing && onBack?.() === true) {
-      // An inner layer consumed the Back: put the dialog's own step back over
-      // the screen it was opened from.
-      history.pushState(markedState(), "");
+      // An inner layer consumed the Back: on a phone put the dialog's own step
+      // back over the screen it was opened from. A wide window's dialog has no
+      // history step of its own, so it simply stays open.
+      if (isMobile()) history.pushState(markedState(), "");
       return;
     }
     if (!wasOpen && next && onStaleStep?.() === true) {

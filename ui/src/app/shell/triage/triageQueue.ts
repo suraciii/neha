@@ -2,19 +2,21 @@
 // join one round, how they sort, how the progress denominator moves, and when
 // a vertical swipe counts as a real gesture.
 import type {
+  Approval,
   AttentionConversationKind,
   AttentionEntry,
   AttentionItem,
-  BoardTaskOutcome,
   BoardView,
   Bot,
   Chat,
+  Computer,
   Group,
+  NotificationScope,
   SummonAttentionItem,
   TaskRequestAttentionItem,
 } from "@/shared/api";
 import { isGroup } from "@/shared/api";
-import { attentionId } from "@/shared/lib/domain";
+import { attentionId, isSoloOwnerBoard, isSoloOwnerContainer } from "@/shared/lib/domain";
 import { readQuestionInput } from "@/widgets/answer-cards";
 
 // An expiring item moves ahead of everything else inside this window.
@@ -84,6 +86,11 @@ export interface TriageQueueInput {
   // The raw attention_list items, when the shell holds them, so the queue can
   // read each item's server-created instant and deadline.
   attentionItems?: readonly AttentionItem[];
+  // The User's notification mutes. The Space applies them to its authoritative
+  // waiting count, so the queue drops the same muted containers.
+  notificationMuted?: (scope: NotificationScope) => boolean;
+  // The current instant used to classify expiring items.
+  now?: number;
 }
 
 const UUID_V7 = /^([0-9a-f]{8})-([0-9a-f]{4})-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -140,12 +147,57 @@ function quickForEntry(entry: AttentionEntry): boolean {
   return isQuestionQuick(entry);
 }
 
-function threadOfEntry(entry: AttentionEntry): string | null {
+function threadOfEntry(
+  entry: AttentionEntry,
+  conversationId: string,
+  conversationKind: AttentionConversationKind,
+  input: TriageQueueInput,
+): string | null {
   if (entry.kind === "approval") {
     return entry.approval.thread ?? null;
   }
   if (entry.kind === "credential") return entry.request.thread ?? null;
+  if (conversationKind === "group") {
+    const group = (input.groups ?? []).find((known) => known.id === conversationId);
+    const run =
+      entry.kind === "question"
+        ? entry.question.run
+        : entry.kind === "control_request"
+          ? entry.run
+          : null;
+    if (run !== null) {
+      const thread = group?.active_runs?.find((known) => known.run === run)?.thread_id;
+      if (thread !== undefined && thread !== "") return thread;
+    }
+    if (entry.kind === "question") return null;
+  }
+  if (entry.kind === "question" && conversationKind === "board") {
+    return entry.question.message || null;
+  }
   return null;
+}
+
+function mutedByScope(
+  input: TriageQueueInput,
+  conversationId: string,
+  conversationKind: AttentionConversationKind,
+  botId: string | null,
+): boolean {
+  const muted = input.notificationMuted;
+  if (muted === undefined) return false;
+  if (muted({ kind: "space" })) return true;
+  if (conversationKind === "group" && muted({ kind: "group", group: conversationId })) return true;
+  if (conversationKind === "board" && muted({ kind: "board", board: conversationId })) return true;
+  if (botId !== null && muted({ kind: "bot", bot: botId })) return true;
+  return false;
+}
+
+function suppressionKey(
+  conversationId: string,
+  threadId: string | null,
+  botId: string | null,
+): string {
+  return `${conversationId}\u0000${threadId ?? ""}\u0000${botId ?? ""}`;
 }
 
 function conversationKindOf(
@@ -220,32 +272,37 @@ export function triageBucket(
   return 3;
 }
 
-// Expiring items lead by deadline. Every other bucket keeps one container's
-// items adjacent, ordering the container groups by their earliest item and the
-// items inside each group by their creation instant.
+// Bucket 0 (expiring) leads by deadline; the remaining buckets keep their
+// priority (1 one-tap decisions, 2 failed/blocked, 3 soft summons/thinking)
+// and only group one container's items adjacent inside the same bucket.
 export function sortTriageItems(
   items: readonly TriageItem[],
   now: number = Date.now(),
 ): TriageItem[] {
   const bucketed = items.map((item) => ({ ...item, bucket: triageBucket(item, now) }));
   const ordered: TriageItem[] = [];
-  const expiring = bucketed.filter((item) => item.bucket === 0).sort(compareExpires);
-  ordered.push(...expiring);
-  const groups = new Map<string, TriageItem[]>();
-  for (const item of bucketed) {
-    if (item.bucket === 0) continue;
-    const list = groups.get(item.containerKey);
-    if (list === undefined) groups.set(item.containerKey, [item]);
-    else list.push(item);
+  for (const bucket of [0, 1, 2, 3] as const) {
+    const inBucket = bucketed.filter((item) => item.bucket === bucket);
+    if (inBucket.length === 0) continue;
+    if (bucket === 0) {
+      ordered.push(...inBucket.sort(compareExpires));
+      continue;
+    }
+    const groups = new Map<string, TriageItem[]>();
+    for (const item of inBucket) {
+      const list = groups.get(item.containerKey);
+      if (list === undefined) groups.set(item.containerKey, [item]);
+      else list.push(item);
+    }
+    const orderedGroups = [...groups.entries()]
+      .map(([key, list]) => {
+        const sorted = [...list].sort(compareCreated);
+        const earliest = parseTime(sorted[0]?.createdAt) ?? Number.MAX_SAFE_INTEGER;
+        return { key, list: sorted, earliest };
+      })
+      .sort((left, right) => left.earliest - right.earliest || compareKeys(left.key, right.key));
+    for (const group of orderedGroups) ordered.push(...group.list);
   }
-  const orderedGroups = [...groups.entries()]
-    .map(([key, list]) => {
-      const sorted = [...list].sort(compareCreated);
-      const earliest = parseTime(sorted[0]?.createdAt) ?? Number.MAX_SAFE_INTEGER;
-      return { key, list: sorted, earliest };
-    })
-    .sort((left, right) => left.earliest - right.earliest || compareKeys(left.key, right.key));
-  for (const group of orderedGroups) ordered.push(...group.list);
   return ordered;
 }
 
@@ -259,11 +316,11 @@ export function buildTriageItems(input: TriageQueueInput): TriageItem[] {
   const raw = rawItemMap(input.attentionItems);
   const waitItems: TriageItem[] = [];
   const seen = new Set<string>();
+  const hardContainers = new Set<string>();
 
   for (const entry of input.entries) {
     const key = attentionId(entry);
     if (seen.has(key)) continue;
-    seen.add(key);
     const meta = raw.get(key);
     const conversationId =
       entry.conversationId ??
@@ -280,8 +337,7 @@ export function buildTriageItems(input: TriageQueueInput): TriageItem[] {
     if (conversationId === "") continue;
     const conversationKind =
       meta?.conversation_kind ?? conversationKindOf(conversationId, entry, input);
-    const conversationName = conversationNameOf(conversationId, conversationKind, input);
-    const threadId = threadOfEntry(entry);
+    const threadId = threadOfEntry(entry, conversationId, conversationKind, input);
     const botId =
       entry.bot ??
       (entry.kind === "approval"
@@ -291,6 +347,10 @@ export function buildTriageItems(input: TriageQueueInput): TriageItem[] {
           : entry.kind === "credential"
             ? entry.request.bot
             : null);
+    if (mutedByScope(input, conversationId, conversationKind, botId)) continue;
+    seen.add(key);
+    hardContainers.add(suppressionKey(conversationId, threadId, botId));
+    const conversationName = conversationNameOf(conversationId, conversationKind, input);
     const botName = botNameOf(botId, input, entry.botName);
     const summary = summaryOfEntry(entry);
     const title = conversationKind === "chat" ? summary || conversationName : conversationName;
@@ -319,21 +379,26 @@ export function buildTriageItems(input: TriageQueueInput): TriageItem[] {
     });
   }
 
-  // A hard wait already owns its container's slot; older summons or Task
-  // requests in that same topic wait until the hard wait is answered.
-  const hardContainers = new Set(waitItems.map((item) => item.containerKey));
   const coveredTasks = new Set<string>();
+  const summonContainers = new Set<string>();
+  const summonMessageKeys = new Set<string>();
   const summonItems: TriageItem[] = [];
   for (const summon of input.summons ?? []) {
-    for (const task of summon.tasks ?? []) coveredTasks.add(task);
     const key = `summon:${summon.summon}`;
     if (seen.has(key)) continue;
-    seen.add(key);
     const conversationId = summon.conversation;
     const conversationKind = summon.conversation_kind;
     const threadId = summon.thread ?? null;
+    if (mutedByScope(input, conversationId, conversationKind, summon.bot)) continue;
     const containerKey = `${conversationId}\u0000${threadId ?? ""}`;
-    if (hardContainers.has(containerKey)) continue;
+    const suppression = suppressionKey(conversationId, threadId, summon.bot);
+    const messageKey = `${containerKey}\u0000${summon.message}`;
+    if (hardContainers.has(suppression)) continue;
+    if (summonMessageKeys.has(messageKey)) continue;
+    seen.add(key);
+    summonMessageKeys.add(messageKey);
+    summonContainers.add(suppression);
+    for (const task of summon.tasks ?? []) coveredTasks.add(task);
     const conversationName = conversationNameOf(conversationId, conversationKind, input);
     const botName = botNameOf(summon.bot, input);
     const kind: TriageItemKind =
@@ -367,15 +432,19 @@ export function buildTriageItems(input: TriageQueueInput): TriageItem[] {
     const key = `task:${request.task}`;
     if (seen.has(key)) continue;
     if (coveredTasks.has(request.task)) continue;
-    seen.add(key);
     const conversationId = request.board;
     const conversationKind = request.conversation_kind;
     const threadId = request.thread;
+    const botId = request.bot ?? null;
+    if (mutedByScope(input, conversationId, conversationKind, botId)) continue;
     const containerKey = `${conversationId}\u0000${threadId}`;
-    if (hardContainers.has(containerKey)) continue;
+    const suppression = suppressionKey(conversationId, threadId, botId);
+    if (hardContainers.has(suppression)) continue;
+    if (summonContainers.has(suppression)) continue;
+    seen.add(key);
     const conversationName =
       request.board_name || conversationNameOf(conversationId, conversationKind, input);
-    const botName = botNameOf(request.bot ?? null, input);
+    const botName = botNameOf(botId, input);
     const kind: TriageItemKind = request.kind === "blocked" ? "blocked" : "failed";
     const title = request.title?.trim() || conversationName;
     taskItems.push({
@@ -387,7 +456,7 @@ export function buildTriageItems(input: TriageQueueInput): TriageItem[] {
       conversationKind,
       threadId,
       focusMessageId: null,
-      botId: request.bot ?? null,
+      botId,
       botName,
       conversationName,
       title,
@@ -400,7 +469,7 @@ export function buildTriageItems(input: TriageQueueInput): TriageItem[] {
     });
   }
 
-  return sortTriageItems([...waitItems, ...summonItems, ...taskItems]);
+  return sortTriageItems([...waitItems, ...summonItems, ...taskItems], input.now);
 }
 
 export function partitionQueue(items: readonly TriageItem[]): {
@@ -571,14 +640,35 @@ export function summarizeHandled(
   return { handled: handledKeys.size, bots: bots.size };
 }
 
-export function doneOutcomes(outcomes: readonly BoardTaskOutcome[]): BoardTaskOutcome[] {
-  const latest = new Map<string, BoardTaskOutcome>();
-  for (const outcome of outcomes) {
-    if (outcome.state !== "completed" && outcome.state !== "failed") continue;
-    const existing = latest.get(outcome.task);
-    if (existing === undefined || compareKeys(outcome.seq, existing.seq) > 0) {
-      latest.set(outcome.task, outcome);
-    }
+export function machineOwnerFirstUse(
+  approval: Approval,
+  computers: readonly Computer[] | undefined,
+  accountId: string,
+): boolean {
+  return (
+    (approval.reason === "first_use_local" ||
+      approval.reason === "app_access" ||
+      approval.reason === "app_foreground") &&
+    (computers ?? []).some(
+      (computer) => computer.id === approval.computer && computer.owner === accountId,
+    )
+  );
+}
+
+export function approvalCanLast(
+  entry: AttentionEntry,
+  approval: Approval,
+  boards: readonly BoardView[],
+  bots: readonly Bot[] | undefined,
+  accountId: string,
+): boolean {
+  if (entry.conversation === null) {
+    const board = boards.find((known) => known.board === entry.conversationId) ?? null;
+    return board !== null && isSoloOwnerBoard(board, accountId);
   }
-  return [...latest.values()];
+  if ("members" in entry.conversation) {
+    return isSoloOwnerContainer(entry.conversation, accountId);
+  }
+  const bot = bots?.find((known) => known.id === approval.bot);
+  return bot === undefined || bot.owner === accountId;
 }

@@ -68,6 +68,8 @@ interface QuestionCardProps {
   // A Card the host keeps mounted while hidden (for example a suspended triage
   // deck) yields the global answer keys without dropping its draft state.
   inactive?: boolean;
+  // The connection is offline: controls stay visible but cannot commit.
+  offline?: boolean;
 }
 
 const optionLetter = (index: number) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[index] ?? String(index + 1);
@@ -142,7 +144,7 @@ export default function QuestionCard(props: QuestionCardProps) {
   const busy = () => {
     const pending = props.pending;
     const local = committing();
-    return pending || local || committingSync;
+    return pending || local || committingSync || props.offline === true;
   };
   const submittingOption = () => (busy() ? pendingOption() : null);
 
@@ -645,7 +647,7 @@ export default function QuestionCard(props: QuestionCardProps) {
                   {(choice, index) => (
                     <Checkbox
                       checked={picked().includes(index())}
-                      disabled={props.pending}
+                      disabled={busy()}
                       class="question__choice"
                       onChange={(checked) => togglePicked(index(), checked)}
                     >

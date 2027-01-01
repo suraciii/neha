@@ -123,6 +123,25 @@ function credentialEntry(): AttentionEntry {
   } as AttentionEntry;
 }
 
+function controlEntry(overrides: { request?: string | null } = {}): AttentionEntry {
+  const request = overrides.request === undefined ? "req-1" : overrides.request;
+  return {
+    kind: "control_request",
+    run: "r1",
+    wait: {
+      reason: "control_request",
+      text: "Sign in to the bank.",
+      answer: null,
+      request,
+    },
+    conversation: { id: "h1", bot: "b1" } as AttentionEntry["conversation"],
+    bot: "b1",
+    botName: "Scout",
+    detail: "Sign in to the bank.",
+    waitingOn: "u1",
+  } as AttentionEntry;
+}
+
 function outgoingDraft(): OutgoingDraft {
   return {
     source: "email",
@@ -263,8 +282,12 @@ function renderDeck(
     taskRequests?: TaskRequestAttentionItem[];
     outcomes?: BoardTaskOutcome[];
     boards?: never[];
+    groups?: never[];
     bots?: Bot[];
+    computers?: never[];
     attentionItems?: AttentionItem[];
+    offline?: boolean;
+    notificationMuted?: (scope: never) => boolean;
     commands?: Commands;
     onChanged?: () => void;
     onMarkSeen?: () => void;
@@ -329,7 +352,7 @@ function renderDeck(
         ]
       }
       attentionItems={attentionItems}
-      groups={[{ id: "g1", name: "Launch", members: [] } as never]}
+      groups={props.groups ?? [{ id: "g1", name: "Launch", members: [] } as never]}
       chats={
         [
           { id: "h1", bot: "b1" },
@@ -338,7 +361,9 @@ function renderDeck(
       }
       users={[{ id: "u1", display_name: "Ada" } as never]}
       bots={props.bots ?? [BOT, BUILDER]}
-      computers={[]}
+      computers={props.computers ?? []}
+      offline={props.offline === true}
+      notificationMuted={props.notificationMuted as never}
       account={account}
       commands={props.commands ?? makeCommands().commands}
       summons={props.summons ?? []}
@@ -504,22 +529,9 @@ describe("the triage deck", () => {
       commands: world.commands,
     });
     await waitFor(() =>
-      expect(document.querySelector('[data-triage-card="task:t-block"]')).toBeTruthy(),
+      expect(document.querySelector('[data-triage-card="task:t-fail"]')).toBeTruthy(),
     );
     let dialog = deckDialog();
-    expect(within(dialog).getAllByText(t("boards.task.blocked")).length).toBeGreaterThan(0);
-    const ack = within(dialog).getByRole<HTMLButtonElement>("button", { name: t("triage.ack") });
-    flush(() => fireEvent.click(ack));
-    await waitFor(() =>
-      expect(world.calls.find((call) => call.name === "summon_dismiss")?.args).toEqual({
-        summon: "t-block",
-      }),
-    );
-    await waitFor(
-      () => expect(document.querySelector('[data-triage-card="task:t-fail"]')).toBeTruthy(),
-      { timeout: 2_000 },
-    );
-    dialog = deckDialog();
     expect(within(dialog).getAllByText(t("boards.task.failed")).length).toBeGreaterThan(0);
     const continueButton = within(dialog).getByRole<HTMLButtonElement>("button", {
       name: t("chat.activity.continue"),
@@ -534,6 +546,19 @@ describe("the triage deck", () => {
           reply_to: "th-fail",
         }),
       ),
+    );
+    await waitFor(
+      () => expect(document.querySelector('[data-triage-card="task:t-block"]')).toBeTruthy(),
+      { timeout: 2_000 },
+    );
+    dialog = deckDialog();
+    expect(within(dialog).getAllByText(t("boards.task.blocked")).length).toBeGreaterThan(0);
+    const ack = within(dialog).getByRole<HTMLButtonElement>("button", { name: t("triage.ack") });
+    flush(() => fireEvent.click(ack));
+    await waitFor(() =>
+      expect(world.calls.find((call) => call.name === "summon_dismiss")?.args).toEqual({
+        summon: "t-block",
+      }),
     );
     expect(props.onChanged).toHaveBeenCalled();
   });
@@ -862,5 +887,483 @@ describe("the triage deck", () => {
         Object.defineProperty(window, "nehaDesktop", descriptor);
       }
     }
+  });
+  it("keeps a card's soft-reply draft across background refreshes", async () => {
+    const [summons, setSummons] = createSignal([
+      summonItem({ conversation: "h2", conversation_kind: "chat", thread: null }),
+    ]);
+    const world = makeCommands();
+    render(() => (
+      <BoardRequestsSheet
+        entries={[]}
+        outcomes={[]}
+        boards={[]}
+        groups={[]}
+        chats={[{ id: "h2", bot: "b1" } as never]}
+        account={account}
+        commands={world.commands}
+        summons={summons()}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="summon:s1"]')).toBeTruthy(),
+    );
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox");
+    flush(() => fireEvent.input(input, { target: { value: "Keep my draft" } }));
+    flush(() =>
+      setSummons([
+        summonItem({
+          conversation: "h2",
+          conversation_kind: "chat",
+          thread: null,
+          reason: "Need a decision, refreshed",
+        }),
+      ]),
+    );
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="summon:s1"]')?.textContent).toContain(
+        "refreshed",
+      ),
+    );
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox")).toBe(input);
+    expect(input.value).toBe("Keep my draft");
+  });
+
+  it("keeps an open credential dialog and typed secret across background refreshes", async () => {
+    const [entries, setEntries] = createSignal([credentialEntry()]);
+    const world = makeCommands();
+    render(() => (
+      <BoardRequestsSheet
+        entries={entries()}
+        outcomes={[]}
+        boards={[]}
+        chats={[{ id: "h1", bot: "b1" } as never]}
+        account={account}
+        commands={world.commands}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="v1"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        within(deckDialog()).getByRole("button", {
+          name: t("chat.credential.openFor", { label: "Site login" }),
+        }),
+      ),
+    );
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Site login" }));
+    const secret = dialog.querySelector<HTMLInputElement>('input[name="vault_value"]')!;
+    flush(() => fireEvent.input(secret, { target: { value: "s3cret" } }));
+    flush(() => setEntries([credentialEntry()]));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(screen.getByRole("dialog", { name: "Site login" })).toBe(dialog);
+    expect(secret.value).toBe("s3cret");
+  });
+
+  it("disables hard-wait controls offline without a fake spinner", async () => {
+    const world = makeCommands();
+    renderDeck({ entries: [approvalEntry()], commands: world.commands, offline: true });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="a1"]')).toBeTruthy());
+    expect(
+      within(deckDialog()).getByRole<HTMLButtonElement>("button", {
+        name: t("chat.approval.allowOnce"),
+      }).disabled,
+    ).toBe(true);
+    expect(
+      within(deckDialog()).getByRole<HTMLButtonElement>("button", { name: t("chat.approval.deny") })
+        .disabled,
+    ).toBe(true);
+    cleanup();
+    document.body.replaceChildren();
+    forgetShortcutLayers();
+    const qWorld = makeCommands();
+    renderDeck({ entries: [questionEntry("q1", "h2")], commands: qWorld.commands, offline: true });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    const staging = within(deckDialog()).getByRole<HTMLButtonElement>("button", {
+      name: /Staging/,
+    });
+    flush(() => fireEvent.click(staging));
+    expect(qWorld.calls.some((call) => call.name === "question_decide")).toBe(false);
+    expect(staging.getAttribute("aria-pressed")).toBeNull();
+    cleanup();
+    document.body.replaceChildren();
+    forgetShortcutLayers();
+    const cWorld = makeCommands();
+    renderDeck({ entries: [credentialEntry()], commands: cWorld.commands, offline: true });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="v1"]')).toBeTruthy());
+    expect(
+      within(deckDialog()).getByRole<HTMLButtonElement>("button", {
+        name: t("chat.credential.openFor", { label: "Site login" }),
+      }).disabled,
+    ).toBe(true);
+    expect(
+      within(deckDialog()).getByRole<HTMLButtonElement>("button", {
+        name: t("chat.credential.decline"),
+      }).disabled,
+    ).toBe(true);
+    cleanup();
+    document.body.replaceChildren();
+    forgetShortcutLayers();
+    const oWorld = makeCommands();
+    renderDeck({
+      entries: [approvalEntry({ outgoing_draft: outgoingDraft() })],
+      commands: oWorld.commands,
+      offline: true,
+    });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="a1"]')).toBeTruthy());
+    expect(
+      within(deckDialog()).getByRole<HTMLButtonElement>("button", { name: t("outgoingDraft.send") })
+        .disabled,
+    ).toBe(true);
+    expect(
+      within(deckDialog()).getByRole<HTMLButtonElement>("button", {
+        name: t("outgoingDraft.discard"),
+      }).disabled,
+    ).toBe(true);
+  });
+
+  it("re-registers its shortcut layer after Escape leaves a text input", async () => {
+    const onClose = vi.fn();
+    renderDeck({ summons: [summonItem()], onClose });
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="summon:s1"]')).toBeTruthy(),
+    );
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox");
+    input.focus();
+    flush();
+    expect(document.activeElement).toBe(input);
+    expect(closeShortcutLayer()).toBe(true);
+    expect(document.activeElement).not.toBe(input);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(closeShortcutLayer()).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a stale control_request error instead of marking it Done", async () => {
+    const world = makeCommands();
+    const computer = {
+      id: "c1",
+      name: "Desk",
+      owner: "u1",
+      kind: "hosted",
+      screen: true,
+    } as never;
+    const onChanged = vi.fn();
+    renderDeck({
+      entries: [controlEntry({ request: null })],
+      commands: world.commands,
+      bots: [{ ...BOT, computer: "c1" } as never],
+      computers: [computer],
+      onChanged,
+    });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="r1"]')).toBeTruthy());
+    const take = within(deckDialog()).getByRole<HTMLButtonElement>("button", {
+      name: t("chat.controlRequest.take"),
+    });
+    await waitFor(() => expect(take.disabled).toBe(false));
+    flush(() => fireEvent.click(take));
+    await waitFor(() =>
+      expect(within(deckDialog()).getByRole("alert").textContent).toContain(
+        t("chat.controlRequest.stale"),
+      ),
+    );
+    expect(document.querySelector("[data-triage-finish]")).toBeNull();
+    expect(world.calls.some((call) => call.name === "control_decide")).toBe(false);
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it("only accepts review summons bound to tasks and shows a blocked summon's Task notice", async () => {
+    const world = makeCommands();
+    renderDeck({
+      summons: [summonItem({ kind: "review", reason: "Check the PR", tasks: [] })],
+      commands: world.commands,
+    });
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="summon:s1"]')).toBeTruthy(),
+    );
+    expect(within(deckDialog()).queryByRole("button", { name: t("triage.accept") })).toBeNull();
+    flush(() =>
+      fireEvent.click(within(deckDialog()).getByRole("button", { name: t("triage.ack") })),
+    );
+    await waitFor(() =>
+      expect(world.calls.find((call) => call.name === "summon_dismiss")?.args).toEqual({
+        summon: "s1",
+      }),
+    );
+    cleanup();
+    document.body.replaceChildren();
+    forgetShortcutLayers();
+    const bound = makeCommands();
+    renderDeck({
+      summons: [summonItem({ kind: "review", reason: "Check the PR", tasks: ["t1"] })],
+      commands: bound.commands,
+    });
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="summon:s1"]')).toBeTruthy(),
+    );
+    expect(within(deckDialog()).getByRole("button", { name: t("triage.accept") })).toBeTruthy();
+    expect(within(deckDialog()).getByRole("button", { name: t("triage.ack") })).toBeTruthy();
+    flush(() =>
+      fireEvent.click(within(deckDialog()).getByRole("button", { name: t("triage.accept") })),
+    );
+    await waitFor(() =>
+      expect(bound.calls.find((call) => call.name === "task_complete")?.args).toEqual({
+        task: "t1",
+      }),
+    );
+    cleanup();
+    document.body.replaceChildren();
+    forgetShortcutLayers();
+    renderDeck({
+      summons: [summonItem({ kind: null, reason: "Blocked on review", tasks: ["t2"] })],
+      commands: makeCommands().commands,
+    });
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="summon:s1"]')).toBeTruthy(),
+    );
+    expect(within(deckDialog()).getAllByText(t("boards.task.blocked")).length).toBeGreaterThan(0);
+    expect(within(deckDialog()).getByRole("button", { name: t("triage.ack") })).toBeTruthy();
+  });
+
+  it("renders browser download links and refreshes authority when retrying an outcome fails", async () => {
+    const world = makeCommands({
+      task_reopen: () => {
+        throw new ProtocolError("forbidden", "not allowed");
+      },
+    });
+    const onChanged = vi.fn();
+    renderDeck({
+      outcomes: [
+        outcome({
+          files: [{ id: "f1", name: "report.pdf" } as never],
+          pages: [{ id: "p1", title: "Report page" } as never],
+        }),
+        outcome({
+          task: "t-fail",
+          state: "failed",
+          title: "Broken task",
+          seq: "11",
+          files: [{ id: "f2", name: "failed.pdf" } as never],
+        }),
+      ],
+      commands: world.commands,
+      onChanged,
+    });
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    const link = document.querySelector<HTMLAnchorElement>('[data-outcome-file="f1"]');
+    expect(link?.getAttribute("href")).toContain("f1");
+    expect(link?.getAttribute("download")).toBe("report.pdf");
+    const retry = document.querySelector<HTMLButtonElement>('[data-retry-task="t-fail"]');
+    expect(retry).toBeTruthy();
+    flush(() => fireEvent.click(retry!));
+    await waitFor(() =>
+      expect(
+        within(deckDialog()).getByRole("alert").textContent?.trim().length ?? 0,
+      ).toBeGreaterThan(0),
+    );
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it("opens and saves outcome files through the desktop bridge", async () => {
+    const openSpaceFile = vi.fn(async () => ({ ok: true }));
+    const saveSpaceFileAs = vi.fn(async () => ({ ok: true }));
+    const descriptor = Object.getOwnPropertyDescriptor(window, "nehaDesktop");
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: vi.fn(),
+        onSpaceAttention: () => () => {},
+        openSpaceFile,
+        saveSpaceFileAs,
+      },
+    });
+    try {
+      renderDeck({
+        outcomes: [outcome({ files: [{ id: "f1", name: "report.pdf" } as never] })],
+      });
+      await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+      flush(() =>
+        fireEvent.click(
+          screen.getByRole("button", { name: t("file.openNamed", { name: "report.pdf" }) }),
+        ),
+      );
+      await waitFor(() => expect(openSpaceFile).toHaveBeenCalledWith("f1", "report.pdf"));
+      const save = screen.getByRole<HTMLButtonElement>("button", {
+        name: t("file.saveAsNamed", { name: "report.pdf" }),
+      });
+      await waitFor(() => expect(save.disabled).toBe(false));
+      flush(() => fireEvent.click(save));
+      await waitFor(() => expect(saveSpaceFileAs).toHaveBeenCalledWith("f1", "report.pdf"));
+    } finally {
+      if (descriptor === undefined) {
+        delete (window as unknown as { nehaDesktop?: unknown }).nehaDesktop;
+      } else {
+        Object.defineProperty(window, "nehaDesktop", descriptor);
+      }
+    }
+  });
+
+  it("approves a routine approval with Enter", async () => {
+    const world = makeCommands();
+    renderDeck({
+      entries: [
+        approvalEntry({
+          tool: "read_file",
+          summary: "Read notes.txt",
+          arguments: { path: "notes.txt" } as never,
+        }),
+      ],
+      commands: world.commands,
+    });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="a1"]')).toBeTruthy());
+    flush(() => fireEvent.keyDown(document.body, { key: "Enter" }));
+    await waitFor(() =>
+      expect(world.calls.find((call) => call.name === "approval_decide")?.args).toEqual(
+        expect.objectContaining({ approval: "a1", allow: true, lasting: false }),
+      ),
+    );
+  });
+
+  it("does not show a removed current card as handled elsewhere while suspended", async () => {
+    const [suspended, setSuspended] = createSignal(false);
+    const [entries, setEntries] = createSignal([
+      questionEntry("q1", "h1"),
+      questionEntry("q2", "h2"),
+    ]);
+    render(() => (
+      <BoardRequestsSheet
+        entries={entries()}
+        outcomes={[]}
+        boards={[]}
+        chats={
+          [
+            { id: "h1", bot: "b1" },
+            { id: "h2", bot: "b1" },
+          ] as never
+        }
+        account={account}
+        commands={makeCommands().commands}
+        suspended={suspended()}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    flush(() => setSuspended(true));
+    flush(() => setEntries([questionEntry("q2", "h2")]));
+    flush(() => setSuspended(false));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q2"]')).toBeTruthy());
+    expect(screen.queryByText(t("triage.status.elsewhere"))).toBeNull();
+  });
+  it("offers Always allow on a solo Board approval and hides it on a shared Board", async () => {
+    const approval = approvalEntry({
+      chat: "bd1",
+      tool: "read_file",
+      summary: "Read notes.txt",
+      arguments: { path: "notes.txt" } as never,
+      path_style: "posix",
+      lasting_scope: { files: { path: "/tmp/work" } } as never,
+      lasting_scope_display: { files: { path: "/tmp/work" } } as never,
+    });
+    const boardEntry = {
+      ...approval,
+      conversation: null,
+      conversationId: "bd1",
+    } as AttentionEntry;
+    const attentionItems = [
+      {
+        id: "a1",
+        kind: "approval",
+        conversation: "bd1",
+        conversation_kind: "board",
+        bot: "b1",
+        run: "r1",
+        created_at: "2026-01-01T09:00:00.000Z",
+        waiting_on: "u1",
+        summary: "Read notes.txt",
+      },
+    ] as AttentionItem[];
+    renderDeck({ entries: [boardEntry], attentionItems });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="a1"]')).toBeTruthy());
+    expect(
+      within(deckDialog()).getByRole("button", { name: t("chat.approval.alwaysAllow") }),
+    ).toBeTruthy();
+    cleanup();
+    document.body.replaceChildren();
+    forgetShortcutLayers();
+    renderDeck({
+      entries: [boardEntry],
+      attentionItems,
+      boards: [
+        {
+          board: "bd1",
+          owner: "u1",
+          name: "Shared Board",
+          claimants: ["b2"],
+          tags: [],
+          created: "2026-01-01T00:00:00.000Z",
+          standalone: true,
+          members: [
+            { member: { kind: "user", id: "u1" }, role: "manage" },
+            { member: { kind: "user", id: "u2" }, role: "manage" },
+          ],
+          archived: false,
+        } as never,
+      ],
+    });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="a1"]')).toBeTruthy());
+    expect(
+      within(deckDialog()).queryByRole("button", { name: t("chat.approval.alwaysAllow") }),
+    ).toBeNull();
+  });
+
+  it("keeps a credential draft and retries after a protocol error", async () => {
+    let attempts = 0;
+    const world = makeCommands({
+      vault_submit: () => {
+        attempts += 1;
+        if (attempts === 1) throw new ProtocolError("conflict", "stale request");
+        return { request: "v1", run: "r1", user: "u1", status: "saved" };
+      },
+    });
+    renderDeck({ entries: [credentialEntry()], commands: world.commands });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="v1"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        within(deckDialog()).getByRole("button", {
+          name: t("chat.credential.openFor", { label: "Site login" }),
+        }),
+      ),
+    );
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Site login" }));
+    const secret = dialog.querySelector<HTMLInputElement>('input[name="vault_value"]')!;
+    flush(() => fireEvent.input(secret, { target: { value: "s3cret" } }));
+    flush(() =>
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: t("chat.credential.saveAndProvide") }),
+      ),
+    );
+    await waitFor(() => expect(within(dialog).getByRole("alert")).toBeTruthy());
+    expect(secret.value).toBe("s3cret");
+    flush(() =>
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: t("chat.credential.saveAndProvide") }),
+      ),
+    );
+    await waitFor(() =>
+      expect(world.calls.filter((call) => call.name === "vault_submit")).toHaveLength(2),
+    );
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy(), {
+      timeout: 2_000,
+    });
   });
 });

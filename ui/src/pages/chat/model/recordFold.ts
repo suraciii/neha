@@ -278,7 +278,10 @@ function foldBoardMessageUnread(
 }
 
 export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
-  if (host.notifications.applyEvent(event)) return;
+  if (host.notifications.applyEvent(event)) {
+    if (event.kind === "neha.notification.muted") host.scheduler.queueAttentionRefresh?.();
+    return;
+  }
   host.desktop.notify(event);
   // A summon arrives or leaves for this User: the Space's attention list owns
   // the count in the title and Dock, so the page reads it again.
@@ -286,6 +289,8 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     host.scheduler.queueAttentionRefresh();
     return;
   }
+  // Every Vault event can add, answer, or clear a credential wait.
+  if (event.kind.startsWith("neha.vault.")) host.scheduler.queueAttentionRefresh?.();
   if (
     event.kind.startsWith("neha.run.") ||
     event.kind.startsWith("neha.approval.") ||
@@ -1502,6 +1507,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   if (event.kind === "neha.question.requested") {
     const question = questionRequested(event);
     if (!question) return;
+    host.scheduler.queueAttentionRefresh?.();
     if (host.isBoardConversation(question.chat)) {
       host.setBoardContentEvents((count) => count + 1);
     }
@@ -1657,6 +1663,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     return;
   }
   if (event.kind === "neha.approval.requested") {
+    host.scheduler.queueAttentionRefresh?.();
     const audience = approvalAudience(event);
     if (audience) {
       if (audience.action) host.activity?.noteApprovalWait?.(null, audience.action);
@@ -1907,12 +1914,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     // event already owns the answer, so it does not spend a whole calibration on it.
     if (reason === "control_request") host.rememberAnswerable("takeovers", run, owner);
     else host.forgetAnswerable("takeovers", run);
-    if (
-      reason === "control_request" &&
-      (host.isGroupConversation(owner) || host.isBoardConversation(owner))
-    ) {
-      host.scheduler.queueAttentionRefresh();
-    }
+    if (reason === "control_request") host.scheduler.queueAttentionRefresh?.();
     host.background.holdChatRun(owner, run, "waiting");
     if (host.activeId() === owner) {
       const current = host.chat.activeChat;

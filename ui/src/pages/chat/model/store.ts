@@ -286,6 +286,9 @@ export interface ChatState {
   // The authoritative unmuted, undismissed T1 request count attention_list
   // answered. Null when the Space predates the field or has not answered yet.
   attentionWaitingRequests: number | null;
+  // Whether this Space answers the new attention fields. New Spaces omit a zero
+  // waiting_requests, so this tells that zero apart from an older Space.
+  attentionWaitingRequestsSupported: boolean;
   // The recent unread Board Task outcomes the Space's attention_list last
   // named for this User. Empty when the User is caught up.
   recentOutcomes: BoardTaskOutcome[];
@@ -401,6 +404,7 @@ export function emptyChatState(): ChatState {
     attentionTaskRequests: [],
     attentionItems: [],
     attentionWaitingRequests: null,
+    attentionWaitingRequestsSupported: false,
     recentOutcomes: [],
     computerUpdates: [],
     attentionLoaded: false,

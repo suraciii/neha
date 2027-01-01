@@ -990,12 +990,30 @@ describe("standalone Board shell routing and coordination", () => {
     await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
     await waitFor(() => expect(returnBar()).toBeNull());
 
+    // The return bar stays clickable above the Task card's modal layer.
+    flush(() =>
+      fireEvent.click(view.baseElement.querySelector<HTMLButtonElement>("[data-triage-full-top]")!),
+    );
+    await waitFor(() =>
+      expect(within(taskDialog()).getByRole("heading", { level: 1 }).textContent).toBe(
+        "Prep launch",
+      ),
+    );
+    await waitFor(() => expect(returnBar()).toBeTruthy());
+    expect(returnBar()?.hasAttribute("data-keep-inert")).toBe(true);
+    flush(() => fireEvent.click(within(returnBar()!).getByRole("button")));
+    await waitFor(() => expect(deck()).toBeTruthy());
+    expect(document.querySelector("[role='dialog'][data-task]")).toBeNull();
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+
     // 3. Answer both waiting questions to reach the finish card, then open the completed Task.
     flush(() => fireEvent.click(within(deck()!).getByRole("button", { name: /Staging/ })));
+    flush(() => fireEvent.click(within(deck()!).getByRole("button", { name: "Send" })));
     await waitFor(() => expect(document.querySelector('[data-triage-card="q2"]')).toBeTruthy(), {
       timeout: 2_000,
     });
     flush(() => fireEvent.click(within(deck()!).getByRole("button", { name: /Staging/ })));
+    flush(() => fireEvent.click(within(deck()!).getByRole("button", { name: "Send" })));
     const outcomeRow = await waitFor(
       () => {
         const found = document.querySelector<HTMLElement>('[data-completed-task="t3"]');

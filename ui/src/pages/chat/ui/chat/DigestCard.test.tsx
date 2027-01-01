@@ -1,6 +1,6 @@
 import { cleanup, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DigestCardView } from "@/pages/chat/model/surface";
 import type { ComputerUpdateNotice } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -82,5 +82,64 @@ describe("DigestCard blocking update notices", () => {
     expect(view.container.querySelector(".digest-card__count")?.textContent).toBe(
       "Space 与电脑需要更新",
     );
+  });
+});
+
+describe("DigestCard actions and deliverables", () => {
+  it("shows only completed task deliverables and keeps fold and dismiss callback-only", () => {
+    const onToggle = vi.fn();
+    const onDismiss = vi.fn();
+    const onOpenSheet = vi.fn();
+    const onOpenPage = vi.fn();
+    const done = {
+      task: "t-done",
+      board: "b1",
+      board_name: "Board",
+      thread: "th",
+      title: "Done",
+      state: "completed",
+      files: [{ id: "f-done", name: "done.pdf" }],
+      pages: [{ id: "p-done", title: "Done page" }],
+      at: "2026-01-01T09:00:00.000Z",
+      seq: "1",
+    } as never;
+    const failed = {
+      ...(done as object),
+      task: "t-fail",
+      title: "Failed",
+      state: "failed",
+      files: [{ id: "f-fail", name: "failed.pdf" }],
+      pages: [],
+      seq: "2",
+    } as never;
+    const digest: DigestCardView = {
+      ...makeDigest([]),
+      waiting: 1,
+      attention: {
+        counts: { waiting: 1, retryable: 1, progress: 0, done: 1 },
+        waiting: [],
+        retryable: [failed],
+        progress: [],
+        done: [done],
+      },
+    };
+    const view = render(() => (
+      <DigestCard
+        digest={digest}
+        onToggle={onToggle}
+        onDismiss={onDismiss}
+        onOpenSheet={onOpenSheet}
+        onOpenPage={onOpenPage}
+      />
+    ));
+    flush();
+    expect(view.container.querySelector('[data-digest-file="f-done"]')).toBeTruthy();
+    expect(view.container.querySelector('[data-digest-page="p-done"]')).toBeTruthy();
+    expect(view.container.querySelector('[data-digest-file="f-fail"]')).toBeNull();
+    expect(view.getByRole("button", { name: "Review 1 item" })).toBeTruthy();
+    flush(() => view.getByRole("button", { name: "Collapse digest" }).click());
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    flush(() => view.getByRole("button", { name: "Dismiss digest" }).click());
+    expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 });

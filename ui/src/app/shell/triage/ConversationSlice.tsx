@@ -62,7 +62,12 @@ import {
 } from "@/widgets/answer-cards";
 import MessageFiles from "@/widgets/message-files";
 import { PageCard } from "@/widgets/page-viewer";
-import { EXPIRY_SOON_MS, type TriageItem } from "./triageQueue";
+import {
+  approvalCanLast,
+  EXPIRY_SOON_MS,
+  machineOwnerFirstUse as sharedMachineOwnerFirstUse,
+  type TriageItem,
+} from "./triageQueue";
 import { type TriageSliceReader, triageRefOfItem, useTriageSlice } from "./useTriageSlice";
 import "@/pages/chat/ui/ThreadView.css";
 
@@ -299,6 +304,7 @@ function TriageReply(props: {
   onCleanup(() => {
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("neha:window-hidden", onHidden);
+    queueMicrotask(() => props.onFocusChange?.(false));
     dictation.dispose();
   });
 
@@ -312,7 +318,11 @@ function TriageReply(props: {
   );
 
   const placeholder = () => {
+    if (props.item.kind === "failed") return t("triage.reply.task");
     if (props.item.kind === "blocked") return t("boards.threadPlaceholder");
+    if (props.item.conversationKind === "chat") {
+      return t("chat.placeholder", { name: props.item.botName });
+    }
     return t("triage.reply.summon");
   };
 
@@ -526,30 +536,14 @@ export default function ConversationSlice(props: ConversationSliceProps) {
     return props.users?.find((user) => user.id === id)?.display_name ?? null;
   };
   const boardFor = (id: string) => props.boards?.find((board) => board.board === id) ?? null;
-
   function machineOwnerFirstUse(card: Approval): boolean {
-    return (
-      (card.reason === "first_use_local" ||
-        card.reason === "app_access" ||
-        card.reason === "app_foreground") &&
-      (props.computers ?? []).some(
-        (computer) => computer.id === card.computer && computer.owner === props.account.id,
-      )
-    );
+    return sharedMachineOwnerFirstUse(card, props.computers, props.account.id);
   }
 
   function cardLasting(card: Approval): boolean {
     const source = props.item.entry;
     if (source?.kind !== "approval") return false;
-    if (source.conversation === null) {
-      const board = source.conversationId ? boardFor(source.conversationId) : null;
-      return board !== null && isSoloOwnerBoard(board, props.account.id);
-    }
-    if ("members" in source.conversation) {
-      return isSoloOwnerContainer(source.conversation, props.account.id);
-    }
-    const bot = props.bots?.find((known) => known.id === card.bot);
-    return bot === undefined || bot.owner === props.account.id;
+    return approvalCanLast(source, card, props.boards ?? [], props.bots, props.account.id);
   }
 
   function approvalIsShared(): boolean {
@@ -614,11 +608,11 @@ export default function ConversationSlice(props: ConversationSliceProps) {
   const visibleMessages = () => {
     const messages = slice()?.messages ?? [];
     return messages.filter((message) => {
+      // The native QuestionCard below shows the question text itself.
+      if (message.card?.kind === "question") return false;
       if (message.text.trim() !== "") return true;
       if (messageFiles(message).length > 0) return true;
-      return (
-        message.card !== null && message.card !== undefined && message.card.kind !== "question"
-      );
+      return message.card !== null && message.card !== undefined;
     });
   };
 
@@ -642,9 +636,14 @@ export default function ConversationSlice(props: ConversationSliceProps) {
   }
 
   createEffect(
-    () => ({ key: props.item.key, messages: slice()?.messages }),
-    ({ key, messages }) => {
-      if (messages === undefined) return;
+    () => ({
+      key: props.item.key,
+      loaded: slice()?.loaded === true,
+      loading: slice()?.loading === true,
+      messages: slice()?.messages,
+    }),
+    ({ key, loaded, loading, messages }) => {
+      if (!loaded || loading || messages === undefined) return;
       const count = messages.length;
       if (anchoredKey !== key) {
         anchoredKey = key;
@@ -894,11 +893,12 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                 question={question()}
                 text={question().input.text}
                 viewer={props.account.id}
-                canAnswer={true}
-                waitDirect={question().direct ?? true}
+                canAnswer={question().can_answer !== false}
+                waitDirect={question().direct ?? question().acting === props.account.id}
                 closed={question().closed}
-                direct={true}
+                direct={props.item.conversationKind === "chat"}
                 inactive={props.active === false}
+                offline={props.offline === true}
                 actingName={
                   userName(question().acting) ??
                   userName(props.item.entry?.waitingOn) ??
@@ -938,6 +938,7 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                         }
                         canLasting={cardLasting(full())}
                         pending={props.pending === true}
+                        offline={props.offline === true}
                         draftEditable={draftEditable()}
                         onDecide={(decided, allow, lasting, outgoingDraft) => {
                           const source = props.item.entry;
@@ -965,6 +966,7 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                     waitingName={userName(props.item.entry?.waitingOn) ?? t("group.member")}
                     canAnswer={aud().can_answer !== false}
                     pending={props.pending === true}
+                    offline={props.offline === true}
                     draftEditable={draftEditable()}
                     computers={props.computers}
                     onPermissionGuide={(approval, permission) =>
@@ -997,6 +999,7 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                 group={props.item.conversationKind !== "chat"}
                 entries={props.vaultEntries}
                 pending={props.pending === true}
+                offline={props.offline === true}
                 showInlineDecline
                 onSave={(card, submission) => {
                   const source = props.item.entry;
@@ -1032,6 +1035,7 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                 text={source().wait.text ?? null}
                 accepted={source().wait.answer === "take_control"}
                 pending={props.pending === true}
+                offline={props.offline === true}
                 canControl={canControlTakeover()}
                 localAssistance={localAssistanceTakeover()}
                 onDecide={(takeControl, localAssistance) =>
@@ -1064,21 +1068,27 @@ export default function ConversationSlice(props: ConversationSliceProps) {
             )}
           </Show>
 
+          <Show
+            when={
+              props.item.source === "summon" &&
+              props.item.kind === "blocked" &&
+              props.item.summon &&
+              (props.item.summon.tasks?.length ?? 0) > 0
+            }
+          >
+            <div class="triage__task-notice">
+              <ThreadTaskNotice
+                presentation={taskPresentation()}
+                taskId={props.item.summon?.tasks?.[0] ?? ""}
+                kind="notice"
+              />
+            </div>
+          </Show>
+
           <Show when={props.item.source === "summon" && props.item.summon}>
             <div class="triage__ack-row">
               <Show
-                when={props.item.kind === "review"}
-                fallback={
-                  <button
-                    type="button"
-                    class="triage__ack"
-                    disabled={props.pending === true || props.offline === true}
-                    onClick={() => props.actions.ackSummon(props.item)}
-                  >
-                    <Icon name="check" size="sm" />
-                    <span>{t("triage.ack")}</span>
-                  </button>
-                }
+                when={props.item.kind === "review" && (props.item.summon?.tasks?.length ?? 0) > 0}
               >
                 <button
                   type="button"
@@ -1090,6 +1100,15 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                   <span>{t("triage.accept")}</span>
                 </button>
               </Show>
+              <button
+                type="button"
+                class="triage__ack"
+                disabled={props.pending === true || props.offline === true}
+                onClick={() => props.actions.ackSummon(props.item)}
+              >
+                <Icon name="check" size="sm" />
+                <span>{t("triage.ack")}</span>
+              </button>
             </div>
           </Show>
 

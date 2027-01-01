@@ -130,6 +130,8 @@ export default function DialogShell(props: DialogShellProps) {
     for (const child of Array.from(host.children)) {
       if (child === layer) break;
       if (!(child instanceof HTMLElement) || child.inert) continue;
+      // A shell-level return bar stays operable over a modal Task card.
+      if (child.hasAttribute("data-keep-inert")) continue;
       child.inert = true;
       covered.push(child);
     }

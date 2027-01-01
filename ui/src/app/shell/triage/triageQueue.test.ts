@@ -234,7 +234,7 @@ describe("the triage queue model", () => {
     expect(items.find((known) => known.key === "summon:s1")?.botName).toBe("Scout");
   });
 
-  it("sorts expiring items first, then groups the rest by container", () => {
+  it("sorts by bucket priority and groups only within a bucket", () => {
     const items: TriageItem[] = [
       item({
         key: "later",
@@ -262,7 +262,7 @@ describe("the triage queue model", () => {
       }),
     ];
     const ordered = sortTriageItems(items, BASE);
-    expect(ordered.map((known) => known.key)).toEqual(["later", "b-early", "a-quick", "a-failed"]);
+    expect(ordered.map((known) => known.key)).toEqual(["later", "a-quick", "a-failed", "b-early"]);
     expect(ordered[0]?.bucket).toBe(0);
     expect(
       triageBucket(
@@ -275,7 +275,7 @@ describe("the triage queue model", () => {
     expect(triageBucket({ expiresAt: null, quick: false, kind: "summon" }, BASE)).toBe(3);
     const partition = partitionQueue(ordered);
     expect(partition.expiring.map((known) => known.key)).toEqual(["later"]);
-    expect(partition.pending.map((known) => known.key)).toEqual(["b-early", "a-quick", "a-failed"]);
+    expect(partition.pending.map((known) => known.key)).toEqual(["a-quick", "a-failed", "b-early"]);
   });
 
   it("counts progress against remaining plus handled", () => {
@@ -413,5 +413,92 @@ describe("the triage queue model", () => {
       handled: 4,
       bots: 2,
     });
+  });
+  it("filters muted containers and keeps another Bot's summon in the same Group root", () => {
+    const groups = [group("g1", "Launch"), group("g2", "Quiet")];
+    const bots = [bot("b1", "Scout"), bot("b2", "Builder")];
+    const entries = [approvalEntry("a1", "g1"), approvalEntry("a2", "g2")];
+    const summons = [
+      summon("s-same-bot", "g1", { bot: "b1", thread: null }),
+      summon("s-other-bot", "g1", { bot: "b2", thread: null }),
+    ];
+    const all = buildTriageItems({ entries, summons, groups, bots });
+    expect(all.map((known) => known.key)).toEqual(
+      expect.arrayContaining(["a1", "a2", "summon:s-other-bot"]),
+    );
+    expect(all.map((known) => known.key)).not.toContain("summon:s-same-bot");
+
+    const muted = buildTriageItems({
+      entries,
+      summons,
+      groups,
+      bots,
+      notificationMuted: (scope) => scope.kind === "group" && scope.group === "g2",
+    });
+    expect(muted.map((known) => known.key)).toEqual(
+      expect.arrayContaining(["a1", "summon:s-other-bot"]),
+    );
+    expect(muted.map((known) => known.key)).not.toContain("a2");
+
+    const spaceMuted = buildTriageItems({
+      entries,
+      summons,
+      groups,
+      bots,
+      notificationMuted: (scope) => scope.kind === "space",
+    });
+    expect(spaceMuted).toEqual([]);
+  });
+
+  it("does not let a suppressed summon swallow another topic's Task or duplicate a topic", () => {
+    const groups = [group("g1", "Launch")];
+    const bots = [bot("b1", "Scout"), bot("b2", "Builder")];
+    const entries = [approvalEntry("a1", "g1")];
+    const suppressed = buildTriageItems({
+      entries,
+      groups,
+      bots,
+      summons: [summon("s1", "g1", { bot: "b1", thread: null, tasks: ["t-other"] })],
+      taskRequests: [taskRequest("t-other", "bd1", { bot: "b2", thread: "th-other" })],
+    });
+    expect(suppressed.map((known) => known.key)).toContain("task:t-other");
+
+    const noTasks = buildTriageItems({
+      entries: [],
+      groups: [],
+      bots,
+      summons: [
+        summon("s-topic", "bd1", {
+          conversation_kind: "board",
+          bot: "b2",
+          thread: "th1",
+          tasks: [],
+        }),
+      ],
+      taskRequests: [taskRequest("t-topic", "bd1", { bot: "b2", thread: "th1" })],
+    });
+    expect(noTasks.map((known) => known.key)).toEqual(["summon:s-topic"]);
+
+    const duplicate = buildTriageItems({
+      entries: [],
+      summons: [
+        summon("s-first", "g1", { message: "m-same" }),
+        summon("s-second", "g1", { message: "m-same" }),
+      ],
+    });
+    expect(duplicate.map((known) => known.key)).toEqual(["summon:s-first"]);
+  });
+
+  it("resolves a Group question's Thread from its active Run for same-topic dedupe", () => {
+    const groupWithRun = {
+      ...group("g1", "Launch"),
+      active_runs: [{ run: "r-q1", bot: "b1", status: "waiting", thread_id: "th1" }],
+    } as unknown as Group;
+    const items = buildTriageItems({
+      entries: [questionEntry("q1", "g1")],
+      groups: [groupWithRun],
+      summons: [summon("s-same-thread", "g1", { thread: "th1", bot: "b1" })],
+    });
+    expect(items.map((known) => known.key)).toEqual(["q1"]);
   });
 });

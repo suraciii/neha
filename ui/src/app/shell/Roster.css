@@ -53,10 +53,10 @@
 
   .roster__inbox-dot {
     display: block;
-    width: 6px;
-    height: 6px;
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
-    background: var(--ink);
+    background: var(--warning-bar);
   }
 
   .roster__search[aria-expanded="true"],
@@ -710,12 +710,19 @@
       min-height: var(--h-ctl-lg);
     }
     .roster__search,
-    .roster__new,
-    .roster__inbox {
+    .roster__new {
       border-color: transparent;
       background: transparent;
       width: var(--h-ctl-lg);
       height: var(--h-ctl-lg);
+    }
+    .roster__inbox {
+      border-color: transparent;
+      background: transparent;
+      width: auto;
+      min-width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      padding-inline: var(--sp-2);
     }
     .roster__settings {
       width: var(--h-ctl-lg);
@@ -1033,6 +1040,10 @@
     }
 
     .roster--collapsed .roster__inbox {
+      grid-column: 1 / -1;
+      width: auto;
+      min-width: var(--h-ctl-sm);
+      padding-inline: var(--sp-2);
       margin-inline-start: 0;
     }
 
@@ -1516,6 +1527,11 @@
   }
 
   @media (forced-colors: active) {
+    .roster__inbox-dot {
+      background: Highlight;
+      forced-color-adjust: none;
+    }
+
     .roster__solo-entry,
     .roster__solo-setup {
       outline: 1px solid ButtonText;

@@ -1,3 +1,4 @@
+import { Portal } from "@solidjs/web";
 import {
   createEffect,
   createMemo,
@@ -81,7 +82,6 @@ import {
   GroupActionDialog,
   PlanPeekView,
   RunDetailsView,
-  requestPageOpen,
   setDraft,
   unavailableTemplatePluginNames,
 } from "@/pages/chat";
@@ -354,6 +354,7 @@ export default function App() {
   const [triageStatus, setTriageStatus] = createSignal<string | null>(null);
   let triageStatusTimer: number | undefined;
   let pendingTriageResume: BoundedHistoryBackHandle | null = null;
+  let triageBackHandler: (() => boolean) | null = null;
   // The one-step device link belongs to the page until a decision. Keeping it
   // outside the settings store lets a signed-out browser sign in without losing
   // the code, while leaving the URL keeps nothing behind.
@@ -466,6 +467,7 @@ export default function App() {
       }),
     dismissUnrecordedOverlays: () => dismissUnrecordedOverlays(),
     openTriage: () => openTriageFromShortcut(),
+    triageSuspended: () => triageSuspended(),
   });
   const {
     isMobile,
@@ -950,6 +952,7 @@ export default function App() {
     closeBoard,
     allBoards,
     isMobile,
+    onInboxBack: () => triageSuspended() || (triageBackHandler?.() ?? false),
   });
   const {
     newBoardOpen,
@@ -991,11 +994,22 @@ export default function App() {
     );
   }
   function openTriageFromShortcut(): void {
+    if (triageSuspended()) {
+      resumeTriage();
+      return;
+    }
     if (hasTriageWork()) {
       boardInbox.show();
       return;
     }
     flashTriageStatus(t("triage.shortcut.empty"));
+  }
+  function showTriageDeck(): void {
+    if (triageSuspended()) {
+      resumeTriage();
+      return;
+    }
+    boardInbox.show();
   }
   // The return bar brings the deck back. On a phone the full-conversation
   // step sits above the deck's own history step, so stepping back restores
@@ -1020,6 +1034,7 @@ export default function App() {
       });
       return;
     }
+    if (taskCard.state() !== null) taskCard.close();
     setTriageSuspended(false);
     if (isMobile() && !boardInbox.recorded()) boardInbox.show();
   }
@@ -1027,6 +1042,7 @@ export default function App() {
     if (!triageSuspended()) return;
     pendingTriageResume?.cancel();
     pendingTriageResume = null;
+    if (taskCard.state() !== null) taskCard.close();
     setTriageSuspended(false);
     if (isMobile() && !boardInbox.recorded()) boardInbox.show();
   }
@@ -1926,7 +1942,7 @@ export default function App() {
       "",
       `${location.pathname}${rest === "" ? "" : `?${rest}`}${location.hash}`,
     );
-    boardInbox.show();
+    showTriageDeck();
   });
 
   onSettled(() => {
@@ -2129,7 +2145,7 @@ export default function App() {
         onAutomations: () => chooseSettingsSection("automations"),
         onOpenComputers: openComputerPairing,
         onOpenComputerSettings: openComputerSettings,
-        onOpenAttentionSheet: () => boardInbox.show(),
+        onOpenAttentionSheet: () => showTriageDeck(),
         peopleEvents,
         onOpenAction: openActionTarget,
         onGroupSettings: (group) => setGroupSettings(group),
@@ -2247,28 +2263,6 @@ export default function App() {
                         class={`${shellClass()}${triageSuspended() ? " app--triage-return" : ""}`}
                         style={paneWidths.style()}
                       >
-                        <Show when={triageSuspended()}>
-                          <div class="triage-return" data-triage-return role="status">
-                            <button
-                              type="button"
-                              class="triage-return__button"
-                              onClick={resumeTriage}
-                            >
-                              <Icon name="arrow-left" size="sm" />
-                              <span>
-                                {triageReturn()?.currentHandled
-                                  ? (triageReturn()?.remaining ?? 0) > 0
-                                    ? t("triage.return.handledNext", {
-                                        count: triageReturn()?.remaining ?? 0,
-                                      })
-                                    : t("triage.return.handledDone")
-                                  : t("triage.return.resume", {
-                                      count: triageReturn()?.remaining ?? 0,
-                                    })}
-                              </span>
-                            </button>
-                          </div>
-                        </Show>
                         <Show when={triageStatus()}>
                           {(message) => (
                             <p class="triage-hint" data-triage-hint role="status">
@@ -2427,7 +2421,7 @@ export default function App() {
                           }}
                           nav={{
                             onSearch: () => openSearch(),
-                            onOpenAttention: () => boardInbox.show(),
+                            onOpenAttention: () => showTriageDeck(),
                             onSettings: () => openSettings(),
                             onOpenAccountSettings: () => chooseSettingsSection("account"),
                             onOpenModelsSettings: openModelsSettings,
@@ -2484,7 +2478,7 @@ export default function App() {
                                 summons={chatState.attentionSummons}
                                 taskRequests={chatState.attentionTaskRequests}
                                 attentionItems={chatState.attentionItems}
-                                waitingRequests={chatRuntime.waitingRequests()}
+                                notificationMuted={notificationMuted}
                                 tasks={boards.tasks()}
                                 pageEvents={pageEvents()}
                                 soloLocal={soloLocal()}
@@ -2494,11 +2488,15 @@ export default function App() {
                                 offline={offline()}
                                 suspended={triageSuspended()}
                                 onTriageState={(state) => setTriageReturn(state)}
+                                onRegisterBack={(handler) => {
+                                  triageBackHandler = handler;
+                                }}
                                 onOpenFullConversation={openTriageFullConversation}
                                 onOpenTaskRef={navigation.openTaskRef}
                                 onOpenAction={openActionTarget}
                                 onOpenComputer={(computer) => {
-                                  boardInbox.dismiss();
+                                  setTriageSuspendMode("conversation");
+                                  setTriageSuspended(true);
                                   openComputerSettings(computer);
                                 }}
                                 onOpenApprovalsSettings={openApprovalsSettings}
@@ -2568,46 +2566,6 @@ export default function App() {
                                     },
                                     snapshot,
                                   );
-                                }}
-                                onOpenPage={(page, outcome) => {
-                                  const replaces = boardInbox.recorded();
-                                  boardInbox.dismiss();
-                                  if (
-                                    chatState.groups.some((group) => group.id === outcome.board)
-                                  ) {
-                                    requestPageOpen(outcome.board, page);
-                                    route.navigateReplacingTransient(
-                                      {
-                                        chat: outcome.board,
-                                        view: "chats",
-                                        settings: false,
-                                        search: false,
-                                        section: null,
-                                        bot: null,
-                                        board: null,
-                                      },
-                                      {
-                                        ownsStep: replaces,
-                                        overlay: { kind: "page", page },
-                                        origin: navigation.currentOrigin(),
-                                      },
-                                    );
-                                    setView("chats");
-                                    const group = chatState.groups.find(
-                                      (known) => known.id === outcome.board,
-                                    );
-                                    if (group) {
-                                      void selectGroup(group, null, null, {
-                                        recordHistory: false,
-                                        overlayHistoryMode: "replace",
-                                      });
-                                    }
-                                    return;
-                                  }
-                                  openBoard(outcome.board, {
-                                    replace: replaces,
-                                    focus: { tab: "library", page },
-                                  });
                                 }}
                                 onChanged={() => refreshAttention()}
                                 onMarkSeen={() => void digestAck()}
@@ -3387,6 +3345,35 @@ export default function App() {
                           )
                         }
                       </Show>
+                      <Portal>
+                        <Show when={triageSuspended()}>
+                          <div
+                            class="triage-return"
+                            data-triage-return
+                            data-keep-inert
+                            role="status"
+                          >
+                            <button
+                              type="button"
+                              class="triage-return__button"
+                              onClick={resumeTriage}
+                            >
+                              <Icon name="arrow-left" size="sm" />
+                              <span>
+                                {triageReturn()?.currentHandled
+                                  ? (triageReturn()?.remaining ?? 0) > 0
+                                    ? t("triage.return.handledNext", {
+                                        count: triageReturn()?.remaining ?? 0,
+                                      })
+                                    : t("triage.return.handledDone")
+                                  : t("triage.return.resume", {
+                                      count: triageReturn()?.remaining ?? 0,
+                                    })}
+                              </span>
+                            </button>
+                          </div>
+                        </Show>
+                      </Portal>
                     </EntityRefProvider>
                   )}
                 </Show>

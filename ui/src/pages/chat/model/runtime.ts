@@ -19,6 +19,7 @@ import type {
   InFlightMode,
   Message,
   Model,
+  NotificationScope,
   Provider,
   RecordEvent,
   ResponseMode,
@@ -2780,7 +2781,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     notificationBusy: notifications.busy,
     notificationMuted: notifications.muted,
     mutesLoaded,
-    setNotificationMuted: notifications.setMuted,
+    setNotificationMuted: async (scope: NotificationScope, value: boolean) => {
+      const saved = await notifications.setMuted(scope, value);
+      if (saved) scheduler.queueAttentionRefresh();
+      return saved;
+    },
     noteThreads,
     runThreadOf: registry.threadOf,
     openBotChat,

@@ -1128,14 +1128,8 @@ describe("Thread back navigation across containers", () => {
       await waitFor(() =>
         expect(document.querySelector('[data-triage-card="q-wait"]')).toBeTruthy(),
       );
-      flush(() =>
-        fireEvent.click(
-          within(document.querySelector<HTMLElement>('[data-triage-card="q-wait"]')!).getByRole(
-            "button",
-            { name: /Staging/ },
-          ),
-        ),
-      );
+      const waitCard = document.querySelector<HTMLElement>('[data-triage-card="q-wait"]')!;
+      flush(() => fireEvent.click(within(waitCard).getByRole("button", { name: /Staging/ })));
       const outcomeRow = await waitFor(() => {
         const found = view.baseElement.querySelector<HTMLElement>(
           '[data-completed-task="t-group-done"]',
