@@ -9,6 +9,7 @@ import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import Switch from "@/shared/ui/Switch";
 import "./DesktopUpdateFooter.css";
 
 // The shell update stays on the two trusted desktop pages. A browser, a Space,
@@ -18,6 +19,7 @@ export default function DesktopUpdateFooter() {
   if (!bridge) return null;
   const api: DesktopUpdaterBridge = bridge;
   const nightlyInfoId = createUniqueId();
+  const autoInstallHintId = createUniqueId();
   const [nightlyInfoOpen, setNightlyInfoOpen] = createSignal(false);
 
   const [state, setState] = createSignal<DesktopUpdateState | null>(null);
@@ -212,6 +214,18 @@ export default function DesktopUpdateFooter() {
     }
   }
 
+  async function setAutoInstall(enabled: boolean) {
+    setActionError(null);
+    try {
+      const result = await api.setAutoInstall(enabled);
+      if (!result.ok) {
+        setActionError(reasonText(result.reason) ?? t("desktop.update.failed"));
+      }
+    } catch {
+      setActionError(t("desktop.update.failed"));
+    }
+  }
+
   return (
     <Show when={state()}>
       {(current) => (
@@ -317,6 +331,38 @@ export default function DesktopUpdateFooter() {
               </Show>
             </div>
           </div>
+          <Show when={current().supported}>
+            <div class="desktop-update__auto">
+              <div class="desktop-update__auto-copy">
+                <span class="desktop-update__auto-title">
+                  {t("desktop.update.autoInstall.title")}
+                </span>
+                <span class="desktop-update__auto-hint" id={autoInstallHintId}>
+                  {t("desktop.update.autoInstall.hint")}
+                </span>
+              </div>
+              <Switch
+                checked={current().autoInstall}
+                ariaLabel={t("desktop.update.autoInstall.title")}
+                ariaDescribedBy={autoInstallHintId}
+                onChange={(checked) => void setAutoInstall(checked)}
+              />
+            </div>
+            <Show when={current().autoInstallBlockedReason === "permission"}>
+              <p class="desktop-update__blocked" role="status">
+                {t("desktop.update.autoInstall.blockedPermission", {
+                  version: current().availableVersion ?? "",
+                })}
+              </p>
+            </Show>
+            <Show when={current().autoInstallBlockedReason === "failed"}>
+              <p class="desktop-update__blocked" role="status">
+                {t("desktop.update.autoInstall.blockedFailed", {
+                  version: current().availableVersion ?? "",
+                })}
+              </p>
+            </Show>
+          </Show>
           <Show when={isNightly(current()) && current().supported}>
             <p class="desktop-update__hint" id={nightlyInfoId} hidden={!nightlyInfoOpen()}>
               {t("desktop.update.nightly.info")}

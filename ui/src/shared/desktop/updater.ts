@@ -36,6 +36,10 @@ export interface DesktopUpdateState {
   nightlyRun: number | null;
   /** Legacy persisted Beta preference from the shell; the footer no longer shows a Beta switch. */
   receiveBeta: boolean;
+  /** Whether this computer installs updates automatically when idle. */
+  autoInstall: boolean;
+  /** Why an automatic install is paused, when it is. */
+  autoInstallBlockedReason: "permission" | "failed" | null;
 }
 
 export interface DesktopUpdateResult {
@@ -56,6 +60,7 @@ export interface DesktopUpdaterBridge {
   // A Beta is offered first; the User chooses when to download it.
   download(): Promise<DesktopUpdateResult>;
   setReceiveBeta(enabled: boolean): Promise<DesktopUpdateResult>;
+  setAutoInstall(enabled: boolean): Promise<DesktopUpdateResult>;
   // The first press can ask for confirmation when local services are running.
   install(confirmed?: boolean): Promise<DesktopUpdateResult>;
   dismiss(): Promise<DesktopUpdateResult>;

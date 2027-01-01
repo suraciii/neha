@@ -23,6 +23,8 @@ const idle: DesktopUpdateState = {
   track: "release",
   nightlyRun: null,
   receiveBeta: false,
+  autoInstall: false,
+  autoInstallBlockedReason: null,
 };
 
 const nightlyIdle: DesktopUpdateState = {
@@ -41,6 +43,7 @@ function bridge(initial: DesktopUpdateState = idle) {
     check: vi.fn(async (): Promise<DesktopUpdateResult> => ({ ok: true, status: "upToDate" })),
     download: vi.fn(async (): Promise<DesktopUpdateResult> => ({ ok: true })),
     setReceiveBeta: vi.fn(async (): Promise<DesktopUpdateResult> => ({ ok: true })),
+    setAutoInstall: vi.fn(async (): Promise<DesktopUpdateResult> => ({ ok: true })),
     install: vi.fn(async (): Promise<DesktopUpdateResult> => ({ ok: true })),
     dismiss: vi.fn(async (): Promise<DesktopUpdateResult> => ({ ok: true })),
     openReleaseNotes: vi.fn(async (): Promise<DesktopUpdateResult> => ({ ok: true })),
@@ -132,7 +135,7 @@ describe("DesktopUpdateFooter", () => {
     const shell = bridge();
     const view = render(() => <DesktopUpdateFooter />);
     await waitFor(() => expect(view.container.textContent).toContain("Neha v0.2.0"));
-    expect(view.queryByRole("switch")).toBeNull();
+    expect(view.getByRole("switch", { name: "Install updates automatically" })).toBeTruthy();
     expect(view.queryByRole("button", { name: "About Beta previews" })).toBeNull();
     expect(view.container.textContent).not.toContain("Beta");
     expect(shell.api.setReceiveBeta).not.toHaveBeenCalled();
@@ -149,7 +152,7 @@ describe("DesktopUpdateFooter", () => {
     await waitFor(() =>
       expect(view.container.textContent).toContain("Neha v2026.12.0-beta.1 is available"),
     );
-    expect(view.queryByRole("switch")).toBeNull();
+    expect(view.getByRole("switch", { name: "Install updates automatically" })).toBeTruthy();
     expect(view.container.textContent).not.toContain("Receive Beta previews");
 
     fireEvent.click(button(view, "Download v2026.12.0-beta.1"));
@@ -409,7 +412,7 @@ describe("DesktopUpdateFooter", () => {
     const view = render(() => <DesktopUpdateFooter />);
     await waitFor(() => expect(view.container.textContent).toContain("Neha v0.0.70-ci.gaaaaaaa"));
     expect(view.container.textContent).toContain("Downloading Nightly #71 (42%)");
-    expect(view.queryByRole("switch")).toBeNull();
+    expect(view.getByRole("switch", { name: "Install updates automatically" })).toBeTruthy();
     expect(view.container.textContent).not.toContain("Beta");
 
     const info = view.getByRole("button", { name: "About Nightly builds" });
@@ -585,5 +588,75 @@ describe("DesktopUpdateFooter", () => {
       "无法验证下载的更新文件，请重新检查更新。",
     );
     expect(shell.api.state).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the automatic-update switch only on supported builds and calls setAutoInstall", async () => {
+    const shell = bridge();
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() => expect(view.container.textContent).toContain("Neha v0.2.0"));
+    const toggle = view.getByRole("switch", { name: "Install updates automatically" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(view.container.textContent).toContain(
+      "Restarts when this computer is idle and no tasks or calls are active.",
+    );
+    fireEvent.click(toggle);
+    await waitFor(() => expect(shell.api.setAutoInstall).toHaveBeenCalledWith(true));
+
+    shell.api.setAutoInstall.mockResolvedValueOnce({
+      ok: false,
+      reason: "check-failed",
+      message: "busy",
+    });
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
+        "Could not check for updates",
+      ),
+    );
+
+    flush(() => shell.emit({ ...idle, supported: false, reason: "development" }));
+    expect(view.queryByRole("switch", { name: "Install updates automatically" })).toBeNull();
+  });
+
+  it("shows permission and failed automatic-update guidance in both locales", async () => {
+    const shell = bridge({
+      ...idle,
+      status: "ready",
+      availableVersion: "0.2.1",
+      progress: 100,
+      autoInstallBlockedReason: "permission",
+    });
+    const view = render(() => <DesktopUpdateFooter />);
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "Administrator permission needed — restart manually to update.",
+      ),
+    );
+    flush(() =>
+      shell.emit({
+        ...idle,
+        status: "ready",
+        availableVersion: "0.2.1",
+        progress: 100,
+        autoInstall: true,
+        autoInstallBlockedReason: "failed",
+      }),
+    );
+    expect(view.container.textContent).toContain(
+      "Automatic update paused for v0.2.1 after an error — restart manually to retry.",
+    );
+    flush(() => setLocale("zh-CN"));
+    expect(view.container.textContent).toContain("v0.2.1 自动安装失败已暂停，请手动点击重启重试。");
+    flush(() =>
+      shell.emit({
+        ...idle,
+        status: "ready",
+        availableVersion: "0.2.1",
+        progress: 100,
+        autoInstall: true,
+        autoInstallBlockedReason: "permission",
+      }),
+    );
+    expect(view.container.textContent).toContain("安装目录需要管理员权限，请手动点击重启更新。");
   });
 });

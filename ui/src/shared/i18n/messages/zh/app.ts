@@ -2075,6 +2075,8 @@ const app: Record<AppKey, string> = {
   "computer.update.section.availableMissingIntro": "更新这台电脑后可使用以下功能：",
   "computer.update.section.desktopElsewhere":
     "这台电脑通过那台机器上的 Neha 桌面端更新。在较新的桌面端版本上，从这里发起的更新会自动下载、校验并安装，应用随后自动重新连接。旧版桌面端或安装目录需要管理员权限时，请在那台电脑上选择「重启并更新」。",
+  "computer.update.section.desktopAutoInstallOff": "桌面自动安装更新：未开启（在电脑本机修改）",
+  "computer.update.section.desktopAutoInstallOn": "桌面自动安装更新：已开启（在电脑本机修改）",
   "computer.update.section.desktopGuidance":
     "这台电脑由 Neha 桌面端管理。在较新的桌面端版本上，从这里发起的更新会自动下载、校验并安装，应用随后自动重新连接。旧版桌面端或安装目录需要管理员权限时，请在这台电脑上选择「重启并更新」。",
   "computer.update.section.title": "电脑更新",

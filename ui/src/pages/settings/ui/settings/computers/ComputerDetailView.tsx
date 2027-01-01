@@ -612,6 +612,12 @@ export default function ComputerDetailView(props: {
   // A legacy Desktop shell stops at Installing; the Space settles it as
   // handed off while restoring the Computer's normal state.
   const desktopHandedOff = () => computerUpdateHandedOff(shownComputer());
+  const desktopAutoInstallShown = () => {
+    const shown = shownComputer();
+    return (
+      shown.update_capability?.kind === "desktop_app" && shown.desktop_auto_install !== undefined
+    );
+  };
   const updateSectionVisible = () => {
     const shown = shownComputer();
     const result = updateFollow.result();
@@ -621,6 +627,7 @@ export default function ComputerDetailView(props: {
       updateReason() !== null ||
       policyEditable() ||
       desktopHandedOff() ||
+      shown.desktop_auto_install !== undefined ||
       updateFollow.starting() === shown.id ||
       (result !== null && result.computer === shown.id) ||
       (refusal !== null && refusal.computer === shown.id) ||
@@ -674,6 +681,13 @@ export default function ComputerDetailView(props: {
             accountId={sectionProps.account.id}
             follow={updateFollow}
           />
+          <Show when={desktopAutoInstallShown()}>
+            <p class="computer-policy__hint">
+              {shownComputer().desktop_auto_install
+                ? t("computer.update.section.desktopAutoInstallOn")
+                : t("computer.update.section.desktopAutoInstallOff")}
+            </p>
+          </Show>
           <ComputerUpdatePolicyControl
             computer={shownComputer}
             accountId={sectionProps.account.id}

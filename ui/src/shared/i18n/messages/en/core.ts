@@ -696,6 +696,13 @@ const core = {
   "desktop.update.check": "Check for updates",
   "desktop.update.checking": "Checking for updates…",
   "desktop.update.available": "Neha v{version} is available",
+  "desktop.update.autoInstall.blockedFailed":
+    "Automatic update paused for v{version} after an error — restart manually to retry.",
+  "desktop.update.autoInstall.blockedPermission":
+    "Administrator permission needed — restart manually to update.",
+  "desktop.update.autoInstall.hint":
+    "Restarts when this computer is idle and no tasks or calls are active.",
+  "desktop.update.autoInstall.title": "Install updates automatically",
   "desktop.update.confirm":
     "Restart Neha to install v{version}? Local Space and Local Computer will stop temporarily.",
   "desktop.update.confirmRemote": "The current remote viewing or control session will disconnect.",
