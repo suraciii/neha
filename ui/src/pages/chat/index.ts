@@ -66,6 +66,7 @@ export {
   newBotComputerAvailable,
   newBotComputers,
 } from "./model/computer";
+export type { ConversationCache } from "./model/conversationCache";
 export { type GroupMembersRequest, requestGroupView } from "./model/groupView";
 export { PAGE_OPEN_REQUEST_TTL_MS, requestPageOpen } from "./model/pageOpen";
 export { liveRetained } from "./model/reads";
@@ -86,10 +87,13 @@ export {
   type TemplateLinks,
   type TemplateLinksDeps,
 } from "./model/templateLinks";
+export type { ThreadCache } from "./model/threadCache";
 // The cold surfaces below load their views and styles when first opened.
 export const AutomationsPage = lazy(() => import("./ui/AutomationsPage"));
 export type { BotPanelIntent } from "./model/panels";
 export type { BotPanelEntry } from "./ui/BotPanel";
+export { default as ThreadTaskNotice } from "./ui/ThreadTaskNotice";
+export type { ThreadTaskPresentation } from "./ui/threadTaskPresentation";
 export const BotPanel = lazy(() => import("./ui/BotPanel"));
 export { COMPUTER_PANEL_MEDIA } from "./model/panels";
 // The plan quick look shares the one Run details overlay; the shell imports

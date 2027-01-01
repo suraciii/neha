@@ -65,10 +65,15 @@ interface CredentialCardProps {
   onDecline: (request: VaultRequest) => CredentialActionOutcome;
   // A retained Chat whose Bot is no longer available shows details only.
   readOnly?: boolean;
+  // The connection is offline: controls stay visible but cannot answer.
+  offline?: boolean;
   // When provided (e.g. by MessageTimeline), the parent owns the open
   // CredentialDialog outside split `<For>` lists so moving a waiting card
   // chronologically never unmounts an open modal mid-typing.
   onOpen?: (trigger: HTMLButtonElement | undefined) => void;
+  // Shows a quiet Decline beside Open for surfaces that answer without opening
+  // the dialog. Defaults off, so the chat stream keeps its single Open control.
+  showInlineDecline?: boolean;
 }
 
 export interface CredentialDialogProps {
@@ -80,6 +85,7 @@ export interface CredentialDialogProps {
   entries?: VaultEntry[];
   pending: boolean;
   readOnly?: boolean;
+  offline?: boolean;
   restoreFocus?: () => HTMLElement | undefined;
   onClose: () => void;
   onSave: (request: VaultRequest, submission: CredentialSubmission) => CredentialActionOutcome;
@@ -124,6 +130,7 @@ function clearFromBaseline(
 export function CredentialDialog(props: CredentialDialogProps) {
   const schema = createMemo(() => credentialDialogSchema(props.request));
   const structured = () => schema() !== null;
+  const blocked = () => props.pending || props.offline === true;
   const ephemeralOnly = () => props.request.ephemeral_only === true;
   const waiting = () => isRequestWaiting(props.request);
   // A replacing request updates one entry the User already holds: the entry's
@@ -283,7 +290,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
 
   async function runCredentialAction(action: () => CredentialActionOutcome): Promise<void> {
     setSubmitError(null);
-    let outcome: string | null | void;
+    let outcome: unknown;
     try {
       outcome = await action();
     } catch (reason) {
@@ -298,7 +305,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
 
   async function submitNew(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    if (props.pending || !waiting()) return;
+    if (blocked() || !waiting()) return;
     const isEphemeral = ephemeralOnly() || (!replacing() && !saveToVault());
     if (structured()) {
       const current = schema();
@@ -346,7 +353,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
   async function submitExisting(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     const entry = selected();
-    if (ephemeralOnly() || entry === null || !canGrant()) return;
+    if (blocked() || ephemeralOnly() || entry === null || !canGrant()) return;
     const lasting = persistent();
     await runCredentialAction(() => props.onGrant(props.request, entry, lasting));
   }
@@ -360,9 +367,9 @@ export function CredentialDialog(props: CredentialDialogProps) {
   }
 
   async function declineFromModal(): Promise<void> {
-    if (props.pending || !waiting()) return;
+    if (blocked() || !waiting()) return;
     setSubmitError(null);
-    let outcome: string | null | void;
+    let outcome: unknown;
     try {
       outcome = await props.onDecline(props.request);
     } catch (reason) {
@@ -400,10 +407,10 @@ export function CredentialDialog(props: CredentialDialogProps) {
   };
 
   const confirmDisabled = () => {
-    if (activeMode() === "existing") return !canGrant();
+    if (activeMode() === "existing") return blocked() || !canGrant();
     const current = schema();
     return (
-      props.pending ||
+      blocked() ||
       !waiting() ||
       (!structured() || current === null
         ? blank()
@@ -449,7 +456,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
       class="credential-dialog"
       bodyClass="credential-dialog__body"
       inertSiblings={true}
-      busy={props.pending}
+      busy={props.pending && props.offline !== true}
       panelRef={(element) => {
         dialogPanel = element;
       }}
@@ -470,7 +477,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
         cancel: {
           label: t("chat.credential.decline"),
           onClick: () => void declineFromModal(),
-          disabled: props.pending || !waiting(),
+          disabled: blocked() || !waiting(),
         },
         confirm: {
           label: confirmLabel(),
@@ -575,7 +582,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
                   name="vault_value"
                   title={t("chat.credential.value")}
                   value={value()}
-                  disabled={props.pending}
+                  disabled={blocked()}
                   onInput={(event) => {
                     setValue(event.currentTarget.value);
                     if (submitError() !== null) setSubmitError(null);
@@ -590,7 +597,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
                 values={values()}
                 secrets={secrets()}
                 errors={errors()}
-                disabled={props.pending}
+                disabled={blocked()}
                 canReveal={true}
                 idPrefix={`credential-${props.request.request}`}
                 onChange={updateValues}
@@ -611,7 +618,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
             <Checkbox
               name="vault_save"
               checked={saveToVault()}
-              disabled={props.pending}
+              disabled={blocked()}
               ariaDescribedBy={saveHintId}
               onChange={(checked) => {
                 setSaveToVault(checked);
@@ -641,7 +648,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
                     name="vault_entry"
                     value={entry.entry}
                     checked={selected() === entry.entry}
-                    disabled={props.pending}
+                    disabled={blocked()}
                     onChange={() => {
                       setChosen(entry.entry);
                       setSubmitError(null);
@@ -680,7 +687,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
               name="vault_grant"
               value="once"
               checked={!persistent()}
-              disabled={props.pending}
+              disabled={blocked()}
               onChange={() => {
                 setPersistent(false);
                 setSubmitError(null);
@@ -692,7 +699,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
               name="vault_grant"
               value="persistent"
               checked={persistent()}
-              disabled={props.pending}
+              disabled={blocked()}
               onChange={() => {
                 setPersistent(true);
                 setSubmitError(null);
@@ -720,6 +727,8 @@ export function CredentialDialog(props: CredentialDialogProps) {
 export default function CredentialCard(props: CredentialCardProps) {
   const ephemeralOnly = () => props.request.ephemeral_only === true;
   const [open, setOpen] = createSignal(false);
+  const [declining, setDeclining] = createSignal(false);
+  const [declineError, setDeclineError] = createSignal<string | null>(null);
 
   let cardEl: HTMLElement | undefined;
   let openTrigger: HTMLButtonElement | undefined;
@@ -729,14 +738,54 @@ export default function CredentialCard(props: CredentialCardProps) {
   const expired = () => props.request.expired === true;
   const granted = () => props.request.granted_entry != null;
   const waiting = () => isRequestWaiting(props.request);
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+  });
+  createEffect(
+    () => waiting(),
+    (isWaiting) => {
+      if (isWaiting) return;
+      setDeclining(false);
+      setDeclineError(null);
+    },
+  );
+  createEffect(
+    () => ({ id: props.request.request, readOnly: props.readOnly === true }),
+    ({ id, readOnly }, previous) => {
+      if (readOnly || (previous !== undefined && previous.id !== id)) {
+        setDeclining(false);
+        setDeclineError(null);
+      }
+    },
+  );
 
   function openModal(): void {
-    if (!waiting() || props.readOnly) return;
+    if (!waiting() || props.readOnly || props.offline === true || props.pending || declining())
+      return;
+    setDeclineError(null);
     if (props.onOpen) {
       props.onOpen(openTrigger);
       return;
     }
     setOpen(true);
+  }
+
+  async function declineInline(): Promise<void> {
+    if (props.pending || props.offline === true || declining() || !waiting() || props.readOnly)
+      return;
+    setDeclining(true);
+    setDeclineError(null);
+    const requestId = props.request.request;
+    let outcome: unknown;
+    try {
+      outcome = await props.onDecline(props.request);
+    } catch (reason) {
+      outcome = messageFor(reason);
+    }
+    if (disposed || props.readOnly || props.request.request !== requestId || !waiting()) return;
+    setDeclineError(typeof outcome === "string" && outcome !== "" ? outcome : null);
+    setDeclining(false);
   }
 
   const cardSubtitle = () => {
@@ -818,15 +867,33 @@ export default function CredentialCard(props: CredentialCardProps) {
                   variant="primary"
                   size="sm"
                   ariaLabel={t("chat.credential.openFor", { label: props.request.label })}
-                  disabled={props.pending}
+                  disabled={props.pending || declining() || props.offline === true}
                   onClick={openModal}
                 >
                   {t("chat.credential.open")}
                 </Button>
+                <Show when={props.showInlineDecline === true}>
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    disabled={props.pending || declining() || props.offline === true}
+                    loading={declining() && props.offline !== true}
+                    onClick={() => void declineInline()}
+                  >
+                    {t("chat.credential.decline")}
+                  </Button>
+                </Show>
               </Show>
             </Show>
           </div>
         </div>
+        <Show when={declineError() && waiting() && !props.readOnly}>
+          {(said) => (
+            <p class="credential__decline-error" role="alert">
+              {said()}
+            </p>
+          )}
+        </Show>
         {/* A revoked Chat cannot open the modal, so keep the Bot's purpose visible
             on the card itself. */}
         <Show when={waiting() && props.readOnly && props.request.purpose}>
@@ -842,6 +909,7 @@ export default function CredentialCard(props: CredentialCardProps) {
           entries={props.entries}
           pending={props.pending}
           readOnly={props.readOnly}
+          offline={props.offline === true}
           restoreFocus={() => (openTrigger?.isConnected ? openTrigger : cardEl)}
           onClose={() => setOpen(false)}
           onSave={props.onSave}

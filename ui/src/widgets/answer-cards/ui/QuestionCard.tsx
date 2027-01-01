@@ -65,6 +65,11 @@ interface QuestionCardProps {
   // the Card's draft state out of this component.
   onDraftChange?: (draft: QuestionDraft) => void;
   initialDraft?: Partial<QuestionDraft>;
+  // A Card the host keeps mounted while hidden (for example a suspended triage
+  // deck) yields the global answer keys without dropping its draft state.
+  inactive?: boolean;
+  // The connection is offline: controls stay visible but cannot commit.
+  offline?: boolean;
 }
 
 const optionLetter = (index: number) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[index] ?? String(index + 1);
@@ -139,7 +144,7 @@ export default function QuestionCard(props: QuestionCardProps) {
   const busy = () => {
     const pending = props.pending;
     const local = committing();
-    return pending || local || committingSync;
+    return pending || local || committingSync || props.offline === true;
   };
   const submittingOption = () => (busy() ? pendingOption() : null);
 
@@ -334,6 +339,7 @@ export default function QuestionCard(props: QuestionCardProps) {
   };
 
   function onKeyDown(event: KeyboardEvent) {
+    if (props.inactive === true) return;
     if (!waiting() || !mine() || busy()) return;
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat)
       return;
@@ -374,7 +380,7 @@ export default function QuestionCard(props: QuestionCardProps) {
                     name={`question-${fieldName}-${field.id}`}
                     value={String(index())}
                     checked={answers()[field.id]?.option === index()}
-                    disabled={props.pending}
+                    disabled={busy()}
                     class="question__choice"
                     onChange={() => setChoice(field, index())}
                   >
@@ -395,7 +401,7 @@ export default function QuestionCard(props: QuestionCardProps) {
                 {(choice, index) => (
                   <Checkbox
                     checked={(answers()[field.id]?.options ?? []).includes(index())}
-                    disabled={props.pending}
+                    disabled={busy()}
                     class="question__choice"
                     onChange={(checked) => toggleFieldChoice(field, index(), checked)}
                   >
@@ -414,7 +420,7 @@ export default function QuestionCard(props: QuestionCardProps) {
               value={answers()[field.id]?.text ?? ""}
               placeholder={field.placeholder ?? undefined}
               maxlength={4000}
-              disabled={props.pending}
+              disabled={busy()}
               onInput={(event) => setFieldText(field.id, event.currentTarget.value)}
             />
           </Field>
@@ -433,7 +439,7 @@ export default function QuestionCard(props: QuestionCardProps) {
               ]}
               value={value()}
               label={field.label}
-              disabled={props.pending}
+              disabled={busy()}
               onClear={() => updateAnswer(field.id, null)}
               onChange={(next) => {
                 if (next === "yes" || next === "no") setBoolean(field.id, next === "yes");
@@ -465,7 +471,7 @@ export default function QuestionCard(props: QuestionCardProps) {
   );
 
   createEffect(
-    () => waiting() && mine() && !busy(),
+    () => waiting() && mine() && !busy() && props.inactive !== true,
     (active) => {
       if (active) activeCards.add(token);
       else activeCards.delete(token);
@@ -641,7 +647,7 @@ export default function QuestionCard(props: QuestionCardProps) {
                   {(choice, index) => (
                     <Checkbox
                       checked={picked().includes(index())}
-                      disabled={props.pending}
+                      disabled={busy()}
                       class="question__choice"
                       onChange={(checked) => togglePicked(index(), checked)}
                     >

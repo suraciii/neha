@@ -140,7 +140,6 @@ const CLASS_SELECTOR_CEILINGS: Readonly<Record<string, number>> = {
   "app/App.workspace.test.tsx": 23,
   "app/chat/shell.test.tsx": 16,
   "app/model/routeContract.test.ts": 26,
-  "app/shell/BoardRequestsSheet.test.tsx": 13,
   "app/shell/ConnectHintBanner.test.tsx": 5,
   "app/shell/Groups.test.tsx": 2,
   "app/shell/NewBotForm.test.tsx": 31,

@@ -33,6 +33,9 @@ export interface OutgoingDraftCardProps {
   decidedValues?: OutgoingDraftValues | null;
   expired?: boolean;
   pending?: boolean;
+  // Offline: fields stay editable as a local draft and copy stays available,
+  // while Send/Discard are disabled without a fake loading spinner.
+  offline?: boolean;
   // Whether the fields may be edited. False keeps them read-only but still
   // lets the reader send the original draft or discard it.
   editable?: boolean;
@@ -153,12 +156,13 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
     return null;
   };
 
+  const offline = () => props.offline === true;
   const send = () => {
-    if (frozen() || !canAnswerNow() || props.pending || !validation().valid) return;
+    if (frozen() || !canAnswerNow() || props.pending || offline() || !validation().valid) return;
     props.onSend?.(normalizeOutgoingDraftValues(currentValues()));
   };
   const decline = () => {
-    if (frozen() || !canAnswerNow() || props.pending) return;
+    if (frozen() || !canAnswerNow() || props.pending || offline()) return;
     props.onDecline?.();
   };
 
@@ -315,13 +319,13 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
         <div class="approval__actions outgoing-draft__actions">
           <Button
             variant="primary"
-            disabled={props.pending || !validation().valid}
-            loading={props.pending === true}
+            disabled={props.pending || offline() || !validation().valid}
+            loading={props.pending === true && !offline()}
             onClick={send}
           >
             {props.draft.kind === "post" ? t("outgoingDraft.publish") : t("outgoingDraft.send")}
           </Button>
-          <Button variant="quiet" disabled={props.pending} onClick={decline}>
+          <Button variant="quiet" disabled={props.pending || offline()} onClick={decline}>
             {t("outgoingDraft.discard")}
           </Button>
           <Show when={props.onOpenConversation}>
