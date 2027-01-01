@@ -3,6 +3,11 @@ import type { PromoteWidgetResult, WidgetCardInput, WidgetLib } from "@/shared/a
 
 export const WIDGET_SANDBOX_URL = spaceEndpoints.widgetsSandbox;
 
+// Mirrors `ISOLATED_WIDGET_SCROLLBAR_CSS` in
+// `crates/neha-space/src/server/widget_sandbox.rs` for isolated standalone Pages;
+// isolated inline mounts and client exports share this same thin-scrollbar rule.
+export const ISOLATED_WIDGET_SCROLLBAR_CSS = "* { scrollbar-width: thin; }";
+
 const MAX_HTML_CACHE_ENTRIES = 24;
 let assetCache = new Map<string, Promise<string>>();
 let htmlCache = new Map<string, string>();
@@ -45,7 +50,9 @@ export interface LoadedWidgetAssets {
  */
 export async function loadWidgetAssets(input: WidgetCardInput): Promise<LoadedWidgetAssets> {
   const baseCssPromise =
-    input.theme === "isolated" ? Promise.resolve("") : fetchWidgetAsset("base.css").catch(() => "");
+    input.theme === "isolated"
+      ? Promise.resolve(ISOLATED_WIDGET_SCROLLBAR_CSS)
+      : fetchWidgetAsset("base.css").catch(() => "");
 
   const libStylePromises: Promise<string>[] = [];
   const libScriptPromises: Promise<string>[] = [];
