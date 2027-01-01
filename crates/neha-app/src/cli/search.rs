@@ -231,6 +231,7 @@ mod tests {
                 author: Some(Author::Bot(bot)),
                 acting: None,
                 at: Some(at),
+                archived: None,
             },
         );
         assert_eq!(

@@ -22,7 +22,9 @@ import { ProtocolError } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import type { BackgroundProcessItem } from "@/shared/lib/computers";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
+import { stubMatchMedia } from "@/test/browserEnv";
 import { fileOf } from "@/test/builders";
+import { installStreamLayout } from "@/test/readingLayout";
 import { createRunRegistry } from "../model/runRegistry";
 import { createThreadCache, type ThreadCache } from "../model/threadCache";
 import { type ChatFlatProps, chatPortsFromFlat } from "./chat/chatPorts.testkit";
@@ -2686,32 +2688,47 @@ describe("ThreadView phone layout", () => {
   };
 
   function originBar(container: HTMLElement): HTMLElement {
-    const found = container.querySelector<HTMLElement>('section[aria-label="Threads"]');
-    if (!found) throw new Error("no phone Thread origin bar");
+    const found = container.querySelector<HTMLElement>("[data-thread-source]");
+    if (!found) throw new Error("no phone Thread source block");
     return found;
   }
 
-  it("folds the root into an origin bar on a phone and toggles it in place", async () => {
-    const view = threadView({ mobile: true, messages: [root, reply] });
-    const bar = await waitFor(() => originBar(view.container));
-    expect(bar.dataset.expanded).toBe("false");
-    expect(bar.textContent).toContain("Research this");
-    const who = bar.querySelector("[data-thread-root-who]");
+  function mobileIdentity(container: HTMLElement): HTMLButtonElement {
+    const found = container.querySelector<HTMLButtonElement>("button[aria-label*=' · ']");
+    if (!found) throw new Error("no mobile Thread identity");
+    return found;
+  }
+
+  it("puts the full source at the content start and expands the original from the header name", async () => {
+    const view = threadView({
+      mobile: true,
+      messages: [{ ...root, text: "Full root body" }, reply],
+      tasks: [taskOf({ title: "Fix mobile header title" })],
+      background: [],
+    });
+    const source = await waitFor(() => originBar(view.container));
+    expect(source.parentElement?.classList.contains("chat__stream")).toBe(true);
+    expect(source.dataset.expanded).toBe("false");
+    expect(source.querySelector("[data-thread-source-title]")?.textContent).toContain(
+      "Fix mobile header title",
+    );
+    expect(source.querySelector("[data-thread-group-name]")?.textContent).toBe("Team");
+    const who = source.querySelector("[data-thread-source-who]");
     expect(who?.textContent).toMatch(/Ada·\d{1,2}:\d{2}/);
     expect(who?.querySelector("time")?.getAttribute("datetime")).toBe(root.at);
-    expect(bar.querySelector("use[href='/sprite.svg#i-chevron-down']")).toBeTruthy();
     expect(view.container.textContent).not.toMatch(/\d+ replies/);
-    expect(view.container.querySelector("[data-thread-group-name]")?.textContent).toBe("Team");
-    // The mobile root stays out of the reply stream.
+    // The phone header is the three-capsule identity bar, and the root stays
+    // out of the reply stream.
+    const identity = mobileIdentity(view.container);
+    expect(identity.getAttribute("aria-label")).toBe("Team · Fix mobile header title");
+    expect(identity.getAttribute("aria-expanded")).toBe("false");
     expect(view.container.querySelector('article[data-message="t1"]')).toBeNull();
-    const toggle = element<HTMLButtonElement>(bar, "button");
-    expect(
-      toggle.querySelectorAll("button, a[href], input, select, textarea, [tabindex]"),
-    ).toHaveLength(0);
-    flush(() => fireEvent.click(toggle));
-    await waitFor(() => expect(bar.dataset.expanded).toBe("true"));
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(bar.querySelector("use[href='/sprite.svg#i-chevron-up']")).toBeTruthy();
+    flush(() => fireEvent.click(identity));
+    await waitFor(() => expect(source.dataset.expanded).toBe("true"));
+    expect(identity.getAttribute("aria-expanded")).toBe("true");
+    expect(source.querySelector("[data-thread-root-extra]")?.textContent).toContain(
+      "Full root body",
+    );
   });
 
   it("localizes a failure preview in the phone origin bar and the desktop Thread title", async () => {
@@ -2784,22 +2801,23 @@ describe("ThreadView phone layout", () => {
     );
   });
 
-  it("chips a verified Bot mention in the folded origin bar", async () => {
+  it("chips a verified Bot mention in the expanded source body", async () => {
     const mentionRoot: Message = { ...root, text: "Ask @Scout to verify", mentions: ["b1"] };
-    const view = threadView({ mobile: true, messages: [mentionRoot, reply] });
-    const bar = await waitFor(() => originBar(view.container));
-    const toggle = element<HTMLButtonElement>(bar, "button");
-    expect(toggle.textContent).toContain("Ask @Scout to verify");
+    const view = threadView({ mobile: true, messages: [mentionRoot, reply], background: [] });
+    const source = await waitFor(() => originBar(view.container));
+    flush(() => fireEvent.click(mobileIdentity(view.container)));
+    await waitFor(() => expect(source.dataset.expanded).toBe("true"));
+    expect(source.textContent).toContain("Ask @Scout to verify");
     const token = view.getByText("@Scout");
-    expect(toggle.contains(token)).toBe(true);
+    expect(source.contains(token)).toBe(true);
   });
 
-  it("shows the compact origin bar only for a phone Thread", async () => {
+  it("shows the source block only for a phone Thread", async () => {
     const view = threadView({ messages: [root, reply] });
     await waitFor(() =>
       expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
     );
-    expect(view.container.querySelector('section[aria-label="Threads"]')).toBeNull();
+    expect(view.container.querySelector("[data-thread-source]")).toBeNull();
   });
 
   it("shows the phone overflow trigger only when a Thread menu action is available", async () => {
@@ -2916,7 +2934,7 @@ describe("ThreadView phone layout", () => {
     expect(view.getByRole("combobox").getAttribute("placeholder")).toBe("Reply…");
   });
 
-  it("opens the lightbox for index 0 and index 1 images in the mobile origin bar and restores focus on close", async () => {
+  it("opens the lightbox for index 0 and index 1 images in the mobile source block and restores focus on close", async () => {
     const img1 = fileOf({
       id: "f-img-1",
       chat: "g1",
@@ -2940,7 +2958,7 @@ describe("ThreadView phone layout", () => {
       files: { [img1.id]: img1 },
     });
     const singleBar = await waitFor(() => originBar(single.container));
-    flush(() => fireEvent.click(within(singleBar).getByRole("button", { expanded: false })));
+    flush(() => fireEvent.click(mobileIdentity(single.container)));
     const firstTrigger = await waitFor(() =>
       within(singleBar).getByRole("button", { name: /first\.png/ }),
     );
@@ -2964,7 +2982,7 @@ describe("ThreadView phone layout", () => {
       files: { [img1.id]: img1, [img2.id]: img2 },
     });
     const pairBar = await waitFor(() => originBar(pair.container));
-    flush(() => fireEvent.click(within(pairBar).getByRole("button", { expanded: false })));
+    flush(() => fireEvent.click(mobileIdentity(pair.container)));
     const firstBtn = await waitFor(() =>
       within(pairBar).getByRole("button", { name: /first\.png/ }),
     );
@@ -3017,7 +3035,7 @@ describe("ThreadView phone layout", () => {
     await waitFor(() =>
       expect(pdfView.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
     );
-    expect(pdfView.queryByRole("region", { name: "Threads" })).toBeNull();
+    expect(pdfView.container.querySelector("[data-thread-source]")).toBeTruthy();
     expect(pdfView.container.textContent).toContain("brief.pdf");
     pdfView.unmount();
 
@@ -3030,7 +3048,7 @@ describe("ThreadView phone layout", () => {
     await waitFor(() =>
       expect(mixedView.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
     );
-    expect(mixedView.queryByRole("region", { name: "Threads" })).toBeNull();
+    expect(mixedView.container.querySelector("[data-thread-source]")).toBeTruthy();
     expect(mixedView.container.textContent).toContain("brief.pdf");
     mixedView.unmount();
 
@@ -3044,7 +3062,7 @@ describe("ThreadView phone layout", () => {
     await waitFor(() =>
       expect(unloadedView.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
     );
-    expect(unloadedView.queryByRole("region", { name: "Threads" })).toBeNull();
+    expect(unloadedView.container.querySelector("[data-thread-source]")).toBeTruthy();
     expect(unloadedView.container.querySelector("[data-thread-root-toggle]")).toBeNull();
     unloadedView.unmount();
 
@@ -3111,7 +3129,7 @@ describe("ThreadView phone layout", () => {
     expect(menu.classList.contains("message-sheet")).toBe(false);
   });
 
-  it("shows the user's question in the mobile Thread origin bar instead of raw screen-context markup", async () => {
+  it("shows the user's question in the mobile source body instead of raw screen-context markup", async () => {
     const screenRoot: Message = {
       ...root,
       text: [
@@ -3122,20 +3140,32 @@ describe("ThreadView phone layout", () => {
         "Why did CI fail?",
       ].join("\n"),
     };
-    const view = threadView({ mobile: true, messages: [screenRoot, reply] });
-    const bar = await waitFor(() => originBar(view.container));
-    expect(bar.textContent).toContain("Why did CI fail?");
-    expect(bar.textContent).not.toContain("[Screen context:");
+    const view = threadView({ mobile: true, messages: [screenRoot, reply], background: [] });
+    const source = await waitFor(() => originBar(view.container));
+    flush(() => fireEvent.click(mobileIdentity(view.container)));
+    await waitFor(() => expect(source.dataset.expanded).toBe("true"));
+    expect(source.querySelector("[data-thread-root-extra]")?.textContent).toContain(
+      "Why did CI fail?",
+    );
+    expect(source.textContent).not.toContain("[Screen context:");
     view.unmount();
 
     const contextOnlyRoot: Message = {
       ...root,
       text: ["[Screen context: Preview — Exam #12]", "Formula snippet"].join("\n"),
     };
-    const contextOnly = threadView({ mobile: true, messages: [contextOnlyRoot, reply] });
-    const contextBar = await waitFor(() => originBar(contextOnly.container));
-    expect(contextBar.textContent).toContain("Preview — Exam #12");
-    expect(contextBar.textContent).not.toContain("[Screen context:");
+    const contextOnly = threadView({
+      mobile: true,
+      messages: [contextOnlyRoot, reply],
+      background: [],
+    });
+    const contextSource = await waitFor(() => originBar(contextOnly.container));
+    flush(() => fireEvent.click(mobileIdentity(contextOnly.container)));
+    await waitFor(() => expect(contextSource.dataset.expanded).toBe("true"));
+    expect(contextSource.querySelector("[data-thread-root-extra]")?.textContent).toContain(
+      "Preview — Exam #12",
+    );
+    expect(contextSource.textContent).not.toContain("[Screen context:");
   });
 
   it("shows Working when only a coding session is active, while draft Tasks keep Draft and Start", async () => {
@@ -3211,7 +3241,7 @@ describe("ThreadView phone layout", () => {
     expect(draft.container.querySelector("[data-thread-status]")).toBeNull();
   });
 
-  it("shows the explicit Task title on the mobile origin bar and reveals the full root message on expand, or shows it in the mobile header when the root is not collapsible", async () => {
+  it("shows the full Task title in the header and source, and reveals the original from the header name", async () => {
     const task: TaskView = {
       task: "task-mobile-title",
       group: group.id,
@@ -3239,16 +3269,19 @@ describe("ThreadView phone layout", () => {
       messages: [chattyRoot, reply],
       tasks: [task],
     });
-    const bar = await waitFor(() => originBar(view.container));
-    expect(within(bar).getByText("Fix mobile header title")).toBeTruthy();
-    expect(within(bar).queryByText(/look at this screenshot/)).toBeNull();
-    flush(() => fireEvent.click(within(bar).getByRole("button", { expanded: false })));
-    await waitFor(() => expect(within(bar).getByText(/look at this screenshot/)).toBeTruthy());
-    expect(within(bar).getByText("@Scout")).toBeTruthy();
+    const source = await waitFor(() => originBar(view.container));
+    expect(within(source).getByText("Fix mobile header title")).toBeTruthy();
+    expect(within(source).queryByText(/look at this screenshot/)).toBeNull();
+    const identity = mobileIdentity(view.container);
+    expect(identity.getAttribute("aria-label")).toBe("Team · Fix mobile header title");
+    expect(identity.textContent).toContain("Fix mobile header title");
+    flush(() => fireEvent.click(identity));
+    await waitFor(() => expect(within(source).getByText(/look at this screenshot/)).toBeTruthy());
+    expect(within(source).getByText("@Scout")).toBeTruthy();
     view.unmount();
 
-    // When the root carries a Card (not collapsible into `.thread-root`), the
-    // mobile header still renders the explicit Task title as its heading.
+    // A root carrying a Card is not collapsible: the source still names the
+    // real title at the content start and the root Card stays in the stream.
     const cardRoot: Message = {
       ...root,
       text: "Card root body",
@@ -3260,30 +3293,29 @@ describe("ThreadView phone layout", () => {
       messages: [cardRoot, reply],
       tasks: [task],
     });
-    await waitFor(() =>
-      expect(
-        nonCollapsible.getByRole("heading", { level: 2, name: "Fix mobile header title" }),
-      ).toBeTruthy(),
-    );
+    const nonSource = await waitFor(() => originBar(nonCollapsible.container));
+    expect(
+      within(nonSource).getByRole("heading", { level: 2, name: "Fix mobile header title" }),
+    ).toBeTruthy();
     await waitFor(() =>
       expect(nonCollapsible.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
     );
-    expect(nonCollapsible.container.querySelector("[data-thread-root]")).toBeNull();
-    expect(nonCollapsible.container.querySelector("[data-thread-root-toggle]")).toBeNull();
+    expect(mobileIdentity(nonCollapsible.container).getAttribute("aria-expanded")).toBeNull();
+    expect(nonCollapsible.container.querySelector("[data-thread-root-extra]")).toBeNull();
   });
 
-  it("renders no empty origin extra when a plain-text root expands without a distinct title or images", async () => {
+  it("renders no empty origin extra when the root text already equals the title", async () => {
     const untitled = threadView({
       mobile: true,
       background: [],
       messages: [{ ...root, text: "Plain root body" }, reply],
     });
-    const untitledBar = await waitFor(() => originBar(untitled.container));
-    flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(untitledBar, "[data-thread-root-toggle]")),
+    const untitledSource = await waitFor(() => originBar(untitled.container));
+    flush(() => fireEvent.click(mobileIdentity(untitled.container)));
+    await waitFor(() => expect(untitledSource.dataset.expanded).toBe("true"));
+    expect(untitledSource.querySelector("[data-thread-root-extra]")?.textContent).toContain(
+      "Plain root body",
     );
-    await waitFor(() => expect(untitledBar.dataset.expanded).toBe("true"));
-    expect(untitled.container.querySelector("[data-thread-root-extra]")).toBeNull();
     cleanup();
 
     const sameTitle = threadView({
@@ -3292,11 +3324,9 @@ describe("ThreadView phone layout", () => {
       messages: [{ ...root, text: "Same body" }, reply],
       tasks: [taskOf({ title: "Same body" })],
     });
-    const sameTitleBar = await waitFor(() => originBar(sameTitle.container));
-    flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(sameTitleBar, "[data-thread-root-toggle]")),
-    );
-    await waitFor(() => expect(sameTitleBar.dataset.expanded).toBe("true"));
+    const sameTitleSource = await waitFor(() => originBar(sameTitle.container));
+    flush(() => fireEvent.click(mobileIdentity(sameTitle.container)));
+    await waitFor(() => expect(sameTitleSource.dataset.expanded).toBe("true"));
     expect(sameTitle.container.querySelector("[data-thread-root-extra]")).toBeNull();
   });
 
@@ -3312,14 +3342,14 @@ describe("ThreadView phone layout", () => {
       ],
     });
     const normalBar = await waitFor(() => originBar(normal.container));
-    const meta = element<HTMLElement>(normalBar, "[data-thread-root-meta]");
+    const meta = element<HTMLElement>(normalBar, "[data-thread-source-meta]");
     expect(meta.querySelector("[data-task-status]")?.textContent).toContain("In progress");
-    expect(meta.querySelector("[data-thread-root-who]")?.textContent).toMatch(/Ada·\d{1,2}:\d{2}/);
+    expect(meta.querySelector("[data-thread-source-who]")?.textContent).toMatch(
+      /Ada·\d{1,2}:\d{2}/,
+    );
     expect(normal.container.querySelector("[data-kind]")).toBeNull();
     expect(
-      element<HTMLElement>(normalBar, "[data-thread-root-toggle]").querySelectorAll(
-        "button, a[href], input, select, textarea, [tabindex]",
-      ),
+      meta.querySelectorAll("button, a[href], input, select, textarea, [tabindex]"),
     ).toHaveLength(0);
     cleanup();
 
@@ -3331,7 +3361,7 @@ describe("ThreadView phone layout", () => {
     });
     const blockedBar = await waitFor(() => originBar(blocked.container));
     expect(blockedBar.querySelector("[data-task-status]")).toBeNull();
-    expect(blockedBar.querySelector("[data-thread-root-who]")?.textContent).toMatch(
+    expect(blockedBar.querySelector("[data-thread-source-who]")?.textContent).toMatch(
       /Ada·\d{1,2}:\d{2}/,
     );
     const notice = element<HTMLElement>(blocked.container, "[data-kind]");
@@ -3348,7 +3378,7 @@ describe("ThreadView phone layout", () => {
     const fallback = threadView({
       mobile: true,
       messages: [cardRoot],
-      tasks: [taskOf({ state: "in_progress" })],
+      tasks: [taskOf({ state: "in_progress", active_run: "run-active" })],
       background: [],
     });
     const fallbackRow = await waitFor(() => {
@@ -3358,7 +3388,7 @@ describe("ThreadView phone layout", () => {
     });
     expect(fallbackRow.dataset.kind).toBe("fallback");
     expect(fallbackRow.querySelectorAll("button")).toHaveLength(0);
-    expect(fallback.container.querySelector("[data-thread-root]")).toBeNull();
+    expect(fallback.container.querySelector("[data-thread-source]")).toBeTruthy();
     await waitFor(() =>
       expect(fallback.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
     );
@@ -3383,135 +3413,27 @@ describe("ThreadView phone layout", () => {
     );
   });
 
-  it("moves the expanded origin into the stream while the phone keyboard is open", async () => {
-    let onResize: (() => void) | undefined;
-    const viewport = {
-      height: 400,
-      offsetTop: 0,
-      offsetLeft: 0,
-      width: 390,
-      addEventListener: (event: string, handler: () => void) => {
-        if (event === "resize") onResize = handler;
-      },
-      removeEventListener: () => {},
-    };
-    Object.defineProperty(window, "visualViewport", {
-      configurable: true,
-      value: viewport,
-    });
+  it("keeps the phone source block in the scrollable stream and expands it from the header", async () => {
     const view = threadView({
       mobile: true,
       messages: [{ ...root, text: "Full root body" }, reply],
       tasks: [taskOf({ state: "in_progress", title: "Align rollout" })],
       background: [],
     });
-    const bar = await waitFor(() => originBar(view.container));
-    const toggle = element<HTMLButtonElement>(bar, "[data-thread-root-toggle]");
-    flush(() => fireEvent.click(toggle));
-    await waitFor(() => expect(bar.dataset.expanded).toBe("true"));
-    expect(bar.querySelector("use[href='/sprite.svg#i-chevron-up']")).toBeTruthy();
-    const streamExtra = await waitFor(() => {
-      const found = view.container.querySelector<HTMLElement>(
-        "[data-chat-stream] > [data-thread-root-extra]",
-      );
-      if (!found) throw new Error("no stream-leading origin extra");
-      return found;
-    });
-    expect(streamExtra.textContent).toContain("Full root body");
-    expect(bar.querySelector("[data-thread-root-extra]")).toBeNull();
+    const source = await waitFor(() => originBar(view.container));
+    expect(source.parentElement?.classList.contains("chat__stream")).toBe(true);
+    expect(source.querySelector("[data-thread-source-title]")?.textContent).toContain(
+      "Align rollout",
+    );
+    flush(() => fireEvent.click(mobileIdentity(view.container)));
+    await waitFor(() => expect(source.dataset.expanded).toBe("true"));
+    expect(source.querySelector("[data-thread-root-extra]")?.textContent).toContain(
+      "Full root body",
+    );
     expect(view.container.querySelectorAll("textarea")).toHaveLength(1);
-
-    viewport.height = 700;
-    flush(() => onResize?.());
-    await waitFor(() =>
-      expect(
-        view.container.querySelector("[data-chat-stream] > [data-thread-root-extra]"),
-      ).toBeNull(),
-    );
-    expect(bar.querySelector("[data-thread-root-extra]")?.textContent).toContain("Full root body");
-  });
-
-  it("tracks phone width for the keyboard listener and resets keyboard state across the breakpoint", async () => {
-    let onResize: (() => void) | undefined;
-    let added = 0;
-    let removed = 0;
-    const viewport = {
-      height: 400,
-      offsetTop: 0,
-      offsetLeft: 0,
-      width: 390,
-      addEventListener: (event: string, handler: () => void) => {
-        if (event === "resize") {
-          added += 1;
-          onResize = handler;
-        }
-      },
-      removeEventListener: (event: string) => {
-        if (event === "resize") {
-          removed += 1;
-          onResize = undefined;
-        }
-      },
-    };
-    Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
-    const [mobile, setMobile] = createSignal(false);
-    const view = threadView({
-      mobile,
-      messages: [{ ...root, text: "Full root body" }, reply],
-      tasks: [taskOf({ state: "in_progress", title: "Align rollout" })],
-      background: [],
-    });
-    await waitFor(() =>
-      expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
-    );
-    expect(added).toBe(0);
-
-    // Narrowing to a phone after mount starts the visualViewport listener.
-    flush(() => setMobile(true));
-    const bar = await waitFor(() => originBar(view.container));
-    await waitFor(() => expect(added).toBe(1));
-    flush(() => fireEvent.click(element<HTMLButtonElement>(bar, "[data-thread-root-toggle]")));
-    await waitFor(() => expect(bar.dataset.expanded).toBe("true"));
-    const streamExtra = await waitFor(() => {
-      const found = view.container.querySelector<HTMLElement>(
-        "[data-chat-stream] > [data-thread-root-extra]",
-      );
-      if (!found) throw new Error("no stream-leading origin extra");
-      return found;
-    });
-    expect(streamExtra.textContent).toContain("Full root body");
-    expect(bar.querySelector("[data-thread-root-extra]")).toBeNull();
-
-    // Widening back stops the listener and clears keyboard state: no stale
-    // leading copy renders on the desktop stream.
-    flush(() => setMobile(false));
-    await waitFor(() => expect(removed).toBe(1));
-    await waitFor(() =>
-      expect(view.container.querySelector("[data-thread-root-extra]")).toBeNull(),
-    );
-    expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy();
-
-    // Returning to phone width with the keyboard closed keeps the body in place.
-    viewport.height = 700;
-    flush(() => setMobile(true));
-    const nextBar = await waitFor(() => originBar(view.container));
-    await waitFor(() => expect(nextBar.dataset.expanded).toBe("true"));
-    await waitFor(() =>
-      expect(nextBar.querySelector("[data-thread-root-extra]")?.textContent).toContain(
-        "Full root body",
-      ),
-    );
-    expect(
-      view.container.querySelector("[data-chat-stream] > [data-thread-root-extra]"),
-    ).toBeNull();
-    viewport.height = 400;
-    flush(() => onResize?.());
-    await waitFor(() =>
-      expect(
-        view.container.querySelector("[data-chat-stream] > [data-thread-root-extra]")?.textContent,
-      ).toContain("Full root body"),
-    );
-    expect(nextBar.querySelector("[data-thread-root-extra]")).toBeNull();
+    // The header is the three-capsule identity bar, not an in-flow origin bar.
+    expect(view.container.querySelector("[class~='thread-view__head--mobile']")).toBeTruthy();
+    expect(view.container.querySelector("[data-thread-root-toggle]")).toBeNull();
   });
 
   it("drops the stream-leading origin when the root stops being collapsible", async () => {
@@ -3532,20 +3454,19 @@ describe("ThreadView phone layout", () => {
       onRead: async () => ({ messages: [liveRoot, reply], has_more: false }),
     });
     const bar = await waitFor(() => originBar(view.container));
-    flush(() => fireEvent.click(element<HTMLButtonElement>(bar, "[data-thread-root-toggle]")));
-    await waitFor(() =>
-      expect(
-        view.container.querySelector("[data-chat-stream] > [data-thread-root-extra]")?.textContent,
-      ).toContain("Full root body"),
-    );
+    flush(() => fireEvent.click(mobileIdentity(view.container)));
+    await waitFor(() => expect(bar.dataset.expanded).toBe("true"));
+    expect(bar.querySelector("[data-thread-root-extra]")?.textContent).toContain("Full root body");
 
     liveRoot = { ...liveRoot, card: { kind: "question", question: "q-late" } };
     flush(() => view.setGroupMessageVersion((version) => version + 1));
-    await waitFor(() => expect(view.container.querySelector("[data-thread-root]")).toBeNull());
     await waitFor(() =>
       expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
     );
-    expect(view.container.querySelector("[data-thread-root-extra]")).toBeNull();
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-thread-root-extra]")).toBeNull(),
+    );
+    expect(view.container.querySelector("[data-thread-source]")).toBeTruthy();
   });
 
   it("compensates the stream scroll for header changes and follows the foot", async () => {
@@ -4500,5 +4421,104 @@ describe("ThreadView queued Run at the bottom", () => {
     expect(runShow).toHaveBeenCalledWith({ run: "r-stoppable" });
     flush(() => fireEvent.click(row));
     expect(onOpenActiveWork).toHaveBeenCalledWith(expect.any(HTMLElement), "b2");
+  });
+});
+
+describe("ThreadView A5 phone chrome", () => {
+  it("moves the ordinary working Stop into the phone composer and keeps Stop and Send independent", async () => {
+    stubMatchMedia({ width: 390 });
+    const active: Group = {
+      ...group,
+      status: "working",
+      active_runs: [
+        { run: "main-1", bot: "b1", thread_id: "t1", status: "running", can_stop: true },
+      ],
+    };
+    const workingSummary = { ...summary("t1", []), status: "working" as const };
+    const view = threadView({
+      mobile: true,
+      group: active,
+      messages: [{ ...root, run: "main-1", runs: ["main-1"] }],
+      background: [],
+      summaries: [workingSummary, summary("t2", [])],
+    });
+    const field = await waitFor(() => view.getByRole("combobox"));
+    const form = field.closest("form");
+    if (!form) throw new Error("missing Thread composer form");
+    expect(form.matches('[class~="composer--a5"]')).toBe(true);
+    const stop = await waitFor(() =>
+      within(form).getByRole<HTMLButtonElement>("button", {
+        name: "Stop your work in this thread",
+      }),
+    );
+    expect(stop.getAttribute("aria-label")).toBe("Stop your work in this thread");
+    expect(view.container.querySelector("[data-chat-live]")).toBeNull();
+    expect(view.container.querySelector("[data-jobline]")).toBeNull();
+    expect(view.getByRole("button", { name: "Back to Group" })).toBeTruthy();
+    const identity = view.getByRole("button", { name: "Team · Research this" });
+    expect(identity.getAttribute("aria-expanded")).toBe("false");
+
+    flush(() => fireEvent.input(field, { target: { value: "Follow up" } }));
+    const send = await waitFor(() =>
+      within(form).getByRole<HTMLButtonElement>("button", { name: "Send Message" }),
+    );
+    expect(send).not.toBe(stop);
+    expect(form.matches('[class~="composer--split"]')).toBe(true);
+    expect(stop.isConnected).toBe(true);
+
+    flush(() => fireEvent.click(stop));
+    await waitFor(() => expect(view.command).toHaveBeenCalledWith("run_stop", { run: "main-1" }));
+  });
+
+  it("offers the dock jump arrow on a phone Thread but keeps the root source and draft intact", async () => {
+    stubMatchMedia({ width: 390 });
+    const reply: Message = {
+      ...root,
+      id: "r-bot",
+      thread_id: "t1",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      text: "Found the answer",
+      seq: "r1",
+      at: "2026-01-01T09:05:00.000Z",
+    };
+    const view = threadView({
+      mobile: true,
+      messages: [root, reply],
+      background: [],
+    });
+    const stream = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>("[data-chat-stream]");
+      if (!found) throw new Error("missing Thread stream");
+      return found;
+    });
+    const layout = {
+      scrollTop: 0,
+      scrollHeight: 1000,
+      clientHeight: 400,
+      tops: { t1: 0, "r-bot": 200 },
+    };
+    installStreamLayout(stream, layout);
+    await waitFor(() => expect(layout.scrollTop).toBe(1000));
+    expect(view.container.querySelector("[data-chat-return]")).toBeNull();
+
+    layout.scrollTop = 300;
+    fireEvent.scroll(stream);
+    const arrow = await waitFor(() => {
+      const found = view.container.querySelector<HTMLButtonElement>('[data-chat-return="latest"]');
+      if (!found) throw new Error("no Thread jump arrow");
+      return found;
+    });
+    expect(arrow.closest("[data-chat-dock]")).toBeTruthy();
+    expect(arrow.closest("form")).toBeNull();
+    expect(arrow.getAttribute("aria-label")).toBe("Back to latest");
+
+    const field = view.getByRole<HTMLTextAreaElement>("combobox");
+    flush(() => fireEvent.input(field, { target: { value: "Keep this reply" } }));
+    flush(() => fireEvent.click(arrow));
+    await waitFor(() => expect(layout.scrollTop).toBe(1000));
+    await waitFor(() => expect(view.container.querySelector("[data-chat-return]")).toBeNull());
+    expect(field.value).toBe("Keep this reply");
+    expect(view.container.querySelector("[data-thread-source]")).toBeTruthy();
   });
 });

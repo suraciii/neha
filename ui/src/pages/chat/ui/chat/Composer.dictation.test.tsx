@@ -405,7 +405,17 @@ describe("the composer's voice dictation", () => {
     if (!form) throw new Error("no composer form");
     await waitFor(() => expect(form.classList.contains("composer--multiline")).toBe(true));
 
-    await startRecording(screen.container);
+    // A draft on the A5 phone moves dictation into the `+` tools menu.
+    flush(() => fireEvent.click(need<HTMLButtonElement>(screen.container, ".composer__attach")));
+    const dictation = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>('[data-composer-tool="dictation"]');
+      if (!found) throw new Error("no dictation tool");
+      return found;
+    });
+    flush(() => fireEvent.click(dictation));
+    await waitFor(() =>
+      expect(query(screen.container, ".composer__dictation-done")).not.toBeNull(),
+    );
     expect(form.classList.contains("composer--multiline")).toBe(false);
 
     flush(() =>

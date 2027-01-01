@@ -332,6 +332,10 @@ pub struct SearchResult {
     /// When the record holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<Timestamp>,
+    /// Whether the Thread holding this Message or File is archived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub archived: Option<bool>,
 }
 
 /// The matches of one kind, newest first.

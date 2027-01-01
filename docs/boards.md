@@ -120,3 +120,5 @@ neha board restore "$BOARD"
 ```
 
 Archiving stops current Runs and pauses scheduling. You can still read and search the Board. The Owner or a `manage` member can still rename it, revoke its Grants, and restore it; an archived Board cannot receive new Grants or role changes. Only the Owner may delete a Board with `neha board delete "$BOARD"`.
+
+Completed and canceled Tasks archive automatically after seven quiet days, with no setting to change. Archived Tasks and Threads restore from the Archived list, and a person replying in an archived Thread restores it silently. Search results and inline references mark archived items as archived.
