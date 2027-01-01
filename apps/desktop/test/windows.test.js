@@ -39,6 +39,8 @@ function fakeElectron({ dark = false, notificationSupported = true, shell = {} }
       this.backgroundColor = options.backgroundColor;
       this.backgroundColors = [];
       this.hidden = false;
+      this.showCalls = 0;
+      this.focusCalls = 0;
       this.children = [];
       this.contentView = {
         addChildView: (view) => {
@@ -56,11 +58,19 @@ function fakeElectron({ dark = false, notificationSupported = true, shell = {} }
     isDestroyed() {
       return false;
     }
+    isMinimized() {
+      return false;
+    }
     hide() {
       this.hidden = true;
     }
-    show() {}
-    focus() {}
+    show() {
+      this.showCalls += 1;
+      this.hidden = false;
+    }
+    focus() {
+      this.focusCalls += 1;
+    }
     getContentSize() {
       return [1200, 800];
     }
@@ -277,6 +287,24 @@ test("the window updates its background when the operating system theme changes 
   assert.equal(nativeTheme.listenerCount("updated"), 1, "recreating the window does not leak");
   ctx.mainWindow.emit("closed");
   assert.equal(nativeTheme.listenerCount("updated"), 0);
+});
+
+test("a hidden window starts hidden, the launcher does not reveal it, and showMainWindow reveals it", () => {
+  const { windows, ctx } = makeWindows();
+  windows.createWindow({ show: false });
+  assert.equal(ctx.mainWindow.options.show, false);
+  windows.showLauncher();
+  assert.equal(ctx.mainWindow.showCalls, 0, "loading the launcher does not reveal a hidden window");
+  assert.equal(ctx.mainWindow.focusCalls, 0);
+  windows.showMainWindow();
+  assert.equal(ctx.mainWindow.showCalls, 1);
+  assert.equal(ctx.mainWindow.focusCalls, 1);
+
+  const visible = makeWindows();
+  visible.windows.createWindow();
+  assert.equal(visible.ctx.mainWindow.options.show, true);
+  visible.windows.createWindow({ show: true });
+  assert.equal(visible.ctx.mainWindow.options.show, true);
 });
 
 test("a main-frame load failure leaves a readable page and never loops or leaks the URL", () => {

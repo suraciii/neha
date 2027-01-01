@@ -174,6 +174,8 @@ pub async fn run(
     let mut tasks = tokio::task::JoinSet::new();
     let total = configs.len();
     let work = Arc::new(daemon::WorkTracker::default());
+    let stdin_control = stdin_control_loop();
+    let desktop_inbound = stdin_control.inbound.clone();
     for config in configs {
         let work = Arc::clone(&work);
         let hidden = hidden.clone();
@@ -181,6 +183,7 @@ pub async fn run(
         let stopped = stop_tx.subscribe();
         let machine = machine_controls.clone();
         let store = workspace_store(&pairing_directory, &config.space_key);
+        let desktop_inbound = desktop_inbound.clone();
         // A multi-Space daemon restarts one Space in place; reload a changed
         // working directory before each attempt unless --working-dir overrides it.
         let refresh = (!explicit_workspace).then(|| pairing_directory.clone());
@@ -195,16 +198,25 @@ pub async fn run(
                     Some(machine),
                     Some(store),
                     work,
+                    desktop_inbound,
                 )
                 .await
             });
         } else {
             tasks.spawn(serve_space_with_restarts(
-                config, hidden, denied, stopped, machine, store, refresh, work,
+                config,
+                hidden,
+                denied,
+                stopped,
+                machine,
+                store,
+                refresh,
+                work,
+                desktop_inbound,
             ));
         }
     }
-    let result = supervise(tasks, stop_tx, &mut shutdown).await;
+    let result = supervise(tasks, stop_tx, &mut shutdown, stdin_control.closed).await;
     shutdown_bridges(bridges).await;
     result
 }
@@ -329,6 +341,7 @@ async fn serve_space_with_restarts(
     store: daemon::WorkspaceStore,
     pairing_directory: Option<PathBuf>,
     work: Arc<daemon::WorkTracker>,
+    desktop_inbound: Option<tokio::sync::broadcast::Sender<daemon::DesktopInboundEvent>>,
 ) -> Result<()> {
     let attempt_stopped = stopped.clone();
     serve_with_restarts(stopped, Arc::new(neha_net::clock::SystemClock), move || {
@@ -363,6 +376,7 @@ async fn serve_space_with_restarts(
         let machine = machine.clone();
         let store = Arc::clone(&store);
         let work = Arc::clone(&work);
+        let desktop_inbound = desktop_inbound.clone();
         async move {
             daemon::serve_space_with_work(
                 config,
@@ -373,6 +387,7 @@ async fn serve_space_with_restarts(
                 Some(machine),
                 Some(store),
                 work,
+                desktop_inbound,
             )
             .await
         }
@@ -987,20 +1002,147 @@ fn machine_control_lock_path_with_runtime(
     machine_control_lock_path_from(user_home)
 }
 
-/// Watches stdin for the desktop shell closing its private pipe.
-fn stdin_eof() -> Option<tokio::sync::oneshot::Receiver<()>> {
-    if std::env::var_os("NEHA_DESKTOP_STOP_ON_EOF").as_deref() != Some(std::ffi::OsStr::new("1")) {
-        return None;
+/// The hard byte bound of one line on the Desktop shell's stdin control pipe.
+const DESKTOP_STDIN_LINE_LIMIT: usize = 16 * 1024;
+
+/// How many inbound Desktop control events may wait for their update task.
+const DESKTOP_INBOUND_CAPACITY: usize = 64;
+
+/// The stdin control pipe of a Desktop-managed daemon.
+struct DesktopStdin {
+    /// Progress events the shell writes on stdin, shared with every channel.
+    inbound: Option<tokio::sync::broadcast::Sender<daemon::DesktopInboundEvent>>,
+    /// Closed when the shell closes stdin and `NEHA_DESKTOP_STOP_ON_EOF=1`.
+    closed: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
+/// Whether this process must read the Desktop shell's stdin control pipe.
+fn reads_desktop_stdin(managed: bool, stop_on_eof: bool) -> bool {
+    managed || stop_on_eof
+}
+
+/// Starts the bounded Desktop stdin control loop when this is a Desktop
+/// daemon, or when the shell asked the daemon to stop on EOF.
+fn stdin_control_loop() -> DesktopStdin {
+    let managed =
+        std::env::var_os("NEHA_DESKTOP_MANAGED").as_deref() == Some(std::ffi::OsStr::new("1"));
+    let stop_on_eof =
+        std::env::var_os("NEHA_DESKTOP_STOP_ON_EOF").as_deref() == Some(std::ffi::OsStr::new("1"));
+    if !reads_desktop_stdin(managed, stop_on_eof) {
+        return DesktopStdin {
+            inbound: None,
+            closed: None,
+        };
     }
+    let (inbound, _) = tokio::sync::broadcast::channel(DESKTOP_INBOUND_CAPACITY);
+    let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
+    let sender = inbound.clone();
     // A dedicated blocking read can outlive an OS signal. Keeping it off
     // Tokio's blocking pool lets the process exit even if stdin stays open.
-    let (closed, owner) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
-        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
-        let _ = closed.send(());
+        read_desktop_stdin(std::io::stdin().lock(), sender, closed_tx);
     });
+    DesktopStdin {
+        // Without `NEHA_DESKTOP_MANAGED` nothing reads the inbound pipe, so
+        // only a managed Desktop daemon exposes the sender.
+        inbound: managed.then_some(inbound),
+        closed: stop_on_eof.then_some(closed_rx),
+    }
+}
 
-    Some(owner)
+/// Reads bounded NDJSON lines from the Desktop shell until EOF.
+///
+/// A line longer than [`DESKTOP_STDIN_LINE_LIMIT`] is drained and dropped with
+/// a warning instead of allocating without bound or ending the loop. EOF still
+/// signals the stop receiver so `NEHA_DESKTOP_STOP_ON_EOF=1` behaves as before.
+fn read_desktop_stdin<R: std::io::Read>(
+    input: R,
+    inbound: tokio::sync::broadcast::Sender<daemon::DesktopInboundEvent>,
+    closed: tokio::sync::oneshot::Sender<()>,
+) {
+    use std::io::{BufRead as _, Read as _};
+
+    let mut reader = std::io::BufReader::new(input);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = {
+            let mut bounded = reader.by_ref().take(DESKTOP_STDIN_LINE_LIMIT as u64 + 1);
+            match bounded.read_until(b'\n', &mut line) {
+                Ok(read) => read,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::computer",
+                        event = "computer.desktop.stdin_failed",
+                        error_message = %error,
+                        "the Desktop stdin control pipe could not be read"
+                    );
+                    break;
+                }
+            }
+        };
+        if read == 0 {
+            break;
+        }
+        let has_newline = line.last() == Some(&b'\n');
+        if line.len() > DESKTOP_STDIN_LINE_LIMIT {
+            tracing::warn!(
+                target: "neha::computer",
+                event = "computer.desktop.stdin_overlong",
+                limit_bytes = DESKTOP_STDIN_LINE_LIMIT,
+                "discarded an overlong Desktop stdin line"
+            );
+            if !has_newline {
+                drain_desktop_stdin_line(&mut reader);
+            }
+            continue;
+        }
+        let text = line.trim_ascii();
+        if !text.is_empty() {
+            match serde_json::from_slice::<daemon::DesktopInboundEvent>(text) {
+                Ok(event) => {
+                    let _ = inbound.send(event);
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::computer",
+                        event = "computer.desktop.stdin_invalid",
+                        error_message = %error,
+                        "ignored an unreadable Desktop stdin line"
+                    );
+                }
+            }
+        }
+        if !has_newline {
+            break;
+        }
+    }
+    let _ = closed.send(());
+}
+
+/// Drains the rest of an overlong line without storing it.
+fn drain_desktop_stdin_line<R: std::io::BufRead>(reader: &mut R) {
+    loop {
+        let (newline, used) = {
+            let available = match reader.fill_buf() {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return,
+            };
+            if available.is_empty() {
+                return;
+            }
+            match available.iter().position(|&byte| byte == b'\n') {
+                Some(index) => (true, index + 1),
+                None => (false, available.len()),
+            }
+        };
+        reader.consume(used);
+        if newline {
+            return;
+        }
+    }
 }
 
 /// Serves every selected Space until the User stops the daemon or every Space
@@ -1009,11 +1151,11 @@ async fn supervise(
     mut tasks: tokio::task::JoinSet<Result<()>>,
     stop_tx: tokio::sync::watch::Sender<bool>,
     shutdown: &mut signals::Stop,
+    eof: Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> Result<()> {
     let total = tasks.len();
     let mut supervisor = Supervisor::new(total);
     let mut first_error: Option<anyhow::Error> = None;
-    let eof = stdin_eof();
     let eof = async move {
         match eof {
             Some(closed) => {
@@ -1957,5 +2099,52 @@ mod tests {
         // Unpairing Space A clears its pending update record.
         unpair_at(&table, "https://a.example.com").unwrap();
         assert!(!pending_file.exists());
+    }
+
+    #[test]
+    fn desktop_remote_install_overlong_stdin_line_ignored_and_eof_stops() {
+        use neha::computer::UpdateStage;
+
+        use super::{DESKTOP_STDIN_LINE_LIMIT, read_desktop_stdin, reads_desktop_stdin};
+
+        assert!(reads_desktop_stdin(true, false));
+        assert!(reads_desktop_stdin(false, true));
+        assert!(reads_desktop_stdin(true, true));
+        assert!(!reads_desktop_stdin(false, false));
+
+        let mut input = Vec::new();
+        input.extend(std::iter::repeat_n(b'x', DESKTOP_STDIN_LINE_LIMIT + 64));
+        input.push(b'\n');
+        input.extend_from_slice(
+            br#"{"event":"desktop_update_progress","request_id":"update-1","stage":"downloading","progress_pct":42}"#,
+        );
+        input.push(b'\n');
+        // An overlong final line without a newline is also drained at EOF.
+        input.extend(std::iter::repeat_n(b'y', DESKTOP_STDIN_LINE_LIMIT + 1));
+
+        let (inbound, mut received) = tokio::sync::broadcast::channel(8);
+        let (closed, closed_rx) = tokio::sync::oneshot::channel();
+        read_desktop_stdin(std::io::Cursor::new(input), inbound, closed);
+
+        assert!(
+            closed_rx.blocking_recv().is_ok(),
+            "EOF still signals the stop receiver"
+        );
+        let event = received
+            .try_recv()
+            .expect("the valid progress line survived the overlong line");
+        assert_eq!(
+            event,
+            daemon::DesktopInboundEvent::DesktopUpdateProgress {
+                request_id: "update-1".to_owned(),
+                stage: UpdateStage::Downloading,
+                progress_pct: Some(42),
+                message: None,
+            }
+        );
+        assert!(
+            received.try_recv().is_err(),
+            "overlong lines are discarded, not parsed"
+        );
     }
 }

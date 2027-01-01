@@ -17,7 +17,8 @@ function createWindowShell({ ctx, electron, lib, state, permissions, api }) {
   const { BrowserWindow, Notification, app, nativeTheme } = electron;
   const { hidesOnClose, path, process } = lib;
 
-  function createWindow() {
+  /** @param {{ show?: boolean }} [options] */
+  function createWindow(options = {}) {
     ctx.mainWindow = new BrowserWindow({
       width: 1200,
       height: 800,
@@ -28,7 +29,7 @@ function createWindowShell({ ctx, electron, lib, state, permissions, api }) {
       backgroundColor: nativeTheme?.shouldUseDarkColors ? DARK_WINDOW_GROUND : LIGHT_WINDOW_GROUND,
       // The window paints its own ground until the first view is attached; a
       // window that waited for a page's first paint would never show one.
-      show: true,
+      show: options.show !== false,
       title: ctx.appIdentity?.productName ?? "Neha",
       icon: app.isPackaged
         ? path.join(process.resourcesPath, "icon.png")
