@@ -621,6 +621,201 @@
 }
 
 @layer pages {
+  /* One-to-one reading column: the conversation names its own container so
+     the wide desktop tier can lift the column to 800px without touching
+     Group, Thread, or the global reading measure. The custom tier is
+     published once on the conversation as --dm-width and read by every
+     descendant through --chat-read. */
+  .chat--single > .chat__conversation {
+    container-name: dm-pane;
+    --dm-width: var(--measure-read);
+  }
+
+  @container dm-pane (width >= 1440px) {
+    .chat--single > .chat__conversation > * {
+      --chat-read: 800px;
+    }
+  }
+
+  @media (width > 900px) {
+    .chat--single .chat__conversation[data-custom] > * {
+      --chat-read: var(--dm-width);
+    }
+  }
+
+  /* The private message area is the positioning host for the two invisible
+     resize handles and their meter. Header and dock stay outside it. */
+  .chat--single .chat__view {
+    position: relative;
+  }
+
+  /* The hit target never paints. Only the active edge receives a 2×24
+     stroke (2×32 while dragging or focused), and only while the pointer or
+     keyboard is on it. */
+  .chat__width-handle {
+    position: absolute;
+    inset-block: 0;
+    z-index: 1;
+    width: 24px;
+    cursor: col-resize;
+    touch-action: pan-y pinch-zoom;
+    user-select: none;
+    -webkit-user-select: none;
+    outline: none;
+    --grip-y: 50%;
+  }
+
+  .chat__width-handle:focus-visible {
+    box-shadow: none;
+  }
+
+  .chat__width-handle[data-edge="left"] {
+    right: calc(50% + var(--chat-read) / 2 + 16px);
+  }
+
+  .chat__width-handle[data-edge="right"] {
+    left: calc(50% + var(--chat-read) / 2 + 16px);
+  }
+
+  .chat__width-grip {
+    position: absolute;
+    top: clamp(16px, var(--grip-y), 100% - 16px);
+    left: 11px;
+    width: 2px;
+    height: 24px;
+    background: var(--control-line);
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-50%);
+  }
+
+  .chat__width-handle[data-current] .chat__width-grip {
+    opacity: 1;
+  }
+
+  .chat__view:is([data-width-active="drag"], [data-width-active="keyboard"])
+    .chat__width-handle[data-current]
+    .chat__width-grip {
+    height: 32px;
+  }
+
+  .chat__view[data-width-active="keyboard"] .chat__width-handle[data-current] .chat__width-grip {
+    background: var(--focus);
+  }
+
+  .chat__view[data-width-active="keyboard"] .chat__width-handle[data-current]::after {
+    content: "";
+    position: absolute;
+    top: calc(50% - 20px);
+    left: 4px;
+    width: 16px;
+    height: 40px;
+    border-radius: 4px;
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+    pointer-events: none;
+  }
+
+  /* The drag readout sits in the side margin, centred on the stroke's column
+     and 46px below it (or above near the foot). It never paints a backdrop. */
+  .chat__width-meter {
+    position: absolute;
+    top: var(--meter-y, 50%);
+    left: calc(50% + var(--chat-read) / 2 + 28px);
+    z-index: 2;
+    display: none;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 18px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    pointer-events: none;
+    transform: translate(-50%, -50%);
+    --meter-y: 50%;
+  }
+
+  .chat__view:is([data-width-active="drag"], [data-width-active="keyboard"]) .chat__width-meter {
+    display: block;
+  }
+
+  .chat__view:has(.chat__width-handle[data-edge="left"][data-current]) .chat__width-meter {
+    left: calc(50% - var(--chat-read) / 2 - 28px);
+  }
+
+  .chat__width-meter span {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    font-weight: 500;
+  }
+
+  .chat__width-meter small {
+    font-size: inherit;
+    font-weight: 400;
+    line-height: inherit;
+  }
+
+  .chat__view[data-width-active="keyboard"]:not([data-no-room]) .chat__width-meter {
+    top: 32px;
+    left: 50%;
+  }
+
+  .chat__view[data-width-active="keyboard"] .chat__width-meter span {
+    flex-direction: row;
+    gap: var(--gap-item);
+  }
+
+  .chat__view[data-width-active="keyboard"][data-no-room] .chat__width-meter small {
+    display: none;
+  }
+
+  body.dm-width-dragging,
+  body.dm-width-dragging * {
+    cursor: col-resize !important;
+    user-select: none !important;
+    -webkit-user-select: none !important;
+  }
+
+  .chat__view:is([data-width-active="drag"], [data-width-active="keyboard"]) .chat__stream {
+    overflow-anchor: none;
+  }
+
+  /* A fullscreen AppCard or an expanded WidgetCard takes over the stream
+     surface; the handles and readout must not sit above it. */
+  .chat__view:has(.app-card--fullscreen, .widget-card--expanded)
+    :is(.chat__width-handle, .chat__width-meter) {
+    display: none;
+  }
+
+  @media (max-width: 900px) {
+    .chat__width-handle,
+    .chat__width-meter {
+      display: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .chat__width-grip {
+      background: CanvasText;
+      forced-color-adjust: none;
+    }
+
+    .chat__view[data-width-active="keyboard"] .chat__width-handle[data-current] .chat__width-grip {
+      background: Highlight;
+    }
+
+    .chat__view[data-width-active="keyboard"] .chat__width-handle[data-current]::after {
+      outline-color: Highlight;
+    }
+
+    .chat__width-meter {
+      color: CanvasText;
+    }
+  }
+}
+
+@layer pages {
   /* Group V2.4: the message stream is the default surface. Canvas is a small
      tool control and the Thread directory lives behind the Group menu. */
   .chat {

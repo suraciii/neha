@@ -19,7 +19,15 @@ import {
 } from "@/shared/i18n";
 import { nextPromptEnabled, setNextPromptEnabled } from "@/shared/lib/chat";
 import { setTimeZonePreference, timeZonePreference } from "@/shared/lib/format";
-import { setTheme } from "@/shared/lib/interaction";
+import {
+  DM_FINE_POINTER_QUERY,
+  dmReadWidthPreview,
+  refreshDmReadWidthPreference,
+  reportDmReadWidthLayout,
+  setTheme,
+  shortcutLayerCount,
+} from "@/shared/lib/interaction";
+import { stubMatchMedia } from "@/test/browserEnv";
 import type { SpaceLimitsPatch, SpaceLimitsSaveResult } from "../../model/store";
 import type { DevicePushSettingController, DevicePushState } from "./DevicePushSetting";
 import PreferencesSection, { type PreferencesFocusAnchor } from "./PreferencesSection";
@@ -165,6 +173,10 @@ afterEach(() => {
   setTimeZonePreference("system");
   flush(() => setNextPromptEnabled(false));
   localStorage.clear();
+  flush(() => {
+    refreshDmReadWidthPreference();
+    reportDmReadWidthLayout({ paneWidth: 0, flowWidth: 0 });
+  });
   Reflect.deleteProperty(window, "nehaDesktop");
   vi.restoreAllMocks();
 });
@@ -279,6 +291,63 @@ describe("PreferencesSection", () => {
     expect(browserSwitch.checked).toBe(false);
     expect(nextPromptEnabled()).toBe(false);
     expect(localStorage.getItem("neha.chat.nextPrompt.enabled")).toBe("false");
+  });
+
+  it("places Chat width after time zone in the browser group and under Display in the app group", () => {
+    const viewport = stubMatchMedia({
+      width: 1440,
+      queries: { [DM_FINE_POINTER_QUERY]: true },
+    });
+    flush(() => {
+      localStorage.clear();
+      refreshDmReadWidthPreference();
+      reportDmReadWidthLayout({ paneWidth: 0, flowWidth: 0 });
+    });
+    try {
+      const browser = renderSection();
+      const browserGroup = browser.getByRole("heading", { name: "This browser only" })
+        .parentElement as HTMLElement;
+      const browserWidth = within(browserGroup).getByText("Chat width");
+      const timeZone = within(browserGroup).getByRole("button", { name: "Time zone" });
+      const nextPrompt = within(browserGroup).getByRole("switch", {
+        name: "Suggest next message",
+      });
+      expect(
+        timeZone.compareDocumentPosition(browserWidth) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        browserWidth.compareDocumentPosition(nextPrompt) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(within(browserGroup).getByText("Auto")).toBeTruthy();
+      browser.unmount();
+
+      const restore = installDesktopBridge();
+      try {
+        const desktop = renderSection();
+        const displayGroup = desktop.getByRole("heading", { name: "Display" })
+          .parentElement as HTMLElement;
+        const appGroup = desktop.getByRole("heading", { name: "This app" })
+          .parentElement as HTMLElement;
+        const appearance = within(displayGroup).getByRole("group", { name: "Theme" });
+        const width = within(displayGroup).getByText("Chat width");
+        expect(
+          appearance.compareDocumentPosition(width) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+        expect(width).toBeTruthy();
+        expect(within(displayGroup).getByText("Auto")).toBeTruthy();
+        expect(within(appGroup).queryByText("Chat width")).toBeNull();
+        desktop.unmount();
+      } finally {
+        restore();
+      }
+    } finally {
+      viewport.restore();
+      flush(() => {
+        localStorage.clear();
+        refreshDmReadWidthPreference();
+        reportDmReadWidthLayout({ paneWidth: 0, flowWidth: 0 });
+      });
+    }
   });
 
   it("keeps the browser grouping for an older desktop shell without getPreferences", () => {
@@ -689,6 +758,54 @@ describe("PreferencesSection", () => {
     } finally {
       if (hadScroll) Object.defineProperty(Element.prototype, "scrollIntoView", hadScroll);
       else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
+  });
+
+  it("rolls back an open Chat width draft and its Escape layer when the section hides", async () => {
+    const viewport = stubMatchMedia({
+      width: 1440,
+      queries: { [DM_FINE_POINTER_QUERY]: true },
+    });
+    flush(() => {
+      localStorage.clear();
+      refreshDmReadWidthPreference();
+      reportDmReadWidthLayout({ paneWidth: 1124, flowWidth: 1076 });
+    });
+    const [shown, setShown] = createSignal(true);
+    try {
+      const view = render(() => (
+        <PreferencesSection
+          shown={shown()}
+          inFlightMode="steer"
+          busy={false}
+          onInFlightMode={async () => true}
+          onNote={() => {}}
+          notificationsState={createNotificationsSectionState()}
+          spaceMuted={false}
+          onSpaceMuted={async () => true}
+          devicePush={pushController("off")}
+        />
+      ));
+      flush(() => fireEvent.click(foldSummary(view, /Chat width/)));
+      const input = view.getByRole<HTMLInputElement>("spinbutton", { name: "Chat width" });
+      flush(() => fireEvent.input(input, { target: { value: "900" } }));
+      expect(dmReadWidthPreview()).toBe(900);
+      expect(shortcutLayerCount()).toBe(1);
+
+      flush(() => setShown(false));
+      expect(dmReadWidthPreview()).toBeNull();
+      expect(shortcutLayerCount()).toBe(0);
+      expect(view.queryByRole("spinbutton", { name: "Chat width" })).toBeNull();
+
+      flush(() => setShown(true));
+      const summary = foldSummary(view, /Chat width/);
+      expect(summary.getAttribute("aria-expanded")).toBe("false");
+      flush(() => fireEvent.click(summary));
+      expect(view.getByRole<HTMLInputElement>("spinbutton", { name: "Chat width" }).value).toBe(
+        "720",
+      );
+    } finally {
+      viewport.restore();
     }
   });
 

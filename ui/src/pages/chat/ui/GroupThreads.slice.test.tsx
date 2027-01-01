@@ -2369,8 +2369,12 @@ describe("Group views, Threads directory, and ThreadView slices", () => {
         ];
       },
     });
-    const chatObserver = observers.find((observer) =>
-      observer.target?.querySelector('[aria-label="Open members of Launch"]'),
+    // The stream's own ResizeObserver also watches the conversation pane,
+    // which contains the header; pick the Chat section's width observer.
+    const chatObserver = observers.find(
+      (observer) =>
+        observer.target?.tagName === "SECTION" &&
+        observer.target?.querySelector('[aria-label="Open members of Launch"]'),
     );
     if (!chatObserver) throw new Error("no Chat resize observer");
     flush(() => resize(chatObserver, 1000));

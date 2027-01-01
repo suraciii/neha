@@ -226,6 +226,110 @@ describe("ViewCard", () => {
 });
 
 describe("ViewCard details and actions", () => {
+  it("marks only linked details with a short value and a note for the two-line wide layout", () => {
+    render(() => (
+      <ViewCard
+        card={cardOf({
+          title: "Projects",
+          body: [
+            {
+              kind: "detail",
+              label: "Short row",
+              value: "Go",
+              note: "Primary language",
+              url: "https://example.com/go",
+            },
+            {
+              kind: "detail",
+              label: "No note",
+              value: "Rust",
+              url: "https://example.com/rust",
+            },
+            {
+              kind: "detail",
+              label: "No link",
+              value: "Python",
+              note: "Primary language",
+            },
+            {
+              kind: "detail",
+              label: "Long value",
+              value: "Approved by the committee",
+              note: "Primary language",
+              url: "https://example.com/long",
+            },
+            {
+              kind: "detail",
+              label: "Multiline",
+              value: "First line\nSecond line",
+              note: "Primary language",
+              url: "https://example.com/lines",
+            },
+            {
+              kind: "detail",
+              label: "Blank",
+              value: "   ",
+              note: "Primary language",
+              url: "https://example.com/blank",
+            },
+            {
+              kind: "detail",
+              label: "Monthly cost",
+              value: "$4,200",
+              note: "Billing",
+              url: "https://example.com/cost",
+            },
+            {
+              kind: "detail",
+              label: "Growth",
+              value: "+18.4%",
+              note: "Quarter",
+              url: "https://example.com/growth",
+            },
+            {
+              kind: "detail",
+              label: "Score",
+              value: "512 points",
+              note: "Top",
+              url: "https://example.com/score",
+            },
+            {
+              kind: "detail",
+              label: "Semantic",
+              value: "Active",
+              note: "Live",
+              url: "https://example.com/active",
+              tone: "success",
+            },
+            {
+              kind: "detail",
+              label: "Owner",
+              value: "Rina",
+              note: "Reviewer",
+              url: "https://example.com/owner",
+            },
+          ],
+        })}
+      />
+    ));
+
+    const row = (label: string) =>
+      screen.getByText(label).parentElement?.parentElement as HTMLElement | null;
+    expect(row("Short row")?.classList.contains("view-card__detail--two-line")).toBe(true);
+    expect(row("Short row")?.classList.contains("view-card__detail--link")).toBe(true);
+    expect(row("Short row")?.textContent).toContain("Primary language");
+    expect(row("No note")?.classList.contains("view-card__detail--two-line")).toBe(false);
+    expect(row("No link")?.classList.contains("view-card__detail--two-line")).toBe(false);
+    expect(row("Long value")?.classList.contains("view-card__detail--two-line")).toBe(false);
+    expect(row("Multiline")?.classList.contains("view-card__detail--two-line")).toBe(false);
+    expect(row("Blank")?.classList.contains("view-card__detail--two-line")).toBe(false);
+    expect(row("Monthly cost")?.classList.contains("view-card__detail--two-line")).toBe(false);
+    expect(row("Growth")?.classList.contains("view-card__detail--two-line")).toBe(false);
+    expect(row("Score")?.classList.contains("view-card__detail--two-line")).toBe(false);
+    expect(row("Semantic")?.classList.contains("view-card__detail--two-line")).toBe(false);
+    expect(row("Owner")?.classList.contains("view-card__detail--two-line")).toBe(true);
+  });
+
   it("makes a linked detail row one anchor with a trailing arrow and degrades refused URLs quietly", () => {
     render(() => (
       <ViewCard
@@ -557,7 +661,7 @@ describe("ViewCard images", () => {
   });
 
   it("marks only short plain detail rows inline for narrow containers", () => {
-    const view = render(() => (
+    render(() => (
       <ViewCard
         card={cardOf({
           title: "Weather",

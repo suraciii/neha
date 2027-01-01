@@ -254,6 +254,12 @@ export interface MessageTimelineProps {
   // The A5 phone dock renders the reading entries above the composer; desktop
   // keeps the in-flow row inside the timeline.
   inlineReturns?: boolean;
+  // The private stream's DOM id, so the desktop width separator can name the
+  // flow it controls.
+  streamId?: string;
+  // The measured private conversation pane and flow content widths, reported
+  // from the one ResizeObserver that already watches the stream.
+  onWidthMetrics?: (metrics: { paneWidth: number; flowWidth: number }) => void;
 }
 
 // What one rendered Message row reads from the stream around it. The row
@@ -823,7 +829,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     narrow?: boolean;
   } | null>(null);
   // The one-to-one desktop toolbar switches to its narrow form when the
-  // stream's own content box is under 640px, not when the viewport is.
+  // stream's own content box is under 640px, not when the viewport is: 640 is
+  // the floor that holds a 576px block beside the two 28px action keys.
   const [flowWidth, setFlowWidth] = createSignal<number | null>(null);
   const dmNarrow = () => {
     const width = flowWidth();
@@ -916,11 +923,31 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     () => ({
       stream: streamElement(),
       thread: props.view.thread !== undefined,
+      group: chat.team.group() != null,
     }),
-    ({ stream, thread }) => {
+    ({ stream, thread, group }) => {
       if (!stream || thread || typeof ResizeObserver !== "function") return;
-      const measure = (width: number) => {
-        if (Number.isFinite(width) && width > 0) setFlowWidth(width);
+      // A Group keeps the existing flow-width measurement only; the private
+      // stream also measures its conversation pane and reports both to the
+      // width controls.
+      const privateFlow = !group && typeof props.onWidthMetrics === "function";
+      const conversation = privateFlow ? stream.closest<HTMLElement>(".chat__conversation") : null;
+      let measuredPane =
+        conversation && conversation.clientWidth > 0 ? conversation.clientWidth : 0;
+      let measuredFlow = 0;
+      const report = () => {
+        if (privateFlow) {
+          props.onWidthMetrics?.({ paneWidth: measuredPane, flowWidth: measuredFlow });
+        }
+      };
+      const measureFlow = (width: number) => {
+        if (Number.isFinite(width) && width > 0) {
+          measuredFlow = width;
+          setFlowWidth(width);
+        }
+      };
+      const measurePane = (width: number) => {
+        if (Number.isFinite(width) && width > 0) measuredPane = width;
       };
       const syncScrollbarShift = () => {
         const scrollbar = Math.max(0, stream.offsetWidth - stream.clientWidth);
@@ -930,14 +957,23 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       const style = getComputedStyle(stream, null);
       const padding =
         (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
-      if (stream.clientWidth > 0) measure(stream.clientWidth - padding);
+      if (stream.clientWidth > 0) measureFlow(stream.clientWidth - padding);
+      if (measuredPane > 0 || measuredFlow > 0) report();
       const observer = new ResizeObserver((entries) => {
         syncScrollbarShift();
-        const entry = entries[entries.length - 1];
-        const width = entry?.contentRect?.width ?? stream.clientWidth - padding;
-        measure(width);
+        for (const entry of entries) {
+          if (entry.target === stream) {
+            const width = entry.contentRect?.width ?? stream.clientWidth - padding;
+            measureFlow(width);
+          } else if (conversation && entry.target === conversation) {
+            const width = entry.contentRect?.width ?? conversation.clientWidth;
+            measurePane(width);
+          }
+        }
+        report();
       });
       observer.observe(stream);
+      if (conversation) observer.observe(conversation);
       return () => observer.disconnect();
     },
   );
@@ -2274,6 +2310,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       class={`chat__stream${loadingConversation() ? " chat__stream--loading" : ""}${
         groupStream() ? " chat__stream--group" : ""
       }`}
+      id={props.streamId}
       data-chat-stream="true"
       tabindex="-1"
       ref={(element) => {

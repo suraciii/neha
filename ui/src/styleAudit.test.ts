@@ -114,7 +114,9 @@ describe("the static style audit", () => {
       350, 430, 580, 640, 690,
     ]);
     expect([...groupThreadStalled]).toEqual([367]);
-    expect([...quotaBanner]).toEqual([350]);
+    // ChatView's quota banner keeps its 350px threshold; the private-chat pane
+    // adds a 1440px local tier that lifts the reading column to 800px.
+    expect([...quotaBanner]).toEqual([1440, 350]);
     // The Thread origin bar drops its thumbnail from 48 to 44 at 359px.
     expect([...threadOrigin]).toEqual([359]);
     expect([...found].sort((left, right) => left - right)).toEqual([400, 440, 880]);

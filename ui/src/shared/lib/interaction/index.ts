@@ -2,6 +2,7 @@ export * from "./audioPlayback";
 export * from "./contextMenu";
 export * from "./copyFeedback";
 export * from "./dataAttrs";
+export * from "./dmReadWidth";
 export * from "./focusTrap";
 export * from "./longPress";
 export * from "./nowTicker";
