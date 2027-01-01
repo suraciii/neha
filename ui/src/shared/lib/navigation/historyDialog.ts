@@ -44,6 +44,7 @@ export function createHistoryDialog({
   onClose,
   onBack,
   onStaleStep,
+  suspended,
 }: {
   isMobile: () => boolean;
   key: string;
@@ -60,6 +61,10 @@ export function createHistoryDialog({
   // the dialog, for a dialog whose open state lives elsewhere and closed when
   // another surface moved over its step.
   onStaleStep?: () => boolean;
+  // While another surface owns the foreground (the triage deck is suspended),
+  // a Back that lands on an intermediate overlay step must leave this dialog
+  // open without pushing a replacement step over the user's navigation.
+  suspended?: () => boolean;
 }) {
   const marker = `neha${key}`;
   const stamp = `neha${key}Session`;
@@ -179,6 +184,7 @@ export function createHistoryDialog({
     const wasClosing = closing;
     closing = false;
     const next = recorded();
+    if (wasOpen && !next && !wasClosing && suspended?.() === true) return;
     if (wasOpen && !next && !wasClosing && onBack?.() === true) {
       // An inner layer consumed the Back: on a phone put the dialog's own step
       // back over the screen it was opened from. A wide window's dialog has no

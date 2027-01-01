@@ -356,6 +356,11 @@ export default function App() {
   let triageStatusTimer: number | undefined;
   let pendingTriageResume: BoundedHistoryBackHandle | null = null;
   let triageBackHandler: (() => boolean) | null = null;
+  // Set only while the return bar is unwinding history to the deck; manual
+  // Backs inside Settings, a conversation, or an inner overlay must not resume.
+  let resumingTriage = false;
+  let triageResumeHops = 0;
+  const MAX_TRIAGE_RESUME_HOPS = 4;
   // The one-step device link belongs to the page until a decision. Keeping it
   // outside the settings store lets a signed-out browser sign in without losing
   // the code, while leaving the URL keeps nothing behind.
@@ -953,7 +958,8 @@ export default function App() {
     closeBoard,
     allBoards,
     isMobile,
-    onInboxBack: () => triageSuspended() || (triageBackHandler?.() ?? false),
+    onInboxBack: () => triageBackHandler?.() ?? false,
+    inboxSuspended: triageSuspended,
   });
   const {
     newBoardOpen,
@@ -1033,12 +1039,16 @@ export default function App() {
     const depth = state?.nehaSettingsSubpage?.depth;
     const subpages = depth === 1 || depth === 2 ? depth : 0;
     let steps = 0;
-    if (settingsOpen()) steps += 1 + subpages;
-    if (searchOpen()) steps += 1;
-    if (fileOverlay() !== null) steps += 1;
-    return Math.max(1, steps);
+    if (settingsOpen() && (isMobile() || atSettingsAddress())) {
+      steps += 1 + (isMobile() ? subpages : 0);
+    }
+    if (searchOpen() && isMobile()) steps += 1;
+    if (fileOverlay() !== null && fileOverlayDialog.recorded()) steps += 1;
+    return steps;
   }
   function finishTriageResumeFromOverlay(): void {
+    resumingTriage = false;
+    triageResumeHops = 0;
     forceCloseTriageCoveringOverlays();
     if (taskCard.state() !== null) taskCard.close();
     setTriageSuspended(false);
@@ -1046,7 +1056,13 @@ export default function App() {
   }
   function backThroughTriageOverlay(): void {
     pendingTriageResume?.cancel();
-    pendingTriageResume = stepHistoryBounded(-triageOverlayHistorySteps(), () => {
+    const steps = triageOverlayHistorySteps();
+    if (steps === 0) {
+      pendingTriageResume = null;
+      finishTriageResumeFromOverlay();
+      return;
+    }
+    pendingTriageResume = stepHistoryBounded(-steps, () => {
       pendingTriageResume = null;
       finishTriageResumeFromOverlay();
     });
@@ -1069,6 +1085,8 @@ export default function App() {
     // step and land back on the overlay. Only a missing popstate falls back to
     // forcing the overlays closed here.
     if (coveringOverlay && (isMobile() || atSettingsAddress())) {
+      resumingTriage = true;
+      triageResumeHops = 0;
       backThroughTriageOverlay();
       return;
     }
@@ -1078,14 +1096,17 @@ export default function App() {
       !coveringOverlay &&
       (!boardInbox.recorded() || onTaskCardStep)
     ) {
+      resumingTriage = true;
+      triageResumeHops = 0;
       pendingTriageResume?.cancel();
       pendingTriageResume = stepHistoryBackBounded(() => {
         pendingTriageResume = null;
-        setTriageSuspended(false);
-        if (!boardInbox.recorded()) boardInbox.show();
+        finishTriageResumeFromOverlay();
       });
       return;
     }
+    resumingTriage = false;
+    triageResumeHops = 0;
     closeTriageCoveringOverlays();
     if (taskCard.state() !== null) taskCard.close();
     setTriageSuspended(false);
@@ -1096,7 +1117,6 @@ export default function App() {
     if (isMobile()) {
       const state = history.state as {
         nehaTaskCard?: unknown;
-        nehaOverlay?: unknown;
         nehaBoardInbox?: unknown;
       } | null;
       const onDeckStep = boardInbox.recorded() || state?.nehaBoardInbox === true;
@@ -1104,12 +1124,23 @@ export default function App() {
       // consumed this Back; wait for the deck's own step before resuming.
       if (state?.nehaTaskCard === true) return;
       if (!onDeckStep) {
-        if (state?.nehaOverlay != null) return;
-        // A deeper covering-overlay step (for example a Settings subpage)
-        // still sits above the deck: keep unwinding until the deck's step.
+        // A manual Back inside Settings or the suspended conversation must not
+        // be hijacked into resuming the deck.
+        if (!resumingTriage) return;
         if (settingsOpen() || searchOpen() || fileOverlay() !== null) {
           backThroughTriageOverlay();
+          return;
         }
+        if (triageSuspendMode() === "conversation" && triageResumeHops < MAX_TRIAGE_RESUME_HOPS) {
+          triageResumeHops += 1;
+          pendingTriageResume?.cancel();
+          pendingTriageResume = stepHistoryBackBounded(() => {
+            pendingTriageResume = null;
+            finishTriageResumeFromOverlay();
+          });
+          return;
+        }
+        finishTriageResumeFromOverlay();
         return;
       }
     }
@@ -1177,6 +1208,8 @@ export default function App() {
       if (!open) {
         pendingTriageResume?.cancel();
         pendingTriageResume = null;
+        resumingTriage = false;
+        triageResumeHops = 0;
         setTriageSuspended(false);
         setTriageReturn(null);
         clearTriageStatus();
@@ -2063,6 +2096,8 @@ export default function App() {
     window.removeEventListener("popstate", onTriagePopState);
     pendingTriageResume?.cancel();
     pendingTriageResume = null;
+    resumingTriage = false;
+    triageResumeHops = 0;
     if (triageStatusTimer !== undefined) window.clearTimeout(triageStatusTimer);
     window.removeEventListener("popstate", syncEntry);
     window.removeEventListener("focus", refreshInvitationCountOnFocus);
@@ -2651,6 +2686,10 @@ export default function App() {
                                   }
                                 }}
                                 onClose={() => {
+                                  pendingTriageResume?.cancel();
+                                  pendingTriageResume = null;
+                                  resumingTriage = false;
+                                  triageResumeHops = 0;
                                   setTriageSuspended(false);
                                   setTriageReturn(null);
                                   boardInbox.close();

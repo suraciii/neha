@@ -477,6 +477,93 @@ describe("App triage coordination", () => {
     await waitFor(() => expect(view.container.inert).toBe(false));
   });
 
+  it("keeps Settings open and history clean when Back closes a Computer subpage while suspended", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.waitingRequestsOverride = 0;
+    space.computerUpdateNotices = [
+      {
+        computer_id: space.computer.id,
+        name: "Workstation",
+        status: "update_required",
+        target_version: "2099.12.99",
+        target_build_id: "build-secret-1",
+        missing_capabilities: ["computer_mcp"],
+        update_capability: { kind: "manual_only", reason: "legacy_daemon" },
+      },
+    ];
+    const view = renderApp();
+    view.container.id = "root";
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    const open = document.querySelector<HTMLButtonElement>('[data-open-computer="p1"]');
+    if (!open) throw new Error("no Open computer action");
+    flush(() => fireEvent.click(open));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('div[data-computer="p1"]')).toBeTruthy(),
+    );
+    await waitFor(() => expect(returnBar(view)).toBeTruthy());
+    expect(history.state?.nehaSettingsSubpage?.depth).toBe(1);
+
+    history.back();
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-focus-owner='settings-title']")).toBeTruthy(),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('div[data-computer="p1"]')).toBeNull(),
+    );
+    expect(queryDeckDialog()).toBeNull();
+    expect(returnBar(view)).toBeTruthy();
+    expect(history.state?.nehaBoardInbox).not.toBe(true);
+    expect(history.state?.settings).toBe(true);
+
+    // The return bar still brings the deck back from the Settings list.
+    flush(() => fireEvent.click(within(returnBar(view)!).getByRole("button")));
+    await waitFor(() => expect(queryDeckDialog()).toBeTruthy());
+    expect(view.baseElement.querySelector("[data-focus-owner='settings-title']")).toBeNull();
+    expect(returnBar(view)).toBeNull();
+    expect(view.container.inert).toBe(true);
+  });
+
+  it("returns from a suspended full conversation with Search open in one return-bar click", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.questions = [question("q1", "h1")];
+    const view = renderApp();
+    view.container.id = "root";
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-triage-full-top]")));
+    await waitFor(() => expect(returnBar(view)).toBeTruthy());
+    expect(queryDeckDialog()).toBeNull();
+    expect(history.state?.nehaBoardInbox).not.toBe(true);
+
+    const searchButton = view.getAllByRole("button", { name: /Search/i })[0]!;
+    flush(() => fireEvent.click(searchButton));
+    await waitFor(() => expect(screen.getByRole("dialog", { name: "Search" })).toBeTruthy());
+    expect(history.state?.search).toBe(true);
+
+    flush(() => fireEvent.click(within(returnBar(view)!).getByRole("button")));
+    await waitFor(() => expect(queryDeckDialog()).toBeTruthy(), { timeout: 2_000 });
+    await waitFor(() => expect(returnBar(view)).toBeNull());
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+    expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy();
+
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(queryDeckDialog()).toBeNull());
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+    expect(view.baseElement.querySelector("[data-focus-owner='settings-title']")).toBeNull();
+    expect(history.state?.search).not.toBe(true);
+    expect(history.state?.settings).not.toBe(true);
+    expect(returnBar(view)).toBeNull();
+    expect(view.baseElement.querySelector("[data-triage-return]")).toBeNull();
+  });
+
   it("previews a completed Page over the finish card without losing the deck state", async () => {
     space.boards = [boardFixture()];
     space.pages = [pageFixture()];

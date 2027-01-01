@@ -19,6 +19,7 @@ export interface BoardDialogsDeps {
   allBoards: () => BoardView[];
   isMobile: () => boolean;
   onInboxBack?: () => boolean;
+  inboxSuspended?: () => boolean;
 }
 
 export function createBoardDialogs(deps: BoardDialogsDeps) {
@@ -138,6 +139,7 @@ export function createBoardDialogs(deps: BoardDialogsDeps) {
     isMobile: deps.isMobile,
     key: "BoardInbox",
     onBack: () => deps.onInboxBack?.() ?? false,
+    suspended: deps.inboxSuspended,
   });
 
   return {

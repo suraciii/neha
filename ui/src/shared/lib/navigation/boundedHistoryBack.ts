@@ -20,6 +20,10 @@ export function stepHistoryBounded(
   onFallback: () => void,
   options: StepHistoryBackOptions = {},
 ): BoundedHistoryBackHandle {
+  if (delta === 0) {
+    onFallback();
+    return { cancel() {} };
+  }
   const timeoutMs = options.timeoutMs ?? HISTORY_BACK_TIMEOUT_MS;
   let settled = false;
   let timer: number | undefined;

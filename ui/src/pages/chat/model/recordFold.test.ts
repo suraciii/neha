@@ -2070,6 +2070,7 @@ describe("Group Thread live message routing", () => {
     fire("neha.run.started", { run: "br-quiet", chat: "board-1", bot: "b1" }, "7");
     fire("neha.run.finished", { run: "br-quiet", status: "succeeded", error: null }, "8");
     expect(boardContentEvents).toBe(6);
+    expect(queueAttentionRefresh).toHaveBeenCalledTimes(3);
   });
 });
 

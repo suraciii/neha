@@ -19,6 +19,7 @@ import type {
 import { ProtocolError } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { attentionId } from "@/shared/lib/domain";
+import { messageFor } from "@/shared/lib/errors";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { stubMatchMedia } from "@/test/browserEnv";
 import BoardRequestsSheet from "../BoardRequestsSheet";
@@ -1229,6 +1230,49 @@ describe("the triage deck", () => {
         expect.objectContaining({ approval: "a1", allow: true, lasting: false }),
       ),
     );
+  });
+
+  it("keeps the failed action notice when a non-last card leaves the queue", async () => {
+    const failure = new ProtocolError("network", "offline");
+    const world = makeCommands({
+      question_decide: () => {
+        throw failure;
+      },
+    });
+    const [entries, setEntries] = createSignal([
+      questionEntry("q1", "h1"),
+      questionEntry("q2", "h2"),
+    ]);
+    render(() => (
+      <BoardRequestsSheet
+        entries={entries()}
+        outcomes={[]}
+        boards={[]}
+        chats={
+          [
+            { id: "h1", bot: "b1" },
+            { id: "h2", bot: "b1" },
+          ] as never
+        }
+        account={account}
+        commands={world.commands}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: /Staging/ })));
+    await waitFor(() =>
+      expect(world.calls.some((call) => call.name === "question_decide")).toBe(true),
+    );
+    flush(() => setEntries([questionEntry("q2", "h2")]));
+    await waitFor(() =>
+      expect(screen.queryAllByText(messageFor(failure)).length).toBeGreaterThan(0),
+    );
+    expect(screen.queryByText(t("triage.status.elsewhere"))).toBeNull();
+    expect(document.querySelector('[data-triage-card="q2"]')).toBeTruthy();
   });
 
   it("does not show a removed current card as handled elsewhere while suspended", async () => {

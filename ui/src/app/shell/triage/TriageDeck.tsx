@@ -498,11 +498,9 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         let showedFailureNotice = false;
         const failedError = untrack(error);
         if (failedError?.key === previousCurrent) {
+          showedFailureNotice = true;
           if (result.order.length === 0) setFinishError(failedError.message);
-          else {
-            flashNotice(failedError.message);
-            showedFailureNotice = true;
-          }
+          else flashNotice(failedError.message);
           setError(null);
         }
         const snapshot = untrack(itemSnapshots).get(previousCurrent) ?? map.get(previousCurrent);
