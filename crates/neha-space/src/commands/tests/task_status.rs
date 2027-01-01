@@ -1714,6 +1714,43 @@ async fn task_list_cross_container_isolates_permissions_filters_time_and_counts(
         limited["counts_by_state"], full["counts_by_state"],
         "counts summarize the filtered set before truncation"
     );
+    // Truncation keeps the newest Tasks: the limited rows are the tail of the
+    // full ascending order, and the oldest Tasks are the ones a limit drops.
+    let ids = |rows: &[Value]| {
+        rows.iter()
+            .map(|row| row["task"].clone())
+            .collect::<Vec<_>>()
+    };
+    let full_rows = full["tasks"].as_array().unwrap();
+    let limited_rows = limited["tasks"].as_array().unwrap();
+    assert_eq!(
+        ids(limited_rows),
+        ids(&full_rows[full_rows.len() - 2..]),
+        "limit keeps the newest Tasks in ascending order"
+    );
+    assert!(
+        limited_rows.iter().all(|row| {
+            row["task"] != json!(fixture.task_completed_old)
+                && row["task"] != json!(fixture.task_not_running)
+        }),
+        "the oldest Tasks are dropped first: {limited_rows:?}"
+    );
+    let newest = cross_list(
+        store,
+        state,
+        fixture.owner.id,
+        fixture.primary,
+        &[],
+        None,
+        1,
+    )
+    .await
+    .expect("newest list succeeds");
+    assert_eq!(
+        ids(newest["tasks"].as_array().unwrap()),
+        ids(&full_rows[full_rows.len() - 1..]),
+        "limit 1 keeps exactly the newest Task"
+    );
 
     let single = crate::commands::list_from_bot(
         store,
@@ -1777,4 +1814,282 @@ async fn cross_list(
         limit,
     )
     .await
+}
+
+/// A shared Group with three in-progress Tasks: one Thread waits on the
+/// owner's Vault request, one on another member's, and one carries a soft
+/// summon that asks the owner for a decision.
+struct NeedsYouSpace {
+    space: TestSpace,
+    owner: crate::identity::Account,
+    member: crate::identity::Account,
+    bot: Id,
+    group: Id,
+    task_vault_owner: Id,
+    task_vault_member: Id,
+    task_summoned: Id,
+}
+
+impl NeedsYouSpace {
+    async fn open() -> Self {
+        let space = TestSpace::open().await;
+        let owner = crate::identity::Account {
+            id: Id::new(),
+            ..account(true)
+        };
+        let member = crate::identity::Account {
+            id: Id::new(),
+            ..account(false)
+        };
+        let computer = Id::new();
+        let bot = Id::new();
+        let group = Id::new();
+        let root_vault_owner = Id::new();
+        let root_vault_member = Id::new();
+        let root_summoned = Id::new();
+        let task_vault_owner = Id::new();
+        let task_vault_member = Id::new();
+        let task_summoned = Id::new();
+        let by = Author::User(owner.id);
+        let mut drafts = vec![
+            EventDraft::new(
+                EventKind::UserJoined,
+                by,
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(member.id),
+                json!({"display_name": "Bob", "is_admin": false}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                by,
+                json!({"computer": computer, "owner": owner.id, "kind": "hosted",
+                        "workspace": "/tmp/workspace"}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                by,
+                json!({"bot": bot, "owner": owner.id, "name": "Scout", "computer": computer,
+                        "chat": Id::new()}),
+            ),
+            EventDraft::new(
+                EventKind::GroupCreated,
+                by,
+                json!({"group": group, "owner": owner.id, "name": "Launch"}),
+            ),
+            EventDraft::new(
+                EventKind::GroupMemberAdded,
+                by,
+                json!({"group": group, "member": {"kind": "user", "id": member.id},
+                        "added_by": owner.id}),
+            ),
+            EventDraft::new(
+                EventKind::GroupGrantSet,
+                by,
+                json!({"group": group, "principal": {"kind": "bot", "id": bot}, "role": "post"}),
+            ),
+        ];
+        let in_progress = |task: Id, root: Id, title: &str| {
+            EventDraft::new(
+                EventKind::TaskCreated,
+                by,
+                json!({"task": task, "group": group, "root_message": root, "title": title,
+                       "owner": owner.id, "assignee": bot, "tags": [], "needs": [],
+                       "state": "in_progress"}),
+            )
+            .at_version(2)
+        };
+        // A Run waiting on a Vault request, acting as the member whose
+        // request it is.
+        let vault_wait = |run: Id, root: Id, acting: Id| {
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": run, "chat": group, "bot": bot, "command": run,
+                           "message": root, "settles_command": false, "origin": "board_task"}),
+                )
+                .acting(acting),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": run, "chat": group, "bot": bot, "command": run,
+                           "message": root}),
+                )
+                .acting(acting),
+                EventDraft::new(
+                    EventKind::VaultRequested,
+                    Author::Bot(bot),
+                    json!({"request": Id::new(), "run": run, "chat": group, "bot": bot,
+                           "acting": acting, "step": 1, "index": 0, "call": "call-vault",
+                           "kind": "secret", "name": "site-api-key", "label": "API key",
+                           "purpose": "Call the site.", "replace": null}),
+                )
+                .acting(acting),
+            ]
+        };
+        for (root, title) in [
+            (root_vault_owner, "Owner vault"),
+            (root_vault_member, "Member vault"),
+            (root_summoned, "Summoned"),
+        ] {
+            drafts.push(EventDraft::new(
+                EventKind::MessageAdded,
+                by,
+                json!({"message": root, "chat": group, "text": title}),
+            ));
+        }
+        drafts.push(in_progress(
+            task_vault_owner,
+            root_vault_owner,
+            "Owner vault",
+        ));
+        drafts.extend(vault_wait(Id::new(), root_vault_owner, owner.id));
+        drafts.push(in_progress(
+            task_vault_member,
+            root_vault_member,
+            "Member vault",
+        ));
+        drafts.extend(vault_wait(Id::new(), root_vault_member, member.id));
+        drafts.push(in_progress(task_summoned, root_summoned, "Summoned"));
+        space
+            .record(Id::new(), "task-list:needs-you", drafts, json!({}))
+            .await;
+        // The soft summon asks only the owner, and nothing follows it in the
+        // Thread to answer it.
+        space
+            .record(
+                Id::new(),
+                "task-list:summon",
+                vec![
+                    EventDraft::new(
+                        EventKind::SummonAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "summon": Id::new(),
+                            "message": Id::new(),
+                            "chat": group,
+                            "thread": root_summoned,
+                            "bot": bot,
+                            "run": Id::new(),
+                            "acting": owner.id,
+                            "kind": "decision",
+                            "reason": "Confirm launch",
+                            "users": [owner.id],
+                            "tasks": [],
+                        }),
+                    )
+                    .acting(owner.id),
+                ],
+                json!({}),
+            )
+            .await;
+        Self {
+            space,
+            owner,
+            member,
+            bot,
+            group,
+            task_vault_owner,
+            task_vault_member,
+            task_summoned,
+        }
+    }
+}
+
+/// Lists the Group through both `task_list` entry points and asserts they
+/// agree, since they share one bucket rule.
+async fn needs_you_list(
+    store: &neha_record_sql::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    group: Id,
+    acting: Id,
+    bot: Id,
+) -> Value {
+    let single = crate::commands::list_from_bot(
+        store,
+        state,
+        group,
+        acting,
+        bot,
+        None,
+        false,
+        &[],
+        None,
+        20,
+    )
+    .await
+    .expect("single-container list succeeds");
+    let cross = crate::commands::list_from_bot_cross_container(
+        store,
+        state,
+        acting,
+        bot,
+        None,
+        false,
+        &[],
+        None,
+        20,
+    )
+    .await
+    .expect("cross-container list succeeds");
+    assert_eq!(
+        single["counts_by_state"], cross["counts_by_state"],
+        "both entry points share one bucket rule"
+    );
+    single
+}
+
+#[tokio::test]
+async fn task_list_needs_you_counts_only_the_viewers_waits_and_soft_summons() {
+    let fixture = NeedsYouSpace::open().await;
+    let store = fixture.space.plane.store.as_ref();
+    let state = &fixture.space.plane.state;
+
+    let owner = needs_you_list(store, state, fixture.group, fixture.owner.id, fixture.bot).await;
+    assert_eq!(owner["total_count"], json!(3), "{owner}");
+    assert_eq!(
+        owner["counts_by_state"],
+        json!({
+            "needs_you": 2,
+            "failed": 0,
+            "running": 1,
+            "not_running": 0,
+            "backlog": 0,
+            "completed": 0,
+        }),
+        "the owner's own Vault request and the summon aimed at them need them"
+    );
+    let owner_rows = owner["tasks"].as_array().unwrap();
+    let row = |task: Id| {
+        owner_rows
+            .iter()
+            .find(|row| row["task"] == json!(task))
+            .expect("task row")
+    };
+    assert_eq!(row(fixture.task_vault_owner)["activity"], json!("waiting"));
+    // The row keeps its baseline live fields; only the bucket is scoped to
+    // the viewer.
+    assert_eq!(row(fixture.task_vault_member)["activity"], json!("waiting"));
+    assert_eq!(
+        row(fixture.task_vault_member)["waiting_kind"],
+        json!("credential")
+    );
+    assert_eq!(row(fixture.task_summoned)["activity"], json!("idle"));
+
+    let member = needs_you_list(store, state, fixture.group, fixture.member.id, fixture.bot).await;
+    assert_eq!(
+        member["counts_by_state"],
+        json!({
+            "needs_you": 1,
+            "failed": 0,
+            "running": 2,
+            "not_running": 0,
+            "backlog": 0,
+            "completed": 0,
+        }),
+        "another member's Vault request is theirs to answer, and the owner's summon is not"
+    );
 }

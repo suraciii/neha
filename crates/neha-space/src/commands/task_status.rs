@@ -54,7 +54,7 @@ pub(crate) enum TaskStatusTargetKey {
 
 /// One selected pending native wait in a Thread.
 #[derive(Clone, Debug)]
-struct WaitDescriptor {
+pub(crate) struct WaitDescriptor {
     run_id: Id,
     kind: WaitingKind,
     id: Id,
@@ -578,7 +578,15 @@ fn container_meta(state: &State, container: Id, account: Id) -> (String, u32) {
     )
 }
 
-fn thread_active_wait(state: &State, group: Id, thread: Id, account: Id) -> Option<WaitDescriptor> {
+/// The wait a Thread holds that `account` may answer: another member's Vault
+/// request and a control request refused for `account` are not theirs to see.
+/// Shared with the `task_list` bucket so both stay under one visibility rule.
+pub(crate) fn thread_active_wait(
+    state: &State,
+    group: Id,
+    thread: Id,
+    account: Id,
+) -> Option<WaitDescriptor> {
     let mut best: Option<(WaitingKind, neha::seq::Seq, Id, WaitDescriptor)> = None;
     for run in state.runs.values() {
         if run.chat != group

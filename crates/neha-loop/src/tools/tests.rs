@@ -2580,8 +2580,17 @@ fn task_list_validates_states_completed_window_limit_and_nulls() {
             limit: 50,
         }))
     );
+    // The smallest limit and both inclusive upper bounds are valid calls.
+    for valid in [
+        r#"{"limit":1}"#,
+        r#"{"limit":50}"#,
+        r#"{"completed_since_hours":720}"#,
+    ] {
+        assert!(parse(TASK_LIST, valid).is_ok(), "{valid}");
+    }
     for invalid in [
         r#"{"states":[]}"#,
+        r#"{"states":[null]}"#,
         r#"{"states":["completed","completed"]}"#,
         r#"{"states":["stalled"]}"#,
         r#"{"states":["completed","completed","completed","completed","completed","completed","completed","completed","completed","completed"]}"#,

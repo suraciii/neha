@@ -489,6 +489,24 @@ describe("deriveTaskStatusPresentation", () => {
     expect(derived.sortRank).toBe(0);
   });
 
+  it("never lets a soft summon revive a terminal Task", () => {
+    const words: Array<[TaskState, string]> = [
+      ["completed", t("taskStatus.state.completed")],
+      ["failed", t("taskStatus.state.failed")],
+      ["canceled", t("taskStatus.state.canceled")],
+    ];
+    for (const [state, word] of words) {
+      for (const layout of ["compact", "list", "detail"] as const) {
+        const derived = deriveTaskStatusPresentation(
+          entry({ state, activity: "idle", has_active_summon: true }),
+          layout,
+        );
+        expect(taskStatusWord(derived), `${state}:${layout}`).toBe(word);
+        expect(derived.sortRank, `${state}:${layout}`).not.toBe(0);
+      }
+    }
+  });
+
   it("marks only terminal archived Tasks", () => {
     for (const state of ["completed", "failed", "canceled"] as const) {
       expect(shouldShowArchivedTag(entry({ state, archived: true }))).toBe(true);

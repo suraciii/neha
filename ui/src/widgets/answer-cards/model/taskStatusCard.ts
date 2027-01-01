@@ -441,7 +441,10 @@ export function deriveTaskStatusPresentation(
 ): TaskStatusDerived {
   const state = entry.state;
   const waiting = entry.activity === "waiting";
-  if ((layout !== "detail" && waiting) || state === "blocked" || entry.has_active_summon === true) {
+  // A summon never revives a terminal Task: the backend drops those when it
+  // scans, and "needs you · archived" would contradict itself.
+  const summoned = entry.has_active_summon === true && !isTerminalTaskState(state);
+  if ((layout !== "detail" && waiting) || state === "blocked" || summoned) {
     return {
       stateKey: "taskStatus.state.needsYou",
       params: {},
@@ -628,7 +631,7 @@ export interface AssigneeVisibilityInput {
 }
 
 /** Whether a Task lifecycle state is terminal. */
-export function isTerminalTaskState(state: TaskState | undefined): boolean {
+export function isTerminalTaskState(state: TaskState | undefined | null): boolean {
   return state === "completed" || state === "failed" || state === "canceled";
 }
 

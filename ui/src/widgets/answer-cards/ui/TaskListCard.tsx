@@ -7,6 +7,7 @@ import {
   activeWaitPointer,
   deriveTaskStatusPresentation,
   fallbackListItemEntry,
+  isTerminalTaskState,
   listVisibleCount,
   parseTaskListCardInput,
   resolveTaskStatusRowReason,
@@ -180,9 +181,7 @@ export default function TaskListCard(props: TaskListCardProps) {
                             (candidate) =>
                               candidate.entry.group === row.entry.group &&
                               candidate.entry.assignee_id !== undefined &&
-                              candidate.entry.state !== "completed" &&
-                              candidate.entry.state !== "failed" &&
-                              candidate.entry.state !== "canceled",
+                              !isTerminalTaskState(candidate.entry.state),
                           )
                           .map((candidate) => candidate.entry.assignee_id as string),
                       });

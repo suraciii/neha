@@ -313,11 +313,11 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: TASK_LIST.to_owned(),
-            description: "List Tasks in the current Group/Board. In a 1:1 Chat, omit `group` \
-                          to query all non-archived Groups/Boards both the User and the Bot can \
-                          read. `states`, `completed_since_hours`, `limit`, `activity`, \
-                          `mine_only` filter rows; `counts_by_state` summarizes for boards/daily \
-                          reports."
+            description: "List Tasks in the current Group/Board; in a 1:1 Chat omit `group` \
+                          for all non-archived Groups/Boards the User and Bot both read. Filters \
+                          narrow rows; `counts_by_state` summarizes boards/daily reports \
+                          (`needs_you`: the User's own waits and summons). Truncation keeps the \
+                          newest Tasks."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -355,7 +355,7 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
                         "minimum": 1,
                         "maximum": MAX_TASK_LIST_LIMIT,
                         "default": DEFAULT_TASK_LIST_LIMIT,
-                        "description": "Maximum Tasks to return (default 20)."
+                        "description": "Maximum Tasks to return (default 20); when more match, the newest are kept."
                     }
                 },
                 "additionalProperties": false

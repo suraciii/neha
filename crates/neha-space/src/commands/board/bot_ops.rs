@@ -1594,6 +1594,10 @@ pub(crate) struct ThreadLiveSummary {
     pub(crate) activity: neha_record::state::LiveActivity,
     /// Which human input a `waiting` Thread is blocked on, when known.
     pub(crate) waiting_kind: Option<neha_record::state::WaitingKind>,
+    /// The live state attributed to the acting User: a `waiting` Thread whose
+    /// wait is private to another member is downgraded the same way Task
+    /// Status hydration downgrades it, so it never waits on the viewer.
+    pub(crate) viewer_activity: neha_record::state::LiveActivity,
     /// Count of running Background processes in this Thread.
     pub(crate) running_processes: usize,
     /// Author kind (`user` or `bot`) of the latest Message in this Thread.
@@ -1724,13 +1728,16 @@ fn completed_since_cutoff(
 }
 
 /// Builds the per-Thread live summary map for a set of snapshots using batched
-/// process, wake, and Run-signal reads.
+/// process, wake, and Run-signal reads. `acting` is the viewer whose
+/// `viewer_activity` follows the Task Status wait-visibility rule.
 fn build_thread_live_map(
     snapshots: Vec<neha_record::store::read::ThreadSnapshot>,
     processes: &[neha_record::store::background::BackgroundProcessRow],
     wakes: &[neha_record::store::deferred_wake::DeferredWakeRow],
     run_signals: &std::collections::HashMap<(Id, Id), neha_record::state::ThreadRunSignals>,
     readable: &std::collections::HashSet<Id>,
+    state: &State,
+    acting: Id,
 ) -> std::collections::HashMap<Id, ThreadLiveSummary> {
     let mut bg_counts: std::collections::HashMap<(Id, Id), usize> =
         std::collections::HashMap::new();
@@ -1749,8 +1756,15 @@ fn build_thread_live_map(
             continue;
         }
         if let (Some(thread), Some(due_at)) = (row.thread_id, row.due_at) {
+            // The earliest pending wake is the next one, whatever order the
+            // rows arrived in; its reason travels with it.
             wake_by_thread
                 .entry((row.chat_id, thread))
+                .and_modify(|entry| {
+                    if due_at.as_microseconds() < entry.0.as_microseconds() {
+                        *entry = (due_at, row.reason.clone());
+                    }
+                })
                 .or_insert((due_at, row.reason.clone()));
         }
     }
@@ -1764,12 +1778,40 @@ fn build_thread_live_map(
         let bg = bg_counts.get(&(chat, thread_id)).copied().unwrap_or(0);
         let wake = wake_by_thread.get(&(chat, thread_id));
         let has_deferred_wake = wake.is_some();
+        let signals = run_signals.get(&(chat, thread_id)).copied();
         let (activity, waiting_kind) = neha_record::state::derive_live_activity(
-            run_signals.get(&(chat, thread_id)).copied(),
+            signals,
             snapshot.status,
             bg,
             has_deferred_wake,
         );
+        // Mirror Task Status hydration: a wait the viewer cannot answer
+        // (another member's Vault request, a control request refused for
+        // them) is not a wait on them, so it must not count as `needs_you`.
+        let viewer_activity = if activity == neha_record::state::LiveActivity::Waiting
+            && crate::commands::task_status::thread_active_wait(state, chat, thread_id, acting)
+                .is_none()
+        {
+            let visible_signals = signals.map(|mut signals| {
+                signals.waiting = false;
+                signals.waiting_kind = None;
+                signals
+            });
+            let visible_status = if snapshot.status == neha_record::state::ChatStatus::Waiting {
+                neha_record::state::ChatStatus::Idle
+            } else {
+                snapshot.status
+            };
+            neha_record::state::derive_live_activity(
+                visible_signals,
+                visible_status,
+                bg,
+                has_deferred_wake,
+            )
+            .0
+        } else {
+            activity
+        };
         let fallback = neha::entity_ref::sanitize_display_text(
             &snapshot.thread.preview,
             neha::entity_ref::MAX_ENTITY_TITLE_CHARS,
@@ -1789,6 +1831,7 @@ fn build_thread_live_map(
                 last_activity: snapshot.thread.last_activity,
                 activity,
                 waiting_kind,
+                viewer_activity,
                 running_processes: bg,
                 latest_author_kind,
                 latest_preview,
@@ -1858,17 +1901,25 @@ async fn list_tasks_with_live_from_archive(
         .pending_deferred_wakes_for_chat(group)
         .await
         .map_err(store_error)?;
-    let run_signals = {
+    let live_map = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         group_read(&state, group, acting)?;
-        state
+        let run_signals = state
             .chat_thread_run_signals(group)
             .into_iter()
             .map(|(thread, signals)| ((group, thread), signals))
-            .collect()
+            .collect();
+        let readable = std::collections::HashSet::from([group]);
+        build_thread_live_map(
+            snapshots,
+            &processes,
+            &wakes,
+            &run_signals,
+            &readable,
+            &state,
+            acting,
+        )
     };
-    let readable = std::collections::HashSet::from([group]);
-    let live_map = build_thread_live_map(snapshots, &processes, &wakes, &run_signals, &readable);
     Ok((tasks, live_map, group_name))
 }
 
@@ -1963,7 +2014,7 @@ async fn list_tasks_with_live_across_containers(
         .pending_deferred_wakes_all()
         .await
         .map_err(store_error)?;
-    let (still_readable, names, run_signals) = {
+    let (still_readable, names, live_map) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let mut still_readable = std::collections::HashSet::new();
         let mut names = std::collections::HashMap::new();
@@ -1978,22 +2029,38 @@ async fn list_tasks_with_live_across_containers(
             names.insert(*id, container_display_name(&state, *id));
         }
         let run_signals = state.thread_run_signals_for_chats(&still_readable);
-        (still_readable, names, run_signals)
+        let live_map = build_thread_live_map(
+            snapshots,
+            &processes,
+            &wakes,
+            &run_signals,
+            &still_readable,
+            &state,
+            acting,
+        );
+        (still_readable, names, live_map)
     };
     tasks.retain(|task| still_readable.contains(&task.group));
-    let live_map =
-        build_thread_live_map(snapshots, &processes, &wakes, &run_signals, &still_readable);
     Ok((tasks, live_map, names))
 }
 
+/// Buckets one Task by its live presentation for the acting User. `summoned`
+/// says a soft summon aimed at them covers the Task, which the Task Status
+/// presentation also counts as needing them.
 fn task_list_bucket(
     task: &neha_record::state::TaskView,
     live: Option<&ThreadLiveSummary>,
+    summoned: bool,
     now: neha::time::Timestamp,
 ) -> Option<TaskListBucket> {
     let state = task.state;
-    let activity = live.map_or(neha_record::state::LiveActivity::Idle, |live| live.activity);
-    if activity == neha_record::state::LiveActivity::Waiting || state == TaskState::Blocked {
+    let activity = live.map_or(neha_record::state::LiveActivity::Idle, |live| {
+        live.viewer_activity
+    });
+    if activity == neha_record::state::LiveActivity::Waiting
+        || state == TaskState::Blocked
+        || summoned
+    {
         return Some(TaskListBucket::NeedsYou);
     }
     if state == TaskState::Failed {
@@ -2003,6 +2070,9 @@ fn task_list_bucket(
         if activity == neha_record::state::LiveActivity::Idle
             && let Some(live) = live
         {
+            // Defensive: `derive_live_activity` never reports `idle` while a
+            // deferred wake is pending, so this is false today. It keeps the
+            // bucket textually aligned with the frontend's `hasUnexpiredWake`.
             let has_future_wake = live.next_wake_at.is_some_and(|at| at > now);
             let stalled = now
                 .as_microseconds()
@@ -2038,6 +2108,7 @@ fn task_list_result(
     bot: Id,
     states: &[TaskState],
     completed_cutoff: Option<neha::time::Timestamp>,
+    summons: &[neha_space_api::responses::SummonAttentionItem],
     now: neha::time::Timestamp,
     limit: u32,
 ) -> serde_json::Value {
@@ -2075,7 +2146,19 @@ fn task_list_result(
         {
             continue;
         }
-        match task_list_bucket(&task, live_map.get(&task.thread), now) {
+        // A soft summon aimed at the viewer counts exactly where the Task
+        // Status presentation counts `has_active_summon`: an otherwise idle,
+        // non-terminal Task that asks them for a decision.
+        let live = live_map.get(&task.thread);
+        let summoned = !is_terminal_task_state(task.state)
+            && live
+                .is_none_or(|live| live.viewer_activity == neha_record::state::LiveActivity::Idle)
+            && summons.iter().any(|summon| {
+                summon.kind.is_some()
+                    && summon.conversation == task.group
+                    && (summon.thread == Some(task.thread) || summon.tasks.contains(&task.task))
+            });
+        match task_list_bucket(&task, live, summoned, now) {
             Some(TaskListBucket::NeedsYou) => counts.needs_you += 1,
             Some(TaskListBucket::Failed) => counts.failed += 1,
             Some(TaskListBucket::Running) => counts.running += 1,
@@ -2087,11 +2170,15 @@ fn task_list_result(
         kept.push(task);
     }
     let total_count = kept.len();
-    kept.sort_by_key(|task| (task.created, task.task));
+    // Truncation keeps the newest Tasks, in every filter combination: a
+    // default call must never drop the latest work a board overview or daily
+    // report asks for. Rows keep the baseline `(created, task)` ascending
+    // order, while `total_count`, `truncated`, and the counts describe the
+    // whole filtered set.
+    kept.sort_by_key(|task| std::cmp::Reverse((task.created, task.task)));
     let limit = usize::try_from(limit).unwrap_or(usize::MAX).max(1);
-    if kept.len() > limit {
-        kept.truncate(limit);
-    }
+    kept.truncate(limit);
+    kept.sort_by_key(|task| (task.created, task.task));
     let rows: Vec<serde_json::Value> = kept
         .iter()
         .map(|task| {
@@ -2159,6 +2246,7 @@ pub(crate) async fn list_from_bot(
         list_tasks_with_live_from_archive(store, state, group, acting, archived, completed_cutoff)
             .await?;
     let group_names = std::collections::HashMap::from([(group, group_name)]);
+    let summons = crate::commands::active_summons_for_account(store, state, acting).await?;
     Ok(task_list_result(
         tasks,
         &live_map,
@@ -2168,6 +2256,7 @@ pub(crate) async fn list_from_bot(
         bot,
         states,
         completed_cutoff,
+        &summons,
         now,
         limit,
     ))
@@ -2204,6 +2293,7 @@ pub(crate) async fn list_from_bot_cross_container(
         completed_cutoff,
     )
     .await?;
+    let summons = crate::commands::active_summons_for_account(store, state, acting).await?;
     Ok(task_list_result(
         tasks,
         &live_map,
@@ -2213,6 +2303,7 @@ pub(crate) async fn list_from_bot_cross_container(
         bot,
         states,
         completed_cutoff,
+        &summons,
         now,
         limit,
     ))

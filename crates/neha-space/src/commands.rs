@@ -94,6 +94,9 @@ mod bot_template_import;
 mod bot_template_link;
 pub(crate) mod bots;
 mod dispatch;
+/// The one soft-summon read that `board` and `task_status` share; domains
+/// reach it through the orchestration root.
+pub(crate) use attention::active_summons_for_account;
 pub(crate) use board::{DeliveryDecision, claim_cascade_drafts, resolve_claim};
 pub(crate) mod bot_ports;
 mod chats;
