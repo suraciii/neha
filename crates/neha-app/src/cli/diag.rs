@@ -5,7 +5,7 @@
 //! command works against Local, Standalone, and Cluster Spaces. Text is passed
 //! through one redaction pipeline before any terminal, JSON, or HTML output.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -77,8 +77,7 @@ pub(super) async fn run(command: DiagCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
         DiagCommand::Run { run, out, json } => {
-            let mut report = collect_run_report(&credential, run).await?;
-            redact_run_report(&mut report);
+            let report = collect_run_report(&credential, run).await?;
             let html = out.as_deref().map(|_| render_run_html(&report));
             if json {
                 if let (Some(path), Some(html)) = (out.as_deref(), html.as_deref()) {
@@ -250,7 +249,7 @@ struct CollectedTrace {
     steps: Vec<TraceStep>,
 }
 
-/// Collects one Run's report through read-only commands.
+/// Collects and redacts one Run's report through read-only commands.
 async fn collect_run_report(credential: &Credential, run: Id) -> Result<RunReport> {
     let trace = collect_trace(run, |command| {
         let credential = credential.clone();
@@ -303,16 +302,18 @@ async fn collect_run_report(credential: &Credential, run: Id) -> Result<RunRepor
                 .map(move |action| action_view(step.step, action))
         })
         .collect();
-    Ok(RunReport {
+    let mut report = RunReport {
         overview,
         context,
         steps,
         anomalies,
         actions,
-    })
+    };
+    redact_run_report(&mut report);
+    Ok(report)
 }
 
-/// Collects a Chat's Runs, redacts each one, and summarizes the whole Chat.
+/// Collects a Chat's redacted Runs and summarizes the whole Chat.
 async fn collect_chat_document(
     credential: &Credential,
     chat: Id,
@@ -331,9 +332,7 @@ async fn collect_chat_document(
     .await?;
     let mut runs = Vec::with_capacity(listed.runs.len());
     for item in listed.runs {
-        let mut report = collect_run_report(credential, item.run).await?;
-        redact_run_report(&mut report);
-        runs.push(report);
+        runs.push(collect_run_report(credential, item.run).await?);
     }
     let anomalies: Vec<Anomaly> = runs
         .iter()
@@ -385,7 +384,7 @@ where
 {
     let mut step_cursor = None;
     let mut action_cursor = None;
-    let mut asked = None;
+    let mut seen_cursors = HashSet::new();
     let mut header: Option<RunListItem> = None;
     let mut step_count = 0;
     let mut steps: Vec<TraceStep> = Vec::new();
@@ -433,10 +432,9 @@ where
                 None,
             ),
         };
-        if asked == Some(next) {
+        if !seen_cursors.insert(next) {
             bail!("the Space repeated a trace cursor");
         }
-        asked = Some(next);
         (step_cursor, action_cursor) = next;
     }
 
@@ -922,7 +920,7 @@ fn is_param_start(text: &str, index: usize) -> bool {
     let previous = bytes[index - 1];
     if matches!(
         previous,
-        b'?' | b'&' | b';' | b'(' | b'[' | b'{' | b'"' | b'\''
+        b'?' | b'&' | b'#' | b';' | b'(' | b'[' | b'{' | b'"' | b'\''
     ) || previous.is_ascii_whitespace()
     {
         return true;
@@ -943,14 +941,14 @@ fn is_param_name_byte(byte: u8) -> bool {
 
 /// Whether a query parameter name carries a credential value.
 fn is_sensitive_query_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
+    let normalized = name.to_ascii_lowercase().replace(['-', '.'], "_");
     matches!(
-        lower.as_str(),
+        normalized.as_str(),
         "token" | "access_token" | "api_key" | "key" | "secret" | "password"
-    ) || lower.ends_with("_token")
-        || lower.ends_with("_key")
-        || lower.ends_with("_secret")
-        || lower.ends_with("_password")
+    ) || normalized.ends_with("_token")
+        || normalized.ends_with("_key")
+        || normalized.ends_with("_secret")
+        || normalized.ends_with("_password")
 }
 
 /// Whether a byte ends a query parameter value.
@@ -981,11 +979,28 @@ fn redact_query_params(text: &str) -> String {
                 && is_sensitive_query_name(&text[name_start..name_end])
             {
                 let value_start = name_end + 1;
-                let mut value_end = value_start;
-                while value_end < bytes.len() && !is_query_value_end(bytes[value_end]) {
-                    value_end += 1;
-                }
-                out.push_str(&text[copied..value_start]);
+                let (replacement_start, value_end) = match bytes.get(value_start) {
+                    Some(&quote) if matches!(quote, b'"' | b'\'') => {
+                        let content_start = value_start + 1;
+                        let mut cursor = content_start;
+                        while cursor < bytes.len() {
+                            let byte = bytes[cursor];
+                            if byte == quote || byte == b'\n' || byte == b'\r' {
+                                break;
+                            }
+                            cursor += 1;
+                        }
+                        (content_start, cursor)
+                    }
+                    _ => {
+                        let mut value_end = value_start;
+                        while value_end < bytes.len() && !is_query_value_end(bytes[value_end]) {
+                            value_end += 1;
+                        }
+                        (value_start, value_end)
+                    }
+                };
+                out.push_str(&text[copied..replacement_start]);
                 out.push_str(REDACTED);
                 copied = value_end;
                 index = value_end;
@@ -1999,6 +2014,21 @@ mod tests {
             .is_empty()
         );
 
+        let failed_shell = trace_action("shell", ActionStatus::Failed, json!({}));
+        let succeeded_read = trace_action("read_file", ActionStatus::Succeeded, json!({}));
+        let failed_shell_again = trace_action("shell", ActionStatus::Failed, json!({}));
+        let interleaved = repeated_tool_errors(
+            &run,
+            &[trace_step(
+                1,
+                vec![failed_shell, succeeded_read, failed_shell_again],
+                None,
+                json!({}),
+            )],
+        );
+        assert_eq!(interleaved.len(), 1, "{interleaved:?}");
+        assert_eq!(interleaved[0].rule, "repeated_tool_error");
+
         let failed = trace_action("shell", ActionStatus::Failed, json!({}));
         let errored = trace_action("shell", ActionStatus::Succeeded, json!({"error": "boom"}));
         assert_eq!(
@@ -2178,11 +2208,61 @@ mod tests {
         assert_eq!(long.len(), 260);
         assert_eq!(redact_text(&long), "[redacted]");
 
+        let boundary = format!("{}Q", "QUJD".repeat(64));
+        assert_eq!(boundary.len(), 257);
+        assert_eq!(redact_text(&boundary), "[redacted]");
+
         let short = "QUJD".repeat(64);
         assert_eq!(short.len(), 256);
         assert_eq!(redact_text(&short), short);
         let embedded = format!("before {short} after");
         assert_eq!(redact_text(&embedded), embedded);
+    }
+
+    #[test]
+    fn redact_text_masks_fragment_hyphen_and_quoted_query_values() {
+        let fragment = "https://example.test/cb#access_token=SECRET123&token_type=bearer";
+        let redacted = redact_text(fragment);
+        assert!(!redacted.contains("SECRET123"), "{redacted}");
+        assert!(redacted.contains("access_token=[redacted]"), "{redacted}");
+        assert!(redacted.contains("token_type=bearer"), "{redacted}");
+        assert_eq!(redact_text(&redacted), redacted);
+
+        let hyphen =
+            "https://example.test/cb?api-key=SECRET123&access-token=SECRET456&x-api-key=SECRET789";
+        let redacted = redact_text(hyphen);
+        for secret in ["SECRET123", "SECRET456", "SECRET789"] {
+            assert!(
+                !redacted.contains(secret),
+                "{secret} survived in {redacted}"
+            );
+        }
+        assert!(redacted.contains("api-key=[redacted]"), "{redacted}");
+        assert!(redacted.contains("access-token=[redacted]"), "{redacted}");
+        assert!(redacted.contains("x-api-key=[redacted]"), "{redacted}");
+        assert_eq!(redact_text(&redacted), redacted);
+
+        let upper = "https://example.test/cb?TOKEN=SECRET123";
+        let redacted = redact_text(upper);
+        assert!(!redacted.contains("SECRET123"), "{redacted}");
+        assert!(redacted.contains("TOKEN=[redacted]"), "{redacted}");
+        assert_eq!(redact_text(&redacted), redacted);
+
+        let quoted = "https://example.test/cb?token=\"SECRET123\"&api_key='SECRET456'&keep=visible";
+        let redacted = redact_text(quoted);
+        assert!(!redacted.contains("SECRET123"), "{redacted}");
+        assert!(!redacted.contains("SECRET456"), "{redacted}");
+        assert!(redacted.contains("token=\"[redacted]\""), "{redacted}");
+        assert!(redacted.contains("api_key='[redacted]'"), "{redacted}");
+        assert!(redacted.contains("keep=visible"), "{redacted}");
+        assert_eq!(redact_text(&redacted), redacted);
+
+        let unterminated = "token=\"SECRET123\nnext=1";
+        let redacted = redact_text(unterminated);
+        assert!(!redacted.contains("SECRET123"), "{redacted}");
+        assert!(redacted.contains("token=\"[redacted]\n"), "{redacted}");
+        assert!(redacted.contains("next=1"), "{redacted}");
+        assert_eq!(redact_text(&redacted), redacted);
     }
 
     #[test]
@@ -2497,5 +2577,64 @@ mod tests {
             "{error}"
         );
         assert_eq!(calls, 2);
+    }
+
+    #[tokio::test]
+    async fn trace_collection_rejects_a_looping_cursor_cycle() {
+        let run = run_item(RunStatus::Succeeded, json!({}));
+        let run_id = run.run;
+        let action = trace_action("shell", ActionStatus::Succeeded, json!({}));
+        let page_a = trace_page(
+            run.clone(),
+            1,
+            vec![trace_step(1, vec![action], None, json!({}))],
+            true,
+            Some(1),
+        );
+        let page_b = trace_page(
+            run.clone(),
+            1,
+            vec![trace_step(1, Vec::new(), None, json!({}))],
+            true,
+            Some(2),
+        );
+        let page_c = trace_page(
+            run,
+            1,
+            vec![trace_step(1, Vec::new(), None, json!({}))],
+            true,
+            Some(1),
+        );
+        let mut calls = 0;
+        let error = collect_trace(run_id, |command| {
+            calls += 1;
+            let answer = match &command {
+                CommandCall::RunTrace(request)
+                    if request.step_cursor.is_none() && request.action_cursor.is_none() =>
+                {
+                    Ok(TraceAnswer::Trace(Box::new(page_a.clone())))
+                }
+                CommandCall::RunTrace(request)
+                    if request.step_cursor == Some(1) && request.action_cursor == Some(1) =>
+                {
+                    Ok(TraceAnswer::Trace(Box::new(page_b.clone())))
+                }
+                CommandCall::RunTrace(request)
+                    if request.step_cursor == Some(1) && request.action_cursor == Some(2) =>
+                {
+                    Ok(TraceAnswer::Trace(Box::new(page_c.clone())))
+                }
+                other => panic!("unexpected command: {other:?}"),
+            };
+            async move { answer }
+        })
+        .await
+        .err()
+        .expect("a looping cursor must fail");
+        assert!(
+            error.to_string().contains("repeated a trace cursor"),
+            "{error}"
+        );
+        assert_eq!(calls, 3);
     }
 }
