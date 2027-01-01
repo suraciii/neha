@@ -15,6 +15,16 @@ enum ServeExit {
     Fatal(&'static str),
 }
 
+/// Waits for the Desktop shell to close this Space's stdin stop pipe.
+async fn wait_for_desktop_stop(desktop_stop: Option<tokio::sync::oneshot::Receiver<()>>) {
+    match desktop_stop {
+        Some(closed) => {
+            let _ = closed.await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
 #[derive(Args)]
 pub(super) struct Serve {
     /// The Cluster component this process runs; all keeps the existing behavior.
@@ -161,8 +171,9 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     // Register before the home opens or the listener binds: a service manager
     // that reads readiness and stops at once must still reach this handler.
     let mut stop = signals::Stop::install().context("cannot listen for a stop signal")?;
+    let desktop_stop = crate::computer::desktop_stdin_eof_signal();
     if role == Role::Gateway {
-        return run_gateway(port, stop).await;
+        return run_gateway(port, stop, desktop_stop).await;
     }
     let current_dir = std::env::current_dir().ok();
     let current_exe = std::env::current_exe().ok();
@@ -485,6 +496,9 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     };
     let exit = tokio::select! {
         result = stop.wait() => ServeExit::Stop(result),
+        () = wait_for_desktop_stop(desktop_stop) => {
+            ServeExit::Stop(Ok(signals::StopReason::Desktop))
+        }
         fatal = running.wait_fatal() => ServeExit::Fatal(fatal),
     };
     if let Some(task) = relay_task {
@@ -567,7 +581,11 @@ fn parse_ca_sha256(raw: &str) -> Result<[u8; 32]> {
     Ok(pin)
 }
 
-async fn run_gateway(port: u16, stop: signals::Stop) -> Result<()> {
+async fn run_gateway(
+    port: u16,
+    stop: signals::Stop,
+    desktop_stop: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> Result<()> {
     #[cfg(feature = "postgres")]
     {
         let mut stop = stop;
@@ -587,6 +605,9 @@ async fn run_gateway(port: u16, stop: signals::Stop) -> Result<()> {
         println!("Neha Gateway is listening on http://{addr}");
         let exit = tokio::select! {
             result = stop.wait() => ServeExit::Stop(result),
+            () = wait_for_desktop_stop(desktop_stop) => {
+                ServeExit::Stop(Ok(signals::StopReason::Desktop))
+            }
             fatal = running.wait_fatal() => ServeExit::Fatal(fatal),
         };
         let reason = match exit {
@@ -622,7 +643,7 @@ async fn run_gateway(port: u16, stop: signals::Stop) -> Result<()> {
     }
     #[cfg(not(feature = "postgres"))]
     {
-        let _ = (port, stop);
+        let _ = (port, stop, desktop_stop);
         bail!("--role gateway requires a build with --features postgres")
     }
 }

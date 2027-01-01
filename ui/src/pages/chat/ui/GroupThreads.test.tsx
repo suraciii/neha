@@ -775,6 +775,37 @@ describe("Group Thread directory", () => {
     expect(rowIds(empty)).toEqual(["only"]);
   });
 
+  it("shows repeated and stale interruption previews with the bubble copy", () => {
+    const view = directory({
+      threads: [
+        summary("repeated", "Root", "u2", "idle", {
+          latest: {
+            at: "2026-01-01T09:58:00.000Z",
+            preview:
+              "I could not continue after the interruption: the service restarted several times in a row.",
+          },
+        }),
+        summary("stale", "Root", "u2", "idle", {
+          latest: {
+            at: "2026-01-01T09:49:00.000Z",
+            preview:
+              "I could not continue after the interruption: the service was offline for a while.",
+          },
+        }),
+      ],
+    });
+    const repeated = rowButtons(view).find((row) => row.dataset.threadId === "repeated")!;
+    const stale = rowButtons(view).find((row) => row.dataset.threadId === "stale")!;
+    expect(repeated.querySelector("[data-thread-preview]")?.textContent).toBe(
+      t("chat.failure.interrupted.repeated"),
+    );
+    expect(stale.querySelector("[data-thread-preview]")?.textContent).toBe(
+      t("chat.failure.interrupted.stale"),
+    );
+    expect(repeated.getAttribute("aria-label")).toContain(t("chat.failure.interrupted.repeated"));
+    expect(stale.getAttribute("aria-label")).toContain(t("chat.failure.interrupted.stale"));
+  });
+
   it("counts working by running work only and waiting only by my own requests", () => {
     const view = directory({
       threads: [

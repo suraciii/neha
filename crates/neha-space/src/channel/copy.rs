@@ -590,6 +590,22 @@ pub(crate) const RESTART_STORM_PAUSE_REASON: &str = "the service restarted sever
 /// The fixed reason a stale-outage pause records in the Run error.
 pub(crate) const RESTART_STALE_PAUSE_REASON: &str = "the service was offline for a while";
 
+/// The fixed prefix a Run error gets when the Space stopped before it finished.
+pub(crate) const RESTART_STOPPED_PREFIX: &str = "the Space stopped before the run finished: ";
+
+/// The full Run error a repeated-restart storm pause records.
+pub(crate) const RESTART_STORM_PAUSE_FAILURE: &str =
+    "the Space stopped before the run finished: the service restarted several times in a row";
+
+/// The full Run error a stale-outage pause records.
+pub(crate) const RESTART_STALE_PAUSE_FAILURE: &str =
+    "the Space stopped before the run finished: the service was offline for a while";
+
+/// Builds the fixed Run error for a stopped-before-finish interruption.
+pub(crate) fn stopped_before_finish_error(reason: &str) -> String {
+    format!("{RESTART_STOPPED_PREFIX}{reason}")
+}
+
 /// Renders a finished-Run failure as a natural sentence in the channel's
 /// locale. Known failure classes map to fixed localized copy; an unknown class
 /// falls back to the truncated raw error text.
@@ -663,12 +679,12 @@ pub(crate) fn localized_run_failure(
 
 fn interrupted_run_failure(raw_error: &str) -> (&'static str, &'static str) {
     let error = raw_error.trim_end();
-    if error.ends_with(RESTART_STORM_PAUSE_REASON) {
+    if error == RESTART_STORM_PAUSE_FAILURE {
         (
             "服务短时间内多次重启，已暂停自动继续。回复「继续」让我检查状态后接着处理。",
             "The service restarted several times in a row, so I paused automatic recovery. Reply \"continue\" for me to check the state and pick up.",
         )
-    } else if error.ends_with(RESTART_STALE_PAUSE_REASON) {
+    } else if error == RESTART_STALE_PAUSE_FAILURE {
         (
             "服务离线较久后恢复，已暂停自动继续。回复「继续」让我检查状态后接着处理。",
             "The service was offline for a while, so I paused automatic recovery. Reply \"continue\" for me to check the state and pick up.",
@@ -1391,6 +1407,14 @@ mod tests {
         let stale =
             "the Space stopped before the run finished: the service was offline for a while";
         let generic = "the Space stopped before the run finished: step 1's shell action never returned and cannot be verified";
+        assert_eq!(
+            RESTART_STORM_PAUSE_FAILURE,
+            format!("{RESTART_STOPPED_PREFIX}{RESTART_STORM_PAUSE_REASON}")
+        );
+        assert_eq!(
+            RESTART_STALE_PAUSE_FAILURE,
+            format!("{RESTART_STOPPED_PREFIX}{RESTART_STALE_PAUSE_REASON}")
+        );
 
         assert_eq!(
             localized_run_failure(ChannelLocale::Zh, Some("interrupted"), repeated),
@@ -1428,6 +1452,26 @@ mod tests {
             ),
             "Run failed: The service restarted before the last action could be confirmed, so I paused here. Reply \"continue\" for me to check the state and pick up."
         );
+        let generic_zh = "运行失败：服务刚刚重启，上一步操作的结果无法确认，已暂停。回复「继续」让我检查状态后接着处理。";
+        let generic_en = "Run failed: The service restarted before the last action could be confirmed, so I paused here. Reply \"continue\" for me to check the state and pick up.";
+        for raw in [
+            RESTART_STORM_PAUSE_REASON,
+            RESTART_STALE_PAUSE_REASON,
+            "Earlier the Space stopped before the run finished: the service restarted several times in a row",
+            "I could not continue after the interruption: the service restarted several times in a row.",
+            "I could not continue after the interruption: the service was offline for a while.",
+        ] {
+            assert_eq!(
+                localized_run_failure(ChannelLocale::Zh, Some("interrupted"), raw),
+                generic_zh,
+                "{raw}"
+            );
+            assert_eq!(
+                localized_run_failure(ChannelLocale::En, Some("interrupted"), raw),
+                generic_en,
+                "{raw}"
+            );
+        }
         for locale in [ChannelLocale::Zh, ChannelLocale::En] {
             for raw in [repeated, stale] {
                 assert!(!localized_run_failure(locale, Some("interrupted"), raw).contains('!'));

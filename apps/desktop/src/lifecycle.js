@@ -179,11 +179,16 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
     );
   }
 
+  /** The cleanup in flight, so a later caller can adjust its stop patience. */
+  /** @type {{ task: Promise<void> | null, timeoutMs: number, timeoutState: { timeoutMs: number } } | null} */
+  let activeCleanup = null;
+
   /** A new local service makes every older cleanup completion stale. */
   function invalidateCleanup() {
     ctx.cleanupGeneration += 1;
     ctx.cleanupTask = null;
     ctx.cleanupDone = false;
+    activeCleanup = null;
   }
 
   function markLocalServiceStarted() {
@@ -192,8 +197,20 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
 
   function cleanup(stopTimeoutMs = ctx.SPACE_STOP_TIMEOUT_MS) {
     if (ctx.cleanupDone) return Promise.resolve();
-    if (ctx.cleanupTask !== null) return ctx.cleanupTask;
+    if (ctx.cleanupTask !== null) {
+      if (activeCleanup && activeCleanup.task === ctx.cleanupTask) {
+        if (activeCleanup.timeoutMs !== stopTimeoutMs) {
+          activeCleanup.timeoutMs = stopTimeoutMs;
+          activeCleanup.timeoutState.timeoutMs = stopTimeoutMs;
+          // The shared cleanup may be before or inside its Space stop; adjust
+          // the in-flight stop now so the new deadline applies to it.
+          void Promise.resolve(ctx.stopSpace?.(stopTimeoutMs)).catch(() => {});
+        }
+      }
+      return ctx.cleanupTask;
+    }
     const generation = ++ctx.cleanupGeneration;
+    const timeoutState = { timeoutMs: stopTimeoutMs };
     const running = (async () => {
       // Stop an in-flight office runtime or document engine install (it
       // removes its staging directory) and wait for both alongside the driver
@@ -211,12 +228,12 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
       // A restart between its stop and start would otherwise spawn after this
       // cleanup already looked at an empty shell.
       await ctx.waitForLocalSpaceTransitions?.();
-      await ctx.stopSpace(stopTimeoutMs);
+      await ctx.stopSpace(timeoutState.timeoutMs);
       await ctx.stopAllDirectBridges?.();
       // A transition that raced the first stop may have started something; make
       // one more pass so quit and update never leave a child behind.
       await ctx.waitForLocalSpaceTransitions?.();
-      await ctx.stopSpace(stopTimeoutMs);
+      await ctx.stopSpace(timeoutState.timeoutMs);
       await ctx.stopAllDirectBridges?.();
       // Files opened from Spaces are temporary copies; quit removes them.
       ctx.clearOpenedFiles?.();
@@ -233,8 +250,10 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
       })
       .finally(() => {
         if (ctx.cleanupTask === task) ctx.cleanupTask = null;
+        if (activeCleanup?.task === task) activeCleanup = null;
       });
     ctx.cleanupTask = task;
+    activeCleanup = { task, timeoutMs: stopTimeoutMs, timeoutState };
     return task;
   }
 

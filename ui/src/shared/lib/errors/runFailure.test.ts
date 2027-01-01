@@ -375,6 +375,10 @@ describe("interrupted failure", () => {
     const repeated =
       "the Space stopped before the run finished: the service restarted several times in a row";
     const stale = "the Space stopped before the run finished: the service was offline for a while";
+    const repeatedBubble =
+      "I could not continue after the interruption: the service restarted several times in a row.";
+    const staleBubble =
+      "I could not continue after the interruption: the service was offline for a while.";
     expect(localizedFailureCopy(repeated, "interrupted", "zh-CN")).toEqual({
       key: "chat.failure.interrupted.repeated",
     });
@@ -383,6 +387,12 @@ describe("interrupted failure", () => {
     });
     expect(localizedFailureCopy(`  ${repeated}  `, undefined, "en-US")).toEqual({
       key: "chat.failure.interrupted.repeated",
+    });
+    expect(localizedFailureCopy(repeatedBubble, undefined, "zh-CN")).toEqual({
+      key: "chat.failure.interrupted.repeated",
+    });
+    expect(localizedFailureCopy(staleBubble, undefined, "en-US")).toEqual({
+      key: "chat.failure.interrupted.stale",
     });
     // Only the copy narrows: the stable code and transient class stay unchanged.
     expect(failureCodeOf("interrupted", repeated)).toBe("interrupted");
@@ -411,6 +421,16 @@ describe("interrupted failure", () => {
         "zh-CN",
       ),
     ).toBeNull();
+    for (const text of [
+      "I could not continue after the interruption: the service restarted several times in a row",
+      "I could not continue after the interruption: the service restarted several times in a row. And more.",
+      "I could not continue after the interruption: the service was offline for a while",
+      "Earlier I could not continue after the interruption: the service restarted several times in a row.",
+    ]) {
+      expect(localizedFailureCopy(text, "interrupted", "zh-CN"), text).toEqual({
+        key: "chat.failure.interrupted",
+      });
+    }
   });
 });
 

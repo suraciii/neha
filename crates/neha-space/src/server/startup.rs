@@ -32,7 +32,9 @@ use subtle::ConstantTimeEq as _;
 use tokio::sync::OwnedSemaphorePermit;
 
 use crate::catalog::{CatalogCache, CatalogStore};
-use crate::channel::copy::{RESTART_STALE_PAUSE_REASON, RESTART_STORM_PAUSE_REASON};
+use crate::channel::copy::{
+    RESTART_STALE_PAUSE_REASON, RESTART_STORM_PAUSE_REASON, stopped_before_finish_error,
+};
 use crate::commands;
 use crate::commands::plane::CommandPlane;
 use crate::computer::HostedBackend;
@@ -3507,9 +3509,6 @@ async fn classify_restart_closure(
     if tier2_count >= 1 {
         return Ok(RestartClosureDecision::KeepExistingPath);
     }
-    if restart_storm_blocked {
-        return Ok(RestartClosureDecision::Pause(RESTART_STORM_PAUSE_REASON));
-    }
     if neha_record::state::taint::run_external_tainted_reader(&store.reader(), state, run.id).await
     {
         return Ok(RestartClosureDecision::KeepExistingPath);
@@ -3540,6 +3539,15 @@ async fn classify_restart_closure(
     let Some(last_activity) = run_last_activity(state, run) else {
         return Ok(RestartClosureDecision::KeepExistingPath);
     };
+    if shared_container_moved_on(&store.reader(), state, run, last_activity).await? {
+        return Ok(RestartClosureDecision::KeepExistingPath);
+    }
+    // Only a closure that would otherwise continue at Tier 2 can pause for a
+    // storm or stale outage; a storm is the more actionable fact when both
+    // apply.
+    if restart_storm_blocked {
+        return Ok(RestartClosureDecision::Pause(RESTART_STORM_PAUSE_REASON));
+    }
     let elapsed_us = now
         .as_microseconds()
         .saturating_sub(last_activity.as_microseconds());
@@ -3552,9 +3560,6 @@ async fn classify_restart_closure(
     };
     if elapsed_us > window_minutes * 60 * 1_000_000 {
         return Ok(RestartClosureDecision::Pause(RESTART_STALE_PAUSE_REASON));
-    }
-    if shared_container_moved_on(&store.reader(), state, run, last_activity).await? {
-        return Ok(RestartClosureDecision::KeepExistingPath);
     }
     Ok(RestartClosureDecision::Tier(RestartTier::Tier2))
 }
@@ -3892,7 +3897,7 @@ async fn fail_interrupted(
 ) -> Result<(), StoreError> {
     let message = run.subagent.is_none().then(Id::new);
     let text = format!("I could not continue after the interruption: {reason}.");
-    let error = format!("the Space stopped before the run finished: {reason}");
+    let error = stopped_before_finish_error(reason);
     let usage = known_usage(state, run.id);
     let automation = state.read().ok().and_then(|state| state.automation_of(run));
     // A new end records its external level explicitly; a cold or missing
@@ -5272,6 +5277,30 @@ mod restart_recovery_tests {
             run
         }
 
+        async fn seed_unfinished_shell(
+            &self,
+            chat: Id,
+            root: Id,
+            origin: RunOrigin,
+            external_taint: Option<bool>,
+            at: Timestamp,
+        ) -> (Id, Id) {
+            let run = self.seed_run(chat, root, origin, external_taint, at).await;
+            let action = Id::new();
+            self.seed_step(
+                run,
+                1,
+                at,
+                vec![("call-0", neha::tool::SHELL)],
+                vec![ActionSeed {
+                    action,
+                    ..ActionSeed::unfinished(neha::tool::SHELL)
+                }],
+            )
+            .await;
+            (run, action)
+        }
+
         async fn seed_subagent_run(&self, parent: Id, subagent: Id, at: Timestamp) -> Id {
             let run = Id::new();
             append(
@@ -6319,13 +6348,15 @@ mod restart_recovery_tests {
         fixture.recover().await;
         let stale_view = fixture.run(stale_run).await;
         assert_eq!(stale_view.status, RunStatus::Failed);
-        assert!(
-            stale_view
-                .error
-                .as_deref()
-                .is_some_and(|error| error.ends_with(RESTART_STALE_PAUSE_REASON)),
+        assert_eq!(
+            stale_view.error.as_deref(),
+            Some("the Space stopped before the run finished: the service was offline for a while")
+        );
+        assert_eq!(
+            stale_view.error_code.as_deref(),
+            Some("interrupted"),
             "{:?}",
-            stale_view.error
+            stale_view.error_code
         );
         assert_eq!(fixture.action(stale_run, stale_action).await.error, None);
 
@@ -6475,13 +6506,17 @@ mod restart_recovery_tests {
         fixture.recover().await;
         let storm_view = fixture.run(run3).await;
         assert_eq!(storm_view.status, RunStatus::Failed);
-        assert!(
-            storm_view
-                .error
-                .as_deref()
-                .is_some_and(|error| error.ends_with(RESTART_STORM_PAUSE_REASON)),
+        assert_eq!(
+            storm_view.error.as_deref(),
+            Some(
+                "the Space stopped before the run finished: the service restarted several times in a row"
+            )
+        );
+        assert_eq!(
+            storm_view.error_code.as_deref(),
+            Some("interrupted"),
             "{:?}",
-            storm_view.error
+            storm_view.error_code
         );
         assert_eq!(fixture.action(run3, action3).await.error, None);
         assert_eq!(fixture.run(run4).await.status, RunStatus::Running);
@@ -6500,6 +6535,98 @@ mod restart_recovery_tests {
             0,
             "boots older than ten minutes no longer count"
         );
+    }
+
+    #[tokio::test]
+    async fn storm_fuse_does_not_mask_taint_or_bot_handoff_sources() {
+        let (fixture, group) = Fixture::new("hosted", true).await;
+        let (group, _) = group.expect("a shared group");
+        let mut at = fixture.now;
+        for _ in 0..2 {
+            let (chat, root) = fixture.new_root(at).await;
+            let (run, action) = fixture
+                .seed_unfinished_shell(chat, root, RunOrigin::User, None, at)
+                .await;
+            fixture.recover().await;
+            assert_eq!(fixture.run(run).await.status, RunStatus::Running);
+            assert_eq!(
+                fixture.action(run, action).await.error.as_deref(),
+                Some(RESTART_UNKNOWN_TIER2_MARKER)
+            );
+            fixture.clock.advance(Duration::from_secs(1));
+            at = fixture.clock.now();
+        }
+
+        // Third boot: the storm fuse is active, but taint and a Bot-authored
+        // handoff source still fail through their own Tier 3 guards.
+        let (taint_chat, taint_root) = fixture.new_root(at).await;
+        let (taint_run, taint_action) = fixture
+            .seed_unfinished_shell(taint_chat, taint_root, RunOrigin::User, Some(true), at)
+            .await;
+        let handoff_message = Id::new();
+        append(
+            &fixture.space,
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "message": handoff_message,
+                        "chat": group,
+                        "text": "please take over",
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            at,
+        )
+        .await;
+        let (handoff_run, handoff_action) = fixture
+            .seed_unfinished_shell(group, handoff_message, RunOrigin::User, None, at)
+            .await;
+        fixture.recover().await;
+
+        for (name, run, action) in [
+            ("tainted", taint_run, taint_action),
+            ("handoff", handoff_run, handoff_action),
+        ] {
+            let view = fixture.run(run).await;
+            assert_eq!(view.status, RunStatus::Failed, "{name}");
+            let error = view.error.unwrap_or_default();
+            assert!(
+                !error.contains(RESTART_STORM_PAUSE_REASON),
+                "{name}: {error}"
+            );
+            assert!(
+                !error.contains(RESTART_STALE_PAUSE_REASON),
+                "{name}: {error}"
+            );
+            assert!(error.contains("never returned"), "{name}: {error}");
+            assert_eq!(fixture.action(run, action).await.error, None, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_outage_does_not_mask_the_shared_group_guard() {
+        let (fixture, group) = Fixture::new("hosted", true).await;
+        let (group, root) = group.expect("a shared group");
+        let stale_at = offset(fixture.now, -20 * 60);
+        let (run, action) = fixture
+            .seed_unfinished_shell(group, root, RunOrigin::User, None, stale_at)
+            .await;
+        let newer_run = fixture
+            .seed_finished_run(group, root, "succeeded", offset(stale_at, 30))
+            .await;
+
+        fixture.recover().await;
+        assert_eq!(fixture.run(newer_run).await.status, RunStatus::Succeeded);
+        let view = fixture.run(run).await;
+        assert_eq!(view.status, RunStatus::Failed);
+        let error = view.error.unwrap_or_default();
+        assert!(!error.contains(RESTART_STALE_PAUSE_REASON), "{error}");
+        assert!(!error.contains(RESTART_STORM_PAUSE_REASON), "{error}");
+        assert!(error.contains("never returned"), "{error}");
+        assert_eq!(fixture.action(run, action).await.error, None);
     }
 
     #[tokio::test]

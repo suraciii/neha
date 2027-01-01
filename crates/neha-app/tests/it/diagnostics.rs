@@ -352,6 +352,68 @@ fn serve_emits_json_start_and_stop_events_after_sigterm() {
     );
 }
 
+#[test]
+fn serve_stops_cleanly_when_the_desktop_closes_stdin() {
+    let home = tempfile::tempdir().expect("home");
+    let mut child = Command::new(BIN)
+        .args(["serve", "--port", "0"])
+        .env("NEHA_HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join("xdg"))
+        .env("NEHA_CREDENTIAL", home.path().join("credential.json"))
+        .env("NEHA_DESKTOP_STOP_ON_EOF", "1")
+        .env("NEHA_LOG", "debug")
+        .env_remove("NEHA_LOG_FORMAT")
+        .env_remove("NEHA_ENV")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("neha serve starts");
+    let stdout = line_reader(child.stdout.take().expect("serve stdout"));
+    let stderr = line_reader(child.stderr.take().expect("serve stderr"));
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "stdout stopped before the setup line");
+        match stdout.recv_timeout(remaining) {
+            Ok(line) if line.starts_with("Setup: ") => break,
+            Ok(_) => {}
+            Err(error) => panic!("stdout ended before the setup line: {error}"),
+        }
+    }
+
+    // Closing the shell's stop pipe asks the Space to drain and exit cleanly.
+    drop(child.stdin.take());
+    let deadline = Instant::now() + WAIT;
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait works") {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "serve did not stop after its desktop stdin closed"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(
+        status.success(),
+        "a Desktop stdin EOF stop exits cleanly: {status}"
+    );
+
+    let mut lines = Vec::new();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "stderr did not close after the stop");
+        match stderr.recv_timeout(remaining) {
+            Ok(line) => lines.push(line),
+            Err(RecvTimeoutError::Disconnected | RecvTimeoutError::Timeout) => break,
+        }
+    }
+    let events = parse(&lines);
+    assert_eq!(event(&events, "space.stop")["reason"], "desktop");
+}
+
 #[cfg(unix)]
 #[test]
 fn off_silences_every_diagnostic() {

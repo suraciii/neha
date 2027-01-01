@@ -578,13 +578,22 @@ function legacyFailureCode(failure: string): RunFailureCode | null {
   return null;
 }
 
+const INTERRUPTED_RUN_ERROR_PREFIX = "the Space stopped before the run finished: ";
+const INTERRUPTED_BUBBLE_PREFIX = "I could not continue after the interruption: ";
+const INTERRUPTED_REPEATED_REASON = "the service restarted several times in a row";
+const INTERRUPTED_STALE_REASON = "the service was offline for a while";
+
 function interruptedRecovery(text: string): boolean {
-  const continued = "I could not continue after the interruption: ";
-  if (text.startsWith(continued) && text.slice(continued.length).trim().length > 0) {
+  if (
+    text.startsWith(INTERRUPTED_BUBBLE_PREFIX) &&
+    text.slice(INTERRUPTED_BUBBLE_PREFIX.length).trim().length > 0
+  ) {
     return true;
   }
-  const stopped = "the Space stopped before the run finished: ";
-  if (text.startsWith(stopped) && text.slice(stopped.length).trim().length > 0) {
+  if (
+    text.startsWith(INTERRUPTED_RUN_ERROR_PREFIX) &&
+    text.slice(INTERRUPTED_RUN_ERROR_PREFIX.length).trim().length > 0
+  ) {
     return true;
   }
   const unknown = "I stopped while an action was running. Its result is unknown: ";
@@ -601,18 +610,23 @@ function interruptedRecovery(text: string): boolean {
 }
 
 /** The fixed interruption sentence a repeated-restart storm pause records. */
-export const INTERRUPTED_REPEATED_FAILURE =
-  "the Space stopped before the run finished: the service restarted several times in a row";
+export const INTERRUPTED_REPEATED_FAILURE = `${INTERRUPTED_RUN_ERROR_PREFIX}${INTERRUPTED_REPEATED_REASON}`;
 
 /** The fixed interruption sentence a stale-outage pause records. */
-export const INTERRUPTED_STALE_FAILURE =
-  "the Space stopped before the run finished: the service was offline for a while";
+export const INTERRUPTED_STALE_FAILURE = `${INTERRUPTED_RUN_ERROR_PREFIX}${INTERRUPTED_STALE_REASON}`;
+
+const INTERRUPTED_REPEATED_BUBBLE = `${INTERRUPTED_BUBBLE_PREFIX}${INTERRUPTED_REPEATED_REASON}.`;
+const INTERRUPTED_STALE_BUBBLE = `${INTERRUPTED_BUBBLE_PREFIX}${INTERRUPTED_STALE_REASON}.`;
 
 function interruptedFailureKey(failure: string | null | undefined): MessageKey {
   if (typeof failure !== "string") return "chat.failure.interrupted";
   const sentence = failureSentence(failure.trim());
-  if (sentence === INTERRUPTED_REPEATED_FAILURE) return "chat.failure.interrupted.repeated";
-  if (sentence === INTERRUPTED_STALE_FAILURE) return "chat.failure.interrupted.stale";
+  if (sentence === INTERRUPTED_REPEATED_FAILURE || sentence === INTERRUPTED_REPEATED_BUBBLE) {
+    return "chat.failure.interrupted.repeated";
+  }
+  if (sentence === INTERRUPTED_STALE_FAILURE || sentence === INTERRUPTED_STALE_BUBBLE) {
+    return "chat.failure.interrupted.stale";
+  }
   return "chat.failure.interrupted";
 }
 

@@ -334,7 +334,11 @@ export interface ShellContext {
 
   // --- Local Space child (local-space.js) ---------------------------------
   detectedMachineName: typeof import("./local-computer").detectedMachineName;
-  closeSpace: (child: SpaceChild | null | undefined, timeoutMs?: number) => Promise<void>;
+  closeSpace: (
+    child: SpaceChild | null | undefined,
+    timeoutMs?: number,
+    stop?: { arm?: (remainingMs: number) => void } | null,
+  ) => Promise<void>;
   computerEnv: () => NodeJS.ProcessEnv;
   discoverOrigin: (loopback: string) => Promise<string>;
   ensureLocalSession: (origin: unknown) => Promise<boolean>;
