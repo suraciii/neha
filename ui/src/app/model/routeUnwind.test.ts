@@ -2,7 +2,9 @@ import { waitFor } from "@solidjs/testing-library";
 import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyChatState } from "@/pages/chat";
+import type { Chat } from "@/shared/api";
 import { resolveHistoryOrigin } from "@/shared/lib/navigation";
+import { stubMatchMedia } from "@/test/browserEnv";
 import { createRoute, type RouteChat } from "./route";
 
 function stubChat(): RouteChat {
@@ -266,6 +268,97 @@ describe("route bounded back and history origin", () => {
       await vi.advanceTimersByTimeAsync(300);
       expect(route.settingsOpen()).toBe(true);
       expect(route.view()).toBe("all-tasks");
+    } finally {
+      back.mockRestore();
+      dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes the Bot overview, Bot panel, and Search through the bounded fallback at history index 0", async () => {
+    vi.useFakeTimers();
+    stubMatchMedia({ width: 390, theme: "light" });
+    const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+    const chat = stubChat();
+    const chatState = { ...emptyChatState(), activeChat: { id: "h1" } as Chat };
+    const { route, dispose } = createRoot((stop) => {
+      const route = createRoute({
+        chat: () => chat,
+        chatState,
+        boards: () => [],
+        hostedSpaceName: () => null,
+        shell: { account: { is_admin: true }, providers: [], models: [] },
+        allowPersonalProviders: () => true,
+        soloLocal: () => false,
+        ready: () => true,
+      });
+      route.start();
+      return { route, dispose: stop };
+    });
+    try {
+      flush();
+      history.replaceState(
+        {
+          chat: "h1",
+          view: "bot-overview",
+          settings: false,
+          search: false,
+          section: null,
+          bot: null,
+          board: null,
+        },
+        "",
+      );
+      flush(() => route.setView("bot-overview"));
+      route.closeBotOverview();
+      expect(back).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(299);
+      expect(route.view()).toBe("bot-overview");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(route.view()).toBe("chats");
+      expect(history.state).toMatchObject({ chat: "h1", view: "chats", bot: null });
+
+      chat.setPageBotId("b1");
+      history.replaceState(
+        {
+          chat: "h1",
+          view: "bots",
+          settings: false,
+          search: false,
+          section: null,
+          bot: "b1",
+          board: null,
+        },
+        "",
+      );
+      flush(() => route.setView("bots"));
+      route.closeBotPanel();
+      expect(back).toHaveBeenCalledTimes(2);
+      expect(chat.invalidateBotReads).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(route.view()).toBe("chats");
+      expect(chat.closeBotPage).toHaveBeenCalledTimes(1);
+      expect(history.state).toMatchObject({ chat: "h1", view: "chats", bot: null });
+
+      history.replaceState(
+        {
+          chat: "h1",
+          view: "chats",
+          settings: false,
+          search: true,
+          section: null,
+          bot: null,
+          board: null,
+        },
+        "",
+      );
+      flush(() => route.openSearch());
+      expect(route.searchOpen()).toBe(true);
+      route.closeSearch();
+      expect(back).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(route.searchOpen()).toBe(false);
+      expect(history.state).toMatchObject({ chat: "h1", view: "chats", search: false });
     } finally {
       back.mockRestore();
       dispose();

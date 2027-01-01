@@ -3,6 +3,7 @@ import {
   createEffect,
   createSignal,
   createTrackedEffect,
+  createUniqueId,
   For,
   onCleanup,
   Show,
@@ -16,28 +17,28 @@ import type {
   RunListItem,
   RunListResult,
 } from "@/shared/api";
-import { type MessageKey, t } from "@/shared/i18n";
-import { cleanWorkTitle, dateTimeLabel, timeOfDay } from "@/shared/lib/format";
+import { type Locale, locale, type MessageKey, t } from "@/shared/i18n";
+import { cleanWorkTitle, dateTimeLabel, effectiveTimeZone, timeOfDay } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/interaction";
 import { toolDisplayName } from "@/shared/lib/tools";
 import Button from "@/shared/ui/Button";
 import Row from "@/shared/ui/DetailRow";
 import EmptyState from "@/shared/ui/EmptyState";
-import Icon from "@/shared/ui/Icon";
+import Icon, { type IconName } from "@/shared/ui/Icon";
 import {
   type ActiveWorkFocus,
   conversationName,
   countsLabel,
   createActiveWorkController,
+  historyDuration,
+  historyTimeLabel,
   isAggregateAt,
-  resultIconOf,
   resultKindOf,
   resultLabelOf,
-  shortDuration,
 } from "../../model/activeWork";
 import ActiveCounts from "../active/ActiveCounts";
 import ActiveWorkSubpage from "../active/ActiveWorkSubpage";
-import BotUsageGroup from "../BotUsageGroup";
+import BotUsageGroup, { type BotUsageGroupKey, type BotUsageGroupState } from "../BotUsageGroup";
 import "./ActivityTab.css";
 
 interface ActivityTabProps {
@@ -64,10 +65,10 @@ interface ActivityTabProps {
   onDrillChange?: (drilled: boolean) => void;
 }
 
-// The Bot's Usage groups, in the contract's order. A group with no tokens keeps
-// its five counters behind one quiet summary rather than five empty rows.
+// The Bot's Usage groups, in the contract's order. Every group opens to its
+// five counters, including a group whose counters are all zero.
 const USAGE_GROUPS: {
-  key: "total" | "last_7_days" | "last_30_days";
+  key: BotUsageGroupKey;
   costKey: "total_cost_micro_usd" | "last_7_days_cost_micro_usd" | "last_30_days_cost_micro_usd";
   deploymentCostKey:
     | "total_deployment_cost_micro_usd"
@@ -95,6 +96,16 @@ const USAGE_GROUPS: {
   },
 ];
 
+const RECENT_PAGE_SIZE = 6;
+
+function emptyUsageState(): Record<BotUsageGroupKey, BotUsageGroupState> {
+  return {
+    total: { expanded: false, exact: false },
+    last_7_days: { expanded: false, exact: false },
+    last_30_days: { expanded: false, exact: false },
+  };
+}
+
 // How one plan entry stands, in the reader's language.
 function planStateOf(state: RunActivity["plan"][number]["state"]): string {
   if (state === "done") return t("chat.activity.plan.done");
@@ -110,13 +121,93 @@ function actionStateOf(status: RunActivity["actions"][number]["status"]): string
   return t("chat.activity.unknown");
 }
 
+// The Activity history row uses the shared minus/check marks and a plain x for
+// a failed Run; the shared resultIconOf keeps its alert mark for other surfaces.
+function historyResultIcon(kind: ReturnType<typeof resultKindOf>): IconName {
+  if (kind === "failed") return "x";
+  return kind === "completed" ? "check" : "minus";
+}
+
+function actionIconOf(status: RunActivity["actions"][number]["status"]): IconName {
+  if (status === "succeeded") return "check";
+  if (status === "failed") return "x";
+  return "dot";
+}
+
+function ActionStatusMark(props: { action: RunActivity["actions"][number]; pulse: boolean }) {
+  return (
+    <span
+      class={`bot-activity__mark bot-activity__mark--${props.action.status}`}
+      role="img"
+      aria-label={actionStateOf(props.action.status)}
+    >
+      <Show
+        when={props.action.status === "running"}
+        fallback={<Icon name={actionIconOf(props.action.status)} size="sm" />}
+      >
+        <span
+          class={`bot-activity__dot${props.pulse ? " bot-activity__dot--pulse" : ""}`}
+          aria-hidden="true"
+        />
+      </Show>
+    </span>
+  );
+}
+
+const usageDateFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function usageDateFormatter(
+  key: string,
+  tz: string,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  let formatter = usageDateFormatters.get(key);
+  if (formatter === undefined) {
+    try {
+      formatter = new Intl.DateTimeFormat("en-US", { ...options, timeZone: tz });
+    } catch {
+      formatter = new Intl.DateTimeFormat("en-US", options);
+    }
+    usageDateFormatters.set(key, formatter);
+  }
+  return formatter;
+}
+
+function usageDateLabel(value: string, language: Locale, tz: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  if (language === "zh-CN") {
+    const parts = usageDateFormatter(`${tz}|numeric`, tz, {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(date);
+    const field = (type: string): string => parts.find((part) => part.type === type)?.value ?? "";
+    return `${field("year")}-${field("month")}-${field("day")}`;
+  }
+  return usageDateFormatter(`${tz}|short`, tz, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  }).format(date);
+}
+
 export default function ActivityTab(props: ActivityTabProps) {
   const [recentState, setRecentState] = createSignal<"idle" | "loading" | "ready" | "failed">(
     "idle",
   );
   const [recentRuns, setRecentRuns] = createSignal<RunListItem[]>([]);
   const [recentCursor, setRecentCursor] = createSignal<string | null>(null);
+  const [visibleCount, setVisibleCount] = createSignal(RECENT_PAGE_SIZE);
   const [concurrency, setConcurrency] = createSignal<RunListResult["concurrency"] | null>(null);
+  const [usageState, setUsageState] = createSignal<Record<BotUsageGroupKey, BotUsageGroupState>>(
+    emptyUsageState(),
+  );
+  const [toolsOpen, setToolsOpen] = createSignal(false);
+  const [planOpen, setPlanOpen] = createSignal(false);
+  const toolsId = `bot-activity-tools-${createUniqueId()}`;
+  const planId = `bot-activity-plan-${createUniqueId()}`;
+  const rowRefs = new Map<string, HTMLButtonElement>();
   let recentGeneration = 0;
   const activeWork = createActiveWorkController({
     commands: props.commands,
@@ -162,7 +253,7 @@ export default function ActivityTab(props: ActivityTabProps) {
     return openShortcutLayer({ id: "active-work-subpage", close: drillBack });
   });
 
-  async function readRecentRuns(bot: string, before: string | null) {
+  async function readRecentRuns(bot: string, before: string | null): Promise<RunListItem[] | null> {
     const generation = ++recentGeneration;
     setRecentState("loading");
     try {
@@ -171,20 +262,33 @@ export default function ActivityTab(props: ActivityTabProps) {
         limit: 20,
         ...(before === null ? {} : { before_seq: before }),
       });
-      if (generation !== recentGeneration) return;
+      if (generation !== recentGeneration) return null;
+      let added: RunListItem[] = [];
+      let total = 0;
       setRecentRuns((previous) => {
         const kept = before === null ? [] : previous;
         const seen = new Set(kept.map((entry) => entry.run));
-        return [...kept, ...answer.runs.filter((entry) => !seen.has(entry.run))];
+        added = answer.runs.filter((entry) => !seen.has(entry.run));
+        total = kept.length + added.length;
+        return [...kept, ...added];
       });
+      if (before === null) {
+        setVisibleCount(RECENT_PAGE_SIZE);
+      } else if (added.length > 0) {
+        setVisibleCount(total);
+        const firstNew = added[0];
+        if (firstNew) focusAfterRender(() => rowRefs.get(firstNew.run));
+      }
       setRecentCursor(answer.next_cursor ?? null);
       setConcurrency(answer.concurrency ?? null);
       setRecentState("ready");
+      return added;
     } catch {
       if (generation === recentGeneration) {
         if (before === null) setConcurrency(null);
         setRecentState("failed");
       }
+      return null;
     }
   }
 
@@ -196,12 +300,28 @@ export default function ActivityTab(props: ActivityTabProps) {
       setRecentCursor(null);
       setConcurrency(null);
       setRecentState("idle");
+      setVisibleCount(RECENT_PAGE_SIZE);
+      setUsageState(emptyUsageState());
+      rowRefs.clear();
       if (active && bot !== "") void readRecentRuns(bot, null);
     },
   );
   onCleanup(() => {
     recentGeneration += 1;
   });
+
+  // A different Run in the followed Chat starts with both folds closed.
+  createEffect(
+    () => props.activity()?.run,
+    () => {
+      setToolsOpen(false);
+      setPlanOpen(false);
+    },
+  );
+
+  const visibleRuns = () => recentRuns().slice(0, visibleCount());
+  const showMore = () =>
+    recentState() === "ready" && (visibleCount() < recentRuns().length || recentCursor() !== null);
 
   function recentOrigin(run: RunListItem): string {
     if (run.origin === "automation" || run.origin === "board_task") {
@@ -215,14 +335,43 @@ export default function ActivityTab(props: ActivityTabProps) {
   function recentTitle(entry: RunListItem): string {
     return cleanWorkTitle(entry.title) || recentOrigin(entry);
   }
-  function recentMeta(entry: RunListItem): string {
-    return [
-      conversationName(entry),
-      entry.started_at ? timeOfDay(entry.started_at) : "",
-      shortDuration(entry.duration_ms),
-    ]
-      .filter((part) => part !== "")
-      .join(" · ");
+  function isPlainChat(entry: RunListItem): boolean {
+    return (
+      entry.origin === "user" &&
+      !props.groupIds.includes(entry.chat) &&
+      !(entry.conversation_name?.trim() ?? "")
+    );
+  }
+  // Hide the repeated "Chat" place when every visible row is an ordinary 1:1
+  // Chat; any Group, Board, or Automation row keeps the place on every row.
+  const showPlace = () => visibleRuns().some((entry) => !isPlainChat(entry));
+
+  function recentRecordLabel(entry: RunListItem, kind: ReturnType<typeof resultKindOf>): string {
+    const title = recentTitle(entry);
+    const status = resultLabelOf(kind);
+    const source = entry.conversation_name?.trim() || recentOrigin(entry);
+    const time = entry.started_at ? dateTimeLabel(entry.started_at) : "";
+    const duration = historyDuration(entry.duration_ms);
+    if (time !== "" && duration !== "") {
+      return t("bot.activity.openRecord", { title, status, source, time, duration });
+    }
+    return [title, status, source, time, duration].filter((part) => part !== "").join(" · ");
+  }
+
+  async function loadMoreRuns(): Promise<void> {
+    if (recentState() !== "ready") return;
+    const runs = recentRuns();
+    const shown = visibleCount();
+    if (shown < runs.length) {
+      const firstNew = runs[shown];
+      setVisibleCount(runs.length);
+      if (firstNew) focusAfterRender(() => rowRefs.get(firstNew.run));
+      return;
+    }
+    const cursor = recentCursor();
+    const bot = props.botId();
+    if (cursor === null || bot === "") return;
+    await readRecentRuns(bot, cursor);
   }
 
   function retryRecentRuns() {
@@ -240,13 +389,26 @@ export default function ActivityTab(props: ActivityTabProps) {
   // The plan the Run holds, and how far it has come.
   const plan = () => props.activity()?.plan ?? [];
   const done = () => plan().filter((entry) => entry.state === "done").length;
-  // The tools the Run used, each named once, in the order it used them.
-  const tools = () => {
-    const names: string[] = [];
-    for (const action of props.activity()?.actions ?? []) {
-      if (!names.includes(action.tool)) names.push(action.tool);
-    }
-    return names;
+  const actions = () => props.activity()?.actions ?? [];
+  const lastAction = () => {
+    const list = actions();
+    return list.length > 0 ? (list[list.length - 1] ?? null) : null;
+  };
+  const lastToolName = () => {
+    const last = lastAction();
+    return last ? toolDisplayName(last.tool, last.server != null) : "";
+  };
+  const callsText = () => {
+    const count = actions().length;
+    return t(count === 1 ? "runDetails.calls.one" : "runDetails.calls", { count });
+  };
+  const toolsLabel = () => {
+    const last = lastAction();
+    return t("bot.activity.toolsLabel", {
+      calls: callsText(),
+      tool: lastToolName(),
+      status: last ? actionStateOf(last.status) : "",
+    });
   };
   // Why the Run failed: its own reason, else the last action that failed.
   const failure = () => {
@@ -255,14 +417,34 @@ export default function ActivityTab(props: ActivityTabProps) {
     const failed = (activity?.actions ?? []).filter((action) => action.status === "failed");
     return failed.length > 0 ? (failed[failed.length - 1]?.error ?? null) : null;
   };
+  const allEmpty = () =>
+    props.status() === "idle" &&
+    plan().length === 0 &&
+    actions().length === 0 &&
+    failure() === null &&
+    !showEntry() &&
+    (concurrency()?.active_main ?? 0) === 0 &&
+    (concurrency()?.queued_main ?? 0) === 0 &&
+    recentState() === "ready" &&
+    recentRuns().length === 0 &&
+    !props.usage().since;
+
+  const anyUsageExpanded = () => Object.values(usageState()).some((entry) => entry.expanded);
+  function usageSinceText(since: string): string {
+    const dateText = usageDateLabel(since, locale(), effectiveTimeZone());
+    const base = t("bot.activity.usage.since", { time: dateText });
+    if (!anyUsageExpanded()) return base;
+    const time = timeOfDay(since);
+    return locale() === "zh-CN" ? `${base} ${time}` : `${base}, ${time}`;
+  }
 
   return (
     <>
       <div class="bot-activity" hidden={drill()}>
         <section class="bot-section" aria-label={t("bot.activity.section.run")}>
           <h2 class="bot-section__title">{t("bot.activity.section.run")}</h2>
-          <div class="detail-list">
-            <Row label={t("bot.activity.status")}>
+          <div class="detail-list bot-activity__current">
+            <Row class="bot-activity__fact" label={t("bot.activity.status")}>
               <span class={`bot-status bot-status--${props.status()}`}>{runStatus()}</span>
             </Row>
             <Show when={showEntry()}>
@@ -285,7 +467,7 @@ export default function ActivityTab(props: ActivityTabProps) {
             <Show when={!showEntry() && concurrency()}>
               {(current) => (
                 <Show when={current().active_main > 0 || current().queued_main > 0}>
-                  <Row label={t("bot.activity.concurrency")}>
+                  <Row class="bot-activity__fact" label={t("bot.activity.concurrency")}>
                     <span class="bot-activity__concurrency">
                       {current().queued_main > 0
                         ? t("bot.activity.concurrency.queued", {
@@ -302,7 +484,7 @@ export default function ActivityTab(props: ActivityTabProps) {
                 </Show>
               )}
             </Show>
-            <Row label={t("bot.activity.computer")}>
+            <Row class="bot-activity__fact" label={t("bot.activity.computer")}>
               <span>
                 {props.computer()?.space
                   ? t("computer.space")
@@ -310,72 +492,104 @@ export default function ActivityTab(props: ActivityTabProps) {
               </span>
             </Row>
             <Show when={plan().length > 0}>
-              <Row label={t("bot.activity.plan")}>
-                <span>{t("chat.activity.progress", { done: done(), total: plan().length })}</span>
-              </Row>
+              <button
+                type="button"
+                class="bot-activity__plan"
+                aria-expanded={planOpen() ? "true" : "false"}
+                aria-controls={planOpen() ? planId : undefined}
+                onClick={() => setPlanOpen(!planOpen())}
+              >
+                <span class="bot-activity__row-label">{t("bot.activity.plan")}</span>
+                <span class="bot-activity__row-value">
+                  <span>{t("chat.activity.progress", { done: done(), total: plan().length })}</span>
+                  <Icon
+                    name={planOpen() ? "chevron-up" : "chevron-down"}
+                    size="sm"
+                    class="bot-activity__chev"
+                  />
+                </span>
+              </button>
+              <Show when={planOpen()}>
+                <ol class="bot-plan" id={planId}>
+                  <For each={plan()}>
+                    {(entry) => (
+                      <li class={`bot-plan__entry bot-plan__entry--${entry.state}`}>
+                        <span class="bot-plan__mark" aria-hidden="true">
+                          <Show when={entry.state === "done"}>
+                            <Icon name="check" size="sm" />
+                          </Show>
+                        </span>
+                        <span class="bot-plan__title">{entry.title}</span>
+                        <span class="bot-plan__state">{planStateOf(entry.state)}</span>
+                      </li>
+                    )}
+                  </For>
+                </ol>
+              </Show>
             </Show>
             <Show when={failure()}>
               {(reason) => (
-                <Row label={t("bot.activity.failure")}>
+                <Row class="bot-activity__fact" label={t("bot.activity.failure")}>
                   <span class="bot-status bot-status--failed">{reason()}</span>
                 </Row>
               )}
             </Show>
+            <Show when={actions().length > 0}>
+              <button
+                type="button"
+                class="bot-activity__tools"
+                aria-expanded={toolsOpen() ? "true" : "false"}
+                aria-controls={toolsOpen() ? toolsId : undefined}
+                aria-label={toolsLabel()}
+                onClick={() => setToolsOpen(!toolsOpen())}
+              >
+                <span class="bot-activity__row-label">{t("bot.activity.tools")}</span>
+                <span class="bot-activity__row-value">
+                  <Show
+                    when={toolsOpen()}
+                    fallback={
+                      <>
+                        <Show when={lastAction()}>
+                          {(action) => <ActionStatusMark action={action()} pulse={!showEntry()} />}
+                        </Show>
+                        <span class="bot-activity__tool-name">{lastToolName()}</span>
+                      </>
+                    }
+                  >
+                    <span>{callsText()}</span>
+                  </Show>
+                  <Icon
+                    name={toolsOpen() ? "chevron-up" : "chevron-down"}
+                    size="sm"
+                    class="bot-activity__chev"
+                  />
+                </span>
+              </button>
+              <Show when={toolsOpen()}>
+                <div class="bot-activity__steps" id={toolsId}>
+                  <For each={actions()}>
+                    {(action) => (
+                      <div class="bot-activity__step">
+                        <ActionStatusMark action={action} pulse={!showEntry()} />
+                        <span class="bot-activity__step-name">
+                          {toolDisplayName(action.tool, action.server != null)}
+                        </span>
+                        <span class="bot-activity__step-index">
+                          {t("chat.activity.step", { count: action.step })}
+                        </span>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </Show>
           </div>
         </section>
-
-        <Show when={plan().length > 0}>
-          <section class="bot-section" aria-label={t("bot.activity.plan")}>
-            <h2 class="bot-section__title">{t("bot.activity.plan")}</h2>
-            <ol class="bot-plan">
-              <For each={plan()}>
-                {(entry) => (
-                  <li class={`bot-plan__entry bot-plan__entry--${entry.state}`}>
-                    <span class="bot-plan__mark" aria-hidden="true">
-                      <Show when={entry.state === "done"}>
-                        <Icon name="check" size="sm" />
-                      </Show>
-                    </span>
-                    <span class="bot-plan__title">{entry.title}</span>
-                    <span class="bot-plan__state">{planStateOf(entry.state)}</span>
-                  </li>
-                )}
-              </For>
-            </ol>
-          </section>
-        </Show>
-
-        <Show when={tools().length > 0}>
-          <section class="bot-section" aria-label={t("bot.activity.tools")}>
-            <h2 class="bot-section__title">{t("bot.activity.tools")}</h2>
-            <div class="detail-list">
-              <For each={props.activity()?.actions ?? []}>
-                {(action) => (
-                  <Row
-                    label={toolDisplayName(action.tool, action.server != null)}
-                    note={t("chat.activity.step", { count: action.step })}
-                  >
-                    <span>{actionStateOf(action.status)}</span>
-                  </Row>
-                )}
-              </For>
-            </div>
-          </section>
-        </Show>
-
-        <Show when={props.status() === "idle" && plan().length === 0}>
-          <EmptyState
-            size="sm"
-            align="start"
-            class="bot-panel__empty"
-            title={t("bot.activity.empty.text")}
-          />
-        </Show>
 
         <Show when={props.active}>
           <section class="bot-section bot-recent-runs" aria-labelledby="bot-recent-runs-title">
             <h2 class="bot-section__title" id="bot-recent-runs-title">
-              {t("runDetails.recentRuns")}
+              {t("bot.activity.section.recent")}
             </h2>
             <Show when={recentState() === "loading"}>
               <p class="rows__empty" role="status">
@@ -385,25 +599,35 @@ export default function ActivityTab(props: ActivityTabProps) {
             <Show when={recentState() === "failed"}>
               <div class="bot-recent-runs__error" role="alert">
                 <span>{t("runDetails.recentRunsFailed")}</span>
-                <Button class="bot-recent-runs__retry" onClick={retryRecentRuns}>
+                <Button variant="ghost" class="bot-recent-runs__retry" onClick={retryRecentRuns}>
                   {t("runDetails.retry")}
                 </Button>
               </div>
             </Show>
             <Show when={recentState() === "ready" && recentRuns().length === 0}>
-              <p class="rows__empty">{t("runDetails.recentRunsEmpty")}</p>
+              <EmptyState
+                size="sm"
+                align="start"
+                class="bot-panel__empty"
+                title={t("runDetails.recentRunsEmpty")}
+                description={allEmpty() ? t("bot.activity.empty.text") : undefined}
+              />
             </Show>
             <Show when={recentRuns().length > 0}>
               <div class="rows">
-                <For each={recentRuns()}>
+                <For each={visibleRuns()}>
                   {(entry) => {
                     const kind = () => resultKindOf(entry);
-                    const duration = () => shortDuration(entry.duration_ms);
+                    const duration = () => historyDuration(entry.duration_ms);
+                    const when = () => historyTimeLabel(entry.started_at);
                     return (
                       <button
+                        ref={(element) => {
+                          rowRefs.set(entry.run, element);
+                        }}
                         class={`bot-recent-runs__row bot-recent-runs__row--${kind()}`}
                         type="button"
-                        aria-label={`${recentTitle(entry)} · ${recentMeta(entry)} · ${resultLabelOf(kind())}`}
+                        aria-label={recentRecordLabel(entry, kind())}
                         onClick={(event) => props.onOpenRun?.(entry.run, event.currentTarget)}
                       >
                         <span
@@ -411,23 +635,25 @@ export default function ActivityTab(props: ActivityTabProps) {
                           role="img"
                           aria-label={resultLabelOf(kind())}
                         >
-                          <Icon name={resultIconOf(kind())} size="sm" />
+                          <Icon name={historyResultIcon(kind())} size="sm" />
                         </span>
                         <span class="bot-recent-runs__text">
                           <span class="bot-recent-runs__title">{recentTitle(entry)}</span>
                           <span class="bot-recent-runs__meta">
-                            <span>{conversationName(entry)}</span>
-                            <Show when={entry.started_at}>
-                              {(started) => (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <span>{timeOfDay(started())}</span>
-                                </>
-                              )}
+                            <Show when={showPlace()}>
+                              <span class="bot-recent-runs__place">{conversationName(entry)}</span>
+                            </Show>
+                            <Show when={when() !== ""}>
+                              <Show when={showPlace()}>
+                                <span aria-hidden="true">·</span>
+                              </Show>
+                              <time datetime={entry.started_at}>{when()}</time>
                             </Show>
                             <Show when={duration() !== ""}>
-                              <span aria-hidden="true">·</span>
-                              <time>{duration()}</time>
+                              <Show when={showPlace() || when() !== ""}>
+                                <span aria-hidden="true">·</span>
+                              </Show>
+                              <span class="bot-recent-runs__duration">{duration()}</span>
                             </Show>
                           </span>
                         </span>
@@ -440,14 +666,12 @@ export default function ActivityTab(props: ActivityTabProps) {
                 </For>
               </div>
             </Show>
-            <Show when={recentState() === "ready" && recentCursor() !== null}>
+            <Show when={showMore()}>
               <Button
+                variant="ghost"
+                iconEnd="chevron-down"
                 class="bot-recent-runs__more"
-                onClick={() => {
-                  const cursor = recentCursor();
-                  const bot = props.botId();
-                  if (cursor !== null && bot !== "") void readRecentRuns(bot, cursor);
-                }}
+                onClick={() => void loadMoreRuns()}
               >
                 {t("runDetails.loadMore")}
               </Button>
@@ -456,30 +680,51 @@ export default function ActivityTab(props: ActivityTabProps) {
         </Show>
 
         <section class="bot-section bot-usage" aria-label={t("usage.title")}>
-          <h2 class="bot-section__title">{t("usage.title")}</h2>
-          <Show when={props.usage().since}>
-            {(since) => (
-              <p class="bot-section__note">
-                {t("bot.activity.usage.coverage", { time: dateTimeLabel(since()) })}
-              </p>
-            )}
-          </Show>
           <Show
             when={props.usage().since}
-            fallback={<p class="rows__empty">{t("bot.activity.usage.empty")}</p>}
+            fallback={
+              <>
+                <h2 class="bot-section__title">{t("usage.title")}</h2>
+                <p class="rows__empty">{t("bot.activity.usage.empty")}</p>
+              </>
+            }
           >
-            <div class="bot-usage__groups">
-              <For each={USAGE_GROUPS}>
-                {(group) => (
-                  <BotUsageGroup
-                    group={group}
-                    usage={props.usage()[group.key]}
-                    costMicroUsd={props.usage()[group.costKey]}
-                    deploymentCostMicroUsd={props.usage()[group.deploymentCostKey]}
-                  />
-                )}
-              </For>
-            </div>
+            {(since) => (
+              <>
+                <h2 class="bot-section__title bot-usage__title">
+                  <span class="bot-usage__caption">
+                    <span>{t("usage.title")}</span>
+                    <span class="bot-usage__unit">· {t("runDetails.glanceTokens")}</span>
+                  </span>
+                  {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the time element names its full coverage range for assistive technology. */}
+                  <time
+                    class="bot-usage__coverage"
+                    datetime={since()}
+                    aria-label={t("bot.activity.usage.coverage", {
+                      time: dateTimeLabel(since()),
+                    })}
+                  >
+                    {usageSinceText(since())}
+                  </time>
+                </h2>
+                <div class="bot-usage__groups">
+                  <For each={USAGE_GROUPS}>
+                    {(group) => (
+                      <BotUsageGroup
+                        group={group}
+                        usage={props.usage()[group.key]}
+                        costMicroUsd={props.usage()[group.costKey]}
+                        deploymentCostMicroUsd={props.usage()[group.deploymentCostKey]}
+                        state={usageState()[group.key]}
+                        onChange={(next) =>
+                          setUsageState((previous) => ({ ...previous, [group.key]: next }))
+                        }
+                      />
+                    )}
+                  </For>
+                </div>
+              </>
+            )}
           </Show>
         </section>
       </div>

@@ -203,7 +203,7 @@ function isNoPublishedRelease(error) {
 function parseAppUpdateConfig(content) {
   if (typeof content !== "string") return null;
   /** @type {Record<string, string>} */
-  const config = {};
+  const config = Object.create(null);
   for (const rawLine of content.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
     if (trimmed === "" || trimmed.startsWith("#")) continue;

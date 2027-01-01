@@ -270,6 +270,7 @@ def test_ci_changed_maps_domains_and_detects_working_tree_edits() -> None:
         missing = plan_local_ci(repo, base="nonexistent-ref")
         assert "checks-rust" in missing["recipes"]
         assert "ui-check" in missing["recipes"]
+        assert "check-android-ffi-bindings" in missing["recipes"]
         assert "test" in missing["recipes"]
         assert "test-default-features" in missing["recipes"]
 

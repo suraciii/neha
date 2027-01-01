@@ -367,7 +367,7 @@ export default function RosterBotsSection(props: RosterBotsSectionProps) {
                       data-roster-state="working"
                       data-solo-state="running"
                     >
-                      {current.text}
+                      <span class="roster__solo-clip">{current.text}</span>
                     </span>
                   );
                 case "unread":
@@ -398,7 +398,7 @@ export default function RosterBotsSection(props: RosterBotsSectionProps) {
                       data-solo-state="offline"
                     >
                       <Icon name="monitor" size="sm" />
-                      {current.text}
+                      <span class="roster__solo-clip">{current.text}</span>
                     </span>
                   );
                 case "idle":
