@@ -1106,11 +1106,6 @@
       padding: 0;
     }
 
-    .thread-view > .dock .composer {
-      width: 100%;
-      margin: 0;
-    }
-
     .thread-view > .dock > .question-dock {
       width: 100%;
       max-height: min(58dvh, 460px);

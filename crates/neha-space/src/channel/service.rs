@@ -2176,16 +2176,26 @@ impl Channels {
         if !active {
             return false;
         }
-        if let Ok(mut state) = self.state.write()
-            && let Some(updated) = state.connections.get_mut(&connection)
-            && updated.token_generation == generation
-        {
-            updated.status = ChannelStatus::Active;
-            updated.paused_until = None;
-            updated.last_error = None;
-            updated.updated_at = now_micros();
+        let Ok(mut state) = self.state.write() else {
+            return false;
+        };
+        let Some(updated) = state.connections.get_mut(&connection) else {
+            return false;
+        };
+        if updated.token_generation != generation {
+            return false;
         }
-        true
+        match updated.status {
+            ChannelStatus::Paused => {
+                updated.status = ChannelStatus::Active;
+                updated.paused_until = None;
+                updated.last_error = None;
+                updated.updated_at = now_micros();
+                true
+            }
+            ChannelStatus::Active => true,
+            ChannelStatus::ReauthRequired | ChannelStatus::Disabled => false,
+        }
     }
 
     /// Records a temporary pause on one connection of the given generation.
@@ -3518,5 +3528,106 @@ mod tests {
         let cached = channels.connection(row.id).expect("disabled connection");
         assert_eq!(cached.status, ChannelStatus::Disabled);
         assert_eq!(cached.last_error.as_deref(), Some("disconnected"));
+    }
+
+    #[tokio::test]
+    async fn resume_for_inbound_respects_memory_status_and_keeps_active_errors() {
+        let (_directory, store, secrets) = test_store().await;
+        let user = Id::new();
+        let mut row = stored_row(user, "paused", 3);
+        row.paused_until = None;
+        store.save_channel_connection(row.clone()).await.unwrap();
+        let channels = Channels::open_with_enabled(
+            Arc::clone(&store),
+            Arc::clone(&secrets),
+            &crate::config::SecurityPolicy::default(),
+            true,
+        )
+        .await;
+
+        // A concurrent reauthorization or disable in memory must win over the
+        // durable resume, and the resume reports the connection unusable.
+        for status in [ChannelStatus::ReauthRequired, ChannelStatus::Disabled] {
+            store.save_channel_connection(row.clone()).await.unwrap();
+            {
+                let mut state = channels.state.write().unwrap();
+                let updated = state.connections.get_mut(&row.id).expect("cached row");
+                updated.status = status;
+                updated.last_error = Some("concurrent".to_owned());
+                updated.paused_until = Some(123);
+                updated.updated_at = 7;
+            }
+            assert!(
+                !channels
+                    .resume_for_inbound(row.id, row.token_generation)
+                    .await,
+                "{status:?} must not be resumed"
+            );
+            let cached = channels.connection(row.id).expect("cached row");
+            assert_eq!(cached.status, status);
+            assert_eq!(cached.last_error.as_deref(), Some("concurrent"));
+            assert_eq!(cached.paused_until, Some(123));
+            assert_eq!(cached.updated_at, 7);
+        }
+
+        // A missing memory row or another token generation fails closed.
+        store.save_channel_connection(row.clone()).await.unwrap();
+        {
+            let mut state = channels.state.write().unwrap();
+            let updated = state.connections.get_mut(&row.id).expect("cached row");
+            updated.status = ChannelStatus::Paused;
+        }
+        assert!(
+            !channels
+                .resume_for_inbound(row.id, row.token_generation + 1)
+                .await
+        );
+        {
+            let mut state = channels.state.write().unwrap();
+            state.connections.remove(&row.id);
+        }
+        assert!(
+            !channels
+                .resume_for_inbound(row.id, row.token_generation)
+                .await
+        );
+
+        // A paused connection resumes and clears its pause fields.
+        store.save_channel_connection(row.clone()).await.unwrap();
+        {
+            let mut state = channels.state.write().unwrap();
+            let mut restored = ChannelConnection::from_stored(row.clone());
+            restored.last_error = Some("rate_limited".to_owned());
+            restored.paused_until = Some(999);
+            restored.updated_at = 1;
+            state.connections.insert(row.id, restored);
+        }
+        assert!(
+            channels
+                .resume_for_inbound(row.id, row.token_generation)
+                .await
+        );
+        let cached = channels.connection(row.id).expect("cached row");
+        assert_eq!(cached.status, ChannelStatus::Active);
+        assert_eq!(cached.last_error, None);
+        assert_eq!(cached.paused_until, None);
+        assert!(cached.updated_at > 1);
+
+        // An already active connection stays active and keeps its last error.
+        {
+            let mut state = channels.state.write().unwrap();
+            let updated = state.connections.get_mut(&row.id).expect("cached row");
+            updated.last_error = Some("keep".to_owned());
+            updated.updated_at = 11;
+        }
+        assert!(
+            channels
+                .resume_for_inbound(row.id, row.token_generation)
+                .await
+        );
+        let cached = channels.connection(row.id).expect("cached row");
+        assert_eq!(cached.status, ChannelStatus::Active);
+        assert_eq!(cached.last_error.as_deref(), Some("keep"));
+        assert_eq!(cached.updated_at, 11);
     }
 }

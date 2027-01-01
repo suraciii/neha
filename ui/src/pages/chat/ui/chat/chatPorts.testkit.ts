@@ -744,6 +744,8 @@ const TIMELINE_VIEW_FIELDS = [
   "modelReadiness",
   "voiceActive",
   "composerStop",
+  "messageInteraction",
+  "holdHintBlocked",
   "modelsLoaded",
   "justConnected",
   "fold",

@@ -323,23 +323,28 @@ describe("A5 phone floating chrome", () => {
       expect(declarations(path, dockSelector, "pointer-events", "(max-width: 900px)")).toContain(
         "none",
       );
-      const streamPadding =
-        "calc(var(--top-depth, 52px) + var(--sp-3)) var(--chat-gutter) calc(var(--dock-depth, 64px) + var(--sp-3))";
-      expect(declarations(path, streamSelector, "padding", "(max-width: 900px)")).toContain(
-        streamPadding,
-      );
+      if (path === chatViewCss) {
+        expect(declarations(path, streamSelector, "padding-block", "(max-width: 900px)")).toContain(
+          "calc(var(--top-depth, 52px) + var(--sp-3)) calc(var(--dock-depth, 64px) + var(--sp-3))",
+        );
+        expect(
+          declarations(path, streamSelector, "padding-inline", "(max-width: 900px)"),
+        ).toContain(
+          "calc(var(--chat-gutter) + var(--chat-stream-shift, 0px)) calc(var(--chat-gutter) - var(--chat-stream-shift, 0px))",
+        );
+      } else {
+        expect(declarations(path, streamSelector, "padding", "(max-width: 900px)")).toContain(
+          "calc(var(--top-depth, 52px) + var(--sp-3)) var(--chat-gutter) calc(var(--dock-depth, 64px) + var(--sp-3))",
+        );
+      }
       expect(
         declarations(path, streamSelector, "scroll-padding-block", "(max-width: 900px)"),
       ).toContain(
         "calc(var(--top-depth, 52px) + var(--sp-3)) calc(var(--dock-depth, 64px) + var(--sp-3))",
       );
     }
-    expect(
-      declarations(chatViewCss, ".chat--single .dock > .composer", "width", "(max-width: 900px)"),
-    ).toContain("100%");
-    expect(
-      declarations(chatViewCss, ".chat--single .dock > .composer", "margin", "(max-width: 900px)"),
-    ).toContain("0");
+    expect(declarations(composerCss, ".composer--a5", "width", phoneMedia)).toContain("100%");
+    expect(declarations(composerCss, ".composer--a5", "margin", phoneMedia)).toContain("0");
   });
 
   it("places the dock jump as a 44px raised circle above the composer", () => {

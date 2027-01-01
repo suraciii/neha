@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -10,9 +10,20 @@ import type {
   Message,
   Model,
   Provider,
+  RunActivity,
+  RunSummary,
 } from "@/shared/api";
-import { t } from "@/shared/i18n";
-import { installStreamLayout, mockScrollIntoView, type StreamLayout } from "@/test/readingLayout";
+import { setLocale, t } from "@/shared/i18n";
+import { setTimeZonePreference, timeOfDay } from "@/shared/lib/format";
+import { closeShortcutLayer } from "@/shared/lib/interaction";
+import { stubClipboard, stubMatchMedia } from "@/test/browserEnv";
+import { fileOf } from "@/test/builders";
+import {
+  domRect,
+  installStreamLayout,
+  mockScrollIntoView,
+  type StreamLayout,
+} from "@/test/readingLayout";
 import type { ChatLocateRequest } from "../model/libraryOrigin";
 import ChatView from "./ChatView";
 import {
@@ -2771,6 +2782,1796 @@ describe("ChatView offline send", () => {
       expect(screen.getByText(t("chat.send.offline")).textContent).toBe(t("chat.send.offline"));
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("ChatView one-to-one reading layout, dates, and touch actions", () => {
+  const phoneChat = { id: "h1", bot: "b1", bot_usable: true } as Chat;
+  const phoneTime = "2026-01-02T09:42:00.000Z";
+
+  function phonePointer(
+    type: string,
+    init: {
+      pointerType?: string;
+      pointerId?: number;
+      isPrimary?: boolean;
+      clientX?: number;
+      clientY?: number;
+    } = {},
+  ): MouseEvent {
+    const event = new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+      clientX: init.clientX ?? 20,
+      clientY: init.clientY ?? 20,
+    });
+    Object.defineProperties(event, {
+      pointerType: { value: init.pointerType ?? "touch" },
+      pointerId: { value: init.pointerId ?? 1 },
+      isPrimary: { value: init.isPrimary ?? true },
+    });
+    return event;
+  }
+
+  function botWithRun(id: string, text: string, at = phoneTime): Message {
+    return {
+      ...message(text, "bot", at, id),
+      run: "r1",
+      run_summary: {
+        run: "r1",
+        action_count: 2,
+        has_details: true,
+      } as unknown as RunSummary,
+    };
+  }
+
+  function triggerOf(container: HTMLElement, messageId: string): HTMLButtonElement {
+    const article = element<HTMLElement>(container, `article[data-message="${messageId}"]`);
+    return within(article).getByRole("button", { name: /message actions:/i });
+  }
+
+  function dividerTimes(container: HTMLElement): HTMLTimeElement[] {
+    return [...container.querySelectorAll<HTMLTimeElement>("time[datetime]")];
+  }
+
+  it("labels today, yesterday, ordinary dates, and cross-year dates in the reader's zone", () => {
+    const old = new Date(2025, 11, 27, 9, 10, 0).toISOString();
+    const yesterday = new Date(2026, 0, 1, 18, 6, 0).toISOString();
+    const today = new Date(2026, 0, 2, 9, 42, 0).toISOString();
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 0, 2, 12, 0, 0) });
+    try {
+      const screen = view({
+        chat: phoneChat,
+        messages: [
+          message("old", "user", old, "m1"),
+          message("yesterday", "bot", yesterday, "m2"),
+          message("today", "user", today, "m3"),
+        ],
+      });
+      const times = dividerTimes(screen.container);
+      expect(times.map((node) => node.textContent)).toEqual([
+        `Dec 27, 2025 ${timeOfDay(old)}`,
+        `Yesterday ${timeOfDay(yesterday)}`,
+        `Today ${timeOfDay(today)}`,
+      ]);
+      const time = times[0]!;
+      expect(time.getAttribute("datetime")).toBe(old);
+      expect(time.getAttribute("aria-label")).toContain("2025");
+      expect(time.querySelectorAll("span")).toHaveLength(2);
+
+      flush(() => setLocale("zh-CN"));
+      const zh = view({
+        chat: phoneChat,
+        messages: [message("today", "user", today, "m4")],
+      });
+      expect(dividerTimes(zh.container).map((node) => node.textContent)).toEqual([
+        `今天 ${timeOfDay(today)}`,
+      ]);
+      zh.unmount();
+    } finally {
+      setLocale("en-US");
+      vi.useRealTimers();
+    }
+  });
+
+  it("opens a same-day time divider at five minutes, not at 4:59", () => {
+    const t0 = new Date(2026, 0, 2, 9, 0, 0).toISOString();
+    const t1 = new Date(2026, 0, 2, 9, 4, 59).toISOString();
+    const t2 = new Date(2026, 0, 2, 9, 5, 0).toISOString();
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 0, 2, 12, 0, 0) });
+    try {
+      const four = view({
+        chat: phoneChat,
+        messages: [message("one", "user", t0, "m1"), message("burst", "bot", t1, "m2")],
+      });
+      expect(dividerTimes(four.container).map((node) => node.textContent)).toEqual([
+        `Today ${timeOfDay(t0)}`,
+      ]);
+      four.unmount();
+
+      const five = view({
+        chat: phoneChat,
+        messages: [message("one", "user", t0, "m3"), message("lull", "bot", t2, "m4")],
+      });
+      const times = dividerTimes(five.container);
+      expect(times.map((node) => node.textContent)).toEqual([
+        `Today ${timeOfDay(t0)}`,
+        timeOfDay(t2),
+      ]);
+      expect(times[1]?.getAttribute("datetime")).toBe(t2);
+      expect(times[1]?.getAttribute("aria-label")).toContain(timeOfDay(t2));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses the chosen display time zone for day and time groups", () => {
+    const before = "2026-01-01T23:00:00.000Z";
+    const after = "2026-01-02T01:00:00.000Z";
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-01-02T12:00:00.000Z") });
+    try {
+      flush(() => setTimeZonePreference("Asia/Shanghai"));
+      const shanghai = view({
+        chat: phoneChat,
+        messages: [message("before", "user", before, "m1"), message("after", "bot", after, "m2")],
+      });
+      expect(dividerTimes(shanghai.container).map((node) => node.textContent)).toEqual([
+        "Today 07:00",
+        "09:00",
+      ]);
+      shanghai.unmount();
+
+      flush(() => setTimeZonePreference("UTC"));
+      const utc = view({
+        chat: phoneChat,
+        messages: [message("before", "user", before, "m3"), message("after", "bot", after, "m4")],
+      });
+      expect(dividerTimes(utc.container).map((node) => node.textContent)).toEqual([
+        "Yesterday 23:00",
+        "Today 01:00",
+      ]);
+    } finally {
+      flush(() => setTimeZonePreference("system"));
+      vi.useRealTimers();
+    }
+  });
+
+  it("merges the unread note with the day or time divider under one outer spacing", () => {
+    const t0 = new Date(2026, 0, 2, 9, 0, 0).toISOString();
+    const t1 = new Date(2026, 0, 2, 9, 10, 0).toISOString();
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 0, 2, 12, 0, 0) });
+    try {
+      const screen = view({
+        chat: phoneChat,
+        openReadSeq: "1",
+        messages: [
+          { ...message("first", "user", t0, "m1"), seq: "1" },
+          { ...message("second", "bot", t1, "m2"), seq: "2" },
+        ],
+      });
+      const row = element<HTMLElement>(screen.container, 'article[data-message="m2"]')
+        .parentElement!;
+      const unread = element<HTMLElement>(row, '[role="note"]');
+      const divider = unread.parentElement!;
+      const times = [...divider.querySelectorAll<HTMLTimeElement>("time[datetime]")];
+      expect(times).toHaveLength(1);
+      expect(times[0]?.textContent).toBe(timeOfDay(t1));
+      expect(unread.textContent).toBe(t("chat.message.unreadDivider"));
+      expect(unread.getAttribute("role")).toBe("note");
+      const order = times[0] && unread ? times[0].compareDocumentPosition(unread) : 0;
+      expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(row.querySelectorAll('[role="note"]')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the hold hint once after a touch scroll, clears it on focus, and keeps the accessible name", async () => {
+    stubMatchMedia({ width: 390 });
+    const screen = view({
+      chat: phoneChat,
+      messages: [
+        message("Hello from Scout", "bot", "2026-01-02T09:00:00.000Z", "m1"),
+        message("My follow-up", "user", "2026-01-02T09:01:00.000Z", "m2"),
+      ],
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('article[data-message="m1"]')).toBeTruthy(),
+    );
+    const stream = element<HTMLElement>(screen.container, 'article[data-message="m1"]')
+      .parentElement!.parentElement!;
+    Object.defineProperty(stream, "scrollTop", { configurable: true, writable: true, value: 0 });
+    const input = element<HTMLTextAreaElement>(screen.container, "textarea");
+    const baseline = input.placeholder;
+    const label = input.getAttribute("aria-label");
+    expect(baseline).not.toBe(t("chat.message.holdHint"));
+
+    flush(() => stream.dispatchEvent(phonePointer("pointerdown", { clientX: 20, clientY: 20 })));
+    stream.scrollTop = 20;
+    flush(() => stream.dispatchEvent(new Event("scroll")));
+    expect(input.placeholder).toBe(baseline);
+
+    flush(() => stream.dispatchEvent(phonePointer("pointerdown", { clientX: 20, clientY: 20 })));
+    flush(() => stream.dispatchEvent(phonePointer("pointermove", { clientX: 20, clientY: 40 })));
+    stream.scrollTop = 80;
+    flush(() => stream.dispatchEvent(new Event("scroll")));
+    await waitFor(() => expect(input.placeholder).toBe(t("chat.message.holdHint")));
+    expect(input.getAttribute("aria-label")).toBe(label);
+    expect(localStorage.getItem("neha.chat.hold-lesson")).toBe("1");
+
+    flush(() => fireEvent.focus(input));
+    await waitFor(() => expect(input.placeholder).toBe(baseline));
+
+    // The lesson is remembered, so another scroll does not show it again.
+    flush(() => stream.dispatchEvent(phonePointer("pointerdown", { clientX: 20, clientY: 20 })));
+    stream.scrollTop = 160;
+    flush(() => stream.dispatchEvent(new Event("scroll")));
+    expect(input.placeholder).toBe(baseline);
+  });
+
+  it("guides a phone reader from the header menu into picking and opens the same Sheet on a tap", async () => {
+    stubMatchMedia({ width: 390 });
+    const screen = view({
+      chat: phoneChat,
+      messages: [
+        message("Earlier answer", "bot", "2026-01-02T09:00:00.000Z", "m1"),
+        botWithRun("m2", "The answer to copy."),
+      ],
+      onQuote: vi.fn(),
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelectorAll("article[data-message]")).toHaveLength(2),
+    );
+    const header = element<HTMLElement>(screen.container, "header");
+    const more = within(header).getByRole("button", { name: t("chat.more") });
+    flush(() => fireEvent.click(more));
+    const guide = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-phone-action="pick-message"]');
+      if (!found) throw new Error("no pick guide");
+      return found;
+    });
+    expect(guide.textContent).toContain(t("chat.message.pickGuide"));
+    expect(guide.textContent).toContain(t("chat.message.pickGuideHint"));
+    flush(() => fireEvent.click(guide));
+    await waitFor(() => expect(header.classList.contains("chat__head--picking")).toBe(true));
+    expect(within(header).getByText(t("chat.message.pickingTitle"))).toBeTruthy();
+    const cancel = within(header).getByRole("button", { name: t("common.cancel") });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+
+    flush(() => fireEvent.click(cancel));
+    await waitFor(() => expect(header.classList.contains("chat__head--picking")).toBe(false));
+    await waitFor(() => expect(document.activeElement).toBe(more));
+
+    // Starting again and tapping an ordinary bubble opens its Sheet and exits
+    // picking mode.
+    flush(() => fireEvent.click(more));
+    const guideAgain = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-phone-action="pick-message"]');
+      if (!found) throw new Error("no pick guide again");
+      return found;
+    });
+    flush(() => fireEvent.click(guideAgain));
+    await waitFor(() => expect(header.classList.contains("chat__head--picking")).toBe(true));
+    const target = element<HTMLElement>(
+      screen.container,
+      'article[data-message="m2"]',
+    ).querySelector("p")!;
+    flush(() => fireEvent.click(target));
+    const sheet = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-message-menu="m2"]');
+      if (!found) throw new Error("no Sheet in picking mode");
+      return found;
+    });
+    expect(sheet.querySelector("[data-message-menu-cancel]")).toBeTruthy();
+    expect(header.classList.contains("chat__head--picking")).toBe(false);
+    expect(closeShortcutLayer()).toBe(true);
+  });
+
+  it("keeps the picking guide and triggers off a desktop one-to-one Chat", async () => {
+    stubMatchMedia({ width: 1200 });
+    const screen = view({
+      chat: phoneChat,
+      messages: [botWithRun("m1", "Desktop answer.")],
+      onQuote: vi.fn(),
+    });
+    await waitFor(() => expect(screen.getByText("Desktop answer.")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: /message actions:/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: t("chat.more") })).toBeNull();
+    expect(screen.queryByText(t("chat.message.pickGuide"))).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy message" })).toBeTruthy();
+  });
+
+  it("selects text from the Sheet, retries a refused copy, and restores the message trigger", async () => {
+    stubMatchMedia({ width: 390 });
+    const writeText = vi
+      .fn<(text: string) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("denied"))
+      .mockResolvedValue(undefined);
+    stubClipboard({ writeText });
+    const screen = view({
+      chat: phoneChat,
+      messages: [botWithRun("m1", "First paragraph to copy.\n\nSecond paragraph stays.")],
+      onQuote: vi.fn(),
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('article[data-message="m1"]')).toBeTruthy(),
+    );
+    const article = element<HTMLElement>(screen.container, 'article[data-message="m1"]');
+    const trigger = within(article).getByRole("button", { name: /message actions/i });
+    flush(() => fireEvent.click(trigger));
+    const select = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>(
+        '[data-message-menu-action="selectText"]',
+      );
+      if (!found) throw new Error("no Select text row");
+      return found;
+    });
+    flush(() => fireEvent.click(select));
+    const bar = await waitFor(() => {
+      const found = screen.container.querySelector<HTMLElement>("[data-selection-bar]");
+      if (!found) throw new Error("no selection bar");
+      return found;
+    });
+    expect(document.querySelector("[data-message-menu]")).toBeNull();
+    expect(article.getAttribute("data-selecting-text")).toBe("true");
+    expect(window.getSelection()?.toString()).toBe("First paragraph to copy.");
+    expect(
+      element<HTMLButtonElement>(bar, '[data-selection-action="adjust"]').getAttribute(
+        "aria-pressed",
+      ),
+    ).toBe("false");
+    const copy = element<HTMLButtonElement>(bar, '[data-selection-action="copy"]');
+    expect(copy.disabled).toBe(false);
+    flush(() => fireEvent.click(copy));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText).toHaveBeenLastCalledWith("First paragraph to copy.");
+    const retry = await waitFor(() => {
+      const found = bar.querySelector<HTMLButtonElement>('[data-selection-action="copy"]');
+      if (!found || found.textContent !== t("chat.selection.retryCopy")) {
+        throw new Error("no retry copy button");
+      }
+      return found;
+    });
+    expect(article.getAttribute("data-selecting-text")).toBe("true");
+    flush(() => fireEvent.click(retry));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.container.querySelector("[data-selection-bar]")).toBeNull());
+    expect(element<HTMLElement>(screen.container, "[data-chat-receipt]").textContent).toBe(
+      t("chat.selection.copied"),
+    );
+    expect(article.hasAttribute("data-selecting-text")).toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("builds a two-tap range in selection mode and exits on system copy or Escape", async () => {
+    stubMatchMedia({ width: 390 });
+    const writeText = stubClipboard().writeText;
+    const screen = view({
+      chat: phoneChat,
+      messages: [botWithRun("m1", "Hello world")],
+      onQuote: vi.fn(),
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('article[data-message="m1"]')).toBeTruthy(),
+    );
+    const article = element<HTMLElement>(screen.container, 'article[data-message="m1"]');
+    const trigger = within(article).getByRole("button", { name: /message actions/i });
+    async function enterSelection() {
+      flush(() => fireEvent.click(trigger));
+      const select = await waitFor(() => {
+        const found = document.querySelector<HTMLButtonElement>(
+          '[data-message-menu-action="selectText"]',
+        );
+        if (!found) throw new Error("no Select text row");
+        return found;
+      });
+      flush(() => fireEvent.click(select));
+      return waitFor(() => {
+        const found = screen.container.querySelector<HTMLElement>("[data-selection-bar]");
+        if (!found) throw new Error("no selection bar");
+        return found;
+      });
+    }
+
+    const paragraph = article.querySelector("p")!;
+    const node = paragraph.firstChild as Text;
+    const originalCaret = Object.getOwnPropertyDescriptor(document, "caretRangeFromPoint");
+    Object.defineProperty(document, "caretRangeFromPoint", {
+      configurable: true,
+      value: (x: number) => {
+        const range = document.createRange();
+        range.setStart(node, x < 30 ? 0 : 10);
+        range.collapse(true);
+        return range;
+      },
+    });
+    try {
+      const bar = await enterSelection();
+      const adjust = element<HTMLButtonElement>(bar, '[data-selection-action="adjust"]');
+      flush(() => fireEvent.click(adjust));
+      expect(adjust.getAttribute("aria-pressed")).toBe("true");
+      expect(adjust.textContent).toBe(t("chat.selection.firstChar"));
+      flush(() =>
+        paragraph.dispatchEvent(
+          new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }),
+        ),
+      );
+      expect(adjust.textContent).toBe(t("chat.selection.lastChar"));
+      flush(() =>
+        paragraph.dispatchEvent(
+          new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 60, clientY: 5 }),
+        ),
+      );
+      expect(window.getSelection()?.toString()).toBe("Hello world");
+      flush(() =>
+        fireEvent.click(element<HTMLButtonElement>(bar, '[data-selection-action="copy"]')),
+      );
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("Hello world"));
+      await waitFor(() =>
+        expect(screen.container.querySelector("[data-selection-bar]")).toBeNull(),
+      );
+      expect(document.activeElement).toBe(trigger);
+
+      await enterSelection();
+      flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+      await waitFor(() =>
+        expect(screen.container.querySelector("[data-selection-bar]")).toBeNull(),
+      );
+      expect(article.hasAttribute("data-selecting-text")).toBe(false);
+      await waitFor(() => expect(document.activeElement).toBe(trigger));
+
+      await enterSelection();
+      flush(() => document.dispatchEvent(new Event("copy", { bubbles: true })));
+      await waitFor(() =>
+        expect(screen.container.querySelector("[data-selection-bar]")).toBeNull(),
+      );
+      expect(article.hasAttribute("data-selecting-text")).toBe(false);
+      expect(writeText).toHaveBeenCalledTimes(1);
+    } finally {
+      if (originalCaret) Object.defineProperty(document, "caretRangeFromPoint", originalCaret);
+      else Reflect.deleteProperty(document, "caretRangeFromPoint");
+    }
+  });
+
+  it("hides the transient failed row's trigger and gap when its ActivityCard owns the error", async () => {
+    stubMatchMedia({ width: 390 });
+    const onOpenRun = vi.fn();
+    const activity: RunActivity = {
+      run: "r1",
+      bot: "b1",
+      step: 1,
+      actions: [],
+      plan: [],
+      files: [],
+      error: "boom",
+      failed: true,
+      usage: null,
+    };
+    const failedBot = {
+      ...botWithRun("m2", "boom"),
+      seq: "2",
+    };
+    const screen = view({
+      chat: phoneChat,
+      status: "failed",
+      activity,
+      messages: [message("go", "user", phoneTime, "m1"), failedBot],
+      onOpenRun,
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('article[data-message="m2"]')).toBeTruthy(),
+    );
+    const article = element<HTMLElement>(screen.container, 'article[data-message="m2"]');
+    expect(article.querySelector("[data-quote-source]")).toBeNull();
+    expect(within(article).queryByText("boom")).toBeNull();
+    expect(within(article).queryAllByRole("button", { name: /message actions:/i })).toHaveLength(0);
+    expect(article.querySelectorAll("button")).toHaveLength(0);
+    expect(
+      within(article).queryByRole("button", { name: /attachments|files|附件|文件/i }),
+    ).toBeNull();
+    expect(article.querySelector("[data-dm-last-block]")).toBeNull();
+    expect(within(article).queryByRole("button", { name: "Message actions" })).toBeNull();
+    const row = article.parentElement!;
+    expect(row.classList.contains("chat-row--empty")).toBe(true);
+  });
+
+  it("routes a deduplicated detailed failure through Activity without a ghost Tab stop", async () => {
+    stubMatchMedia({ width: 390 });
+    const error = "boom";
+    const activity: RunActivity = {
+      run: "r1",
+      bot: "b1",
+      step: 2,
+      actions: [
+        {
+          action: "a1",
+          step: 1,
+          tool: "shell",
+          server: null,
+          computer: null,
+          status: "succeeded",
+          summary: "Export proof",
+          error: null,
+          image: null,
+        },
+        {
+          action: "a2",
+          step: 2,
+          tool: "shell",
+          server: null,
+          computer: null,
+          status: "failed",
+          summary: "Sync folder",
+          error,
+          image: null,
+        },
+      ],
+      plan: [],
+      files: [],
+      error,
+      failed: true,
+      usage: null,
+    };
+    for (const hasDetails of [true, false]) {
+      const onOpenRun = vi.fn();
+      const failedBot = {
+        ...botWithRun("m2", error),
+        seq: "2",
+        run_summary: {
+          run: "r1",
+          action_count: 2,
+          has_details: hasDetails,
+        } as unknown as RunSummary,
+      };
+      const screen = view({
+        chat: phoneChat,
+        status: "failed",
+        activity,
+        messages: [message("go", "user", phoneTime, "m1"), failedBot],
+        onOpenRun,
+      });
+      await waitFor(() =>
+        expect(screen.container.querySelector('article[data-message="m2"]')).toBeTruthy(),
+      );
+      const article = element<HTMLElement>(screen.container, 'article[data-message="m2"]');
+      expect(article.querySelectorAll("button")).toHaveLength(0);
+      expect(
+        within(article).queryByRole("button", { name: /attachments|files|附件|文件/i }),
+      ).toBeNull();
+
+      const activityEl = await waitFor(() => {
+        const found = screen.container.querySelector<HTMLElement>('[data-run="r1"]');
+        if (!found) throw new Error("no failed Activity");
+        return found;
+      });
+      const head = element<HTMLButtonElement>(activityEl, "button[aria-expanded]");
+      expect(head.getAttribute("aria-expanded")).toBe("false");
+      expect(within(activityEl).queryByRole("button", { name: /view full process/i })).toBeNull();
+      head.focus();
+      expect(document.activeElement).toBe(head);
+      flush(() => fireEvent.click(head));
+      const viewFull = await waitFor(() =>
+        within(activityEl).getByRole("button", { name: /view full process/i }),
+      );
+      flush(() => fireEvent.click(viewFull));
+      expect(onOpenRun).toHaveBeenCalledTimes(1);
+      expect(onOpenRun.mock.calls[0]?.[0]).toBe("r1");
+      expect(onOpenRun.mock.calls[0]?.[1]).toBe(viewFull);
+      flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+      expect(document.querySelector("[data-message-menu]")).toBeNull();
+      expect(document.activeElement).not.toBe(document.body);
+      expect(
+        document.activeElement?.getAttribute("aria-label") ??
+          document.activeElement?.textContent?.trim(),
+      ).toBeTruthy();
+      cleanup();
+    }
+  });
+
+  it("passes a pure-File row's real trigger to Run details and returns focus to it", async () => {
+    stubMatchMedia({ width: 390 });
+    const files = {
+      f1: fileOf({
+        id: "f1",
+        chat: "h1",
+        name: "proposal.pdf",
+        media_type: "application/pdf",
+        author: { kind: "bot", id: "b1" },
+      }),
+    };
+    const onOpenRun = vi.fn();
+    const summary = { run: "r1", action_count: 2, has_details: true } as unknown as RunSummary;
+    const screen = view({
+      chat: phoneChat,
+      files,
+      messages: [
+        {
+          ...message("", "bot", phoneTime, "m1"),
+          run: "r1",
+          seq: "1",
+          file: "f1",
+          files: ["f1"],
+          run_summary: summary,
+        },
+      ],
+      onOpenRun,
+    });
+    await waitFor(() => expect(screen.container.querySelector("[data-file]")).toBeTruthy());
+    const trigger = within(screen.container).getByRole("button", { name: /message actions/i });
+    flush(() => fireEvent.click(trigger));
+    const sheet = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-message-menu="m1"]');
+      if (!found) throw new Error("no pure-file Sheet");
+      return found;
+    });
+    flush(() =>
+      fireEvent.click(
+        sheet.querySelector<HTMLButtonElement>('[data-message-menu-submenu="more"]')!,
+      ),
+    );
+    const process = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>(
+        '[data-message-menu-action="process"]',
+      );
+      if (!found) throw new Error("no process item");
+      return found;
+    });
+    flush(() => fireEvent.click(process));
+    await waitFor(() => expect(onOpenRun).toHaveBeenCalledTimes(1));
+    expect(onOpenRun).toHaveBeenCalledWith("r1", trigger);
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("surfaces a failed copy at the current position and retries the original target", async () => {
+    stubMatchMedia({ width: 390 });
+    const codeSource = "Intro.\n\n```ts\nconst x = 1;\n```";
+    const writeText = vi
+      .fn<(text: string) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("denied"))
+      .mockResolvedValue(undefined);
+    stubClipboard({ writeText });
+    const screen = view({
+      chat: phoneChat,
+      messages: [
+        message("Copy me", "user", phoneTime, "u1"),
+        {
+          ...message(codeSource, "bot", phoneTime, "m1"),
+          seq: "2",
+          run: "r1",
+          run_summary: {
+            run: "r1",
+            action_count: 1,
+            has_details: true,
+          } as unknown as RunSummary,
+        },
+      ],
+      onQuote: vi.fn(),
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('article[data-message="m1"]')).toBeTruthy(),
+    );
+    const article = element<HTMLElement>(screen.container, 'article[data-message="m1"]');
+    const trigger = within(article).getByRole("button", { name: /message actions:/i });
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.querySelector('[data-message-menu="m1"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[data-message-menu-submenu="more"]')!,
+      ),
+    );
+    const copyCode = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>(
+        '[data-message-menu-action="copyCode"]',
+      );
+      if (!found) throw new Error("no copy-code item");
+      return found;
+    });
+    flush(() => fireEvent.click(copyCode));
+    const alert = await waitFor(() => screen.getByRole("alert"));
+    expect(alert.getAttribute("role")).toBe("alert");
+    const banner = await waitFor(() => {
+      const found = screen.container.querySelector<HTMLElement>("[data-copy-failure-banner]");
+      if (!found) throw new Error("no current-position retry entry");
+      return found;
+    });
+    expect(banner.textContent).toContain(t("chat.message.copyFailedDetail"));
+    expect(banner.getAttribute("role")).toBeNull();
+    const alerts = [...screen.container.querySelectorAll('[role="alert"]')].filter((node) =>
+      node.textContent?.includes(t("chat.message.copyFailedDetail")),
+    );
+    expect(alerts).toHaveLength(1);
+    flush(() =>
+      fireEvent.click(within(banner).getByRole("button", { name: t("chat.message.retry") })),
+    );
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    expect(writeText.mock.calls[1]?.[0]).toBe("const x = 1;");
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeNull(),
+    );
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-chat-receipt]")?.textContent).toBe(
+        t("chat.message.copiedCode"),
+      ),
+    );
+  });
+
+  it("steps the current-position failure entry aside while the row's Retry is readable, and can be dismissed", async () => {
+    stubMatchMedia({ width: 390 });
+    const codeSource = "Intro.\n\n```ts\nconst x = 1;\n```";
+    const writeText = vi
+      .fn<(text: string) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("denied"))
+      .mockResolvedValue(undefined);
+    stubClipboard({ writeText });
+    const screen = view({
+      chat: phoneChat,
+      messages: [
+        {
+          ...message(codeSource, "bot", phoneTime, "m1"),
+          seq: "1",
+          run: "r1",
+          run_summary: {
+            run: "r1",
+            action_count: 1,
+            has_details: true,
+          } as unknown as RunSummary,
+        },
+      ],
+      onQuote: vi.fn(),
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('article[data-message="m1"]')).toBeTruthy(),
+    );
+    const article = element<HTMLElement>(screen.container, 'article[data-message="m1"]');
+    const trigger = within(article).getByRole("button", { name: /message actions:/i });
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.querySelector('[data-message-menu="m1"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[data-message-menu-submenu="more"]')!,
+      ),
+    );
+    const copyCode = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>(
+        '[data-message-menu-action="copyCode"]',
+      );
+      if (!found) throw new Error("no copy-code item");
+      return found;
+    });
+    flush(() => fireEvent.click(copyCode));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeTruthy(),
+    );
+    const stream = element<HTMLElement>(screen.container, "[data-chat-stream]");
+    stream.getBoundingClientRect = () => domRect(54, 700);
+    let retryTop = 900;
+    const inlineAlert = element<HTMLElement>(screen.container, '[data-copy-failure-inline="m1"]');
+    const inlineRetry = within(inlineAlert).getByRole("button", { name: t("chat.message.retry") });
+    inlineRetry.getBoundingClientRect = () => domRect(retryTop, 44, 44);
+    document.dispatchEvent(new Event("scroll"));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeTruthy(),
+    );
+    // The inline retry scrolls into the readable stream: the banner yields and
+    // the row's alert remains the sole failure announcement.
+    retryTop = 300;
+    document.dispatchEvent(new Event("scroll"));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeNull(),
+    );
+    expect(inlineAlert.getAttribute("role")).toBe("alert");
+    // Scrolling it away again brings the current-position entry back.
+    retryTop = 900;
+    document.dispatchEvent(new Event("scroll"));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(screen.getByRole("button", { name: t("chat.message.dismissCopyFailure") })),
+    );
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeNull(),
+    );
+    expect(inlineAlert.getAttribute("role")).toBe("alert");
+    // Dismissal sticks for this failure until the next action; the row's own
+    // Retry still recovers the original code block.
+    retryTop = 300;
+    document.dispatchEvent(new Event("scroll"));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeNull(),
+    );
+    flush(() => fireEvent.click(inlineRetry));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    expect(writeText.mock.calls[1]?.[0]).toBe("const x = 1;");
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("lets another message's copy success take over the failure slot while keeping the old inline error", async () => {
+    stubMatchMedia({ width: 1440 });
+    const writeText = vi
+      .fn<(text: string) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("denied"))
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("denied"))
+      .mockResolvedValueOnce(undefined);
+    stubClipboard({ writeText });
+    const screen = view({
+      chat: { id: "h1", bot: "b1" } as Chat,
+      messages: [
+        message("第一条：复制会失败的文字。", "bot", phoneTime, "m1"),
+        message("第二条：复制会成功的文字。", "bot", phoneTime, "m2"),
+      ],
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('article[data-message="m2"]')).toBeTruthy(),
+    );
+    const stream = element<HTMLElement>(screen.container, "[data-chat-stream]");
+    stream.getBoundingClientRect = () => domRect(54, 700);
+    const firstCopy = within(
+      element<HTMLElement>(screen.container, 'article[data-message="m1"]'),
+    ).getByRole("button", { name: t("chat.message.copy") });
+    flush(() => fireEvent.click(firstCopy));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeTruthy(),
+    );
+    const retry = within(
+      element<HTMLElement>(screen.container, '[data-copy-failure-inline="m1"]'),
+    ).getByRole("button", { name: t("chat.message.retry") });
+    // Keep the first row's inline error outside the readable viewport.
+    retry.getBoundingClientRect = () => domRect(900, 44, 44);
+    const secondCopy = within(
+      element<HTMLElement>(screen.container, 'article[data-message="m2"]'),
+    ).getByRole("button", { name: t("chat.message.copy") });
+    flush(() => fireEvent.click(secondCopy));
+    await waitFor(() => expect(secondCopy.getAttribute("data-state")).toBe("copied"));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeNull(),
+    );
+    expect(screen.container.querySelector('[data-copy-failure-inline="m1"]')).toBeTruthy();
+    expect(
+      screen.container.querySelector('[data-copy-failure-inline="m1"]')?.getAttribute("role"),
+    ).toBe("alert");
+    expect(writeText.mock.calls[1]?.[0]).toContain("第二条");
+    // A later refusal on the old row still recovers through its own retry and
+    // restores the current-position entry pointing at that row.
+    flush(() => fireEvent.click(retry));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeTruthy(),
+    );
+    expect(
+      screen.container
+        .querySelector("[data-copy-failure-banner]")
+        ?.getAttribute("data-copy-failure-message"),
+    ).toBe("m1");
+    flush(() =>
+      fireEvent.click(
+        within(element<HTMLElement>(screen.container, "[data-copy-failure-banner]")).getByRole(
+          "button",
+          { name: t("chat.message.retry") },
+        ),
+      ),
+    );
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(4));
+    expect(writeText.mock.calls[3]?.[0]).toContain("第一条");
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(screen.container.querySelector('[data-copy-failure-inline="m1"]')).toBeNull(),
+    );
+  });
+
+  it("hands the failure slot to text selection and only retries the selected text", async () => {
+    stubMatchMedia({ width: 390 });
+    let allow = false;
+    const written: string[] = [];
+    const writeText = vi.fn(async (text: string) => {
+      if (!allow) throw new Error("denied");
+      written.push(text);
+    });
+    stubClipboard({ writeText });
+    const codeSource = "Intro.\n\n```ts\nconst x = 1;\n```";
+    const screen = view({
+      chat: phoneChat,
+      messages: [
+        message("就用这张。帮我检查一下封面。", "user", phoneTime, "b1"),
+        { ...botWithRun("a1", codeSource), seq: "2" },
+      ],
+      onQuote: vi.fn(),
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('article[data-message="a1"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(triggerOf(screen.container, "a1")));
+    await waitFor(() => expect(document.querySelector('[data-message-menu="a1"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[data-message-menu-submenu="more"]')!,
+      ),
+    );
+    const copyCode = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>(
+        '[data-message-menu-action="copyCode"]',
+      );
+      if (!found) throw new Error("no copy-code item");
+      return found;
+    });
+    flush(() => fireEvent.click(copyCode));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeTruthy(),
+    );
+    const inlineAlert = element<HTMLElement>(screen.container, '[data-copy-failure-inline="a1"]');
+    expect(inlineAlert.getAttribute("role")).toBe("alert");
+
+    // Entering selection on another Message takes over the slot at once; the
+    // old row keeps its inline error and Retry.
+    flush(() => fireEvent.click(triggerOf(screen.container, "b1")));
+    const select = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>(
+        '[data-message-menu-action="selectText"]',
+      );
+      if (!found) throw new Error("no Select text row");
+      return found;
+    });
+    flush(() => fireEvent.click(select));
+    const bar = await waitFor(() => {
+      const found = screen.container.querySelector<HTMLElement>("[data-selection-bar]");
+      if (!found) throw new Error("no selection bar");
+      return found;
+    });
+    expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeNull();
+    expect(inlineAlert.isConnected).toBe(true);
+    const copySelected = () => element<HTMLButtonElement>(bar, '[data-selection-action="copy"]');
+    flush(() => fireEvent.click(copySelected()));
+    await waitFor(() => expect(copySelected().textContent).toBe(t("chat.selection.retryCopy")));
+    expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeNull();
+    expect(inlineAlert.isConnected).toBe(true);
+    expect(written).toEqual([]);
+
+    allow = true;
+    flush(() => fireEvent.click(copySelected()));
+    await waitFor(() => expect(screen.container.querySelector("[data-selection-bar]")).toBeNull());
+    expect(written).toEqual(["就用这张。帮我检查一下封面。"]);
+    expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeNull();
+    expect(inlineAlert.isConnected).toBe(true);
+    document.dispatchEvent(new Event("scroll"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeNull();
+
+    // The earlier row still recovers its own code copy at its inline Retry.
+    flush(() =>
+      fireEvent.click(within(inlineAlert).getByRole("button", { name: t("chat.message.retry") })),
+    );
+    await waitFor(() => expect(written).toEqual(["就用这张。帮我检查一下封面。", "const x = 1;"]));
+  });
+
+  it("does not revive an old copy failure after selection ends by cancel or system copy", async () => {
+    stubMatchMedia({ width: 390 });
+    const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+    stubClipboard({ writeText });
+    const codeSource = "Intro.\n\n```ts\nconst x = 1;\n```";
+    const screen = view({
+      chat: phoneChat,
+      messages: [
+        message("就用这张。帮我检查一下封面。", "user", phoneTime, "b1"),
+        { ...botWithRun("a1", codeSource), seq: "2" },
+      ],
+      onQuote: vi.fn(),
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('article[data-message="a1"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(triggerOf(screen.container, "a1")));
+    await waitFor(() => expect(document.querySelector('[data-message-menu="a1"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[data-message-menu-submenu="more"]')!,
+      ),
+    );
+    const copyCode = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>(
+        '[data-message-menu-action="copyCode"]',
+      );
+      if (!found) throw new Error("no copy-code item");
+      return found;
+    });
+    flush(() => fireEvent.click(copyCode));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeTruthy(),
+    );
+    const inlineAlert = element<HTMLElement>(screen.container, '[data-copy-failure-inline="a1"]');
+    async function enterSelection() {
+      flush(() => fireEvent.click(triggerOf(screen.container, "b1")));
+      const select = await waitFor(() => {
+        const found = document.querySelector<HTMLButtonElement>(
+          '[data-message-menu-action="selectText"]',
+        );
+        if (!found) throw new Error("no Select text row");
+        return found;
+      });
+      flush(() => fireEvent.click(select));
+      return waitFor(() => {
+        const found = screen.container.querySelector<HTMLElement>("[data-selection-bar]");
+        if (!found) throw new Error("no selection bar");
+        return found;
+      });
+    }
+    async function expectNoRevival() {
+      document.dispatchEvent(new Event("scroll"));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeNull();
+      expect(inlineAlert.isConnected).toBe(true);
+    }
+
+    const bar = await enterSelection();
+    flush(() => fireEvent.click(element<HTMLButtonElement>(bar, '[data-selection-action="done"]')));
+    await waitFor(() => expect(screen.container.querySelector("[data-selection-bar]")).toBeNull());
+    await expectNoRevival();
+
+    await enterSelection();
+    flush(() => document.dispatchEvent(new Event("copy", { bubbles: true })));
+    await waitFor(() => expect(screen.container.querySelector("[data-selection-bar]")).toBeNull());
+    await expectNoRevival();
+  });
+
+  it("returns keyboard dismissal focus to a visible source control and leaves touch focus alone", async () => {
+    stubMatchMedia({ width: 320 });
+    const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+    stubClipboard({ writeText });
+    const codeSource = "Intro.\n\n```ts\nconst x = 1;\n```";
+    const screen = view({
+      chat: phoneChat,
+      messages: [{ ...botWithRun("m1", codeSource), seq: "1" }],
+      onQuote: vi.fn(),
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('article[data-message="m1"]')).toBeTruthy(),
+    );
+    const stream = element<HTMLElement>(screen.container, "[data-chat-stream]");
+    stream.getBoundingClientRect = () => domRect(54, 600, 390);
+    Object.defineProperty(stream, "scrollTop", {
+      configurable: true,
+      writable: true,
+      value: 0,
+    });
+    const trigger = triggerOf(screen.container, "m1");
+    trigger.getBoundingClientRect = () => domRect(120, 44, 44);
+    async function failCopy() {
+      flush(() => fireEvent.click(trigger));
+      await waitFor(() => expect(document.querySelector('[data-message-menu="m1"]')).toBeTruthy());
+      flush(() =>
+        fireEvent.click(
+          document.querySelector<HTMLButtonElement>('[data-message-menu-submenu="more"]')!,
+        ),
+      );
+      const copyCode = await waitFor(() => {
+        const found = document.querySelector<HTMLButtonElement>(
+          '[data-message-menu-action="copyCode"]',
+        );
+        if (!found) throw new Error("no copy-code item");
+        return found;
+      });
+      flush(() => fireEvent.click(copyCode));
+      return waitFor(() => {
+        const found = screen.container.querySelector<HTMLElement>("[data-copy-failure-banner]");
+        if (!found) throw new Error("no failure banner");
+        return found;
+      });
+    }
+
+    let banner = await failCopy();
+    const inlineRetryNow = () => {
+      const alert = element<HTMLElement>(screen.container, '[data-copy-failure-inline="m1"]');
+      return within(alert).getByRole("button", { name: t("chat.message.retry") });
+    };
+    const offscreenRetry = () => {
+      const retry = inlineRetryNow();
+      retry.getBoundingClientRect = () => domRect(1058.59, 44, 44);
+      return retry;
+    };
+    const firstRetry = offscreenRetry();
+
+    // Keyboard dismissal moves focus to the visible message trigger, never to
+    // the off-screen Retry; activating it opens the Sheet, not a retry.
+    const dismiss = within(banner).getByRole("button", {
+      name: t("chat.message.dismissCopyFailure"),
+    });
+    dismiss.focus();
+    flush(() => fireEvent.click(dismiss, { detail: 0 }));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeNull(),
+    );
+    expect(document.activeElement).toBe(trigger);
+    expect(document.activeElement).not.toBe(firstRetry);
+    expect(stream.scrollTop).toBe(0);
+    const writesBeforeEnter = writeText.mock.calls.length;
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.querySelector('[data-message-menu="m1"]')).toBeTruthy());
+    expect(writeText.mock.calls.length).toBe(writesBeforeEnter);
+    expect(stream.scrollTop).toBe(0);
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.querySelector('[data-message-menu="m1"]')).toBeNull());
+
+    // A touch dismissal never moves focus to the off-screen Retry.
+    banner = await failCopy();
+    const touchRetry = offscreenRetry();
+    (document.activeElement as HTMLElement | null)?.blur();
+    const touchDismiss = within(banner).getByRole("button", {
+      name: t("chat.message.dismissCopyFailure"),
+    });
+    flush(() => fireEvent.click(touchDismiss, { detail: 1 }));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeNull(),
+    );
+    expect(document.activeElement).not.toBe(touchRetry);
+    expect(stream.scrollTop).toBe(0);
+
+    // Focus inside the floating entry follows the row into view when the
+    // inline Retry becomes fully readable.
+    banner = await failCopy();
+    const readableRetry = inlineRetryNow();
+    within(banner)
+      .getByRole("button", { name: t("chat.message.retry") })
+      .focus();
+    readableRetry.getBoundingClientRect = () => domRect(300, 44, 44);
+    document.dispatchEvent(new Event("scroll"));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeNull(),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(readableRetry));
+  });
+
+  it("separates multiple file names in the trigger label by locale", async () => {
+    stubMatchMedia({ width: 390 });
+    const files = {
+      f1: fileOf({
+        id: "f1",
+        chat: "h1",
+        name: "one.pdf",
+        media_type: "application/pdf",
+        author: { kind: "bot", id: "b1" },
+      }),
+      f2: fileOf({
+        id: "f2",
+        chat: "h1",
+        name: "two.pdf",
+        media_type: "application/pdf",
+        author: { kind: "bot", id: "b1" },
+      }),
+    };
+    const summary = { run: "r1", action_count: 2, has_details: true } as unknown as RunSummary;
+    flush(() => setLocale("zh-CN"));
+    try {
+      const screen = view({
+        chat: phoneChat,
+        files,
+        messages: [
+          {
+            ...message("", "bot", phoneTime, "m1"),
+            run: "r1",
+            seq: "1",
+            file: "f1",
+            files: ["f1", "f2"],
+            run_summary: summary,
+          },
+        ],
+        onOpenRun: vi.fn(),
+      });
+      const trigger = await waitFor(() => {
+        const found = within(screen.container).getByRole("button", {
+          name: /message actions|消息操作/i,
+        });
+        if (!found) throw new Error("no pure-file trigger");
+        return found;
+      });
+      expect(trigger.getAttribute("aria-label")).toContain("one.pdf、two.pdf");
+      flush(() => setLocale("en-US"));
+      await waitFor(() => expect(trigger.getAttribute("aria-label")).toContain("one.pdf, two.pdf"));
+      expect(trigger.getAttribute("aria-label")).not.toContain("、");
+    } finally {
+      flush(() => setLocale("en-US"));
+    }
+  });
+
+  it("anchors the only desktop entry on the last created-Bot card", async () => {
+    stubMatchMedia({ width: 1200 });
+    const createdBot = { ...bot, id: "b2", name: "Researcher", chat: "h2" };
+    const onOpenRun = vi.fn();
+    const onCreatedBot = vi.fn();
+    const summary = { run: "r1", action_count: 2, has_details: true } as unknown as RunSummary;
+    const created = {
+      ...message("Created Researcher.", "bot", phoneTime, "m1"),
+      run: "r1",
+      seq: "1",
+      run_summary: {
+        ...summary,
+        created_bots: [{ bot: "b2", instructions_failed: false }],
+      } as unknown as RunSummary,
+    };
+    const screen = view({
+      chat: phoneChat,
+      bots: [bot, createdBot],
+      messages: [created],
+      onOpenRun,
+      onCreatedBot,
+    });
+    await waitFor(() =>
+      expect(within(screen.container).getByRole("button", { name: /Researcher/ })).toBeTruthy(),
+    );
+    const article = element<HTMLElement>(screen.container, 'article[data-message="m1"]');
+    expect(article.querySelectorAll("[data-dm-last-block]")).toHaveLength(1);
+    const lastBlock = element<HTMLElement>(article, "[data-dm-last-block='created']");
+    expect(lastBlock.contains(within(article).getByRole("button", { name: /Researcher/ }))).toBe(
+      true,
+    );
+    expect(within(article).getAllByRole("button", { name: "Message actions" })).toHaveLength(1);
+    const menu = within(lastBlock).getByRole("button", { name: "Message actions" });
+    flush(() => fireEvent.click(menu));
+    const process = await waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLButtonElement>("[role='menuitem']")].find(
+        (item) =>
+          (item.getAttribute("aria-label") ?? item.textContent ?? "").includes("View process"),
+      );
+      if (!found) throw new Error("no process item");
+      return found;
+    });
+    flush(() => fireEvent.click(process));
+    expect(onOpenRun).toHaveBeenCalledWith("r1", menu);
+  });
+
+  it("opens a pure-File Bot's Sheet from the picking guide without hijacking normal file taps", async () => {
+    stubMatchMedia({ width: 390 });
+    const files = {
+      f1: fileOf({
+        id: "f1",
+        chat: "h1",
+        name: "proposal.pdf",
+        media_type: "application/pdf",
+        author: { kind: "bot", id: "b1" },
+      }),
+    };
+    const onOpenRun = vi.fn();
+    const summary = { run: "r1", action_count: 2, has_details: true } as unknown as RunSummary;
+    const screen = view({
+      chat: phoneChat,
+      files,
+      messages: [
+        {
+          ...message("", "bot", phoneTime, "m1"),
+          run: "r1",
+          seq: "1",
+          file: "f1",
+          files: ["f1"],
+          run_summary: summary,
+        },
+      ],
+      onOpenRun,
+    });
+    await waitFor(() => expect(screen.container.querySelector("[data-file]")).toBeTruthy());
+    const fileButton = element<HTMLButtonElement>(
+      screen.container,
+      'article[data-message="m1"] [data-file] button[aria-label*="proposal.pdf"]',
+    );
+    // A normal tap is the file's own preview/preview entry, never a Sheet.
+    flush(() => fireEvent.click(fileButton));
+    expect(document.querySelector('[data-message-menu="m1"]')).toBeNull();
+
+    const header = element<HTMLElement>(screen.container, "header");
+    const more = within(header).getByRole("button", { name: t("chat.more") });
+    flush(() => fireEvent.click(more));
+    const guide = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-phone-action="pick-message"]');
+      if (!found) throw new Error("no pick guide");
+      return found;
+    });
+    flush(() => fireEvent.click(guide));
+    await waitFor(() => expect(header.classList.contains("chat__head--picking")).toBe(true));
+    flush(() => fireEvent.click(fileButton));
+    const sheet = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-message-menu="m1"]');
+      if (!found) throw new Error("no Sheet from the guide on a file row");
+      return found;
+    });
+    expect(sheet.querySelector("[data-message-menu-cancel]")).toBeTruthy();
+    expect(header.classList.contains("chat__head--picking")).toBe(false);
+    expect(closeShortcutLayer()).toBe(true);
+  });
+
+  it("keeps a completed expanded activity with the unread and time divider in one zone beside compaction", async () => {
+    stubMatchMedia({ width: 390 });
+    const t0 = "2026-01-02T08:30:00.000Z";
+    const t1 = "2026-01-02T09:42:00.000Z";
+    const t2 = "2026-01-02T09:50:00.000Z";
+    const live: RunActivity = {
+      run: "r1",
+      bot: "b1",
+      step: 1,
+      actions: [
+        {
+          step: 1,
+          action: "act1",
+          tool: "shell",
+          status: "succeeded",
+          error: null,
+          image: null,
+        } as RunActivity["actions"][number],
+      ],
+      plan: [],
+      files: [],
+      error: null,
+      usage: null,
+    };
+    const [activity, setActivity] = createSignal<RunActivity | null>(live);
+    const [status, setStatus] = createSignal<ChatStatus>("working");
+    const [messages, setMessages] = createSignal<Message[]>([
+      {
+        ...message("Older answer", "bot", t0, "m0"),
+        seq: "1",
+        compacted: true,
+        compacted_summary: "the summary",
+      },
+      { ...message("go", "user", t1, "m1"), seq: "2" },
+    ]);
+    const screen = view({
+      chat: phoneChat,
+      activity,
+      status,
+      messages,
+      openReadSeq: "2",
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('[data-run="r1"] button[aria-expanded]')).toBeTruthy(),
+    );
+    const liveHead = element<HTMLButtonElement>(
+      screen.container,
+      '[data-run="r1"] button[aria-expanded]',
+    );
+    flush(() => fireEvent.click(liveHead));
+    expect(liveHead.getAttribute("aria-expanded")).toBe("true");
+
+    flush(() => {
+      setMessages((known) => [
+        ...known,
+        { ...message("The answer", "bot", t2, "m2"), seq: "3", run: "r1" } as Message,
+      ]);
+      setActivity(null);
+      setStatus("idle");
+    });
+    const note = await waitFor(() => within(screen.container).getByRole("note"));
+    const divider = note.parentElement!;
+    const time = element<HTMLTimeElement>(divider, "time[datetime]");
+    expect(time.textContent).toContain(timeOfDay(t2));
+    expect(note.textContent).toBe(t("chat.message.unreadDivider"));
+    expect(time.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const activityEl = element<HTMLElement>(screen.container, '[data-run="r1"]');
+    expect(activityEl.querySelector("ol")).toBeTruthy();
+    const replyArticle = element<HTMLElement>(screen.container, 'article[data-message="m2"]');
+    expect(
+      divider.compareDocumentPosition(activityEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      activityEl.compareDocumentPosition(replyArticle) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(replyArticle.parentElement?.querySelector("time[datetime]")).toBeNull();
+    expect(
+      within(screen.container).getByRole("button", { name: t("chat.compacted") }),
+    ).toBeTruthy();
+  });
+
+  it("quotes an own message, recalls it from the draft, and recalls it after sending", async () => {
+    stubMatchMedia({ width: 390 });
+    const [quote, setQuote] = createSignal<ChatViewProps["quote"]>(null);
+    const [quoteRevision, setQuoteRevision] = createSignal(0);
+    const [messages, setMessages] = createSignal<Message[]>([
+      { ...message("My own visible words", "user", phoneTime, "u1"), seq: "1" },
+    ]);
+    const onSend = vi.fn<ChatViewProps["onSend"]>(async () => "sent" as const);
+    const screen = view({
+      chat: phoneChat,
+      messages,
+      quote,
+      quoteRevision,
+      onSend,
+      onQuote: (next) => {
+        setQuote(next);
+        if (next !== null) setQuoteRevision((value) => value + 1);
+      },
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('article[data-message="u1"]')).toBeTruthy(),
+    );
+    const original = screen.container.querySelector<HTMLElement>(
+      'article[data-message="u1"] [data-quote-source]',
+    )!;
+    expect(original.getAttribute("data-quote-source")).toBe("u1");
+    const trigger = within(
+      screen.container.querySelector<HTMLElement>('article[data-message="u1"]')!,
+    ).getByRole("button", { name: /message actions/i });
+    flush(() => fireEvent.click(trigger));
+    const quoteItem = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>('[data-message-menu-action="quote"]');
+      if (!found) throw new Error("no Quote item on own Sheet");
+      return found;
+    });
+    flush(() => fireEvent.click(quoteItem));
+    await waitFor(() => expect(quote()?.messageId).toBe("u1"));
+    expect(quote()).toMatchObject({ messageId: "u1", text: "My own visible words" });
+    const draftQuote = await waitFor(() => {
+      const found = screen.container.querySelector<HTMLElement>("[data-composer-quote]");
+      if (!found) throw new Error("no draft quote");
+      return found;
+    });
+    expect(draftQuote.textContent).toContain("My own visible words");
+
+    const originalRange = Range.prototype.getBoundingClientRect;
+    Object.defineProperty(Range.prototype, "getBoundingClientRect", {
+      configurable: true,
+      value: function rect(this: Range) {
+        return {
+          x: 0,
+          y: 0,
+          top: 0,
+          left: 0,
+          right: 20,
+          bottom: 12,
+          width: 20,
+          height: 12,
+          toJSON: () => ({}),
+        } as DOMRect;
+      },
+    });
+    try {
+      flush(() => fireEvent.click(element<HTMLButtonElement>(draftQuote, "[data-quote-open]")));
+      await waitFor(() => expect(original.getAttribute("data-located")).toBe("true"));
+      expect(screen.container.textContent).not.toContain(t("chat.quote.missing"));
+
+      const field = element<HTMLTextAreaElement>(screen.container, "textarea");
+      flush(() => fireEvent.input(field, { target: { value: "Reply body" } }));
+      flush(() =>
+        fireEvent.click(element<HTMLButtonElement>(screen.container, 'button[type="submit"]')),
+      );
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+      const sentText = String(onSend.mock.calls[0]?.[0] ?? "");
+      expect(sentText).toBe("> My own visible words\n\nReply body");
+      flush(() => {
+        setQuote(null);
+        setMessages((known) => [
+          ...known,
+          {
+            ...message(sentText, "user", phoneTime, "u2"),
+            seq: "2",
+            reply_to: "u1",
+          } as Message,
+        ]);
+      });
+      const sentQuote = await waitFor(() => {
+        const found = screen.container.querySelector<HTMLButtonElement>(
+          'article[data-message="u2"] [data-quote-sent]',
+        );
+        if (!found) throw new Error("no sent quote");
+        return found;
+      });
+      flush(() => fireEvent.click(sentQuote));
+      await waitFor(() => expect(original.getAttribute("data-located")).toBe("true"));
+      expect(screen.container.textContent).not.toContain(t("chat.quote.missing"));
+    } finally {
+      if (originalRange) {
+        Object.defineProperty(Range.prototype, "getBoundingClientRect", {
+          configurable: true,
+          value: originalRange,
+        });
+      } else {
+        Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
+      }
+    }
+  });
+
+  it("clears picking and its announcement on Escape, returns focus, and clears picking/hint on conversation switch", async () => {
+    stubMatchMedia({ width: 390 });
+    const screen = view({
+      chat: phoneChat,
+      messages: [botWithRun("m1", "Pick me.")],
+      onQuote: vi.fn(),
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('article[data-message="m1"]')).toBeTruthy(),
+    );
+    const header = element<HTMLElement>(screen.container, "header");
+    const more = within(header).getByRole("button", { name: t("chat.more") });
+    flush(() => fireEvent.click(more));
+    const guide = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-phone-action="pick-message"]');
+      if (!found) throw new Error("no pick guide");
+      return found;
+    });
+    flush(() => fireEvent.click(guide));
+    await waitFor(() => expect(header.classList.contains("chat__head--picking")).toBe(true));
+    expect(within(header).getByText(t("chat.message.pickingAnnounce"))).toBeTruthy();
+    const cancel = within(header).getByRole("button", { name: t("common.cancel") });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    expect(closeShortcutLayer()).toBe(true);
+    await waitFor(() => expect(header.classList.contains("chat__head--picking")).toBe(false));
+    await waitFor(() => expect(document.activeElement).toBe(more));
+  });
+
+  it("does not show the hold hint for wheel, programmatic scroll, overlays, or a blocked placeholder", async () => {
+    stubMatchMedia({ width: 390 });
+    localStorage.removeItem("neha.chat.hold-lesson");
+    const baseMessages = [
+      message("Hello from Scout", "bot", "2026-01-02T09:00:00.000Z", "m1"),
+      message("My follow-up", "user", "2026-01-02T09:01:00.000Z", "m2"),
+    ];
+    const screen = view({ chat: phoneChat, messages: baseMessages });
+    await waitFor(() =>
+      expect(screen.container.querySelector('article[data-message="m1"]')).toBeTruthy(),
+    );
+    const stream = element<HTMLElement>(screen.container, 'article[data-message="m1"]')
+      .parentElement!.parentElement!;
+    Object.defineProperty(stream, "scrollTop", { configurable: true, writable: true, value: 0 });
+    const input = element<HTMLTextAreaElement>(screen.container, "textarea");
+    const baseline = input.placeholder;
+
+    // A quick tap plus a programmatic scroll (no touch move) is not reading.
+    flush(() => stream.dispatchEvent(phonePointer("pointerdown", { clientX: 20, clientY: 20 })));
+    flush(() => stream.dispatchEvent(phonePointer("pointerup", { clientX: 20, clientY: 20 })));
+    stream.scrollTop = 80;
+    flush(() => stream.dispatchEvent(new Event("scroll")));
+    expect(input.placeholder).toBe(baseline);
+
+    // A wheel scroll is ignored as well.
+    flush(() => stream.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 80 })));
+    stream.scrollTop = 140;
+    flush(() => stream.dispatchEvent(new Event("scroll")));
+    expect(input.placeholder).toBe(baseline);
+    expect(localStorage.getItem("neha.chat.hold-lesson")).toBeNull();
+    screen.unmount();
+    cleanup();
+
+    // An open overlay blocks the hint and does not consume the lesson.
+    localStorage.removeItem("neha.chat.hold-lesson");
+    const overlay = view({
+      chat: phoneChat,
+      messages: baseMessages,
+      onQuote: vi.fn(),
+    });
+    await waitFor(() =>
+      expect(overlay.container.querySelector('article[data-message="m1"]')).toBeTruthy(),
+    );
+    const overlayDialog = document.createElement("div");
+    overlayDialog.setAttribute("role", "dialog");
+    overlayDialog.setAttribute("aria-label", "Open overlay");
+    document.body.append(overlayDialog);
+    const overlayStream = element<HTMLElement>(overlay.container, 'article[data-message="m1"]')
+      .parentElement!.parentElement!;
+    Object.defineProperty(overlayStream, "scrollTop", {
+      configurable: true,
+      writable: true,
+      value: 0,
+    });
+    const overlayInput = element<HTMLTextAreaElement>(overlay.container, "textarea");
+    flush(() =>
+      overlayStream.dispatchEvent(phonePointer("pointerdown", { clientX: 20, clientY: 20 })),
+    );
+    flush(() =>
+      overlayStream.dispatchEvent(phonePointer("pointermove", { clientX: 20, clientY: 40 })),
+    );
+    overlayStream.scrollTop = 80;
+    flush(() => overlayStream.dispatchEvent(new Event("scroll")));
+    expect(overlayInput.placeholder).not.toBe(t("chat.message.holdHint"));
+    expect(localStorage.getItem("neha.chat.hold-lesson")).toBeNull();
+    overlayDialog.remove();
+    overlay.unmount();
+    cleanup();
+
+    // A blocked Model placeholder keeps its own explanation and does not
+    // consume the one-time lesson.
+    localStorage.removeItem("neha.chat.hold-lesson");
+    const blocked = view({ chat: phoneChat, messages: baseMessages, models: [] });
+    await waitFor(() =>
+      expect(blocked.container.querySelector('article[data-message="m1"]')).toBeTruthy(),
+    );
+    const blockedStream = element<HTMLElement>(blocked.container, 'article[data-message="m1"]')
+      .parentElement!.parentElement!;
+    Object.defineProperty(blockedStream, "scrollTop", {
+      configurable: true,
+      writable: true,
+      value: 0,
+    });
+    const blockedInput = element<HTMLTextAreaElement>(blocked.container, "textarea");
+    const blockedPlaceholder = blockedInput.placeholder;
+    expect(blockedPlaceholder).not.toBe(t("chat.message.holdHint"));
+    flush(() =>
+      blockedStream.dispatchEvent(phonePointer("pointerdown", { clientX: 20, clientY: 20 })),
+    );
+    flush(() =>
+      blockedStream.dispatchEvent(phonePointer("pointermove", { clientX: 20, clientY: 40 })),
+    );
+    blockedStream.scrollTop = 80;
+    flush(() => blockedStream.dispatchEvent(new Event("scroll")));
+    expect(blockedInput.placeholder).toBe(blockedPlaceholder);
+    expect(localStorage.getItem("neha.chat.hold-lesson")).toBeNull();
+  });
+
+  it("shows one visible receipt and one live announcement for phone Sheet copy, code, and Markdown", async () => {
+    stubMatchMedia({ width: 390 });
+    const writeText = stubClipboard().writeText;
+    const codeSource = "Here is the block.\n\n```ts\nconst x = 1;\n```";
+    const screen = view({
+      chat: phoneChat,
+      messages: [
+        { ...message("Copy me", "user", phoneTime, "u1"), seq: "1" },
+        {
+          ...message(codeSource, "bot", phoneTime, "m1"),
+          seq: "2",
+          run: "r1",
+          run_summary: { run: "r1", action_count: 1, has_details: true } as unknown as RunSummary,
+        },
+      ],
+      onQuote: vi.fn(),
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelectorAll("article[data-message]")).toHaveLength(2),
+    );
+    const openSheet = async (id: string) => {
+      const article = element<HTMLElement>(screen.container, `article[data-message="${id}"]`);
+      const trigger = within(article).getByRole("button", { name: /message actions/i });
+      flush(() => fireEvent.click(trigger));
+      await waitFor(() =>
+        expect(document.querySelector(`[data-message-menu="${id}"]`)).toBeTruthy(),
+      );
+      return trigger;
+    };
+    const receipts = () =>
+      [...screen.container.querySelectorAll<HTMLElement>("[data-chat-receipt]")].map(
+        (node) => node.textContent,
+      );
+    const liveCopyTexts = (text: string) =>
+      [...screen.container.querySelectorAll<HTMLElement>('[role="status"]')].filter(
+        (node) => node.textContent === text,
+      );
+
+    // Whole-message copy from an own Sheet.
+    await openSheet("u1");
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[data-message-menu-action="copy"]')!,
+      ),
+    );
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("Copy me"));
+    await waitFor(() => expect(receipts()).toEqual([t("chat.message.copied")]));
+    expect(screen.container.querySelector("[data-chat-receipt]")?.getAttribute("aria-hidden")).toBe(
+      "true",
+    );
+    expect(liveCopyTexts(t("chat.message.copied"))).toHaveLength(1);
+
+    // Copy code from the Bot Sheet's More page.
+    await openSheet("m1");
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[data-message-menu-submenu="more"]')!,
+      ),
+    );
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[data-message-menu-action="copyCode"]')!,
+      ),
+    );
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("const x = 1;"));
+    await waitFor(() => expect(receipts()).toEqual([t("chat.message.copiedCode")]));
+    expect(liveCopyTexts(t("chat.message.copiedCode"))).toHaveLength(1);
+
+    // Copy Markdown from the same More page.
+    await openSheet("m1");
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[data-message-menu-submenu="more"]')!,
+      ),
+    );
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[data-message-menu-action="copyMarkdown"]')!,
+      ),
+    );
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(codeSource));
+    await waitFor(() => expect(receipts()).toEqual([t("chat.message.copiedMarkdown")]));
+    expect(liveCopyTexts(t("chat.message.copiedMarkdown"))).toHaveLength(1);
+  });
+
+  it("clears picking and the hold hint when the conversation changes", async () => {
+    stubMatchMedia({ width: 390 });
+    const [conversationId, setConversationId] = createSignal("h1");
+    const screen = view({
+      chat: phoneChat,
+      conversationId,
+      messages: [
+        message("Hello from Scout", "bot", "2026-01-02T09:00:00.000Z", "m1"),
+        message("My follow-up", "user", "2026-01-02T09:01:00.000Z", "m2"),
+      ],
+      onQuote: vi.fn(),
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('article[data-message="m1"]')).toBeTruthy(),
+    );
+    const header = element<HTMLElement>(screen.container, "header");
+    const more = within(header).getByRole("button", { name: t("chat.more") });
+    flush(() => fireEvent.click(more));
+    const guide = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-phone-action="pick-message"]');
+      if (!found) throw new Error("no pick guide");
+      return found;
+    });
+    flush(() => fireEvent.click(guide));
+    await waitFor(() => expect(header.classList.contains("chat__head--picking")).toBe(true));
+    flush(() => setConversationId("h2"));
+    await waitFor(() => expect(header.classList.contains("chat__head--picking")).toBe(false));
+
+    // A shown hint also clears rather than crossing into another conversation.
+    localStorage.removeItem("neha.chat.hold-lesson");
+    await waitFor(() =>
+      expect(screen.container.querySelector('article[data-message="m1"]')).toBeTruthy(),
+    );
+    const stream = element<HTMLElement>(screen.container, 'article[data-message="m1"]')
+      .parentElement!.parentElement!;
+    Object.defineProperty(stream, "scrollTop", { configurable: true, writable: true, value: 0 });
+    const input = element<HTMLTextAreaElement>(screen.container, "textarea");
+    flush(() => stream.dispatchEvent(phonePointer("pointerdown", { clientX: 20, clientY: 20 })));
+    flush(() => stream.dispatchEvent(phonePointer("pointermove", { clientX: 20, clientY: 40 })));
+    stream.scrollTop = 80;
+    flush(() => stream.dispatchEvent(new Event("scroll")));
+    await waitFor(() => expect(input.placeholder).toBe(t("chat.message.holdHint")));
+    flush(() => setConversationId("h3"));
+    await waitFor(() => expect(input.placeholder).not.toBe(t("chat.message.holdHint")));
+  });
+
+  it("keeps the hold lesson in page memory when storage is blocked and clears on input focus", async () => {
+    stubMatchMedia({ width: 390 });
+    const getItem = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    try {
+      const screen = view({
+        chat: phoneChat,
+        messages: [
+          message("Hello from Scout", "bot", "2026-01-02T09:00:00.000Z", "m1"),
+          message("My follow-up", "user", "2026-01-02T09:01:00.000Z", "m2"),
+        ],
+      });
+      await waitFor(() =>
+        expect(screen.container.querySelector('article[data-message="m1"]')).toBeTruthy(),
+      );
+      const stream = element<HTMLElement>(screen.container, 'article[data-message="m1"]')
+        .parentElement!.parentElement!;
+      Object.defineProperty(stream, "scrollTop", {
+        configurable: true,
+        writable: true,
+        value: 0,
+      });
+      const input = element<HTMLTextAreaElement>(screen.container, "textarea");
+      flush(() => stream.dispatchEvent(phonePointer("pointerdown", { clientX: 20, clientY: 20 })));
+      flush(() => stream.dispatchEvent(phonePointer("pointermove", { clientX: 20, clientY: 40 })));
+      stream.scrollTop = 80;
+      flush(() => stream.dispatchEvent(new Event("scroll")));
+      await waitFor(() => expect(input.placeholder).toBe(t("chat.message.holdHint")));
+      flush(() => fireEvent.focus(input));
+      await waitFor(() => expect(input.placeholder).not.toBe(t("chat.message.holdHint")));
+
+      // The in-page memory still suppresses a second hint.
+      flush(() => stream.dispatchEvent(phonePointer("pointerdown", { clientX: 20, clientY: 20 })));
+      flush(() => stream.dispatchEvent(phonePointer("pointermove", { clientX: 20, clientY: 40 })));
+      stream.scrollTop = 160;
+      flush(() => stream.dispatchEvent(new Event("scroll")));
+      expect(input.placeholder).not.toBe(t("chat.message.holdHint"));
+    } finally {
+      getItem.mockRestore();
+      setItem.mockRestore();
     }
   });
 });

@@ -686,3 +686,21 @@
     }
   }
 }
+
+@layer pages {
+  .activity__failure {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    min-width: 0;
+    padding: var(--sp-1) var(--sp-3) var(--sp-2) 40px;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  @media (max-width: 900px) {
+    .activity__failure {
+      padding-left: 26px;
+    }
+  }
+}

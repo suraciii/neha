@@ -3502,3 +3502,62 @@ describe("the runtime's one-time Composer focus request", () => {
     expect(fixture.value.composerFocus()).toBeNull();
   });
 });
+
+describe("own quote source reads", () => {
+  it("accepts the reader's own message from the same one-to-one Chat and rejects other authors or Chats", async () => {
+    const chat = {
+      id: "ch1",
+      owner: "u1",
+      bot: "b1",
+      bot_usable: true,
+      status: "idle",
+      active_run: null,
+      plan: null,
+    } as unknown as Chat;
+    const bot = { id: "b1", owner: "u1", name: "Scout", chat: "ch1" } as never;
+    const base = {
+      chat: "ch1",
+      acting: "u1",
+      at: "2026-01-02T09:00:00.000Z",
+      seq: "1",
+      run: null,
+      file: null,
+    };
+    const own = {
+      ...base,
+      id: "m-own",
+      author: { kind: "user", id: "u1" },
+      text: "My own line",
+    } as Message;
+    const foreign = {
+      ...base,
+      id: "m-foreign",
+      author: { kind: "user", id: "u2" },
+      text: "Someone else",
+    } as Message;
+    const otherChat = {
+      ...base,
+      id: "m-other-chat",
+      chat: "ch2",
+      author: { kind: "user", id: "u1" },
+      text: "Elsewhere",
+    } as Message;
+    const fixture = runtime({
+      state: {
+        activeChat: chat,
+        activeBot: bot,
+        bots: [bot],
+        messages: [],
+      },
+      messages: [own, foreign, otherChat],
+    });
+    await fixture.value.readQuoteSource("ch1", "m-own");
+    expect(fixture.chatState.messages.map((row) => row.id)).toContain("m-own");
+    expect(fixture.chatState.detachedMessageIds).toContain("m-own");
+
+    await fixture.value.readQuoteSource("ch1", "m-foreign");
+    expect(fixture.chatState.messages.map((row) => row.id)).not.toContain("m-foreign");
+    await fixture.value.readQuoteSource("ch1", "m-other-chat");
+    expect(fixture.chatState.messages.map((row) => row.id)).not.toContain("m-other-chat");
+  });
+});

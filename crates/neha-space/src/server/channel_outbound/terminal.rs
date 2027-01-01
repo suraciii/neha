@@ -190,7 +190,7 @@ pub(super) async fn flush_terminal(
     server: &Arc<SpaceServer>,
     batch: &mut TerminalBatch<TerminalEntry>,
     now: i64,
-    deliveries: &mut tokio::task::JoinSet<()>,
+    deliveries: &mut DeliveryPool,
 ) {
     for (connection_id, entries) in batch.due(now) {
         deliver_terminal_connection(server, connection_id, entries, now, deliveries).await;
@@ -204,7 +204,7 @@ async fn deliver_terminal_connection(
     connection_id: Id,
     entries: Vec<TerminalEntry>,
     now: i64,
-    deliveries: &mut tokio::task::JoinSet<()>,
+    deliveries: &mut DeliveryPool,
 ) {
     deliver_terminal_connection_mode(server, connection_id, entries, now, Some(deliveries)).await;
 }
@@ -224,7 +224,7 @@ async fn deliver_terminal_connection_mode(
     connection_id: Id,
     entries: Vec<TerminalEntry>,
     now: i64,
-    deliveries: Option<&mut tokio::task::JoinSet<()>>,
+    deliveries: Option<&mut DeliveryPool>,
 ) {
     if server.channels.ensure_loaded().await.is_err() {
         return;
@@ -265,9 +265,11 @@ async fn deliver_terminal_connection_mode(
         // task rechecks its connection and each Board's delivery conditions.
         let server = Arc::clone(server);
         let connection = connection.clone();
-        deliveries.spawn(async move {
-            deliver_terminal_task(&server, &connection, owner, live).await;
-        });
+        deliveries
+            .spawn(async move {
+                deliver_terminal_task(&server, &connection, owner, live).await;
+            })
+            .await;
     } else {
         deliver_terminal_task(server, &connection, owner, live).await;
     }

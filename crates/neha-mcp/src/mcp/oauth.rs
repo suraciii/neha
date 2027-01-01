@@ -1394,6 +1394,11 @@ impl OAuthClient {
 
     /// Posts one form to a token endpoint and reads its structured answer.
     ///
+    /// The request asks for a JSON answer because some providers, GitHub among
+    /// them, answer form-encoded by default. An OAuth error body is a refusal
+    /// whether the provider sends it with a client-error status or with HTTP
+    /// 200.
+    ///
     /// Only a client error is a refusal the authorization server stated. A
     /// server error is temporary, and the answer says so, because a refresh may
     /// then fall back to a token it knows is still valid.
@@ -1403,7 +1408,11 @@ impl OAuthClient {
         form: &[(&str, &str)],
         basic: Option<(&str, &str)>,
     ) -> Result<OAuthTokenResponse, OAuthError> {
-        let mut request = self.http().post(endpoint).form(form);
+        let mut request = self
+            .http()
+            .post(endpoint)
+            .header(ACCEPT, "application/json")
+            .form(form);
         if let Some((client_id, secret)) = basic {
             request = request.header(AUTHORIZATION, basic_authorization(client_id, secret)?);
         }
@@ -1433,6 +1442,13 @@ impl OAuthClient {
             return Err(refused_error(code));
         }
 
+        if let Some(code) = answer
+            .get("error")
+            .and_then(Value::as_str)
+            .filter(|code| !code.is_empty())
+        {
+            return Err(refused_error(code));
+        }
         token_response(&answer)
     }
 

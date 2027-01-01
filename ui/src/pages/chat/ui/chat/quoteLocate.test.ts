@@ -337,11 +337,11 @@ describe("message timeline quote locate", () => {
     expect(input.selectionEnd).toBe(7);
   });
 
-  it("rejects another Chat, another Bot, a User Message, and a Group before moving", async () => {
+  it("rejects another Chat, another Bot, another User, and a Group before moving", async () => {
     const cases: Array<NonNullable<Parameters<typeof mount>[0]>> = [
       { message: botMessage({ chat: "other" }) },
       { message: botMessage({ author: { kind: "bot", id: "other" } }) },
-      { message: botMessage({ author: { kind: "user", id: "u1" } }) },
+      { message: botMessage({ author: { kind: "user", id: "u2" } }) },
       { chat: chat({ bot: "other" }) },
       { group: { id: "g1" } as Group },
     ];
@@ -356,6 +356,14 @@ describe("message timeline quote locate", () => {
       expect(registry.size).toBe(0);
       expect(document.activeElement).toBe(input);
     }
+  });
+
+  it("accepts the reader's own User Message in the same Chat", async () => {
+    const { timeline } = await mount({
+      message: botMessage({ author: { kind: "user", id: "u1" } }),
+    });
+    await expect(timeline.locateQuote(savedQuote)).resolves.toBe("ok");
+    expect(registry.has(QUOTE_HIGHLIGHT_NAME)).toBe(true);
   });
 
   it("reports absent text inline, but still locates the source without the Highlight API", async () => {

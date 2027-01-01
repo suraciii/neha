@@ -9,7 +9,11 @@ import { t } from "@/shared/i18n";
 import { createProcessList, type ProcessList } from "@/shared/lib/computers";
 import { canManageGroup } from "@/shared/lib/domain";
 import type { AudioPlaybackController, AudioPlaybackInstance } from "@/shared/lib/interaction";
-import { createMediaQuery, createNarrowViewport } from "@/shared/lib/interaction";
+import {
+  createMediaQuery,
+  createNarrowViewport,
+  openShortcutLayer,
+} from "@/shared/lib/interaction";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
@@ -24,6 +28,7 @@ import type { createNotificationMuteToggle } from "../../model/notifications";
 import type { GroupAction } from "../GroupActionDialog";
 import { preloadScreenPanel, screenAvailable } from "../preloadScreenPanel";
 import { useChatView } from "./context";
+import type { DmInteractionController } from "./dmInteraction";
 import { groupViewItems } from "./groupViewTabs";
 import type { ChatStatusView } from "./status";
 import { WaitJumpButton, type WaitJumpSummary } from "./WaitJump";
@@ -137,6 +142,8 @@ interface ChatHeaderProps {
   headerAvatarCue?: BotAvatarChatCue | null;
   /** The Group's restore action from the header menu, when the page offers one. */
   onRestoreGroup?: () => Promise<string | null>;
+  /** The single Chat's shared picking, text-selection, and hint controller. */
+  messageInteraction?: DmInteractionController;
 }
 
 // The Chat header: one identity control, Group controls, the waiting pill, and
@@ -156,6 +163,8 @@ export default function ChatHeader(props: ChatHeaderProps) {
 
   const phoneViewport = createMediaQuery("(max-width: 560px)");
   const groupPhone = createMediaQuery("(max-width: 900px)");
+  const touchLayout = createMediaQuery("(max-width: 900px), (hover: none), (pointer: coarse)");
+  const dm = () => (view.team.group() ? undefined : props.messageInteraction);
   // A split desktop Chat can be narrower than a tablet. Give the secondary
   // controls the same menu as on phones, without hiding a lone Screen button.
   const compactActions = () =>
@@ -169,6 +178,8 @@ export default function ChatHeader(props: ChatHeaderProps) {
   const narrowViewport = createNarrowViewport();
   const [moreMenu, setMoreMenu] = createSignal(false);
   const [moreMenuTrigger, setMoreMenuTrigger] = createSignal<HTMLButtonElement>();
+  let pickCancelButton: HTMLButtonElement | undefined;
+  let pickingReturn: HTMLButtonElement | undefined;
   const [phoneProcessesOpen, setPhoneProcessesOpen] = createSignal(false);
   let headStartEl: HTMLDivElement | undefined;
   let headEndEl: HTMLDivElement | undefined;
@@ -336,7 +347,8 @@ export default function ChatHeader(props: ChatHeaderProps) {
     !view.team.group() &&
     ((props.codingAvailable === true && props.onOpenCoding !== undefined) ||
       (compactActions() &&
-        ((available() && view.team.bot() && screenReady()) || runningProcessesHere().length > 0)));
+        ((available() && view.team.bot() && screenReady()) || runningProcessesHere().length > 0)) ||
+      (props.messageInteraction !== undefined && touchLayout()));
   const moreAvailable = () =>
     singleHasSecondary() ||
     (!view.team.group() && compactActions() && available() && view.team.bot() !== null);
@@ -399,6 +411,38 @@ export default function ChatHeader(props: ChatHeaderProps) {
       setPhoneProcessesOpen(false);
     },
   );
+  createEffect(
+    () => dm()?.picking() === true,
+    (picking) => {
+      if (!picking) return;
+      queueMicrotask(() => {
+        if (pickCancelButton?.isConnected) pickCancelButton.focus({ preventScroll: true });
+      });
+      return openShortcutLayer({
+        id: "dm-picking",
+        close: () => {
+          dm()?.cancelPicking();
+          const target = pickingReturn?.isConnected ? pickingReturn : moreMenuTrigger();
+          queueMicrotask(() => target?.focus({ preventScroll: true }));
+        },
+      });
+    },
+  );
+  function cycleSelectionBar(event: KeyboardEvent) {
+    if (event.key !== "Tab") return;
+    const bar = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+    if (!bar) return;
+    const buttons = Array.from(bar.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+    if (buttons.length === 0) return;
+    event.preventDefault();
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const next = event.shiftKey
+      ? at <= 0
+        ? buttons.length - 1
+        : at - 1
+      : (at + 1) % buttons.length;
+    buttons[next]?.focus();
+  }
 
   // On a phone the same overflow control carries the Group actions on a
   // Group, and the secondary actions a single Chat would otherwise show as
@@ -436,6 +480,18 @@ export default function ChatHeader(props: ChatHeaderProps) {
         label={menuLabel()}
         class="chat__group-menu"
       >
+        <Show when={!view.team.group() && props.messageInteraction && touchLayout()}>
+          <MenuItem
+            icon="copy"
+            label={t("chat.message.pickGuide")}
+            hint={t("chat.message.pickGuideHint")}
+            data-phone-action="pick-message"
+            onSelect={() => {
+              pickingReturn = moreMenuTrigger();
+              props.messageInteraction?.startPicking();
+            }}
+          />
+        </Show>
         <Show when={!view.team.group() && available() && view.team.bot()}>
           <MenuItem
             icon="users"
@@ -604,8 +660,67 @@ export default function ChatHeader(props: ChatHeaderProps) {
   return (
     <header
       style={view.team.group() ? undefined : `--chat-head-side: ${sideWidth()}px`}
-      class={`chat__head${view.team.group() ? " chat__head--group" : ""}`}
+      class={`chat__head${view.team.group() ? " chat__head--group" : ""}${
+        !view.team.group() && dm()?.picking() ? " chat__head--picking" : ""
+      }${!view.team.group() && dm()?.selection.active() ? " chat__head--selecting" : ""}`}
     >
+      <Show when={!view.team.group() && dm()?.picking()}>
+        <div class="chat__pick-head">
+          <span class="chat__pick-title">{t("chat.message.pickingTitle")}</span>
+          <span class="sr-only" role="status" aria-live="polite">
+            {t("chat.message.pickingAnnounce")}
+          </span>
+          <button
+            ref={(element) => {
+              pickCancelButton = element;
+            }}
+            type="button"
+            class="chat__pick-cancel"
+            onClick={() => {
+              dm()?.cancelPicking();
+              const target = pickingReturn?.isConnected ? pickingReturn : moreMenuTrigger();
+              queueMicrotask(() => target?.focus({ preventScroll: true }));
+            }}
+          >
+            {t("common.cancel")}
+          </button>
+        </div>
+      </Show>
+      <Show when={!view.team.group() && dm()?.selection.active()}>
+        <fieldset
+          class="chat__selection-bar"
+          data-selection-bar="true"
+          onKeyDown={cycleSelectionBar}
+        >
+          <legend class="sr-only">{t("chat.selection.group")}</legend>
+          <button
+            type="button"
+            class="chat__selection-btn"
+            data-selection-action="done"
+            onClick={() => dm()?.selection.end()}
+          >
+            {t("chat.selection.done")}
+          </button>
+          <button
+            type="button"
+            class="chat__selection-btn"
+            data-selection-action="adjust"
+            aria-pressed={dm()?.selection.adjustPressed() ? "true" : "false"}
+            onClick={() => dm()?.selection.toggleAdjust()}
+          >
+            {dm()?.selection.adjustLabel()}
+          </button>
+          <button
+            type="button"
+            class="chat__selection-btn chat__selection-btn--copy"
+            data-selection-action="copy"
+            disabled={!dm()?.selection.canCopy()}
+            onClick={() => void dm()?.selection.copySelected()}
+          >
+            {dm()?.selection.copyLabel()}
+          </button>
+        </fieldset>
+      </Show>
       <div
         class="chat__head-start"
         ref={(element) => {

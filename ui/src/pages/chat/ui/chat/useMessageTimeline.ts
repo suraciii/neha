@@ -981,9 +981,10 @@ export function createMessageTimeline(
   }
 
   // A saved excerpt may be opened long after the composer lost its DOM
-  // selection. Only the current, usable one-to-one Bot Chat can answer for the
-  // Message: the carried Chat, its Bot, and the Message's own author and Chat
-  // must all agree before any Range is painted or scroll position is changed.
+  // selection. Only the current, usable one-to-one Chat can answer for the
+  // Message: the carried Chat, its Bot (or the reader's own Message), and the
+  // Message's own author and Chat must all agree before any Range is painted
+  // or scroll position is changed. Another Conversation never qualifies.
   function quoteMessage(quote: ChatQuote): Message | null {
     const chat = props.chat;
     const bot = props.bot;
@@ -997,15 +998,10 @@ export function createMessageTimeline(
       return null;
     }
     const message = visible().find((known) => known.id === quote.messageId);
-    if (
-      !message ||
-      message.chat !== props.conversationId ||
-      message.author.kind !== "bot" ||
-      message.author.id !== bot.id
-    ) {
-      return null;
-    }
-    return message;
+    if (!message || message.chat !== props.conversationId) return null;
+    const fromBot = message.author.kind === "bot" && message.author.id === bot.id;
+    const fromSelf = message.author.kind === "user" && message.author.id === props.account.id;
+    return fromBot || fromSelf ? message : null;
   }
 
   async function locateQuote(quote: ChatQuote): Promise<"ok" | "missing" | "stale"> {

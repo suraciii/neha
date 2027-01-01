@@ -41,6 +41,7 @@ import { isSoloOwnerGroup } from "@/shared/lib/domain";
 import { failureCodeOf } from "@/shared/lib/errors";
 import {
   type AudioPlaybackController,
+  attachLongPress,
   createMediaQuery,
   NARROW_QUERY,
 } from "@/shared/lib/interaction";
@@ -87,6 +88,11 @@ import TimelineEmptyState from "./TimelineEmptyState";
 
 const ChatModelOnboarding = lazy(() => import("./ChatModelOnboarding"));
 
+import {
+  createDmInteraction,
+  type DmInteractionController,
+  HOLD_SCROLL_DISTANCE_PX,
+} from "./dmInteraction";
 import { groupDocumentMessages } from "./fileGroups";
 import type { GroupAvatar } from "./GroupThreadRootBar";
 import type { ChatIdentity } from "./identity";
@@ -136,9 +142,15 @@ export interface MessageTimelineView {
   // The composer's end control currently owns Stop, so the single Chat's
   // jobline keeps no second Stop control.
   composerStop?: boolean;
+  // One-to-one only: the page's shared picking, selection, and hint controller
+  // (the header renders the same state). A standalone timeline creates one.
+  messageInteraction?: DmInteractionController;
   // Whether the page has read the Space's Model list. Suggestions wait for
   // it: the empty Chat must not spend a Model call before it knows one exists.
   modelsLoaded?: boolean;
+  // True while the Composer shows a blocked Model placeholder; the discovery
+  // hint never replaces that explanation or consumes the lesson.
+  holdHintBlocked?: boolean;
   justConnected?: boolean;
   // The reader's fold store, shared with a caller that locates a hidden row
   // (for example the Library return flow). The timeline creates one when the
@@ -308,6 +320,9 @@ export interface MessageRowStream {
   setRetryingRun: Setter<boolean>;
   unavailable: () => boolean;
   singleChat: () => boolean;
+  dm: DmInteractionController;
+  dmNarrow: () => boolean;
+  articleSheetOpeners: WeakMap<HTMLElement, (paragraph: Element | null) => boolean>;
 }
 
 // `useMessageTimeline.onScroll` keeps following while the foot gap is at most
@@ -324,6 +339,8 @@ const GROUP_FOOT_TOLERANCE = 24;
 export default function MessageTimeline(props: MessageTimelineProps) {
   const chat = useChatView();
   const compactActions = createMediaQuery(`${NARROW_QUERY}, (hover: none), (pointer: coarse)`);
+  const privateChat = () => !chat.team.group();
+  const dm = untrack(() => props.view.messageInteraction) ?? createDmInteraction();
   const unavailable = () => chat.team.chat()?.bot_usable === false;
   const canPostCard = () =>
     !unavailable() &&
@@ -745,6 +762,13 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     point: { x: number; y: number } | null;
     sheet: boolean;
   } | null>(null);
+  // The one-to-one desktop toolbar switches to its narrow form when the
+  // stream's own content box is under 640px, not when the viewport is.
+  const [flowWidth, setFlowWidth] = createSignal<number | null>(null);
+  const dmNarrow = () => {
+    const width = flowWidth();
+    return width !== null && width < 640;
+  };
   createEffect(
     () => `${chat.session.conversationId()}|${chat.chrome.retiring() === true ? "1" : "0"}`,
     () => {
@@ -768,10 +792,233 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     if (phoneBubbleSheet()) {
       return article?.querySelector<HTMLElement>(".chat__bubble-sheet-trigger") ?? bubble;
     }
-    return article?.querySelector<HTMLElement>(".chat__message-menu, .chat__turn-copy") ?? bubble;
+    if (!chat.team.group()) {
+      if (compactActions()) {
+        return article?.querySelector<HTMLElement>(".chat__message-trigger") ?? bubble;
+      }
+      const menu = article?.querySelector<HTMLElement>(".chat__message-menu");
+      if (menu) return menu;
+      const copy = article?.querySelector<HTMLElement>(".chat__copy");
+      if (copy) return copy;
+      return article?.querySelector<HTMLElement>(".chat__message-trigger") ?? bubble;
+    }
+    return (
+      article?.querySelector<HTMLElement>(".chat__message-menu") ??
+      article?.querySelector<HTMLElement>(".chat__turn-copy") ??
+      bubble
+    );
   }
   let streamEl: HTMLDivElement | undefined;
   const [streamElement, setStreamElement] = createSignal<HTMLDivElement | undefined>();
+  // One-to-one only: a per-row opener registered by each Message article, so
+  // the document-level long-press recognizer opens the same Sheet the row's
+  // own trigger opens.
+  const articleSheetOpeners = new WeakMap<HTMLElement, (paragraph: Element | null) => boolean>();
+  createEffect(
+    () => ({ stream: streamElement(), group: chat.team.group() != null }),
+    ({ stream, group }) => {
+      if (!stream || group || typeof ResizeObserver !== "function") return;
+      const measure = (width: number) => {
+        if (Number.isFinite(width) && width > 0) setFlowWidth(width);
+      };
+      const syncScrollbarShift = () => {
+        const scrollbar = Math.max(0, stream.offsetWidth - stream.clientWidth);
+        stream.style.setProperty("--chat-stream-shift", `${scrollbar / 2}px`);
+      };
+      syncScrollbarShift();
+      const style = getComputedStyle(stream, null);
+      const padding =
+        (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
+      if (stream.clientWidth > 0) measure(stream.clientWidth - padding);
+      const observer = new ResizeObserver((entries) => {
+        syncScrollbarShift();
+        const entry = entries[entries.length - 1];
+        const width = entry?.contentRect?.width ?? stream.clientWidth - padding;
+        measure(width);
+      });
+      observer.observe(stream);
+      return () => observer.disconnect();
+    },
+  );
+
+  // The shared touch recognizer serves the one-to-one stream. A finger acts on
+  // a bubble's ordinary body; links, quotes, files, code, tables, cards, and
+  // controls yield to their own behavior inside the recognizer.
+  const longPress = attachLongPress({
+    resolve: (event) => {
+      if (!privateChat()) return null;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target === null) return null;
+      const bubble = target.closest<HTMLElement>(".chat__bubble");
+      if (bubble === null) return null;
+      const article = bubble.closest<HTMLElement>("article[data-message]");
+      if (!article || !(streamEl?.contains(article) ?? false)) return null;
+      const paragraph = target.closest("p, li, h1, h2, h3, h4, h5, h6");
+      return {
+        element: bubble,
+        eventTarget: target,
+        paragraph: paragraph !== null && bubble.contains(paragraph) ? paragraph : null,
+      };
+    },
+    onTrigger: (target) => {
+      const article = target.element.closest<HTMLElement>("article[data-message]");
+      if (!article) return;
+      articleSheetOpeners.get(article)?.(target.paragraph);
+    },
+    isBlocked: () => bubbleMenu() !== null || dm.selection.active() !== null,
+  });
+  onCleanup(() => longPress.dispose());
+  // Picking mode is an explicit choice to act on one Message. A no-bubble row
+  // (a pure File or Card delivery) has no body text to tap, so a press on its
+  // existing delivery entry opens the same Sheet while picking; normal mode
+  // never intercepts the File's own preview or drag.
+  createEffect(
+    () => privateChat() && dm.picking(),
+    (picking) => {
+      if (!picking) return;
+      const onClickCapture = (event: MouseEvent) => {
+        if (event.defaultPrevented) return;
+        const target = event.target instanceof Element ? event.target : null;
+        const article = target?.closest<HTMLElement>("article[data-message]");
+        if (!article || !(streamEl?.contains(article) ?? false)) return;
+        if (article.querySelector(".chat__bubble") !== null) return;
+        if (articleSheetOpeners.get(article)?.(null) !== true) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      };
+      document.addEventListener("click", onClickCapture, true);
+      return () => document.removeEventListener("click", onClickCapture, true);
+    },
+  );
+
+  createEffect(
+    () => chat.session.conversationId(),
+    (conversation, previous) => {
+      if (previous === undefined || conversation === previous) return;
+      longPress.cancel();
+      dm.selection.end({ restoreFocus: false });
+      dm.cancelPicking();
+      dm.dismissHint();
+      dm.clearCopyFailure();
+      clearTouchScroll();
+      clearWheelScroll();
+    },
+  );
+  onCleanup(() => {
+    clearTouchScroll();
+    clearWheelScroll();
+  });
+
+  let hintScrollStart: number | null = null;
+  let touchScrollMoved = false;
+  let touchScrollActive = false;
+  let touchScrollInertia = false;
+  let touchScrollIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  let wheelScrollIgnoring = false;
+  let wheelIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearTouchScroll = () => {
+    hintScrollStart = null;
+    touchScrollMoved = false;
+    touchScrollActive = false;
+    touchScrollInertia = false;
+    if (touchScrollIdleTimer !== null) {
+      clearTimeout(touchScrollIdleTimer);
+      touchScrollIdleTimer = null;
+    }
+  };
+  const clearWheelScroll = () => {
+    wheelScrollIgnoring = false;
+    if (wheelIdleTimer !== null) {
+      clearTimeout(wheelIdleTimer);
+      wheelIdleTimer = null;
+    }
+  };
+  function maybeShowHoldHint() {
+    if (
+      !privateChat() ||
+      hintScrollStart === null ||
+      streamEl === undefined ||
+      wheelScrollIgnoring ||
+      (!touchScrollMoved && !touchScrollInertia)
+    ) {
+      return;
+    }
+    if (Math.abs(streamEl.scrollTop - hintScrollStart) < HOLD_SCROLL_DISTANCE_PX) return;
+    const active = document.activeElement;
+    const editing =
+      active instanceof HTMLElement &&
+      (active.isContentEditable ||
+        active.matches("input, textarea, select, [contenteditable='true'], [contenteditable='']"));
+    const overlayOpen =
+      typeof document !== "undefined" &&
+      document.querySelector(
+        '[role="dialog"], [role="menu"], [role="listbox"], .popover, [data-message-menu]',
+      ) !== null;
+    if (
+      (chat.session.draft() ?? "") !== "" ||
+      editing ||
+      props.view.holdHintBlocked === true ||
+      dm.picking() ||
+      dm.selection.active() !== null ||
+      bubbleMenu() !== null ||
+      overlayOpen
+    ) {
+      return;
+    }
+    dm.maybeShowHoldHint(true);
+  }
+
+  function onStreamPointerDown(event: PointerEvent) {
+    if (!privateChat()) return;
+    if (event.pointerType !== "touch") {
+      clearTouchScroll();
+      return;
+    }
+    clearTouchScroll();
+    hintScrollStart = streamEl?.scrollTop ?? null;
+    touchScrollActive = true;
+    touchScrollMoved = false;
+  }
+  function onStreamPointerMove(event: PointerEvent) {
+    if (
+      !privateChat() ||
+      event.pointerType !== "touch" ||
+      !touchScrollActive ||
+      hintScrollStart === null
+    ) {
+      return;
+    }
+    touchScrollMoved = true;
+  }
+  function onStreamPointerEnd(event: PointerEvent) {
+    if (!privateChat() || event.pointerType !== "touch") return;
+    touchScrollActive = false;
+    if (touchScrollMoved) {
+      touchScrollInertia = true;
+      if (touchScrollIdleTimer !== null) clearTimeout(touchScrollIdleTimer);
+      touchScrollIdleTimer = setTimeout(() => {
+        touchScrollIdleTimer = null;
+        if (!touchScrollActive) {
+          touchScrollInertia = false;
+          hintScrollStart = null;
+          touchScrollMoved = false;
+        }
+      }, 320);
+    } else {
+      hintScrollStart = null;
+      touchScrollMoved = false;
+    }
+  }
+  function onStreamWheel() {
+    if (!privateChat()) return;
+    clearTouchScroll();
+    wheelScrollIgnoring = true;
+    if (wheelIdleTimer !== null) clearTimeout(wheelIdleTimer);
+    wheelIdleTimer = setTimeout(() => {
+      wheelIdleTimer = null;
+      wheelScrollIgnoring = false;
+    }, 240);
+  }
   // The end mark's own ref is kept beside the signal the observer effect
   // tracks, so the scroll handler and the effect cleanup never read reactive
   // state outside a tracking scope.
@@ -1617,6 +1864,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     setRetryingRun,
     unavailable,
     singleChat,
+    dm,
+    dmNarrow,
+    articleSheetOpeners,
   };
 
   const loadState = () =>
@@ -1658,7 +1908,26 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         setStreamElement(element);
         props.timeline.setStream(element);
       }}
-      onScroll={onStreamScroll}
+      onScroll={() => {
+        if (touchScrollMoved || touchScrollInertia) {
+          if (touchScrollIdleTimer !== null) clearTimeout(touchScrollIdleTimer);
+          touchScrollIdleTimer = setTimeout(() => {
+            touchScrollIdleTimer = null;
+            if (!touchScrollActive) {
+              touchScrollInertia = false;
+              hintScrollStart = null;
+              touchScrollMoved = false;
+            }
+          }, 320);
+        }
+        maybeShowHoldHint();
+        onStreamScroll();
+      }}
+      onPointerDown={onStreamPointerDown}
+      onPointerMove={onStreamPointerMove}
+      onPointerUp={onStreamPointerEnd}
+      onPointerCancel={onStreamPointerEnd}
+      onWheel={onStreamWheel}
     >
       <Show when={loadingConversation() && loadingVisible()}>
         <div class="chat__loading" role="status">
@@ -1680,7 +1949,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       </Show>
       <Show when={readyConversation()}>
         {props.leading?.()}
-        <Show when={singleChat() && props.actions.onQuoteSelection}>
+        <Show when={singleChat() && !compactActions() ? props.actions.onQuoteSelection : undefined}>
           {(take) => (
             <QuoteSelection
               root={() => streamEl}
@@ -1688,6 +1957,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               disabled={
                 chat.chrome.retiring() || chat.session.submitting() || props.view.voiceActive
               }
+              suppress={dm.selection.active() !== null}
               onQuote={take()}
             />
           )}

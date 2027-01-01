@@ -24,6 +24,17 @@ export default function ActionMenu(props: {
   /** Extra page-level class for the trigger, never a raw `icon-btn--*` token. */
   actionClass?: string;
   triggerIcon?: IconName;
+  /** The owning menu is open through another path (a touch Sheet). */
+  expanded?: boolean;
+  /** A feedback state drawn on the trigger itself (copy success/failure). */
+  triggerState?: string;
+  triggerBusy?: boolean;
+  align?: "start" | "end";
+  minWidth?: number;
+  maxWidth?: number;
+  placement?: "below" | "above";
+  /** Keeps the panel inside the owning surface, not only the viewport. */
+  boundary?: () => Element | null;
   onTrigger?: (trigger: HTMLButtonElement) => void;
 }) {
   const [open, setOpen] = createSignal(false);
@@ -48,8 +59,10 @@ export default function ActionMenu(props: {
         size={props.actionSize}
         tone={props.actionTone}
         class={props.actionClass}
+        data-state={props.triggerState}
+        ariaBusy={props.triggerBusy}
         ariaHasPopup="menu"
-        ariaExpanded={open()}
+        ariaExpanded={props.expanded === true ? true : open()}
         ariaControls={open() ? id : undefined}
         disabled={props.disabled}
         onClick={() => setOpen(!open())}
@@ -59,9 +72,11 @@ export default function ActionMenu(props: {
         open={open()}
         label={props.label}
         onClose={() => setOpen(false)}
-        align="end"
-        minWidth={180}
-        maxWidth={280}
+        align={props.align ?? "end"}
+        minWidth={props.minWidth ?? 180}
+        maxWidth={props.maxWidth ?? 280}
+        placement={props.placement}
+        boundary={props.boundary}
         panelRef={(element) => {
           element.id = id;
         }}

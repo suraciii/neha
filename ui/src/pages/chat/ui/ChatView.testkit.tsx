@@ -264,7 +264,7 @@ export function chatModel(id: string, display: string, isDefault = false): Model
 export const modelChoices: Model[] = [chatModel("m1", "GPT-5", true), chatModel("m2", "GPT-4o")];
 
 export interface Overrides {
-  conversationId?: string;
+  conversationId?: string | Accessor<string>;
   conversationLoadState?: ConversationLoadState | Accessor<ConversationLoadState>;
   conversationLoaded?: boolean | Accessor<boolean>;
   conversationRevalidating?: boolean | Accessor<boolean>;
@@ -327,7 +327,7 @@ export interface Overrides {
   activeWork?: BotActiveRunsResult | null;
   runEvents?: number;
   onOpenActiveWork?: ChatViewProps["onOpenActiveWork"];
-  activity?: ChatViewProps["activity"];
+  activity?: ChatViewProps["activity"] | Accessor<ChatViewProps["activity"]>;
   activities?: ChatViewProps["activities"];
   onOpenRun?: ChatViewProps["onOpenRun"];
   onRefreshConversation?: ChatViewProps["onRefreshConversation"];
@@ -361,6 +361,12 @@ export interface Overrides {
   retiring?: boolean;
   skippedTemplatePlugins?: readonly string[];
   entityResolver?: EntityRefResolver;
+  quote?: ChatViewProps["quote"] | Accessor<ChatViewProps["quote"]>;
+  quoteRevision?: ChatViewProps["quoteRevision"] | Accessor<ChatViewProps["quoteRevision"]>;
+  onQuote?: ChatViewProps["onQuote"];
+  onReadQuoteSource?: ChatViewProps["onReadQuoteSource"];
+  onCreatedBot?: ChatViewProps["onCreatedBot"];
+  openReadSeq?: ChatViewProps["openReadSeq"];
 }
 
 export type ChatViewProps = ChatFlatProps;
@@ -387,7 +393,7 @@ export function view(overrides: Overrides = {}) {
         : overrides.providers
       : modelProviders;
   const base = {
-    conversationId: overrides.conversationId ?? "h1",
+    conversationId: "h1",
     conversationLoaded: true,
     mobile: overrides.mobile,
     account: overrides.account ?? account,
@@ -446,7 +452,7 @@ export function view(overrides: Overrides = {}) {
     activeWork: overrides.activeWork ?? null,
     runEvents: overrides.runEvents ?? 0,
     onOpenActiveWork: overrides.onOpenActiveWork,
-    activity: overrides.activity ?? null,
+    activity: null,
     activities: overrides.activities,
     onOpenRun: overrides.onOpenRun,
     onRefreshConversation: overrides.onRefreshConversation,
@@ -484,6 +490,16 @@ export function view(overrides: Overrides = {}) {
   };
   const flat = {
     ...base,
+    get conversationId() {
+      return typeof overrides.conversationId === "function"
+        ? overrides.conversationId()
+        : (overrides.conversationId ?? "h1");
+    },
+    get activity() {
+      return typeof overrides.activity === "function"
+        ? overrides.activity()
+        : (overrides.activity ?? null);
+    },
     get bot() {
       return typeof overrides.bot === "function" ? overrides.bot() : (overrides.bot ?? bot);
     },
@@ -595,6 +611,18 @@ export function view(overrides: Overrides = {}) {
     get threadDrafts() {
       return overrides.threadDrafts;
     },
+    get quote() {
+      return typeof overrides.quote === "function" ? overrides.quote() : overrides.quote;
+    },
+    get quoteRevision() {
+      return typeof overrides.quoteRevision === "function"
+        ? overrides.quoteRevision()
+        : overrides.quoteRevision;
+    },
+    onQuote: overrides.onQuote,
+    onReadQuoteSource: overrides.onReadQuoteSource,
+    onCreatedBot: overrides.onCreatedBot,
+    openReadSeq: overrides.openReadSeq,
   };
   const viewNode = () => <ChatView {...chatPortsFromFlat(flat)} />;
   const resolver = overrides.entityResolver;

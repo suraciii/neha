@@ -1164,8 +1164,10 @@
     }
 
     .chat--single .chat__stream.chat__stream {
-      padding: calc(var(--top-depth, 52px) + var(--sp-3)) var(--chat-gutter)
+      padding-block: calc(var(--top-depth, 52px) + var(--sp-3))
         calc(var(--dock-depth, 64px) + var(--sp-3));
+      padding-inline: calc(var(--chat-gutter) + var(--chat-stream-shift, 0px))
+        calc(var(--chat-gutter) - var(--chat-stream-shift, 0px));
       scroll-padding-block: calc(var(--top-depth, 52px) + var(--sp-3))
         calc(var(--dock-depth, 64px) + var(--sp-3));
     }
@@ -1186,11 +1188,6 @@
 
     .chat--single .dock > * {
       pointer-events: auto;
-    }
-
-    .chat--single .dock > .composer {
-      width: 100%;
-      margin: 0;
     }
 
     /* An in-flow notice or coding bar still clears the floating capsules. */

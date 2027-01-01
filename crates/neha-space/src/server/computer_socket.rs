@@ -44,6 +44,50 @@ const COMPUTER_IDLE: Duration = Duration::from_secs(60);
 /// How long an on-demand liveness probe waits for a Pong or any frame after an
 /// in-flight request timed out before treating the channel as half-open dead.
 const COMPUTER_LIVENESS_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// The most off-queue background exit tasks one Computer channel may run.
+const MAX_OFF_QUEUE_EXIT_TASKS: usize = 16;
+
+/// Spawns one off-queue background exit task within the channel's bound,
+/// reaping finished handles first so completed tasks never hold a slot.
+fn spawn_off_queue_exit<F>(off_queue_exits: &mut tokio::task::JoinSet<()>, task: F) -> bool
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    while off_queue_exits.try_join_next().is_some() {}
+    if off_queue_exits.len() >= MAX_OFF_QUEUE_EXIT_TASKS {
+        return false;
+    }
+    off_queue_exits.spawn(task);
+    true
+}
+
+/// Waits for the channel's off-queue background exit tasks within the
+/// disconnect deadline, aborting and joining any that outlive it.
+async fn drain_off_queue_exits(
+    off_queue_exits: &mut tokio::task::JoinSet<()>,
+    deadline: tokio::time::Instant,
+    computer: Id,
+) {
+    while off_queue_exits.try_join_next().is_some() {}
+    if off_queue_exits.is_empty() {
+        return;
+    }
+    if tokio::time::timeout_at(deadline, async {
+        while off_queue_exits.join_next().await.is_some() {}
+    })
+    .await
+    .is_err()
+    {
+        tracing::warn!(
+            target: "neha::process",
+            event = "process.off_queue_timeout",
+            computer = %computer,
+            "a Computer's off-queue exit tasks did not drain before the channel ended"
+        );
+        off_queue_exits.abort_all();
+        while off_queue_exits.join_next().await.is_some() {}
+    }
+}
 
 /// Upgrades a paired Computer's control connection.
 pub(super) async fn computer_socket(
@@ -1500,8 +1544,7 @@ async fn handle_computer_socket(
     let (session_events, session_receiver) = mpsc::channel::<neha_bot::process_events::PendingEvent>(
         neha_bot::process_events::EVENT_QUEUE,
     );
-    const MAX_OFF_QUEUE_EXIT_TASKS: usize = 16;
-    let off_queue_exits = Arc::new(tokio::sync::Semaphore::new(MAX_OFF_QUEUE_EXIT_TASKS));
+    let mut off_queue_exits = tokio::task::JoinSet::new();
     let mut session_worker = tokio::spawn({
         let scope = neha_bot::process_events::EventScope::from_deps(&server.run_deps());
         let generation = generation.clone();
@@ -1570,6 +1613,7 @@ async fn handle_computer_socket(
                     let _ = frames.try_send(HostFrame::QueryPermissions);
                 }
             }
+            Some(_) = off_queue_exits.join_next(), if !off_queue_exits.is_empty() => {}
             message = stream.next() => {
                 let Some(Ok(message)) = message else { break; };
                 probe_deadline = None;
@@ -1675,36 +1719,31 @@ async fn handle_computer_socket(
                             // durable row as running. The read loop must still
                             // not await a write, so the exit is applied by a
                             // bounded off-queue task instead of being dropped;
-                            // if all off-queue permits are busy, the calibration
+                            // if all off-queue tasks are busy, the calibration
                             // sweep reconciles without unbounded fan-out.
-                            match Arc::clone(&off_queue_exits).try_acquire_owned() {
-                                Ok(permit) => {
-                                    tracing::warn!(
-                                        target: "neha::process",
-                                        event = "process.event_queue_full",
-                                        computer = %computer,
-                                        "a Computer's session event queue is full; applying the exit off-queue"
-                                    );
-                                    let scope = neha_bot::process_events::EventScope::from_deps(
-                                        &server.run_deps(),
-                                    );
-                                    tokio::spawn(async move {
-                                        let _permit = permit;
-                                        neha_bot::process_events::apply_exit_off_queue(
-                                            scope, computer, ended,
-                                        )
-                                        .await;
-                                    });
-                                }
-                                Err(_) => {
-                                    tracing::warn!(
-                                        target: "neha::process",
-                                        event = "process.event_off_queue_saturated",
-                                        computer = %computer,
-                                        limit = MAX_OFF_QUEUE_EXIT_TASKS,
-                                        "a Computer's off-queue exit tasks are saturated; deferring reconciliation to the calibration sweep"
-                                    );
-                                }
+                            let scope = neha_bot::process_events::EventScope::from_deps(
+                                &server.run_deps(),
+                            );
+                            if spawn_off_queue_exit(&mut off_queue_exits, async move {
+                                neha_bot::process_events::apply_exit_off_queue(
+                                    scope, computer, ended,
+                                )
+                                .await;
+                            }) {
+                                tracing::warn!(
+                                    target: "neha::process",
+                                    event = "process.event_queue_full",
+                                    computer = %computer,
+                                    "a Computer's session event queue is full; applying the exit off-queue"
+                                );
+                            } else {
+                                tracing::warn!(
+                                    target: "neha::process",
+                                    event = "process.event_off_queue_saturated",
+                                    computer = %computer,
+                                    limit = MAX_OFF_QUEUE_EXIT_TASKS,
+                                    "a Computer's off-queue exit tasks are saturated; deferring reconciliation to the calibration sweep"
+                                );
                             }
                         }
                     }
@@ -1795,7 +1834,8 @@ async fn handle_computer_socket(
     // it here keeps a Computer's final exit or sync in the durable state before
     // the handler reports the disconnect that reconciliation keys on.
     drop(session_events);
-    if tokio::time::timeout(server.links.frame_timeout(), &mut session_worker)
+    let drain_deadline = tokio::time::Instant::now() + server.links.frame_timeout();
+    if tokio::time::timeout_at(drain_deadline, &mut session_worker)
         .await
         .is_err()
     {
@@ -1808,6 +1848,7 @@ async fn handle_computer_socket(
         session_worker.abort();
         let _ = session_worker.await;
     }
+    drain_off_queue_exits(&mut off_queue_exits, drain_deadline, computer).await;
 
     // The Computer ends every session it started when its channel ends.
     // Clearing is keyed by generation, not by the Computer: a replaced
@@ -2479,6 +2520,91 @@ mod tests {
         serving.abort();
         let _ = serving.await;
         running.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn off_queue_exit_cap_reclaims_finished_tasks() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::{MAX_OFF_QUEUE_EXIT_TASKS, spawn_off_queue_exit};
+
+        let mut exits = tokio::task::JoinSet::new();
+        let completed = Arc::new(AtomicUsize::new(0));
+        let mut releases = Vec::new();
+        for _ in 0..MAX_OFF_QUEUE_EXIT_TASKS {
+            let (release, wait) = tokio::sync::oneshot::channel::<()>();
+            releases.push(release);
+            let completed = Arc::clone(&completed);
+            assert!(spawn_off_queue_exit(&mut exits, async move {
+                let _ = wait.await;
+                completed.fetch_add(1, Ordering::SeqCst);
+            }));
+        }
+        assert_eq!(exits.len(), MAX_OFF_QUEUE_EXIT_TASKS);
+        assert!(
+            !spawn_off_queue_exit(&mut exits, std::future::pending::<()>()),
+            "the cap refuses one more task while every slot is busy"
+        );
+
+        releases.remove(0).send(()).unwrap();
+        while completed.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            spawn_off_queue_exit(&mut exits, std::future::ready(())),
+            "a finished handle is reclaimed before the cap is checked"
+        );
+        assert_eq!(exits.len(), MAX_OFF_QUEUE_EXIT_TASKS);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn off_queue_exit_drain_waits_for_tasks_and_aborts_stuck_ones() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        use super::drain_off_queue_exits;
+
+        let computer = Id::new();
+        let mut exits = tokio::task::JoinSet::new();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let finished = Arc::new(AtomicBool::new(false));
+        {
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            let finished = Arc::clone(&finished);
+            exits.spawn(async move {
+                started.notify_one();
+                release.notified().await;
+                finished.store(true, Ordering::SeqCst);
+            });
+        }
+        started.notified().await;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let mut drain = Box::pin(drain_off_queue_exits(&mut exits, deadline, computer));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), &mut drain)
+                .await
+                .is_err(),
+            "the disconnect drain waits for an in-flight off-queue exit"
+        );
+        release.notify_one();
+        drain.await;
+        assert!(finished.load(Ordering::SeqCst));
+        assert!(exits.is_empty());
+
+        exits.spawn(std::future::pending::<()>());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            drain_off_queue_exits(&mut exits, deadline, computer),
+        )
+        .await
+        .expect("a stuck off-queue exit is aborted at the drain deadline");
+        assert!(exits.is_empty());
     }
 }
 

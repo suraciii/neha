@@ -1,0 +1,18 @@
+export {
+  attachLongPress,
+  hasNonEmptySelection,
+  isEditingElement,
+  LONG_PRESS_DRIFT_PX,
+  LONG_PRESS_FEEDBACK_MS,
+  LONG_PRESS_HOLD_MS,
+  LONG_PRESS_HOLDING_ATTRIBUTE,
+  LONG_PRESS_LOCK_ATTRIBUTE,
+  LONG_PRESS_TRAILING_CLICK_MS,
+  LONG_PRESS_TRAILING_CLICK_RADIUS_PX,
+  LONG_PRESS_VIBRATE_MS,
+  LONG_PRESS_YIELD_SELECTOR,
+  type LongPressController,
+  type LongPressOptions,
+  type LongPressTarget,
+  shouldYieldLongPress,
+} from "./longPress";

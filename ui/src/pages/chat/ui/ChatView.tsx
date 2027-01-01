@@ -90,6 +90,7 @@ import Composer from "./chat/Composer";
 import { codingDirectoryOptions, codingMessageAction, createCodingState } from "./chat/coding";
 import { ChatViewProvider } from "./chat/context";
 import DigestCard from "./chat/DigestCard";
+import { createDmInteraction } from "./chat/dmInteraction";
 import { groupViewItems } from "./chat/groupViewTabs";
 import { createChatIdentity } from "./chat/identity";
 import MessageTimeline, {
@@ -97,6 +98,11 @@ import MessageTimeline, {
   type MessageTimelineView,
 } from "./chat/MessageTimeline";
 import type { ChatViewProps } from "./chat/props";
+import {
+  copyFailureFocusTarget,
+  inlineCopyFailureRetry,
+  isInReadableViewport,
+} from "./chat/readableViewport";
 import { createChatStatus } from "./chat/status";
 import TimelineReturns from "./chat/TimelineReturns";
 import { useChatModelQuota } from "./chat/useChatModelQuota";
@@ -203,6 +209,58 @@ function ThreadPeekButton(props: { label: string; tooltip: string; onClick: () =
   );
 }
 
+// Place a transient receipt or the persistent copy-failure banner without
+// changing layout. The bottom spot clears the composer and shares a 8px gap
+// with the return row; when the last delivery block sits at the stream's foot
+// the notice swaps to the top below the header so it never covers it.
+function placeFloatingNotice(element: HTMLElement): void {
+  const conversation = element.closest<HTMLElement>(".chat__conversation");
+  if (conversation === null) return;
+  const conversationRect = conversation.getBoundingClientRect();
+  if (conversationRect.width === 0 || conversationRect.height === 0) return;
+  if (element.getBoundingClientRect().height === 0) return;
+  const gap = 8;
+  const header = conversation.querySelector<HTMLElement>(".chat__head");
+  const composer = conversation.querySelector<HTMLElement>(".composer");
+  const returns = conversation.querySelector<HTMLElement>(".chat__returns");
+  const stream = conversation.querySelector<HTMLElement>(".chat__stream");
+  if (stream !== null) {
+    const streamRect = stream.getBoundingClientRect();
+    const articles = stream.querySelectorAll<HTMLElement>("article[data-message]");
+    const last = articles[articles.length - 1];
+    if (last !== undefined) {
+      const blocks = [
+        last,
+        ...last.querySelectorAll<HTMLElement>(
+          ".chat__bubble, .message-files, .created-bot, .chat__last-block > :not(.chat__answer-footer)",
+        ),
+      ];
+      const lastBottom = Math.max(...blocks.map((node) => node.getBoundingClientRect().bottom));
+      const paddingBottom = Number.parseFloat(getComputedStyle(stream).paddingBottom) || 0;
+      const foot = streamRect.bottom - paddingBottom;
+      if (lastBottom >= foot - 4 && lastBottom <= streamRect.bottom + 1) {
+        const headerBottom = header?.getBoundingClientRect().bottom ?? conversationRect.top;
+        element.style.bottom = "auto";
+        element.style.top = `${Math.max(gap, headerBottom + gap - conversationRect.top)}px`;
+        return;
+      }
+    }
+  }
+  const composerTop = composer?.getBoundingClientRect().top ?? conversationRect.bottom;
+  let bottomY = composerTop - 16;
+  const returnsRect = returns?.getBoundingClientRect();
+  if (
+    returns !== null &&
+    returnsRect !== undefined &&
+    returnsRect.height > 0 &&
+    getComputedStyle(returns).display !== "none"
+  ) {
+    bottomY = Math.min(bottomY, returnsRect.top - gap);
+  }
+  element.style.top = "auto";
+  element.style.bottom = `${Math.max(gap, conversationRect.bottom - bottomY)}px`;
+}
+
 export default function ChatView(props: ChatViewProps) {
   // The five ports as one stable object. Reading them once under untrack keeps
   // the props proxy out of the context and the pure projections; the accessors
@@ -227,6 +285,119 @@ export default function ChatView(props: ChatViewProps) {
   const phoneLayout = createMediaQuery("(max-width: 560px)");
   const [conversationEl, setConversationEl] = createSignal<HTMLDivElement>();
   const [dockEl, setDockEl] = createSignal<HTMLDivElement>();
+  const dmInteraction = createDmInteraction();
+  let receiptEl: HTMLDivElement | undefined;
+  let copyFailureEl: HTMLDivElement | undefined;
+  let copyFailureSource: HTMLElement | null = null;
+  const [inlineFailureVisibility, setInlineFailureVisibility] = createSignal<{
+    messageId: string;
+    visible: boolean;
+  } | null>(null);
+  const updateInlineFailureVisibility = () => {
+    const failure = untrack(() => dmInteraction.copyFailure());
+    if (failure === null) {
+      setInlineFailureVisibility((current) => (current === null ? current : null));
+      return;
+    }
+    const retry = inlineCopyFailureRetry(failure.messageId);
+    const visible = isInReadableViewport(retry);
+    if (visible) {
+      const active = typeof document === "undefined" ? null : document.activeElement;
+      if (active instanceof HTMLElement && active.closest(".chat__copy-failure-banner") !== null) {
+        // The reader had focus in the floating entry while scrolling the
+        // inline row into view; hand the keyboard to the now-visible Retry.
+        queueMicrotask(() => {
+          if (dmInteraction.copyFailure()?.messageId !== failure.messageId) return;
+          const target = inlineCopyFailureRetry(failure.messageId);
+          if (isInReadableViewport(target)) target?.focus({ preventScroll: true });
+        });
+      }
+    }
+    setInlineFailureVisibility((current) =>
+      current?.messageId === failure.messageId && current.visible === visible
+        ? current
+        : { messageId: failure.messageId, visible },
+    );
+  };
+  const activeCopyFailure = () => {
+    if (ports.team.group()) return null;
+    const failure = dmInteraction.copyFailure();
+    if (failure === null) return null;
+    const visibility = inlineFailureVisibility();
+    return visibility?.messageId === failure.messageId && visibility.visible ? null : failure;
+  };
+  const dismissCopyFailure = (messageId: string, keyboard: boolean) => {
+    dmInteraction.dismissCopyFailure();
+    // A touch dismissal leaves focus alone. Keyboard dismissal returns focus
+    // to the inline Retry only when it is fully readable, otherwise to a
+    // visible source control or the reading area itself, without scrolling or
+    // opening the input method.
+    if (!keyboard) return;
+    copyFailureFocusTarget(messageId, copyFailureSource)?.focus({ preventScroll: true });
+  };
+  const positionNotices = () => {
+    if (receiptEl?.isConnected) placeFloatingNotice(receiptEl);
+    if (copyFailureEl?.isConnected) placeFloatingNotice(copyFailureEl);
+    updateInlineFailureVisibility();
+  };
+  createEffect(
+    () => ({
+      receipt: dmInteraction.receipt(),
+      selectionReceipt: dmInteraction.selection.receipt(),
+      failure: dmInteraction.copyFailure(),
+      failureEntry: activeCopyFailure() !== null,
+    }),
+    ({ receipt, selectionReceipt, failure, failureEntry }) => {
+      positionNotices();
+      if (!receipt && !selectionReceipt && !failure && !failureEntry) return;
+      let frame = 0;
+      const schedule = () => {
+        if (typeof requestAnimationFrame !== "function") {
+          positionNotices();
+          return;
+        }
+        if (frame !== 0) return;
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          positionNotices();
+        });
+      };
+      schedule();
+      document.addEventListener("scroll", schedule, true);
+      window.addEventListener("resize", schedule);
+      window.visualViewport?.addEventListener("resize", schedule);
+      return () => {
+        document.removeEventListener("scroll", schedule, true);
+        window.removeEventListener("resize", schedule);
+        window.visualViewport?.removeEventListener("resize", schedule);
+        if (frame !== 0) cancelAnimationFrame(frame);
+      };
+    },
+  );
+  createEffect(
+    () => dmInteraction.copyFailure(),
+    (failure) => {
+      if (failure === null) {
+        copyFailureSource = null;
+        return;
+      }
+      const active = typeof document === "undefined" ? null : document.activeElement;
+      copyFailureSource =
+        active instanceof HTMLElement &&
+        active !== document.body &&
+        active.closest(".chat__conversation") !== null
+          ? active
+          : null;
+    },
+  );
+  createEffect(
+    () => dmInteraction.selection.receipt(),
+    (receipt) => {
+      // A selection copy success shows its own receipt in the same slot and
+      // takes over from an earlier Message's current-position failure entry.
+      if (receipt !== "") dmInteraction.clearCopyFailure();
+    },
+  );
   const [groupView, setGroupView] = createSignal<GroupMainView>("stream");
   const [canvasOpen, setCanvasOpen] = createSignal(false);
   // Latches once the Canvas is first opened so its chunk stays unloaded on
@@ -2020,6 +2191,9 @@ export default function ChatView(props: ChatViewProps) {
     get playback() {
       return audioPlayback;
     },
+    get messageInteraction() {
+      return dmInteraction;
+    },
     get deploymentCredit() {
       return quotaStatus()?.deployment_credit ?? null;
     },
@@ -2043,6 +2217,9 @@ export default function ChatView(props: ChatViewProps) {
     },
     get modelsLoaded() {
       return modelsLoaded();
+    },
+    get holdHintBlocked() {
+      return modelBlockedPlaceholder() !== undefined;
     },
     get voiceActive() {
       return voiceActive();
@@ -2218,7 +2395,29 @@ export default function ChatView(props: ChatViewProps) {
             onGroupAction={openGroupAction}
             onExportGroup={ports.team.group() ? () => void exportActiveGroup() : undefined}
             exportBusy={exportBusy()}
+            messageInteraction={dmInteraction}
           />
+          <Show when={!ports.team.group()}>
+            <span class="sr-only" role="status" aria-live="polite">
+              {dmInteraction.selection.announcement()}
+            </span>
+          </Show>
+          <Show when={dmInteraction.receipt() || dmInteraction.selection.receipt()}>
+            {(text) => (
+              // The visible receipt is the visual half of one announcement: the
+              // selection bar or MessageActionStatus carries the sole live text.
+              <div
+                class="chat__receipt"
+                aria-hidden="true"
+                data-chat-receipt="true"
+                ref={(element) => {
+                  receiptEl = element;
+                }}
+              >
+                {text()}
+              </div>
+            )}
+          </Show>
           <Show when={ports.team.group() && groupPhone() && groupSwitchShown()}>
             <div class="chat__group-views" data-group-views="true">
               <SegmentedControl<GroupMainView>
@@ -2675,6 +2874,44 @@ export default function ChatView(props: ChatViewProps) {
             )}
           </Show>
 
+          <Show when={activeCopyFailure()}>
+            {(failure) => (
+              <div
+                class="chat__copy-failure-banner"
+                data-copy-failure-banner="true"
+                data-copy-failure-message={failure().messageId}
+                ref={(element) => {
+                  copyFailureEl = element;
+                  // The entry can mount after a discrete scroll made the inline
+                  // Retry leave the readable stream; place it before paint so
+                  // the first frame already clears the return row.
+                  queueMicrotask(() => {
+                    if (element.isConnected) placeFloatingNotice(element);
+                  });
+                }}
+              >
+                <Icon name="alert" size="sm" />
+                <span class="chat__copy-failure-text">{t("chat.message.copyFailedDetail")}</span>
+                <Button
+                  variant="link"
+                  size="sm"
+                  class="chat__copy-failure-retry"
+                  onClick={() => failure().retry()}
+                >
+                  {t("chat.message.retry")}
+                </Button>
+                <button
+                  type="button"
+                  class="chat__copy-failure-dismiss"
+                  aria-label={t("chat.message.dismissCopyFailure")}
+                  onClick={(event) => dismissCopyFailure(failure().messageId, event.detail === 0)}
+                >
+                  <Icon name="x" size="sm" />
+                </button>
+              </div>
+            )}
+          </Show>
+
           {/* Stream and Threads share the composer; Board owns its own surface
             and the Canvas is a modal document. */}
           <Show when={(groupView() === "stream" || groupView() === "threads") && !hideComposer()}>
@@ -2716,6 +2953,11 @@ export default function ChatView(props: ChatViewProps) {
                       placeholder={
                         groupView() === "threads" ? t("group.threads.newPlaceholder") : undefined
                       }
+                      holdHint={
+                        dmInteraction.hintVisible() ? t("chat.message.holdHint") : undefined
+                      }
+                      onHoldHintShown={dmInteraction.markHintShown}
+                      onHoldHintDismiss={dmInteraction.dismissHint}
                       deploymentCredit={quotaStatus()?.deployment_credit ?? null}
                       defaultThinking={spaceDefault().thinking}
                       defaultThinkingPreference={spaceDefault().preference}

@@ -19,6 +19,8 @@ export interface QuoteSelectionProps {
   conversationId: string;
   onQuote: (quote: ChatQuote) => void;
   disabled?: boolean;
+  /** Paused while the one-to-one selection bar owns the selection. */
+  suppress?: boolean;
 }
 
 interface PlacedCandidate extends QuoteSelectionCandidate {
@@ -163,6 +165,11 @@ export default function QuoteSelection(props: QuoteSelectionProps) {
       dismiss(false);
       return;
     }
+    if (props.suppress) {
+      selecting = false;
+      setCandidate(null);
+      return;
+    }
     const root = props.root();
     const next = readQuoteSelection(document.getSelection(), root);
     if (!next || !root) {
@@ -174,11 +181,11 @@ export default function QuoteSelection(props: QuoteSelectionProps) {
   }
 
   function onSelectionChange() {
-    if (!selecting) refresh();
+    if (!props.suppress && !selecting) refresh();
   }
 
   function onPointerDown(event: PointerEvent) {
-    if (event.button !== 0) return;
+    if (props.suppress || event.button !== 0) return;
     const target = event.target;
     if (!(target instanceof Node) || button?.contains(target)) return;
     const root = props.root();
@@ -197,31 +204,33 @@ export default function QuoteSelection(props: QuoteSelectionProps) {
   }
 
   function onPointerUp() {
-    if (!selecting) return;
+    if (props.suppress || !selecting) return;
     selecting = false;
     refresh();
   }
 
   function onPointerCancel() {
-    if (!selecting) return;
+    if (props.suppress || !selecting) return;
     selecting = false;
     refresh();
   }
 
   function onKeyDown(event: KeyboardEvent) {
-    if (event.key !== "Escape" || event.defaultPrevented || !candidate()) return;
+    if (props.suppress || event.key !== "Escape" || event.defaultPrevented || !candidate()) return;
     event.preventDefault();
     event.stopPropagation();
     dismiss(true);
   }
 
   function onFocusIn(event: FocusEvent) {
+    if (props.suppress) return;
     const current = candidate();
     if (!current || !(event.target instanceof Node) || button?.contains(event.target)) return;
     if (!current.source.contains(event.target)) dismiss(false);
   }
 
   function onClick(event: MouseEvent) {
+    if (props.suppress) return;
     // A completed tap is enough on touch: the browser already suppressed the
     // click after a scroll, and no pointer default is prevented here. Native
     // long-press selections, handles, Copy and link activation keep precedence.
@@ -255,11 +264,20 @@ export default function QuoteSelection(props: QuoteSelectionProps) {
 
   let shownConversation = untrack(() => props.conversationId);
   createEffect(
-    () => ({ conversation: props.conversationId, disabled: props.disabled === true }),
-    ({ conversation, disabled }) => {
+    () => ({
+      conversation: props.conversationId,
+      disabled: props.disabled === true,
+      suppress: props.suppress === true,
+    }),
+    ({ conversation, disabled, suppress }) => {
       if (conversation !== shownConversation || disabled) {
         shownConversation = conversation;
         untrack(() => dismiss(true));
+        return;
+      }
+      if (suppress) {
+        selecting = false;
+        setCandidate(null);
       }
     },
   );
