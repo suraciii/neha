@@ -747,7 +747,7 @@ async fn clears_worker_deferred_wakes_for_archived_threads() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn clears_store_deferred_wakes_for_the_archived_thread() {
+async fn skips_threads_with_pending_deferred_wakes() {
     let world = World::open().await;
     let old = world.days_ago(10);
     let (task, root) = world
@@ -786,8 +786,10 @@ async fn clears_store_deferred_wakes_for_the_archived_thread() {
         .await
         .unwrap();
     let report = round(&world.space, MAX_ARCHIVES_PER_ROUND).await;
-    assert_eq!(report.archived, 1, "{report:?}");
-    assert!(world.task(task).await.archived_at.is_some());
+    assert_eq!(report.archived, 0, "{report:?}");
+    assert_eq!(report.skipped, 1, "{report:?}");
+    assert!(world.task(task).await.archived_at.is_none());
+    assert!(world.thread(world.group, root).await.archived_at.is_none());
     let remaining = world
         .space
         .plane
@@ -797,8 +799,8 @@ async fn clears_store_deferred_wakes_for_the_archived_thread() {
         .await
         .unwrap();
     assert!(
-        remaining.is_empty(),
-        "auto-archive must not leave a pending deferred wake behind"
+        !remaining.is_empty(),
+        "the D2 guard keeps a Thread with a pending deferred wake active"
     );
 }
 
