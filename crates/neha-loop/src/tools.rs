@@ -371,6 +371,144 @@ pub fn is_builtin(name: &str) -> bool {
     NAMES.contains(&name) || LEGACY_APP_NAMES.contains(&name)
 }
 
+/// How safe a built-in tool is to hand back to the Model after a Space restart.
+///
+/// Startup recovery uses this compile-time classification to decide whether a
+/// started action that never returned can be closed as `unknown` and inspected
+/// by the same Run. A new built-in tool must choose a variant here; an unknown
+/// name fails closed to [`RestartSafety::HighRiskPause`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestartSafety {
+    /// A read-only tool with no side effect. Its action can be closed as
+    /// `unknown` and the Run continues, asking the Model to call it again if it
+    /// still needs the result.
+    ReadOnly,
+    /// A routine mutating built-in tool whose effect the Model can inspect with
+    /// read-only checks before continuing.
+    InspectableMutating,
+    /// A high-risk or unobservable tool: startup recovery must pause the Run
+    /// for the User instead of continuing on its own.
+    HighRiskPause,
+    /// A tool the loop handles as a record operation without writing an
+    /// `ActionStarted` event; recovery replays it from its own record events.
+    RecordHandled,
+}
+
+/// Returns the restart safety class of a built-in tool name.
+///
+/// Unknown names fail closed to [`RestartSafety::HighRiskPause`]. The mapping
+/// is exhaustive over [`NAMES`], [`SUBAGENT_NAMES`], [`LEGACY_APP_NAMES`],
+/// [`REQUEST_CONTROL`], and [`DELETE_CREDENTIAL`]; a test keeps that true.
+#[must_use]
+pub fn restart_safety(name: &str) -> RestartSafety {
+    match name {
+        // Record operations: the loop answers them without an ActionStarted.
+        REMEMBER | FORGET | LIST_MEMORIES | SEARCH_HISTORY | READ_HISTORY | GROUP_READ
+        | GROUP_SEARCH | CANVAS_READ | CANVAS_EDIT | LIBRARY_SEARCH | PING_USER | PLAN
+        | ASK_USER | REQUEST_CREDENTIAL | LIST_CREDENTIALS | DELETE_CREDENTIAL | SUBAGENT_SPAWN
+        | SUBAGENT_LIST | SUBAGENT_STOP | SUBAGENT_SEND | LOAD_TOOLS => {
+            RestartSafety::RecordHandled
+        }
+        // Pure read-only built-in tools (Tier 1).
+        READ_FILE
+        | LIST_FILES
+        | PROCESS_LIST
+        | PROCESS_READ
+        | WEB_SEARCH
+        | WEB_FETCH
+        | SCREENSHOT
+        | BROWSER_SNAPSHOT
+        | APP_WINDOWS
+        | APP_OBSERVE
+        | LIST_COMPUTERS
+        | SKILL
+        | BOT_TEMPLATE_INSPECT
+        | LIST_MY_GROUPS
+        | TASK_LIST
+        | AUTOMATION_LIST
+        | SPACE_LIST_BOTS
+        | SPACE_LIST_COMPUTERS
+        | SPACE_LIST_GROUPS
+        | SPACE_LIST_BOARDS
+        | SPACE_READ_BOARD
+        | SPACE_LIST_CAPABILITIES
+        | SPACE_READ_CONTEXT
+        | SPACE_INFO
+        | SPACE_ATTENTION_SUMMARY
+        | SPACE_LIST_MEMBERS => RestartSafety::ReadOnly,
+        // Routine mutating built-in tools with observable state (Tier 2).
+        SHELL
+        | EDIT_FILE
+        | WRITE_FILE
+        | PROCESS_START
+        | PROCESS_WRITE
+        | PROCESS_STOP
+        | BROWSER_NAVIGATE
+        | DOCUMENT_RENDER
+        | DOCUMENT_CONVERT
+        | DOCUMENT_RECALCULATE
+        | TRANSFER_FILE
+        | RUN_SKILL_SCRIPT
+        | SCHEDULE_WAKE
+        | PRESENT_CARD
+        | PRESENT_WIDGET
+        | PRESENT_ACTION
+        | BOT_TEMPLATE_STAGE
+        | SKILL_SAVE
+        | TASK_CREATE
+        | TASK_ATTACH
+        | TASK_SET_STATE
+        | TASK_COMPLETE
+        | TASK_PLAN
+        | TASK_RELEASE
+        | TASK_FAIL
+        | CREATE_BOARD
+        | CREATE_GROUP
+        | CREATE_TASK
+        | AUTOMATION_CREATE
+        | AUTOMATION_UPDATE
+        | AUTOMATION_PAUSE
+        | SPACE_CREATE_BOT
+        | SPACE_UPDATE_BOT
+        | SPACE_CREATE_GROUP
+        | SPACE_UPDATE_GROUP
+        | SPACE_SUBSCRIBE_GROUP_BOT
+        | SPACE_CREATE_BOARD
+        | SPACE_UPDATE_BOARD
+        | SPACE_ROUTE_TO_BOARD => RestartSafety::InspectableMutating,
+        // High-risk, external, or unobservable tools (Tier 3).
+        CALL_MCP_TOOL
+        | HANDOFF_TO_BOT
+        | AUTOMATION_RUN
+        | AUTOMATION_DELETE
+        | REQUEST_CONTROL
+        | SCREEN_ACT
+        | APP_ACT
+        | BROWSER_ACT
+        | SPACE_DELETE_BOT
+        | SPACE_DELETE_BOARD
+        | SPACE_CREATE_INVITATION
+        | SPACE_INSTALL_MCP_URL
+        | SPACE_ADD_GROUP_MEMBER
+        | SPACE_REMOVE_GROUP_MEMBER
+        | SPACE_SET_GROUP_GRANT
+        | SPACE_REVOKE_GROUP_GRANT
+        | SPACE_GRANT_COMPUTER
+        | SPACE_UNGRANT_COMPUTER
+        | SPACE_ADD_COMPUTER
+        | SPACE_ADD_SSH_COMPUTER
+        | SPACE_MOVE_BOT
+        | SPACE_UPDATE_COMPUTER
+        | APP_TYPE_SECRET
+        | "app_snapshot"
+        | "app_click"
+        | "app_type"
+        | "app_set_value"
+        | "app_scroll" => RestartSafety::HighRiskPause,
+        _ => RestartSafety::HighRiskPause,
+    }
+}
+
 /// Returns whether a tool accepts the optional `summary` argument for live
 /// progress.
 ///
