@@ -188,8 +188,8 @@ Neha's own agent: a persistent identity with memory and a Computer that takes wo
 _Avoid_: teammate (as a term), agent (when meaning Neha's own), assistant
 
 **Bot Conversation**:
-The long conversation a Bot keeps in one Chat or Thread. A Bot has one Bot Conversation in each Chat and in each Thread it takes part in; N Bots in one Thread have N Bot Conversations. It holds that Bot's conversation there — its Messages, Steps, and Actions; the Acting Users of its Runs share it, while each Run still acts for one Acting User. A Run's end never ends it. A Bot Conversation is not a Bot, a Subagent, a Thread, or a Task.
-_Avoid_: Bot session, per-Thread session, chat session, Bot memory
+The long conversation a Bot keeps in one Chat or Thread. A Bot has one Bot Conversation in each Chat and in each Thread it takes part in; N Bots in one Thread have N Bot Conversations. It holds that Bot's conversation there — its Messages, Steps, and Actions; the Acting Users of its Runs share that conversation and its context, while each Run still acts for one Acting User. A Run's end never ends it. A Bot Conversation is not a Bot, a Subagent, a Thread, a Task, or the Bot's Memory.
+_Avoid_: Bot session, per-Thread session, chat session
 
 **Space management**:
 The capability of a User's single Primary Bot to inspect metadata and organize that User's Bots, Computers, Groups, and Boards, including cross-Board overviews, routing notes or Tasks to a readable Board, and reading the Member list. Under the Approval gate it extends to admitting new Members: a Space Owner's or Admin's Primary Bot may create a Space invitation that admits an Account as a Member only, by default once within seven days, and that may land the new Member on a Board or Group the inviting User manages; that invitation always asks once, never becomes a lasting Allow rule, and its link never enters the Bot's context or the Record, so the inviting User copies it from the Invitation Card or receives it once through a Chat channel. A step that needs the User's own hands, such as entering a credential, authorizing a Plugin, pairing a Computer, or changing account security, comes back as a Card that only opens the page or dialog and never submits anything. A Space's ultimate authority is never delegated to a Bot: deleting the Space, transferring it, making an Admin, changing another User's password or resetting their Authenticator, and reading another User's Chat or Vault entries stay with a User's own hands in an app, a browser, or the CLI, or with the Operator on the Control Plane, and the Primary Bot may only explain the rule or open the way. It belongs only to that one built-in Primary Bot. Its owner never changes it for another Bot, so Space management never moves. Sharing a Bot never shares Space management, a Subagent never has it, and a Skill adds none of this authority.
@@ -262,6 +262,10 @@ _Avoid_: Workspace (as the Computer's file tree), home, volume, sandbox disk, wo
 **Run**:
 One pass of a Bot's loop, from a request to a reply or a failure. A Run belongs to one Bot Conversation and acts for one Acting User; its end never ends the Bot Conversation. A Run holds Steps and the Actions the Bot took. Every Run has a wall-clock limit and an Action limit, and reaching either stops it before its next Action. A Bot runs at most one active Run in each Chat and in each Thread of a Group or Board, while different Chats and Threads may run in parallel up to the Bot's concurrency limit; a waiting Run holds neither its lane nor a concurrency slot, and a Screen is exclusively leased to one Run at a time.
 _Avoid_: turn, job, execution
+
+**User Stop**:
+A User ending an active Run by stopping it. It ends the Run, not the Bot Conversation; a Task-bound Run stopped by a User leaves the Task `paused` for the User to continue.
+_Avoid_: cancel (as the User action), abort, kill
 
 **Unattended Run**:
 A Run that no User's Message started, including a Run started by a Bot's Message or another non-User source.
@@ -440,7 +444,7 @@ A unit of a Chat's, Group's, or Board Thread's stream, written by a User or a Bo
 _Avoid_: post, event, reply (as the unit)
 
 **Thread**:
-The context, steer, and concurrency boundary inside a Group or Board: one top-level Root Message and its single-level Replies. It is the shared room and work log, not itself a Bot Conversation; each Bot in a Thread has its own Bot Conversation there. Under a Task, it is the work log; a Bot's Runs in the same Thread stay serial while sibling Threads may run in parallel up to the Bot's concurrency limit. A Chat has no Threads.
+The shared room and the steer and concurrency boundary inside a Group or Board: one top-level Root Message and its single-level Replies. Under a Task, it is the work log; it is not itself a Bot Conversation, and each Bot in a Thread has its own Bot Conversation there. A Bot's Runs in the same Thread stay serial while sibling Threads may run in parallel up to the Bot's concurrency limit. A Chat has no Threads.
 _Avoid_: nested thread, thread (as a Chat or Group)
 
 **Mute**:
