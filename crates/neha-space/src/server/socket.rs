@@ -403,10 +403,10 @@ async fn handle_socket(
                         code: ErrorCode::Unavailable,
                         message: "the answer is too large to send; read a smaller page".to_owned(),
                     };
-                    if let Ok(text) = serde_json::to_string(&notice) {
-                        if sink.send(Message::Text(text.into())).await.is_err() {
-                            break;
-                        }
+                    if let Ok(text) = serde_json::to_string(&notice)
+                        && sink.send(Message::Text(text.into())).await.is_err()
+                    {
+                        break;
                     }
                     continue;
                 }
