@@ -239,7 +239,7 @@ export default function MessageRow(props: {
     chat.actions.onOpenAllTasks?.();
     return null;
   }
-  const anchorsHeld = () => heldAnchorId() === message.id;
+  const anchorsHeld = () => !groupStream() && heldAnchorId() === message.id;
   const createdBotsOf = (candidate: Message) =>
     candidate.author.kind === "bot" && chat.team.onCreatedBot
       ? (candidate.run_summary?.created_bots ?? []).filter(
@@ -1250,7 +1250,9 @@ export default function MessageRow(props: {
           </div>
         </div>
       </Show>
-      <Show when={anchorsHeld() ? anchoredHeld() : null}>{(held) => activityRow(held)}</Show>
+      <Show when={!groupStream() && anchorsHeld() ? anchoredHeld() : null}>
+        {(held) => activityRow(held)}
+      </Show>
       <div class={rowClass()} aria-hidden={hidden() ? "true" : undefined}>
         <Show when={privateChat()}>
           <Show when={!anchorsHeld() && (dmDivider() !== null || unreadHere())}>

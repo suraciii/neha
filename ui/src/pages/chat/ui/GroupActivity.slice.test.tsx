@@ -20,7 +20,7 @@ import type {
 import { attentionId, projectAttentionGroups } from "@/shared/lib/domain";
 import { forgetShortcutLayers } from "@/shared/lib/interaction";
 import { stubMatchMedia } from "@/test/browserEnv";
-import { createFakeSpace, type FakeSpace, runListItem, runTraceResult } from "@/test/fakeSpace";
+import { createFakeSpace, type FakeSpace } from "@/test/fakeSpace";
 import { createChatRuntime } from "../model/runtime";
 import { type ChatState, emptyChatState } from "../model/store";
 import type { ChatPageDeps, ChatShellPorts } from "../model/surface";
@@ -337,7 +337,7 @@ async function mountGroupActivity(options: ActivitySliceOptions = {}) {
 }
 
 describe("Group activity, approvals, and subagent side panel slices", () => {
-  it("keeps following a Group Run when a new Message has one target", async () => {
+  it("keeps the Group main stream quiet while a Run starts and a new Message targets one Bot", async () => {
     const started = groupMessage("m1", "first", "user", "u1");
     started.runs = ["r7"];
     started.run = "r7";
@@ -352,12 +352,9 @@ describe("Group activity, approvals, and subagent side panel slices", () => {
     space.activeRuns.g1 = "r7";
     emit("neha.run.started", { chat: "g1", run: "r7", bot: "b1" });
 
-    const runCard = await waitFor(() => {
-      const found = view.container.querySelector<HTMLElement>('[data-run="r7"]');
-      if (!found) throw new Error("no r7 activity");
-      return found;
-    });
-    expect(runCard.textContent).toContain("Scout");
+    await waitFor(() => expect(view.container.textContent).toContain("first"));
+    expect(view.container.querySelector('[data-run="r7"]')).toBeNull();
+    expect(view.container.querySelector("[data-chat-live]")).toBeNull();
 
     const input = screen.getByRole<HTMLTextAreaElement>("combobox");
     flush(() => fireEvent.input(input, { target: { value: "@" } }));
@@ -372,9 +369,9 @@ describe("Group activity, approvals, and subagent side panel slices", () => {
     emit("neha.run.started", { chat: "g1", run: newRun, bot: "b2" });
     await drain();
 
-    const stillFollowed = view.container.querySelector<HTMLElement>('[data-run="r7"]')!;
-    expect(stillFollowed.textContent).toContain("Scout");
-    expect(stillFollowed.textContent).toContain("Thinking…");
+    expect(view.container.querySelector("[data-run]")).toBeNull();
+    expect(view.container.querySelector("[data-chat-live]")).toBeNull();
+    expect(view.container.textContent).toContain("first");
   });
 
   it("opens the viewer's actionable Approval first and keeps spectator cards readable", async () => {
@@ -576,7 +573,7 @@ describe("Group activity, approvals, and subagent side panel slices", () => {
     expect(space.decisions[0]).toEqual({ approval: "a1", allow: true, lasting: true });
   });
 
-  it("shows one activity row per Run in a multi-Bot Group", async () => {
+  it("keeps multi-Bot Group Runs quiet and still surfaces their Approval", async () => {
     const { view, space, emit } = await mountGroupActivity();
     const input = screen.getByRole<HTMLTextAreaElement>("combobox");
     flush(() => fireEvent.input(input, { target: { value: "@" } }));
@@ -609,73 +606,13 @@ describe("Group activity, approvals, and subagent side panel slices", () => {
       });
     }
 
-    await waitFor(() => {
-      const cards = [...view.container.querySelectorAll<HTMLElement>("[data-run]")];
-      expect(cards).toHaveLength(2);
-      expect(cards[0]?.textContent).toContain("Scout");
-      expect(cards[1]?.textContent).toContain("Quill");
-    });
-
     const firstRun = runs[0]!;
-    space.runTraces[firstRun] = runTraceResult(
-      runListItem({ run: firstRun, bot: "b1", message: "gm1" }),
-      {
-        steps: [
-          {
-            step: 1,
-            omitted_actions: 0,
-            actions: [
-              {
-                action: "act-0",
-                tool: "shell",
-                status: "succeeded",
-                summary: "printf approved",
-                arguments: { text: "{}", inlined: true, bytes: 2 },
-                output: { text: "", inlined: true, bytes: 0 },
-                truncated: false,
-                omitted_bytes: 0,
-              },
-            ],
-          },
-        ],
-      },
-    );
     await waitFor(() =>
       expect(view.container.querySelector('article[data-message="gm1"]')).toBeTruthy(),
     );
-
-    const scout = screen.getByRole("button", { name: /Scout.*Shell command/ });
-    flush(() => fireEvent.click(scout));
-    expect(scout.getAttribute("aria-expanded")).toBe("true");
-
-    const quill = screen.getByRole("button", { name: /Quill.*Write file/ });
-    flush(() => fireEvent.click(quill));
-    expect(scout.getAttribute("aria-expanded")).toBe("false");
-    expect(quill.getAttribute("aria-expanded")).toBe("true");
-
-    flush(() => fireEvent.click(scout));
-    expect(screen.queryByRole("dialog", { name: "Work details" })).toBeNull();
-    const scoutRow = view.container.querySelector<HTMLButtonElement>('[data-action="act-0"]');
-    if (!scoutRow) throw new Error("no act-0 action row");
-    flush(() => fireEvent.click(scoutRow));
-
-    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Work details" }));
-    expect(dialog.getAttribute("data-run-details")).toBe(firstRun);
-    expect(dialog.textContent).not.toContain("Write file");
-    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Close" })));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Work details" })).toBeNull());
-
-    emit("neha.action.finished", {
-      run: firstRun,
-      step: 1,
-      action: "act-0",
-      status: "succeeded",
-    });
-    await waitFor(() =>
-      expect(
-        view.container.querySelector('[data-action="act-0"] [role="img"][aria-label="Succeeded"]'),
-      ).toBeTruthy(),
-    );
+    expect(view.container.querySelector("[data-run]")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Scout.*Shell command/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Quill.*Write file/ })).toBeNull();
 
     emit("neha.approval.requested", {
       approval: "a-scout",
@@ -689,13 +626,13 @@ describe("Group activity, approvals, and subagent side panel slices", () => {
       reason: "rule",
     });
     await waitFor(() =>
-      expect(view.container.querySelector(`[data-run="${firstRun}"]`)).toBeNull(),
+      expect(view.container.querySelector('[data-approval="a-scout"]')).toBeTruthy(),
     );
-    expect(view.container.querySelector(`[data-run="${runs[1]}"]`)?.textContent).toContain("Quill");
+    expect(view.container.querySelector("[data-run]")).toBeNull();
     expect(view.container.querySelector("#group-stream-panel")?.closest("[inert]")).toBeNull();
   });
 
-  it("keeps another member's Group Run at coarse state for an observer", async () => {
+  it("keeps another member's Group Run out of the main stream without leaking tool arguments", async () => {
     const started = groupMessage("gm1", "@Scout check logs", "user", "u3");
     started.runs = ["r8"];
     const { view, space, emit } = await mountGroupActivity({
@@ -718,18 +655,16 @@ describe("Group activity, approvals, and subagent side panel slices", () => {
       arguments: { command: "cat secret.txt" },
     });
 
-    const card = await waitFor(() => {
-      const found = view.container.querySelector<HTMLElement>('[data-run="r8"]');
-      if (!found) throw new Error("no r8 activity");
-      return found;
-    });
-    expect(card.textContent).toContain("Scout");
-    expect(within(card).queryByRole("button")).toBeNull();
-    expect(card.textContent).not.toContain("secret.txt");
-    expect(card.textContent).toContain("Thinking…");
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="gm1"]')).toBeTruthy(),
+    );
+    await drain();
+    expect(view.container.querySelector('[data-run="r8"]')).toBeNull();
+    expect(view.container.textContent).not.toContain("secret.txt");
+    expect(view.container.textContent).not.toContain("Thinking…");
   });
 
-  it("keeps the viewer's opened Group activity across another member's new Message", async () => {
+  it("keeps the Group main stream quiet across another member's new Message", async () => {
     const request = groupMessage("gm-own-keep", "please work", "user", "u1");
     request.run = "r1";
     request.runs = ["r1"];
@@ -755,10 +690,10 @@ describe("Group activity, approvals, and subagent side panel slices", () => {
       arguments: { command: "printf hi" },
     });
 
-    const head = await waitFor(() => screen.getByRole("button", { name: /Scout.*Shell command/ }));
-    flush(() => fireEvent.click(head));
-    expect(head.getAttribute("aria-expanded")).toBe("true");
-    expect(view.container.querySelector('[data-action="a1"]')).toBeTruthy();
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="gm-own-keep"]')).toBeTruthy(),
+    );
+    expect(view.container.querySelector("[data-run]")).toBeNull();
 
     emit(
       "neha.message.added",
@@ -778,8 +713,7 @@ describe("Group activity, approvals, and subagent side panel slices", () => {
     await waitFor(() =>
       expect(view.container.querySelector('article[data-message="gm-other-keep"]')).toBeTruthy(),
     );
-    expect(head.getAttribute("aria-expanded")).toBe("true");
-    expect(view.container.querySelector('[data-action="a1"]')).toBeTruthy();
+    expect(view.container.querySelector("[data-run]")).toBeNull();
 
     space.runs.r1 = { status: "succeeded" };
     space.activeRuns.g1 = null;
@@ -788,11 +722,8 @@ describe("Group activity, approvals, and subagent side panel slices", () => {
       known.id === "g1" ? { ...known, status: "idle", active_runs: [] } : known,
     );
     emit("neha.run.finished", { run: "r1", status: "succeeded", reply: null, usage: null });
-    await waitFor(() =>
-      expect(view.container.querySelector('[data-run="r1"]')?.className).toContain(
-        "activity--completed",
-      ),
-    );
+    await drain();
+    expect(view.container.querySelector("[data-run]")).toBeNull();
 
     emit(
       "neha.message.added",
@@ -812,18 +743,11 @@ describe("Group activity, approvals, and subagent side panel slices", () => {
     await waitFor(() =>
       expect(view.container.querySelector('article[data-message="gm-other-keep-2"]')).toBeTruthy(),
     );
-    expect(view.container.querySelector('[data-run="r1"]')?.className).toContain(
-      "activity--completed",
-    );
-    expect(view.container.querySelector('[data-action="a1"]')).toBeTruthy();
-    expect(
-      view.container
-        .querySelector<HTMLButtonElement>('[data-run="r1"] button[aria-expanded]')
-        ?.getAttribute("aria-expanded"),
-    ).toBe("true");
+    expect(view.container.querySelector("[data-run]")).toBeNull();
+    expect(view.container.querySelector("[data-action]")).toBeNull();
   });
 
-  it("clears the viewer's opened Group activity when the viewer sends the next Message", async () => {
+  it("keeps the Group main stream free of Activity cards when a Run finishes and the viewer writes", async () => {
     const request = groupMessage("gm-own-clear", "please work", "user", "u1");
     request.run = "r1";
     request.runs = ["r1"];
@@ -849,9 +773,10 @@ describe("Group activity, approvals, and subagent side panel slices", () => {
       arguments: { command: "printf hi" },
     });
 
-    const head = await waitFor(() => screen.getByRole("button", { name: /Scout.*Shell command/ }));
-    flush(() => fireEvent.click(head));
-    expect(head.getAttribute("aria-expanded")).toBe("true");
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="gm-own-clear"]')).toBeTruthy(),
+    );
+    expect(view.container.querySelector("[data-run]")).toBeNull();
 
     space.runs.r1 = { status: "succeeded" };
     space.activeRuns.g1 = null;
@@ -860,11 +785,8 @@ describe("Group activity, approvals, and subagent side panel slices", () => {
       known.id === "g1" ? { ...known, status: "idle", active_runs: [] } : known,
     );
     emit("neha.run.finished", { run: "r1", status: "succeeded", reply: null, usage: null });
-    await waitFor(() =>
-      expect(view.container.querySelector('[data-run="r1"]')?.className).toContain(
-        "activity--completed",
-      ),
-    );
+    await drain();
+    expect(view.container.querySelector("[data-run]")).toBeNull();
 
     emit(
       "neha.message.added",
@@ -884,7 +806,7 @@ describe("Group activity, approvals, and subagent side panel slices", () => {
     await waitFor(() =>
       expect(view.container.querySelector('article[data-message="gm-mine-clear"]')).toBeTruthy(),
     );
-    await waitFor(() => expect(view.container.querySelector('[data-run="r1"]')).toBeNull());
+    expect(view.container.querySelector("[data-run]")).toBeNull();
   });
 
   it("keeps Group background work out of the root while its approval still arrives", async () => {

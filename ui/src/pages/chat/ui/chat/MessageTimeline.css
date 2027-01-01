@@ -102,32 +102,11 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .group-thread-root__live {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    gap: 5px;
-    color: var(--ink-2);
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .group-thread-root__live .icon {
-    width: 14px;
-    height: 14px;
-  }
-
   .group-thread-root__chev {
     flex: none;
     width: 14px;
     height: 14px;
     color: var(--ink-4);
-  }
-
-  .group-thread-root__live + .group-thread-root__chev {
-    margin-left: 0;
   }
 
   /* -------------------------------------------------------------- stream --- */
@@ -1873,16 +1852,6 @@
       font-weight: 600;
     }
 
-    .chat__stream--group .msg-links--root .group-thread-root__live {
-      font-family: var(--font-sans);
-    }
-
-    .chat__stream--group .msg-links--root .group-thread-root__qty {
-      display: inline-flex;
-      align-items: center;
-      gap: 2px;
-    }
-
     .chat__stream--group .msg-links--root .group-thread-root__arrow {
       flex: none;
       width: 16px;
@@ -1946,13 +1915,6 @@
       .chat__stream--group .msg-links--root .group-thread-root__time {
         display: none;
       }
-
-      .chat__stream--group
-        .msg-links--root
-        .group-thread-root:has(.group-thread-root__count, .group-thread-root__qty)
-        .group-thread-root__work {
-        display: none;
-      }
     }
 
     @container group-foot (width < 350px) {
@@ -1983,8 +1945,7 @@
         box-shadow: none;
       }
 
-      .chat__stream--group .msg-links--root .group-thread-root__dot,
-      .chat__stream--group .msg-links--root .thread-pulse {
+      .chat__stream--group .msg-links--root .group-thread-root__dot {
         background: CanvasText;
         forced-color-adjust: none;
       }
@@ -2432,17 +2393,6 @@
     }
   }
 
-  @keyframes thread-stem-pulse {
-    0%,
-    100% {
-      opacity: 0.45;
-    }
-
-    50% {
-      opacity: 1;
-    }
-  }
-
   .thread-pulse {
     display: inline-block;
     flex: none;
@@ -2600,11 +2550,11 @@
       display: flex;
       align-items: center;
       gap: var(--gap-cluster);
-      width: calc(100% - var(--sp-4));
+      width: fit-content;
       max-width: calc(100% - var(--sp-4));
       min-height: var(--h-ctl-lg);
       margin-top: 0;
-      margin-left: var(--sp-4);
+      margin-inline-start: var(--sp-4);
       padding: 0 0 0 var(--sp-4);
       border: 0;
       border-radius: 0;
@@ -2636,8 +2586,8 @@
       width: 11px;
       height: 26px;
       border: 0;
-      border-bottom: 2px solid var(--line-strong);
-      border-left: 2px solid var(--line-strong);
+      border-bottom: 1px solid var(--control-line);
+      border-left: 1px solid var(--control-line);
       border-bottom-left-radius: var(--r-md);
       border-bottom-right-radius: 0;
       content: "";
@@ -2649,19 +2599,15 @@
     }
 
     .chat__stream--group .group-thread-root[data-thread-state="running"]::before {
-      border-bottom-color: var(--success);
-      border-left-color: var(--success);
-      animation: thread-stem-pulse var(--dur-pulse) var(--ease-soft) infinite;
+      animation: none;
     }
 
     .chat__stream--group .group-thread-root[data-thread-state="waiting"]::before {
-      border-bottom-color: var(--ink);
-      border-left-color: var(--ink);
+      border-color: var(--control-line);
     }
 
     .chat__stream--group .group-thread-root[data-thread-state="failed"]::before {
-      border-bottom-color: var(--danger);
-      border-left-color: var(--danger);
+      border-color: var(--control-line);
     }
 
     .chat__stream--group .group-thread-root__reply {
@@ -2688,8 +2634,7 @@
       white-space: nowrap;
     }
 
-    .chat__stream--group .group-thread-root.is-unread .group-thread-root__count,
-    .chat__stream--group .group-thread-root[data-thread-state="running"] .group-thread-root__count {
+    .chat__stream--group .group-thread-root.is-unread .group-thread-root__count {
       color: var(--ink);
       font-weight: 600;
     }
@@ -2701,34 +2646,17 @@
       white-space: nowrap;
     }
 
-    .chat__stream--group .group-thread-root__live {
-      display: inline-flex;
-      flex: none;
-      align-items: center;
-      gap: 5px;
-      margin-left: auto;
-      color: var(--ink-2);
-      font-family: var(--font-mono);
-      font-size: var(--text-sm);
-      font-weight: 500;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .chat__stream--group .group-thread-root__live .icon {
-      width: 14px;
-      height: 14px;
-    }
-
     .chat__stream--group .group-thread-root__chev {
       flex: none;
       width: 14px;
       height: 14px;
-      margin-left: auto;
       color: var(--ink-4);
     }
 
-    .chat__stream--group .group-thread-root__live + .group-thread-root__chev {
-      margin-left: 0;
+    .chat__stream--group
+      .group-thread-root:not([data-thread-state="waiting"])
+      .group-thread-root__avatar {
+      display: none;
     }
 
     .chat__stream--group .group-thread-root__prompt {
@@ -2792,12 +2720,6 @@
   @media (prefers-reduced-motion: reduce) and (max-width: 900px) {
     .thread-pulse {
       animation: none;
-    }
-
-    .chat__stream--group .group-thread-root[data-thread-state="running"]::before {
-      animation: none;
-      border-bottom-style: dashed;
-      border-left-style: dashed;
     }
   }
 

@@ -67,20 +67,29 @@
     background: var(--warning-bar);
   }
 
-  /* The Group view switch fills its whole track as the hit area: the track has
-     no padding or gap, and the chosen face is painted inset instead of
-     shrinking the button. The short ink line marks the chosen view. */
+  /* The Group view switch is text on the page: no track or raised face. The
+     chosen view carries a short underline and the same roving tab stop. */
   .segmented--group {
+    gap: var(--gap-cluster);
+    height: var(--h-ctl-md);
     padding: 0;
-    gap: 0;
+    border-radius: 0;
+    background: transparent;
+    overflow: visible;
   }
 
   .segmented--group .segmented__item {
     position: relative;
     isolation: isolate;
+    flex: none;
+    min-width: var(--h-ctl-sm);
     height: 100%;
-    border-radius: var(--r-sm);
+    padding-inline: var(--sp-2);
+    border-radius: 0;
     background: transparent;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    font-weight: 500;
     transition:
       background-color var(--dur-fast) var(--ease-soft),
       color var(--dur-fast) var(--ease-soft);
@@ -98,36 +107,18 @@
     font-weight: 600;
   }
 
-  .segmented--group .segmented__item[aria-pressed="true"]::before,
-  .segmented--group .segmented__item[aria-selected="true"]::before {
-    position: absolute;
-    inset: 2px;
-    z-index: -1;
-    border-radius: 6px;
-    background: var(--raised);
-    content: "";
-    pointer-events: none;
-  }
-
   .segmented--group .segmented__item[aria-pressed="true"]::after,
   .segmented--group .segmented__item[aria-selected="true"]::after {
     position: absolute;
     bottom: var(--sp-1);
     left: 50%;
-    width: var(--sp-4);
+    width: var(--sp-5);
     height: 2px;
     border-radius: var(--r-pill);
-    background: var(--ink);
+    background: currentColor;
     content: "";
     pointer-events: none;
     transform: translateX(-50%);
-  }
-
-  @media (max-width: 900px) {
-    .segmented--group .segmented__item[aria-pressed="true"]::after,
-    .segmented--group .segmented__item[aria-selected="true"]::after {
-      bottom: var(--sp-2);
-    }
   }
 
   @media (forced-colors: active) {
@@ -145,11 +136,6 @@
       outline: 2px solid Highlight;
       outline-offset: -3px;
       text-decoration: underline;
-    }
-
-    .segmented--group .segmented__item[aria-pressed="true"]::before,
-    .segmented--group .segmented__item[aria-selected="true"]::before {
-      background: Canvas;
     }
 
     .segmented--group .segmented__item[aria-pressed="true"]::after,

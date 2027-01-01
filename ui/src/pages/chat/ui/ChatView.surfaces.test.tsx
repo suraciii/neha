@@ -422,7 +422,7 @@ describe("ChatView queued Hosted Computer hint", () => {
     }
   });
 
-  it("opens the Run's Bot Computer settings from a Group queued hint", () => {
+  it("keeps a Group's queued Computer hint out of the quiet main stream", () => {
     vi.useFakeTimers();
     try {
       const onOpenBotComputerSettings = vi.fn();
@@ -477,12 +477,9 @@ describe("ChatView queued Hosted Computer hint", () => {
       vi.advanceTimersByTime(5000);
       flush();
       const hint = screen.container.querySelector<HTMLElement>(".activity__queue-hint");
-      expect(hint?.dataset.queueHint).toBe("useLocal");
-      const link = screen.container.querySelector<HTMLButtonElement>(".queue-hint__link");
-      expect(link).not.toBeNull();
-      flush(() => fireEvent.click(link as HTMLButtonElement));
-      expect(onOpenBotComputerSettings).toHaveBeenCalledTimes(1);
-      expect(onOpenBotComputerSettings).toHaveBeenCalledWith("b1");
+      expect(hint).toBeNull();
+      expect(screen.container.querySelector("[data-run]")).toBeNull();
+      expect(onOpenBotComputerSettings).not.toHaveBeenCalled();
       expect(onOpenComputers).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
@@ -801,8 +798,9 @@ describe("ChatView coding conversations", () => {
     expect(codingEntry.textContent).toContain("3 running");
     expect(screen.container.querySelectorAll(".coding-entry--message")).toHaveLength(0);
     const rootRow = await waitFor(() => screen.getByRole("button", { name: /Plan the release/ }));
-    expect(rootRow.textContent).toContain("×2");
-    expect(rootRow.querySelector('use[href="/sprite.svg#i-coding"]')).toBeTruthy();
+    expect(rootRow.textContent).not.toContain("×2");
+    expect(rootRow.textContent).toContain("View Thread");
+    expect(rootRow.querySelector('use[href="/sprite.svg#i-coding"]')).toBeNull();
     flush(() => fireEvent.click(codingEntry));
 
     const directory = await waitFor(() => element<HTMLElement>(document.body, ".coding-dir"));
@@ -1175,7 +1173,7 @@ describe("ChatView coding conversations", () => {
     await waitFor(() => expect(document.body.querySelector(".coding-conv__prompt")).toBeTruthy());
   });
 
-  it("closes both reader and underlying directory on Close while Back returns to the directory, and keeps live Group root coding counts beside an open Thread", async () => {
+  it("closes both reader and underlying directory on Close while Back returns to the directory, and keeps Group root rows quiet beside an open Thread", async () => {
     const group: Group = {
       id: "g1",
       name: "Launch",
@@ -1215,11 +1213,16 @@ describe("ChatView coding conversations", () => {
       messages: [root1, root2],
       commands,
     });
-    // Both roots show a live coding count inline even with 0 replies, and no
-    // static coding button.
+    // Both roots stay quiet even with live coding work and 0 replies: no
+    // coding count, no live mark, and no static coding button.
     const firstRoot = await waitFor(() => screen.getByRole("button", { name: /Topic one/ }));
-    expect(firstRoot.textContent).toContain("×1");
-    expect(screen.getByRole("button", { name: /Topic two/ }).textContent).toContain("×1");
+    expect(firstRoot.textContent).not.toContain("×1");
+    expect(firstRoot.textContent).toContain("View Thread");
+    expect(firstRoot.querySelector('use[href$="i-coding"]')).toBeNull();
+    const secondRoot = screen.getByRole("button", { name: /Topic two/ });
+    expect(secondRoot.textContent).not.toContain("×1");
+    expect(secondRoot.textContent).toContain("View Thread");
+    expect(secondRoot.querySelector('use[href$="i-coding"]')).toBeNull();
     expect(screen.container.querySelectorAll(".coding-entry--message")).toHaveLength(0);
 
     // Open directory from the Group options -> select row -> Back (←) returns to the directory,
@@ -1262,8 +1265,8 @@ describe("ChatView coding conversations", () => {
     fireEvent.click(readerClose);
     await waitFor(() => expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(0));
 
-    // Open desktop side-by-side Thread for m1: Group root m2 keeps its live
-    // coding count and still has no static coding button.
+    // Open desktop side-by-side Thread for m1: Group root m2 stays quiet and
+    // still has no static coding button.
     const replyBtn = screen.container.querySelector<HTMLButtonElement>(
       'article[data-message="m1"] button[aria-label*="Reply"]',
     );
@@ -1272,7 +1275,7 @@ describe("ChatView coding conversations", () => {
     await waitFor(() =>
       expect(screen.getByRole("combobox", { name: "Reply in this Thread" })).toBeTruthy(),
     );
-    expect(screen.getByRole("button", { name: /Topic two/ }).textContent).toContain("×1");
+    expect(screen.getByRole("button", { name: /Topic two/ }).textContent).not.toContain("×1");
     expect(screen.container.querySelectorAll(".coding-entry--message")).toHaveLength(0);
   });
 
@@ -1779,7 +1782,7 @@ describe("ChatView coding conversations", () => {
     expect(readFailed.queryByRole("button", { name: "Reload" })).toBeNull();
   });
 
-  it("keeps Thread-internal Runs out of the Group main stream while preserving root Runs", () => {
+  it("keeps root and Thread-internal Runs out of the quiet Group main stream", () => {
     const group: Group = {
       id: "g1",
       name: "Team",
@@ -1851,13 +1854,14 @@ describe("ChatView coding conversations", () => {
       ],
     });
 
-    // Root-anchored Run shows with full details; Thread-only follow-up stays out
-    // of the Group main stream instead of duplicating in degraded observer mode.
-    expect(screen.getByRole("button", { name: /Root check/ })).toBeTruthy();
+    // The Group main stream carries no Activity card for either Run.
+    expect(screen.queryByRole("button", { name: /Root check/ })).toBeNull();
     expect(screen.queryByText(/Step 36/)).toBeNull();
+    expect(screen.container.querySelector("[data-run]")).toBeNull();
+    expect(screen.container.textContent).toContain("Start review");
   });
 
-  it("filters Thread runs stamped with threadId even when active_runs is empty and keeps rootRun visible", () => {
+  it("keeps stamped root and Thread runs out of the quiet Group main stream", () => {
     const group = {
       id: "g1",
       name: "Team",
@@ -1950,9 +1954,11 @@ describe("ChatView coding conversations", () => {
       ],
     });
 
-    expect(screen.container.textContent).toContain("Step 11");
+    expect(screen.container.textContent).not.toContain("Step 11");
     expect(screen.container.textContent).not.toContain("Step 22");
     expect(screen.container.textContent).not.toContain("Step 33");
+    expect(screen.container.querySelector("[data-run]")).toBeNull();
+    expect(screen.container.textContent).toContain("Start review");
   });
 });
 

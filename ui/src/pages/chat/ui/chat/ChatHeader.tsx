@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, onCleanup, onSettled, Show } from "solid-js";
 import {
   BotAvatar,
@@ -118,6 +119,8 @@ interface ChatHeaderProps {
   exportBusy?: boolean;
   groupView: GroupView;
   onGroupView: (view: GroupView) => void;
+  /** The active view's filter trigger, shown in the Group header on desktop. */
+  viewFilter?: JSX.Element;
   taskCount?: number;
   /** Whether the Group already has Threads or root Messages to list. */
   hasThreads?: boolean;
@@ -837,6 +840,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
             onChange={(next) => props.onGroupView(next)}
           />
         </Show>
+        {props.viewFilter}
         {/* The pill hides its trigger and popover when no process is running,
           while the phone overflow menu item is gated by the running list
           above. */}

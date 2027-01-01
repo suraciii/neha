@@ -716,6 +716,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // A Thread keeps the timeline it already owns, and a one-to-one Chat keeps
   // its header identity and aligned bubbles.
   const groupStream = createMemo(() => chat.team.group() != null && !props.view.thread);
+  // The Group main stream stays quiet: process and stop belong to the Thread
+  // the reader opens from a root row. Threads and one-to-one Chats keep their
+  // live strip and Activity cards.
+  const quietGroupStream = () => groupStream();
   // The Thread attribution a Group main-stream card carries, when the reader
   // can open that Thread: only the Group stream with a loaded Thread id shows
   // it, so a one-to-one Chat, a Thread, and a Board draw nothing.
@@ -1633,6 +1637,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // Once the reply is in the stream, the frozen card reads above that reply
   // (process first, conclusion after it) instead of below it.
   const heldAnchorId = createMemo(() => {
+    if (quietGroupStream()) return null;
     const held = heldActivity();
     if (!held?.completed || expandedActivityRun() !== held.run) return null;
     if (activityIndex().has(held.run)) return null;
@@ -1646,6 +1651,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   });
 
   const anchoredHeld = createMemo(() => {
+    if (quietGroupStream()) return null;
     const held = heldActivity();
     if (
       !held ||
@@ -2059,9 +2065,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // Activity snapshots change on every action. Keep the disclosure and its
   // focus with the Run, not with a snapshot or its position in a Group.
   const CurrentActivity = () => (
-    <For each={activities()} keyed={(entry) => entry.run}>
-      {(entry) => activityRow(entry)}
-    </For>
+    <Show when={!quietGroupStream()}>
+      <For each={activities()} keyed={(entry) => entry.run}>
+        {(entry) => activityRow(entry)}
+      </For>
+    </Show>
   );
 
   // The Conversation an embedded App Card addresses: its Thread in a Group,
@@ -2432,8 +2440,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             among the others and the way to them. */}
           <Show when={props.timeline.current()}>{currentApproval}</Show>
 
-          <Show when={chat.session.stopped()}>{(stopped) => activityRow(stopped, true)}</Show>
-          <Show when={props.status.failed()}>
+          <Show when={!quietGroupStream() && chat.session.stopped()}>
+            {(stopped) => activityRow(stopped, true)}
+          </Show>
+          <Show when={!quietGroupStream() && props.status.failed()}>
             <CurrentActivity />
           </Show>
 
@@ -2581,11 +2591,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // A failure or stop belongs with the Messages, not the next draft.
   const liveShown = () => {
     if (!chat.session.conversationLoaded()) return false;
-    if (!singleChat()) {
-      // The Group main stream keeps its own Stop in the live strip now that
-      // the header carries only navigation and identity.
-      return liveActivities().length > 0 || chat.session.canStop();
-    }
+    if (quietGroupStream()) return false;
     if (props.view.a5Phone === true && props.view.composerStop === true && !liveHasExtra()) {
       return false;
     }
@@ -2596,6 +2602,78 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     if (dockedWait()) return stopAvailable();
     return workTone() !== null;
   };
+  // When the Group stream goes quiet while an Activity card still holds
+  // disclosure or focus state, clear that record and hand the keyboard to the
+  // root row it belonged to instead of dropping it on the document body.
+  function focusQuietGroupAnchor(run: string | null): void {
+    const stream = streamEl;
+    if (!stream || run === null) return;
+    const rows = props.timeline.rows();
+    const match =
+      rows.find(
+        (row) =>
+          row.message.author.kind === "bot" &&
+          (row.message.run === run || row.message.run_summary?.run === run),
+      ) ?? rows.find((row) => row.message.run === run);
+    if (!match) return;
+    const article = [...stream.querySelectorAll<HTMLElement>("article[data-message]")].find(
+      (element) => element.dataset.message === match.message.id,
+    );
+    if (!article) return;
+    const target =
+      article.querySelector<HTMLElement>("button.group-thread-root") ??
+      article.querySelector<HTMLElement>("button[data-thread-state]") ??
+      (article.tabIndex >= 0 ? article : article.querySelector<HTMLElement>("button"));
+    target?.focus({ preventScroll: true });
+  }
+  createEffect(
+    () => ({
+      quiet: quietGroupStream(),
+      expanded: expandedActivityRun(),
+      held: heldActivity(),
+    }),
+    (current) => {
+      if (!current.quiet) return;
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      const activeArticle = active instanceof Element ? active.closest("article.activity") : null;
+      const wasFocused =
+        activeArticle !== null &&
+        ((streamEl?.contains(activeArticle) ?? false) ||
+          (liveEl?.contains(activeArticle) ?? false));
+      if (
+        current.expanded === null &&
+        current.held === null &&
+        focusedActivity === null &&
+        anchoredRun === null &&
+        !wasFocused
+      ) {
+        return;
+      }
+      const run = wasFocused
+        ? (activeArticle?.getAttribute("data-run") ?? current.expanded ?? null)
+        : null;
+      lastExpandedSnapshot = null;
+      previousActivityRuns = new Set();
+      setExpandedActivityRun(null);
+      setHeldActivity(null);
+      focusedActivity = null;
+      anchoredRun = null;
+      if (!wasFocused) return;
+      queueMicrotask(() => {
+        if (!untrack(() => quietGroupStream())) return;
+        const current = document.activeElement;
+        if (
+          current !== null &&
+          current !== document.body &&
+          current !== document.documentElement &&
+          current.isConnected
+        ) {
+          return;
+        }
+        focusQuietGroupAnchor(run);
+      });
+    },
+  );
   let hadLiveRow = false;
   let liveHadFocus = false;
   let dismissTimer: number | null = null;

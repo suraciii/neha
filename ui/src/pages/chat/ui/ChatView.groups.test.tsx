@@ -1703,8 +1703,8 @@ describe("ChatView waiting jump capsule", () => {
 });
 
 describe("Group Board reading surface", () => {
-  it("puts filter and create in the current-group bar, filters through a sheet, and restores the task row on return", async () => {
-    stubMatchMedia({ width: 390 });
+  it("puts filter in the view band and create in the current-group bar, filters through a sheet, and restores the task row on return", async () => {
+    const media = stubMatchMedia({ width: 390 });
     const group = testGroup();
     const root: Message = {
       ...message("Ship the launch", "user", "2026-01-01T09:00:00.000Z", "m1"),
@@ -1774,7 +1774,12 @@ describe("Group Board reading surface", () => {
     const createButton = screen.getByRole("button", { name: /Create Task/ });
     expect(filterButton).toBeTruthy();
     expect(createButton?.textContent).toContain("Create Task");
-    expect(current?.querySelector("button[aria-haspopup='menu']")).toBeNull();
+    expect(
+      screen.container.querySelector("[data-group-views-actions]")?.contains(filterButton),
+    ).toBe(true);
+    expect(within(current!).queryByRole("button", { name: "Filter" })).toBeNull();
+    expect(current?.contains(createButton)).toBe(true);
+    expect(current?.querySelector("button[aria-haspopup='menu']")).toBeTruthy();
 
     flush(() => fireEvent.click(filterButton!));
     const sheet = await waitFor(() => {
@@ -1822,6 +1827,16 @@ describe("Group Board reading surface", () => {
     flush(() => fireEvent.click(back));
     await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeNull());
     await waitFor(() => expect(document.activeElement?.getAttribute("data-task")).toBe("tk1"));
+
+    media.setWidth(1024);
+    await waitFor(() => expect(screen.container.querySelector("[data-group-views]")).toBeNull());
+    await waitFor(() =>
+      expect(
+        screen.container
+          .querySelector("header")
+          ?.contains(screen.getByRole("button", { name: "Filter" })),
+      ).toBe(true),
+    );
   });
 
   function groupBoardCommands(
@@ -2197,10 +2212,11 @@ describe("Group Board reading surface", () => {
     await waitFor(() =>
       expect(
         screen.container
-          .querySelector("[data-reading-bar]")
+          .querySelector("[data-head-filter]")
           ?.contains(screen.getByRole("button", { name: "Filter" })),
       ).toBe(true),
     );
+    expect(screen.container.querySelector("[data-reading-bar]")).toBeNull();
     expect(screen.getAllByRole("button", { name: "Filter" })).toHaveLength(1);
 
     media.setWidth(390);
@@ -2338,7 +2354,7 @@ describe("Group Board reading surface", () => {
     expect(workDraft.querySelector('[data-thread-signal="working"]')).toBeNull();
     const work = row("work")!;
     expect(work.textContent).toContain("Working");
-    expect(work.querySelector('[data-thread-signal="working"] circle')).toBeTruthy();
+    expect(work.querySelector('[data-thread-signal="working"] circle')).toBeNull();
   });
 
   it("suppresses the signal already expressed by the mobile filter condition", async () => {

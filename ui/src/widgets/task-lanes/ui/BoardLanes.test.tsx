@@ -79,6 +79,9 @@ interface HarnessProps {
   account?: Account;
   commands?: Commands;
   permissionsOf?: (task: TaskView) => TaskPermissions | null;
+  archivedTasks?: TaskView[];
+  archivedTasksLoaded?: boolean;
+  onLoadArchived?: (force?: boolean) => void | Promise<void>;
 }
 
 function Harness(props: HarnessProps) {
@@ -139,6 +142,9 @@ function Harness(props: HarnessProps) {
           account={props.account}
           commands={props.commands}
           permissionsOf={props.permissionsOf}
+          archivedTasks={props.archivedTasks}
+          archivedTasksLoaded={props.archivedTasksLoaded}
+          onLoadArchived={props.onLoadArchived}
         />
       </div>
     </div>
@@ -822,7 +828,7 @@ describe("BoardTaskLanes stacked current group", () => {
     // Wide columns are read together: no current bar, mark, or initial focus.
     expect(document.activeElement).toBe(document.body);
     expect(view.container.querySelector(".board-lanes__current")).toBeNull();
-    expect(view.container.querySelector(".board-lanes__jump-control")).toBeNull();
+    expect(view.queryByRole("button", { name: /^Jump to group/ })).toBeNull();
     for (const title of view.container.querySelectorAll(".board-lanes__lane-title")) {
       expect(title.classList.contains("is-current")).toBe(false);
       expect(title.classList.contains("sr-only")).toBe(false);
@@ -2893,5 +2899,103 @@ describe("BoardTaskLanes Group reading variant", () => {
     flush(() => setRestore("b"));
     await waitFor(() => expect(document.activeElement?.getAttribute("data-task")).toBe("a"));
     expect(restored).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers archive in the jump menu for a single group and lazy-loads it", async () => {
+    installNarrow();
+    mockWidth(700);
+    const onLoadArchived = vi.fn();
+    const archived = task("archived-1", "completed", {
+      archived_at: "2026-01-02T00:00:00.000Z",
+    });
+    const view = render(() => (
+      <Harness
+        tasks={[task("todo-1", "ready")]}
+        archivedTasks={[archived]}
+        archivedTasksLoaded
+        onLoadArchived={onLoadArchived}
+        groupReading
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector("[data-current]")).toBeTruthy());
+    const jump = view.getByRole("button", { name: /^Jump to group ·/ });
+    flush(() => fireEvent.click(jump));
+    const menu = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="menu"]');
+      if (!found) throw new Error("no jump menu");
+      return found;
+    });
+    expect([...menu.querySelectorAll("[data-lane-jump]")]).toHaveLength(1);
+    expect(within(menu).getByRole("separator")).toBeTruthy();
+    const archive = within(menu).getByRole("menuitem", { name: "View archived" });
+    flush(() => fireEvent.click(archive));
+    await waitFor(() => expect(onLoadArchived).toHaveBeenCalledTimes(1));
+    expect(view.getByRole("heading", { name: "Archived" })).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Back to Tasks" })));
+    await waitFor(() => expect(view.queryByRole("heading", { name: "Archived" })).toBeNull());
+  });
+
+  it("keeps the empty board's View archived text entry and hides the body archive entry", async () => {
+    installNarrow();
+    mockWidth(700);
+    const onLoadArchived = vi.fn();
+    const view = render(() => <Harness tasks={[]} groupReading onLoadArchived={onLoadArchived} />);
+    await waitFor(() => expect(view.container.querySelector("[data-current]")).toBeTruthy());
+    expect(view.container.textContent).toContain("No Tasks yet.");
+    expect(view.container.querySelector(".board-lanes__jump-control")).toBeNull();
+    const entries = view.getAllByRole("button", { name: "View archived" });
+    expect(entries).toHaveLength(1);
+    flush(() => fireEvent.click(entries[0]!));
+    await waitFor(() => expect(onLoadArchived).toHaveBeenCalledTimes(1));
+    expect(view.getByRole("heading", { name: "Archived" })).toBeTruthy();
+  });
+
+  it("puts the jump control and archive in the wide group board bar", async () => {
+    installWide();
+    mockWidth(900);
+    const onLoadArchived = vi.fn();
+    const view = render(() => (
+      <Harness tasks={[task("todo-1", "ready")]} groupReading onLoadArchived={onLoadArchived} />
+    ));
+    const bar = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>("[data-group-bar]");
+      if (!found) throw new Error("no group bar");
+      return found;
+    });
+    const jump = within(bar).getByRole("button", { name: "Jump to group" });
+    flush(() => fireEvent.click(jump));
+    const menu = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="menu"]');
+      if (!found) throw new Error("no jump menu");
+      return found;
+    });
+    const archive = within(menu).getByRole("menuitem", { name: "View archived" });
+    flush(() => fireEvent.click(archive));
+    await waitFor(() => expect(onLoadArchived).toHaveBeenCalledTimes(1));
+    expect(view.getByRole("heading", { name: "Archived" })).toBeTruthy();
+  });
+
+  it("keeps the wide lane icons without a play glyph", async () => {
+    installWide();
+    mockWidth(900);
+    const view = render(() => (
+      <Harness
+        tasks={[
+          task("doing-1", "claimed", { claimed_by: "bot-a" }),
+          task("attention-1", "blocked"),
+          task("done-1", "completed"),
+        ]}
+        bots={[botOf("bot-a", "Assigned")]}
+        groupReading
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector("[data-group-bar]")).toBeTruthy());
+    const hrefs = [...view.container.querySelectorAll("[data-lane] h2 use")].map((use) =>
+      use.getAttribute("href"),
+    );
+    expect(hrefs).not.toContain("/sprite.svg#i-play");
+    expect(hrefs).toContain("/sprite.svg#i-clock");
+    expect(hrefs).toContain("/sprite.svg#i-alert");
+    expect(hrefs).toContain("/sprite.svg#i-check");
   });
 });

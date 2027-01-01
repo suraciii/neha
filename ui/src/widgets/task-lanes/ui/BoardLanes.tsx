@@ -57,7 +57,7 @@ import { Select } from "@/shared/ui/Field";
 import FilterChip from "@/shared/ui/FilterChip";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
-import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import { MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 import { type TaskMenuSource, taskMenuActionCount } from "../model/taskMenu";
 import TaskCardMenu from "./TaskCardMenu";
 import "./BoardLanes.css";
@@ -186,8 +186,8 @@ const STACKED_WIDTH = 880;
 const READING_LINE_FALLBACK = 56;
 
 const LANE_ICONS: Record<BoardTaskLane, IconName | null> = {
-  todo: "clock",
-  doing: "play",
+  todo: "inbox",
+  doing: "clock",
   attention: "alert",
   done: "check",
   canceled: null,
@@ -728,7 +728,9 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   // Open Canceled work is a reading group too. A closed fold has no geometry
   // and no jump row; only-canceled lists keep their summary as the sole title.
   const readingGroups = createMemo<ReadingLane[]>(() => [
-    ...laneGroups().map((group) => group.key),
+    ...laneGroups()
+      .filter((group) => group.items.length > 0)
+      .map((group) => group.key),
     ...(canceledOpen() && canceled().length > 0 ? (["canceled"] as const) : []),
   ]);
   const currentBarVisible = () =>
@@ -743,7 +745,10 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     return selected;
   };
   const jumpable = () =>
-    currentBarVisible() && currentLane() !== null && readingGroups().length > 1;
+    groupReading()
+      ? readingGroups().length > 0 &&
+        (readingGroups().length > 1 || props.onLoadArchived !== undefined)
+      : currentBarVisible() && currentLane() !== null && readingGroups().length > 1;
 
   function groupItems(lane: ReadingLane): TaskView[] {
     if (lane === "canceled") return canceled();
@@ -851,6 +856,12 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     () => jumpable(),
     (available) => {
       if (!available) setJumpOpen(false);
+    },
+  );
+  createEffect(
+    () => stacked(),
+    () => {
+      if (groupReading()) setJumpOpen(false);
     },
   );
 
@@ -2080,9 +2091,26 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                     {visible().filter((task) => readingLane(task) !== "canceled").length}
                   </span>
                 </span>
-                <Show when={props.barActions}>
-                  <div class="board-lanes__actions">{props.barActions}</div>
-                </Show>
+                <div class="board-lanes__actions">
+                  <Show when={jumpable()}>
+                    <button
+                      type="button"
+                      class="board-lanes__jump-control"
+                      aria-haspopup="menu"
+                      aria-expanded={jumpOpen() ? "true" : "false"}
+                      aria-label={t("group.reading.jump")}
+                      onClick={(event) => {
+                        setJumpAnchor(event.currentTarget);
+                        setJumpOpen((open) => !open);
+                      }}
+                    >
+                      <Icon name="columns" size="sm" />
+                      <span>{t("group.reading.jump")}</span>
+                      <Icon name="chevron-down" size="sm" />
+                    </button>
+                  </Show>
+                  {props.barActions}
+                </div>
               </div>
             </Show>
             <Show when={currentBarVisible()}>
@@ -2155,7 +2183,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                 </Show>
               </div>
             </Show>
-            <Show when={!showArchived() && props.onLoadArchived}>
+            <Show when={!groupReading() && !showArchived() && props.onLoadArchived}>
               <div class="board-lanes__archive-entry">
                 <Button variant="quiet" size="sm" onClick={() => setShowArchived(true)}>
                   {t("boards.lane.viewArchived")}
@@ -2400,7 +2428,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
         </div>
       </Show>
 
-      <Show when={!showArchived() && currentBarVisible() && jumpable()}>
+      <Show when={!showArchived() && jumpable()}>
         <MenuPanel
           anchor={jumpAnchor()}
           open={jumpOpen()}
@@ -2434,13 +2462,21 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                     : t(LANE_LABELS[lane as BoardTaskLane])
                 }
                 count={count(lane)}
-                ariaCurrent={currentLane() === lane ? "page" : undefined}
-                iconEnd={currentLane() === lane ? "check" : undefined}
+                ariaCurrent={stacked() && currentLane() === lane ? "page" : undefined}
+                iconEnd={stacked() && currentLane() === lane ? "check" : undefined}
                 data-lane-jump={lane}
                 onSelect={() => jumpTo(lane)}
               />
             )}
           </For>
+          <Show when={groupReading() && props.onLoadArchived}>
+            <MenuSeparator />
+            <MenuItem
+              icon="inbox"
+              label={t("boards.lane.viewArchived")}
+              onSelect={() => setShowArchived(true)}
+            />
+          </Show>
         </MenuPanel>
       </Show>
       <Show when={menuTask()}>

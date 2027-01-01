@@ -2438,6 +2438,7 @@ const app: Record<AppKey, string> = {
   "group.threads.replyPlaceholder": "回复…",
   "group.threads.reply.one": "{count} 条回复",
   "group.threads.reply.other": "{count} 条回复",
+  "group.threads.view": "查看话题",
   "group.threads.sendFailed": "消息未能送达 Space。",
   "group.threads.sendUnknown": "发送状态未知，Space 可能已经收到。",
   "group.threads.status.idle": "空闲",

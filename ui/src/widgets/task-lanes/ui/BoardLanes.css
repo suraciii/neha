@@ -913,9 +913,8 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--gap-cluster);
-    min-height: calc(var(--h-ctl-lg) + var(--sp-1));
+    min-height: calc(var(--h-ctl-lg) + var(--sp-4));
     padding: 0 var(--gutter-page);
-    border-bottom: 1px solid var(--line);
     background: var(--bg);
     color: var(--ink-2);
     font-size: var(--text-md);
@@ -942,6 +941,22 @@
     flex: none;
     align-items: center;
     gap: var(--gap-cluster);
+  }
+
+  .board-lanes--group-reading .board-lanes__bar .board-lanes__jump-control {
+    flex: none;
+    min-height: var(--h-ctl-lg);
+    padding: 0;
+    gap: var(--gap-cluster);
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: round(nearest, 1em * var(--lh-base), var(--sp-1));
+  }
+
+  .board-lanes--group-reading .board-lanes__bar .board-lanes__jump-control .icon {
+    flex: none;
+    color: var(--ink-4);
   }
 
   .board-lanes--group-reading .board-lanes__filter-button {
@@ -1002,14 +1017,14 @@
     align-items: center;
     justify-content: center;
     flex: none;
-    min-height: var(--h-ctl-sm);
+    min-height: var(--h-ctl-lg);
     padding: 0;
     border: 0;
     border-radius: var(--r-sm);
     background: transparent;
     color: var(--ink);
     font: inherit;
-    font-size: var(--text-sm);
+    font-size: var(--text-md);
     font-weight: 500;
     line-height: round(nearest, 1em * var(--lh-base), var(--sp-1));
     white-space: nowrap;
@@ -1020,25 +1035,33 @@
     display: inline-flex;
     align-items: center;
     gap: var(--gap-detail);
-    min-height: var(--h-ctl-sm);
-    padding: 0 var(--sp-3);
-    border-radius: var(--r-sm);
-    background: var(--accent-wash);
+    min-height: var(--h-ctl-lg);
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+    color: inherit;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .board-lanes--group-reading .board-lanes__create:hover .board-lanes__create-face {
-    background: var(--accent-soft);
+    background: transparent;
+    color: var(--ink-2);
   }
 
   .board-lanes--group-reading .board-lanes__create:active .board-lanes__create-face {
-    background: var(--accent-soft);
+    background: transparent;
+    color: var(--ink-2);
   }
 
   .board-lanes--group-reading .board-lanes__current {
     gap: var(--gap-cluster);
     justify-content: space-between;
-    padding: 0 var(--gutter-page);
-    border-bottom: 1px solid var(--line);
+    height: auto;
+    min-height: calc(var(--h-ctl-lg) + var(--sp-2));
+    padding: var(--sp-2) var(--gutter-page) 0;
+    border-bottom: 0;
     background: var(--bg);
     color: var(--ink-2);
     font-size: var(--text-md);
@@ -1063,6 +1086,13 @@
   .board-lanes--group-reading .board-lanes__current .board-lanes__jump-control {
     width: auto;
     flex: 0 1 auto;
+    gap: var(--gap-cluster);
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+
+  .board-lanes--group-reading .board-lanes__current .board-lanes__lane-heading .icon {
+    display: none;
   }
 
   .board-lanes--group-reading .board-lanes__current-label {
@@ -1551,6 +1581,19 @@
     .board-lanes--group-reading .board-lanes__card--compact:hover:not(:active) {
       background: var(--accent-wash);
     }
+
+    .board-lanes--group-reading .board-lanes__create-face {
+      padding: 0 var(--sp-3);
+      border-radius: var(--r-pill);
+      background: var(--ink);
+      color: var(--bg);
+    }
+
+    .board-lanes--group-reading .board-lanes__create:hover .board-lanes__create-face,
+    .board-lanes--group-reading .board-lanes__create:active .board-lanes__create-face {
+      background: var(--ink-2);
+      color: var(--bg);
+    }
   }
 
   @media (forced-colors: none) {
@@ -1560,10 +1603,6 @@
   }
 
   @media (width > 900px) {
-    .board-lanes--group-reading .board-lanes__bar {
-      min-height: calc(var(--h-ctl-lg) + var(--sp-2));
-    }
-
     .board-lanes--group-reading .board-lanes__lane,
     .board-lanes--group-reading .board-lanes__canceled {
       scroll-margin-top: calc(var(--h-ctl-lg) + var(--sp-2) + var(--gap-cluster));
@@ -1595,6 +1634,11 @@
     .board-lanes--group-reading .board-lanes__create {
       min-height: var(--h-ctl-lg);
     }
+
+    .board-lanes--group-reading .board-lanes__lane-actions .btn,
+    .board-lanes--group-reading .board-lanes__empty-actions .btn {
+      min-height: var(--h-ctl-lg);
+    }
   }
 
   @media (max-width: 360px) {
@@ -1614,6 +1658,10 @@
   }
 
   @container board-lanes (width < 880px) {
+    .board-lanes--group-reading .board-lanes__lane-title .icon {
+      display: none;
+    }
+
     .board-lanes--group-reading .board-lanes__lanes {
       grid-template-columns: minmax(0, 1fr);
       gap: 0;
@@ -1791,6 +1839,7 @@
     }
 
     .board-lanes--group-reading .board-lanes__bar .board-lanes__count,
+    .board-lanes--group-reading .board-lanes__bar .board-lanes__jump-control,
     .board-lanes--group-reading .board-lanes__create,
     .board-lanes--group-reading .board-lanes__current .board-lanes__count,
     .board-lanes--group-reading .board-lanes__fold-label,

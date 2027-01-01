@@ -2567,6 +2567,7 @@ const app = {
   "group.threads.replyPlaceholder": "Reply…",
   "group.threads.reply.one": "{count} reply",
   "group.threads.reply.other": "{count} replies",
+  "group.threads.view": "View Thread",
   "group.threads.sendFailed": "The Message did not reach the Space.",
   "group.threads.sendUnknown": "Delivery is unknown; the Space may already have it.",
   "group.threads.status.idle": "Idle",
