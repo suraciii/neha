@@ -31,6 +31,14 @@ postgres = [
     "sqlx/postgres",
     "sqlx/uuid",
 ]
+# Test-only Gateway integration tests. Kept separate from `postgres` so the
+# default feature graph and production PostgreSQL builds never compile
+# `neha-gateway` or its `sqlx-postgres` dependency.
+gateway-tests = [
+    "dep:neha-gateway",
+    "neha-gateway/postgres",
+    "neha-gateway/test-support",
+]
 
 [dependencies]
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
@@ -43,6 +51,7 @@ neha-channel = { path = "../neha-channel" }
 neha-crypto = { path = "../neha-crypto" }
 neha-host = { path = "../neha-host" }
 neha-host-api = { path = "../neha-host-api" }
+neha-gateway = { path = "../neha-gateway", optional = true }
 neha-model-client = { path = "../neha-model-client" }
 neha-net = { path = "../neha-net", features = ["cluster"] }
 neha-p2p = { path = "../neha-p2p" }
@@ -68,7 +77,6 @@ hmac.workspace = true
 neha-blob = { path = "../neha-blob", features = ["test-support"] }
 neha-computer = { path = "../neha-computer" }
 neha-host = { path = "../neha-host", features = ["test-support"] }
-neha-gateway = { path = "../neha-gateway", features = ["postgres", "test-support"] }
 neha-record-sql = { path = "../neha-record-sql", features = ["test-support"] }
 neha-space = { path = "../neha-space", features = ["test-support"] }
 neha-supervisor-client = { path = "../neha-supervisor-client", features = ["test-support"] }

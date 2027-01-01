@@ -15,6 +15,12 @@ pub mod migrate;
 pub mod postgres;
 pub(crate) mod runtime;
 
+// `gateway-tests` activates this dependency only for the integration test
+// target; reference it from the library target so Cargo's unused-dependency
+// manifest lint recognizes it as intentional.
+#[cfg(feature = "gateway-tests")]
+use neha_gateway as _;
+
 #[cfg(test)]
 mod tests;
 
