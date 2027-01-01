@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Commands, ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import {
+  canAdjustBackgroundLimit,
   codingAgentKind,
   codingAgentLabel,
   commandHeadline,
@@ -12,6 +13,8 @@ import {
   listedProcesses,
   type ProcessList,
   type ProcessListFilter,
+  processBotName,
+  processConversationName,
   processCwd,
   processDetail,
   processDuration,
@@ -714,6 +717,26 @@ function setupProcessList(
 }
 
 describe("process list state", () => {
+  it("carries the computer background limit and clears it when the scope changes", async () => {
+    let call = 0;
+    const h = setupProcessList(
+      () => (call++ === 0 ? { sessions: [], computer_background_limit: 25 } : { sessions: [] }),
+      { filter: { computer: "p1" } },
+    );
+    await settle();
+    expect(h.list.computerBackgroundLimit()).toBe(25);
+    flush(() => h.setFilter({ computer: "p2" }));
+    expect(h.list.computerBackgroundLimit()).toBeNull();
+    await settle();
+    expect(h.list.computerBackgroundLimit()).toBeNull();
+    h.dispose();
+
+    const old = setupProcessList(() => ({ sessions: [] }), { filter: { computer: "p1" } });
+    await settle();
+    expect(old.list.computerBackgroundLimit()).toBeNull();
+    old.dispose();
+  });
+
   it("keeps two computers' equal session ids apart and updates each row in place", async () => {
     const first = deferred();
     const second = deferred();
@@ -1003,5 +1026,42 @@ describe("process change fan-out", () => {
 
     stopSecond();
     expect(commands.onBackgroundProcessesChanged).toBeNull();
+  });
+});
+
+describe("process attribution and limit editability", () => {
+  it("reads attribution defensively and keeps another user's conversation name hidden", () => {
+    expect(processBotName(item({ bot_name: " Scout " }))).toBe("Scout");
+    expect(processBotName(item())).toBeNull();
+    expect(processConversationName(item({ conversation_name: "Release notes" }))).toBe(
+      "Release notes",
+    );
+    expect(
+      processConversationName(
+        item({ can_inspect: false, conversation_name: "Should never render" }),
+      ),
+    ).toBeNull();
+    expect(processConversationName(item({ conversation_name: "  " }))).toBeNull();
+  });
+
+  it("allows only an online unpinned Local Computer owner to adjust the limit", () => {
+    const local = {
+      kind: "local" as const,
+      owner: "u1",
+      online: true,
+      max_background_processes: 20,
+      max_background_processes_pinned: false,
+    };
+    expect(canAdjustBackgroundLimit(local, "u1")).toBe(true);
+    expect(canAdjustBackgroundLimit({ ...local, online: false }, "u1")).toBe(false);
+    expect(
+      canAdjustBackgroundLimit({ ...local, max_background_processes_pinned: true }, "u1"),
+    ).toBe(false);
+    expect(canAdjustBackgroundLimit({ ...local, max_background_processes: undefined }, "u1")).toBe(
+      false,
+    );
+    expect(canAdjustBackgroundLimit({ ...local, kind: "hosted" as const }, "u1")).toBe(false);
+    expect(canAdjustBackgroundLimit({ ...local, owner: "u2" }, "u1")).toBe(false);
+    expect(canAdjustBackgroundLimit(local, null)).toBe(false);
   });
 });

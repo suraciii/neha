@@ -1200,7 +1200,7 @@ const app: Record<AppKey, string> = {
     "这项后台处理达到了单次时长上限（{limit}），已自动停止并通知 Bot 接手处理。",
   "chat.failure.context_too_long":
     "这次对话超出了当前模型的上下文长度。请开始新对话或减少文件后重试。",
-  "chat.failure.empty_reply": "模型没有返回任何内容。请重试，或换一种说法。",
+  "chat.failure.empty_reply": "这次没有生成回复，点「重试」再试一次，或换个说法试试。",
   "chat.failure.filtered": "回复被提供商的内容过滤拦截了。请调整提问内容后重试。",
   "chat.failure.provider_unavailable":
     "提供商暂时不可用或返回了异常响应。请稍后重试；如果持续失败，请检查提供商状态或切换模型。",
@@ -1247,16 +1247,16 @@ const app: Record<AppKey, string> = {
     "部署管理员已暂停这台电脑所有者的托管算力访问。这台电脑暂时无法唤醒，工作目录文件已完整保留。",
   "chat.failure.quota.compute_unavailable": "暂时无法确认托管算力的消费限额，请稍后重试。",
   "chat.failure.rate_limited": "提供商正在限流，请稍等片刻后重试。",
+  "chat.failure.repeated": "连续两次都没能完成。建议先说想看哪一部分，或换一个模型再试。",
   "chat.failure.request_rejected": "提供商拒绝了这个请求。请检查模型设置或稍后重试。",
   "chat.failure.stream_ended":
     "提供商的回复在完成前中断了。请重试；如果反复中断，请检查网络或切换模型。",
   "chat.failure.truncated":
-    "回复达到当前模型的单次输出上限，没有保留可展示的内容；你可以发送「继续」或分批处理。",
-  "chat.failure.truncated.partial":
-    "回复达到当前模型的单次输出上限，以上为已生成的部分内容；你可以发送「继续」接着生成，或分批处理。",
+    "这次内容太长，没能一次写完。点「接着写」让我继续，或者先说想看哪一部分。",
+  "chat.failure.truncated.partial": "内容较长，先发到这里；点「接着写」补完后面的内容。",
   "chat.failure.retry": "重试",
-  "chat.failure.continue": "从中断处继续",
-  "chat.failure.continuePrompt": "从中断处继续。",
+  "chat.failure.continue": "接着写",
+  "chat.failure.continuePrompt": "接着写",
   "chat.failure.interrupted":
     "服务刚刚重启，上一步操作的结果无法确认，已暂停处理。点「继续」让我检查状态后接着做，或直接发消息告诉我下一步。",
   "chat.failure.interrupted.continue": "继续",
@@ -1742,6 +1742,7 @@ const app: Record<AppKey, string> = {
   "chat.coding.topicFallback": "话题",
   "chat.processes.count.one": "1 个后台进程",
   "chat.processes.count.other": "{count} 个后台进程",
+  "chat.processes.adjustLimit": "调整上限",
   "chat.processes.confirmStop": "停止进程",
   "chat.processes.conversation.bot": "Bot",
   "chat.processes.conversation.collapse": "收起",
@@ -1800,10 +1801,13 @@ const app: Record<AppKey, string> = {
   "chat.processes.exitCode": "退出码 {code}",
   "chat.processes.exited": "已退出",
   "chat.processes.exitOnly": "结束后通知",
+  "chat.processes.fullNotice":
+    "这台电脑已达后台进程上限（{running} / {limit}）。等待现有进程结束，或停止一个不需要的进程即可继续。",
   "chat.processes.other": "其他用户的进程",
   "chat.processes.peek.ended": "已结束 · {count}",
   "chat.processes.peek.endedOnly": "最近结束",
   "chat.processes.peek.running": "{count} 个运行中",
+  "chat.processes.peek.runningOfLimit": "运行中 {running} / {limit}",
   "chat.processes.running": "运行中",
   "chat.processes.sessionLabel": "会话 {id}",
   "chat.processes.stop": "停止",
@@ -2649,7 +2653,7 @@ const app: Record<AppKey, string> = {
   "plugins.connection.oauth.deploymentNote":
     "这个客户端由部署提供。在这里保存会覆盖本 Space 的配置。",
   "plugins.connection.oauth.githubGuide":
-    "在 GitHub 的开发者设置中创建 OAuth 应用，并把上方的重定向地址原样填入该应用的授权回调地址。",
+    "在 GitHub 的「设置 → 开发者 → OAuth 应用 → 新建 OAuth 应用」中创建 OAuth 应用，并把上方的重定向地址原样填入该应用的授权回调地址。",
   "plugins.connection.oauth.githubGuideLink": "打开 GitHub 开发者设置",
   "plugins.connection.oauth.githubGuideScopes":
     "推荐授权范围：{scopes}；如需刷新令牌，再加上 {offlineAccess}。",
@@ -3502,6 +3506,16 @@ const app: Record<AppKey, string> = {
   "settings.computers.admin.title": "托管电脑",
   "settings.computers.advanced": "高级设置",
   "settings.computers.backToComputers": "返回电脑",
+  "settings.computers.backgroundLimit.hint":
+    "这台电脑同时最多运行的后台进程数（默认 20，范围 1–100）。修改立即生效，不会中断正在运行的进程。",
+  "settings.computers.backgroundLimit.offline": "电脑在线时可修改。",
+  "settings.computers.backgroundLimit.pinned": "由启动参数指定",
+  "settings.computers.backgroundLimit.saved": "后台进程上限已更新。",
+  "settings.computers.backgroundLimit.title": "后台进程上限",
+  "settings.computers.backgroundLimit.updateRequired": "更新此电脑后可在此调整上限。",
+  "settings.computers.backgroundLimit.warning":
+    "较高的上限可能同时占用更多内存与 CPU，请结合这台电脑的配置调整。",
+  "settings.computers.processes.title": "后台进程",
   "settings.computers.bots.authorize": "选择 Bot",
   "settings.computers.bot.fullAccess": "此 Bot 可以读写这台电脑允许的任何位置。",
   "settings.computers.bot.hide": "收起 {name} 的访问权限",

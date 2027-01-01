@@ -833,9 +833,10 @@ export function defaultSkills(): Skill[] {
 
 // The URL a browser sign-in is opened at: the Space's own origin, never the
 // provider's. The bind route sets the Space's cookie and redirects to the
-// provider, so the page opens exactly this URL and adds nothing to it.
+// provider, so the page opens exactly this URL and adds nothing to it. The
+// one-time ticket lets an external browser without the Space session bind.
 export function bindUrl(signIn: string): string {
-  return `${window.location.origin}${spaceEndpoints.mcpSigninBind}?sign_in=${signIn}`;
+  return `${window.location.origin}${spaceEndpoints.mcpSigninBind}?sign_in=${signIn}&ticket=ticket-${signIn}`;
 }
 
 // The browser callback an Admin registers with an authorization server. The

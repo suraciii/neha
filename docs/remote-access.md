@@ -110,7 +110,7 @@ again the next time it connects. A static token has no grant to renew;
 
 You need:
 
-- A built Neha and its browser client; [Quick start](quickstart.md) builds both.
+- An installed Neha with its bundled browser client; [Install Neha](install.md) covers the installation paths.
 - A hostname for the phone to use, such as a relay subdomain, a Tailscale name, or a domain whose DNS points at the proxy.
 - One way for the phone to reach the Space: a [Neha Relay](relay.md) you run or trust, Tailscale Serve, or a TLS proxy that forwards the original `Host`, the `Origin`, and WebSocket upgrades to `http://127.0.0.1:7337`.
 
@@ -139,8 +139,7 @@ Start the Local Space with the relay origin and that token file:
 ```bash
 NEHA_HOME=/srv/neha/home neha serve \
   --relay https://relay.example.com \
-  --relay-token-file ~/.config/neha/relay-token \
-  --ui ui/dist
+  --relay-token-file ~/.config/neha/relay-token
 ```
 
 There is no `--relay-token` flag: on the command line pass the token's path with `--relay-token-file`. `NEHA_RELAY_URL` sets the relay origin and `NEHA_RELAY_TOKEN` supplies the token value directly through the environment, so the token stays out of shell history. The relay URL must be an `https://` origin; a bare host is treated as `https://relay.example.com`. `--relay` applies only to a Local single-Space and cannot be combined with `--domain`, `NEHA_PUBLIC_URL`, or a non-empty `NEHA_TRUSTED_PROXIES`. [Run a Neha Relay](relay.md) covers the relay server, the token file, and the trust boundary.
@@ -162,7 +161,7 @@ In the desktop app, open the menu or tray menu and choose **Remote access settin
 Enable HTTPS certificates once in the Tailscale admin console, then start the Space with the machine's Tailscale name as `--domain` and run Tailscale Serve:
 
 ```bash
-NEHA_HOME=/srv/neha/home neha serve --port 7337 --domain my-pc.my-tailnet.ts.net --ui ui/dist
+NEHA_HOME=/srv/neha/home neha serve --port 7337 --domain my-pc.my-tailnet.ts.net
 ```
 
 ```bash
@@ -208,7 +207,7 @@ The 110m body limit leaves room for a 100 MB upload. The one-hour timeout keeps 
 Start the Space:
 
 ```bash
-NEHA_HOME=/srv/neha/home neha serve --port 7337 --domain phone.example.com --ui ui/dist
+NEHA_HOME=/srv/neha/home neha serve --port 7337 --domain phone.example.com
 ```
 
 The command prints both addresses:
@@ -222,7 +221,7 @@ Remote browser: https://phone.example.com
 Keep the process running. `NEHA_PUBLIC_URL` names the same origin as a full URL:
 
 ```bash
-NEHA_HOME=/srv/neha/home NEHA_PUBLIC_URL=https://phone.example.com neha serve --port 7337 --ui ui/dist
+NEHA_HOME=/srv/neha/home NEHA_PUBLIC_URL=https://phone.example.com neha serve --port 7337
 ```
 
 Startup refuses a value that is not a canonical HTTPS origin. That includes a value with a scheme other than `https`, a path, a query, a fragment, or credentials, and an origin equal to the loopback origin.
@@ -237,7 +236,7 @@ Set `NEHA_TRUSTED_PROXIES` on a Space behind Tailscale Serve or a reverse proxy 
 
 ```bash
 NEHA_HOME=/srv/neha/home NEHA_TRUSTED_PROXIES=127.0.0.1,::1 \
-  neha serve --port 7337 --domain phone.example.com --ui ui/dist
+  neha serve --port 7337 --domain phone.example.com
 ```
 
 An untrusted or omitted value is the safe default. The Space then counts every request from the proxy's address, so one phone's failed sign-ins can exhaust the limit for every phone.

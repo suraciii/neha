@@ -8,11 +8,13 @@ import type {
   TaskView,
   ThreadSummary,
 } from "@/shared/api";
+import { locale, t } from "@/shared/i18n";
 import {
   attentionEntryConversation,
   compareWaitingEntries,
   type WaitingKind,
 } from "@/shared/lib/domain";
+import { localizedFailureCopy } from "@/shared/lib/errors";
 import { escapeControls, plainPreview } from "@/shared/lib/format";
 
 /** One Group topic where a decision directly waits on the signed-in reader. */
@@ -92,7 +94,9 @@ export function resolveApprovalThread(
 }
 
 function cleanTitle(text: string): string | null {
-  const cleaned = plainPreview(text).trim();
+  const copy = localizedFailureCopy(text, undefined, locale());
+  const localized = copy === null ? text : t(copy.key, copy.params);
+  const cleaned = plainPreview(localized).trim();
   return cleaned === "" ? null : escapeControls(cleaned);
 }
 

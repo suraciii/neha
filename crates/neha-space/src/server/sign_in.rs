@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use axum::extract::{Path as PathParams, Query, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, SET_COOKIE};
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, REFERRER_POLICY, SET_COOKIE,
+};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use neha::id::Id;
@@ -15,7 +17,9 @@ use crate::commands::{
     SIGN_IN_CANCELLED, SIGN_IN_EXPIRED, SIGN_IN_INCOMPLETE, SIGN_IN_TTL, SignInStatus,
 };
 
-use super::{SpaceServer, browser_session, cookie_token, request_origin};
+use super::{
+    ResolvedOrigin, SpaceServer, browser_session, cookie_token, request_origin, resolve_headers,
+};
 
 /// The fixed refusal of a Client ID Metadata Document request.
 ///
@@ -36,6 +40,18 @@ const SIGN_IN_COOKIE_PREFIX: &str = "neha_signin";
 pub(super) struct SignInBindQuery {
     /// The sign-in the start answered with.
     sign_in: Id,
+    /// The one-time ticket the start's bind URL carries.
+    ///
+    /// A browser without the Space session cookie (the Desktop shell's
+    /// external browser or Android's Custom Tabs) uses the ticket to bind
+    /// the flow. The route ignores it when the session cookie authenticates
+    /// the initiating account.
+    #[serde(default)]
+    ticket: Option<String>,
+    /// The client that opened the bind URL, when its callback page can return
+    /// to a native app. Only `android` is recognized.
+    #[serde(default)]
+    app_return: Option<String>,
 }
 
 /// The query an authorization server returns the browser with.
@@ -70,8 +86,35 @@ const SIGN_IN_FAILED_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta 
 <title>MCP sign-in failed</title></head><body><h1>MCP sign-in failed</h1>\
 <p>The sign-in did not finish. You can close this window and try again from Neha.</p></body></html>";
 
+/// The page a finished Android app handoff shows.
+///
+/// The page sends the browser back to the Neha app through the fixed
+/// zero-secret `neha://auth-done` deep link, which only brings the app forward
+/// and refreshes its status. The link stays visible for a browser that blocks
+/// a script-initiated navigation to an app scheme.
+const SIGN_IN_FINISHED_ANDROID_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+<title>MCP sign-in finished</title></head><body><h1>MCP sign-in finished</h1>\
+<p>The Space stored the credential. Returning to Neha.</p>\
+<p><a href=\"neha://auth-done\">Return to Neha</a></p>\
+<script>window.location.assign(\"neha://auth-done\");</script></body></html>";
+
+/// The document policy the Android handoff's finished page needs for its one
+/// fixed script, allowed by its exact SHA-256 hash. It loads nothing, submits
+/// nothing, and may not be framed.
+const SIGN_IN_ANDROID_PAGE_CSP: &str = "default-src 'none'; script-src 'sha256-cg9ECaeSiu6vOWH/X71rlNsUhmA2OHhfATF94/OQrq0='; \
+base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
 fn sign_in_page(status: StatusCode, page: &'static str) -> Response {
-    (
+    sign_in_page_with_policy(status, page, None)
+}
+
+fn sign_in_page_with_policy(
+    status: StatusCode,
+    page: &'static str,
+    csp: Option<&'static str>,
+) -> Response {
+    let mut response = (
         status,
         [
             (CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -79,7 +122,13 @@ fn sign_in_page(status: StatusCode, page: &'static str) -> Response {
         ],
         page,
     )
-        .into_response()
+        .into_response();
+    if let Some(csp) = csp {
+        response
+            .headers_mut()
+            .insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
+    }
+    response
 }
 
 /// The name of the cookie that binds one browser flow to its browser.
@@ -119,7 +168,17 @@ pub(super) fn sign_in_cookie_cleared(sign_in: Id, secure: bool) -> String {
 /// Answers one browser step with a page that also clears the flow's binding
 /// cookie.
 fn sign_in_response(secure: bool, sign_in: Id, status: StatusCode, page: &'static str) -> Response {
-    let mut response = sign_in_page(status, page);
+    sign_in_response_with_policy(secure, sign_in, status, page, None)
+}
+
+fn sign_in_response_with_policy(
+    secure: bool,
+    sign_in: Id,
+    status: StatusCode,
+    page: &'static str,
+    csp: Option<&'static str>,
+) -> Response {
+    let mut response = sign_in_page_with_policy(status, page, csp);
     if let Ok(value) = HeaderValue::from_str(&sign_in_cookie_cleared(sign_in, secure)) {
         response.headers_mut().insert(SET_COOKIE, value);
     }
@@ -149,6 +208,19 @@ fn binding_cookie_matches_nonce(cookie: Option<&str>, nonce: Option<&str>) -> bo
 /// checks it is the account that started the sign-in before it sets the nonce
 /// cookie: a URL forwarded to another browser gets a generic failure page that
 /// names neither the sign-in nor the account, and nothing is set.
+///
+/// A browser without the Space session (the Desktop shell's external browser
+/// or Android's Chrome Custom Tabs) may bind the same flow with the one-time
+/// ticket the start put on the bind URL. The ticket is 256 random bits (43
+/// base64url characters), lasts at most 120 seconds, is spent by the first
+/// successful bind, and is checked under the sign-ins lock with the flow
+/// record: only a pending, unexpired flow on the origin that started it and
+/// with its binding nonce still stored binds. The answer sets the same nonce
+/// cookie and redirects to the provider with `Referrer-Policy: no-referrer`,
+/// so the ticket never leaves the first-party bind URL. A failed bind answers
+/// the same fixed page without the ticket or the sign-in id, and the ticket is
+/// never logged. A bare loopback alias (`127.0.0.1`, `localhost`, `[::1]`) is
+/// not a browser origin and is refused before the flow or ticket is touched.
 ///
 /// A command line flow is different: the authenticated command line is the
 /// initiator, and its finish is an authenticated command, so the browser that
@@ -186,7 +258,7 @@ pub(super) async fn mcp_sign_in_bind(
     headers: HeaderMap,
     Query(query): Query<SignInBindQuery>,
 ) -> Response {
-    let browser_origin = request_origin(&server, &headers);
+    let app_return = query.app_return.as_deref() == Some("android");
     // A command line flow's browser needs no Space session, so first read which
     // kind of flow the URL names. Only that immutable flag is read here; the
     // whole record is read again under the lock below, after the identity
@@ -197,10 +269,21 @@ pub(super) async fn mcp_sign_in_bind(
             .get(&query.sign_in)
             .is_some_and(|pending| pending.cli)
     };
-    let nonce = if cli {
+    // A browser flow binds only on a browser-facing origin: a bare loopback
+    // alias owns no session or binding cookie, so it is refused before the
+    // flow record or its ticket is touched.
+    let resolved = if cli {
         None
     } else {
-        server.oauth.nonce(&browser_origin, query.sign_in).await
+        match resolve_headers(&server, &headers).filter(ResolvedOrigin::is_browser) {
+            Some(resolved) => Some(resolved),
+            None => return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE),
+        }
+    };
+    let browser_origin = resolved.as_ref().map(|resolved| resolved.origin.clone());
+    let nonce = match browser_origin.as_deref() {
+        Some(origin) => server.oauth.nonce(origin, query.sign_in).await,
+        None => None,
     };
     // Authenticate the initiating browser before the flow's record is read: the
     // identity lookup may wait, and a flow a second start replaces while it does
@@ -209,10 +292,7 @@ pub(super) async fn mcp_sign_in_bind(
     let session = if cli {
         None
     } else {
-        match browser_session(&server, &headers).await {
-            Some(session) => Some(session),
-            None => return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE),
-        }
+        browser_session(&server, &headers).await
     };
     // Decide and build the whole answer under the lock, and await nothing after
     // releasing it: a second start cannot replace the flow between the checks
@@ -221,7 +301,7 @@ pub(super) async fn mcp_sign_in_bind(
     commands::sweep_sign_ins(&mut signins);
     // An unknown or expired sign-in and a foreign browser all read the same
     // page: it names neither the sign-in nor the account.
-    let Some(pending) = signins.get(&query.sign_in) else {
+    let Some(pending) = signins.get_mut(&query.sign_in) else {
         return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
     };
     // Only a flow still waiting for its browser may bind. A flow that is
@@ -239,12 +319,9 @@ pub(super) async fn mcp_sign_in_bind(
     // sign-in nor the account it belongs to. A command line flow's bind is
     // authenticated by the command that started it, not by this browser.
     if !pending.cli {
-        let Some(session) = session.as_ref() else {
+        let Some(browser_origin) = browser_origin.as_deref() else {
             return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
         };
-        if pending.account != session.id {
-            return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
-        }
         // The browser must come back to the origin that started the flow and
         // to the nonce that origin stored. Redirecting without a binding
         // would hand the browser to the provider with no cookie and leave the
@@ -252,8 +329,28 @@ pub(super) async fn mcp_sign_in_bind(
         if pending.origin != browser_origin || nonce.is_none() {
             return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
         }
+        if let Some(session) = session.as_ref() {
+            if pending.account != session.id {
+                return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
+            }
+        } else if !pending.bind_ticket_matches(query.ticket.as_deref()) {
+            // A browser without the Space session binds only with the
+            // flow's short-lived one-time ticket.
+            return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
+        }
+        // The bind URL is a handle to the flow. Once a bind succeeds, its
+        // ticket is spent even when the session cookie authenticated this
+        // request: a copied URL cannot bind the flow from another browser.
+        pending.bind_ticket = None;
+        // Android's Custom Tabs handoff names the app on the bind URL so the
+        // finished callback page can return through the fixed
+        // `neha://auth-done` deep link. It changes no validation; a rebind
+        // without the marker resets it.
+        pending.app_return = app_return;
     }
-    let secure = server.request_secure(&headers);
+    let secure = resolved
+        .as_ref()
+        .is_some_and(|resolved| resolved.secure_cookie);
     let mut response = StatusCode::FOUND.into_response();
     let response_headers = response.headers_mut();
     // The nonce cookie is the browser flow's binding, and its name carries this
@@ -271,6 +368,9 @@ pub(super) async fn mcp_sign_in_bind(
     if let Ok(value) = HeaderValue::from_str("no-store") {
         response_headers.insert(CACHE_CONTROL, value);
     }
+    // The redirect target must not learn the first-party bind URL, whose
+    // ticket would otherwise travel in the Referer header.
+    response_headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     response
 }
 
@@ -443,12 +543,24 @@ pub(super) async fn mcp_sign_in_callback(
     match commands::exchange_and_commit(&server.oauth, &server.signins, &pending, code, writes)
         .await
     {
-        Ok(commands::SignInCommit::Committed { .. }) => sign_in_response(
-            secure,
-            pending.sign_in,
-            StatusCode::OK,
-            SIGN_IN_FINISHED_PAGE,
-        ),
+        Ok(commands::SignInCommit::Committed { .. }) => {
+            if pending.app_return {
+                sign_in_response_with_policy(
+                    secure,
+                    pending.sign_in,
+                    StatusCode::OK,
+                    SIGN_IN_FINISHED_ANDROID_PAGE,
+                    Some(SIGN_IN_ANDROID_PAGE_CSP),
+                )
+            } else {
+                sign_in_response(
+                    secure,
+                    pending.sign_in,
+                    StatusCode::OK,
+                    SIGN_IN_FINISHED_PAGE,
+                )
+            }
+        }
         // The record did not change, so the client reads a fixed sentence.
         Ok(commands::SignInCommit::Failed { .. }) => sign_in_response(
             secure,

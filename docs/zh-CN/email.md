@@ -20,7 +20,7 @@ Neha 可以通过官方 **Email** 插件在任意 IMAP/SMTP 邮箱中阅读、�
 
 ### 1. 安装并启用插件
 
-1. 打开**插件 → 发现**，找到 **Email** 并选择**添加**。
+1. 打开**设置 → 插件 → 发现**，找到 **Email** 并选择**添加**。
 2. 为你的 Bot 启用 **Email** 技能。该插件是纯技能插件，包含两个脚本：`mail-read` 用于读取、搜索和保存草稿；`mail-send` 用于发送、删除和移动邮件。
 
 在本地电脑上，请将 `himalaya` v3 安装到系统的 `PATH` 目录中，或放入 `~/.neha/.local/bin`。官方发布的可执行文件为单个二进制文件：
@@ -40,7 +40,7 @@ himalaya --version
 
 ### 2. 将应用专用密码添加到凭证库
 
-你可以直接让 Bot 帮你连接邮箱，也可以手动前往**设置 → 个人 → 凭证库 → 添加凭证 → API key** 创建条目：
+你可以直接让 Bot 帮你连接邮箱，也可以手动前往**设置 → 凭证库 → 添加凭证 → API key** 创建条目：
 
 - **名称**：`himalaya-password`
 - **值**：邮箱服务商提供的应用专用密码或授权码，切勿填写邮箱主密码
@@ -52,7 +52,7 @@ Bot 也可以在聊天中调用 `request_credential`（凭证库名称 `himalaya
 
 ### 3. 生成邮箱账号配置
 
-安装插件后，**插件 → 已安装**中的插件详情页会显示**连接**区域。在凭证库中尚未存在归你所有、可读且已授权给至少一个启用该插件的 Bot 的 `himalaya-password` 条目之前，该区域会显示**待配置**，并提供**连接邮箱**与**前往凭证库**两个入口。点击**连接邮箱**会打开与主 Bot 的聊天，并在输入框预填配置指令（不会自动发送），按回车即可开始引导配置；点击**前往凭证库**则会打开**设置 → 个人 → 凭证库**，方便你自行添加或授权。凭证就绪后，该区域会显示**已配置凭证**并保留凭证库入口。
+安装插件后，**设置 → 插件 → 已安装**中的插件详情页会显示**连接**区域。在凭证库中尚未存在归你所有、可读且已授权给至少一个启用该插件的 Bot 的 `himalaya-password` 条目之前，该区域会显示**待配置**，并提供**连接邮箱**与**前往凭证库**两个入口。点击**连接邮箱**会打开与主 Bot 的聊天，并在输入框预填配置指令（不会自动发送），按回车即可开始引导配置；点击**前往凭证库**则会打开**设置 → 凭证库**，方便你自行添加或授权。凭证就绪后，该区域会显示**已配置凭证**并保留凭证库入口。
 
 告诉 Bot 配置你的邮箱，例如“帮我配置邮箱 alice@qq.com”。Bot 会在自己的工作目录下运行 `mail-read init --email <address>`，并在该目录生成 `himalaya.toml`：
 
@@ -151,9 +151,9 @@ Email 插件的运行边界如下：
 
 内置 **Fastmail** 插件对接 Fastmail 的远程 MCP 服务器，在本地 Space 上支持零配置 OAuth：
 
-1. 打开**插件 → 发现**，找到 **Fastmail** 并选择**添加**。
+1. 打开**设置 → 插件 → 发现**，找到 **Fastmail** 并选择**添加**。
 2. 为你的 Bot 启用 `fastmail-mcp` 服务器与 **Inbox Manager** 技能。
-3. 在插件页面选择**登录**。个人邮箱请选择**仅自己**（不要选整个 Space），然后完成 Fastmail 登录授权。
+3. 在插件详情页选择**登录**。个人邮箱请选择**仅自己**（不要选整个 Space），然后完成 Fastmail 登录授权。
 
 Space 会将签发的令牌保存在凭证库中，并在过期前自动刷新。在公网 HTTPS Space 上，请先将 `neha mcp oauth show fastmail-mcp` 打印的重定向地址注册到 Fastmail，再配置客户端：
 
@@ -170,7 +170,7 @@ Gmail 的远程 MCP 服务器要求使用你自己 Google Cloud 项目中的 OAu
 
 1. 创建或选择一个 Google Cloud 项目，并按照 [Google Gmail MCP 指南](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server)启用 Gmail MCP 服务器。
 2. 配置 OAuth 同意屏幕，创建一个类型为 **Web application** 的 OAuth 客户端，并添加 Bot 所需的 Gmail 权限范围。
-3. 在**插件 → 发现**中安装 **Gmail**，这会在 Space 中注册 `gmail-mcp` 服务器。
+3. 在**设置 → 插件 → 发现**中安装 **Gmail**，这会在 Space 中注册 `gmail-mcp` 服务器。
 4. 打印准确的重定向地址，并将其添加到客户端的 **Authorized redirect URIs** 中：
 
    ```bash
@@ -179,7 +179,7 @@ Gmail 的远程 MCP 服务器要求使用你自己 Google Cloud 项目中的 OAu
 
    该地址位于 Space 浏览器源站下，以 `/api/mcp/signin/<issuer-key>/callback` 结尾。请原样复制，Google 会按字符串精确匹配重定向地址。
 5. 在 **Google Auth Platform → Clients** 中勾选 **Use this client for an AI-powered agent**；Google 对用户委托型 MCP 客户端强制要求启用此项。
-6. 在 Space 中配置该客户端，然后在插件中点击**登录**。个人邮箱请选择**仅自己**，不要选整个 Space：
+6. 在 Space 中配置该客户端，然后在插件详情页点击**登录**。个人邮箱请选择**仅自己**，不要选整个 Space：
 
    ```bash
    NEHA_MCP_OAUTH_SECRET=… neha mcp oauth set gmail-mcp \
@@ -197,7 +197,7 @@ Gmail 的远程 MCP 服务器要求使用你自己 Google Cloud 项目中的 OAu
 
 > 每个工作日 08:30 总结过去 24 小时的邮件。列出未读数量、P0 和 P1 邮件的发件人与主题，以及所有需要我回复的往来邮件。最多为三封邮件起草回复并存入草稿箱，但不要发送任何邮件。最后列出等待我审核的草稿清单。
 
-无人值守运行无法通过 Email 插件发信；`mail-read draft` 会把草稿存好，你稍后可以在聊天或自己的邮件客户端里发送。远程 Fastmail 与 Gmail 插件会在无人值守运行前自动刷新凭证库令牌；若服务商已撤销授权，运行会直接提示该邮箱需要在插件页重新连接，而不会反复重试已被撤销的刷新请求。
+无人值守运行无法通过 Email 插件发信；`mail-read draft` 会把草稿存好，你稍后可以在聊天或自己的邮件客户端里发送。远程 Fastmail 与 Gmail 插件会在无人值守运行前自动刷新凭证库令牌；若服务商已撤销授权，运行会直接提示该邮箱需要在插件详情页重新连接，而不会反复重试已被撤销的刷新请求。
 
 ## 安全模型
 

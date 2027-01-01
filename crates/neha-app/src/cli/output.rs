@@ -1,5 +1,42 @@
 //! Shared output rules: reading Space answers and escaping text for a terminal.
 
+use std::io;
+
+/// Writes one formatted line (or fragment) to standard output, treating a
+/// closed downstream pipe as a normal end of output.
+///
+/// Rust's standard `print!` macros panic when a pipeline reader such as `head`
+/// closes early. A command that already produced its answer should exit
+/// quietly instead, so only non-broken-pipe errors reach the panic hook.
+fn write_stdout_to(
+    writer: &mut impl io::Write,
+    arguments: std::fmt::Arguments<'_>,
+    newline: bool,
+) -> io::Result<()> {
+    writer.write_fmt(arguments)?;
+    if newline {
+        writer.write_all(b"\n")?;
+    }
+    writer.flush()
+}
+
+/// Maps a broken pipe to success and keeps every other error.
+fn ignore_broken_pipe(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        other => other,
+    }
+}
+
+/// Writes standard output without panicking when the reader closed the pipe.
+pub(crate) fn write_stdout(arguments: std::fmt::Arguments<'_>, newline: bool) {
+    let stdout = io::stdout();
+    let mut output = stdout.lock();
+    if let Err(error) = ignore_broken_pipe(write_stdout_to(&mut output, arguments, newline)) {
+        panic!("failed printing to stdout: {error}");
+    }
+}
+
 /// Makes a memory text printable on one line.
 ///
 /// A memory text is what the Bot or a User wrote, so it may hold a line break
@@ -201,5 +238,61 @@ mod tests {
         );
         // Only a control character changes; a literal backslash stays as typed.
         assert_eq!(visible_text(r"a\nb"), r"a\nb");
+    }
+
+    struct BrokenPipeWriter;
+
+    impl std::io::Write for BrokenPipeWriter {
+        fn write(&mut self, _buffer: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "the pipe closed",
+            ))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct OtherErrorWriter;
+
+    impl std::io::Write for OtherErrorWriter {
+        fn write(&mut self, _buffer: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("disk full"))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_closed_stdout_pipe_is_not_an_error_but_other_write_errors_survive() {
+        let mut broken = BrokenPipeWriter;
+        assert!(
+            super::ignore_broken_pipe(super::write_stdout_to(
+                &mut broken,
+                format_args!("answer"),
+                true,
+            ))
+            .is_ok(),
+            "a broken pipe ends output quietly"
+        );
+
+        let mut buffer = Vec::new();
+        super::write_stdout_to(&mut buffer, format_args!("hello {}", 1), true).unwrap();
+        assert_eq!(buffer, b"hello 1\n");
+
+        let mut other = OtherErrorWriter;
+        assert!(
+            super::ignore_broken_pipe(super::write_stdout_to(
+                &mut other,
+                format_args!("answer"),
+                true,
+            ))
+            .is_err(),
+            "an unrelated write error is not swallowed"
+        );
     }
 }

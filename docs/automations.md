@@ -28,7 +28,7 @@ Use a command whose result is stable when nothing important changed. Keep it qui
 
 The command runs on the Bot's Computer, so it can reach what that Computer can reach. Do not put a secret in the command or print one in its output.
 
-The default Watcher interval is 15 minutes.
+A Watcher the Bot creates defaults to a 15-minute interval; `neha automation create --watch` without `--watch-every` defaults to 5 minutes.
 
 A Schedule Run can also act on a Computer granted to the Bot in your own 1:1 Chat, single-owner Group, or solo Board when the Schedule is clean: you created it, you wrote its prompt, and the Run has not read external content. In those solo containers, a clean Schedule Run may also start persistent background processes (`process_start` with `background: true`); in a Group or Board, its first background start anchors a tracking Thread for that Firing so exit and silence wakes stay inside that Thread. A Watcher's checks always run on the Bot's Home Computer and never on a granted Computer; a Webhook firing, a Schedule in a shared Group or Board, another User's Run, and an externally tainted Schedule cannot use a granted Computer or start background processes either. When a Computer a Run asks for is offline, unavailable, or no longer granted, the Bot reports that honestly instead of substituting another Computer's results. For unattended work, a clean Schedule on a Local Computer runs silently under Standard, Auto review, and Minimal prompts when the machine is set to **Run directly** or the Bot already has that machine's **Ask once** consent, and Minimal prompts also skips a clean Schedule's routine Local actions under any Local policy; an externally tainted Schedule is reviewed under Auto review and asks you under Standard or Minimal prompts; explicit Ask rules and hard boundaries still ask either way.
 
@@ -105,7 +105,7 @@ The default values can be changed by the Space's configuration. The repeating-in
 | Control | Default |
 | --- | --- |
 | Repeating interval minimum | 5 minutes |
-| Watcher default interval | 15 minutes |
+| Watcher default interval | 15 minutes (Bot-created); 5 minutes (`neha automation create --watch`) |
 | Active Automations per Bot | 50 |
 | Concurrent Automation Runs per Space | 3 |
 | Firings per Space per hour | 60 |

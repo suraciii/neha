@@ -28,7 +28,8 @@ import {
   setDictationVoiceChoice,
 } from "@/shared/dictation";
 import { ApiError, api } from "@/shared/http";
-import { locale } from "@/shared/i18n";
+import { locale, t } from "@/shared/i18n";
+import { localizedFailureCopy } from "@/shared/lib/errors";
 import { isFeatureEnabled } from "@/shared/lib/flags";
 import { actionLabel } from "@/shared/lib/tools";
 import {
@@ -227,6 +228,21 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
 
   function findChatForBot(botId: string): Chat | null {
     return deps.chatState.chats.find((chat) => chat.bot === botId) ?? null;
+  }
+
+  function localizedReply(
+    current: CompanionReply | null,
+    viewerIsAdmin: boolean,
+  ): CompanionReply | null {
+    if (current === null) return current;
+    const localize = (raw: string): string => {
+      const copy = localizedFailureCopy(raw, undefined, locale(), viewerIsAdmin);
+      return copy === null ? raw : t(copy.key, copy.params);
+    };
+    const text = current.text === "" ? current.text : localize(current.text);
+    const error = current.error === null ? null : localize(current.error);
+    if (text === current.text && error === current.error) return current;
+    return { ...current, text, error };
   }
 
   function updateTrackedReply(
@@ -966,7 +982,8 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
   // companion reply updates to the desktop shell whenever Space state changes.
   createEffect(
     () => {
-      const signedIn = deps.shellState.account !== null;
+      const account = deps.shellState.account;
+      const signedIn = account !== null;
       const bots: CompanionBot[] = signedIn
         ? deps.chatState.bots.map((bot) => {
             const chat = deps.chatState.chats.find((candidate) => candidate.bot === bot.id) ?? null;
@@ -983,7 +1000,9 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
             };
           })
         : [];
-      const currentReply = signedIn ? reply() : null;
+      const currentReply = signedIn
+        ? localizedReply(reply(), account.role === "owner" || account.role === "admin")
+        : null;
       const currentHistory = signedIn ? history() : [];
       const currentDictation = signedIn ? dictation() : null;
       // Track WS connection revision so voice capabilities refresh once hello lands.

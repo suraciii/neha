@@ -870,7 +870,8 @@ describe("ComputersSection working directory", () => {
     const view = renderSection({ computers: [localComputer({ online: false })] });
     const detail = openDetail(view, "Work");
     openAdvanced(detail);
-    const change = within(detail).getByRole<HTMLButtonElement>("button", { name: "Change" });
+    const change = within(detail).getAllByRole<HTMLButtonElement>("button", { name: "Change" })[0];
+    if (!change) throw new Error("no working directory Change control");
     expect(change.disabled).toBe(true);
     expect(
       within(detail).getByText("You can change this when the computer is online."),

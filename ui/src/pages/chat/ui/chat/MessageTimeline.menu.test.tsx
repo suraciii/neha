@@ -1480,9 +1480,9 @@ describe("transient failure recovery action", () => {
       ],
     });
     // Because b0 is filtered out of the Group main stream, timeline rows are shorter than props.messages.
-    const button = view.getByRole("button", { name: "Continue from where it left off" });
+    const button = view.getByRole("button", { name: "Continue" });
     button.click();
-    expect(onSend).toHaveBeenCalledWith(`@${bot.name} Continue from where you left off.`, [], {
+    expect(onSend).toHaveBeenCalledWith(`@${bot.name} Continue`, [], {
       mentions: [bot.id],
       replyTo: "b1",
       thread: "b1",
@@ -1543,10 +1543,10 @@ describe("transient failure recovery action", () => {
     });
     expect(groupView.queryByRole("button", { name: "Retry" })).toBeNull();
     const groupContinue = groupView.getByRole("button", {
-      name: "Continue from where it left off",
+      name: "Continue",
     });
     groupContinue.click();
-    expect(onSendGroup).toHaveBeenCalledWith(`@${bot.name} Continue from where you left off.`, [], {
+    expect(onSendGroup).toHaveBeenCalledWith(`@${bot.name} Continue`, [], {
       mentions: [bot.id],
       replyTo: "b1",
       thread: "b1",
@@ -1572,8 +1572,8 @@ describe("transient failure recovery action", () => {
       ],
     });
     expect(autoView.queryByRole("button", { name: "Retry" })).toBeNull();
-    autoView.getByRole("button", { name: "Continue from where it left off" }).click();
-    expect(onSendAuto).toHaveBeenCalledWith("Continue from where you left off.", [], undefined);
+    autoView.getByRole("button", { name: "Continue" }).click();
+    expect(onSendAuto).toHaveBeenCalledWith("Continue", [], undefined);
 
     // Mismatched prev.runs: never replays a User message whose runs do not include the failed run.
     const onSendMismatch = vi.fn(async () => "sent" as const);
@@ -1588,8 +1588,8 @@ describe("transient failure recovery action", () => {
       ],
     });
     expect(mismatchView.queryByRole("button", { name: "Retry" })).toBeNull();
-    mismatchView.getByRole("button", { name: "Continue from where it left off" }).click();
-    expect(onSendMismatch).toHaveBeenCalledWith("Continue from where you left off.", [], undefined);
+    mismatchView.getByRole("button", { name: "Continue" }).click();
+    expect(onSendMismatch).toHaveBeenCalledWith("Continue", [], undefined);
   });
 
   it("hides the recovery button on non-transient failures, superseded turns, busy chats, or unusable bots", () => {
@@ -1604,7 +1604,7 @@ describe("transient failure recovery action", () => {
       ],
     });
     expect(authView.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(authView.queryByRole("button", { name: "Continue from where it left off" })).toBeNull();
+    expect(authView.queryByRole("button", { name: "Continue" })).toBeNull();
 
     const supersededView = renderTimeline({
       messages: [
@@ -1617,9 +1617,7 @@ describe("transient failure recovery action", () => {
       ],
     });
     expect(supersededView.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(
-      supersededView.queryByRole("button", { name: "Continue from where it left off" }),
-    ).toBeNull();
+    expect(supersededView.queryByRole("button", { name: "Continue" })).toBeNull();
 
     const busyView = renderTimeline({
       busy: true,
@@ -1725,6 +1723,364 @@ describe("transient failure recovery action", () => {
     const continueButton = view.getByRole("button", { name: t("chat.activity.continue") });
     flush(() => fireEvent.click(continueButton));
     expect(onSend).toHaveBeenCalledWith(t("chat.activity.continuePrompt"), []);
+  });
+
+  it("keeps Continue reachable after up to two later Group messages and routes back to the topic", () => {
+    setLocale("zh-CN");
+    const onSend = vi.fn(async () => "sent" as const);
+    const failure = "I could not answer: the Provider cut the reply at its output limit";
+    const view = renderTimeline({
+      group,
+      onSend,
+      messages: [
+        userMessage("u1", `@${bot.name} 帮我处理`, { seq: "10", mentions: [bot.id] }),
+        botMessage("b1", failure, { seq: "20", run: "r1", reply_to: "u1" }),
+        userMessage("u2", "插话一", { seq: "30", author: { kind: "user", id: "u2" } }),
+        userMessage("u3", "插话二", { seq: "40", author: { kind: "user", id: "u3" } }),
+      ],
+    });
+    const button = view.getByRole("button", { name: "接着写" });
+    button.click();
+    expect(onSend).toHaveBeenCalledWith(`@${bot.name} 接着写`, [], {
+      mentions: [bot.id],
+      replyTo: "u1",
+      thread: "u1",
+    });
+  });
+
+  it("hides Continue after three later Group messages or a newer reply from the same Bot", () => {
+    setLocale("zh-CN");
+    const failure = "I could not answer: the Provider cut the reply at its output limit";
+    const threeLater = renderTimeline({
+      group,
+      messages: [
+        userMessage("u1", "Task", { seq: "10" }),
+        botMessage("b1", failure, { seq: "20", run: "r1" }),
+        userMessage("u2", "1", { seq: "30", author: { kind: "user", id: "u2" } }),
+        userMessage("u3", "2", { seq: "40", author: { kind: "user", id: "u3" } }),
+        userMessage("u4", "3", { seq: "50", author: { kind: "user", id: "u4" } }),
+      ],
+    });
+    expect(threeLater.queryByRole("button", { name: "接着写" })).toBeNull();
+    threeLater.unmount();
+
+    const newer = renderTimeline({
+      group,
+      messages: [
+        userMessage("u1", "Task", { seq: "10" }),
+        botMessage("b1", failure, { seq: "20", run: "r1" }),
+        botMessage("b2", "A newer reply from the same Bot", { seq: "30", run: "r2" }),
+      ],
+    });
+    expect(newer.queryByRole("button", { name: "接着写" })).toBeNull();
+  });
+
+  it("converges two consecutive transient failures from the same Bot to repeated copy and Retry", () => {
+    setLocale("zh-CN");
+    const onSend = vi.fn(async () => "sent" as const);
+    const view = renderTimeline({
+      group,
+      onSend,
+      messages: [
+        userMessage("u1", "Do the task", { seq: "10" }),
+        botMessage("b1", "I could not answer: the Provider cut the reply at its output limit", {
+          seq: "20",
+          run: "r1",
+        }),
+        userMessage("u2", "接着写", { seq: "30" }),
+        botMessage("b2", "The Model returned an empty reply.", { seq: "40", run: "r2" }),
+      ],
+    });
+    expect(bubble(view.container, "b1").textContent).toContain(t("chat.failure.truncated"));
+    expect(bubble(view.container, "b2").textContent).toContain(t("chat.failure.repeated"));
+    expect(bubble(view.container, "b2").textContent).not.toContain(t("chat.failure.empty_reply"));
+    expect(view.container.textContent).not.toContain("Provider cut");
+    expect(view.container.textContent).not.toContain("The Model returned an empty reply.");
+    expect(view.queryByRole("button", { name: "接着写" })).toBeNull();
+    const retry = view.getByRole("button", { name: t("chat.failure.retry") });
+    retry.click();
+    expect(onSend).toHaveBeenCalledWith(`@${bot.name} ${t("chat.activity.continuePrompt")}`, [], {
+      mentions: [bot.id],
+      replyTo: "b2",
+      thread: "b2",
+    });
+  });
+
+  it("converges consecutive transient failures in a 1:1 failed ActivityCard to repeated copy and Retry", () => {
+    setLocale("zh-CN");
+    const onSend = vi.fn(async () => "sent" as const);
+    const view = renderTimeline({
+      onSend,
+      status: "failed",
+      activities: [failedActivity("r2", "The Model returned an empty reply.", "empty_reply")],
+      messages: [
+        userMessage("u1", "Do the task", { seq: "10" }),
+        botMessage("b1", "I could not answer: the Provider cut the reply at its output limit", {
+          seq: "20",
+          run: "r1",
+        }),
+        userMessage("u2", "接着写", { seq: "30" }),
+        botMessage("b2", "The Model returned an empty reply.", { seq: "40", run: "r2" }),
+      ],
+    });
+    expect(view.container.querySelector("[data-run]")).toBeTruthy();
+    expect(view.queryByText(t("chat.failure.empty_reply"))).toBeNull();
+    expect(view.container.textContent).toContain(t("chat.failure.repeated"));
+    expect(view.container.textContent).not.toContain("Provider cut");
+    expect(view.container.textContent).not.toContain("The Model returned an empty reply.");
+    expect(view.getAllByRole("button", { name: t("chat.failure.retry") })).toHaveLength(1);
+    expect(view.queryByRole("button", { name: "接着写" })).toBeNull();
+    flush(() => fireEvent.click(view.getByRole("button", { name: t("chat.failure.retry") })));
+    expect(onSend).toHaveBeenCalledWith("接着写", []);
+  });
+
+  it("offers one recovery button in a Group Thread when the failed ActivityCard is also visible", () => {
+    setLocale("zh-CN");
+    const failure = "I could not answer: the Provider cut the reply at its output limit";
+    const view = renderTimeline({
+      group,
+      thread: "u1",
+      status: "failed",
+      onOpenRun: vi.fn(),
+      activities: [failedActivity("r1", failure, "truncated")],
+      messages: [
+        userMessage("u1", `@${bot.name} 处理`, {
+          seq: "10",
+          mentions: [bot.id],
+          runs: ["r1"],
+        }),
+        botMessage("b1", failure, {
+          seq: "20",
+          run: "r1",
+          thread_id: "u1",
+          reply_to: "u1",
+        }),
+      ],
+    });
+    expect(view.container.querySelector("[data-run]")).toBeTruthy();
+    expect(view.container.textContent).not.toContain("Provider cut");
+    expect(view.container.textContent).not.toContain("I could not answer");
+    expect(view.getAllByRole("button", { name: "接着写" })).toHaveLength(1);
+  });
+
+  it("keeps the ActivityCard Continue action in a Group Thread for a non-transient failure", () => {
+    setLocale("zh-CN");
+    const onSend = vi.fn(async () => "sent" as const);
+    const raw = "The Provider rejected the request.";
+    const view = renderTimeline({
+      group,
+      thread: "u1",
+      status: "failed",
+      onSend,
+      onOpenRun: vi.fn(),
+      activities: [failedActivity("r1", raw, "auth_failed")],
+      messages: [
+        userMessage("u1", `@${bot.name} 处理`, {
+          seq: "10",
+          mentions: [bot.id],
+          runs: ["r1"],
+        }),
+        botMessage("b1", raw, {
+          seq: "20",
+          run: "r1",
+          thread_id: "u1",
+          reply_to: "u1",
+        }),
+      ],
+    });
+    expect(view.container.querySelector("[data-run]")).toBeTruthy();
+    expect(view.queryByRole("button", { name: t("chat.failure.continue") })).toBeNull();
+    const button = view.getByRole("button", { name: t("chat.activity.continue") });
+    flush(() => fireEvent.click(button));
+    expect(onSend).toHaveBeenCalledWith(`@${bot.name} ${t("chat.activity.continuePrompt")}`, [], {
+      mentions: [bot.id],
+    });
+  });
+
+  it("renders one Continue action when a 1:1 truncated reply keeps its partial prose", () => {
+    setLocale("zh-CN");
+    const onSend = vi.fn(async () => "sent" as const);
+    const raw = "I could not answer: the Provider cut the reply at its output limit";
+    const view = renderTimeline({
+      onSend,
+      status: "failed",
+      activities: [failedActivity("r1", raw, "truncated")],
+      messages: [
+        userMessage("u1", "Do the task", { seq: "10" }),
+        botMessage("b1", "Partial answer kept", { seq: "20", run: "r1" }),
+      ],
+    });
+    expect(view.container.textContent).toContain("Partial answer kept");
+    expect(view.container.querySelector("[data-run]")).toBeTruthy();
+    expect(view.getAllByRole("button", { name: t("chat.failure.continue") })).toHaveLength(1);
+    expect(view.queryByRole("button", { name: t("chat.activity.continue") })).toBeNull();
+    flush(() => fireEvent.click(view.getByRole("button", { name: t("chat.failure.continue") })));
+    expect(onSend).toHaveBeenCalledWith(t("chat.failure.continuePrompt"), [], undefined);
+  });
+
+  it("labels a first empty_reply ActivityCard Retry and resends the preceding User message", () => {
+    setLocale("zh-CN");
+    const onSend = vi.fn(async () => "sent" as const);
+    const raw = "The Model returned an empty reply.";
+    const view = renderTimeline({
+      onSend,
+      status: "failed",
+      activities: [failedActivity("r1", raw, "empty_reply")],
+      messages: [
+        userMessage("u1", "Do the task", { seq: "10" }),
+        botMessage("b1", raw, { seq: "20", run: "r1" }),
+      ],
+    });
+    expect(view.container.querySelector("[data-run]")).toBeTruthy();
+    expect(view.queryByRole("button", { name: "接着写" })).toBeNull();
+    const retry = view.getByRole("button", { name: t("chat.failure.retry") });
+    flush(() => fireEvent.click(retry));
+    expect(onSend).toHaveBeenCalledWith("Do the task", []);
+  });
+
+  it("keeps generated prose on a budget-exceeded failure and localizes the ActivityCard reason", () => {
+    setLocale("zh-CN");
+    const wallClock =
+      "I stopped this run at its next safe point because it reached its wall-clock limit: 3731.533s elapsed (limit: 3600s).";
+    const view = renderTimeline({
+      status: "failed",
+      activities: [failedActivity("r1", wallClock, "budget_exceeded")],
+      messages: [
+        userMessage("u1", "Do the task", { seq: "10" }),
+        botMessage("b1", "kept prose", { seq: "20", run: "r1" }),
+      ],
+    });
+    expect(bubble(view.container, "b1").textContent).toContain("kept prose");
+    expect(view.container.querySelector("[data-run]")).toBeTruthy();
+    expect(view.container.textContent).toContain("1 小时");
+    expect(view.container.textContent).not.toContain("wall-clock");
+  });
+
+  it("deduplicates a historical 1:1 fixed Computer sentence when only the answer prefix differs", () => {
+    setLocale("zh-CN");
+    const raw = "the Hosted Computer is busy and could not start right now";
+    const activityError = `I could not answer: ${raw}`;
+    const view = renderTimeline({
+      status: "failed",
+      activities: [failedActivity("r1", activityError, null)],
+      messages: [
+        userMessage("u1", "Do the task", { seq: "10" }),
+        botMessage("b1", raw, { seq: "20", run: "r1" }),
+      ],
+    });
+    expect(view.container.querySelectorAll("[data-run]")).toHaveLength(1);
+    expect(view.container.querySelector('[data-message="b1"]')?.textContent).not.toContain(
+      t("chat.activity.queueExhausted"),
+    );
+    expect(view.container.textContent).toContain(t("chat.activity.queueExhausted"));
+    expect(view.container.textContent).not.toContain("Hosted Computer is busy");
+  });
+
+  it("labels a Group main-stream empty_reply bubble Retry while sending the continue prompt", () => {
+    setLocale("zh-CN");
+    const onSend = vi.fn(async () => "sent" as const);
+    const raw = "The Model returned an empty reply.";
+    const view = renderTimeline({
+      group,
+      onSend,
+      messages: [
+        userMessage("u1", `@${bot.name} Do it`, { seq: "10", mentions: [bot.id] }),
+        botMessage("b1", raw, { seq: "20", run: "r1" }),
+      ],
+    });
+    expect(view.queryByRole("button", { name: "接着写" })).toBeNull();
+    const retry = view.getByRole("button", { name: t("chat.failure.retry") });
+    flush(() => fireEvent.click(retry));
+    expect(onSend).toHaveBeenCalledWith(`@${bot.name} ${t("chat.activity.continuePrompt")}`, [], {
+      mentions: [bot.id],
+      replyTo: "b1",
+      thread: "b1",
+    });
+  });
+
+  it("labels a Group main-stream rate_limited fallback Continue and sends the generic continue prompt", () => {
+    setLocale("zh-CN");
+    const onSend = vi.fn(async () => "sent" as const);
+    const raw = "The Provider rate-limited the call.";
+    const view = renderTimeline({
+      group,
+      onSend,
+      activities: [failedActivity("r1", raw, "rate_limited")],
+      messages: [
+        userMessage("u1", `@${bot.name} Do it`, { seq: "10", mentions: [bot.id] }),
+        botMessage("b1", raw, { seq: "20", run: "r1" }),
+      ],
+    });
+    expect(view.queryByRole("button", { name: "接着写" })).toBeNull();
+    const button = view.getByRole("button", { name: t("chat.activity.continue") });
+    flush(() => fireEvent.click(button));
+    expect(onSend).toHaveBeenCalledWith(`@${bot.name} ${t("chat.activity.continuePrompt")}`, [], {
+      mentions: [bot.id],
+      replyTo: "b1",
+      thread: "b1",
+    });
+  });
+
+  it("copies the localized failure text and keeps raw Markdown for a normal bubble", async () => {
+    setLocale("zh-CN");
+    const writeText = clipboard();
+    const view = renderTimeline({
+      messages: [
+        userMessage("u1", "Do it", { seq: "10" }),
+        botMessage("b1", "The Model returned an empty reply.", { seq: "20", run: "r1" }),
+        botMessage("b2", source, { seq: "30", run: "r2" }),
+      ],
+    });
+    rightClick(bubble(view.container, "b1"));
+    await waitFor(() => expect(menuFor("b1")).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="copy"]')!));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const copiedFailure = String(writeText.mock.calls[0]?.[0]);
+    expect(copiedFailure).toContain(t("chat.failure.empty_reply"));
+    expect(copiedFailure).not.toContain("The Model returned an empty reply.");
+
+    rightClick(bubble(view.container, "b2"));
+    await waitFor(() => expect(menuFor("b2")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(document.querySelector('[data-message-menu-action="copyMarkdown"]')!),
+    );
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(source));
+  });
+
+  it("translates historical failure mismatches and fixed Computer sentences instead of treating them as kept prose", () => {
+    setLocale("zh-CN");
+    const mismatch = renderTimeline({
+      group,
+      activities: [failedActivity("r1", "the Model returned an empty reply", "empty_reply")],
+      messages: [
+        userMessage("u1", "Do it", { seq: "10" }),
+        botMessage("b1", "The Model returned an empty reply.", { seq: "20", run: "r1" }),
+      ],
+    });
+    expect(bubble(mismatch.container, "b1").textContent).toContain(t("chat.failure.empty_reply"));
+    expect(bubble(mismatch.container, "b1").textContent).not.toContain(
+      "The Model returned an empty reply.",
+    );
+    mismatch.unmount();
+
+    const queue = renderTimeline({
+      group,
+      activities: [
+        failedActivity(
+          "r1",
+          "I could not answer: the Hosted Computer is busy and could not start right now",
+        ),
+      ],
+      messages: [
+        userMessage("u1", "Do it", { seq: "10" }),
+        botMessage("b1", "the Hosted Computer is busy and could not start right now", {
+          seq: "20",
+          run: "r1",
+        }),
+      ],
+    });
+    expect(bubble(queue.container, "b1").textContent).toContain(t("chat.activity.queueExhausted"));
+    expect(bubble(queue.container, "b1").textContent).not.toContain("Hosted Computer is busy");
   });
 });
 

@@ -1260,7 +1260,7 @@ const app = {
   "chat.failure.context_too_long":
     "This conversation is larger than the Model's context. Start a new chat or attach less and try again.",
   "chat.failure.empty_reply":
-    "The Model returned an empty reply. Try again or rephrase your request.",
+    "I couldn't generate a reply this time. Try again, or rephrase what you need.",
   "chat.failure.filtered": "The Provider filtered the reply. Adjust your message and try again.",
   "chat.failure.provider_unavailable":
     "The Provider is temporarily unavailable or returned an unexpected reply. Try again later; if it keeps failing, check the Provider status or switch models.",
@@ -1312,17 +1312,19 @@ const app = {
     "The Hosted Compute spending quota cannot be verified right now. Try again shortly.",
   "chat.failure.rate_limited":
     "The Provider is rate-limiting requests. Wait a moment and try again.",
+  "chat.failure.repeated":
+    "That failed twice in a row. Try starting with one part first, or switch to another model.",
   "chat.failure.request_rejected":
     "The Provider rejected the request. Check the Model settings or try again.",
   "chat.failure.stream_ended":
     "The Provider's reply stream ended before it was complete. Try again; if it keeps happening, check your connection or switch models.",
   "chat.failure.truncated":
-    'Reply reached this Model\'s output limit and nothing could be kept; reply "continue" or split into smaller steps.',
+    'This reply was too long to finish in one go. Tap "Continue" to pick up where I stopped, or let me know which part to start with.',
   "chat.failure.truncated.partial":
-    'Reply reached this Model\'s output limit. The generated portion is kept above; reply "continue" or split into smaller steps.',
+    'This reply was too long to finish in one go. The part above is saved; tap "Continue" for the rest.',
   "chat.failure.retry": "Retry",
-  "chat.failure.continue": "Continue from where it left off",
-  "chat.failure.continuePrompt": "Continue from where you left off.",
+  "chat.failure.continue": "Continue",
+  "chat.failure.continuePrompt": "Continue",
   "chat.failure.interrupted":
     'The service restarted before the last action could be confirmed, so I paused here. Tap "Continue" for me to check the state and pick up, or send your next instruction.',
   "chat.failure.interrupted.continue": "Continue",
@@ -1830,6 +1832,7 @@ const app = {
   "chat.coding.topicFallback": "Thread",
   "chat.processes.count.one": "1 background process",
   "chat.processes.count.other": "{count} background processes",
+  "chat.processes.adjustLimit": "Adjust limit",
   "chat.processes.confirmStop": "Stop process",
   "chat.processes.conversation.bot": "Bot",
   "chat.processes.conversation.collapse": "Collapse",
@@ -1897,10 +1900,13 @@ const app = {
   "chat.processes.exitCode": "Exit code {code}",
   "chat.processes.exited": "Exited",
   "chat.processes.exitOnly": "Notifies on exit",
+  "chat.processes.fullNotice":
+    "This computer has reached its background process limit ({running} / {limit}). Wait for a process to finish or stop one to continue.",
   "chat.processes.other": "Another user's process",
   "chat.processes.peek.ended": "Ended · {count}",
   "chat.processes.peek.endedOnly": "Recently ended",
   "chat.processes.peek.running": "{count} running",
+  "chat.processes.peek.runningOfLimit": "{running} / {limit} running",
   "chat.processes.running": "Running",
   "chat.processes.sessionLabel": "Session {id}",
   "chat.processes.stop": "Stop",
@@ -3684,6 +3690,17 @@ const app = {
   "settings.computers.admin.title": "Hosted Computers",
   "settings.computers.advanced": "Advanced",
   "settings.computers.backToComputers": "Back to Computers",
+  "settings.computers.backgroundLimit.hint":
+    "Maximum background processes running at once on this computer (default 20, range 1–100). Changes take effect right away without stopping running processes.",
+  "settings.computers.backgroundLimit.offline": "Available while this computer is online.",
+  "settings.computers.backgroundLimit.pinned": "Set by launch option",
+  "settings.computers.backgroundLimit.saved": "Background process limit updated.",
+  "settings.computers.backgroundLimit.title": "Background process limit",
+  "settings.computers.backgroundLimit.updateRequired":
+    "Update this computer to change the limit here.",
+  "settings.computers.backgroundLimit.warning":
+    "A higher limit can use more memory and CPU at once. Adjust based on this computer’s hardware.",
+  "settings.computers.processes.title": "Background processes",
   "settings.computers.bots.authorize": "Choose a Bot",
   "settings.computers.bot.fullAccess": "This Bot may read and write anywhere this Computer allows.",
   "settings.computers.bot.hide": "Hide what {name} can access",

@@ -615,6 +615,41 @@ export function failureCodeOf(
   return legacyFailureCode(failure);
 }
 
+/**
+ * The localized copy for one recognizable Run failure sentence or stable code,
+ * or `null` when the text is ordinary prose that only mentions a failure phrase.
+ * Fixed Computer sentences carry no error code of their own, so they are
+ * matched before the coded failure classes; the caller decides how to render
+ * the returned key and parameters.
+ */
+export function localizedFailureCopy(
+  failure: string | null | undefined,
+  errorCode: string | null | undefined,
+  loc: string,
+  viewerIsAdmin = false,
+): LocalizedFailureCopy | null {
+  const trimmed = failure?.trim() ?? null;
+  if (failureLooksLikeQueueExhausted(trimmed)) {
+    return { key: "chat.activity.queueExhausted" };
+  }
+  if (failureLooksLikeWakeTimeout(trimmed)) {
+    return { key: "chat.activity.wakeTimeout" };
+  }
+  if (failureLooksLikeLostComputer(trimmed)) {
+    return { key: "chat.activity.lostComputer" };
+  }
+  const quota = quotaFailureOf(errorCode, trimmed);
+  if (quota !== null) {
+    return { key: quotaFailureKey(quota, viewerIsAdmin) };
+  }
+  const code = failureCodeOf(errorCode, trimmed);
+  if (code === null) return null;
+  if (code === "budget_exceeded") {
+    return budgetFailureCopy(trimmed, loc);
+  }
+  return { key: failureKey(code) };
+}
+
 const MODEL_FAILURE_MARKERS = [
   "provider",
   "model",

@@ -19,7 +19,7 @@ import type {
   TaskView,
   ThreadSummary,
 } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { locale, t } from "@/shared/i18n";
 import { registerClientUpdateGuard } from "@/shared/lib/browser";
 import { cardSummary, createFoldController } from "@/shared/lib/chat";
 import {
@@ -48,7 +48,11 @@ import {
   taskPermissions,
   taskRequestEntries,
 } from "@/shared/lib/domain";
-import { failureLooksLikeQueueExhausted, messageFor } from "@/shared/lib/errors";
+import {
+  failureLooksLikeQueueExhausted,
+  localizedFailureCopy,
+  messageFor,
+} from "@/shared/lib/errors";
 import { plainPreview } from "@/shared/lib/format";
 import {
   createAudioPlaybackController,
@@ -1893,7 +1897,15 @@ export default function ChatView(props: ChatViewProps) {
                 const label = () => {
                   const only = single();
                   if (only) {
-                    const preview = plainPreview(only.root_preview || only.latest_preview);
+                    const raw = only.root_preview || only.latest_preview;
+                    const account = ports.workspace.account();
+                    const copy = localizedFailureCopy(
+                      raw,
+                      undefined,
+                      locale(),
+                      account.role === "owner" || account.role === "admin",
+                    );
+                    const preview = plainPreview(copy === null ? raw : t(copy.key, copy.params));
                     return t("group.threads.offscreen.one", { preview });
                   }
                   return t("group.threads.offscreen.other", { count: list().length });

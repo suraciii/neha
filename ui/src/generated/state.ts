@@ -793,7 +793,7 @@ granted_at: string, };
 /**
  * One capability a Computer channel version may lack.
  */
-export type ComputerFeature = "computer_mcp" | "workspace_management" | "append_file" | "remote_update" | "document_engine";
+export type ComputerFeature = "computer_mcp" | "workspace_management" | "append_file" | "remote_update" | "document_engine" | "background_process_limit";
 
 /**
  * One Computer-local MCP server's complete configuration.
@@ -1180,6 +1180,22 @@ update_capability?: ComputerUpdateCapability,
  * the owner sees this.
  */
 missing_capabilities?: Array<ComputerFeature>,
+/**
+ * The most background processes this Computer may run at once.
+ *
+ * The record never holds this: commands overlay what the live channel or
+ * the process-local Hosted default reported. Absent for SSH Computers and
+ * for an older Local daemon that does not report a limit.
+ */
+max_background_processes?: number,
+/**
+ * Whether that limit is pinned by the daemon's launch option or
+ * `NEHA_MAX_BACKGROUND_PROCESSES`.
+ *
+ * The record never holds this: commands overlay what the channel reported
+ * and clear it for a reader who does not own the Computer.
+ */
+max_background_processes_pinned?: boolean,
 /**
  * The latest stage of the update this Local Computer is applying or
  * last applied, when its owner may see it.

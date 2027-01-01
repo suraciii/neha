@@ -35,18 +35,15 @@ import {
   queueHintKind,
 } from "@/shared/lib/computers";
 import {
-  budgetFailureCopy,
   failedActionComputer,
   failureCodeOf,
-  failureKey,
-  failureLooksLikeLostComputer,
   failureLooksLikeModel,
   failureLooksLikeOfflineComputer,
   failureLooksLikeQueueExhausted,
   failureLooksLikeWakeTimeout,
   isRestartRecoveredError,
+  localizedFailureCopy,
   offlineFailureBelongsToComputer,
-  quotaFailureKey,
   quotaFailureOf,
   quotaFailureOffersSupport,
   quotaSupportLabelKey,
@@ -96,6 +93,9 @@ export interface ActivityCardProps {
   // The Run's final Bot reply is in the stream. A truncated reply keeps its
   // generated portion as that Message, so the failure can point above it.
   hasReply?: boolean;
+  // The previous transient failure from this Bot is still the latest word in
+  // the stream, so the failure converges to the gentle repeated copy and Retry.
+  repeatedFailure?: boolean;
   // A Group holds several Bots' Runs, so each activity row names its own Bot.
   showBot?: boolean;
   // The single Chat's live jobline: the leading mark is the work's state, and
@@ -118,6 +118,9 @@ export interface ActivityCardProps {
   // A failed Run in a writable Conversation offers a quick "Continue" shortcut
   // that sends a normal follow-up message to resume from prior work.
   onContinue?: () => unknown;
+  // Overrides the failure-class default label when the caller's action is a
+  // Retry of the preceding User message rather than a Continue prompt.
+  continueLabel?: string;
   continueDisabled?: boolean;
   // The Computers the Chat knows, so an action on another machine names it.
   computers?: Computer[];
@@ -683,11 +686,11 @@ export default function ActivityCard(props: ActivityCardProps) {
   const reason = () => {
     const why = failure();
     if (!why) return null;
+    if (props.repeatedFailure === true) {
+      return t("chat.failure.repeated");
+    }
     if (isOfflineComputerFailure()) {
       return t("chat.computerOfflineReason");
-    }
-    if (failureLooksLikeQueueExhausted(why)) {
-      return t("chat.activity.queueExhausted");
     }
     if (failureLooksLikeWakeTimeout(why)) {
       const failedComputer = failedActionComputer(props.activity);
@@ -699,21 +702,17 @@ export default function ActivityCard(props: ActivityCardProps) {
         ? t("chat.activity.wakeTimeoutNamed", { computer: name })
         : t("chat.activity.wakeTimeout");
     }
-    if (failureLooksLikeLostComputer(why)) {
-      return t("chat.activity.lostComputer");
+    const copy = localizedFailureCopy(
+      why,
+      props.activity.errorCode,
+      locale(),
+      props.viewerIsAdmin === true,
+    );
+    if (copy === null) return why;
+    if (copy.key === "chat.failure.truncated" && props.hasReply) {
+      return t("chat.failure.truncated.partial");
     }
-    const quota = quotaFailureOf(props.activity.errorCode, why);
-    if (quota !== null) {
-      return t(quotaFailureKey(quota, props.viewerIsAdmin === true));
-    }
-    const code = failureCodeOf(props.activity.errorCode, why);
-    if (code === null) return why;
-    if (code === "truncated" && props.hasReply) return t("chat.failure.truncated.partial");
-    if (code === "budget_exceeded") {
-      const copy = budgetFailureCopy(why, locale());
-      return t(copy.key, copy.params);
-    }
-    return t(failureKey(code));
+    return t(copy.key, copy.params);
   };
   const quotaSupport = () => {
     const why = failure();
@@ -728,6 +727,15 @@ export default function ActivityCard(props: ActivityCardProps) {
   // Only a failure that names the Model or Provider layer sends the reader to
   // Settings → Models; a failed tool has its own explanation here.
   const needsModelsSettings = () => failureLooksLikeModel(failure());
+  const continueLabel = () => {
+    if (props.continueLabel !== undefined) return props.continueLabel;
+    if (props.repeatedFailure === true) return t("chat.failure.retry");
+    const code = failureCodeOf(props.activity.errorCode, failure());
+    if (code === "empty_reply") return t("chat.failure.retry");
+    if (code === "truncated") return t("chat.failure.continue");
+    if (code === "interrupted") return t("chat.failure.interrupted.continue");
+    return t("chat.activity.continue");
+  };
 
   // The Run is still working: a normal completion or a stop ends the live
   // state, and the panel then freezes what the record holds.
@@ -1508,7 +1516,7 @@ export default function ActivityCard(props: ActivityCardProps) {
               disabled={continuing() || props.continueDisabled === true}
               onClick={handleContinue}
             >
-              {t("chat.activity.continue")}
+              {continueLabel()}
             </Button>
           </Show>
           <Show when={props.failed && needsModelsSettings() && props.onOpenSettingsModels}>

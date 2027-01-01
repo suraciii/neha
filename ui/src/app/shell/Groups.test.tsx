@@ -112,6 +112,15 @@ describe("GroupRow", () => {
     );
   });
 
+  it("uses the Owner/Admin quota copy in a Group preview", () => {
+    setLocale("zh-CN");
+    const raw =
+      "I could not answer: your monthly Space Model spending limit is reached ($1.00 / $2.00, resets 2026-12-01); ask a Space Admin to adjust your limit or switch a private Bot to a Personal Model";
+    const view = renderRow(undefined, { text: raw, file: false });
+    expect(view.getByText(t("chat.failure.quota.member_limit_admin"))).toBeTruthy();
+    expect(view.container.textContent).not.toContain("联系 Space 管理员");
+  });
+
   it("formats anchored failure previews in English for both recorded and unread relevant previews", () => {
     setLocale("en-US");
     const budgetRaw =

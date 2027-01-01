@@ -8,6 +8,16 @@ A Page is a durable HTML report a Bot makes for you in a Chat. Unlike a File, a 
 
 For a quick inline structured summary right in the Conversation—metrics, key-value details, status badges, progress meters, local tabs, collapsible sections, copy or composer follow-up actions, links, and images from the Conversation—a Bot can post a declarative view Card with `present_card` instead. A detail row or footer action can open an `https:`, loopback `http:`, or `mailto:` target, and a Card can show up to four PNG, JPEG, WebP, or GIF images that belong to the same Conversation. A Card never embeds a remote image or runs code. For inline diagrams and data charts right inside a Message, Canvas, or Card, a Bot can write fenced ```` ```mermaid ```` blocks (`flowchart`, `sequence`, `state`, `class`, `er`) or fenced ```` ```vega-lite ```` JSON charts with inline `data.values`; readers can toggle between the rendered visual and its source or copy the source directly, while invalid or oversized blocks fall back to plain code. Use a Page when the result needs multi-section custom HTML, versions, sharing, or offline HTML/PDF export.
 
+## Interactive views (experimental)
+
+An interactive view is a self-contained HTML, SVG, and JavaScript mini-app that a Bot posts directly in the Chat timeline, between the inline cards and diagrams above and a durable Page. Turn on **Interactive views** in **Settings → Experimental features** for your account; the toggle is personal, and an Operator can lock it off for the deployment. [Feature toggles and experimental features](features.md) covers the CLI and deployment settings.
+
+With the toggle on, a Bot can call `present_widget` to post a calculator, simulator, filterable explorer, live chart, or custom diagram. A view runs offline with no network access: it cannot load external URLs or reach the Space, and a navigation attempt pauses it until you reload. The Bot can request the bundled offline `chart.js`, `katex`, and `d3` libraries, pass an initial height between 120 and 560 pixels (the view sizes to its content afterward), and inherit Neha's theme or use an isolated canvas. One Run can post at most two interactive views.
+
+Each view's header offers **Expand** and **Export HTML**, plus **Save as Page** when you can post in the Chat. **Expand** opens a larger overlay; Escape or **Close expanded view** returns to the timeline. **Save as Page** creates a Page in the same Chat owned by you, with the Page defaults: private to its owner in a Chat and Group access in a Group. **Export HTML** downloads a standalone offline `.html` file. A view can also offer its own controls: copy text, download a CSV, JSON, text, or Markdown file, open a link after you confirm it, or propose a message that you send, edit, or dismiss before it reaches the Bot.
+
+Interactive views are experimental and may change or be removed. Turning the feature off stops new views immediately, while views already posted in a Chat stay readable. In plain-text channels such as WeChat and Telegram, a view arrives as its title and description with a prompt to open Neha instead of interactive content.
+
 ## Ask for a Page
 
 Ask the Bot for a report in its Chat:

@@ -1170,6 +1170,7 @@ async fn invalid_or_unauthorized_updates_do_not_create_or_contend_a_geometry_gat
         sharing: Some(ComputerSharing::Shared),
         working_dir: None,
         screen_geometry: Some(ScreenGeometry::Hd),
+        max_background_processes: None,
     };
     for (computer, expected, message) in [
         (Id::new(), ErrorCode::NotFound, "no such Computer"),
@@ -1248,6 +1249,7 @@ async fn an_equal_tier_or_sharing_only_update_does_not_take_the_geometry_gate() 
         sharing: Some(sharing),
         working_dir: None,
         screen_geometry: Some(ScreenGeometry::Standard),
+        max_background_processes: None,
     };
     let refused = match computer_update(
         &context.computers_env(),
@@ -1304,6 +1306,7 @@ async fn an_equal_tier_or_sharing_only_update_does_not_take_the_geometry_gate() 
                 sharing: Some(ComputerSharing::Exclusive),
                 working_dir: None,
                 screen_geometry: None,
+                max_background_processes: None,
             },
         ),
     )
@@ -1364,6 +1367,7 @@ async fn a_concurrent_change_cannot_turn_an_ungated_equal_tier_into_a_resize() {
             sharing: Some(ComputerSharing::Exclusive),
             working_dir: None,
             screen_geometry: Some(ScreenGeometry::Standard),
+            max_background_processes: None,
         },
     );
     let driver = async {

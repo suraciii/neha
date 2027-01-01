@@ -9,6 +9,38 @@ use std::time::{Duration, Instant};
 const BIN: &str = env!("CARGO_BIN_EXE_neha");
 const WAIT: Duration = Duration::from_secs(10);
 
+/// A reader closing the pipe early ends the CLI quietly: the broken-pipe
+/// writer must not panic through `std::io::stdio` or print a panic diagnostic.
+#[cfg(unix)]
+#[test]
+fn a_closed_stdout_pipe_ends_the_cli_without_a_panic_diagnostic() {
+    let home = tempfile::tempdir().expect("a temporary configuration directory");
+    let mut child = Command::new(BIN)
+        .args(["computer", "pairings"])
+        .env("NEHA_COMPUTER_HOME", home.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the CLI starts");
+    // Closing the read end before the child writes makes its first stdout
+    // write fail with BrokenPipe.
+    drop(child.stdout.take());
+    let output = child.wait_with_output().expect("the CLI exits");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "a closed stdout pipe is a clean exit: {stderr}"
+    );
+    assert!(
+        !stderr.contains("panicked") && !stderr.contains("diag.panic"),
+        "the CLI must not panic on a closed pipe: {stderr}"
+    );
+    assert!(
+        !stderr.contains("Broken pipe"),
+        "the CLI must not report the closed pipe as an error: {stderr}"
+    );
+}
+
 /// A running Space whose stdout and stderr the test reads line by line.
 struct Served {
     child: Child,
