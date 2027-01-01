@@ -626,9 +626,5 @@
     .companion-bar__pill.is-drop-target {
       outline: 2px solid Highlight;
     }
-
-    .companion-bar__pill:has(.companion-bar__input:focus-visible) {
-      outline: 2px solid Highlight;
-    }
   }
 }

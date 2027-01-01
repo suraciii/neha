@@ -544,6 +544,7 @@ describe("composer focus modality branches", () => {
     const pillRules = composerRuleOrder().filter((entry) =>
       entry.selectors.some((selector) => selector.includes(".composer__pill")),
     );
+    expect(pillRules.length).toBeGreaterThan(0);
     for (const entry of pillRules) {
       const drawsPill = entry.declarations.some(
         (declaration) =>
@@ -556,11 +557,18 @@ describe("composer focus modality branches", () => {
         expect(selector).toContain(":has(.composer__input:");
       }
     }
-    for (const selector of [
-      `${K_KEYBOARD} :is(.chat__head, .composer, .chat__bot-actions) button:focus-visible`,
-      `${K_KEYBOARD} .composer__next-suggestion:focus-visible`,
-    ]) {
-      expect(selector).not.toContain(".composer__pill");
+    const buttonRingRules = composerRuleOrder().filter((entry) =>
+      entry.selectors.some(
+        (selector) =>
+          selector.includes("button:focus-visible") ||
+          selector.includes(".composer__next-suggestion:focus-visible"),
+      ),
+    );
+    expect(buttonRingRules.length).toBeGreaterThan(0);
+    for (const entry of buttonRingRules) {
+      for (const selector of entry.selectors) {
+        expect(selector).not.toContain(".composer__pill");
+      }
     }
   });
 

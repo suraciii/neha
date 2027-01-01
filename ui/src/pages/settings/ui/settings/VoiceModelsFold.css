@@ -98,6 +98,10 @@
     display: none;
   }
 
+  .voice-models__picker:has(:focus) .voice-models__identity {
+    border-color: var(--ink);
+  }
+
   @media (forced-colors: none) {
     .voice-models__picker:has(.voice-models__identity) .select {
       position: absolute;

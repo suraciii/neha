@@ -134,7 +134,8 @@
 
   @media (forced-colors: active) {
     .bot-share__face:focus-visible .bot-share__disc {
-      outline-color: Highlight;
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
     }
   }
 

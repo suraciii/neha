@@ -694,7 +694,6 @@ const INSET_SHADOWS: readonly { path: string; selector: string; value: RegExp }[
 ];
 
 const KEYBOARD_MODALITY_GATE = ':where(html:not([data-input-modality="pointer"]))';
-const POINTER_MODALITY_GATE = ':where(html[data-input-modality="pointer"])';
 
 // The modality gate is a zero-specificity :where() wrapper around the root
 // attribute, so the rest of the selector keeps its own weight and its own
@@ -952,11 +951,17 @@ function focusModalityFindings(entries: FlatRule[]): string[] {
   const drawsRing = (entry: FlatRule): boolean =>
     entry.declarations.some((declaration) => {
       const value = declaration.value.trim();
-      if (declaration.prop === "box-shadow") return value.includes("var(--focus-ring)");
-      if (declaration.prop === "outline" || declaration.prop === "outline-color") {
+      if (declaration.prop === "box-shadow") {
+        return value.includes("var(--focus-ring)") || value.includes("var(--focus)");
+      }
+      if (
+        declaration.prop === "outline" ||
+        declaration.prop === "outline-color" ||
+        declaration.prop === "border" ||
+        declaration.prop === "border-color"
+      ) {
         return value.includes("var(--focus)");
       }
-      if (declaration.prop === "border-color") return value.includes("var(--focus)");
       return false;
     });
   for (const entry of entries) {
@@ -966,7 +971,7 @@ function focusModalityFindings(entries: FlatRule[]): string[] {
       /forced-colors\s*:\s*active/.test(query),
     );
     for (const selector of entry.selectors) {
-      if (!/:focus-visible|:focus-within/.test(selector)) continue;
+      if (!/:focus\b/.test(selector)) continue;
       if (inForcedColorsActive) {
         findings.push(`${entry.path}: ${selector} paints the app focus ring under forced-colors`);
         continue;
@@ -3419,6 +3424,9 @@ describe("the stylesheet invariants", () => {
           }
         }
         .probe-ungated:focus-visible { box-shadow: var(--focus-ring); }
+        .probe-plain-focus:focus { box-shadow: var(--focus-ring); }
+        .probe-border-focus:focus-visible { border: 2px solid var(--focus); }
+        .probe-shadow-focus:focus-visible { box-shadow: 0 0 0 2px var(--focus); }
         .probe-wrong-parent[data-input-modality="pointer"]:focus-visible {
           box-shadow: var(--focus-ring);
         }
@@ -3433,15 +3441,20 @@ describe("the stylesheet invariants", () => {
         }
         @media (forced-colors: active) {
           .probe-forced:focus-visible { outline: 2px solid Highlight; }
+          .probe-forced-app:focus-visible { outline: 2px solid var(--focus); }
         }
       }
     `);
     expect(focusModalityFindings(fixture)).toEqual([
       "fixture.css: .probe-ungated:focus-visible paints a focus ring without the keyboard gate",
+      "fixture.css: .probe-plain-focus:focus paints a focus ring without the keyboard gate",
+      "fixture.css: .probe-border-focus:focus-visible paints a focus ring without the keyboard gate",
+      "fixture.css: .probe-shadow-focus:focus-visible paints a focus ring without the keyboard gate",
       'fixture.css: .probe-wrong-parent[data-input-modality="pointer"]:focus-visible must gate focus rings only through :where(html:not([data-input-modality="pointer"])) on html',
       'fixture.css: :where(body:not([data-input-modality="pointer"])) .probe-body:focus-visible must gate focus rings only through :where(html:not([data-input-modality="pointer"])) on html',
       'fixture.css: :where(html[data-input-modality="pointer"]) .probe-pointer-gate:focus-visible must gate focus rings only through :where(html:not([data-input-modality="pointer"])) on html',
       'fixture.css: :where(html:not([data-input-modality="pointer"])) .probe-no-forced:focus-visible gates a focus ring outside @media (forced-colors: none)',
+      "fixture.css: .probe-forced-app:focus-visible paints the app focus ring under forced-colors",
     ]);
 
     const gated = fixtureEntries(`

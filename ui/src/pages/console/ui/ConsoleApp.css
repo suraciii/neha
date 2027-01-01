@@ -45,9 +45,12 @@
     text-decoration: none;
   }
 
+  .host__brand:focus-visible {
+    border-radius: var(--r-sm);
+  }
+
   @media (forced-colors: none) {
     :where(html:not([data-input-modality="pointer"])) .host__brand:focus-visible {
-      border-radius: var(--r-sm);
       box-shadow: var(--focus-ring);
       outline: none;
     }

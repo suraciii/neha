@@ -107,9 +107,12 @@
     color: var(--ink);
   }
 
+  .digest-card__group-row:focus-visible {
+    border-radius: var(--r-sm);
+  }
+
   @media (forced-colors: none) {
     :where(html:not([data-input-modality="pointer"])) .digest-card__group-row:focus-visible {
-      border-radius: var(--r-sm);
       box-shadow: var(--focus-ring);
       outline: none;
     }

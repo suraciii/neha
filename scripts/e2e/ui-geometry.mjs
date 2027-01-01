@@ -556,6 +556,34 @@ async function verifyFocusMobile(browser, baseUrl, vp) {
     assertFocus(active.modality === "pointer", `${vp.id}: IME composition switched the modality (${JSON.stringify(active)})`);
     assertFocus(pill?.boxShadow === tokens.composerFocus && !hasBlueFocus(pill, tokens), `${vp.id}: IME composition painted the pill blue (${pill?.boxShadow})`);
 
+    await page.evaluate(() => {
+      window.__focusGateKeydowns = [];
+      document.addEventListener(
+        "keydown",
+        (event) => {
+          window.__focusGateKeydowns.push({ key: event.key, keyCode: event.keyCode });
+        },
+        { capture: true },
+      );
+    });
+    for (const init of [
+      { key: "Process", code: "Process", windowsVirtualKeyCode: 229, nativeVirtualKeyCode: 229 },
+      { key: "a", code: "KeyA", windowsVirtualKeyCode: 229, nativeVirtualKeyCode: 229 },
+    ]) {
+      await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...init });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...init });
+    }
+    await settleFocus(page);
+    const imeKeys = await page.evaluate(() => window.__focusGateKeydowns);
+    assertFocus(
+      imeKeys.some((entry) => entry.key === "Process" || entry.keyCode === 229),
+      `${vp.id}: CDP IME keydown fixture did not deliver Process/229 (${JSON.stringify(imeKeys)})`,
+    );
+    active = await focusActive(page);
+    pill = await focusStyle(page, '[data-surface="focus-composer"] .composer__pill');
+    assertFocus(active.modality === "pointer", `${vp.id}: IME keydown 229/Process switched the modality (${JSON.stringify(active)})`);
+    assertFocus(pill?.boxShadow === tokens.composerFocus && !hasBlueFocus(pill, tokens), `${vp.id}: IME keydown 229/Process painted the pill blue (${pill?.boxShadow})`);
+
     // Tab / Shift+Tab, button focus, pointer and keyboard send refocus.
     await openFocusSample(page, baseUrl, vp.theme);
     await focusTouchTap(cdp, page, '[data-focus="composer-before"]');
@@ -614,6 +642,8 @@ async function verifyFocusMobile(browser, baseUrl, vp) {
     await focusTouchTap(cdp, page, '[data-focus="composer-attach"]');
     active = await focusActive(page);
     assertFocus(active.focus === "menu-first" && active.modality === "pointer", `${vp.id}: second touch on + did not reopen the menu in pointer mode (${JSON.stringify(active)})`);
+    // Chromium keeps :focus-visible=true after the keyboard Escape; the
+    // modality gate, not the UA heuristic, is what keeps the ring off.
     assertFocus(active.focusVisible, `${vp.id}: step 10 menu first item should keep :focus-visible=true (${JSON.stringify(active)})`);
     assertFocus(active.boxShadow === "none" && active.outlineStyle === "none", `${vp.id}: step 10 menu first item painted a ring (shadow=${active.boxShadow}, outline=${active.outlineStyle})`);
 

@@ -36,6 +36,7 @@ function element<K extends keyof HTMLElementTagNameMap>(
 
 function startIn(start: Start): void {
   if (start === "keyboard") keydown(document.body, { key: "Escape" });
+  else pointer("pointerdown", document.body);
 }
 
 beforeEach(() => {
@@ -78,19 +79,19 @@ describe("input modality tracker", () => {
       startIn(start);
 
       for (const type of ["pointerdown", "mousedown", "touchstart"] as const) {
-        startIn("keyboard");
+        startIn(start);
         pointer(type, input);
         expect(mode()).toBe("pointer");
       }
 
-      startIn("keyboard");
+      startIn(start);
       input.addEventListener("pointerdown", (event) => event.preventDefault(), { once: true });
       pointer("pointerdown", input);
       expect(mode()).toBe("pointer");
 
       // Pressing an already focused control again still clears the keyboard state.
       keydown(input, { key: "ArrowLeft" });
-      startIn("keyboard");
+      startIn(start);
       pointer("pointerdown", input);
       pointer("pointerdown", input);
       expect(mode()).toBe("pointer");
@@ -138,15 +139,15 @@ describe("input modality tracker", () => {
       keydown(input, { key: "Tab" });
       expect(mode()).toBe("keyboard");
 
-      startIn("pointer");
+      startIn(start);
       keydown(child, { key: "Tab", shiftKey: true });
       expect(mode()).toBe("keyboard");
 
-      startIn("pointer");
+      startIn(start);
       keydown(document.body, { key: "Tab" });
       expect(mode()).toBe("keyboard");
 
-      startIn("pointer");
+      startIn(start);
       keydown(editable, { key: "Tab", shiftKey: true });
       expect(mode()).toBe("keyboard");
     },
@@ -159,6 +160,10 @@ describe("input modality tracker", () => {
       const child = element("span");
       const bold = element("span");
       editable.append(child, bold);
+      const plaintextOnly = element("div", { contenteditable: "plaintext-only" });
+      const plaintextChild = element("span");
+      plaintextOnly.append(plaintextChild);
+      const emptyEditable = element("div", { contenteditable: "" });
       const hosts: HTMLElement[] = [
         element("textarea"),
         ...["text", "search", "url", "tel", "email", "password", "number"].map((type) =>
@@ -167,6 +172,9 @@ describe("input modality tracker", () => {
         element("input"),
         editable,
         child,
+        plaintextOnly,
+        plaintextChild,
+        emptyEditable,
       ];
 
       for (const host of hosts) {
@@ -183,11 +191,35 @@ describe("input modality tracker", () => {
         ]) {
           startIn(start);
           keydown(host, init);
-          expect(mode(), `${host.tagName} ${JSON.stringify(init)}`).toBe(start);
+          expect(
+            mode(),
+            `${host.tagName}[${host.getAttribute("type") ?? ""}] ${JSON.stringify(init)}`,
+          ).toBe(start);
         }
       }
     },
   );
+
+  it("treats a nested contenteditable=false subtree as non-editing like the browser", () => {
+    const editable = element("div", { contenteditable: "true" });
+    const locked = element("span", { contenteditable: "false" });
+    const lockedChild = element("em");
+    locked.append(lockedChild);
+    editable.append(locked);
+
+    // In browsers isContentEditable is false inside the nested false host;
+    // the jsdom fallback matches the nearest host's explicit false too, so
+    // keys there are ordinary keyboard input rather than editing keys.
+    startIn("pointer");
+    keydown(locked, { key: "a" });
+    expect(mode()).toBe("keyboard");
+    startIn("pointer");
+    keydown(lockedChild, { key: "ArrowLeft" });
+    expect(mode()).toBe("keyboard");
+    startIn("pointer");
+    keydown(editable, { key: "a" });
+    expect(mode()).toBe("pointer");
+  });
 
   it.each(["pointer", "keyboard"] as const)(
     "ordinary keys on non-editing controls switch to keyboard (start %s)",
@@ -213,7 +245,7 @@ describe("input modality tracker", () => {
           { key: "Escape" },
           { key: "a" },
         ]) {
-          startIn("pointer");
+          startIn(start);
           keydown(host, init);
           expect(mode(), `${host.tagName} ${host.getAttribute("type") ?? ""} ${init.key}`).toBe(
             "keyboard",
@@ -227,36 +259,41 @@ describe("input modality tracker", () => {
     },
   );
 
-  it("decides the editor context from composedPath()[0], not event.target", () => {
-    const input = element("textarea");
-    const button = element("button");
-    const editable = element("div", { contenteditable: "true" });
-    const child = element("span");
-    editable.append(child);
-    input.focus();
+  it.each(["pointer", "keyboard"] as const)(
+    "decides the editor context from composedPath()[0], not event.target (start %s)",
+    (start) => {
+      const input = element("textarea");
+      const button = element("button");
+      const editable = element("div", { contenteditable: "true" });
+      const child = element("span");
+      editable.append(child);
+      input.focus();
 
-    startIn("pointer");
-    const editorFromBody = new KeyboardEvent("keydown", { key: "a", bubbles: true });
-    Object.defineProperty(editorFromBody, "composedPath", { value: () => [input, document.body] });
-    document.body.dispatchEvent(editorFromBody);
-    expect(mode()).toBe("pointer");
+      startIn(start);
+      const editorFromBody = new KeyboardEvent("keydown", { key: "a", bubbles: true });
+      Object.defineProperty(editorFromBody, "composedPath", {
+        value: () => [input, document.body],
+      });
+      document.body.dispatchEvent(editorFromBody);
+      expect(mode()).toBe(start);
 
-    startIn("pointer");
-    const childFromInput = new KeyboardEvent("keydown", { key: "a", bubbles: true });
-    Object.defineProperty(childFromInput, "composedPath", {
-      value: () => [child, editable, document.body],
-    });
-    input.dispatchEvent(childFromInput);
-    expect(mode()).toBe("pointer");
+      startIn(start);
+      const childFromInput = new KeyboardEvent("keydown", { key: "a", bubbles: true });
+      Object.defineProperty(childFromInput, "composedPath", {
+        value: () => [child, editable, document.body],
+      });
+      input.dispatchEvent(childFromInput);
+      expect(mode()).toBe(start);
 
-    startIn("pointer");
-    const buttonFromInput = new KeyboardEvent("keydown", { key: "a", bubbles: true });
-    Object.defineProperty(buttonFromInput, "composedPath", {
-      value: () => [button, document.body],
-    });
-    input.dispatchEvent(buttonFromInput);
-    expect(mode()).toBe("keyboard");
-  });
+      startIn(start);
+      const buttonFromInput = new KeyboardEvent("keydown", { key: "a", bubbles: true });
+      Object.defineProperty(buttonFromInput, "composedPath", {
+        value: () => [button, document.body],
+      });
+      input.dispatchEvent(buttonFromInput);
+      expect(mode()).toBe("keyboard");
+    },
+  );
 
   it("ignores script focus and focusin without a user input event", () => {
     const input = element("textarea");
