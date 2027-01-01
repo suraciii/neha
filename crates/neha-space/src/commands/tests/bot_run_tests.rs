@@ -1186,6 +1186,60 @@ mod approval {
     }
 
     #[tokio::test]
+    async fn a_clean_owner_schedule_transfer_from_an_unused_local_source_asks_once() {
+        use neha::record::ApprovalMode;
+
+        let panel = panel_with("local", false, None).await;
+        make_owner_schedule(&panel);
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        let source = panel.grant_local("pluto", "/home/ada");
+        let arguments = json!({
+            "from_computer": source.to_string(),
+            "from_path": "note.txt",
+            "to_path": "copied.txt",
+        });
+        for mode in [ApprovalMode::Standard, ApprovalMode::Auto] {
+            set_mode(&panel, mode);
+            match panel.plan("transfer_file", arguments.clone()) {
+                ApprovalPlan::Wait(card) => {
+                    assert_eq!(card.reason, ApprovalReason::Rule, "{mode:?}");
+                    assert_eq!(card.computer, panel.computer, "{mode:?}");
+                    assert_eq!(card.transfer_from, Some(source), "{mode:?}");
+                    assert_eq!(
+                        card.lasting_scope, None,
+                        "{mode:?}: a scheduled transfer offers no lasting rule that cannot clear the source first use"
+                    );
+                    assert!(
+                        !card.auto_review,
+                        "{mode:?}: the source first use stays human"
+                    );
+                }
+                ApprovalPlan::Refuse(reason) => panic!("{mode:?}: the copy asks: {reason}"),
+                ApprovalPlan::Allow(_) => {
+                    panic!("{mode:?}: a clean schedule may not skip the unused source first use")
+                }
+            }
+        }
+
+        // Once the source's first use was answered, the clean schedule runs
+        // the copy silently in both Standard and Auto review.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.insert_first_use_allowed((panel.bot.id, panel.acting, source));
+        }
+        for mode in [ApprovalMode::Standard, ApprovalMode::Auto] {
+            set_mode(&panel, mode);
+            assert!(
+                matches!(
+                    panel.plan("transfer_file", arguments.clone()),
+                    ApprovalPlan::Allow(_)
+                ),
+                "{mode:?}: an answered source first use lets the clean schedule proceed"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn minimal_prompts_skips_an_unused_granted_local_in_the_owners_chat() {
         use neha::record::ApprovalMode;
 

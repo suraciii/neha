@@ -3950,3 +3950,100 @@ fn a_waiting_card_follows_the_users_attention() {
         WaitingRoute::Immediate
     );
 }
+
+#[tokio::test]
+async fn delivery_pool_caps_in_flight_tasks_and_stops_interrupting_backpressure() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use tokio::sync::broadcast;
+
+    let (stopping, _) = broadcast::channel::<()>(4);
+    let mut pool = super::DeliveryPool::new(stopping.subscribe());
+    let mut releases = Vec::new();
+    let completed = Arc::new(AtomicUsize::new(0));
+    for _ in 0..super::MAX_IN_FLIGHT_DELIVERIES {
+        let (release, wait) = tokio::sync::oneshot::channel::<()>();
+        releases.push(release);
+        let completed = Arc::clone(&completed);
+        pool.spawn(async move {
+            let _ = wait.await;
+            completed.fetch_add(1, Ordering::SeqCst);
+        })
+        .await;
+    }
+    assert_eq!(pool.set.len(), super::MAX_IN_FLIGHT_DELIVERIES);
+
+    let ran = Arc::new(AtomicUsize::new(0));
+    {
+        let ran = Arc::clone(&ran);
+        let mut spawn = Box::pin(pool.spawn(async move {
+            ran.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut spawn)
+                .await
+                .is_err(),
+            "a delivery at the cap waits for a slot instead of spawning unbounded work"
+        );
+    }
+
+    releases.remove(0).send(()).unwrap();
+    while completed.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    {
+        let ran = Arc::clone(&ran);
+        pool.spawn(async move {
+            ran.fetch_add(1, Ordering::SeqCst);
+        })
+        .await;
+    }
+    while ran.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+    assert_eq!(pool.set.len(), super::MAX_IN_FLIGHT_DELIVERIES);
+
+    // Shutdown interrupts the backpressure wait and refuses new work.
+    let (release, wait) = tokio::sync::oneshot::channel::<()>();
+    releases.push(release);
+    pool.spawn(async move {
+        let _ = wait.await;
+    })
+    .await;
+    assert_eq!(pool.set.len(), super::MAX_IN_FLIGHT_DELIVERIES);
+    let _ = stopping.send(());
+    {
+        let ran = Arc::clone(&ran);
+        tokio::time::timeout(
+            Duration::from_millis(20),
+            pool.spawn(async move {
+                ran.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+        .await
+        .expect("the stop signal interrupts a saturated pool");
+    }
+    assert!(pool.stopped);
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn typing_flights_are_single_flight_per_connection() {
+    let connection = Id::new();
+    let first = super::keepalive::TypingFlightGuard::acquire(connection)
+        .expect("the first typing request owns the connection");
+    assert!(
+        super::keepalive::TypingFlightGuard::acquire(connection).is_none(),
+        "a second typing request on the same connection is skipped"
+    );
+    let other = super::keepalive::TypingFlightGuard::acquire(Id::new())
+        .expect("another connection keeps its own flight");
+    drop(first);
+    let again = super::keepalive::TypingFlightGuard::acquire(connection)
+        .expect("the connection is free after the first flight ends");
+    drop(again);
+    drop(other);
+}
