@@ -6,7 +6,14 @@ import { cleanup, fireEvent, screen, waitFor, within } from "@solidjs/testing-li
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScreenCallbacks } from "@/pages/chat/model/screen";
-import type { BoardTaskOutcome, BoardView, Chat, PageView, QuestionView } from "@/shared/api";
+import type {
+  BoardTaskOutcome,
+  BoardView,
+  Chat,
+  PageView,
+  QuestionView,
+  TaskView,
+} from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { pageOf, space } from "@/test/fakeSpace";
 import { element, mobile, openChat, renderApp, rosterRow, useView, type View } from "@/test/view";
@@ -105,6 +112,25 @@ function outcome(overrides: Partial<BoardTaskOutcome> = {}): BoardTaskOutcome {
   };
 }
 
+function taskFixture(task: string, overrides: Partial<TaskView> = {}): TaskView {
+  return {
+    task,
+    group: "board1",
+    root_message: "m1",
+    thread: "th1",
+    owner: "u1",
+    assignee: null,
+    tags: [],
+    needs: [],
+    state: "completed",
+    active_run: null,
+    claimed_by: null,
+    created: "2026-01-01T09:00:00.000Z",
+    changed_seq: "10",
+    ...overrides,
+  };
+}
+
 function pageFixture(): PageView {
   return pageOf({ id: "pg1", chat: "board1", title: "Launch Report", owner: "u1" });
 }
@@ -199,9 +225,10 @@ describe("App triage coordination", () => {
     away();
     const view = await openChat();
     await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
-    const start = element<HTMLButtonElement>(view, "[data-digest-start]");
-    expect(start.textContent).toContain("Review 1 item");
-    flush(() => fireEvent.click(start));
+    const waiting = element<HTMLButtonElement>(view, "[data-digest-waiting]");
+    expect(waiting.textContent).toContain("1 waiting for you");
+    expect(waiting.textContent).toContain("View");
+    flush(() => fireEvent.click(waiting));
     await waitFor(() => expect(deckDialog()).toBeTruthy());
     await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
     flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: /Staging/ })));
@@ -567,21 +594,14 @@ describe("App triage coordination", () => {
   it("previews a completed Page over the finish card without losing the deck state", async () => {
     space.boards = [boardFixture()];
     space.pages = [pageFixture()];
+    space.waitingRequestsOverride = 1;
     space.recentOutcomes = [
       outcome({ pages: [{ id: "pg1", title: "Launch Report" }] }),
       outcome({ task: "t2", title: "Second task", seq: "11" }),
     ];
-    space.digestSnapshot = {
-      summary: "One task finished while you were away.",
-      summary_source: "model",
-      fingerprint: "fp-page",
-    };
-    away();
     const view = await openChat();
-    await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
-    const completed = element<HTMLButtonElement>(view, "[data-digest-completed]");
-    expect(completed.textContent).toContain("View completed (2 items)");
-    flush(() => fireEvent.click(completed));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(inbox(view)));
     await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
     const page = document.querySelector<HTMLButtonElement>('[data-outcome-page="pg1"]');
     if (!page) throw new Error("outcome page button missing");
@@ -593,6 +613,24 @@ describe("App triage coordination", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Launch Report" })).toBeNull());
     expect(document.querySelector("[data-triage-finish]")).toBeTruthy();
     expect(queryDeckDialog()).toBeTruthy();
+  });
+  it("opens a completed Task from the digest outcome row without acknowledging", async () => {
+    space.boards = [boardFixture()];
+    space.tasks = [taskFixture("t1"), taskFixture("t2")];
+    space.recentOutcomes = [
+      outcome({ task: "t1", title: "Prepare launch", seq: "10" }),
+      outcome({ task: "t2", title: "Second task", seq: "11" }),
+    ];
+    away();
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
+    expect(view.baseElement.querySelector("[data-chat-stream] [data-digest-card]")).toBeTruthy();
+    const rows = view.baseElement.querySelectorAll<HTMLButtonElement>("[data-digest-outcome]");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain("Prepare launch");
+    flush(() => fireEvent.click(rows[0]!));
+    await waitFor(() => expect(document.querySelector('[data-task="t1"]')).toBeTruthy());
+    expect(framesNamed("digest_ack")).toHaveLength(0);
   });
   it("resumes a suspended deck from Cmd/Ctrl+J while the full conversation is open", async () => {
     history.replaceState(null, "");
@@ -652,7 +690,7 @@ describe("App triage coordination", () => {
     flush(() =>
       fireEvent.click(
         within(element(view, "[data-digest-card]")).getByRole("button", {
-          name: "Dismiss digest",
+          name: "Dismiss digest · Mark seen",
         }),
       ),
     );

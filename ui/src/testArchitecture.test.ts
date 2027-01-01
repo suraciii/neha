@@ -207,7 +207,6 @@ const CLASS_SELECTOR_CEILINGS: Readonly<Record<string, number>> = {
   "pages/chat/ui/chat/ChatScreen.test.tsx": 27,
   "pages/chat/ui/chat/Composer.dictation.test.tsx": 9,
   "pages/chat/ui/chat/Composer.voice.test.tsx": 1,
-  "pages/chat/ui/chat/DigestCard.test.tsx": 2,
   "pages/chat/ui/chat/GroupMentionText.test.tsx": 2,
   "pages/chat/ui/chat/MessageActions.test.tsx": 8,
   "pages/chat/ui/chat/MessageTimeline.menu.test.tsx": 30,

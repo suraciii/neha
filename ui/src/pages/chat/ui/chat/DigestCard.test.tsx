@@ -1,12 +1,79 @@
-import { cleanup, render } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { cleanup, render, within } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DigestCardView } from "@/pages/chat/model/surface";
-import type { ComputerUpdateNotice } from "@/shared/api";
+import type { AttentionEntry, BoardTaskOutcome } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import DigestCard from "./DigestCard";
 
-function makeDigest(computerUpdates: ComputerUpdateNotice[], collapsed = false): DigestCardView {
+function outcome(overrides: Partial<BoardTaskOutcome> = {}): BoardTaskOutcome {
+  return {
+    board: "b1",
+    board_name: "Board",
+    task: "t1",
+    thread: "th1",
+    title: "Task",
+    state: "completed",
+    result_hint: "Done",
+    files: [],
+    pages: [],
+    at: "2026-01-01T09:00:00.000Z",
+    seq: "1",
+    ...overrides,
+  };
+}
+
+function questionEntry(text: string): AttentionEntry {
+  return {
+    kind: "question",
+    question: { input: { text } },
+    conversation: null,
+    bot: "b1",
+    botName: "Neha",
+    detail: "Question detail",
+  } as unknown as AttentionEntry;
+}
+
+function approvalEntry(detail: string): AttentionEntry {
+  return {
+    kind: "approval",
+    approval: {},
+    conversation: null,
+    bot: "b1",
+    botName: "Neha",
+    detail,
+  } as unknown as AttentionEntry;
+}
+
+function groups(
+  options: {
+    waiting?: AttentionEntry[];
+    retryable?: BoardTaskOutcome[];
+    progress?: BoardTaskOutcome[];
+    done?: BoardTaskOutcome[];
+  } = {},
+): DigestCardView["attention"] {
+  const waiting = options.waiting ?? [];
+  const retryable = options.retryable ?? [];
+  const progress = options.progress ?? [];
+  const done = options.done ?? [];
+  return {
+    waiting,
+    summons: [],
+    taskRequests: [],
+    retryable,
+    progress,
+    done,
+    counts: {
+      waiting: waiting.length,
+      retryable: retryable.length,
+      progress: progress.length,
+      done: done.length,
+    },
+  };
+}
+
+function makeDigest(overrides: Partial<DigestCardView> = {}): DigestCardView {
   return {
     fingerprint: "fp-1",
     summary: "Summary text.",
@@ -14,19 +81,32 @@ function makeDigest(computerUpdates: ComputerUpdateNotice[], collapsed = false):
     waiting: 0,
     unreadOutcomes: 0,
     backlog: 2,
-    collapsed,
+    collapsed: false,
     trigger: "away",
-    computerUpdates,
-    attention: {
-      counts: { waiting: 0, retryable: 0, progress: 0, done: 0 },
-      waiting: [],
-      summons: [],
-      taskRequests: [],
-      retryable: [],
-      progress: [],
-      done: [],
-    },
+    computerUpdates: [],
+    attention: groups(),
+    ...overrides,
   };
+}
+
+function renderCard(
+  digest: DigestCardView,
+  handlers: Partial<{
+    onToggle: () => void;
+    onDismiss: () => void;
+    onOpenWaiting: () => void;
+    onOpenOutcome: (outcome: BoardTaskOutcome) => void;
+  }> = {},
+) {
+  return render(() => (
+    <DigestCard
+      digest={digest}
+      onToggle={handlers.onToggle ?? (() => {})}
+      onDismiss={handlers.onDismiss ?? (() => {})}
+      onOpenWaiting={handlers.onOpenWaiting ?? (() => {})}
+      onOpenOutcome={handlers.onOpenOutcome ?? (() => {})}
+    />
+  ));
 }
 
 afterEach(() => {
@@ -36,16 +116,10 @@ afterEach(() => {
 
 describe("DigestCard blocking update notices", () => {
   it("shows Space update copy for space_outdated without blaming the computer", () => {
-    const digest = makeDigest([{ computer_id: "c1", name: "Desk Mac", status: "space_outdated" }]);
-    const view = render(() => (
-      <DigestCard
-        digest={digest}
-        onToggle={() => {}}
-        onDismiss={() => {}}
-        onOpenSheet={() => {}}
-        onOpenPage={() => {}}
-      />
-    ));
+    const digest = makeDigest({
+      computerUpdates: [{ computer_id: "c1", name: "Desk Mac", status: "space_outdated" }],
+    });
+    const view = renderCard(digest);
     flush();
     expect(view.container.querySelector('[data-digest-group="computers"]')?.textContent).toBe(
       "Space needs an update",
@@ -59,91 +133,227 @@ describe("DigestCard blocking update notices", () => {
   });
 
   it("shows combined copy when both space_outdated and update_required block connection", () => {
-    const digest = makeDigest(
-      [
+    const digest = makeDigest({
+      collapsed: true,
+      computerUpdates: [
         { computer_id: "c1", name: "Desk Mac", status: "space_outdated" },
         { computer_id: "c2", name: "Lab PC", status: "update_required" },
       ],
-      true,
-    );
-    const view = render(() => (
-      <DigestCard
-        digest={digest}
-        onToggle={() => {}}
-        onDismiss={() => {}}
-        onOpenSheet={() => {}}
-        onOpenPage={() => {}}
-      />
-    ));
+    });
+    const view = renderCard(digest);
     flush();
-    expect(view.container.querySelector(".digest-card__count")?.textContent).toBe(
+    expect(view.container.querySelector("[data-digest-folded]")?.textContent).toBe(
       "Space and computer updates needed",
     );
 
     flush(() => setLocale("zh-CN"));
-    expect(view.container.querySelector(".digest-card__count")?.textContent).toBe(
+    expect(view.container.querySelector("[data-digest-folded]")?.textContent).toBe(
       "Space 与电脑需要更新",
     );
   });
 });
 
-describe("DigestCard actions and deliverables", () => {
-  it("shows only completed task deliverables and keeps fold and dismiss callback-only", () => {
+describe("DigestCard actions and completed rows", () => {
+  it("keeps fold and dismiss callback-only and names the seen action only with outcomes", () => {
     const onToggle = vi.fn();
     const onDismiss = vi.fn();
-    const onOpenSheet = vi.fn();
-    const onOpenPage = vi.fn();
-    const done = {
-      task: "t-done",
-      board: "b1",
-      board_name: "Board",
-      thread: "th",
-      title: "Done",
-      state: "completed",
-      files: [{ id: "f-done", name: "done.pdf" }],
-      pages: [{ id: "p-done", title: "Done page" }],
-      at: "2026-01-01T09:00:00.000Z",
-      seq: "1",
-    } as never;
-    const failed = {
-      ...(done as object),
+    const waitingOnly = renderCard(
+      makeDigest({ attention: groups({ waiting: [questionEntry("Which environment?")] }) }),
+      { onToggle, onDismiss },
+    );
+    flush();
+    flush(() => waitingOnly.getByRole("button", { name: "Collapse digest" }).click());
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    flush(() => waitingOnly.getByRole("button", { name: "Dismiss digest" }).click());
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    const withDone = renderCard(
+      makeDigest({ attention: groups({ done: [outcome({ title: "Done" })] }) }),
+    );
+    flush();
+    expect(withDone.getByRole("button", { name: "Dismiss digest · Mark seen" })).toBeTruthy();
+    flush(() => setLocale("zh-CN"));
+    expect(withDone.getByRole("button", { name: "关闭简报 · 标记已阅" })).toBeTruthy();
+    cleanup();
+
+    flush(() => setLocale("en-US"));
+    const withRetryable = renderCard(
+      makeDigest({
+        attention: groups({ retryable: [outcome({ task: "t-fail", state: "failed" })] }),
+      }),
+    );
+    flush();
+    expect(withRetryable.getByRole("button", { name: "Dismiss digest · Mark seen" })).toBeTruthy();
+  });
+
+  it("lists three completed Tasks directly without the summary or group rows", () => {
+    const done = [
+      outcome({ task: "t1", title: "First task", seq: "1" }),
+      outcome({ task: "t2", title: "Second task", seq: "2" }),
+      outcome({ task: "t3", title: "Third task", seq: "3" }),
+    ];
+    const onOpenOutcome = vi.fn();
+    const onOpenWaiting = vi.fn();
+    const view = renderCard(makeDigest({ attention: groups({ done }) }), {
+      onOpenOutcome,
+      onOpenWaiting,
+    });
+    flush();
+    expect(view.container.textContent).not.toContain("Summary text.");
+    expect(view.container.querySelector("[data-digest-waiting]")).toBeNull();
+    expect(view.container.querySelector('[data-digest-group="done"]')).toBeNull();
+    expect(view.container.textContent).not.toContain("0 completed");
+    expect(view.container.textContent).not.toContain("0 waiting");
+    expect(view.container.querySelector("[data-digest-folded]")?.textContent).toBe("3 completed");
+    const rows = view.container.querySelectorAll<HTMLButtonElement>("[data-digest-outcome]");
+    expect(rows).toHaveLength(3);
+    expect(rows[0]?.textContent).toContain("First task");
+    flush(() => rows[1]?.click());
+    expect(onOpenOutcome).toHaveBeenCalledTimes(1);
+    expect(onOpenOutcome).toHaveBeenCalledWith(done[1]);
+    expect(onOpenWaiting).not.toHaveBeenCalled();
+  });
+
+  it("expands more completed Tasks in place and collapses them again", () => {
+    const done = Array.from({ length: 5 }, (_, index) =>
+      outcome({ task: `t${index + 1}`, title: `Task ${index + 1}`, seq: String(index + 1) }),
+    );
+    const view = renderCard(makeDigest({ attention: groups({ done }) }));
+    flush();
+    expect(view.container.querySelectorAll("[data-digest-outcome]")).toHaveLength(3);
+    const more = view.container.querySelector<HTMLButtonElement>("[data-digest-more]");
+    expect(more?.textContent).toContain("Show 2 more completed");
+    expect(more?.getAttribute("aria-expanded")).toBe("false");
+    flush(() => more?.click());
+    expect(view.container.querySelectorAll("[data-digest-outcome]")).toHaveLength(5);
+    expect(
+      view.container.querySelector<HTMLButtonElement>("[data-digest-more]")?.textContent,
+    ).toContain("Collapse completed");
+    expect(
+      view.container
+        .querySelector<HTMLButtonElement>("[data-digest-more]")
+        ?.getAttribute("aria-expanded"),
+    ).toBe("true");
+    flush(() => view.container.querySelector<HTMLButtonElement>("[data-digest-more]")?.click());
+    expect(view.container.querySelectorAll("[data-digest-outcome]")).toHaveLength(3);
+  });
+
+  it("puts waiting first with two safe previews and folds completed Tasks until asked", () => {
+    const done = [
+      outcome({ task: "t1", title: "First task", seq: "1" }),
+      outcome({ task: "t2", title: "Second task", seq: "2" }),
+      outcome({ task: "t3", title: "Third task", seq: "3" }),
+    ];
+    const retryable = [
+      outcome({ task: "t-retry", title: "Export weekly report", state: "failed", seq: "4" }),
+    ];
+    const digest = makeDigest({
+      attention: groups({
+        waiting: [questionEntry("Which environment?"), approvalEntry("Allow sending preview?")],
+        retryable,
+        done,
+      }),
+    });
+    const onOpenWaiting = vi.fn();
+    const view = renderCard(digest, { onOpenWaiting });
+    flush();
+    const waiting = view.container.querySelector<HTMLButtonElement>("[data-digest-waiting]");
+    expect(waiting?.textContent).toContain("2 waiting for you");
+    expect(waiting?.textContent).toContain("Which environment?");
+    expect(waiting?.textContent).toContain("Allow sending preview?");
+    expect(waiting?.textContent).toContain("View");
+    const retryableRow = view.container.querySelector<HTMLButtonElement>(
+      '[data-digest-group="retryable"]',
+    );
+    expect(retryableRow?.textContent).toContain("1 to retry");
+    expect(retryableRow?.textContent).toContain("Export weekly report");
+    expect(
+      waiting &&
+        retryableRow &&
+        waiting.compareDocumentPosition(retryableRow) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    flush(() => waiting?.click());
+    expect(onOpenWaiting).toHaveBeenCalledTimes(1);
+    flush(() => retryableRow?.click());
+    expect(onOpenWaiting).toHaveBeenCalledTimes(2);
+
+    const doneRow = view.container.querySelector<HTMLButtonElement>('[data-digest-group="done"]');
+    expect(doneRow?.getAttribute("aria-expanded")).toBe("false");
+    expect(view.container.querySelectorAll("[data-digest-outcome]")).toHaveLength(0);
+    flush(() => doneRow?.click());
+    expect(doneRow?.getAttribute("aria-expanded")).toBe("true");
+    expect(view.container.querySelectorAll("[data-digest-outcome]")).toHaveLength(3);
+  });
+
+  it("shows a read-only failure row with its first title and no retry action", () => {
+    const failed = outcome({
       task: "t-fail",
-      title: "Failed",
+      title: "Sync archived designs",
       state: "failed",
-      files: [{ id: "f-fail", name: "failed.pdf" }],
-      pages: [],
       seq: "2",
-    } as never;
-    const digest: DigestCardView = {
-      ...makeDigest([]),
-      waiting: 1,
-      attention: {
-        counts: { waiting: 1, retryable: 1, progress: 0, done: 1 },
-        waiting: [],
-        summons: [],
-        taskRequests: [],
-        retryable: [failed],
-        progress: [],
-        done: [done],
-      },
-    };
+    });
+    const view = renderCard(makeDigest({ attention: groups({ progress: [failed] }) }));
+    flush();
+    const row = view.container.querySelector<HTMLButtonElement>('[data-digest-group="progress"]');
+    expect(row?.textContent).toContain("1 failed");
+    expect(row?.textContent).toContain("Sync archived designs");
+    expect(view.container.querySelector('[data-digest-group="retryable"]')).toBeNull();
+    expect(row && within(row).queryByRole("button", { name: /retry/i })).toBeNull();
+
+    flush(() => setLocale("zh-CN"));
+    expect(row?.textContent).toContain("1 项失败");
+  });
+
+  it("folds to the highest-priority real count and toggles aria-expanded", () => {
+    const digest = makeDigest({
+      collapsed: true,
+      attention: groups({
+        waiting: [questionEntry("Which environment?"), approvalEntry("Allow sending preview?")],
+        done: [
+          outcome({ task: "t1", title: "First task", seq: "1" }),
+          outcome({ task: "t2", title: "Second task", seq: "2" }),
+          outcome({ task: "t3", title: "Third task", seq: "3" }),
+        ],
+      }),
+    });
+    const [current, setCurrent] = createSignal(digest);
     const view = render(() => (
       <DigestCard
-        digest={digest}
-        onToggle={onToggle}
-        onDismiss={onDismiss}
-        onOpenSheet={onOpenSheet}
-        onOpenPage={onOpenPage}
+        digest={current()}
+        onToggle={() => setCurrent({ ...current(), collapsed: !current().collapsed })}
+        onDismiss={() => {}}
+        onOpenWaiting={() => {}}
+        onOpenOutcome={() => {}}
       />
     ));
     flush();
-    expect(view.container.querySelector('[data-digest-file="f-done"]')).toBeTruthy();
-    expect(view.container.querySelector('[data-digest-page="p-done"]')).toBeTruthy();
-    expect(view.container.querySelector('[data-digest-file="f-fail"]')).toBeNull();
-    expect(view.getByRole("button", { name: "Review 1 item" })).toBeTruthy();
-    flush(() => view.getByRole("button", { name: "Collapse digest" }).click());
-    expect(onToggle).toHaveBeenCalledTimes(1);
-    flush(() => view.getByRole("button", { name: "Dismiss digest" }).click());
-    expect(onDismiss).toHaveBeenCalledTimes(1);
+    const expand = view.getByRole("button", { name: "Expand digest" });
+    expect(expand.getAttribute("aria-expanded")).toBe("false");
+    expect(view.container.querySelector("[data-digest-folded]")?.textContent).toBe(
+      "2 waiting for you",
+    );
+    expect(view.container.querySelector("[data-digest-folded]")?.textContent).not.toContain(
+      "3 completed",
+    );
+    flush(() => expand.click());
+    const collapse = view.getByRole("button", { name: "Collapse digest" });
+    expect(collapse.getAttribute("aria-expanded")).toBe("true");
+    expect(view.container.querySelector("[data-digest-folded]")).toBeNull();
+    expect(view.container.querySelector("[data-digest-waiting]")).toBeTruthy();
+  });
+
+  it("labels a progress ask as the latest updates", () => {
+    const view = renderCard(
+      makeDigest({
+        trigger: "asked",
+        attention: groups({ done: [outcome({ title: "Task one", seq: "1" })] }),
+      }),
+    );
+    flush();
+    expect(view.container.textContent).toContain("Latest updates");
+    expect(view.container.textContent).not.toContain("While you were away");
+    flush(() => setLocale("zh-CN"));
+    expect(view.container.textContent).toContain("最新进展");
   });
 });

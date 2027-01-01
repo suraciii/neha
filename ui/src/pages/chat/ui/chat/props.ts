@@ -4,6 +4,7 @@ import type {
   Approval,
   ApprovalAudienceView,
   AttentionEntry,
+  BoardTaskOutcome,
   BoardView,
   Bot,
   BotActiveRunsResult,
@@ -556,7 +557,8 @@ export interface ChatChromePort {
   digest: Accessor<DigestCardView | null | undefined>;
   onDigestToggle?: () => void;
   onDigestDismiss?: () => void;
-  onDigestOpenSheet?: () => void;
+  onDigestOpenWaiting?: () => void;
+  onDigestOpenOutcome?: (outcome: BoardTaskOutcome) => void;
   // Whether the reader has the Bot's screen open beside the Messages.
   screenOpen: Accessor<boolean>;
   // The panel's phase report, so the page can drive the Computer panel.

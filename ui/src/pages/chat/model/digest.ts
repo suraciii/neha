@@ -82,6 +82,8 @@ export interface DigestDeps {
   accountId: () => string | null;
   // How many requests wait for the User in the attention table.
   waitingCount: () => number;
+  // How many failed requests the User can retry in the current projection.
+  retryableCount: () => number;
   // Which Conversation is on screen, so an ask in another Chat opens nothing.
   activeConversation: () => Conversation | null;
   // Re-reads the authoritative attention list after the watermark moves.
@@ -156,6 +158,13 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   let pendingAwayRefresh = false;
   let cleanup: (() => void) | null = null;
 
+  // An open card may keep its last actionable item after the backlog falls
+  // below the opening threshold; the local projection supplies the item and
+  // the card never asks the Space for a below-threshold summary.
+  function keepLast(current: DigestCardState | null): boolean {
+    return current !== null && (deps.waitingCount() > 0 || deps.retryableCount() > 0);
+  }
+
   async function runRefresh(trigger: DigestTrigger | "refresh"): Promise<void> {
     if (deps.commands.isConnected?.() === false) {
       if (trigger === "away") pendingAwayRefresh = true;
@@ -184,6 +193,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       snapshot.fingerprint === null ||
       snapshot.fingerprint === undefined
     ) {
+      if (keepLast(deps.chat.digest)) return;
       if (deps.chat.digest !== null) deps.updateChat({ digest: null });
       return;
     }
@@ -210,6 +220,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       const backlog = deps.waitingCount() + deps.chat.recentOutcomes.length;
       if (deps.chat.attentionLoaded && backlog < 2) {
         pendingAwayRefresh = false;
+        if (keepLast(deps.chat.digest)) return;
         if (deps.chat.digest !== null) deps.updateChat({ digest: null });
         return;
       }
@@ -219,6 +230,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       if (current === null) return;
       const backlog = deps.waitingCount() + deps.chat.recentOutcomes.length;
       if (backlog < 2) {
+        if (keepLast(current)) return;
         deps.updateChat({ digest: null });
         return;
       }

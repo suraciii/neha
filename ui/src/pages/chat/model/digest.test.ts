@@ -53,6 +53,7 @@ function setup(options: {
   chat?: ChatState;
   accountId?: string | null;
   waitingCount?: () => number;
+  retryableCount?: () => number;
   activeConversation?: () => Conversation | null;
   connected?: boolean;
   reply?: (name: string, args?: unknown) => Promise<unknown> | unknown;
@@ -78,6 +79,7 @@ function setup(options: {
     },
     accountId: () => (options.accountId === undefined ? "u1" : options.accountId),
     waitingCount: options.waitingCount ?? (() => 0),
+    retryableCount: options.retryableCount ?? (() => 0),
     activeConversation: options.activeConversation ?? (() => null),
     refreshAttention,
   });
@@ -285,5 +287,82 @@ describe("acknowledging and language", () => {
       undefined,
       expect.anything(),
     );
+  });
+});
+
+describe("keeping the last actionable item", () => {
+  const openCard = {
+    fingerprint: "fp-open",
+    summary: "Open card.",
+    source: "fallback" as const,
+    waiting: 1,
+    unreadOutcomes: 0,
+    backlog: 1,
+    collapsed: false,
+    trigger: "away" as const,
+    computerUpdates: [],
+  };
+
+  it("keeps an open card for one waiting request without requesting a snapshot", async () => {
+    const chat = state({ digest: { ...openCard }, attentionLoaded: true });
+    const { runtime, command } = setup({ chat, waitingCount: () => 1 });
+    await runtime.refresh("refresh");
+    expect(command).not.toHaveBeenCalled();
+    expect(chat.digest?.fingerprint).toBe("fp-open");
+  });
+
+  it("keeps an open card for one retryable failure without requesting a snapshot", async () => {
+    const chat = state({ digest: { ...openCard }, attentionLoaded: true });
+    const { runtime, command } = setup({
+      chat,
+      retryableCount: () => 1,
+    });
+    await runtime.refresh("refresh");
+    expect(command).not.toHaveBeenCalled();
+    expect(chat.digest?.fingerprint).toBe("fp-open");
+  });
+
+  it("clears an open card when only one completed outcome remains", async () => {
+    const chat = state({
+      digest: { ...openCard, waiting: 0, unreadOutcomes: 1 },
+      recentOutcomes: [{ task: "t1", seq: "1" }] as ChatState["recentOutcomes"],
+      attentionLoaded: true,
+    });
+    const { runtime, command } = setup({ chat });
+    await runtime.refresh("refresh");
+    expect(command).not.toHaveBeenCalled();
+    expect(chat.digest).toBeNull();
+  });
+
+  it("keeps the open card when the Space answers a below-threshold snapshot", async () => {
+    const chat = state({
+      digest: { ...openCard },
+      recentOutcomes: [{ task: "t1", seq: "1" }] as ChatState["recentOutcomes"],
+      attentionLoaded: true,
+    });
+    const { runtime, command } = setup({
+      chat,
+      waitingCount: () => 1,
+      reply: (name) =>
+        name === "digest_snapshot"
+          ? snapshot({ backlog: 1, summary: "Below threshold.", fingerprint: "fp-low" })
+          : undefined,
+    });
+    await runtime.refresh("refresh");
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(chat.digest?.fingerprint).toBe("fp-open");
+    expect(chat.digest?.summary).toBe("Open card.");
+  });
+
+  it("does not open a card for a below-threshold initial snapshot", async () => {
+    const { runtime, chat, command } = setup({
+      reply: (name) =>
+        name === "digest_snapshot"
+          ? snapshot({ backlog: 1, summary: null, fingerprint: null })
+          : undefined,
+    });
+    await runtime.refresh("away");
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(chat.digest).toBeNull();
   });
 });

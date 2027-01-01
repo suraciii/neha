@@ -103,6 +103,7 @@ import {
 } from "@/pages/settings";
 import { type VaultHead, VaultPage } from "@/pages/vault";
 import {
+  type BoardTaskOutcome,
   type Bot,
   Commands,
   computerComputeSupported,
@@ -2207,6 +2208,36 @@ export default function App() {
       .catch(() => {});
   }
 
+  // Opens a Task result from the triage finish card or the digest card. The
+  // finish card owns its temporary history step; the digest card is in the
+  // chat stream, so it replaces nothing and keeps the current history entry.
+  function openAttentionOutcome(
+    outcome: BoardTaskOutcome,
+    options: { replaceHistory: boolean },
+  ): void {
+    if (chatState.groups.some((group) => group.id === outcome.board)) {
+      void openGroupThreadTarget(outcome.board, outcome.thread, {
+        replace: options.replaceHistory,
+      });
+      return;
+    }
+    const snapshot = boards.tasks().find((task) => task.task === outcome.task) ?? null;
+    openTaskCard(
+      {
+        container: outcome.board,
+        kind: "board",
+        task: outcome.task,
+        thread: outcome.thread,
+      },
+      {
+        origin: "sheet",
+        replaceHistory: options.replaceHistory,
+        initialTitle: outcome.title ?? undefined,
+      },
+      snapshot,
+    );
+  }
+
   const chatShellPorts = (account: ChatShellPorts["session"]["account"]): ChatShellPorts => {
     const surfaces = createChatSurfaces({
       shellBusy: () => shellState.busy,
@@ -2272,6 +2303,7 @@ export default function App() {
         onOpenComputers: openComputerPairing,
         onOpenComputerSettings: openComputerSettings,
         onOpenAttentionSheet: () => showTriageDeck(),
+        onOpenOutcome: (outcome) => openAttentionOutcome(outcome, { replaceHistory: false }),
         peopleEvents,
         onOpenAction: openActionTarget,
         onGroupSettings: (group) => setGroupSettings(group),
@@ -2669,31 +2701,7 @@ export default function App() {
                                 onOpenOutcome={(outcome) => {
                                   const replaces = boardInbox.recorded();
                                   boardInbox.dismiss();
-                                  if (
-                                    chatState.groups.some((group) => group.id === outcome.board)
-                                  ) {
-                                    void openGroupThreadTarget(outcome.board, outcome.thread, {
-                                      replace: replaces,
-                                    });
-                                    return;
-                                  }
-                                  const snapshot =
-                                    boards.tasks().find((task) => task.task === outcome.task) ??
-                                    null;
-                                  openTaskCard(
-                                    {
-                                      container: outcome.board,
-                                      kind: "board",
-                                      task: outcome.task,
-                                      thread: outcome.thread,
-                                    },
-                                    {
-                                      origin: "sheet",
-                                      replaceHistory: replaces,
-                                      initialTitle: outcome.title ?? undefined,
-                                    },
-                                    snapshot,
-                                  );
+                                  openAttentionOutcome(outcome, { replaceHistory: replaces });
                                 }}
                                 onChanged={() => refreshAttention()}
                                 onMarkSeen={() => void digestAck()}

@@ -185,6 +185,8 @@ export interface ChatShellPorts {
     // Opens the Space's on-demand waiting sheet from the Primary Bot's one
     // digest card.
     onOpenAttentionSheet: () => void;
+    // Opens one completed or failed Task result from the digest card.
+    onOpenOutcome?: (outcome: BoardTaskOutcome) => void;
     // Moves when the record reports an invitation or member change.
     peopleEvents: Accessor<number>;
     // Opens one action Card's navigation target.

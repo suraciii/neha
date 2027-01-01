@@ -1285,6 +1285,16 @@ export default function ChatView(props: ChatViewProps) {
     stream: () => conversationEl()?.querySelector<HTMLElement>(".chat__stream") ?? undefined,
     onDepth: (top, dock) => timeline.setChromeDepth(top, dock),
   });
+  // A digest card lands at the end of the stream. Follow it only when the
+  // reader is already at the foot; someone reading history keeps their place.
+  createEffect(
+    () => (ports.chrome.digest() ?? null) !== null,
+    (shown, previous) => {
+      if (shown && !previous && untrack(() => timeline.atFoot())) {
+        untrack(() => timeline.joinFoot());
+      }
+    },
+  );
   createEffect(
     () => {
       const request = ports.session.locate();
@@ -2197,18 +2207,20 @@ export default function ChatView(props: ChatViewProps) {
         view={timelineView}
         actions={timelineActions}
         inlineReturns={!ports.chrome.mobile()}
-      />
-      <Show when={ports.chrome.digest()}>
-        {(digest) => (
-          <DigestCard
-            digest={digest()}
-            onToggle={() => ports.chrome.onDigestToggle?.()}
-            onDismiss={() => ports.chrome.onDigestDismiss?.()}
-            onOpenSheet={() => ports.chrome.onDigestOpenSheet?.()}
-            onOpenPage={showPage}
-          />
+        trailing={() => (
+          <Show when={ports.chrome.digest()}>
+            {(digest) => (
+              <DigestCard
+                digest={digest()}
+                onToggle={() => ports.chrome.onDigestToggle?.()}
+                onDismiss={() => ports.chrome.onDigestDismiss?.()}
+                onOpenWaiting={() => ports.chrome.onDigestOpenWaiting?.()}
+                onOpenOutcome={(outcome) => ports.chrome.onDigestOpenOutcome?.(outcome)}
+              />
+            )}
+          </Show>
         )}
-      </Show>
+      />
     </>
   );
 

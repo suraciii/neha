@@ -10,6 +10,7 @@ import type {
   Approval,
   ApprovalAudienceView,
   AttentionEntry,
+  BoardTaskOutcome,
   BoardView,
   Bot,
   BotActiveRunsResult,
@@ -312,7 +313,8 @@ export interface ChatFlatProps {
   digest?: DigestCardView | null;
   onDigestToggle?: () => void;
   onDigestDismiss?: () => void;
-  onDigestOpenSheet?: () => void;
+  onDigestOpenWaiting?: () => void;
+  onDigestOpenOutcome?: (outcome: BoardTaskOutcome) => void;
   // Whether the reader has the Bot's screen open beside the Messages.
   screenOpen: boolean;
   onScreenToggle: () => void;
@@ -750,7 +752,8 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       digest: read("digest"),
       onDigestToggle: fn("onDigestToggle"),
       onDigestDismiss: fn("onDigestDismiss"),
-      onDigestOpenSheet: fn("onDigestOpenSheet"),
+      onDigestOpenWaiting: fn("onDigestOpenWaiting"),
+      onDigestOpenOutcome: fn("onDigestOpenOutcome"),
       screenOpen: read("screenOpen"),
       onScreenPhaseChange: fn("onScreenPhaseChange"),
       onScreenToggle: fn("onScreenToggle"),

@@ -39,7 +39,13 @@ import {
   persistDraft,
 } from "@/shared/lib/browser";
 import { approvalConversation } from "@/shared/lib/chat";
-import { attentionId, compareBotIds, isSoloOwnerContainer, orderBots } from "@/shared/lib/domain";
+import {
+  attentionId,
+  compareBotIds,
+  isSoloOwnerContainer,
+  orderBots,
+  projectAttentionGroups,
+} from "@/shared/lib/domain";
 import { providerWriteError } from "@/shared/lib/errors";
 import {
   type CustomProviderInput,
@@ -2389,12 +2395,27 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     },
   );
 
+  const digestRetryable = createMemo(() => {
+    const acc = account();
+    if (acc === null) return 0;
+    return projectAttentionGroups({
+      entries: attentionEntries(),
+      summons: chatState.attentionSummons,
+      taskRequests: chatState.attentionTaskRequests,
+      outcomes: chatState.recentOutcomes,
+      boards: deps.boards?.() ?? [],
+      groups: chatState.groups,
+      account: acc,
+    }).retryable.length;
+  });
+
   digestRuntime = createDigestRuntime({
     commands,
     chat: chatState,
     updateChat,
     accountId: () => account()?.id ?? null,
-    waitingCount: () => attentionEntries().length,
+    waitingCount: () => waitingRequests(),
+    retryableCount: () => digestRetryable(),
     activeConversation,
     refreshAttention: () => scheduler.queueAttentionRefresh(),
   });
@@ -2410,14 +2431,21 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (current === null || !chatState.attentionLoaded) return null;
       const entries = attentionEntries();
       const outcomes = chatState.recentOutcomes;
+      const waiting = waitingRequests();
+      const retryable = digestRetryable();
       return {
         current,
-        backlog: entries.length + outcomes.length,
+        backlog: waiting + outcomes.length,
         shown: current.waiting + current.unreadOutcomes,
+        keepLast: waiting > 0 || retryable > 0,
         signature:
           entries.map(attentionId).join(",") +
           "|" +
-          outcomes.map((outcome) => `${outcome.task}:${outcome.seq}`).join(","),
+          outcomes.map((outcome) => `${outcome.task}:${outcome.seq}`).join(",") +
+          "|" +
+          chatState.attentionSummons.map((summon) => `summon:${summon.summon}`).join(",") +
+          "|" +
+          chatState.attentionTaskRequests.map((request) => `task:${request.task}`).join(","),
       };
     },
     (value) => {
@@ -2429,6 +2457,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const first = digestSignature === "";
       digestSignature = value.signature;
       if (value.backlog < 2) {
+        if (value.current !== null && value.keepLast) {
+          return;
+        }
         updateChat({ digest: null });
         return;
       }
