@@ -15,7 +15,8 @@ export interface StepHistoryBackOptions {
  * Returns a handle that cancels the pending timer and listener cleanly so a
  * late timeout can never corrupt a newly opened overlay.
  */
-export function stepHistoryBackBounded(
+export function stepHistoryBounded(
+  delta: number,
   onFallback: () => void,
   options: StepHistoryBackOptions = {},
 ): BoundedHistoryBackHandle {
@@ -51,7 +52,15 @@ export function stepHistoryBackBounded(
     cleanup();
     onFallback();
   }, timeoutMs);
-  history.back();
+  if (delta === -1) history.back();
+  else history.go(delta);
 
   return { cancel };
+}
+
+export function stepHistoryBackBounded(
+  onFallback: () => void,
+  options: StepHistoryBackOptions = {},
+): BoundedHistoryBackHandle {
+  return stepHistoryBounded(-1, onFallback, options);
 }

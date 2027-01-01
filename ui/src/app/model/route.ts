@@ -1147,9 +1147,13 @@ export function createRoute(deps: RouteDeps) {
 
   // Closes the Settings dialog and gives focus back to the account menu that
   // opened it.
-  function closeSettings() {
+  function closeSettings(options: { force?: boolean } = {}) {
     noteNavigation();
     accountWanted = true;
+    if (options.force === true) {
+      finishCloseSettings();
+      return;
+    }
     // The system Back closes the dialog the same way its Close button does,
     // so the Close button asks the history for the step back rather than
     // taking one of its own: the two must land on the same screen. When the
@@ -1223,10 +1227,10 @@ export function createRoute(deps: RouteDeps) {
 
   // Closes the search surface, giving the focus back to the control that
   // opened it.
-  function closeSearch() {
+  function closeSearch(options: { force?: boolean } = {}) {
     noteNavigation();
     if (!searchOpen()) return;
-    if (isMobile() && onPhoneStep()) {
+    if (!options.force && isMobile() && onPhoneStep()) {
       backWithFallback(() => {
         setSearchOpen(false);
         const next: Screen = { ...screen(), search: false };
@@ -1235,6 +1239,10 @@ export function createRoute(deps: RouteDeps) {
       return;
     }
     setSearchOpen(false);
+    if (options.force === true && isMobile() && screenOf(history.state).search) {
+      const next: Screen = { ...screen(), search: false };
+      writeHistory(next, { replace: true });
+    }
   }
 
   // The result takes Search's history step so Back never reopens a blank search.

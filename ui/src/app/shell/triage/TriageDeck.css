@@ -1332,10 +1332,6 @@
     .triage__reply {
       padding-top: var(--sp-2);
     }
-
-    body:has(.app--triage-return) .dialog-layer {
-      padding-top: calc(var(--safe-top) + var(--h-composer) + 8px);
-    }
   }
 
   @media (max-width: 360px) {
@@ -1405,6 +1401,11 @@
 
 @layer pages {
   @media (max-width: 900px) {
+    body:has(.app--triage-return) .dialog-layer,
+    body:has(.app--triage-return) .dialog-layer.task-dialog-layer {
+      padding-top: calc(var(--safe-top) + var(--h-composer) + 8px);
+    }
+
     .triage-panel button.btn,
     .triage-panel a.btn,
     .triage-panel .approval__actions .btn {

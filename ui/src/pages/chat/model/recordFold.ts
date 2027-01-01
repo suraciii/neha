@@ -1429,7 +1429,6 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     // RunFinished carries no Chat, so the page looks up the Chat it remembered
     // for the Run. Only the followed Run may settle the Chat on screen.
     if (!run) return;
-    host.scheduler.queueAttentionRefresh?.();
     host.activity.forgetRunIntents(run);
     host.registry?.forgetExternalPageReads?.(run);
     // A Subagent's end retires its background line and nothing else. The
@@ -1472,6 +1471,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       host.activity.forgetPlan(run);
       return;
     }
+    host.scheduler.queueAttentionRefresh?.();
     const outcome = outcomeFrom(event.data);
     // Newer records carry the Usage sequence on the finished event. Older
     // records do not, and the finish event itself is the authoritative write.

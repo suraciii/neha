@@ -164,6 +164,7 @@ import {
   parseLandingQuery,
   returnToFromLocation,
   stepHistoryBackBounded,
+  stepHistoryBounded,
 } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
 import FaultBoundary from "@/shared/ui/FaultBoundary";
@@ -1011,10 +1012,44 @@ export default function App() {
     }
     boardInbox.show();
   }
+  function atSettingsAddress(): boolean {
+    const path = location.pathname.replace(/\/+$/, "");
+    return path === "/settings" || path.startsWith("/settings/");
+  }
   function closeTriageCoveringOverlays(): void {
     if (searchOpen()) closeSearch();
     if (settingsOpen()) closeSettings();
     if (fileOverlay() !== null) closeFileOverlay();
+  }
+  function forceCloseTriageCoveringOverlays(): void {
+    if (searchOpen()) closeSearch({ force: true });
+    if (settingsOpen()) closeSettings({ force: true });
+    if (fileOverlay() !== null) resetFileOverlay();
+  }
+  function triageOverlayHistorySteps(): number {
+    const state = history.state as {
+      nehaSettingsSubpage?: { depth?: unknown };
+    } | null;
+    const depth = state?.nehaSettingsSubpage?.depth;
+    const subpages = depth === 1 || depth === 2 ? depth : 0;
+    let steps = 0;
+    if (settingsOpen()) steps += 1 + subpages;
+    if (searchOpen()) steps += 1;
+    if (fileOverlay() !== null) steps += 1;
+    return Math.max(1, steps);
+  }
+  function finishTriageResumeFromOverlay(): void {
+    forceCloseTriageCoveringOverlays();
+    if (taskCard.state() !== null) taskCard.close();
+    setTriageSuspended(false);
+    if (isMobile() && !boardInbox.recorded()) boardInbox.show();
+  }
+  function backThroughTriageOverlay(): void {
+    pendingTriageResume?.cancel();
+    pendingTriageResume = stepHistoryBounded(-triageOverlayHistorySteps(), () => {
+      pendingTriageResume = null;
+      finishTriageResumeFromOverlay();
+    });
   }
   // The return bar brings the deck back. On a phone the full-conversation
   // step sits above the deck's own history step, so stepping back restores
@@ -1027,6 +1062,16 @@ export default function App() {
     const onTaskCardStep =
       (history.state as { nehaTaskCard?: unknown } | null)?.nehaTaskCard === true;
     const coveringOverlay = settingsOpen() || searchOpen() || fileOverlay() !== null;
+    // On a phone (and a desktop /settings/... link) Settings, Search, and File
+    // preview own a history step. Step back through it and let popstate close
+    // the overlay before onTriagePopState restores the deck; closing them
+    // synchronously would start an async history.back() under a fresh deck
+    // step and land back on the overlay. Only a missing popstate falls back to
+    // forcing the overlays closed here.
+    if (coveringOverlay && (isMobile() || atSettingsAddress())) {
+      backThroughTriageOverlay();
+      return;
+    }
     if (
       isMobile() &&
       triageSuspendMode() === "conversation" &&
@@ -1054,17 +1099,23 @@ export default function App() {
         nehaOverlay?: unknown;
         nehaBoardInbox?: unknown;
       } | null;
+      const onDeckStep = boardInbox.recorded() || state?.nehaBoardInbox === true;
       // A Task card or a child overlay inside the suspended conversation
       // consumed this Back; wait for the deck's own step before resuming.
-      if (state?.nehaTaskCard === true || state?.nehaOverlay != null) return;
-      if (!boardInbox.recorded() && state?.nehaBoardInbox !== true) return;
+      if (state?.nehaTaskCard === true) return;
+      if (!onDeckStep) {
+        if (state?.nehaOverlay != null) return;
+        // A deeper covering-overlay step (for example a Settings subpage)
+        // still sits above the deck: keep unwinding until the deck's step.
+        if (settingsOpen() || searchOpen() || fileOverlay() !== null) {
+          backThroughTriageOverlay();
+        }
+        return;
+      }
     }
     pendingTriageResume?.cancel();
     pendingTriageResume = null;
-    closeTriageCoveringOverlays();
-    if (taskCard.state() !== null) taskCard.close();
-    setTriageSuspended(false);
-    if (isMobile() && !boardInbox.recorded()) boardInbox.show();
+    finishTriageResumeFromOverlay();
   }
   function openTriageFullConversation(target: TriageConversationTarget): void {
     setTriageSuspendMode("conversation");

@@ -429,10 +429,52 @@ describe("App triage coordination", () => {
     expect(returnBar(view)).toBeNull();
     expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
     expect(view.baseElement.querySelector('[data-computer="p1"]')).toBeNull();
-    expect(deckDialog().hasAttribute("inert")).toBe(false);
+    expect(view.container.inert).toBe(true);
+    expect(deckDialog().closest("[inert]")).toBeNull();
     flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: "Close" })));
     await waitFor(() => expect(queryDeckDialog()).toBeNull());
     expect(view.container.inert).toBe(false);
+  });
+
+  it("resumes the phone deck from the return bar after opening a Computer setting", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.waitingRequestsOverride = 0;
+    space.computerUpdateNotices = [
+      {
+        computer_id: space.computer.id,
+        name: "Workstation",
+        status: "update_required",
+        target_version: "2099.12.99",
+        target_build_id: "build-secret-1",
+        missing_capabilities: ["computer_mcp"],
+        update_capability: { kind: "manual_only", reason: "legacy_daemon" },
+      },
+    ];
+    const view = renderApp();
+    view.container.id = "root";
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    const open = document.querySelector<HTMLButtonElement>('[data-open-computer="p1"]');
+    if (!open) throw new Error("no Open computer action");
+    flush(() => fireEvent.click(open));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-computer="p1"]')).toBeTruthy(),
+    );
+    await waitFor(() => expect(returnBar(view)).toBeTruthy());
+    flush(() => fireEvent.click(within(returnBar(view)!).getByRole("button")));
+    await waitFor(() => expect(queryDeckDialog()).toBeTruthy());
+    expect(document.querySelector("[data-triage-finish]")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+    expect(view.baseElement.querySelector('[data-computer="p1"]')).toBeNull();
+    expect(returnBar(view)).toBeNull();
+    expect(view.container.inert).toBe(true);
+    expect(deckDialog().closest("[inert]")).toBeNull();
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(queryDeckDialog()).toBeNull());
+    await waitFor(() => expect(view.container.inert).toBe(false));
   });
 
   it("previews a completed Page over the finish card without losing the deck state", async () => {

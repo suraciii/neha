@@ -495,10 +495,14 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         }, FLASH_MS);
       }
       if (result.currentRemoved && previousCurrent !== null) {
+        let showedFailureNotice = false;
         const failedError = untrack(error);
         if (failedError?.key === previousCurrent) {
           if (result.order.length === 0) setFinishError(failedError.message);
-          else flashNotice(failedError.message);
+          else {
+            flashNotice(failedError.message);
+            showedFailureNotice = true;
+          }
           setError(null);
         }
         const snapshot = untrack(itemSnapshots).get(previousCurrent) ?? map.get(previousCurrent);
@@ -520,7 +524,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
             }
           }
         }
-        if (!suspendedCurrent || expired) {
+        if ((!suspendedCurrent || expired) && !showedFailureNotice) {
           setRemovedNotice({
             key: expired ? "triage.status.expired" : "triage.status.elsewhere",
           });

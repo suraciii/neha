@@ -776,17 +776,14 @@ export default function CredentialCard(props: CredentialCardProps) {
       return;
     setDeclining(true);
     setDeclineError(null);
+    const requestId = props.request.request;
     let outcome: unknown;
     try {
       outcome = await props.onDecline(props.request);
     } catch (reason) {
       outcome = messageFor(reason);
     }
-    if (disposed) return;
-    if (!waiting()) {
-      setDeclining(false);
-      return;
-    }
+    if (disposed || props.readOnly || props.request.request !== requestId || !waiting()) return;
     setDeclineError(typeof outcome === "string" && outcome !== "" ? outcome : null);
     setDeclining(false);
   }

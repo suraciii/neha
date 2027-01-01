@@ -624,7 +624,7 @@ export default function ConversationSlice(props: ConversationSliceProps) {
       if (messageFiles(message).length > 0) return true;
       if (isActiveQuestionMessage(message)) return false;
       if (message.text.trim() !== "") return true;
-      return message.card !== null && message.card !== undefined;
+      return messageCard(message) !== null;
     });
   };
 
