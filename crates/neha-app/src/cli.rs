@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::client;
 use crate::client::Credential;
-use neha_computer_daemon::daemon::diag;
+use neha_computer_daemon::daemon::diag as daemon_diag;
 
 mod account;
 mod approvals;
@@ -30,6 +30,7 @@ mod connect;
 mod db;
 mod deployment;
 mod deployment_doctor;
+mod diag;
 mod downloads;
 mod feature;
 mod guide;
@@ -170,6 +171,11 @@ enum Top {
         /// Print JSON instead of a Markdown report.
         #[arg(long)]
         json: bool,
+    },
+    /// Diagnose a Run or Chat offline from its recorded trace and context.
+    Diag {
+        #[command(subcommand)]
+        command: diag::DiagCommand,
     },
     /// Show a QR code that connects a phone to this Space's `/connect` page.
     ConnectQr(#[command(flatten)] connect::ConnectQr),
@@ -530,7 +536,7 @@ async fn run_command_inner(cli: Cli, bot_shell: bool) -> Result<()> {
     if !bot_shell {
         client::set_target(cli.target);
     }
-    diag::init(mode_of(&cli.command))?;
+    daemon_diag::init(mode_of(&cli.command))?;
     if !bot_shell
         && !matches!(
             &cli.command,
@@ -574,6 +580,7 @@ async fn run_command_inner(cli: Cli, bot_shell: bool) -> Result<()> {
         Top::Space { command } => spaces::run(command).await,
         Top::Whoami => account::whoami().await,
         Top::Diagnostics { json } => diagnostics(json).await,
+        Top::Diag { command } => diag::run(command).await,
         Top::ConnectQr(command) => connect::run(command).await,
         Top::Bridge(command) => bridge::run(command).await,
         Top::Device { command } => account::device_command(command).await,
@@ -630,23 +637,23 @@ async fn run_command_inner(cli: Cli, bot_shell: bool) -> Result<()> {
         Top::Plugin { command } => plugin::run(command).await,
         Top::Update(command) => update::run(command).await,
     };
-    diag::shutdown();
+    daemon_diag::shutdown();
     result.map_err(client::selected_space_failure)
 }
 
 /// The service and default level a command runs under.
-fn mode_of(command: &Top) -> diag::Mode {
+fn mode_of(command: &Top) -> daemon_diag::Mode {
     match command {
         Top::Serve(command) => match command.role {
-            space::Role::Gateway => diag::Mode::Gateway,
-            space::Role::All | space::Role::Space => diag::Mode::Serve,
-            space::Role::Host => diag::Mode::Host,
+            space::Role::Gateway => daemon_diag::Mode::Gateway,
+            space::Role::All | space::Role::Space => daemon_diag::Mode::Serve,
+            space::Role::Host => daemon_diag::Mode::Host,
         },
         Top::Computer {
             command: computer::ComputerCommand::Run { .. } | computer::ComputerCommand::Worker,
-        } => diag::Mode::Computer,
-        Top::Supervisor(_) => diag::Mode::Supervisor,
-        _ => diag::Mode::Cli,
+        } => daemon_diag::Mode::Computer,
+        Top::Supervisor(_) => daemon_diag::Mode::Supervisor,
+        _ => daemon_diag::Mode::Cli,
     }
 }
 
