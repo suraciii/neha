@@ -127,7 +127,10 @@ pub use prompt::{
 pub use prompt::{
     HostedComputerAvailability, PromptCapabilities, WebSearchUnavailable, prompt_capabilities,
 };
-pub use prompt::{PriorRunToolTrace, insert_prior_tool_traces, load_prior_tool_traces};
+pub use prompt::{
+    PRIOR_UNKNOWN_ACTION_NOTE, PriorRunToolTrace, insert_prior_tool_traces,
+    load_post_run_tool_traces, load_prior_tool_traces, prior_trace_anchor_seq,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use prompt::{
     build_history, compaction_span, compaction_span_from_snapshot, history_messages,
