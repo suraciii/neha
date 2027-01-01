@@ -33,7 +33,8 @@ use neha_bot::run::conversation::{
 use neha_bot::run::redaction::Scrubbed;
 use neha_record::state::StateAccess as _;
 use neha_record_sql::store::background::{
-    BackgroundProcessRow, BackgroundProcessStatus as StoredBackgroundProcessStatus,
+    BackgroundProcessListQuery, BackgroundProcessRow,
+    BackgroundProcessStatus as StoredBackgroundProcessStatus,
 };
 
 /// The answer for an ended process whose Computer no longer holds its session.
@@ -83,6 +84,16 @@ pub(crate) async fn background_process_list(
             "a Thread filter also names its Group",
         ));
     }
+    if filter.before_started_at.is_some() != filter.before_session.is_some() {
+        return Err(ApiError::invalid_argument(
+            "before_started_at and before_session travel together",
+        ));
+    }
+    if filter.session.is_some() && filter.before_started_at.is_some() {
+        return Err(ApiError::invalid_argument(
+            "a session lookup and a history cursor are mutually exclusive",
+        ));
+    }
     // The window query applies the caller's visibility predicate, so it needs
     // the Computers the caller owns before it runs. A Chat- or Thread-scoped
     // list shows only the caller's own rows, so it names no resource Computer.
@@ -108,20 +119,27 @@ pub(crate) async fn background_process_list(
                 .collect()
         }
     };
-    let summaries = context
+    let window = context
         .core
         .store
         .processes()
-        .background_processes_list_window(
-            filter.chat,
-            filter.thread,
-            filter.computer,
-            account,
+        .background_processes_list_window(BackgroundProcessListQuery {
+            chat: filter.chat,
+            thread: filter.thread,
+            computer: filter.computer,
+            acting_user: account,
             resource_computers,
-            BACKGROUND_PROCESS_LIST_ENDED_LIMIT,
-        )
+            session: filter.session.clone(),
+            before: filter
+                .before_started_at
+                .zip(filter.before_session.clone())
+                .map(|(started_at, session)| (started_at.as_microseconds() / 1_000, session)),
+            ended_limit: BACKGROUND_PROCESS_LIST_ENDED_LIMIT,
+        })
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?;
+    let has_more_ended = window.has_more_ended;
+    let summaries = window.summaries;
     let state = context
         .core
         .state
@@ -162,6 +180,7 @@ pub(crate) async fn background_process_list(
     });
     let result = BackgroundProcessListResult {
         sessions: selected.into_iter().map(|(_, item)| item).collect(),
+        has_more_ended,
         computer_background_limit: filter.computer.and_then(|computer| {
             context
                 .computers

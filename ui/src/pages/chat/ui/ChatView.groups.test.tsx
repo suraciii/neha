@@ -2433,12 +2433,71 @@ describe("Group Board reading surface", () => {
       expect(command).toHaveBeenCalledWith("group_threads_list", {
         group: "g1",
         archived: "only",
+        limit: 30,
       }),
     );
     await waitFor(() =>
       expect(command).toHaveBeenCalledWith("task_list", {
         group: "g1",
         archived: "only",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.container.textContent).toContain(
+        "Archived · Sending a new message restores it to the list",
+      ),
+    );
+  });
+
+  it("reads a deep-linked archived Thread by id when it is past the archived first page", async () => {
+    const group = testGroup();
+    const archivedPage = Array.from({ length: 30 }, (_, index) => {
+      const summary = directoryThread(`a${index + 1}`, `${index + 1}`, `Archived ${index + 1}`);
+      return {
+        ...summary,
+        thread: { ...summary.thread, archived_at: "2026-01-02T00:00:00.000Z" },
+      };
+    });
+    const targetSummary = directoryThread("t-old", "1", "Old archived work");
+    const target = {
+      ...targetSummary,
+      thread: { ...targetSummary.thread, archived_at: "2026-01-02T00:00:00.000Z" },
+    };
+    const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "group_threads_list") {
+        if (Array.isArray(args?.threads)) {
+          return args.archived === "only" && (args.threads as string[]).includes("t-old")
+            ? [target]
+            : [];
+        }
+        if (args?.archived === "only") return archivedPage;
+        return [];
+      }
+      if (name === "task_list") return [];
+      if (name === "conversation_read") return { messages: [], has_more: false };
+      if (name === "background_process_list") return { sessions: [] };
+      if (name === "quota_status") return null;
+      if (name === "group_show") return group;
+      return {};
+    });
+    const [threadRequest, setThreadRequest] = createSignal<{
+      group: string;
+      thread: string;
+      request: number;
+    } | null>({ group: "g1", thread: "t-old", request: 1 });
+    const screen = view({
+      conversationId: "g1",
+      group,
+      messages: [],
+      commands: { command } as unknown as Commands,
+      threadRequest,
+      onClearThreadRequest: () => setThreadRequest(null),
+    });
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("group_threads_list", {
+        group: "g1",
+        archived: "only",
+        threads: ["t-old"],
       }),
     );
     await waitFor(() =>
@@ -2538,6 +2597,7 @@ describe("Group Board reading surface", () => {
     expect(command).toHaveBeenCalledWith("group_threads_list", {
       group: "g1",
       archived: "only",
+      limit: 30,
     });
   });
 
@@ -2687,6 +2747,21 @@ describe("Group Board reading surface", () => {
       expect(screen.container.querySelector('[data-thread-id="p1"]')).toBeTruthy(),
     );
     expect(screen.container.querySelector('[data-thread-id="p2"]')).toBeTruthy();
+
+    // Choosing All again leaves the mine-only Threads behind: they complete
+    // that filter without becoming extra directory pages.
+    const again = await waitFor(() =>
+      screen.getByRole<HTMLButtonElement>("button", { name: "Filter" }),
+    );
+    flush(() => fireEvent.click(again));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    const all = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+      (button) => button.textContent?.includes(t("group.directory.all")),
+    );
+    if (!all) throw new Error("no All filter option");
+    flush(() => fireEvent.click(all));
+    await waitFor(() => expect(screen.container.querySelector('[data-thread-id="p1"]')).toBeNull());
+    expect(screen.container.querySelector('[data-thread-id="p2"]')).toBeNull();
   });
 });
 

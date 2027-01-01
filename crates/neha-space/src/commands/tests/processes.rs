@@ -4543,6 +4543,103 @@ async fn process_list_bounds_ended_rows_to_the_visible_window() {
             .map(|item| item.session_id.as_str())
             .collect::<Vec<_>>()
     );
+
+    // A named session is read even when it is older than the ended window, so
+    // a Run detail or a CLI lookup still finds its process.
+    let session_lookup: BackgroundProcessListResult = serde_json::from_value(
+        execute(
+            &context,
+            &owner,
+            &session(),
+            Id::new(),
+            CommandCall::BackgroundProcessList(BackgroundProcessList {
+                chat: Some(fixture.chat_owner),
+                session: Some("ended-0".to_owned()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    assert_eq!(
+        session_lookup
+            .sessions
+            .iter()
+            .map(|item| item.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ended-0"],
+        "a named session is read regardless of the ended window"
+    );
+
+    // The history cursor walks older ended rows, newest first, beside the
+    // running rows.
+    let oldest = owner_chat
+        .sessions
+        .iter()
+        .rfind(|item| item.status == neha::surface::BackgroundProcessStatus::Exited)
+        .expect("the window holds ended rows");
+    let older: BackgroundProcessListResult = serde_json::from_value(
+        execute(
+            &context,
+            &owner,
+            &session(),
+            Id::new(),
+            CommandCall::BackgroundProcessList(BackgroundProcessList {
+                chat: Some(fixture.chat_owner),
+                before_started_at: oldest.started_at,
+                before_session: Some(oldest.session_id.clone()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .result,
+    )
+    .unwrap();
+    assert_eq!(
+        older
+            .sessions
+            .iter()
+            .map(|item| item.session_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a-1", "ended-3", "ended-2", "ended-1", "ended-0"],
+        "the history cursor returns the older ended rows"
+    );
+
+    let unpaired = execute(
+        &context,
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::BackgroundProcessList(BackgroundProcessList {
+            chat: Some(fixture.chat_owner),
+            before_started_at: oldest.started_at,
+            ..Default::default()
+        }),
+    )
+    .await
+    .err()
+    .expect("a history cursor without its tie-break is refused");
+    assert_eq!(unpaired.code(), neha::error::ErrorCode::InvalidArgument);
+    let mixed = execute(
+        &context,
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::BackgroundProcessList(BackgroundProcessList {
+            chat: Some(fixture.chat_owner),
+            session: Some("ended-0".to_owned()),
+            before_started_at: oldest.started_at,
+            before_session: Some(oldest.session_id.clone()),
+            ..Default::default()
+        }),
+    )
+    .await
+    .err()
+    .expect("a session lookup and a history cursor are refused together");
+    assert_eq!(mixed.code(), neha::error::ErrorCode::InvalidArgument);
 }
 
 /// `capture_conversation` retries transient channel errors and reconnect

@@ -1434,6 +1434,22 @@ describe("Group Thread directory", () => {
     expect(view.queryByRole("button", { name: "Load earlier threads" })).toBeNull();
   });
 
+  it("pages the archived Threads from their own filter", async () => {
+    const onLoadArchivedMore = vi.fn();
+    const view = directory({
+      archivedThreads: [summary("a1", "Archived one", "u1", "idle")],
+      archivedLoaded: true,
+      archivedHasMore: true,
+      onLoadArchivedMore,
+    });
+    await chooseFilter(view, "Archived");
+    const more = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: "Load earlier threads" }),
+    );
+    flush(() => fireEvent.click(more));
+    expect(onLoadArchivedMore).toHaveBeenCalledTimes(1);
+  });
+
   it("hides Load earlier threads without an older page and disables it while loading", () => {
     const withoutMore = directory({ hasMore: false, onLoadMore: vi.fn() });
     expect(withoutMore.queryByRole("button", { name: "Load earlier threads" })).toBeNull();

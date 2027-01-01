@@ -190,24 +190,19 @@ pub trait ProcessStore: Send + Sync {
 
     /// Returns the bounded list window one `background_process_list` call
     /// sends: every running process plus the newest `ended_limit` ended
-    /// processes that match the optional Chat, Thread, and Computer filter and
-    /// the caller's visibility predicate.
+    /// processes that match the query's filters and the caller's visibility
+    /// predicate.
     ///
     /// The visibility predicate is the acting User's own rows plus the rows on
     /// `resource_computers` (the Computers the caller owns, whose other Users'
     /// rows the caller reads as resource lines). A Chat- or Thread-scoped list
     /// passes an empty `resource_computers` because it shows only the caller's
     /// own rows; another member's newer ended rows then never crowd out the
-    /// caller's window.
+    /// caller's window. A `before` cursor pages older ended rows.
     fn background_processes_list_window(
         &self,
-        chat: Option<Id>,
-        thread: Option<Id>,
-        computer: Option<Id>,
-        acting_user: Id,
-        resource_computers: Vec<Id>,
-        ended_limit: usize,
-    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessSummary>, StoreError>>;
+        query: background::BackgroundProcessListQuery,
+    ) -> BoxFuture<'_, Result<background::BackgroundProcessListWindow, StoreError>>;
 
     /// Returns the recent recorded turns of one coding-agent session inside
     /// one permission domain, oldest first.

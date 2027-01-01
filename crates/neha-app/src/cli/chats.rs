@@ -235,6 +235,8 @@ async fn thread_container(credential: &Credential, explicit: Option<Id>, thread:
         client::command_typed(credential, CommandCall::ConversationList).await?;
     for view in conversations.iter().filter(|view| view.is_threaded()) {
         let group = view.id();
+        // Read the named Thread by id: a long-lived Group's directory is
+        // paged, so a scan of its newest page would miss an older Thread.
         let threads: Vec<ThreadSummary> = client::command_typed(
             credential,
             CommandCall::GroupThreadsList {
@@ -243,7 +245,7 @@ async fn thread_container(credential: &Credential, explicit: Option<Id>, thread:
                 limit: None,
                 before_seq: None,
                 before_thread: None,
-                threads: None,
+                threads: Some(vec![thread]),
             },
         )
         .await?;
@@ -347,6 +349,7 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
             limit,
             before_seq,
             before_thread,
+            json,
             ..
         } => {
             let group = group
@@ -386,7 +389,10 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
             for entry in threads {
                 println!("{}", group_thread_row(&entry));
             }
-            if page_full && let Some((seq, thread)) = last {
+            if page_full
+                && !json
+                && let Some((seq, thread)) = last
+            {
                 println!(
                     "more Threads available; pass --before-seq {seq} --before-thread {thread}"
                 );
@@ -1839,6 +1845,14 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
                     escape_text(&thread.thread.preview)
                 );
             }
+            if result.len() >= neha::surface::MAX_GROUP_THREAD_LIST_LIMIT
+                && let Some(last) = result.last()
+            {
+                println!(
+                    "[more Threads available; pass --before-seq {} --before-thread {} to `neha thread list`]",
+                    last.thread.last_activity_seq, last.thread.id
+                );
+            }
         }
         GroupCommand::Read {
             group,
@@ -1866,27 +1880,37 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
                     println!("{row}");
                 }
             } else {
+                let shown = limit.unwrap_or(20);
+                if shown == 0 {
+                    bail!("--limit must be greater than zero");
+                }
+                let effective = shown.min(neha::surface::MAX_GROUP_THREAD_LIST_LIMIT);
                 let threads: Vec<ThreadSummary> = client::command_typed(
                     &credential,
                     CommandCall::GroupThreadsList {
                         group,
                         archived: None,
-                        limit: None,
+                        limit: Some(effective),
                         before_seq: None,
                         before_thread: None,
                         threads: None,
                     },
                 )
                 .await?;
-                let shown = limit.unwrap_or(20);
                 for thread in threads.iter().take(shown) {
                     println!("{}", group_thread_row(thread));
                 }
-                if threads.len() > shown {
-                    println!(
-                        "[{} more Threads; raise --limit to read more]",
-                        threads.len() - shown
-                    );
+                if threads.len() >= effective
+                    && let Some(last) = threads.last()
+                {
+                    if effective < neha::surface::MAX_GROUP_THREAD_LIST_LIMIT {
+                        println!("[more Threads; raise --limit to read more]");
+                    } else {
+                        println!(
+                            "[more Threads available; pass --before-seq {} --before-thread {} to `neha thread list`]",
+                            last.thread.last_activity_seq, last.thread.id
+                        );
+                    }
                 }
             }
         }

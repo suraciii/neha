@@ -179,6 +179,11 @@ pub struct ComputerSshUpdate {
 }
 
 /// The parameters of `background_process_list`.
+///
+/// The answer carries every running process the caller may see plus only the
+/// newest few ended ones; a history consumer pages older ended rows with the
+/// `before_started_at` and `before_session` cursor, and a single-session
+/// lookup names `session`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export_to = "surface.ts")]
@@ -195,6 +200,20 @@ pub struct BackgroundProcessList {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub computer: Option<Id>,
+    /// Only the process with this session id, when named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub session: Option<String>,
+    /// Keyset cursor for older ended processes: return ended processes started
+    /// strictly before this instant. `before_started_at` and `before_session`
+    /// travel together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub before_started_at: Option<Timestamp>,
+    /// The session id that breaks a tie at `before_started_at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub before_session: Option<String>,
 }
 
 /// The parameters of `background_process_inspect`.
@@ -435,8 +454,14 @@ pub struct BackgroundProcessItem {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 pub struct BackgroundProcessListResult {
-    /// The processes the caller may see.
+    /// The processes the caller may see: every running one plus the newest
+    /// ended ones inside the requested window.
     pub sessions: Vec<BackgroundProcessItem>,
+    /// Whether older ended processes exist beyond this window; a history
+    /// consumer pages them with the `before_started_at`/`before_session`
+    /// cursor.
+    #[serde(default)]
+    pub has_more_ended: bool,
     /// The Computer's current background-process limit, when the list was
     /// filtered to one Computer and its limit is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -156,6 +156,26 @@ pub(super) fn stopping_close(restart: bool) -> Message {
     }
 }
 
+/// How the writer handles a frame that outgrew [`MAX_FRAME_BYTES`].
+#[derive(Debug, PartialEq, Eq)]
+enum OversizedFrame {
+    /// A command answer: fail that command and keep the socket serving.
+    RefuseCommand(neha::id::Id),
+    /// Any other frame: report the protocol error and close the connection.
+    Close,
+}
+
+/// Decides what an oversized frame does from the command id a `Confirmed`
+/// answer carries. Only a command answer can be refused on its own; a
+/// broadcast or protocol frame that big is a fault the peer must reconnect
+/// from.
+fn oversized_frame_action(confirmed_id: Option<neha::id::Id>) -> OversizedFrame {
+    match confirmed_id {
+        Some(id) => OversizedFrame::RefuseCommand(id),
+        None => OversizedFrame::Close,
+    }
+}
+
 async fn handle_socket(
     mut socket: WebSocket,
     server: Arc<SpaceServer>,
@@ -384,47 +404,46 @@ async fn handle_socket(
                 }
             };
             if text.len() > MAX_FRAME_BYTES {
-                // A command answer that outgrows the frame budget fails that
-                // one command instead of taking the whole connection down:
-                // the client keeps its other reads and its subscription, and
-                // retries the failed read with a smaller page. A non-command
-                // frame that big is a protocol fault, so the connection still
-                // closes.
-                if let Some(id) = confirmed_id {
-                    tracing::warn!(
-                        target: "neha::ws",
-                        event = "ws.frame.oversized",
-                        command_id = %id,
-                        bytes = text.len(),
-                        "a command answer exceeded the frame limit and was refused"
-                    );
-                    let notice = ServerFrame::Error {
-                        id: Some(id),
-                        code: ErrorCode::Unavailable,
-                        message: "the answer is too large to send; read a smaller page".to_owned(),
-                    };
-                    if let Ok(text) = serde_json::to_string(&notice)
-                        && sink.send(Message::Text(text.into())).await.is_err()
-                    {
+                match oversized_frame_action(confirmed_id) {
+                    OversizedFrame::RefuseCommand(id) => {
+                        tracing::warn!(
+                            target: "neha::ws",
+                            event = "ws.frame.oversized",
+                            command_id = %id,
+                            bytes = text.len(),
+                            "a command answer exceeded the frame limit and was refused"
+                        );
+                        let notice = ServerFrame::Error {
+                            id: Some(id),
+                            code: ErrorCode::Unavailable,
+                            message: "the answer is too large to send; read a smaller page"
+                                .to_owned(),
+                        };
+                        if let Ok(text) = serde_json::to_string(&notice)
+                            && sink.send(Message::Text(text.into())).await.is_err()
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                    OversizedFrame::Close => {
+                        tracing::warn!(
+                            target: "neha::ws",
+                            event = "ws.frame.oversized",
+                            bytes = text.len(),
+                            "a frame exceeded the 1 MiB limit; closing the connection"
+                        );
+                        let notice = ServerFrame::ProtocolError {
+                            message: "a frame exceeded the 1 MiB limit".to_owned(),
+                            code: None,
+                            release: None,
+                        };
+                        if let Ok(text) = serde_json::to_string(&notice) {
+                            let _ = sink.send(Message::Text(text.into())).await;
+                        }
                         break;
                     }
-                    continue;
                 }
-                tracing::warn!(
-                    target: "neha::ws",
-                    event = "ws.frame.oversized",
-                    bytes = text.len(),
-                    "a frame exceeded the 1 MiB limit; closing the connection"
-                );
-                let notice = ServerFrame::ProtocolError {
-                    message: "a frame exceeded the 1 MiB limit".to_owned(),
-                    code: None,
-                    release: None,
-                };
-                if let Ok(text) = serde_json::to_string(&notice) {
-                    let _ = sink.send(Message::Text(text.into())).await;
-                }
-                break;
             }
             if sink
                 .send(Message::Text(text.as_ref().into()))
@@ -1355,9 +1374,9 @@ fn window_preview_change_is_readable(
 #[cfg(test)]
 mod tests {
     use super::{
-        AUTOMATION_WORKDAYS_CAPABILITY, ErrorCode, PROTOCOL_VERSION, SERVICE_RESTART, ServerFrame,
-        WINDOW_PREVIEWS_CAPABILITY, background_change_is_readable, negotiate_hello, stopping_close,
-        window_preview_change_is_readable,
+        AUTOMATION_WORKDAYS_CAPABILITY, ErrorCode, OversizedFrame, PROTOCOL_VERSION,
+        SERVICE_RESTART, ServerFrame, WINDOW_PREVIEWS_CAPABILITY, background_change_is_readable,
+        negotiate_hello, oversized_frame_action, stopping_close, window_preview_change_is_readable,
     };
     use axum::extract::ws::Message;
     use neha::record::{Author, EventDraft, EventKind};
@@ -1552,6 +1571,16 @@ mod tests {
         assert_eq!(SERVICE_RESTART, 1012);
         // Every other stop keeps the historical empty close.
         assert!(matches!(stopping_close(false), Message::Close(None)));
+    }
+
+    #[test]
+    fn an_oversized_command_answer_is_refused_while_any_other_frame_closes() {
+        let id = neha::id::Id::new();
+        assert_eq!(
+            oversized_frame_action(Some(id)),
+            OversizedFrame::RefuseCommand(id)
+        );
+        assert_eq!(oversized_frame_action(None), OversizedFrame::Close);
     }
 
     #[test]

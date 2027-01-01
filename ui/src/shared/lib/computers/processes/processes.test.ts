@@ -717,6 +717,64 @@ function setupProcessList(
 }
 
 describe("process list state", () => {
+  it("pages older ended rows with the cursor and reports whether more exist", async () => {
+    const h = setupProcessList((name, args) => {
+      if (name !== "background_process_list") return {};
+      if (args?.before_started_at !== undefined) {
+        return {
+          sessions: [
+            item({ session_id: "running", status: "running" }),
+            item({
+              session_id: "ended-3",
+              status: "exited",
+              started_at: "2026-01-01T00:00:03.000Z",
+            }),
+          ],
+          has_more_ended: false,
+        };
+      }
+      return {
+        sessions: [
+          item({ session_id: "running", status: "running" }),
+          item({
+            session_id: "ended-2",
+            status: "exited",
+            started_at: "2026-01-01T00:00:02.000Z",
+          }),
+          item({
+            session_id: "ended-1",
+            status: "exited",
+            started_at: "2026-01-01T00:00:01.000Z",
+          }),
+        ],
+        has_more_ended: true,
+      };
+    });
+    await settle();
+    expect(h.list.hasEarlier()).toBe(true);
+    expect(h.list.items().map((row) => row.session_id)).toEqual(["running", "ended-2", "ended-1"]);
+
+    flush(() => h.list.loadEarlier());
+    await settle();
+    expect(h.calls.at(-1)).toEqual({
+      name: "background_process_list",
+      args: {
+        chat: "c1",
+        before_started_at: "2026-01-01T00:00:01.000Z",
+        before_session: "ended-1",
+      },
+    });
+    expect(h.list.items().map((row) => row.session_id)).toEqual([
+      "running",
+      "ended-2",
+      "ended-1",
+      "ended-3",
+    ]);
+    expect(h.list.hasEarlier()).toBe(false);
+    expect(h.list.loadingEarlier()).toBe(false);
+    h.dispose();
+  });
+
   it("carries the computer background limit and clears it when the scope changes", async () => {
     let call = 0;
     const h = setupProcessList(

@@ -2162,6 +2162,17 @@ pub(crate) async fn group_threads_list(
             "name either threads or a page, not both",
         ));
     }
+    {
+        // Refuse an unreadable Group before reading its directory.
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !state.is_threaded_container(group) || !state.reads_container(group, account.id) {
+            return Err(ApiError::not_found("no such Group"));
+        }
+    }
     let threads = match threads {
         Some(ids) => {
             if ids.is_empty() {
