@@ -4057,7 +4057,7 @@ media_type?: string,
  */
 bot_picture?: BotPicture,
 /**
- * Whether the holding Group or Board is archived.
+ * Whether the entity or its holding Group or Board is archived.
  */
 archived?: boolean,
 /**
@@ -4731,7 +4731,11 @@ acting?: string | null,
 /**
  * When the record holds it.
  */
-at?: string | null, };
+at?: string | null,
+/**
+ * Whether the Thread holding this Message or File is archived.
+ */
+archived?: boolean, };
 
 /**
  * The answer to `search`.

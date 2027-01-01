@@ -761,8 +761,8 @@ describe("ChatHeader unified control geometry", () => {
     expect(single.container.querySelector(".chat__stop")).toBeNull();
     expect(single.container.querySelector(".chat__head--stoppable")).toBeNull();
 
-    // A Group still keeps the header Stop: several Bots' Runs share the one
-    // stream, and the group composer is not their jobline.
+    // A Group's header also carries only navigation and identity now; its
+    // Stop lives in the live strip above the composer.
     const group: Group = {
       id: "g1",
       owner: "u1",
@@ -779,13 +779,10 @@ describe("ChatHeader unified control geometry", () => {
       busy: true,
       canStop: true,
     });
-    const stop = element<HTMLButtonElement>(grouped.container, ".chat__stop");
-    expect(stop.closest(".chat__head")).toBeTruthy();
-    expect(stop.classList.contains("icon-btn")).toBe(true);
-    expect(stop.classList.contains("icon-btn--quiet")).toBe(true);
-    expect(stop.textContent?.trim()).toBe("");
-    expect(stop.getAttribute("aria-label")).toBe("Stop Launch");
-    expect(stop.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-stop");
+    expect(grouped.container.querySelector(".chat__stop")).toBeNull();
+    expect(grouped.container.querySelector(".chat__head--stoppable")).toBeNull();
+    expect(grouped.container.querySelector(".chat__back")).toBeTruthy();
+    expect(grouped.container.querySelector(".chat__group-more")).toBeTruthy();
   });
 
   it("shows the failed state as the shared StatePill with the status role", () => {
@@ -864,7 +861,7 @@ describe("ChatHeader narrow controls", () => {
     );
 
     expect(element(view.container, ".wait-jump")).toBeTruthy();
-    expect(element(view.container, ".chat__stop")).toBeTruthy();
+    expect(view.container.querySelector(".chat__stop")).toBeNull();
     expect(view.container.querySelector(".chat__background")).toBeNull();
     expect(view.container.querySelector(".chat__processes")).toBeNull();
     expect(view.container.querySelector(".chat__screen")).toBeNull();
@@ -957,11 +954,17 @@ describe("ChatHeader narrow controls", () => {
     }
   });
 
-  it("adds no overflow trigger to a quiet single Chat with no secondary controls", () => {
+  it("keeps the third capsule on a quiet phone single Chat and names Bot details there", async () => {
     phoneViewport();
     const view = header();
-    expect(view.container.querySelector(".chat__more")).toBeNull();
+    const more = element<HTMLButtonElement>(view.container, ".chat__more");
+    expect(more.getAttribute("aria-label")).toBe("More actions");
     expect(view.container.querySelector(".chat__group-more")).toBeNull();
+    flush(() => fireEvent.click(more));
+    const detail = await waitFor(() =>
+      element<HTMLButtonElement>(view.baseElement, '[data-phone-action="detail"]'),
+    );
+    expect(detail.textContent).toBe("Open details for Scout");
   });
 
   it("shows Coding chat in the More menu on a wide desktop single Chat even with zero running processes", async () => {
@@ -1004,13 +1007,14 @@ describe("ChatHeader narrow controls", () => {
     expect(panel.querySelector(".process-expand")).toBeNull();
     expect(panel.querySelector(".process-dialog-open")).toBeNull();
 
-    // The last process ends: the panel closes and the More menu disappears.
+    // The last process ends: the panel closes while the third capsule stays
+    // for the Chat's own details.
     sessions = [{ ...running, status: "exited", exit_code: 0 }];
     view.commands.onBackgroundProcessesChanged?.("p1");
     await waitFor(() => {
       expect(document.querySelector(".chat__processes-panel")).toBeNull();
-      expect(view.container.querySelector(".chat__more")).toBeNull();
     });
+    expect(view.container.querySelector(".chat__more")).toBeTruthy();
     expect(view.command).not.toHaveBeenCalledWith("background_process_inspect", expect.anything());
   });
 });

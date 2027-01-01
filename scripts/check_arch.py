@@ -372,6 +372,7 @@ COMMAND_DOMAIN_MODULES: dict[str, str] = {
 # the domain fence.
 COMMAND_SHARED_MODULES: frozenset[str] = frozenset({
     "admission",
+    "archive_loop",
     "authority",
     "bot_ports",
     "cleanup",

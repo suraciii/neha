@@ -890,6 +890,9 @@ pub enum ServerError {
     /// The startup Automation scan cannot complete.
     #[error("Automation error: {0}")]
     Automation(String),
+    /// The startup Thread archive sweep cannot complete.
+    #[error("archive error: {0}")]
+    Archive(String),
     /// A listener beyond this machine has no TLS proxy in front.
     #[error("listener error: {0}")]
     UnencryptedListener(String),
