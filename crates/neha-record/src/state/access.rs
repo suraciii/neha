@@ -807,6 +807,7 @@ pub trait StateAccess: StateCollections {
         for run in runs {
             self.remove_run_usage(run);
             self.remove_recovered_run(run);
+            self.remove_startup_recovered_run(run);
             self.remove_final_recovered_run(run);
             self.remove_reply(run);
             self.remove_run_steer(run);
@@ -1488,6 +1489,11 @@ define_state_access! {
         retain retain_local_runs;
     };
     set recovered_runs : RecoveredRuns, Id { insert insert_recovered_run; remove remove_recovered_run; };
+    set startup_recovered_runs : StartupRecoveredRuns, Id {
+        contains startup_recovered_run_contains;
+        insert insert_startup_recovered_run;
+        remove remove_startup_recovered_run;
+    };
     set final_recovered_runs : FinalRecoveredRuns, Id { remove remove_final_recovered_run; };
     set handoff_runs : HandoffRuns, Id { contains handoff_run_contains; insert insert_handoff_run; remove remove_handoff_run; };
     set handoff_observed : HandoffObserved, Id { contains handoff_observed_contains; insert insert_handoff_observed; remove remove_handoff_observed; };

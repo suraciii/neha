@@ -1354,6 +1354,10 @@ const app: Record<AppKey, string> = {
     "服务刚刚重启，上一步操作的结果无法确认，已暂停处理。点「继续」让我检查状态后接着做，或直接发消息告诉我下一步。",
   "chat.failure.interrupted.continue": "继续",
   "chat.failure.interrupted.continuePrompt": "继续",
+  "chat.failure.interrupted.repeated":
+    "服务短时间内多次重启，已暂停自动继续。点「继续」让我检查状态后接着处理，或直接发消息告诉我下一步。",
+  "chat.failure.interrupted.stale":
+    "服务离线较久后恢复，已暂停自动继续。点「继续」让我检查状态后接着做，或直接发消息告诉我下一步。",
   "chat.activity.running": "进行中",
   "chat.activity.resumedAfterRestart": "服务重启后已自动接着处理",
   "chat.activity.app.activate": "切到前台",

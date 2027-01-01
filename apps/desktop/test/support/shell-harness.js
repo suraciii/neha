@@ -587,6 +587,7 @@ function createFakeSpaceChild({ pid = 4242 } = {}) {
   child.exitCode = null;
   child.signalCode = null;
   child.killed = false;
+  child.stdin = new PassThrough();
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
   child.kill = () => {

@@ -276,7 +276,19 @@ fn repeated_tool_errors_count_consecutive_failures_per_tool() {
     assert!(errors(vec![failed("shell"), open]).is_empty());
     let mut closed = trace_action("shell", ActionStatus::Unknown);
     closed.error = Some(RESTART_UNKNOWN_TIER2_MARKER.to_owned());
-    assert!(errors(vec![closed.clone(), closed.clone(), closed]).is_empty());
+    assert!(errors(vec![closed.clone(), closed.clone(), closed.clone()]).is_empty());
+    let mut server_closed = closed;
+    server_closed.server = Some(Id::new());
+    assert_eq!(
+        errors(vec![
+            server_closed.clone(),
+            server_closed.clone(),
+            server_closed
+        ])
+        .len(),
+        1,
+        "a server-bound marker is not exempt from repeated tool errors"
+    );
 }
 
 #[test]
