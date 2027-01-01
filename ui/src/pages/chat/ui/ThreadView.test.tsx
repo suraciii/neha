@@ -1043,7 +1043,11 @@ it("stops the Thread main Run and then any snapshot background work left after i
     expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" }),
   );
   expect(refreshed).toHaveBeenCalled();
-  expect(refreshed).toHaveBeenCalledWith({ group: "g1", threads: ["t1"] });
+  expect(refreshed).toHaveBeenCalledWith({
+    group: "g1",
+    threads: ["t1"],
+    archived: "include",
+  });
 });
 
 it("does not offer or attempt to stop another member's main Run in a shared Thread", async () => {
@@ -1258,7 +1262,11 @@ it("keeps a stop retryable when the Thread background refresh cannot confirm", a
   flush(() => fireEvent.click(retry));
   await waitFor(() => expect(within(view.container).queryByRole("alert")).toBeNull());
   expect(view.command.mock.calls.filter(([name]) => name === "subagent_stop")).toHaveLength(1);
-  expect(refresh).toHaveBeenCalledWith({ group: "g1", threads: ["t1"] });
+  expect(refresh).toHaveBeenCalledWith({
+    group: "g1",
+    threads: ["t1"],
+    archived: "include",
+  });
 });
 
 it("turns the work row into a gray approval jump and keeps the card reachable", async () => {

@@ -326,6 +326,7 @@ export default function ThreadView(props: ThreadViewProps) {
     const answer = await view.workspace.commands.command("group_threads_list", {
       group: props.group.id,
       threads: [props.thread],
+      archived: "include",
     });
     if (!Array.isArray(answer)) throw new Error("Thread background refresh failed");
     return liveBackground(answer.find((entry) => entry.thread.id === props.thread)?.background);
