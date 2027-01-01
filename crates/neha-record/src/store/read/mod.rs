@@ -483,6 +483,9 @@ pub enum ReadRequest {
 pub enum RunReadRequest {
     /// One Run of any status, with its full action rows.
     One(Id),
+    /// One Run of any status with only its most recent action rows, for
+    /// bounded cross-Run trace reads.
+    Trace { run: Id, action_limit: usize },
     /// The terminal page and active markers for one authorized list scope.
     List(RunListQuery),
     /// The Subagent Runs one parent trace lists.
