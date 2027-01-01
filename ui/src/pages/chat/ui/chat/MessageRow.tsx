@@ -996,7 +996,7 @@ export default function MessageRow(props: {
   // A desktop Group run of short plain replies shares one byline only while
   // nothing gives either turn its own identity: a card, attachment, failure,
   // quote, handoff, automation, channel origin, unread edge, topic entry,
-  // activity, or loaded-window edge all reopen the run.
+  // activity, soft summon, or loaded-window edge all reopen the run.
   const groupBoundaryOf = (candidate: Message): boolean => {
     if (candidate.card || messageFiles(candidate).length > 0) return true;
     if (
@@ -1008,6 +1008,13 @@ export default function MessageRow(props: {
     }
     if (candidate.reply_to != null) return true;
     if (candidate.thread_id && candidate.thread_id !== candidate.id) return true;
+    if (
+      candidate.author.kind === "bot" &&
+      ((chat.workspace.attentionSummons?.() ?? []).some((item) => item.message === candidate.id) ||
+        chat.workspace.handledSummons?.()?.[candidate.id] === true)
+    ) {
+      return true;
+    }
     if (candidate.author.kind !== "bot" && parseScreenContextMessage(candidate.text) !== null) {
       return true;
     }

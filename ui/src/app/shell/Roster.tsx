@@ -294,7 +294,9 @@ export default function Roster(props: RosterPorts) {
   // it; an older Space falls back to the local attention projection.
   const waitingCount = () => {
     const provided = props.data.waitingRequests?.();
-    return typeof provided === "number" ? provided : attentionCounts().waiting;
+    if (typeof provided === "number") return provided;
+    if (props.chrome.notifications.muted({ kind: "space" })) return 0;
+    return attentionCounts().waiting;
   };
   const blockingUpdates = () =>
     (props.data.computerUpdates() ?? []).filter((notice) =>

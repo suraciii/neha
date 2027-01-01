@@ -3211,6 +3211,57 @@ describe("soft summons and human mentions in Message rows", () => {
     expect(replied.container.querySelector('[class*="chat__bubble--summon"]')).toBeNull();
   });
 
+  it("breaks a same-Bot short run at an active or handled soft summon", async () => {
+    const messages = [
+      botMessage("m1", "First short line", {
+        chat: "g1",
+        seq: "1",
+        at: "2026-01-01T09:00:00.000Z",
+      }),
+      botMessage("m2", "Second short line", {
+        chat: "g1",
+        seq: "2",
+        at: "2026-01-01T09:00:10.000Z",
+      }),
+    ];
+    const continued = (container: HTMLElement, id: string) =>
+      container
+        .querySelector<HTMLElement>(`article[data-message="${id}"]`)
+        ?.parentElement?.classList.contains("chat-row--continued") === true;
+    const showsByline = (container: HTMLElement, id: string) => {
+      const article = container.querySelector<HTMLElement>(`article[data-message="${id}"]`);
+      return (
+        article !== null &&
+        within(article).queryByText("Scout", { selector: "span[aria-hidden='true']" }) !== null
+      );
+    };
+
+    const active = renderTimeline({
+      group,
+      messages,
+      attentionSummons: [
+        summon({ message: "m2", conversation: "g1", conversation_kind: "group", thread: null }),
+      ],
+    });
+    await waitFor(() =>
+      expect(active.container.querySelectorAll("article[data-message]")).toHaveLength(2),
+    );
+    expect(continued(active.container, "m2")).toBe(false);
+    expect(showsByline(active.container, "m2")).toBe(true);
+    active.unmount();
+
+    const handled = renderTimeline({
+      group,
+      messages,
+      handledSummons: { m2: true },
+    });
+    await waitFor(() =>
+      expect(handled.container.querySelectorAll("article[data-message]")).toHaveLength(2),
+    );
+    expect(continued(handled.container, "m2")).toBe(false);
+    expect(showsByline(handled.container, "m2")).toBe(true);
+  });
+
   it("rolls back a refused summon dismissal and keeps the error until the summon clears", async () => {
     const onSummonDismissed = vi.fn();
     const onRefreshAttention = vi.fn();

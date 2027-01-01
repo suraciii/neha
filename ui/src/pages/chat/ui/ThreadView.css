@@ -1163,6 +1163,7 @@
       }
 
       .thread-view > .dock > .chat__offscreen-threads.wait-slot .wait-jump {
+        border: 0;
         background: ButtonFace;
         color: ButtonText;
         outline: 1px solid ButtonText;

@@ -857,9 +857,14 @@ describe("TaskThread queued Hosted Computer", () => {
       hasEarlierMessages: false,
       olderCursor: null,
     });
+    const readHold = { release: null as (() => void) | null };
+    const readGate = new Promise<void>((resolve) => {
+      readHold.release = resolve;
+    });
     const commands = {
       command: vi.fn(async (name: string) => {
         if (name === "conversation_read") {
+          await readGate;
           return {
             messages: [message("m1", "The task"), message("m2", "Late follow-up", "u2")],
             has_more: false,
@@ -904,6 +909,14 @@ describe("TaskThread queued Hosted Computer", () => {
         onChanged={() => {}}
       />
     ));
+    await waitFor(() => expect(view.container.querySelector('[data-message="m1"]')).toBeTruthy());
+    // Let the mount-time focus check run while the hot refresh is still held;
+    // only the tracked log change can schedule another check for m2.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(view.container.querySelector('[data-message="m2"]')).toBeNull();
+    expect(document.activeElement?.getAttribute("data-message")).not.toBe("m2");
+    readHold.release?.();
     await waitFor(() => expect(view.container.querySelector('[data-message="m2"]')).toBeTruthy());
     await waitFor(() => expect(document.activeElement?.getAttribute("data-message")).toBe("m2"));
   });
