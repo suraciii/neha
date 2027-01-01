@@ -520,16 +520,28 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         uptime_s = running_since.elapsed().as_secs(),
         "the deployment is stopping"
     );
-    if deployment == neha_space::DeploymentMode::Standalone {
-        // A Hosted single-Space deployment drains for one Model attempt. A
-        // user who presses Ctrl-C again during that wait means "stop now":
-        // exit 130 at once instead of making them wait the drain out.
+    if matches!(
+        deployment,
+        neha_space::DeploymentMode::Local | neha_space::DeploymentMode::Standalone
+    ) {
+        // A Local Space drains for a short budget and a Hosted single-Space
+        // deployment drains for one Model attempt. A user who presses Ctrl-C
+        // again during that wait means "stop now": exit 130 at once instead of
+        // making them wait the drain out.
         if reason == signals::StopReason::CtrlC {
-            tracing::info!(
-                target: "neha::space",
-                event = "space.stop.force_hint",
-                "press Ctrl-C again to stop without waiting for the drain"
-            );
+            if deployment == neha_space::DeploymentMode::Local {
+                tracing::info!(
+                    target: "neha::space",
+                    event = "space.stop.force_hint",
+                    "press Ctrl-C again to stop immediately without waiting for the Local Space drain"
+                );
+            } else {
+                tracing::info!(
+                    target: "neha::space",
+                    event = "space.stop.force_hint",
+                    "press Ctrl-C again to stop without waiting for the drain"
+                );
+            }
         }
         tokio::select! {
             _ = stop.force_on_second_interrupt() => {}

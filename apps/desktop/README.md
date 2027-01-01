@@ -416,8 +416,9 @@ Development builds do not check or self-update. There is no custom update
 source or channel switcher.
 
 Before restarting, Neha stops every Local Computer and the bundled Local Space and
-waits for them to exit. If they do not stop within 15 seconds, the update is
-cancelled. Before an update, Neha copies the unified `host/host.db` and every
+waits for them to exit. The Local Space may take up to 20 seconds to finish
+in-flight work before it exits; if the services do not stop within 40 seconds,
+the update is cancelled. Before an update, Neha copies the unified `host/host.db` and every
 `spaces/<space_id>/db/neha.sqlite3`, including existing `-wal` and `-shm` files,
 to `<userData>/space-db-backup/`; File bytes are never copied. A failed backup
 cancels the update and leaves Neha running. While a refused Local Space awaits

@@ -2090,6 +2090,10 @@ fn a_run_that_stands_aside_waits_and_resumes_from_the_record() {
     assert_eq!(state.runs[&run].status, RunStatus::Running);
     assert!(state.runs[&run].waiting.is_none());
     assert!(state.is_recovering(&state.runs[&run]));
+    assert!(
+        !state.is_startup_recovered(run),
+        "a runtime screen resume never enters the startup-recovered set"
+    );
     assert!(state.is_handoff_resume(run));
     assert_eq!(state.resume_note(run), Some(AFTER_CONTROL_NOTE));
     assert_eq!(

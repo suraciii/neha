@@ -190,7 +190,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
     ctx.invalidateCleanup();
   }
 
-  function cleanup() {
+  function cleanup(stopTimeoutMs = ctx.SPACE_STOP_TIMEOUT_MS) {
     if (ctx.cleanupDone) return Promise.resolve();
     if (ctx.cleanupTask !== null) return ctx.cleanupTask;
     const generation = ++ctx.cleanupGeneration;
@@ -211,12 +211,12 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
       // A restart between its stop and start would otherwise spawn after this
       // cleanup already looked at an empty shell.
       await ctx.waitForLocalSpaceTransitions?.();
-      await ctx.stopSpace();
+      await ctx.stopSpace(stopTimeoutMs);
       await ctx.stopAllDirectBridges?.();
       // A transition that raced the first stop may have started something; make
       // one more pass so quit and update never leave a child behind.
       await ctx.waitForLocalSpaceTransitions?.();
-      await ctx.stopSpace();
+      await ctx.stopSpace(stopTimeoutMs);
       await ctx.stopAllDirectBridges?.();
       // Files opened from Spaces are temporary copies; quit removes them.
       ctx.clearOpenedFiles?.();
@@ -240,15 +240,15 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
 
   // Quit and update must not exit or take a backup between database renames.
   // Recovery itself calls quiesce, so it cannot wait on its own barrier.
-  async function quiesceForExit() {
+  async function quiesceForExit(stopTimeoutMs = ctx.SPACE_STOP_TIMEOUT_MS) {
     if (ctx.localSpaceRestoreTask) await ctx.localSpaceRestoreTask;
-    await ctx.quiesce();
+    await ctx.quiesce(stopTimeoutMs);
   }
 
   /** Wait until the current local services are stopped and cleanup is complete. */
-  async function quiesce() {
+  async function quiesce(stopTimeoutMs = ctx.SPACE_STOP_TIMEOUT_MS) {
     for (let round = 0; round < ctx.QUIESCE_MAX_ROUNDS; round += 1) {
-      await ctx.cleanup();
+      await ctx.cleanup(stopTimeoutMs);
       if (ctx.cleanupDone && !ctx.hasLocalServices()) return;
       // A child that never emits "close" would otherwise leave this loop in the
       // microtask queue and starve the "close" event and the installer timeout.
@@ -387,7 +387,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
             identity: ctx.appIdentity,
             userDataDir: ctx.userDataDir,
             spaceHome: ctx.spaceHome,
-            quiesce: quiesceForExit,
+            quiesce: () => quiesceForExit(ctx.SPACE_UPDATE_STOP_TIMEOUT_MS),
             getQuitState: () => ({
               quitting: ctx.quitting,
               cleanupDone: ctx.cleanupDone,

@@ -584,6 +584,12 @@ pub(crate) fn run_failed(locale: ChannelLocale, error: &str) -> String {
 /// The longest failure excerpt a channel message carries.
 pub(crate) const ERROR_TEXT_LIMIT: usize = 500;
 
+/// The fixed reason a repeated-restart storm pause records in the Run error.
+pub(crate) const RESTART_STORM_PAUSE_REASON: &str = "the service restarted several times in a row";
+
+/// The fixed reason a stale-outage pause records in the Run error.
+pub(crate) const RESTART_STALE_PAUSE_REASON: &str = "the service was offline for a while";
+
 /// Renders a finished-Run failure as a natural sentence in the channel's
 /// locale. Known failure classes map to fixed localized copy; an unknown class
 /// falls back to the truncated raw error text.
@@ -637,10 +643,7 @@ pub(crate) fn localized_run_failure(
             "当前限额已用完，请稍后再试。",
             "Your quota is used up. Please try again later.",
         )),
-        Some("interrupted") => Some((
-            "服务刚刚重启，上一步操作的结果无法确认，已暂停。回复「继续」让我检查状态后接着处理。",
-            "The service restarted before the last action could be confirmed, so I paused here. Reply \"continue\" for me to check the state and pick up.",
-        )),
+        Some("interrupted") => Some(interrupted_run_failure(raw_error)),
         _ => None,
     };
     if let Some((zh, en)) = known {
@@ -656,6 +659,26 @@ pub(crate) fn localized_run_failure(
     }
     let clipped: String = fallback.chars().take(ERROR_TEXT_LIMIT).collect();
     run_failed(locale, &clipped)
+}
+
+fn interrupted_run_failure(raw_error: &str) -> (&'static str, &'static str) {
+    let error = raw_error.trim_end();
+    if error.ends_with(RESTART_STORM_PAUSE_REASON) {
+        (
+            "服务短时间内多次重启，已暂停自动继续。回复「继续」让我检查状态后接着处理。",
+            "The service restarted several times in a row, so I paused automatic recovery. Reply \"continue\" for me to check the state and pick up.",
+        )
+    } else if error.ends_with(RESTART_STALE_PAUSE_REASON) {
+        (
+            "服务离线较久后恢复，已暂停自动继续。回复「继续」让我检查状态后接着处理。",
+            "The service was offline for a while, so I paused automatic recovery. Reply \"continue\" for me to check the state and pick up.",
+        )
+    } else {
+        (
+            "服务刚刚重启，上一步操作的结果无法确认，已暂停。回复「继续」让我检查状态后接着处理。",
+            "The service restarted before the last action could be confirmed, so I paused here. Reply \"continue\" for me to check the state and pick up.",
+        )
+    }
 }
 
 pub(crate) fn run_completed_fallback(locale: ChannelLocale) -> &'static str {
@@ -1360,6 +1383,56 @@ mod tests {
             queued_light_notice(ChannelLocale::En, false, 2, "Scout", true),
             "There is 1 request ahead; your message is queued. Send /stop to cancel."
         );
+    }
+
+    #[test]
+    fn localized_run_failure_distinguishes_repeated_and_stale_interruptions() {
+        let repeated = "the Space stopped before the run finished: the service restarted several times in a row";
+        let stale =
+            "the Space stopped before the run finished: the service was offline for a while";
+        let generic = "the Space stopped before the run finished: step 1's shell action never returned and cannot be verified";
+
+        assert_eq!(
+            localized_run_failure(ChannelLocale::Zh, Some("interrupted"), repeated),
+            "运行失败：服务短时间内多次重启，已暂停自动继续。回复「继续」让我检查状态后接着处理。"
+        );
+        assert_eq!(
+            localized_run_failure(ChannelLocale::En, Some("interrupted"), repeated),
+            "Run failed: The service restarted several times in a row, so I paused automatic recovery. Reply \"continue\" for me to check the state and pick up."
+        );
+        assert_eq!(
+            localized_run_failure(ChannelLocale::Zh, Some("interrupted"), stale),
+            "运行失败：服务离线较久后恢复，已暂停自动继续。回复「继续」让我检查状态后接着处理。"
+        );
+        assert_eq!(
+            localized_run_failure(ChannelLocale::En, Some("interrupted"), stale),
+            "Run failed: The service was offline for a while, so I paused automatic recovery. Reply \"continue\" for me to check the state and pick up."
+        );
+        assert_eq!(
+            localized_run_failure(
+                ChannelLocale::En,
+                Some("interrupted"),
+                &format!("{repeated}\n")
+            ),
+            "Run failed: The service restarted several times in a row, so I paused automatic recovery. Reply \"continue\" for me to check the state and pick up."
+        );
+        assert_eq!(
+            localized_run_failure(ChannelLocale::Zh, Some("interrupted"), generic),
+            "运行失败：服务刚刚重启，上一步操作的结果无法确认，已暂停。回复「继续」让我检查状态后接着处理。"
+        );
+        assert_eq!(
+            localized_run_failure(
+                ChannelLocale::En,
+                Some("interrupted"),
+                "the Space stopped before the run finished: the service was offline for a while and then more",
+            ),
+            "Run failed: The service restarted before the last action could be confirmed, so I paused here. Reply \"continue\" for me to check the state and pick up."
+        );
+        for locale in [ChannelLocale::Zh, ChannelLocale::En] {
+            for raw in [repeated, stale] {
+                assert!(!localized_run_failure(locale, Some("interrupted"), raw).contains('!'));
+            }
+        }
     }
 
     #[test]

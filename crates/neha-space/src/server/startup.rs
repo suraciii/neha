@@ -32,6 +32,7 @@ use subtle::ConstantTimeEq as _;
 use tokio::sync::OwnedSemaphorePermit;
 
 use crate::catalog::{CatalogCache, CatalogStore};
+use crate::channel::copy::{RESTART_STALE_PAUSE_REASON, RESTART_STORM_PAUSE_REASON};
 use crate::commands;
 use crate::commands::plane::CommandPlane;
 use crate::computer::HostedBackend;
@@ -3312,6 +3313,23 @@ enum RestartTier {
     Tier2,
 }
 
+/// What one restart-closure candidate resolves to.
+enum RestartClosureDecision {
+    /// Close the step and continue the same Run.
+    Tier(RestartTier),
+    /// Pause at Tier 3 with a fixed reason the client and channels recognize.
+    Pause(&'static str),
+    /// Keep the existing recovery path, which fails closed with its own
+    /// reason.
+    KeepExistingPath,
+}
+
+/// The result of trying to close one recovered Run's current step.
+struct RestartStepOutcome {
+    run: neha_record::state::RunView,
+    pause_reason: Option<&'static str>,
+}
+
 /// Closes the current unfinished step of one recovered Run when its last
 /// started action never returned and every restart guard allows it.
 ///
@@ -3324,7 +3342,7 @@ async fn close_restart_step_if_safe(
     boot_id: Id,
     now: Timestamp,
     restart_storm_blocked: bool,
-) -> Result<neha_record::state::RunView, StoreError> {
+) -> Result<RestartStepOutcome, StoreError> {
     let store = plane.store.as_ref();
     let state = &plane.state;
     // Cheap pre-check before loading any SQL rows: there must be exactly one
@@ -3347,14 +3365,20 @@ async fn close_restart_step_if_safe(
         }
     };
     let Some(action) = candidate else {
-        return Ok(run);
+        return Ok(RestartStepOutcome {
+            run,
+            pause_reason: None,
+        });
     };
     let safety = restart_safety(&action.tool);
     if !matches!(
         safety,
         RestartSafety::ReadOnly | RestartSafety::InspectableMutating
     ) {
-        return Ok(run);
+        return Ok(RestartStepOutcome {
+            run,
+            pause_reason: None,
+        });
     }
     let approvals = store.reader().approvals_for_run(run.id).await?;
     let closure = {
@@ -3364,9 +3388,12 @@ async fn close_restart_step_if_safe(
         plan_restart_step_closure(&state, &run, &approvals, &commands::McpCatalog::default())
     };
     let Some(closure) = closure else {
-        return Ok(run);
+        return Ok(RestartStepOutcome {
+            run,
+            pause_reason: None,
+        });
     };
-    let Some(tier) = classify_restart_closure(
+    let tier = match classify_restart_closure(
         plane,
         &run,
         &closure,
@@ -3376,8 +3403,20 @@ async fn close_restart_step_if_safe(
         restart_storm_blocked,
     )
     .await?
-    else {
-        return Ok(run);
+    {
+        RestartClosureDecision::Tier(tier) => tier,
+        RestartClosureDecision::Pause(reason) => {
+            return Ok(RestartStepOutcome {
+                run,
+                pause_reason: Some(reason),
+            });
+        }
+        RestartClosureDecision::KeepExistingPath => {
+            return Ok(RestartStepOutcome {
+                run,
+                pause_reason: None,
+            });
+        }
     };
     let last_activity = run_last_activity(state, &run);
     let downtime =
@@ -3415,11 +3454,14 @@ async fn close_restart_step_if_safe(
         .runs
         .get(&run.id)
         .cloned();
-    Ok(refreshed.unwrap_or(run))
+    Ok(RestartStepOutcome {
+        run: refreshed.unwrap_or(run),
+        pause_reason: None,
+    })
 }
 
-/// Classifies one restart-closure candidate into Tier 1 or Tier 2, or `None`
-/// when a hard gate or Tier 2 guard requires Tier 3.
+/// Classifies one restart-closure candidate into Tier 1 or Tier 2, or a
+/// Tier 3 pause decision.
 #[allow(clippy::too_many_arguments)]
 async fn classify_restart_closure(
     plane: &CommandPlane,
@@ -3429,20 +3471,20 @@ async fn classify_restart_closure(
     safety: RestartSafety,
     now: Timestamp,
     restart_storm_blocked: bool,
-) -> Result<Option<RestartTier>, StoreError> {
+) -> Result<RestartClosureDecision, StoreError> {
     let store = plane.store.as_ref();
     let state = &plane.state;
     let action = &closure.action;
     // External MCP tools and high-risk or record-handled tools never close
     // here.
     if action.server.is_some() {
-        return Ok(None);
+        return Ok(RestartClosureDecision::KeepExistingPath);
     }
     if !matches!(
         safety,
         RestartSafety::ReadOnly | RestartSafety::InspectableMutating
     ) {
-        return Ok(None);
+        return Ok(RestartClosureDecision::KeepExistingPath);
     }
     // An action that actually passed a human Approval card pauses for the
     // User. A routine tool allowed by `Run directly` or a lasting Allow rule
@@ -3452,22 +3494,25 @@ async fn classify_restart_closure(
             && (approval.action == action.id
                 || (approval.step == closure.step && approval.index == closure.action_position))
     }) {
-        return Ok(None);
+        return Ok(RestartClosureDecision::KeepExistingPath);
     }
     let (tier1_count, tier2_count) = restart_recovered_counts(&run.actions);
     if tier1_count + tier2_count >= 2 {
-        return Ok(None);
+        return Ok(RestartClosureDecision::KeepExistingPath);
     }
     if safety == RestartSafety::ReadOnly {
-        return Ok(Some(RestartTier::Tier1));
+        return Ok(RestartClosureDecision::Tier(RestartTier::Tier1));
     }
     // Tier 2 guardrails.
-    if tier2_count >= 1 || restart_storm_blocked {
-        return Ok(None);
+    if tier2_count >= 1 {
+        return Ok(RestartClosureDecision::KeepExistingPath);
+    }
+    if restart_storm_blocked {
+        return Ok(RestartClosureDecision::Pause(RESTART_STORM_PAUSE_REASON));
     }
     if neha_record::state::taint::run_external_tainted_reader(&store.reader(), state, run.id).await
     {
-        return Ok(None);
+        return Ok(RestartClosureDecision::KeepExistingPath);
     }
     let source_allowed = {
         let state = state
@@ -3490,10 +3535,10 @@ async fn classify_restart_closure(
         }
     };
     if !source_allowed {
-        return Ok(None);
+        return Ok(RestartClosureDecision::KeepExistingPath);
     }
     let Some(last_activity) = run_last_activity(state, run) else {
-        return Ok(None);
+        return Ok(RestartClosureDecision::KeepExistingPath);
     };
     let elapsed_us = now
         .as_microseconds()
@@ -3506,12 +3551,12 @@ async fn classify_restart_closure(
         _ => 15,
     };
     if elapsed_us > window_minutes * 60 * 1_000_000 {
-        return Ok(None);
+        return Ok(RestartClosureDecision::Pause(RESTART_STALE_PAUSE_REASON));
     }
     if shared_container_moved_on(&store.reader(), state, run, last_activity).await? {
-        return Ok(None);
+        return Ok(RestartClosureDecision::KeepExistingPath);
     }
-    Ok(Some(RestartTier::Tier2))
+    Ok(RestartClosureDecision::Tier(RestartTier::Tier2))
 }
 
 /// Returns the last recorded event time of one active Run, falling back to
@@ -3735,7 +3780,7 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
             state
                 .write()
                 .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?
-                .mark_recovered(run.id);
+                .mark_startup_recovered(run.id);
             quiet += 1;
             continue;
         }
@@ -3752,11 +3797,19 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
         // returned can close that step and continue in the same Run when its
         // tool and guards allow it. The closure is written atomically before
         // any pump wakes, so a restart in between still reads the same record.
-        let run = if resume.is_none() {
+        let RestartStepOutcome { run, pause_reason } = if resume.is_none() {
             close_restart_step_if_safe(plane, run, boot_id, now, restart_storm_blocked).await?
         } else {
-            run
+            RestartStepOutcome {
+                run,
+                pause_reason: None,
+            }
         };
+        if let Some(reason) = pause_reason {
+            fail_interrupted(store, state, &run, reason).await?;
+            failed += 1;
+            continue;
+        }
         #[cfg(test)]
         let plan = neha_bot::run::prepare_recovery_snapshot(
             store,
@@ -3788,7 +3841,7 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
                 if matches!(plan, RecoveryPlan::Final { .. }) {
                     state.mark_final_recovered(run.id);
                 } else if resume.is_none() {
-                    state.mark_recovered(run.id);
+                    state.mark_startup_recovered(run.id);
                 }
                 resumed += 1;
             }
@@ -5734,6 +5787,15 @@ mod restart_recovery_tests {
                 .unwrap()
                 .is_recovering(&view)
         );
+        assert!(
+            fixture
+                .space
+                .plane
+                .state
+                .read()
+                .unwrap()
+                .is_startup_recovered(run)
+        );
         let closed = fixture.action(run, action).await;
         assert!(closed.finished);
         assert_eq!(closed.status, ActionStatus::Unknown);
@@ -6255,7 +6317,16 @@ mod restart_recovery_tests {
             .await;
 
         fixture.recover().await;
-        assert_eq!(fixture.run(stale_run).await.status, RunStatus::Failed);
+        let stale_view = fixture.run(stale_run).await;
+        assert_eq!(stale_view.status, RunStatus::Failed);
+        assert!(
+            stale_view
+                .error
+                .as_deref()
+                .is_some_and(|error| error.ends_with(RESTART_STALE_PAUSE_REASON)),
+            "{:?}",
+            stale_view.error
+        );
         assert_eq!(fixture.action(stale_run, stale_action).await.error, None);
 
         assert_eq!(fixture.run(board_run).await.status, RunStatus::Running);
@@ -6265,7 +6336,16 @@ mod restart_recovery_tests {
             Some(RESTART_UNKNOWN_TIER2_MARKER)
         );
         assert!(board_closed.output.contains("Downtime: ~16 min."));
-        assert_eq!(fixture.run(board_stale_run).await.status, RunStatus::Failed);
+        let board_stale_view = fixture.run(board_stale_run).await;
+        assert_eq!(board_stale_view.status, RunStatus::Failed);
+        assert!(
+            board_stale_view
+                .error
+                .as_deref()
+                .is_some_and(|error| error.ends_with(RESTART_STALE_PAUSE_REASON)),
+            "{:?}",
+            board_stale_view.error
+        );
         assert_eq!(
             fixture
                 .action(board_stale_run, board_stale_action)
@@ -6393,7 +6473,16 @@ mod restart_recovery_tests {
             )
             .await;
         fixture.recover().await;
-        assert_eq!(fixture.run(run3).await.status, RunStatus::Failed);
+        let storm_view = fixture.run(run3).await;
+        assert_eq!(storm_view.status, RunStatus::Failed);
+        assert!(
+            storm_view
+                .error
+                .as_deref()
+                .is_some_and(|error| error.ends_with(RESTART_STORM_PAUSE_REASON)),
+            "{:?}",
+            storm_view.error
+        );
         assert_eq!(fixture.action(run3, action3).await.error, None);
         assert_eq!(fixture.run(run4).await.status, RunStatus::Running);
         assert_eq!(
@@ -7136,6 +7225,151 @@ mod restart_recovery_tests {
             fixture.action(run, action).await.error.as_deref(),
             Some(RESTART_UNKNOWN_TIER2_MARKER),
             "a solo group is not a shared-container guard target"
+        );
+    }
+
+    #[tokio::test]
+    async fn bot_handoff_source_pauses_at_tier3() {
+        let (fixture, group) = Fixture::new("hosted", true).await;
+        let (group, thread_root) = group.expect("a shared group");
+        let source_bot = Id::new();
+        let handoff_command = Id::new();
+        let handoff_message = Id::new();
+        let run = Id::new();
+        append(
+            &fixture.space,
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(source_bot),
+                    json!({
+                        "message": handoff_message,
+                        "chat": group,
+                        "text": "please take over",
+                        "runs": [run],
+                        "mentions": [fixture.bot],
+                        "handoff": {
+                            "root": thread_root,
+                            "hop": 1,
+                            "path": [source_bot, fixture.bot],
+                            "command": handoff_command,
+                        },
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            fixture.now,
+        )
+        .await;
+        append(
+            &fixture.space,
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "run": run,
+                        "chat": group,
+                        "bot": fixture.bot,
+                        "command": handoff_command,
+                        "message": handoff_message,
+                        "origin": "user",
+                        "allow_silent": true,
+                    }),
+                )
+                .acting(fixture.owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "run": run,
+                        "chat": group,
+                        "bot": fixture.bot,
+                        "command": handoff_command,
+                        "message": handoff_message,
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            fixture.now,
+        )
+        .await;
+        let action = Id::new();
+        fixture
+            .seed_step(
+                run,
+                1,
+                fixture.now,
+                vec![("call-0", neha::tool::SHELL)],
+                vec![ActionSeed {
+                    action,
+                    ..ActionSeed::unfinished(neha::tool::SHELL)
+                }],
+            )
+            .await;
+        {
+            let state = fixture.space.plane.state.read().unwrap();
+            let view = state.runs.get(&run).expect("the handed-off Run");
+            assert!(!state.attended(view));
+            assert!(!view.origin_attended);
+        }
+        fixture.recover().await;
+        let view = fixture.run(run).await;
+        assert_eq!(view.status, RunStatus::Failed);
+        assert!(
+            view.error
+                .as_deref()
+                .is_some_and(|error| error.contains("never returned")),
+            "{:?}",
+            view.error
+        );
+        assert_eq!(
+            fixture.action(run, action).await.error,
+            None,
+            "a Bot-handoff source does not pass the Tier 2 source guard"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_old_attended_snapshot_without_origin_attended_still_continues() {
+        let (fixture, _) = Fixture::new("hosted", false).await;
+        let run = fixture
+            .seed_run(
+                fixture.chat,
+                fixture.root,
+                RunOrigin::User,
+                None,
+                fixture.now,
+            )
+            .await;
+        let action = Id::new();
+        fixture
+            .seed_step(
+                run,
+                1,
+                fixture.now,
+                vec![("call-0", neha::tool::SHELL)],
+                vec![ActionSeed {
+                    action,
+                    ..ActionSeed::unfinished(neha::tool::SHELL)
+                }],
+            )
+            .await;
+        {
+            let mut state = fixture.space.plane.state.write().unwrap();
+            assert!(state.attended_runs.contains(&run));
+            state
+                .runs
+                .get_mut(&run)
+                .expect("the seeded Run")
+                .origin_attended = false;
+        }
+        fixture.recover().await;
+        assert_eq!(fixture.run(run).await.status, RunStatus::Running);
+        assert_eq!(
+            fixture.action(run, action).await.error.as_deref(),
+            Some(RESTART_UNKNOWN_TIER2_MARKER),
+            "the attended set still allows an old snapshot without origin_attended"
         );
     }
 }

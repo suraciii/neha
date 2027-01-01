@@ -89,7 +89,9 @@ function fakeChild(clock, closeDelay) {
   child.exitCode = null;
   child.signalCode = null;
   child.killed = false;
-  child.kill = () => {
+  child.signals = [];
+  child.kill = (signal = "SIGTERM") => {
+    child.signals.push(signal);
     if (child.killed) return;
     child.killed = true;
     clock.setTimeout(() => {
@@ -208,7 +210,7 @@ function readyUpdater(main, clock, home, options = {}) {
     userDataDir: () => home,
     spaceHome: () => path.join(home, "space"),
     currentVersion: "0.2.0",
-    quiesce: () => main.ctx.quiesce(),
+    quiesce: () => main.ctx.quiesce(main.ctx.SPACE_UPDATE_STOP_TIMEOUT_MS),
     getQuitState: () => ({
       quitting: main.ctx.quitting,
       cleanupDone: main.ctx.cleanupDone,
@@ -465,11 +467,71 @@ test("a late cleanup completion cannot mark a restarted Local Space as cleaned",
   assert.equal(main.quitCalls(), 1, "quit happens after the restarted service stops");
 });
 
+test("an update waits past the quit stop timeout for a draining Local Space", async (t) => {
+  const clock = fakeClock();
+  const main = createLifecycleShell(t, { timers: clock });
+  assert.equal(main.ctx.SPACE_STOP_TIMEOUT_MS, 5_000);
+  assert.equal(main.ctx.SPACE_UPDATE_STOP_TIMEOUT_MS, 30_000);
+  const local = localSpaceStarter(main, clock);
+  const child = await local.start(12_000);
+  const updater = readyUpdater(main, clock, main.home, { waitForInstallExit: async () => {} });
+  t.after(() => updater.dispose());
+  await updater.check({ manual: true });
+  let launches = 0;
+  updater.__autoUpdater.quitAndInstall = () => {
+    launches += 1;
+  };
+
+  const installing = updater.install({ confirmed: true });
+  await flush();
+  assert.equal(child.killed, true, "the update sends SIGTERM first");
+  clock.advance(5_000);
+  await flush();
+  assert.deepEqual(
+    child.signals,
+    ["SIGTERM"],
+    "the update does not SIGKILL the Space at the quit stop timeout",
+  );
+  assert.equal(main.ctx.cleanupDone, false);
+
+  clock.advance(7_000);
+  await flush();
+  await flush();
+  assert.equal((await installing).ok, true);
+  assert.equal(launches, 1);
+  assert.deepEqual(child.signals, ["SIGTERM"], "the draining Space exited before any SIGKILL");
+});
+
+test("a user quit still stops a Local Space after five seconds", async (t) => {
+  const clock = fakeClock();
+  const main = createLifecycleShell(t, { timers: clock });
+  const local = localSpaceStarter(main, clock);
+  const child = await local.start(12_000);
+  let prevented = false;
+  main.handlers.get("before-quit")({
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
+  assert.equal(prevented, true);
+  await flush();
+  assert.equal(child.killed, true);
+  assert.deepEqual(child.signals, ["SIGTERM"]);
+  clock.advance(5_000);
+  await flush();
+  assert.ok(child.signals.includes("SIGKILL"), "a user quit kills after five seconds");
+  clock.advance(1_000);
+  await flush();
+  await flush();
+  assert.equal(main.ctx.cleanupDone, true);
+  assert.equal(main.quitCalls(), 1);
+});
+
 test("an immediate quit after an install timeout waits for the real late cleanup", async (t) => {
   const clock = fakeClock();
   const main = createLifecycleShell(t, { timers: clock });
   const local = localSpaceStarter(main, clock);
-  const child = await local.start(20_000);
+  const child = await local.start(45_000);
   const updater = readyUpdater(main, clock, main.home);
   t.after(() => updater.dispose());
   await updater.check({ manual: true });

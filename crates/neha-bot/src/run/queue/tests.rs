@@ -1945,7 +1945,10 @@ fn a_run_resumed_note_skips_startup_recovery_grace_and_jitter() {
     state.runs.insert(run.id, run.clone());
     assert!(!super::pump::needs_startup_recovery_wait(&state, &run));
     state.mark_recovered(run.id);
-    assert!(super::pump::needs_startup_recovery_wait(&state, &run));
+    assert!(
+        !super::pump::needs_startup_recovery_wait(&state, &run),
+        "a runtime recovery without the startup marker skips startup grace and jitter"
+    );
     state
         .resume_notes
         .insert(run.id, "the User handed the screen back".to_owned());
@@ -1954,9 +1957,25 @@ fn a_run_resumed_note_skips_startup_recovery_grace_and_jitter() {
         "a runtime RunResumed note skips startup grace and jitter"
     );
     state.resume_notes.clear();
+    state.clear_recovered(run.id);
+    state.mark_startup_recovered(run.id);
+    assert!(
+        super::pump::needs_startup_recovery_wait(&state, &run),
+        "only the startup-recovered marker requests the startup wait"
+    );
+    state.clear_recovered(run.id);
+    assert!(
+        !super::pump::needs_startup_recovery_wait(&state, &run),
+        "clear_recovered also clears the startup marker"
+    );
+    state.mark_startup_recovered(run.id);
     state.mark_final_recovered(run.id);
     assert!(
         !super::pump::needs_startup_recovery_wait(&state, &run),
         "a final-recovered Run skips the startup wait"
+    );
+    assert!(
+        !state.is_startup_recovered(run.id),
+        "a final-recovered Run clears the startup marker"
     );
 }

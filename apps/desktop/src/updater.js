@@ -15,7 +15,7 @@ const AUTO_INSTALL_POLL_MS = 60_000;
 const AUTO_INSTALL_STARTUP_GRACE_MS = 10 * 60 * 1000;
 const AUTO_INSTALL_IDLE_SECONDS = 600;
 const RESUME_CHECK_DELAY_MS = 30_000;
-const CLEANUP_TIMEOUT_MS = 15_000;
+const CLEANUP_TIMEOUT_MS = 40_000;
 const INSTALL_WATCHDOG_MS = 15_000;
 const ACK_TIMEOUT_MS = 1_500;
 const IDLE_POLL_MS = 5_000;
@@ -1889,7 +1889,7 @@ function createUpdater(options) {
       stop();
       await withTimeout(
         Promise.resolve().then(quiesce),
-        "Neha could not stop the Local Space or Local Computer within 15 seconds. Quit Neha manually and try again.",
+        `Neha could not stop the Local Space or Local Computer within ${CLEANUP_TIMEOUT_MS / 1000} seconds. Quit Neha manually and try again.`,
         "CLEANUP_TIMEOUT",
       );
       if (getQuitState().userQuitting) {

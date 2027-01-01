@@ -600,6 +600,22 @@ function interruptedRecovery(text: string): boolean {
   return false;
 }
 
+/** The fixed interruption sentence a repeated-restart storm pause records. */
+export const INTERRUPTED_REPEATED_FAILURE =
+  "the Space stopped before the run finished: the service restarted several times in a row";
+
+/** The fixed interruption sentence a stale-outage pause records. */
+export const INTERRUPTED_STALE_FAILURE =
+  "the Space stopped before the run finished: the service was offline for a while";
+
+function interruptedFailureKey(failure: string | null | undefined): MessageKey {
+  if (typeof failure !== "string") return "chat.failure.interrupted";
+  const sentence = failureSentence(failure.trim());
+  if (sentence === INTERRUPTED_REPEATED_FAILURE) return "chat.failure.interrupted.repeated";
+  if (sentence === INTERRUPTED_STALE_FAILURE) return "chat.failure.interrupted.stale";
+  return "chat.failure.interrupted";
+}
+
 /**
  * The stable failure class for a Run, preferring the record's own code and
  * falling back to the fixed English failure sentences of an older record.
@@ -646,6 +662,9 @@ export function localizedFailureCopy(
   if (code === null) return null;
   if (code === "budget_exceeded") {
     return budgetFailureCopy(trimmed, loc);
+  }
+  if (code === "interrupted") {
+    return { key: interruptedFailureKey(trimmed) };
   }
   return { key: failureKey(code) };
 }

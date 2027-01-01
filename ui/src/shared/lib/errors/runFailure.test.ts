@@ -4,6 +4,7 @@ import {
   budgetFailureCopy,
   budgetFailureOf,
   failureCodeOf,
+  failureKey,
   failureLooksLikeLostComputer,
   failureLooksLikeModel,
   failureLooksLikeOfflineComputer,
@@ -368,6 +369,48 @@ describe("interrupted failure", () => {
     ]) {
       expect(failureCodeOf(null, text), text).toBeNull();
     }
+  });
+
+  it("distinguishes repeated restarts and stale outages from the generic interruption copy", () => {
+    const repeated =
+      "the Space stopped before the run finished: the service restarted several times in a row";
+    const stale = "the Space stopped before the run finished: the service was offline for a while";
+    expect(localizedFailureCopy(repeated, "interrupted", "zh-CN")).toEqual({
+      key: "chat.failure.interrupted.repeated",
+    });
+    expect(localizedFailureCopy(stale, undefined, "zh-CN")).toEqual({
+      key: "chat.failure.interrupted.stale",
+    });
+    expect(localizedFailureCopy(`  ${repeated}  `, undefined, "en-US")).toEqual({
+      key: "chat.failure.interrupted.repeated",
+    });
+    // Only the copy narrows: the stable code and transient class stay unchanged.
+    expect(failureCodeOf("interrupted", repeated)).toBe("interrupted");
+    expect(failureKey("interrupted")).toBe("chat.failure.interrupted");
+    expect(isTransientRunFailure("interrupted")).toBe(true);
+
+    // Other interrupted reasons and non-whole sentences keep the generic copy.
+    expect(
+      localizedFailureCopy(
+        "the Space stopped before the run finished: step 35's shell action never returned and cannot be verified",
+        "interrupted",
+        "zh-CN",
+      ),
+    ).toEqual({ key: "chat.failure.interrupted" });
+    expect(
+      localizedFailureCopy(
+        "the Space stopped before the run finished: the service was offline for a while and then more",
+        "interrupted",
+        "zh-CN",
+      ),
+    ).toEqual({ key: "chat.failure.interrupted" });
+    expect(
+      localizedFailureCopy(
+        'The log said "the Space stopped before the run finished: the service restarted several times in a row" as an example.',
+        undefined,
+        "zh-CN",
+      ),
+    ).toBeNull();
   });
 });
 

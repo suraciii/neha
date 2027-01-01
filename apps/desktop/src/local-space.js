@@ -1321,8 +1321,9 @@ function createLocalSpace({ ctx, electron, lib }) {
 
   /**
    * @param {SpaceChild | null | undefined} child
+   * @param {number} [timeoutMs]
    */
-  async function closeSpace(child) {
+  async function closeSpace(child, timeoutMs = ctx.SPACE_STOP_TIMEOUT_MS) {
     const closed = ctx.waitForChildClose(child);
     ctx.killTree(child);
     /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -1330,7 +1331,7 @@ function createLocalSpace({ ctx, electron, lib }) {
     const stopped = await Promise.race([
       closed.then(() => true),
       new Promise((resolve) => {
-        timer = setTimeout(() => resolve(false), ctx.SPACE_STOP_TIMEOUT_MS);
+        timer = setTimeout(() => resolve(false), timeoutMs);
       }),
     ]);
     if (timer !== undefined) clearTimeout(timer);
@@ -1340,7 +1341,8 @@ function createLocalSpace({ ctx, electron, lib }) {
     await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 1_000))]);
   }
 
-  function stopSpace() {
+  /** @param {number} [stopTimeoutMs] */
+  function stopSpace(stopTimeoutMs = ctx.SPACE_STOP_TIMEOUT_MS) {
     stopPagePreviews();
     // A stale origin stays readable after the child is gone; remember the stop
     // so a late sign-in or ticket response can never restart preview polling.
@@ -1355,7 +1357,7 @@ function createLocalSpace({ ctx, electron, lib }) {
       ctx.updateSleepPrevention?.();
       return Promise.resolve();
     }
-    const task = ctx.closeSpace(child).finally(() => {
+    const task = ctx.closeSpace(child, stopTimeoutMs).finally(() => {
       if (ctx.server === child) ctx.server = undefined;
       // A reset before `ctx.server` is gone would report a running Space with no
       // relay state, which the launcher renders as a pending pause.

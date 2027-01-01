@@ -1423,6 +1423,10 @@ const app = {
     'The service restarted before the last action could be confirmed, so I paused here. Tap "Continue" for me to check the state and pick up, or send your next instruction.',
   "chat.failure.interrupted.continue": "Continue",
   "chat.failure.interrupted.continuePrompt": "Continue",
+  "chat.failure.interrupted.repeated":
+    'The service restarted several times in a row, so I paused automatic recovery. Tap "Continue" for me to check the state and pick up, or send your next instruction.',
+  "chat.failure.interrupted.stale":
+    'The service was offline for a while, so I paused automatic recovery. Tap "Continue" for me to check the state and pick up, or send your next instruction.',
   "chat.activity.running": "Running",
   "chat.activity.resumedAfterRestart": "Resumed automatically after service restart",
   "chat.activity.app.activate": "activate",
