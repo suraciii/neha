@@ -2158,6 +2158,27 @@ pub(crate) async fn group_threads_list(
         .threads_for_group_filtered(group, archived.unwrap_or_default())
         .await
         .map_err(store_error)?;
+    let mut next_wake_by_thread: std::collections::HashMap<Id, neha::time::Timestamp> =
+        std::collections::HashMap::new();
+    for row in context
+        .core
+        .store
+        .deferred_wakes()
+        .pending_deferred_wakes_for_chat(group)
+        .await
+        .map_err(store_error)?
+    {
+        if let (Some(thread), Some(due_at)) = (row.thread_id, row.due_at) {
+            next_wake_by_thread
+                .entry(thread)
+                .and_modify(|earliest| {
+                    if due_at < *earliest {
+                        *earliest = due_at;
+                    }
+                })
+                .or_insert(due_at);
+        }
+    }
     read(context.core.state, |state| {
         if !state.is_threaded_container(group) || !state.reads_container(group, account.id) {
             return Err(ApiError::not_found("no such Group"));
@@ -2165,12 +2186,14 @@ pub(crate) async fn group_threads_list(
         let threads = threads
             .into_iter()
             .map(|snapshot| {
+                let thread_id = snapshot.thread.id;
                 let background =
                     state.background_for_thread(group, snapshot.thread.id, Some(account.id));
                 neha_record::state::ThreadSummary {
                     thread: snapshot.thread,
                     status: snapshot.status,
                     background: Some(background),
+                    next_wake_at: next_wake_by_thread.get(&thread_id).copied(),
                 }
             })
             .collect::<Vec<_>>();

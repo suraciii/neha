@@ -1,5 +1,5 @@
 import type { Bot, Group, Message, TaskState, TaskView, ThreadSummary } from "@/shared/api";
-import type { MessageKey } from "@/shared/i18n";
+import type { Locale, MessageKey } from "@/shared/i18n";
 
 export const TASK_STATES: TaskState[] = [
   "draft",
@@ -89,6 +89,9 @@ export interface TaskLiveSignals {
   background?: ThreadSummary["background"];
   activeRun?: boolean;
   runningProcesses?: number;
+  // A pending deferred wake keeps the Task running, matching the backend's
+  // `has_deferred_wake` projection.
+  nextWakeAt?: string | null;
 }
 
 export interface TaskLiveInfo {
@@ -128,12 +131,52 @@ export function isActiveTaskState(state: TaskState): boolean {
 export function isLiveInfoNotRunning(
   task: Pick<TaskView, "state">,
   live: TaskLiveInfo | null,
+  now: number = Date.now(),
 ): boolean {
-  return (
-    isActiveTaskState(task.state) &&
-    live !== null &&
-    (live.activity === "idle" || live.activity === "failed")
-  );
+  if (!isActiveTaskState(task.state) || live === null) return false;
+  if (live.activity === "failed") return true;
+  if (live.activity !== "idle") return false;
+  if (!live.lastActivity) return true;
+  const lastActivity = Date.parse(live.lastActivity);
+  if (!Number.isFinite(lastActivity)) return true;
+  return now - lastActivity >= NOT_RUNNING_GRACE_MS;
+}
+
+// The ten-minute grace before an active Task with no live work is shown as not
+// running. The displayed age is measured from the last activity itself.
+export const NOT_RUNNING_GRACE_MS = 600_000;
+
+const relativeTimeFormatters = new Map<Locale, Intl.RelativeTimeFormat>();
+
+function relativeTimeFormatter(language: Locale): Intl.RelativeTimeFormat {
+  let formatter = relativeTimeFormatters.get(language);
+  if (formatter === undefined) {
+    formatter = new Intl.RelativeTimeFormat(language, {
+      numeric: "always",
+      style: "narrow",
+    });
+    relativeTimeFormatters.set(language, formatter);
+  }
+  return formatter;
+}
+
+// How long ago the Task last had activity, in the locked compact form:
+// `40分钟前` / `2小时前` / `2天前` and `40m ago` / `2h ago` / `2d ago`.
+export function taskStalledAge(
+  lastActivity: string | null | undefined,
+  now: number,
+  language: Locale,
+): string {
+  if (!lastActivity) return "";
+  const at = Date.parse(lastActivity);
+  if (!Number.isFinite(at)) return "";
+  const elapsed = Math.max(0, now - at);
+  const formatter = relativeTimeFormatter(language);
+  const minutes = Math.floor(elapsed / 60_000);
+  if (minutes < 60) return formatter.format(-minutes, "minute");
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return formatter.format(-hours, "hour");
+  return formatter.format(-Math.floor(hours / 24), "day");
 }
 
 export function resolveTaskLiveInfo(options: ResolveTaskLiveOptions): TaskLiveInfo | null {
@@ -149,6 +192,7 @@ export function resolveTaskLiveInfo(options: ResolveTaskLiveOptions): TaskLiveIn
     background: options.summary?.background,
     activeRun,
     runningProcesses: options.runningProcesses,
+    nextWakeAt: options.summary?.next_wake_at,
   });
   const lastActivity = options.summary?.thread.latest?.at ?? options.summary?.thread.last_activity;
   return lastActivity ? { activity, lastActivity } : { activity };
@@ -167,6 +211,7 @@ export function deriveTaskLiveActivity(signals: TaskLiveSignals): TaskLiveActivi
     signals.activeRun === true ||
     signals.threadStatus === "working" ||
     (signals.runningProcesses ?? 0) > 0 ||
+    signals.nextWakeAt != null ||
     background.some((item) => item.status === "running" || item.status === "queued")
   ) {
     return "running";

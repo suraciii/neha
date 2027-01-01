@@ -78,6 +78,9 @@ export interface TaskDialogProps {
   onActiveThreadChange?: (threadId: string | null) => void;
   // The Chat runtime's Thread snapshots, reused for a Task's discussion.
   threadCache?: TaskThreadCache;
+  // True while the Space connection is uncertain; live Task state hides until
+  // the next authoritative read, matching BoardView and AllTasksView.
+  connectionUncertain?: boolean;
 }
 
 export interface BoardScopeMenuProps {

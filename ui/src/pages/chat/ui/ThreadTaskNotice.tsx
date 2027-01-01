@@ -8,6 +8,7 @@ export interface ThreadTaskNoticeAction {
   labelKey: MessageKey;
   onClick: () => void;
   disabled?: boolean;
+  tone?: "primary" | "quiet";
 }
 
 export interface ThreadTaskNoticeProps {
@@ -44,7 +45,7 @@ export default function ThreadTaskNotice(props: ThreadTaskNoticeProps) {
       <Show when={props.action}>
         {(action) => (
           <Button
-            variant="primary"
+            variant={action().tone === "quiet" ? "quiet" : "primary"}
             size="sm"
             class="thread-view__task-action"
             disabled={props.action?.disabled}

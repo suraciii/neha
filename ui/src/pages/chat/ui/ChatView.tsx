@@ -50,7 +50,11 @@ import {
 } from "@/shared/lib/domain";
 import { failureLooksLikeQueueExhausted, messageFor } from "@/shared/lib/errors";
 import { plainPreview } from "@/shared/lib/format";
-import { createAudioPlaybackController, createWorkspacePaneWidth } from "@/shared/lib/interaction";
+import {
+  createAudioPlaybackController,
+  createNowTicker,
+  createWorkspacePaneWidth,
+} from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import CreditSupportLink from "@/shared/ui/CreditSupportLink";
@@ -359,6 +363,7 @@ export default function ChatView(props: ChatViewProps) {
   // composer and opening a Thread on a phone never summons the keyboard.
   const [threadFocusRequest, setThreadFocusRequest] = createSignal(0);
   const [restoreThreadId, setRestoreThreadId] = createSignal<string | null>(null);
+  const now = createNowTicker();
   const restoreTaskFocus = () => {
     const thread = restoreThreadId();
     if (thread === null) return null;
@@ -1208,7 +1213,7 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const groupNotRunningCount = createMemo(
-    () => tasks().filter((task) => isLiveInfoNotRunning(task, groupTaskLiveOf(task))).length,
+    () => tasks().filter((task) => isLiveInfoNotRunning(task, groupTaskLiveOf(task), now())).length,
   );
   const codingOptions = createMemo(() =>
     codingDirectoryOptions({

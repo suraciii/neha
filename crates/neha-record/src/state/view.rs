@@ -1332,6 +1332,11 @@ pub struct ThreadSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub background: Option<Vec<SubagentView>>,
+    /// The earliest `due_at` of this Thread's pending deferred wakes; absent
+    /// when none is scheduled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_wake_at: Option<Timestamp>,
 }
 
 /// A deleted Bot whose Group Messages remain readable.

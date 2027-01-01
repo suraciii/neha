@@ -29,6 +29,7 @@ import {
   taskRequestEntries,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
+import { createNowTicker } from "@/shared/lib/interaction";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -78,6 +79,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
     thenSetReady?: boolean;
   } | null>(null);
   const settingReadyTasks = new Set<string>();
+  const now = createNowTicker();
   let generation = 0;
   let archivedGeneration = 0;
   let disposed = false;
@@ -131,7 +133,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
   }
 
   function isTaskNotRunning(task: TaskView): boolean {
-    return isLiveInfoNotRunning(task, taskLiveOf(task));
+    return isLiveInfoNotRunning(task, taskLiveOf(task), now());
   }
 
   const notRunningCount = createMemo(() => tasks().filter(isTaskNotRunning).length);

@@ -29,20 +29,25 @@ import {
   insertDictationText,
 } from "@/shared/dictation";
 import { locale, t } from "@/shared/i18n";
-import { botDisplayName } from "@/shared/lib/computers";
+import { botDisplayName, createProcessList } from "@/shared/lib/computers";
 import {
   canReadBoard,
+  groupThreadRunSignals,
+  isActiveTaskState,
+  isLiveInfoNotRunning,
   planPlainGroupReady,
+  resolveTaskLiveInfo,
   type TaskSourceKind,
   type TaskTarget,
   taskDisplayTitle,
   taskExecutor,
+  taskStalledAge,
   taskStateLabelKey,
   taskStateTone,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { plainPreview } from "@/shared/lib/format";
-import { useComposerFit } from "@/shared/lib/interaction";
+import { createNowTicker, useComposerFit } from "@/shared/lib/interaction";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -101,6 +106,7 @@ export default function TaskDialog(props: TaskDialogProps) {
   const [trail, setTrail] = createSignal<TrailEntry[]>([{ target: props.target, scroll: 0 }]);
   const [tasks, setTasks] = createSignal<TaskView[]>([]);
   const [titles, setTitles] = createSignal<Record<string, string>>({});
+  const [threadSummaries, setThreadSummaries] = createSignal<Record<string, ThreadSummary>>({});
   const [files, setFiles] = createSignal<Record<string, FileSummary>>({});
   const [tasksError, setTasksError] = createSignal<string | null>(null);
   const [task, setTask] = createSignal<TaskView | null>(initialSnapshot());
@@ -121,6 +127,7 @@ export default function TaskDialog(props: TaskDialogProps) {
   const [editThenSetReady, setEditThenSetReady] = createSignal(false);
   const [cancelArmed, setCancelArmed] = createSignal(false);
   const [completeArmed, setCompleteArmed] = createSignal(false);
+  const now = createNowTicker();
 
   function closeEdit() {
     setEditing(false);
@@ -287,6 +294,117 @@ export default function TaskDialog(props: TaskDialogProps) {
       botOwner: activeBot?.owner ?? null,
     });
   });
+  const taskSummary = () => {
+    const current = shownTask();
+    if (current === null) return undefined;
+    const summaries = threadSummaries();
+    return summaries[current.thread] ?? summaries[current.root_message];
+  };
+  const taskProcesses = createProcessList(props.commands, () => {
+    const current = shownTask();
+    return current === null ? null : { chat: containerId(), thread: current.thread };
+  });
+  const taskRunSignals = createMemo(() => {
+    const current = shownTask();
+    if (current === null) return { waiting: false, running: false };
+    return groupThreadRunSignals(group(), [current.thread, current.root_message]);
+  });
+  const taskLive = createMemo(() => {
+    const current = shownTask();
+    if (current === null) return null;
+    const summary = taskSummary();
+    const runSignals = taskRunSignals();
+    return resolveTaskLiveInfo({
+      task: current,
+      summary,
+      waiting: runSignals.waiting,
+      groupActiveRun: runSignals.running,
+      runningProcesses: taskProcesses.running().length,
+      liveSourcesReady: summary !== undefined && taskProcesses.ready(),
+      connectionUncertain: props.connectionUncertain === true,
+    });
+  });
+  const taskHasActiveExecution = () => {
+    const current = shownTask();
+    if (current === null) return false;
+    const summary = taskSummary();
+    return (
+      current.active_run !== null ||
+      taskRunSignals().running ||
+      summary?.status === "working" ||
+      taskProcesses.running().length > 0 ||
+      (summary?.background ?? []).some(
+        (item) => item.status === "running" || item.status === "queued",
+      )
+    );
+  };
+  const taskRecovery = createMemo(() => {
+    const current = shownTask();
+    if (current === null || current.state !== "in_progress") return null;
+    const live = taskLive();
+    if (live === null) return null;
+    if (live.activity === "failed") {
+      return {
+        icon: "alert" as const,
+        label: t("boards.task.failed"),
+        tone: "danger" as const,
+        actionTone: "primary" as const,
+      };
+    }
+    if (live.activity === "idle" && isLiveInfoNotRunning(current, live, now())) {
+      const age = taskStalledAge(live.lastActivity, now(), locale());
+      return {
+        icon: "clock" as const,
+        label: age ? t("boards.task.notRunningAt", { time: age }) : t("boards.task.notRunning"),
+        tone: "normal" as const,
+        actionTone: "quiet" as const,
+      };
+    }
+    return null;
+  });
+  const taskLiveWord = createMemo(() => {
+    const current = shownTask();
+    if (current === null || !isActiveTaskState(current.state)) return null;
+    if (taskRecovery() !== null) return null;
+    const live = taskLive();
+    if (live === null) return null;
+    if (live.activity === "failed") {
+      return {
+        icon: "alert" as const,
+        label: t("boards.task.failed"),
+        tone: "danger" as const,
+      };
+    }
+    if (live.activity === "idle") {
+      if (!isLiveInfoNotRunning(current, live, now())) {
+        return { icon: undefined, label: t("task.state.in_progress"), tone: "normal" as const };
+      }
+      const age = taskStalledAge(live.lastActivity, now(), locale());
+      return {
+        icon: "clock" as const,
+        label: age ? t("boards.task.notRunningAt", { time: age }) : t("boards.task.notRunning"),
+        tone: "normal" as const,
+      };
+    }
+    if (live.activity === "waiting" || taskHasActiveExecution()) {
+      return {
+        icon: "play" as const,
+        label: t("group.directory.working"),
+        tone: "normal" as const,
+      };
+    }
+    return { icon: undefined, label: t("task.state.in_progress"), tone: "normal" as const };
+  });
+  const taskContinueTarget = () => {
+    const current = shownTask();
+    if (current === null) return null;
+    const botId = taskExecutor(current);
+    if (botId === null) return null;
+    const known = props.bots.find((bot) => bot.id === botId);
+    return known === undefined
+      ? null
+      : { id: known.id, name: botDisplayName(known, props.bots, []) };
+  };
 
   function initialSnapshot(): TaskView | null {
     const initial = props.initialTask;
@@ -429,11 +547,14 @@ export default function TaskDialog(props: TaskDialogProps) {
       if (current !== titlesGeneration) return;
       if (untrack(() => containerId()) !== id) return;
       const next: Record<string, string> = {};
+      const nextSummaries: Record<string, ThreadSummary> = {};
       for (const summary of Array.isArray(rows) ? (rows as ThreadSummary[]) : []) {
+        nextSummaries[summary.thread.id] = summary;
         const preview = plainPreview(summary.thread.preview ?? "");
         if (preview.trim() !== "") next[summary.thread.id] = preview;
       }
       setTitles(next);
+      setThreadSummaries(nextSummaries);
     } catch {
       // Thread previews only name Tasks; the card keeps its neutral fallback.
     }
@@ -486,6 +607,7 @@ export default function TaskDialog(props: TaskDialogProps) {
       setTaskBusy(false);
       setTasks([]);
       setTitles({});
+      setThreadSummaries({});
       setFiles({});
       setTasksError(null);
       drafts.clear();
@@ -521,6 +643,7 @@ export default function TaskDialog(props: TaskDialogProps) {
         shownContainerKey = "";
         setTasks([]);
         setTitles({});
+        setThreadSummaries({});
         setFiles({});
         setTasksError(null);
         return;
@@ -530,6 +653,7 @@ export default function TaskDialog(props: TaskDialogProps) {
         shownContainerKey = key;
         setTasks([]);
         setTitles({});
+        setThreadSummaries({});
         setFiles({});
         setTasksError(null);
       }
@@ -1227,7 +1351,7 @@ export default function TaskDialog(props: TaskDialogProps) {
   }
 
   // Confirmed Card replies share the Task's send lock and target, not its draft.
-  async function sendReply(text: string): Promise<SendOutcome> {
+  async function sendReply(text: string, mentions?: string[]): Promise<SendOutcome> {
     if (!text || sending() || permissions()?.canPost !== true || !shownTask()) return "failed";
     const target = resolvedTarget();
     const key = draftKey();
@@ -1238,6 +1362,7 @@ export default function TaskDialog(props: TaskDialogProps) {
         text,
         reply_to: target.thread,
         locale: locale(),
+        ...(mentions !== undefined && mentions.length > 0 ? { mentions } : {}),
       });
       if (draftKey() === key) {
         setThreadRefresh((value) => value + 1);
@@ -1252,6 +1377,33 @@ export default function TaskDialog(props: TaskDialogProps) {
         delete next[key];
         return next;
       });
+    }
+  }
+
+  async function continueTask(): Promise<void> {
+    const current = shownTask();
+    const target = taskContinueTarget();
+    if (
+      current === null ||
+      target === null ||
+      permissions()?.canPost !== true ||
+      sending() ||
+      dictating()
+    ) {
+      return;
+    }
+    const key = draftKey();
+    setRestore(null);
+    if (dictation.failure() !== null) dictation.dismiss();
+    if (sendErrors()[key] !== undefined) {
+      const next = { ...sendErrors() };
+      delete next[key];
+      setSendErrors(next);
+    }
+    try {
+      await sendReply(`@${target.name} ${t("chat.activity.continuePrompt")}`, [target.id]);
+    } catch (reason) {
+      setSendErrors((errors) => ({ ...errors, [key]: messageFor(reason) }));
     }
   }
 
@@ -1459,7 +1611,7 @@ export default function TaskDialog(props: TaskDialogProps) {
   const byline = () => (
     <Show when={shownTask()}>
       {(current) => (
-        <div class="task-dialog__byline">
+        <div class="task-dialog__byline" data-task-byline>
           <span class="task-dialog__who">
             <Show when={botIdentity()}>
               {(bot) => (
@@ -1476,10 +1628,35 @@ export default function TaskDialog(props: TaskDialogProps) {
             </Show>
             <span class="task-dialog__bot">{botIdentity()?.name ?? t("task.unassigned")}</span>
           </span>
-          <StatePill
-            state={taskPillState(current().state)}
-            label={t(taskStateLabelKey(current().state))}
-          />
+          <Show
+            when={isActiveTaskState(current().state)}
+            fallback={
+              <StatePill
+                state={taskPillState(current().state)}
+                label={t(taskStateLabelKey(current().state))}
+              />
+            }
+          >
+            <Show when={taskLiveWord()}>
+              {(word) => (
+                <span
+                  class={`task-dialog__live${
+                    word().tone === "danger" ? " task-dialog__live--danger" : ""
+                  }`}
+                  data-task-live={word().tone}
+                >
+                  <Show when={word().icon}>{(icon) => <Icon name={icon()} size="sm" />}</Show>
+                  <span>{word().label}</span>
+                </span>
+              )}
+            </Show>
+            <Show when={taskLiveWord() === null && taskRecovery() === null}>
+              <StatePill
+                state={taskPillState(current().state)}
+                label={t(taskStateLabelKey(current().state))}
+              />
+            </Show>
+          </Show>
           <For each={current().tags}>{(tag) => <Badge class="task-dialog__tag">{tag}</Badge>}</For>
           <Show when={!props.soloLocal}>
             <span class="task-dialog__meta">
@@ -1670,6 +1847,35 @@ export default function TaskDialog(props: TaskDialogProps) {
               </p>
             </Show>
           </div>
+          <Show when={taskRecovery()}>
+            {(recovery) => (
+              <div
+                class="task-dialog__recovery"
+                data-kind="notice"
+                data-task-recovery={recovery().tone}
+              >
+                <span
+                  class={`task-dialog__recovery-status${
+                    recovery().tone === "danger" ? " task-dialog__recovery-status--danger" : ""
+                  }`}
+                >
+                  <Icon name={recovery().icon} size="sm" />
+                  <span>{recovery().label}</span>
+                </span>
+                <Show when={permissions()?.canPost === true && taskContinueTarget() !== null}>
+                  <Button
+                    variant={recovery().actionTone}
+                    size="sm"
+                    class="task-dialog__recovery-action"
+                    disabled={sending() || dictating()}
+                    onClick={() => void continueTask()}
+                  >
+                    <span>{t("chat.activity.continue")}</span>
+                  </Button>
+                </Show>
+              </div>
+            )}
+          </Show>
           <Show
             when={shownTask()}
             fallback={

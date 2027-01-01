@@ -256,12 +256,12 @@ describe("TaskDialog slice", () => {
       expect(within(getDialog()).queryByRole("button", { name: "Staging" })).toBeNull(),
     );
 
-    // The Space resumes the Run; the dialog shows the updated Task state.
+    // The Space resumes the Run; the dialog shows the live execution word.
     fake.space.tasks = fake.space.tasks.map((task) =>
       task.task === "t1" ? { ...task, state: "claimed" as const } : task,
     );
     flush(() => bumpEvents());
-    await waitFor(() => expect(getDialog().textContent).toContain("In progress"));
+    await waitFor(() => expect(getDialog().textContent).toContain("Working"));
   });
 
   it("opens the waiting requests before the dependency context and the work log", async () => {
@@ -631,10 +631,10 @@ describe("TaskDialog slice", () => {
       taskFixture("t3", "m3", "blocked", { active_run: "r3", claimed_by: "b2" }),
     ];
 
-    // Claimed Task -> neutral idle pill + Stop calling run_stop.
+    // Claimed Task with an active Run -> live Working word + Stop calling run_stop.
     const running = renderTaskDialog({ task: fake.space.tasks[0]! });
-    const runningPill = await waitFor(() => within(getDialog()).getByText("In progress"));
-    expect(runningPill.classList.contains("state-pill--idle")).toBe(true);
+    const runningLive = await waitFor(() => within(getDialog()).getByText("Working"));
+    expect(runningLive.closest("[data-task-live]")?.getAttribute("data-task-live")).toBe("normal");
     await taskMenuAction("stop");
     await waitFor(() => expect(fake.space.stoppedRuns).toContain("r1"));
     running.view.unmount();

@@ -539,6 +539,7 @@ impl ReplayState {
             .map(|thread| ThreadSummary {
                 status: self.hot.thread_status(group, thread.id),
                 background: Some(self.hot.background_for_thread(group, thread.id, None)),
+                next_wake_at: None,
                 thread,
             })
             .collect()

@@ -28,7 +28,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { unpackMessagePage } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { locale, t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/bots";
 import { cardSummary } from "@/shared/lib/chat";
 import { type CodingScope, createProcessList } from "@/shared/lib/computers";
@@ -36,15 +36,18 @@ import {
   assignableBots,
   cleanTaskTitleText,
   compareWaitingEntries,
+  groupThreadRunSignals,
   groupWaitingForMe,
   inferThreadTaskTitle,
   planPlainGroupReady,
+  resolveTaskLiveInfo,
   taskBotOwner,
+  taskExecutor,
   taskPermissions,
 } from "@/shared/lib/domain";
 import { isAccessLost, messageFor } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
-import { createMediaQuery } from "@/shared/lib/interaction";
+import { createMediaQuery, createNowTicker } from "@/shared/lib/interaction";
 import { type HistoryNavOrigin, readHistoryNavOrigin } from "@/shared/lib/navigation";
 import { compareSeq } from "@/shared/lib/primitives";
 import Banner from "@/shared/ui/Banner";
@@ -212,6 +215,7 @@ export default function ThreadView(props: ThreadViewProps) {
   let streamObserver: ResizeObserver | undefined;
   let streamPosition: StreamPosition = { scrollTop: 0, clientHeight: 0, scrollHeight: 0 };
   const [keyboardOpen, setKeyboardOpen] = createSignal(false);
+  const now = createNowTicker();
   const threadMenuId = createUniqueId();
   const identity = createChatIdentity({
     get account() {
@@ -493,6 +497,19 @@ export default function ThreadView(props: ThreadViewProps) {
     } finally {
       if (!disposed && currentVisit === visitGeneration) setTaskBusy(false);
     }
+  }
+
+  function continueBoundTask() {
+    const task = boundTask();
+    if (task === null || taskBusy()) return;
+    const botId = taskExecutor(task);
+    if (botId === null || !canPostGroup(props.group, view.workspace.account())) return;
+    const bot = identity.botOf(botId);
+    if (bot === null) return;
+    void send(`@${bot.name} ${t("chat.activity.continuePrompt")}`, [], {
+      mentions: [botId],
+      thread: props.thread,
+    });
   }
 
   async function loadTaskHistory(task: TaskView, force = false) {
@@ -1555,6 +1572,24 @@ export default function ThreadView(props: ThreadViewProps) {
     if (task === null) return false;
     return task.active_run !== null || effectiveThreadStatus() === "working";
   };
+  const taskLive = createMemo(() => {
+    const task = boundTask();
+    if (task === null) return null;
+    const runSignals = groupThreadRunSignals(props.group, [props.thread]);
+    return resolveTaskLiveInfo({
+      task,
+      summary: summary(),
+      waiting:
+        status.waiting().length > 0 ||
+        status.questionWaiting() ||
+        status.credentialWaiting() ||
+        runSignals.waiting,
+      groupActiveRun: runSignals.running,
+      runningProcesses: processList.running().length,
+      liveSourcesReady: loaded() && summary() !== undefined && processList.ready(),
+      connectionUncertain: connectionUncertain(),
+    });
+  });
   const taskPresentation = createMemo(() =>
     threadTaskPresentation({
       task: boundTask(),
@@ -1562,6 +1597,9 @@ export default function ThreadView(props: ThreadViewProps) {
       mobile: view.chrome.mobile() === true,
       rootCollapsible: rootCollapsible(),
       permissions: boundTaskPermissions(),
+      live: taskLive(),
+      now: now(),
+      language: locale(),
     }),
   );
   const taskNotice = () => {
@@ -1574,6 +1612,18 @@ export default function ThreadView(props: ThreadViewProps) {
   const taskNoticeAction = () => {
     const presentation = taskPresentation();
     if (presentation === null || presentation.placement !== "notice") return undefined;
+    if (presentation.action === "continue") {
+      const task = boundTask();
+      const botId = task === null ? null : taskExecutor(task);
+      if (task === null || botId === null || identity.botOf(botId) === null) return undefined;
+      if (!canPostGroup(props.group, view.workspace.account())) return undefined;
+      return {
+        labelKey: "chat.activity.continue" as const,
+        tone: presentation.actionTone ?? "quiet",
+        onClick: () => continueBoundTask(),
+        disabled: taskBusy() || busySubmitting() || !threadReady() || questionWait(),
+      };
+    }
     if (presentation.shortcut === "retry") {
       return {
         labelKey: "task.retry" as const,

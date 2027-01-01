@@ -2944,6 +2944,7 @@ export default function App() {
                                 initialTask={card.initialTask}
                                 initialTitle={card.initialTitle}
                                 threadCache={chatRuntime.threadCache}
+                                connectionUncertain={chatRuntime.connectionUncertain()}
                                 account={account()}
                                 boards={taskDialogBoards()}
                                 groups={chatState.groups}

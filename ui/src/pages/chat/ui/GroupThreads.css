@@ -557,34 +557,11 @@
     }
 
     .group-reading__choice--waiting {
-      width: 100%;
-      justify-content: flex-start;
-      gap: var(--gap-cluster);
-      padding: 0;
-      border: 0;
-      background: transparent;
       color: var(--warning);
-      font-size: var(--text-md);
-      font-weight: 600;
-      line-height: var(--sp-5);
     }
 
     .group-reading__choice--waiting:hover {
       background: transparent;
-    }
-
-    .group-reading__choice--waiting .group-reading__count {
-      font: inherit;
-      color: inherit;
-    }
-
-    .group-reading__choice--waiting .icon {
-      width: var(--sp-4);
-      height: var(--sp-4);
-    }
-
-    .group-reading__choice--waiting .icon:last-child {
-      margin-inline-start: auto;
     }
 
     .group-reading__choice-face {
@@ -599,6 +576,18 @@
       font-size: var(--text-sm);
       font-weight: 500;
       line-height: var(--sp-5);
+      white-space: nowrap;
+    }
+
+    .group-reading__choice--waiting .group-reading__choice-face {
+      background: var(--warning-soft);
+      color: var(--warning);
+      font-weight: 600;
+    }
+
+    .group-reading__choice--idle .group-reading__choice-face {
+      background: var(--accent-wash);
+      color: var(--ink-2);
     }
 
     .group-reading__choice-face .group-reading__count {
@@ -611,8 +600,10 @@
       height: var(--sp-4);
     }
 
-    .group-reading__choice:hover .group-reading__choice-face {
-      background: var(--accent-soft);
+    .group-reading__choice:hover .group-reading__choice-face,
+    .group-reading__choice:active .group-reading__choice-face {
+      background: var(--sunken);
+      color: var(--ink);
     }
 
     .group-threads .group-reading__filter {

@@ -153,4 +153,77 @@ describe("threadTaskPresentation", () => {
       "shortcut",
     );
   });
+
+  it("offers Continue only for a failed or stalled in_progress Task", () => {
+    const now = Date.parse("2027-01-01T10:00:00.000Z");
+    const failed = present({
+      live: { activity: "failed" },
+      now,
+      language: "en-US",
+    });
+    expect(failed).toMatchObject({
+      placement: "notice",
+      labelKey: "boards.task.failed",
+      icon: "alert",
+      tone: "danger",
+      action: "continue",
+      actionTone: "primary",
+    });
+    expect(failed).not.toHaveProperty("shortcut");
+
+    const stalled = present({
+      live: { activity: "idle", lastActivity: "2027-01-01T08:00:00.000Z" },
+      now,
+      language: "en-US",
+    });
+    expect(stalled).toMatchObject({
+      placement: "notice",
+      labelKey: "boards.task.notRunningAt",
+      age: "2h ago",
+      icon: "clock",
+      tone: "normal",
+      action: "continue",
+      actionTone: "quiet",
+    });
+
+    const fresh = present({
+      live: { activity: "idle", lastActivity: "2027-01-01T09:55:00.000Z" },
+      now,
+      language: "en-US",
+    });
+    expect(fresh).toMatchObject({
+      placement: "head",
+      labelKey: "task.state.in_progress",
+      tone: "normal",
+    });
+    expect(fresh).not.toHaveProperty("action");
+
+    const waking = present({
+      live: { activity: "running", lastActivity: "2026-01-01T00:00:00.000Z" },
+      now,
+      language: "en-US",
+    });
+    expect(waking).toMatchObject({
+      placement: "head",
+      labelKey: "task.state.in_progress",
+    });
+    expect(waking).not.toHaveProperty("action");
+
+    expect(
+      present({
+        task: task({ state: "claimed" }),
+        live: { activity: "failed" },
+        now,
+        language: "en-US",
+      }),
+    ).not.toHaveProperty("action");
+    expect(
+      present({
+        task: task({ state: "failed", state_reason: "Run failed" }),
+        live: { activity: "failed" },
+        now,
+        language: "en-US",
+      }),
+    ).toMatchObject({ shortcut: "retry" });
+  });
 });

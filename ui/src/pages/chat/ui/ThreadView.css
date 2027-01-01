@@ -306,6 +306,18 @@
     background: var(--ink-2);
   }
 
+  .thread-view__task-action.btn--quiet > span {
+    border: 1px solid var(--control-line);
+    background: var(--raised);
+    color: var(--ink-2);
+  }
+
+  .thread-view__task-action.btn--quiet:hover:not(:disabled) > span,
+  .thread-view__task-action.btn--quiet:active:not(:disabled) > span {
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
   .thread-task-menu {
     width: 216px;
   }
@@ -343,6 +355,10 @@
     .thread-view__task-action > span {
       outline: 1px solid CanvasText;
       outline-offset: -1px;
+    }
+
+    .thread-view__task-action.btn--quiet > span {
+      border-color: CanvasText;
     }
 
     .thread-task-menu .action-menu__sep {

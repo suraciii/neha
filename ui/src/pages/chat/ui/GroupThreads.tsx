@@ -16,7 +16,9 @@ import {
   deriveTaskLiveActivity,
   groupThreadRunSignals,
   isActiveTaskState,
+  isLiveInfoNotRunning,
   type TaskLiveActivity,
+  taskStalledAge,
   WAITING_KIND_KEYS,
 } from "@/shared/lib/domain";
 import {
@@ -27,7 +29,7 @@ import {
   quotaFailureOf,
 } from "@/shared/lib/errors";
 import { dateTimeLabel, dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
-import { createMediaQuery } from "@/shared/lib/interaction";
+import { createMediaQuery, createNowTicker } from "@/shared/lib/interaction";
 import Avatar from "@/shared/ui/Avatar";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -131,6 +133,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
   const [filter, setFilter] = createSignal<DirectoryFilter>("all");
   const [filterOpen, setFilterOpen] = createSignal(false);
   const groupPhone = createMediaQuery("(max-width: 900px)");
+  const now = createNowTicker();
   let bodyEl: HTMLDivElement | undefined;
   let filterTrigger: HTMLButtonElement | undefined;
   let openOrder: string[] = [];
@@ -205,6 +208,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
       background: summary.background,
       activeRun,
       runningProcesses: procs,
+      nextWakeAt: summary.next_wake_at,
     });
   };
   const threadIsLive = (summary: ThreadSummary): boolean => {
@@ -222,7 +226,9 @@ export default function GroupThreads(props: GroupThreadsProps) {
     const task = boundTask(summary.thread.id);
     if (task === null || !isActiveTaskState(task.state)) return false;
     const activity = liveActivity(summary);
-    return activity === "idle" || activity === "failed";
+    if (activity === null) return false;
+    const lastActivity = summary.thread.latest?.at ?? summary.thread.last_activity;
+    return isLiveInfoNotRunning(task, { activity, lastActivity }, now());
   };
   const unreadCount = createMemo(() => Object.keys(props.unreadThreads ?? {}).length);
 
@@ -412,15 +418,28 @@ export default function GroupThreads(props: GroupThreadsProps) {
     const user = props.users.find((known) => known.id === author.id);
     return { kind: "user", name: user?.display_name ?? t("group.member") };
   };
-  const taskStateWord = (task: TaskView, activity: TaskLiveActivity | null): string => {
+  const taskStateWord = (
+    task: TaskView,
+    activity: TaskLiveActivity | null,
+    summary: ThreadSummary,
+  ): string => {
     switch (task.state) {
       case "draft":
       case "waiting":
       case "ready":
         return t("boards.lane.todo");
       case "claimed":
-      case "in_progress":
-        return activity === "idle" ? t("boards.task.notRunning") : t("boards.lane.doing");
+      case "in_progress": {
+        if (activity === "failed") return t("boards.task.failed");
+        if (activity === "idle") {
+          const lastActivity = summary.thread.latest?.at ?? summary.thread.last_activity;
+          if (isLiveInfoNotRunning(task, { activity, lastActivity }, now())) {
+            const age = taskStalledAge(lastActivity, now(), locale());
+            return age ? t("boards.task.notRunningAt", { time: age }) : t("boards.task.notRunning");
+          }
+        }
+        return t("boards.lane.doing");
+      }
       case "blocked":
         return t("group.directory.taskBlocked");
       case "failed":
@@ -480,10 +499,10 @@ export default function GroupThreads(props: GroupThreadsProps) {
       !entry && !live && tone === "waiting" ? t("chat.background.status.waiting") : "",
       !entry && !live && tone === "queued" ? t("chat.background.status.queued") : "",
       failedSignal ? t("boards.task.failed") : "",
-      !entry && task
+      !entry && task && !failedSignal
         ? taskSuppressDoing(task, live, failedSignal, activity)
           ? t("group.directory.task")
-          : t("group.directory.taskState", { state: taskStateWord(task, activity) })
+          : t("group.directory.taskState", { state: taskStateWord(task, activity, summary) })
         : "",
       draft ? t("group.threads.draft") : "",
       runningCoding(id) > 0 ? t("chat.coding.count", { count: runningCoding(id) }) : "",
@@ -535,10 +554,10 @@ export default function GroupThreads(props: GroupThreadsProps) {
       !live && tone === "waiting" ? t("chat.background.status.waiting") : "",
       !live && tone === "queued" ? t("chat.background.status.queued") : "",
       failedSignal ? t("boards.task.failed") : "",
-      task
+      task && !failedSignal
         ? taskSuppressDoing(task, live, failedSignal, activity)
           ? t("group.directory.task")
-          : t("group.directory.taskState", { state: taskStateWord(task, activity) })
+          : t("group.directory.taskState", { state: taskStateWord(task, activity, summary) })
         : "",
       draft ? t("group.threads.draft") : "",
       runningCoding(id) > 0 ? t("chat.coding.count", { count: runningCoding(id) }) : "",
@@ -596,7 +615,10 @@ export default function GroupThreads(props: GroupThreadsProps) {
         text === mobileTitle()
       );
     };
-    const trailing = (): { kind: "exception" | "draft" | "working"; word?: string } | null => {
+    const trailing = (): {
+      kind: "exception" | "draft" | "working" | "task";
+      word?: string;
+    } | null => {
       const taskWord = taskExceptionWord(task());
       if (failedSignal() || taskWord !== "") {
         return {
@@ -606,7 +628,18 @@ export default function GroupThreads(props: GroupThreadsProps) {
       }
       if (draft() !== "" && filter() !== "draft") return { kind: "draft" };
       if (live() && filter() !== "working") return { kind: "working" };
+      const current = task();
+      if (current !== null && isActiveTaskState(current.state) && activity() !== null) {
+        return { kind: "task" };
+      }
       return null;
+    };
+    const taskStalled = () => {
+      const current = task();
+      if (current === null) return false;
+      if (activity() !== "idle") return false;
+      const lastActivity = summary.thread.latest?.at ?? summary.thread.last_activity;
+      return isLiveInfoNotRunning(current, { activity: "idle", lastActivity }, now());
     };
     const taskText = () => {
       const current = task();
@@ -614,7 +647,9 @@ export default function GroupThreads(props: GroupThreadsProps) {
       if (taskSuppressDoing(current, live(), failedSignal(), activity())) {
         return t("group.directory.task");
       }
-      return t("group.directory.taskState", { state: taskStateWord(current, activity()) });
+      return t("group.directory.taskState", {
+        state: taskStateWord(current, activity(), summary),
+      });
     };
     const hasSignal = () =>
       request() !== null ||
@@ -696,12 +731,12 @@ export default function GroupThreads(props: GroupThreadsProps) {
                       <span>{coding()}</span>
                     </span>
                   </Show>
-                  <Show when={task()}>
+                  <Show when={failedSignal() ? null : task()}>
                     {(current) => (
                       <span
                         class={`group-threads__task${taskDanger(current()) ? " group-threads__task--danger" : ""}`}
                       >
-                        <Icon name="tasks" size="sm" />
+                        <Icon name={taskStalled() ? "clock" : "tasks"} size="sm" />
                         <span>{taskText()}</span>
                       </span>
                     )}
@@ -779,13 +814,26 @@ export default function GroupThreads(props: GroupThreadsProps) {
                       <Show
                         when={signal().kind === "draft"}
                         fallback={
-                          <span
-                            class="group-threads__signal group-threads__work"
-                            data-thread-signal="working"
+                          <Show
+                            when={signal().kind === "working"}
+                            fallback={
+                              <span
+                                class="group-threads__signal group-threads__task"
+                                data-thread-signal="task"
+                              >
+                                <Icon name={taskStalled() ? "clock" : "tasks"} size="sm" />
+                                <span>{taskText()}</span>
+                              </span>
+                            }
                           >
-                            <Spinner size="sm" />
-                            <span>{t("group.directory.working")}</span>
-                          </span>
+                            <span
+                              class="group-threads__signal group-threads__work"
+                              data-thread-signal="working"
+                            >
+                              <Spinner size="sm" />
+                              <span>{t("group.directory.working")}</span>
+                            </span>
+                          </Show>
                         }
                       >
                         <span
@@ -802,6 +850,9 @@ export default function GroupThreads(props: GroupThreadsProps) {
                       class="group-threads__signal group-threads__signal--danger"
                       data-thread-signal="exception"
                     >
+                      <Show when={failedSignal()}>
+                        <Icon name="alert" size="sm" />
+                      </Show>
                       {signal().word}
                     </span>
                   </Show>
@@ -897,13 +948,14 @@ export default function GroupThreads(props: GroupThreadsProps) {
                       <span class="group-reading__count">{waitingCount()}</span>
                     </button>
                   </Show>
-                  <Show when={filter() === "all" && waitingCount() === 0 && notRunningCount() > 0}>
+                  <Show when={filter() === "all" && notRunningCount() > 0}>
                     <button
                       type="button"
                       class="group-reading__choice group-reading__choice--idle"
                       aria-label={`${t("group.directory.notRunning")} ${notRunningCount()}`}
                       onClick={() => setFilter("not_running")}
                     >
+                      <Icon name="clock" size="sm" />
                       <span>{t("group.directory.notRunning")}</span>
                       <span class="group-reading__count">{notRunningCount()}</span>
                     </button>
@@ -914,25 +966,42 @@ export default function GroupThreads(props: GroupThreadsProps) {
             </Show>
           }
         >
-          <Show when={filter() !== "all" || waitingCount() > 0}>
+          <Show when={filter() !== "all" || waitingCount() > 0 || notRunningCount() > 0}>
             <div class="group-reading__bar" data-reading-bar>
               <div class="group-reading__actions">
                 <Show
                   when={filter() !== "all"}
                   fallback={
-                    <Show when={waitingCount() > 0}>
-                      <button
-                        type="button"
-                        class="group-reading__choice group-reading__choice--waiting"
-                        aria-label={`${t("group.directory.waiting")} ${waitingCount()}`}
-                        onClick={() => setFilter("waiting")}
-                      >
-                        <Icon name="inbox" size="sm" />
-                        <span>{t("group.directory.waiting")}</span>
-                        <span class="group-reading__count">{waitingCount()}</span>
-                        <Icon name="chevron-right" size="sm" />
-                      </button>
-                    </Show>
+                    <>
+                      <Show when={waitingCount() > 0}>
+                        <button
+                          type="button"
+                          class="group-reading__choice group-reading__choice--waiting"
+                          aria-label={`${t("group.directory.waiting")} ${waitingCount()}`}
+                          onClick={() => setFilter("waiting")}
+                        >
+                          <span class="group-reading__choice-face">
+                            <Icon name="inbox" size="sm" />
+                            <span>{t("group.directory.waiting")}</span>
+                            <span class="group-reading__count">{waitingCount()}</span>
+                          </span>
+                        </button>
+                      </Show>
+                      <Show when={notRunningCount() > 0}>
+                        <button
+                          type="button"
+                          class="group-reading__choice group-reading__choice--idle"
+                          aria-label={`${t("group.directory.notRunning")} ${notRunningCount()}`}
+                          onClick={() => setFilter("not_running")}
+                        >
+                          <span class="group-reading__choice-face">
+                            <Icon name="clock" size="sm" />
+                            <span>{t("group.directory.notRunning")}</span>
+                            <span class="group-reading__count">{notRunningCount()}</span>
+                          </span>
+                        </button>
+                      </Show>
+                    </>
                   }
                 >
                   <button
@@ -958,7 +1027,11 @@ export default function GroupThreads(props: GroupThreadsProps) {
               </div>
             </div>
           </Show>
-          <Show when={!filterHost() && filter() === "all" && waitingCount() === 0}>
+          <Show
+            when={
+              !filterHost() && filter() === "all" && waitingCount() === 0 && notRunningCount() === 0
+            }
+          >
             <div class="group-reading__actions group-reading__actions--fallback">
               {filterButton()}
             </div>
