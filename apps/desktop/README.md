@@ -418,9 +418,10 @@ source or channel switcher.
 Before restarting, Neha stops every Local Computer and the bundled Local Space and
 waits for them to exit. The Local Space may take up to 20 seconds to finish
 in-flight work before it exits; if the services do not stop within 40 seconds,
-the update is cancelled. The shell asks the Local Space to stop by closing its
-stdin on every platform, including Windows, so that drain runs there too; only
-a Space that misses the deadline is force-killed. Before an update, Neha copies the unified `host/host.db` and every
+the update is cancelled. On Windows the shell asks the Local Space to stop by
+closing its stdin; macOS and Linux send SIGTERM, so the same drain runs there
+too. Only a Space that misses the deadline is force-killed. Before an update,
+Neha copies the unified `host/host.db` and every
 `spaces/<space_id>/db/neha.sqlite3`, including existing `-wal` and `-shm` files,
 to `<userData>/space-db-backup/`; File bytes are never copied. A failed backup
 cancels the update and leaves Neha running. While a refused Local Space awaits

@@ -1353,10 +1353,10 @@ function createLocalSpace({ ctx, electron, lib }) {
     ctx.killTree(child);
   }
 
-  /** @param {number} stopTimeoutMs */
+  /** @param {number | undefined} stopTimeoutMs */
   function stopTimeoutFor(stopTimeoutMs) {
     const requested =
-      Number.isFinite(stopTimeoutMs) && stopTimeoutMs >= 0
+      stopTimeoutMs !== undefined && Number.isFinite(stopTimeoutMs) && stopTimeoutMs >= 0
         ? stopTimeoutMs
         : ctx.SPACE_STOP_TIMEOUT_MS;
     // User quit always wins: an update's longer patience cannot hold up a quit.
@@ -1424,18 +1424,20 @@ function createLocalSpace({ ctx, electron, lib }) {
   }
 
   /** @param {number} [stopTimeoutMs] */
-  function stopSpace(stopTimeoutMs = ctx.SPACE_STOP_TIMEOUT_MS) {
+  function stopSpace(stopTimeoutMs) {
     stopPagePreviews();
     // A stale origin stays readable after the child is gone; remember the stop
     // so a late sign-in or ticket response can never restart preview polling.
     localSpaceStopped = true;
-    const requestedTimeout = stopTimeoutFor(stopTimeoutMs);
     if (ctx.spaceStopTask !== null) {
-      if (activeStop && activeStop.task === ctx.spaceStopTask) {
-        retimeStop(activeStop, requestedTimeout);
+      // A joining caller without an explicit timeout keeps the in-flight
+      // stop's deadline; only a caller that names a timeout may adjust it.
+      if (stopTimeoutMs !== undefined && activeStop && activeStop.task === ctx.spaceStopTask) {
+        retimeStop(activeStop, stopTimeoutFor(stopTimeoutMs));
       }
       return ctx.spaceStopTask;
     }
+    const requestedTimeout = stopTimeoutFor(stopTimeoutMs);
     const child = ctx.server;
     if (!child || child.exitCode !== null || child.signalCode !== null) {
       ctx.server = undefined;

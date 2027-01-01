@@ -6369,13 +6369,15 @@ mod restart_recovery_tests {
         assert!(board_closed.output.contains("Downtime: ~16 min."));
         let board_stale_view = fixture.run(board_stale_run).await;
         assert_eq!(board_stale_view.status, RunStatus::Failed);
-        assert!(
-            board_stale_view
-                .error
-                .as_deref()
-                .is_some_and(|error| error.ends_with(RESTART_STALE_PAUSE_REASON)),
+        assert_eq!(
+            board_stale_view.error.as_deref(),
+            Some("the Space stopped before the run finished: the service was offline for a while")
+        );
+        assert_eq!(
+            board_stale_view.error_code.as_deref(),
+            Some("interrupted"),
             "{:?}",
-            board_stale_view.error
+            board_stale_view.error_code
         );
         assert_eq!(
             fixture
@@ -6584,6 +6586,10 @@ mod restart_recovery_tests {
         let (handoff_run, handoff_action) = fixture
             .seed_unfinished_shell(group, handoff_message, RunOrigin::User, None, at)
             .await;
+        let (fuse_chat, fuse_root) = fixture.new_root(at).await;
+        let (fuse_run, fuse_action) = fixture
+            .seed_unfinished_shell(fuse_chat, fuse_root, RunOrigin::User, None, at)
+            .await;
         fixture.recover().await;
 
         for (name, run, action) in [
@@ -6604,6 +6610,14 @@ mod restart_recovery_tests {
             assert!(error.contains("never returned"), "{name}: {error}");
             assert_eq!(fixture.action(run, action).await.error, None, "{name}");
         }
+        let fuse_view = fixture.run(fuse_run).await;
+        assert_eq!(fuse_view.status, RunStatus::Failed);
+        assert_eq!(
+            fuse_view.error.as_deref(),
+            Some(crate::channel::copy::RESTART_STORM_PAUSE_FAILURE)
+        );
+        assert_eq!(fuse_view.error_code.as_deref(), Some("interrupted"));
+        assert_eq!(fixture.action(fuse_run, fuse_action).await.error, None);
     }
 
     #[tokio::test]

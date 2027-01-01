@@ -626,6 +626,44 @@ test("a user quit shortens an update cleanup already waiting for thirty seconds"
   assert.equal(main.quitCalls(), 1);
 });
 
+test("a no-argument stopSpace join leaves an in-flight update deadline at thirty seconds", async (t) => {
+  const clock = fakeClock();
+  const taskkills = [];
+  const main = createLifecycleShell(t, {
+    platform: "win32",
+    timers: clock,
+    lib: {
+      Date: { now: () => clock.now() },
+      spawnSync: (command, args) => {
+        taskkills.push([command, ...args]);
+        return { status: 0, stdout: "", stderr: "" };
+      },
+    },
+  });
+  const child = fakeDrainChild(clock, 60_000);
+  main.ctx.server = child;
+
+  const update = main.ctx.stopSpace(main.ctx.SPACE_UPDATE_STOP_TIMEOUT_MS);
+  await flush();
+  clock.advance(1_000);
+  const joined = main.ctx.stopSpace();
+  assert.equal(joined, update, "the joining caller shares the in-flight task");
+  await flush();
+  clock.advance(4_000);
+  await flush();
+  assert.deepEqual(taskkills, [], "the no-argument join does not shorten to 5s");
+  clock.advance(1_000);
+  await flush();
+  assert.deepEqual(taskkills, [], "t=6s still waits for the 30s update deadline");
+  clock.advance(24_000);
+  await flush();
+  assert.deepEqual(taskkills, [["taskkill", "/PID", "4242", "/T", "/F"]]);
+  clock.advance(1_000);
+  await flush();
+  await Promise.all([update, joined]);
+  assert.equal(main.ctx.server, undefined);
+});
+
 test("a Windows update drains through stdin and force-kills only at its deadline", async (t) => {
   const clock = fakeClock();
   const taskkills = [];

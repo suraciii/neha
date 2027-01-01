@@ -355,22 +355,31 @@ fn serve_emits_json_start_and_stop_events_after_sigterm() {
 #[test]
 fn serve_stops_cleanly_when_the_desktop_closes_stdin() {
     let home = tempfile::tempdir().expect("home");
-    let mut child = Command::new(BIN)
-        .args(["serve", "--port", "0"])
-        .env("NEHA_HOME", home.path())
-        .env("XDG_CONFIG_HOME", home.path().join("xdg"))
-        .env("NEHA_CREDENTIAL", home.path().join("credential.json"))
-        .env("NEHA_DESKTOP_STOP_ON_EOF", "1")
-        .env("NEHA_LOG", "debug")
-        .env_remove("NEHA_LOG_FORMAT")
-        .env_remove("NEHA_ENV")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("neha serve starts");
-    let stdout = line_reader(child.stdout.take().expect("serve stdout"));
-    let stderr = line_reader(child.stderr.take().expect("serve stderr"));
+    struct KillOnDrop(Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut child = KillOnDrop(
+        Command::new(BIN)
+            .args(["serve", "--port", "0"])
+            .env("NEHA_HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join("xdg"))
+            .env("NEHA_CREDENTIAL", home.path().join("credential.json"))
+            .env("NEHA_DESKTOP_STOP_ON_EOF", "1")
+            .env("NEHA_LOG", "debug")
+            .env_remove("NEHA_LOG_FORMAT")
+            .env_remove("NEHA_ENV")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("neha serve starts"),
+    );
+    let stdout = line_reader(child.0.stdout.take().expect("serve stdout"));
+    let stderr = line_reader(child.0.stderr.take().expect("serve stderr"));
     let deadline = Instant::now() + WAIT;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -383,10 +392,10 @@ fn serve_stops_cleanly_when_the_desktop_closes_stdin() {
     }
 
     // Closing the shell's stop pipe asks the Space to drain and exit cleanly.
-    drop(child.stdin.take());
+    drop(child.0.stdin.take());
     let deadline = Instant::now() + WAIT;
     let status = loop {
-        if let Some(status) = child.try_wait().expect("wait works") {
+        if let Some(status) = child.0.try_wait().expect("wait works") {
             break status;
         }
         assert!(
