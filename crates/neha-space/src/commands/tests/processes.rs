@@ -227,6 +227,23 @@ fn row(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_computer_owner_sees_resource_lines_but_never_another_terminal() {
     let fixture = Fixture::open().await;
+    let (frames, _outgoing) = tokio::sync::mpsc::channel(8);
+    let _link = fixture.space.plane.links.connect_with_hello(
+        fixture.computer,
+        frames,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        neha_computer::channel::CHANNEL_VERSION,
+        None,
+        HelloMetadata {
+            capabilities: vec![neha::computer::MAX_BACKGROUND_PROCESSES_CAPABILITY.to_owned()],
+            max_background_processes: Some(20),
+            max_background_processes_pinned: Some(false),
+            ..Default::default()
+        },
+    );
     let context = fixture.space.context();
     let computer_owner = fixture.account(fixture.member, true);
 
@@ -244,6 +261,11 @@ async fn a_computer_owner_sees_resource_lines_but_never_another_terminal() {
     .unwrap();
     let listed: BackgroundProcessListResult = serde_json::from_value(listed.result).unwrap();
     assert_eq!(
+        listed.computer_background_limit,
+        Some(20),
+        "the list names the Computer's reported limit"
+    );
+    assert_eq!(
         listed.sessions.len(),
         2,
         "the owner sees both resource lines"
@@ -256,6 +278,15 @@ async fn a_computer_owner_sees_resource_lines_but_never_another_terminal() {
     assert!(!authored_row.can_inspect, "the owner never inspects it");
     assert!(authored_row.can_stop, "the owner controls its Computer");
     assert!(authored_row.chat.is_none(), "no Conversation leaks");
+    assert!(
+        authored_row.conversation_name.is_none(),
+        "another user's Conversation name never leaks"
+    );
+    assert_eq!(
+        authored_row.bot_name.as_deref(),
+        Some("Owner bot"),
+        "the Bot name is the resource line's attribution"
+    );
     assert!(authored_row.command.is_none(), "no command leaks");
     assert!(authored_row.label.is_none(), "no label leaks");
     assert!(authored_row.cwd.is_none(), "no working directory leaks");
@@ -272,6 +303,7 @@ async fn a_computer_owner_sees_resource_lines_but_never_another_terminal() {
         .expect("the owner's own process is listed");
     assert!(own_row.can_inspect);
     assert_eq!(own_row.chat, Some(fixture.chat_member));
+    assert_eq!(own_row.bot_name.as_deref(), Some("Member bot"));
     assert_eq!(own_row.label.as_deref(), Some("member dev server"));
     assert_eq!(own_row.watch_armed, Some(false));
     assert_eq!(own_row.notify_on_exit, Some(true));

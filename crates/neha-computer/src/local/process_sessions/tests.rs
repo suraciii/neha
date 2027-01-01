@@ -465,7 +465,7 @@ async fn a_computer_background_limit_spans_bots_without_leaking_other_bots() {
             && refused.contains("Do not sleep")
             && refused.contains("schedule_wake")
             && refused.contains("Activity -> Background processes")
-            && !refused.contains("Settings -> Computers")
+            && refused.contains("(or raise the limit in Settings -> Computers)")
             && !refused.contains("wait for one to finish")
             && !refused.contains("Activity -> Computer"),
         "{refused}"
@@ -537,7 +537,7 @@ async fn an_exited_background_process_releases_its_slot_and_keeps_its_output_rea
         .expect_err("the running background process still holds the slot");
     assert_eq!(
         refused,
-        "This Computer already has 1/1 running background processes (none in this conversation, so process_stop here cannot free one). Starts are not queued. Do not sleep, poll, or bypass with '&'/'nohup'/'setsid'; call schedule_wake to retry later, use another available Computer, or tell the User they can stop a process in Activity -> Background processes."
+        "This Computer already has 1/1 running background processes (none in this conversation, so process_stop here cannot free one). Starts are not queued. Do not sleep, poll, or bypass with '&'/'nohup'/'setsid'; call schedule_wake to retry later, use another available Computer, or tell the User they can stop a process in Activity -> Background processes (or raise the limit in Settings -> Computers)."
     );
 
     // The exited session's output stays readable while it is retained.
@@ -614,6 +614,66 @@ async fn the_computer_background_limit_never_blocks_a_run_bound_session() {
         )
         .await
         .expect("a Run-bound session is not blocked by the background cap");
+    assert_eq!(manager.shutdown_and_wait().await, 0);
+}
+
+#[tokio::test]
+async fn the_background_limit_changes_live_without_stopping_running_processes() {
+    let (_directory, runtime) = workspace();
+    let manager = ProcessManager::new().with_max_background_per_computer(1);
+    assert_eq!(manager.max_background_per_computer(), 1);
+    let first = manager
+        .start_now(
+            &runtime,
+            background_request("bot-1", "run-1", "owner-1", "sleep 30", None),
+        )
+        .await
+        .expect("the first background session starts");
+    manager
+        .start_now(
+            &runtime,
+            background_request("bot-2", "run-2", "owner-2", "sleep 30", None),
+        )
+        .await
+        .expect_err("the second session crosses the initial limit");
+
+    // Raising the limit admits a new start immediately.
+    manager.set_max_background_per_computer(2);
+    assert_eq!(manager.max_background_per_computer(), 2);
+    let second = manager
+        .start_now(
+            &runtime,
+            background_request("bot-2", "run-2", "owner-2", "sleep 30", None),
+        )
+        .await
+        .expect("the raised limit admits the second session");
+
+    // Lowering the limit below the running count never stops an existing
+    // session; it only refuses the next start.
+    manager.set_max_background_per_computer(1);
+    let running: Vec<_> = manager
+        .sync_sessions()
+        .into_iter()
+        .filter(|session| session.running)
+        .map(|session| session.session)
+        .collect();
+    assert!(running.contains(&first.session), "{running:?}");
+    assert!(running.contains(&second.session), "{running:?}");
+    let refused = manager
+        .start_now(
+            &runtime,
+            background_request("bot-3", "run-3", "owner-3", "sleep 30", None),
+        )
+        .await
+        .expect_err("the lowered limit refuses the next session");
+    assert!(
+        refused.contains("This Computer already has 1/1 running background processes"),
+        "{refused}"
+    );
+    let listed = manager
+        .list_for("bot-1", "run-1", Some("owner-1"), false)
+        .await;
+    assert_eq!(listed.computer_background_limit, Some(1));
     assert_eq!(manager.shutdown_and_wait().await, 0);
 }
 

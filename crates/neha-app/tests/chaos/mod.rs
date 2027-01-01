@@ -679,6 +679,7 @@ async fn ten_process_kill_rounds_preserve_the_record_and_resume_runs() -> Result
                     sharing: Some(sharing),
                     working_dir: None,
                     screen_geometry: None,
+                    max_background_processes: None,
                 }))
                 .await?;
             if index == 0 {

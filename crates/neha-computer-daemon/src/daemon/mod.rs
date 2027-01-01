@@ -89,6 +89,15 @@ pub trait WorkspaceStoreHook: Send + Sync {
     ///
     /// The error is a value-free sentence shown to the owner.
     fn persist(&self, candidate: &Path) -> Result<PathBuf, String>;
+
+    /// Persists a Local Computer's new background-process limit in the
+    /// machine's pairing table.
+    ///
+    /// The default refuses: a host that has not wired a pairing table cannot
+    /// save the change, and the daemon reports that refusal to the owner.
+    fn persist_max_background_processes(&self, _limit: usize) -> Result<(), String> {
+        Err("this Computer cannot save its background process limit".to_owned())
+    }
 }
 
 impl<F> WorkspaceStoreHook for F
@@ -109,19 +118,26 @@ pub type WorkspaceStore = std::sync::Arc<dyn WorkspaceStoreHook>;
 /// The check runs before `create_dir_all`, so a candidate that overlaps
 /// another Space's Workspace is refused without leaving an empty directory
 /// behind. The persist hook runs after the directory exists and is canonical.
-pub fn workspace_store_with_check<C, P>(check: C, persist: P) -> WorkspaceStore
+pub fn workspace_store_with_check<C, P, L>(
+    check: C,
+    persist: P,
+    persist_max_background_processes: L,
+) -> WorkspaceStore
 where
     C: Fn(&Path) -> Result<(), String> + Send + Sync + 'static,
     P: Fn(&Path) -> Result<PathBuf, String> + Send + Sync + 'static,
+    L: Fn(usize) -> Result<(), String> + Send + Sync + 'static,
 {
-    struct Store<C, P> {
+    struct Store<C, P, L> {
         check: C,
         persist: P,
+        persist_max_background_processes: L,
     }
-    impl<C, P> WorkspaceStoreHook for Store<C, P>
+    impl<C, P, L> WorkspaceStoreHook for Store<C, P, L>
     where
         C: Fn(&Path) -> Result<(), String> + Send + Sync + 'static,
         P: Fn(&Path) -> Result<PathBuf, String> + Send + Sync + 'static,
+        L: Fn(usize) -> Result<(), String> + Send + Sync + 'static,
     {
         fn check(&self, candidate: &Path) -> Result<(), String> {
             (self.check)(candidate)
@@ -130,8 +146,16 @@ where
         fn persist(&self, candidate: &Path) -> Result<PathBuf, String> {
             (self.persist)(candidate)
         }
+
+        fn persist_max_background_processes(&self, limit: usize) -> Result<(), String> {
+            (self.persist_max_background_processes)(limit)
+        }
     }
-    Arc::new(Store { check, persist })
+    Arc::new(Store {
+        check,
+        persist,
+        persist_max_background_processes,
+    })
 }
 
 /// The shared context for a request that could not reach its Space.
@@ -978,6 +1002,7 @@ mod tests {
             trust_space_builds: false,
             direct: None,
             bridge: None,
+            max_background_processes_pinned: false,
         }
     }
 
@@ -1531,6 +1556,8 @@ mod tests {
                 target_triple,
                 update_capability,
                 capabilities,
+                max_background_processes,
+                max_background_processes_pinned,
                 ..
             } = serde_json::from_str::<DeviceFrame>(&greeting).expect("a device Hello")
             else {
@@ -1542,6 +1569,11 @@ mod tests {
                 Some(neha_computer::channel::MIN_SPACE_CHANNEL_VERSION)
             );
             assert_eq!(capabilities, crate::ChannelCapabilities::advertised());
+            assert_eq!(
+                max_background_processes,
+                Some(neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER)
+            );
+            assert_eq!(max_background_processes_pinned, Some(false));
             assert_eq!(app_version.as_deref(), Some(neha::build_info::APP_VERSION));
             assert_eq!(build_id, neha::build_info::build_id().map(str::to_owned));
             assert_eq!(target_triple.as_deref(), Some(env!("NEHA_TARGET_TRIPLE")));

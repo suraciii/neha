@@ -1362,6 +1362,25 @@ export function createSettings(deps: SettingsDeps) {
     );
   }
 
+  // A Local Computer's background-process limit applies live on its daemon;
+  // the Space records no event and returns the refreshed Computer view.
+  async function setComputerBackgroundLimit(
+    computer: Computer,
+    limit: number,
+  ): Promise<WriteOutcome> {
+    return await writeComputerChangeOutcome(
+      async () => {
+        const updated = await commands.command("computer_update", {
+          computer: computer.id,
+          max_background_processes: limit,
+        });
+        deps.onComputerUpdated?.(updated);
+      },
+      refreshComputerLists,
+      isInvalidArgument,
+    );
+  }
+
   // A Computer's local MCP servers are read and replaced whole on the owner's
   // machine. A read returns the complete table so the editor can preserve the
   // fields it does not show; a successful save puts the refreshed inventory
@@ -1858,6 +1877,7 @@ export function createSettings(deps: SettingsDeps) {
     applyComputerUpdate,
     readComputer,
     setComputerWorkspace,
+    setComputerBackgroundLimit,
     getComputerMcpConfig,
     setComputerMcpConfig,
     testComputerMcp,

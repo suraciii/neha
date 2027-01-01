@@ -31,6 +31,7 @@ pub fn config(workspace: PathBuf) -> Config {
         trust_space_builds: false,
         direct: None,
         bridge: None,
+        max_background_processes_pinned: false,
     }
 }
 

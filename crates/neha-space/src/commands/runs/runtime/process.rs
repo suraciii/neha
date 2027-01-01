@@ -1971,6 +1971,14 @@ impl RedactingRuntime<'_> {
                     neha::coding_conversation::EXIT_CODE_MASKED_NOTE,
                 );
             }
+            if neha::coding_conversation::detect_coding_agent_command(command).is_some()
+                && neha::coding_conversation::command_redirects_output(command)
+            {
+                reply.note = merge_process_note(
+                    reply.note.take(),
+                    neha::coding_conversation::REDIRECTED_OUTPUT_NOTE,
+                );
+            }
         }
         match serde_json::to_string(&reply) {
             Ok(text) => ActionResult::succeeded(ToolOutput::full(text)),

@@ -576,6 +576,218 @@ async fn computer_update_moves_a_local_workspace_and_a_restart_keeps_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn computer_update_changes_the_background_limit_live_and_a_restart_keeps_it() {
+    if !local_computer_ready() {
+        return;
+    }
+    let (base, script, provider_task) = scripted_provider().await;
+    let directory = tempfile::tempdir().unwrap();
+    let computer = local_computer(directory, &base, &script);
+
+    let listed_limit = |home: &Path, credential: &Path| -> serde_json::Value {
+        let listed = run(home, credential, &["computer", "list", "--json"]);
+        let views: Vec<serde_json::Value> =
+            serde_json::from_str(&listed).expect("computer list --json is JSON");
+        views
+            .into_iter()
+            .find(|view| view["id"] == computer.computer.as_str())
+            .expect("the Local Computer is listed")
+    };
+    let initial = listed_limit(&computer.home, &computer.credential);
+    assert_eq!(initial["max_background_processes"], 20);
+    assert_eq!(initial["max_background_processes_pinned"], false);
+
+    // A running background process must survive every live limit change.
+    script.call(
+        "process_start",
+        serde_json::json!({
+            "command": "sleep 300",
+            "background": true,
+            "label": "hot-limit",
+        }),
+    );
+    script.say("Sleeper started.");
+    let sent = run(
+        &computer.home,
+        &computer.credential,
+        &["chat", "send", "--chat", &computer.chat, "start a sleeper"],
+    );
+    assert!(sent.contains("Sleeper started."), "{sent}");
+    let listed_process = |home: &Path, credential: &Path| -> serde_json::Value {
+        let listed = run(
+            home,
+            credential,
+            &[
+                "computer",
+                "process",
+                "list",
+                "--computer",
+                &computer.computer,
+                "--json",
+            ],
+        );
+        serde_json::from_str(&listed).expect("process list --json is JSON")
+    };
+    let initial_processes = listed_process(&computer.home, &computer.credential);
+    let sleeper = initial_processes["sessions"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["label"] == "hot-limit"))
+        .expect("the sleeper is listed");
+    let sleeper_id = sleeper["session_id"]
+        .as_str()
+        .expect("the sleeper has a session id")
+        .to_owned();
+    assert_eq!(sleeper["status"], "running");
+    assert_eq!(initial_processes["computer_background_limit"], 20);
+
+    let updated = run(
+        &computer.home,
+        &computer.credential,
+        &[
+            "computer",
+            "update",
+            &computer.computer,
+            "--max-background-processes",
+            "25",
+        ],
+    );
+    assert!(
+        updated.contains("Background process limit: 25"),
+        "{updated}"
+    );
+    assert_eq!(
+        listed_limit(&computer.home, &computer.credential)["max_background_processes"],
+        25
+    );
+    let after_raise = listed_process(&computer.home, &computer.credential);
+    assert_eq!(after_raise["computer_background_limit"], 25);
+    assert_eq!(
+        after_raise["sessions"]
+            .as_array()
+            .and_then(|rows| rows
+                .iter()
+                .find(|row| row["session_id"] == sleeper_id.as_str()))
+            .map(|row| row["status"].clone()),
+        Some(serde_json::json!("running")),
+        "raising the limit leaves the running process untouched"
+    );
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(computer.machine.config_path()).unwrap()).unwrap();
+    assert_eq!(
+        saved["spaces"][0]["max_background_processes"], 25,
+        "computer.json stores the new limit"
+    );
+
+    // Resetting to default returns the saved record to its omitted shape.
+    let reset = run(
+        &computer.home,
+        &computer.credential,
+        &[
+            "computer",
+            "update",
+            &computer.computer,
+            "--max-background-processes",
+            "default",
+        ],
+    );
+    assert!(reset.contains("Background process limit: 20"), "{reset}");
+    let after_reset = listed_process(&computer.home, &computer.credential);
+    assert_eq!(after_reset["computer_background_limit"], 20);
+    assert_eq!(
+        after_reset["sessions"]
+            .as_array()
+            .and_then(|rows| rows
+                .iter()
+                .find(|row| row["session_id"] == sleeper_id.as_str()))
+            .map(|row| row["status"].clone()),
+        Some(serde_json::json!("running")),
+        "lowering the limit leaves the running process untouched"
+    );
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(computer.machine.config_path()).unwrap()).unwrap();
+    assert!(
+        saved["spaces"][0].get("max_background_processes").is_none(),
+        "the default omits the field: {saved}"
+    );
+    run(
+        &computer.home,
+        &computer.credential,
+        &[
+            "computer",
+            "update",
+            &computer.computer,
+            "--max-background-processes",
+            "25",
+        ],
+    );
+
+    // A restarted daemon keeps the saved limit.
+    let LocalComputer {
+        daemon,
+        _server,
+        home,
+        credential,
+        machine,
+        workspace,
+        computer: computer_id,
+        directory,
+        ..
+    } = computer;
+    drop(daemon);
+    let mut restarted = ComputerDaemon::spawn(&machine, &credential, &["computer", "run"]);
+    restarted.expect_line(&format!("Working directory: {}", workspace.display()));
+    wait_for_computer_online(&home, &credential, &computer_id);
+    let listed = run(&home, &credential, &["computer", "list", "--json"]);
+    let views: Vec<serde_json::Value> = serde_json::from_str(&listed).unwrap();
+    let view = views
+        .into_iter()
+        .find(|view| view["id"] == computer_id.as_str())
+        .expect("the restarted Local Computer is listed");
+    assert_eq!(view["max_background_processes"], 25);
+    assert_eq!(view["max_background_processes_pinned"], false);
+    drop(restarted);
+
+    // A launch option pins the limit for that run and refuses live changes.
+    let mut pinned = ComputerDaemon::spawn(
+        &machine,
+        &credential,
+        &["computer", "run", "--max-background-processes", "7"],
+    );
+    pinned.expect_line(&format!("Working directory: {}", workspace.display()));
+    wait_for_computer_online(&home, &credential, &computer_id);
+    let listed = run(&home, &credential, &["computer", "list", "--json"]);
+    let views: Vec<serde_json::Value> = serde_json::from_str(&listed).unwrap();
+    let view = views
+        .into_iter()
+        .find(|view| view["id"] == computer_id.as_str())
+        .expect("the pinned Local Computer is listed");
+    assert_eq!(view["max_background_processes"], 7);
+    assert_eq!(view["max_background_processes_pinned"], true);
+    let refused = computer_command(
+        &machine,
+        &credential,
+        &[
+            "computer",
+            "update",
+            &computer_id,
+            "--max-background-processes",
+            "25",
+        ],
+    );
+    let refusal = format!(
+        "{}{}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(!refused.status.success(), "{refusal}");
+    assert!(refusal.contains("pinned by its launch option"), "{refusal}");
+    drop(pinned);
+    drop(_server);
+    drop(directory);
+    provider_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_on_a_local_computer_writes_outside_its_folder_natively() {
     if !local_computer_ready() {
         return;

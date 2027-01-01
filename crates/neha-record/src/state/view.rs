@@ -745,6 +745,22 @@ pub struct ComputerView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub missing_capabilities: Option<Vec<neha::computer::ComputerFeature>>,
+    /// The most background processes this Computer may run at once.
+    ///
+    /// The record never holds this: commands overlay what the live channel or
+    /// the process-local Hosted default reported. Absent for SSH Computers and
+    /// for an older Local daemon that does not report a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub max_background_processes: Option<u32>,
+    /// Whether that limit is pinned by the daemon's launch option or
+    /// `NEHA_MAX_BACKGROUND_PROCESSES`.
+    ///
+    /// The record never holds this: commands overlay what the channel reported
+    /// and clear it for a reader who does not own the Computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub max_background_processes_pinned: Option<bool>,
     /// The latest stage of the update this Local Computer is applying or
     /// last applied, when its owner may see it.
     ///

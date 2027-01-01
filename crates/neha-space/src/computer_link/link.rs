@@ -538,6 +538,17 @@ impl ComputerLink {
             .await
     }
 
+    /// Asks this Computer to change its background-process limit and waits for
+    /// the machine's acknowledgement.
+    ///
+    /// The Computer answers only after validating, persisting, and applying
+    /// the new limit without stopping running processes, so the caller may
+    /// treat the answer's limit as the value now in effect.
+    pub async fn set_max_background_processes(&self, id: u64, limit: usize) -> Answer {
+        self.request(id, HostFrame::SetMaxBackgroundProcesses { id, limit })
+            .await
+    }
+
     /// Reads this Computer's owner-configured MCP servers and waits for its
     /// answer.
     ///

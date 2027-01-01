@@ -277,6 +277,7 @@ describe("i18n", () => {
       "API",
       "AT-SPI",
       "CLI",
+      "CPU",
       "HTML",
       "http",
       "HTTP",

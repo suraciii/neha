@@ -30,6 +30,10 @@ pub(crate) struct HelloMetadata {
     pub reported_channel_version: Option<u32>,
     /// Optional capability names the Computer declared in its Hello.
     pub capabilities: Vec<String>,
+    /// The background-process limit the Computer declared in its Hello.
+    pub max_background_processes: Option<usize>,
+    /// Whether the limit is pinned by the Computer's launch option.
+    pub max_background_processes_pinned: Option<bool>,
 }
 
 /// The update state one Local Computer's channel implies for its owner.
@@ -424,6 +428,8 @@ pub(super) fn rejection_update_info(rejection: &ComputerRejection) -> ComputerUp
                     update_capability: rejection.update_capability.clone(),
                     reported_channel_version: Some(rejection.channel_version),
                     capabilities: Vec::new(),
+                    max_background_processes: None,
+                    max_background_processes_pinned: None,
                 },
                 &capabilities,
             )

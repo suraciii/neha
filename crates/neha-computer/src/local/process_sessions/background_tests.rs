@@ -194,7 +194,7 @@ async fn the_background_limit_is_machine_wide_and_leaves_run_sessions_independen
     assert_eq!(
         refused_elsewhere,
         format!(
-            "This Computer already has {limit}/{limit} running background processes (none in this conversation, so process_stop here cannot free one). Starts are not queued. Do not sleep, poll, or bypass with '&'/'nohup'/'setsid'; call schedule_wake to retry later, use another available Computer, or tell the User they can stop a process in Activity -> Background processes."
+            "This Computer already has {limit}/{limit} running background processes (none in this conversation, so process_stop here cannot free one). Starts are not queued. Do not sleep, poll, or bypass with '&'/'nohup'/'setsid'; call schedule_wake to retry later, use another available Computer, or tell the User they can stop a process in Activity -> Background processes (or raise the limit in Settings -> Computers)."
         )
     );
     assert!(

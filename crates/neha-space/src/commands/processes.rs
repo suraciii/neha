@@ -150,6 +150,28 @@ pub(crate) async fn background_process_list(
     });
     let result = BackgroundProcessListResult {
         sessions: selected.into_iter().map(|(_, item)| item).collect(),
+        computer_background_limit: filter.computer.and_then(|computer| {
+            context
+                .computers
+                .local_process_managers
+                .get(computer)
+                .map(|manager| manager.max_background_per_computer())
+                .or_else(|| context.computers.links.max_background_processes(computer))
+                .or_else(|| {
+                    // A process-local Hosted Computer has no daemon link, but
+                    // its runtime still uses the default Computer limit.
+                    state
+                        .computers
+                        .get(&computer)
+                        .filter(|view| view.kind == "hosted")
+                        .and_then(|_| {
+                            (!context.computers.links.hosted_workers()).then_some(
+                                neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER,
+                            )
+                        })
+                })
+                .and_then(|limit| u32::try_from(limit).ok())
+        }),
     };
     Outcome::read(result)
 }
@@ -1523,6 +1545,8 @@ fn full_item(
         session_id: row.session_id.clone(),
         computer: row.computer_id,
         bot: row.bot_id,
+        bot_name: state.bots.get(&row.bot_id).map(|bot| bot.name.clone()),
+        conversation_name: state.conversation_name(row.chat_id),
         status: status(row.status),
         started_at: Timestamp::from_microseconds(row.created_at.saturating_mul(1_000)),
         exit_code: row.exit_code,
@@ -1558,6 +1582,8 @@ fn resource_item(
         session_id: row.session_id.clone(),
         computer: row.computer_id,
         bot: row.bot_id,
+        bot_name: state.bots.get(&row.bot_id).map(|bot| bot.name.clone()),
+        conversation_name: None,
         status: status(row.status),
         started_at: Timestamp::from_microseconds(row.created_at.saturating_mul(1_000)),
         exit_code: row.exit_code,
@@ -1752,6 +1778,11 @@ fn answer_result(
         crate::computer_link::Answer::WorkspaceUpdated { .. } => Err(ApiError::internal(
             "the Computer answered a process request with a working directory answer",
         )),
+        crate::computer_link::Answer::MaxBackgroundProcessesUpdated { .. } => {
+            Err(ApiError::internal(
+                "the Computer answered a process request with a background process limit answer",
+            ))
+        }
         crate::computer_link::Answer::McpTools { .. }
         | crate::computer_link::Answer::McpResult { .. }
         | crate::computer_link::Answer::McpConfig { .. } => Err(ApiError::internal(

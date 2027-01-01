@@ -1852,6 +1852,7 @@ mod tests {
                     trust_space_builds: false,
                     direct: None,
                     bridge: None,
+                    max_background_processes_pinned: false,
                 })
                 .with_machine(Some(machine.clone())),
         ))

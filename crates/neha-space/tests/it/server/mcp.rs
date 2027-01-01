@@ -1161,6 +1161,8 @@ async fn connect_local_computer_with_mcp(
         target_triple: None,
         update_capability: None,
         capabilities: Vec::new(),
+        max_background_processes: None,
+        max_background_processes_pinned: None,
     };
     socket
         .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))

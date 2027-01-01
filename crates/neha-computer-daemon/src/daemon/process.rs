@@ -220,7 +220,7 @@ impl Served {
 ///
 /// Returns false when a refusal could not be queued, so the reader can end
 /// the channel instead of leaving the Space waiting forever.
-#[cfg(test)]
+#[cfg(all(test, unix, feature = "test-support"))]
 pub(super) fn spawn(context: ProcessContext, frame: HostFrame) -> bool {
     spawn_inner(context, frame, None)
 }
