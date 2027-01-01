@@ -181,6 +181,7 @@ describe("fine-grained Approval decisions", () => {
       setChatState: (update: (draft: ChatState) => void) => setState(update),
       forgetAnswerable: vi.fn(),
       rememberAnswerable: vi.fn(),
+      scheduler: { queueAttentionRefresh: vi.fn() },
     } as unknown as RecordHost;
     handleRecordEvent(host, {
       seq: "5",

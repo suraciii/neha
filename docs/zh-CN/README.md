@@ -58,7 +58,7 @@
 - [运行 Neha Kubernetes 集群（英文）](../cluster.md) — 部署多节点高可用集群、计算池、节点排空与备份。
 - [存储配置（英文）](../storage.md) — 配置本地存储、S3 兼容对象存储、PostgreSQL 与 Space 加密密钥。
 - [升级与回滚（英文）](../upgrading.md) — 备份、校验、升级、回滚以及在 Release、Beta 与 Nightly 发布通道间切换。
-- [诊断与监控（英文）](../diagnostics.md) — 查看结构化日志、开启 Prometheus 指标、导出脱敏诊断报告，并用 `neha diag` 诊断运行或聊天。
+- [诊断与监控（英文）](../diagnostics.md) — 查看结构化日志、开启 Prometheus 指标、导出脱敏诊断报告，并用 `neha run diag` 诊断运行或聊天。
 
 ## 构建与贡献
 

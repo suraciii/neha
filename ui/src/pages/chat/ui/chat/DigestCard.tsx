@@ -26,6 +26,7 @@ export default function DigestCard(props: DigestCardProps) {
   const bodyId = createUniqueId();
   const attention = () => props.digest.attention;
   const counts = () => attention().counts;
+  const waitingCount = () => props.digest.waitingRequests ?? counts().waiting;
   const blockingUpdates = () =>
     (props.digest.computerUpdates ?? []).filter((notice) =>
       computerUpdateBlocksConnection(notice.status),
@@ -59,7 +60,8 @@ export default function DigestCard(props: DigestCardProps) {
   // count, never a mixed backlog total that could pass for waiting requests.
   const foldedLabel = () => {
     const current = counts();
-    if (current.waiting > 0) return t("attention.roster.waiting", { count: current.waiting });
+    const waiting = waitingCount();
+    if (waiting > 0) return t("attention.roster.waiting", { count: waiting });
     if (current.retryable > 0) {
       return t("attention.roster.retryable", { count: current.retryable });
     }
@@ -72,7 +74,7 @@ export default function DigestCard(props: DigestCardProps) {
   const hasGroups = () => {
     const current = counts();
     return (
-      current.waiting + current.retryable + current.progress + current.done > 0 ||
+      waitingCount() + current.retryable + current.progress + current.done > 0 ||
       blockingUpdates().length > 0
     );
   };
@@ -146,7 +148,7 @@ export default function DigestCard(props: DigestCardProps) {
             <Icon name="chevron-right" size="sm" class="digest-card__group-chevron" />
           </button>
         </Show>
-        <Show when={counts().waiting > 0}>
+        <Show when={waitingCount() > 0}>
           <button
             type="button"
             class="digest-card__group-row digest-card__group-row--waiting"
@@ -156,7 +158,7 @@ export default function DigestCard(props: DigestCardProps) {
           >
             <Icon name="inbox" size="sm" />
             <span class="digest-card__group-title">
-              {t("attention.roster.waiting", { count: counts().waiting })}
+              {t("attention.roster.waiting", { count: waitingCount() })}
             </span>
             <Icon name="chevron-right" size="sm" class="digest-card__group-chevron" />
           </button>
@@ -283,6 +285,23 @@ export default function DigestCard(props: DigestCardProps) {
               {notice()}
             </p>
           )}
+        </Show>
+        <Show when={waitingCount() > 0 || counts().done > 0}>
+          <Button
+            variant="primary"
+            class="digest-card__primary"
+            data-digest-start={waitingCount() > 0 ? true : undefined}
+            data-digest-completed={waitingCount() === 0 && counts().done > 0 ? true : undefined}
+            onClick={props.onOpenSheet}
+          >
+            {waitingCount() > 0
+              ? t(waitingCount() === 1 ? "triage.start.one" : "triage.start.other", {
+                  count: waitingCount(),
+                })
+              : t(counts().done === 1 ? "triage.viewCompleted.one" : "triage.viewCompleted.other", {
+                  count: counts().done,
+                })}
+          </Button>
         </Show>
       </div>
     </section>

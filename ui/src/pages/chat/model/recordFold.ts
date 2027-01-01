@@ -279,7 +279,10 @@ function foldBoardMessageUnread(
 }
 
 export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
-  if (host.notifications.applyEvent(event)) return;
+  if (host.notifications.applyEvent(event)) {
+    if (event.kind === "neha.notification.muted") host.scheduler.queueAttentionRefresh?.();
+    return;
+  }
   host.desktop.notify(event);
   // A summon arrives or leaves for this User: the Space's attention list owns
   // the count in the title and Dock, so the page reads it again.
@@ -287,6 +290,8 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     host.scheduler.queueAttentionRefresh();
     return;
   }
+  // Every Vault event can add, answer, or clear a credential wait.
+  if (event.kind.startsWith("neha.vault.")) host.scheduler.queueAttentionRefresh?.();
   if (
     event.kind.startsWith("neha.run.") ||
     event.kind.startsWith("neha.approval.") ||
@@ -1466,6 +1471,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       host.activity.forgetPlan(run);
       return;
     }
+    host.scheduler.queueAttentionRefresh?.();
     const outcome = outcomeFrom(event.data);
     // Newer records carry the Usage sequence on the finished event. Older
     // records do not, and the finish event itself is the authoritative write.
@@ -1505,6 +1511,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   if (event.kind === "neha.question.requested") {
     const question = questionRequested(event);
     if (!question) return;
+    host.scheduler.queueAttentionRefresh?.();
     if (host.isBoardConversation(question.chat)) {
       host.setBoardContentEvents((count) => count + 1);
     }
@@ -1527,9 +1534,9 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       }
       return;
     }
-    // The acting User's own request is answerable now. Only a Group or Board
-    // needs the authoritative read to confirm it for the other readers; a
-    // private Chat request would spend three reads to confirm what the event said.
+    // The acting User's own request is answerable now. The event already queued
+    // a refresh for the authoritative waiting count; a Group or Board also
+    // confirms it for the other readers.
     if (host.isGroupConversation(question.chat) || host.isBoardConversation(question.chat)) {
       host.scheduler.queueAttentionRefresh();
     }
@@ -1551,6 +1558,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const id = typeof event.data.question === "string" ? event.data.question : null;
     const decision = questionDecision(event.data.decision);
     if (!id || !decision || !run) return;
+    host.scheduler.queueAttentionRefresh();
     const target = chat ?? host.registry.chatOf(run) ?? host.chat.questions[id]?.chat ?? null;
     if (target !== null && host.isBoardConversation(target)) {
       host.setBoardContentEvents((count) => count + 1);
@@ -1568,6 +1576,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   if (event.kind === "neha.question.expired") {
     const id = typeof event.data.question === "string" ? event.data.question : null;
     if (!id || !run) return;
+    host.scheduler.queueAttentionRefresh();
     const target = chat ?? host.registry.chatOf(run) ?? host.chat.questions[id]?.chat ?? null;
     if (target !== null && host.isBoardConversation(target)) {
       host.setBoardContentEvents((count) => count + 1);
@@ -1588,6 +1597,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         ? event.data.conversation
         : null;
     if (!id) return;
+    host.scheduler.queueAttentionRefresh();
     const waitedRun = run ?? approvalRunOf(host, id, conversation);
     host.forgetAnswerable("approvals", id);
     host.attention.noteApprovalEvent(id, { seq: event.seq, expired: true });
@@ -1633,6 +1643,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   if (event.kind === "neha.credential.expired") {
     const id = typeof event.data.request === "string" ? event.data.request : null;
     if (!id) return;
+    host.scheduler.queueAttentionRefresh();
     const waitedRun = run ?? host.chat.requests[id]?.run ?? null;
     const target =
       chat ?? host.chat.requests[id]?.chat ?? (run ? host.registry.chatOf(run) : undefined) ?? null;
@@ -1656,6 +1667,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     return;
   }
   if (event.kind === "neha.approval.requested") {
+    host.scheduler.queueAttentionRefresh?.();
     const audience = approvalAudience(event);
     if (audience) {
       if (audience.action) host.activity?.noteApprovalWait?.(null, audience.action);
@@ -1732,6 +1744,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   }
   if (event.kind === "neha.approval.decided") {
     const approval = typeof event.data.approval === "string" ? event.data.approval : null;
+    host.scheduler.queueAttentionRefresh();
     host.forgetAnswerable("approvals", approval);
     const audience = "conversation" in event.data ? event.data : null;
     const lasting =
@@ -1858,6 +1871,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   // not need the screen's own event to clear the Card.
   if (event.kind === "neha.run.resumed") {
     if (!run) return;
+    host.scheduler.queueAttentionRefresh?.();
     host.forgetAnswerable("takeovers", run);
     host.resumeScreenWait(run);
     return;
@@ -1885,6 +1899,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (reason === null) return;
     if (event.data.answer === "not_now") {
       // The User declined: the Run continues without them.
+      host.scheduler.queueAttentionRefresh?.();
       host.forgetAnswerable("takeovers", run);
       host.resumeScreenWait(run);
       return;
@@ -1900,17 +1915,12 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         : { reason: "control_request", text, answer, request };
     setWait(host.setChatState, run, wait);
     // The Space's attention list decides whether this takeover request is
-    // answerable; the record event names it now, and a Group or Board's
-    // debounced read confirms or withdraws the identity. A private Chat's
-    // event already owns the answer, so it does not spend a whole calibration on it.
+    // answerable; the record event names it now and queues a waiting-count
+    // refresh, while a Group or Board's debounced read confirms or withdraws
+    // the identity.
     if (reason === "control_request") host.rememberAnswerable("takeovers", run, owner);
     else host.forgetAnswerable("takeovers", run);
-    if (
-      reason === "control_request" &&
-      (host.isGroupConversation(owner) || host.isBoardConversation(owner))
-    ) {
-      host.scheduler.queueAttentionRefresh();
-    }
+    if (reason === "control_request") host.scheduler.queueAttentionRefresh?.();
     host.background.holdChatRun(owner, run, "waiting");
     if (host.activeId() === owner) {
       const current = host.chat.activeChat;

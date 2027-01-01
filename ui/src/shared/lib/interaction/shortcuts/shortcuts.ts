@@ -14,7 +14,7 @@ import { createSignal } from "solid-js";
 
 /** The shortcuts the client ships. */
 export type ShortcutId =
-  "search" | "new-bot" | "roster-row" | "previous-chat" | "next-chat" | "escape";
+  "search" | "triage" | "new-bot" | "roster-row" | "previous-chat" | "next-chat" | "escape";
 
 /** What one press means: the shortcut it names, and the row a numbered shortcut names. */
 export interface ShortcutMatch {
@@ -28,6 +28,9 @@ const WHILE_TYPING: Record<ShortcutId, boolean> = {
   // The browser reserves Cmd/Ctrl+K in a text field for the app's search, and
   // every app the User knows opens search from there.
   search: true,
+  // The triage shortcut is global: it opens the waiting deck from anywhere,
+  // including while the reader is typing in a composer or reply field.
+  triage: true,
   "new-bot": false,
   "roster-row": false,
   "previous-chat": false,
@@ -99,6 +102,7 @@ function matchEvent(event: KeyboardEvent): ShortcutMatch | null {
   if (platformModifier(event)) {
     const key = event.key.toLowerCase();
     if (key === "k") return { id: "search" };
+    if (key === "j") return { id: "triage" };
     const row = NUMBERED_ROWS[event.key];
     if (row !== undefined) return { id: "roster-row", row };
     return null;
@@ -131,6 +135,16 @@ export function shortcutLayerCount(): number {
   return layerCount();
 }
 
+/** The id of the surface that owns the keyboard right now. */
+export function shortcutLayerTopId(): string | null {
+  return layers.at(-1)?.id ?? null;
+}
+
+/** Whether the named surface is the top keyboard owner. */
+export function isTopShortcutLayer(id: string): boolean {
+  return shortcutLayerTopId() === id;
+}
+
 /**
  * Registers the surface Escape closes next; returns the registration's remover.
  *
@@ -161,16 +175,20 @@ export function openShortcutLayer(layer: ShortcutLayer): () => void {
  * restores the siblings.
  */
 export function coverSiblingsOf(root: Element | null | undefined): () => void {
-  const main = root?.closest(".main");
+  const boundary =
+    root?.closest(".main") ??
+    root?.parentElement?.closest("[data-focus-owner]") ??
+    (typeof document !== "undefined" ? document.body : null);
   const covered: Element[] = [];
   let node: Element | null = root ?? null;
   while (node) {
     const parent = node.parentElement;
     if (!parent) break;
     for (const sibling of [...parent.children]) {
-      if (sibling !== node) covered.push(sibling);
+      if (sibling === node || sibling.hasAttribute("inert")) continue;
+      covered.push(sibling);
     }
-    if (parent === main) break;
+    if (parent === boundary) break;
     node = parent;
   }
   for (const element of covered) element.setAttribute("inert", "");

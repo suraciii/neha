@@ -102,6 +102,8 @@ interface ApprovalCardProps {
   allowAllOffered?: boolean;
   // A retained Chat whose Bot is no longer available shows details only.
   readOnly?: boolean;
+  // The connection is offline: decision controls stay visible but disabled.
+  offline?: boolean;
   // Opens Settings → Approvals without answering or disturbing the waiting
   // Run. A card without a settings entrance keeps its older shape.
   onOpenApprovalsSettings?: () => void;
@@ -464,6 +466,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
       permission === null ||
       guideBusy() ||
       props.pending ||
+      props.offline === true ||
       !isAnswerable(approval) ||
       !props.onPermissionGuide
     ) {
@@ -527,6 +530,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     !appAccessIntroDismissed() &&
     !readAppAccessIntroSeen();
   const decideApp = (allow: boolean, lasting: boolean) => {
+    if (props.offline === true || props.pending || props.readOnly) return;
     if (appAccess()) {
       setAppAccessIntroDismissed(true);
       rememberAppAccessIntroSeen();
@@ -856,7 +860,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
         <AppApprovalActions
           kind={kind()}
           lasting={lastingOffered()}
-          disabled={props.pending || !isAnswerable(props.approval)}
+          disabled={props.pending || props.offline === true || !isAnswerable(props.approval)}
           onAllow={(lasting) => decideApp(true, lasting)}
           onDeny={() => decideApp(false, false)}
         />
@@ -1064,7 +1068,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
             variant="quiet"
             size="sm"
             class="approval__stack-allow"
-            disabled={props.pending}
+            disabled={props.pending || props.offline === true}
             onClick={() => props.onAllowAll?.()}
           >
             {t("approval.stack.allowAll")}
@@ -1349,7 +1353,11 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                               <>
                                 <Button
                                   variant="primary"
-                                  disabled={props.pending || !isAnswerable(props.approval)}
+                                  disabled={
+                                    props.pending ||
+                                    props.offline === true ||
+                                    !isAnswerable(props.approval)
+                                  }
                                   onClick={() => props.onDecide(props.approval, true, false)}
                                 >
                                   {props.approval.reason === "read_grant"
@@ -1360,7 +1368,11 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                                 </Button>
                                 <Show when={lastingOffered()}>
                                   <Button
-                                    disabled={props.pending || !isAnswerable(props.approval)}
+                                    disabled={
+                                      props.pending ||
+                                      props.offline === true ||
+                                      !isAnswerable(props.approval)
+                                    }
                                     onClick={() => props.onDecide(props.approval, true, true)}
                                   >
                                     {lastingLabel()}
@@ -1371,14 +1383,22 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                           >
                             <Button
                               variant="primary"
-                              disabled={props.pending || !isAnswerable(props.approval)}
+                              disabled={
+                                props.pending ||
+                                props.offline === true ||
+                                !isAnswerable(props.approval)
+                              }
                               onClick={() => props.onDecide(props.approval, true, false)}
                             >
                               {firstUsePrimaryLabel()}
                             </Button>
                             <Show when={lastingOffered()}>
                               <Button
-                                disabled={props.pending || !isAnswerable(props.approval)}
+                                disabled={
+                                  props.pending ||
+                                  props.offline === true ||
+                                  !isAnswerable(props.approval)
+                                }
                                 onClick={() => props.onDecide(props.approval, true, true)}
                               >
                                 {allowAllBotsLabel()}
@@ -1388,7 +1408,11 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                           <Button
                             variant="quiet"
                             class="approval__deny"
-                            disabled={props.pending || !isAnswerable(props.approval)}
+                            disabled={
+                              props.pending ||
+                              props.offline === true ||
+                              !isAnswerable(props.approval)
+                            }
                             onClick={() => props.onDecide(props.approval, false, false)}
                           >
                             {t("chat.approval.deny")}
@@ -1406,7 +1430,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                       <>
                         <Button
                           variant="primary"
-                          disabled={props.pending || !isAnswerable(props.approval)}
+                          disabled={
+                            props.pending || props.offline === true || !isAnswerable(props.approval)
+                          }
                           onClick={() => props.onDecide(props.approval, true, false)}
                         >
                           {t("approval.permission.continue")}
@@ -1426,7 +1452,12 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                   >
                     <Button
                       variant="primary"
-                      disabled={props.pending || !isAnswerable(props.approval) || guideBusy()}
+                      disabled={
+                        props.pending ||
+                        props.offline === true ||
+                        !isAnswerable(props.approval) ||
+                        guideBusy()
+                      }
                       onClick={() => void requestPermissionGuide()}
                     >
                       {guideBusy()
@@ -1434,7 +1465,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                         : t("approval.permission.guide")}
                     </Button>
                     <Button
-                      disabled={props.pending || !isAnswerable(props.approval)}
+                      disabled={
+                        props.pending || props.offline === true || !isAnswerable(props.approval)
+                      }
                       onClick={() => props.onDecide(props.approval, true, false)}
                     >
                       {t("approval.permission.continue")}
@@ -1443,7 +1476,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                   <Button
                     variant="quiet"
                     class="approval__deny"
-                    disabled={props.pending || !isAnswerable(props.approval)}
+                    disabled={
+                      props.pending || props.offline === true || !isAnswerable(props.approval)
+                    }
                     onClick={() => props.onDecide(props.approval, false, false)}
                   >
                     {t("approval.permission.notNow")}
@@ -1471,6 +1506,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
             decidedValues={props.approval.decided_outgoing_draft}
             expired={props.approval.expired}
             pending={props.pending}
+            offline={props.offline === true}
             editable={props.draftEditable !== false}
             showOldServerHint={props.draftEditable === false}
             canAnswer={isAnswerable(props.approval)}

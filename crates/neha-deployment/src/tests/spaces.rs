@@ -2816,11 +2816,13 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
     let address = listener.local_addr().expect("an address");
     tokio::spawn(axum::serve(listener, supervisor).into_future());
 
+    // Keep both synthetic Workers away from the manager's idle stop, so only
+    // the Standalone drain can record a stop during this test.
     let config = neha_supervisor_client::WorkerConfig::for_test(
         format!("http://{address}"),
         "supervisor-token",
         false,
-        Duration::from_millis(100),
+        Duration::from_secs(3_600),
     );
     let fixture = Fixture::builder().worker_config(config).start().await;
     let account = fixture
@@ -2892,12 +2894,20 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
                     desktop_auto_install: None,
                 },
             );
-        // A running Hosted Computer is what a Standalone drain stops; an
-        // asleep offline one is skipped.
+        // A running Hosted Computer has an online channel and an Awake phase.
+        // The background Worker manager adopts an online Worker and keeps it
+        // Awake; an offline one with no demand is reset to Asleep before the
+        // drain inspects it.
+        let (frames, outgoing) = tokio::sync::mpsc::channel(1);
+        let link = neha_space::server::test_support::links(&runtime.server).connect(
+            computer,
+            frames,
+            neha_space::computer_link::AccessCapabilities::SUPPORTED,
+        );
         neha_space::server::test_support::worker_runtime(&runtime.server)
             .expect("the Space runs workers")
             .set_phase(computer, neha_space::workers::WorkerPhase::Awake);
-        computer
+        (computer, link, outgoing)
     };
 
     // A Standalone stop: the local process is going away, so its workers stop.
@@ -2912,7 +2922,7 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
         .get(&restart.id)
         .cloned()
         .expect("the open Space");
-    let restart_computer = hosted_computer(&restart_runtime);
+    let (restart_computer, _restart_link, _restart_outgoing) = hosted_computer(&restart_runtime);
     hosting
         .drain_space(
             restart.id,
@@ -2939,7 +2949,7 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
         .get(&handoff.id)
         .cloned()
         .expect("the open second Space");
-    let handoff_computer = hosted_computer(&handoff_runtime);
+    let (handoff_computer, _handoff_link, _handoff_outgoing) = hosted_computer(&handoff_runtime);
     hosting
         .drain_space(
             handoff.id,

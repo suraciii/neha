@@ -40,6 +40,25 @@
     margin-inline-start: 0;
   }
 
+  .roster__inbox-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+
+  .roster__inbox-dot {
+    display: block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--warning-bar);
+  }
+
   .roster__search[aria-expanded="true"],
   .roster__new[aria-expanded="true"],
   :is(.roster__search, .roster__new, .roster__inbox)[data-touch-press] {
@@ -691,12 +710,19 @@
       min-height: var(--h-ctl-lg);
     }
     .roster__search,
-    .roster__new,
-    .roster__inbox {
+    .roster__new {
       border-color: transparent;
       background: transparent;
       width: var(--h-ctl-lg);
       height: var(--h-ctl-lg);
+    }
+    .roster__inbox {
+      border-color: transparent;
+      background: transparent;
+      width: auto;
+      min-width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      padding-inline: var(--sp-2);
     }
     .roster__settings {
       width: var(--h-ctl-lg);
@@ -1014,6 +1040,10 @@
     }
 
     .roster--collapsed .roster__inbox {
+      grid-column: 1 / -1;
+      width: auto;
+      min-width: var(--h-ctl-sm);
+      padding-inline: var(--sp-2);
       margin-inline-start: 0;
     }
 
@@ -1497,6 +1527,11 @@
   }
 
   @media (forced-colors: active) {
+    .roster__inbox-dot {
+      background: Highlight;
+      forced-color-adjust: none;
+    }
+
     .roster__solo-entry,
     .roster__solo-setup {
       outline: 1px solid ButtonText;
