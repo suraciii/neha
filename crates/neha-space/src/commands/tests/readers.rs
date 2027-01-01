@@ -1680,6 +1680,10 @@ async fn content_contract(fixture: &Fixture) {
             CommandCall::GroupThreadsList {
                 group: base.group,
                 archived: None,
+                limit: None,
+                before_seq: None,
+                before_thread: None,
+                threads: None,
             },
         )
         .await;
@@ -1708,6 +1712,10 @@ async fn content_contract(fixture: &Fixture) {
             CommandCall::GroupThreadsList {
                 group: base.group,
                 archived: None,
+                limit: None,
+                before_seq: None,
+                before_thread: None,
+                threads: None,
             },
         )
         .await;
@@ -1960,6 +1968,418 @@ async fn content_contract(fixture: &Fixture) {
             .await
             .is_err()
     );
+}
+
+async fn group_threads_list_page(
+    fixture: &Fixture,
+    user: &User,
+    group: Id,
+    archived: Option<neha::surface::ArchiveFilter>,
+    limit: Option<usize>,
+    before: Option<(Seq, Id)>,
+    threads: Option<Vec<Id>>,
+) -> Result<Value, ApiError> {
+    fixture
+        .command(
+            user,
+            CommandCall::GroupThreadsList {
+                group,
+                archived,
+                limit,
+                before_seq: before.map(|(seq, _)| seq),
+                before_thread: before.map(|(_, thread)| thread),
+                threads,
+            },
+        )
+        .await
+        .map(|outcome| outcome.result)
+}
+
+/// `group_threads_list` bounds the directory for a caller that names no page,
+/// walks it with an activity cursor, and reads named Threads by id inside the
+/// same Group and archive filter.
+#[tokio::test(flavor = "multi_thread")]
+async fn group_threads_list_pages_the_directory_and_reads_named_threads() {
+    let fixture = Fixture::sqlite().await;
+    let base = base(&fixture).await;
+    let total = 205;
+    let roots: Vec<Id> = (0..total).map(|_| Id::new()).collect();
+    let mut drafts: Vec<EventDraft> = roots
+        .iter()
+        .enumerate()
+        .map(|(index, root)| {
+            draft(
+                EventKind::MessageAdded,
+                Author::User(base.owner.account.id),
+                json!({"message": root, "chat": base.group, "text": format!("root-{index}")}),
+            )
+        })
+        .collect();
+    drafts.push(draft(
+        EventKind::ThreadArchived,
+        Author::User(base.owner.account.id),
+        json!({"chat": base.group, "thread": roots[0], "archived": true}),
+    ));
+    fixture.append(drafts, None).await;
+
+    let mut expected: Vec<Id> = roots[1..].to_vec();
+    expected.reverse();
+    let ids = |rows: &Value| -> Vec<Id> {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|row| serde_json::from_value(row["thread"]["id"].clone()).unwrap())
+            .collect()
+    };
+
+    // A caller that names no limit still gets the newest 200, never the whole
+    // directory, and a larger limit clamps to the same bound.
+    let default_page =
+        group_threads_list_page(&fixture, &base.owner, base.group, None, None, None, None)
+            .await
+            .unwrap();
+    assert_eq!(
+        ids(&default_page),
+        expected[..200].to_vec(),
+        "an unpaged call reads the newest 200 Threads"
+    );
+    let clamped = group_threads_list_page(
+        &fixture,
+        &base.owner,
+        base.group,
+        None,
+        Some(500),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        ids(&clamped),
+        expected[..200].to_vec(),
+        "a limit above the maximum clamps to 200"
+    );
+
+    // Walking with an activity cursor visits every active Thread once.
+    let mut walked = Vec::new();
+    let mut before: Option<(Seq, Id)> = None;
+    loop {
+        let page = group_threads_list_page(
+            &fixture,
+            &base.owner,
+            base.group,
+            None,
+            Some(50),
+            before,
+            None,
+        )
+        .await
+        .unwrap();
+        let rows = page.as_array().unwrap();
+        if rows.is_empty() {
+            break;
+        }
+        assert!(rows.len() <= 50, "a page never exceeds its limit");
+        let last = rows.last().unwrap();
+        walked.extend(ids(&page));
+        before = Some((
+            serde_json::from_value(last["thread"]["last_activity_seq"].clone()).unwrap(),
+            serde_json::from_value(last["thread"]["id"].clone()).unwrap(),
+        ));
+        if rows.len() < 50 {
+            break;
+        }
+    }
+    assert_eq!(
+        walked, expected,
+        "the activity cursor walks every active Thread once, newest first"
+    );
+
+    // Named Threads come back in activity order, only from this Group and
+    // inside the archive filter; an unknown id is omitted.
+    let named = group_threads_list_page(
+        &fixture,
+        &base.owner,
+        base.group,
+        None,
+        None,
+        None,
+        Some(vec![roots[3], roots[100], roots[0], Id::new()]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        ids(&named),
+        vec![roots[100], roots[3]],
+        "named Threads stay in the Group and archive filter"
+    );
+    let archived = group_threads_list_page(
+        &fixture,
+        &base.owner,
+        base.group,
+        Some(neha::surface::ArchiveFilter::Only),
+        None,
+        None,
+        Some(vec![roots[0], roots[3]]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        ids(&archived),
+        vec![roots[0]],
+        "the archive filter applies to named Threads"
+    );
+    let included = group_threads_list_page(
+        &fixture,
+        &base.owner,
+        base.group,
+        Some(neha::surface::ArchiveFilter::Include),
+        None,
+        None,
+        Some(vec![roots[0], roots[3]]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        ids(&included),
+        vec![roots[3], roots[0]],
+        "an Include filter returns active and archived named Threads"
+    );
+
+    // Malformed pages are refused rather than silently widened.
+    for (limit, before, threads, label) in [
+        (Some(0), None, None, "limit zero"),
+        (
+            Some(5),
+            None,
+            Some(vec![roots[3]]),
+            "named Threads with a limit",
+        ),
+        (None, None, Some(Vec::new()), "empty named Threads"),
+        (
+            None,
+            None,
+            Some(vec![Id::new(); 201]),
+            "too many named Threads",
+        ),
+    ] {
+        let result = group_threads_list_page(
+            &fixture,
+            &base.owner,
+            base.group,
+            None,
+            limit,
+            before,
+            threads,
+        )
+        .await;
+        let error = result
+            .err()
+            .unwrap_or_else(|| panic!("{label} unexpectedly succeeded"));
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "{label}");
+    }
+    let error = fixture
+        .command(
+            &base.owner,
+            CommandCall::GroupThreadsList {
+                group: base.group,
+                archived: None,
+                limit: None,
+                before_seq: Some(Seq::from_i64(1).unwrap()),
+                before_thread: None,
+                threads: None,
+            },
+        )
+        .await
+        .err()
+        .expect("before_seq without before_thread is refused");
+    assert_eq!(
+        error.code(),
+        ErrorCode::InvalidArgument,
+        "before_seq without before_thread is refused"
+    );
+
+    fixture.shutdown().await;
+}
+
+/// A command answer that outgrows the 1 MiB frame limit fails only that
+/// command: the socket answers `Error` with its id and keeps serving the rest
+/// of its work.
+#[tokio::test(flavor = "multi_thread")]
+async fn oversized_command_answer_fails_only_that_command() {
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use neha::surface::{ClientFrame, PROTOCOL_VERSION, ServerFrame};
+    use neha_record_sql::store::background::{
+        BackgroundProcessRow, BackgroundProcessStatus as StoredBackgroundProcessStatus,
+    };
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let fixture = Fixture::sqlite().await;
+    let base = base(&fixture).await;
+
+    // Many running rows in this Chat: the list bounds ended rows but sends
+    // every running one, so its answer outgrows the frame budget. The writer
+    // must refuse only this command and keep the socket.
+    let computer = Id::new();
+    let label = "L".repeat(800);
+    let command_summary = "C".repeat(200);
+    for index in 0..1_100_i64 {
+        let row = BackgroundProcessRow {
+            computer_id: computer,
+            session_id: format!("heavy-{index}"),
+            bot_id: base.bot,
+            chat_id: base.chat,
+            thread_id: None,
+            origin_message_id: Id::new(),
+            origin_run_id: None,
+            externally_tainted: false,
+            acting_user_id: base.owner.account.id,
+            owner_key: "heavy".to_owned(),
+            label: label.clone(),
+            command_summary: command_summary.clone(),
+            cwd: "/home/ada/Neha/project".to_owned(),
+            pty: true,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: StoredBackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 1_700_000_000_000 + index,
+            updated_at: 1_700_000_000_000 + index,
+            exited_at: None,
+            expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
+        };
+        fixture
+            .running()
+            .test_fields()
+            .store
+            .insert_background_process(row)
+            .await
+            .unwrap();
+    }
+
+    let mut request = format!("ws://{}/api/socket", fixture.running().addr)
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {}", base.owner.token).parse().unwrap(),
+    );
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Hello {
+                version: PROTOCOL_VERSION,
+                capabilities: Vec::new(),
+                time_zone: None,
+                release: None,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let hello = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(hello, Message::Text(_)), "{hello:?}");
+
+    let oversized_id = Id::new();
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Command {
+                id: oversized_id,
+                command: CommandCall::BackgroundProcessList(neha::surface::BackgroundProcessList {
+                    chat: Some(base.chat),
+                    ..Default::default()
+                }),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let (code, message) = loop {
+        let message = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let Message::Text(text) = message else {
+            continue;
+        };
+        match serde_json::from_str::<ServerFrame>(text.as_str()).unwrap() {
+            ServerFrame::Error {
+                id: Some(id),
+                code,
+                message,
+            } if id == oversized_id => break (code, message),
+            ServerFrame::Confirmed { id, .. } if id == oversized_id => {
+                panic!("the oversized answer was sent instead of refused")
+            }
+            _ => {}
+        }
+    };
+    assert_eq!(code, ErrorCode::Unavailable, "{message}");
+    assert!(
+        message.contains("smaller page"),
+        "the refusal tells the caller how to recover: {message}"
+    );
+
+    let small_id = Id::new();
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Command {
+                id: small_id,
+                command: CommandCall::ChatRead {
+                    chat: base.chat,
+                    from: None,
+                    before_seq: None,
+                    limit: Some(1),
+                    message: None,
+                },
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let answer = loop {
+        let message = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let Message::Text(text) = message else {
+            continue;
+        };
+        match serde_json::from_str::<ServerFrame>(text.as_str()).unwrap() {
+            ServerFrame::Confirmed { id, result } if id == small_id => break result,
+            ServerFrame::Error {
+                id: Some(id),
+                code,
+                message,
+            } if id == small_id => {
+                panic!("the socket stopped serving after an oversized answer: {code:?}: {message}")
+            }
+            _ => {}
+        }
+    };
+    assert!(
+        answer["messages"].is_array(),
+        "the socket still answers a smaller read: {answer}"
+    );
+
+    socket.close(None).await.unwrap();
+    fixture.shutdown().await;
 }
 
 fn search_args(query: &str) -> Search {

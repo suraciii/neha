@@ -316,6 +316,7 @@ describe("BoardView archived entry", () => {
     expect(command).toHaveBeenCalledWith("group_threads_list", {
       group: "board1",
       archived: "only",
+      threads: ["m-archived"],
     });
   });
 
@@ -427,5 +428,22 @@ describe("BoardView filter and reader information", () => {
     const line = document.querySelector(".board-view__info-line")?.textContent ?? "";
     expect(line).toContain("Ada");
     expect(line).toContain("Created");
+  });
+
+  it("reads only the Threads its Tasks reference instead of the Board directory", async () => {
+    const { view, command } = renderBoard(false, reader, {
+      tasks: [taskFixture("t1", "m1", []), taskFixture("t2", "m2", [])],
+      threads: [threadFixture("m1", "Design work"), threadFixture("m2", "Build work")],
+    });
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("group_threads_list", {
+        group: "board1",
+        threads: ["m1", "m2"],
+      }),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(2),
+    );
+    expect(command).not.toHaveBeenCalledWith("group_threads_list", { group: "board1" });
   });
 });

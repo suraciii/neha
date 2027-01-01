@@ -62,8 +62,25 @@ pub(super) async fn dispatch(
             )
             .await
         }
-        CommandCall::GroupThreadsList { group, archived } => {
-            group_threads_list(context, account, group, archived).await
+        CommandCall::GroupThreadsList {
+            group,
+            archived,
+            limit,
+            before_seq,
+            before_thread,
+            threads,
+        } => {
+            group_threads_list(
+                context,
+                account,
+                group,
+                archived,
+                limit,
+                before_seq,
+                before_thread,
+                threads,
+            )
+            .await
         }
         CommandCall::GroupMemberAdd { group, member } => {
             group_member_add(context, account, command_id, fingerprint, group, member).await

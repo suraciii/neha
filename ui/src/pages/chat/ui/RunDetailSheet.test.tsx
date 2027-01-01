@@ -936,7 +936,7 @@ describe("RunDetailSheet", () => {
     );
     const entry = await waitFor(() => within(dialog).getByRole("button", { name: "Coding chat" }));
     expect(h.calls.filter((call) => call.name === "background_process_list")).toEqual([
-      { name: "background_process_list", args: { computer: "c1" } },
+      { name: "background_process_list", args: { computer: "c1", session: "session-dsh" } },
     ]);
     fireEvent.click(entry);
     expect(h.onOpenConversation).toHaveBeenCalledWith(

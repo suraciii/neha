@@ -763,6 +763,8 @@ export default function MessageRow(props: {
     }
     return message.task_status ?? null;
   };
+  const currentGroupId = () => chat.team.group()?.id ?? null;
+  const currentThreadId = () => props.view.thread ?? props.view.activeThread ?? null;
   const cardVisible = () => Boolean(message.card) && resolvedTaskStatus()?.hidden !== true;
   const lastDeliveryBlock = (): "card" | "files" | "created" | "bubble" | null => {
     if (cardVisible()) return "card";
@@ -1957,8 +1959,12 @@ export default function MessageRow(props: {
                         onOpenAction={chat.actions.onOpenAction}
                         peopleEvents={chat.workspace.peopleEvents()}
                         taskStatus={resolvedTaskStatus()}
+                        messageAt={message.at}
                         currentChatBotId={chat.team.bot()?.id ?? null}
-                        currentGroupId={chat.team.group()?.id ?? null}
+                        currentGroupId={currentGroupId()}
+                        currentThreadId={currentThreadId()}
+                        onOpenTaskDetail={chat.actions.onOpenTaskRef}
+                        canOpenWaitInPlace={props.view.canOpenWaitInPlace}
                         canPromote={canPostCard()}
                         onSend={canSendCard() ? (text) => sendFromCard(message, text) : undefined}
                         onPrompt={

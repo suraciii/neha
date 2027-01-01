@@ -11,6 +11,7 @@ import type {
   ThreadSummary,
 } from "@/shared/api";
 import { locale, type MessageKey, t } from "@/shared/i18n";
+import { loadTaskThreadSummaries } from "@/shared/lib/chat";
 import { botDisplayName } from "@/shared/lib/computers";
 import {
   assignableBoardBots,
@@ -311,25 +312,30 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
       }
       setPromoteTasks(untrack(() => props.tasks.filter((task) => task.group === boardId)));
       setPromoteTitles({});
-      void Promise.all([
-        commands
+      // The target's previews come from the Threads its Tasks reference, so
+      // the Task list lands first.
+      void (async () => {
+        const list = await commands
           .command("task_list", isGroupTarget ? { group: boardId } : { board: boardId })
-          .catch(() => null),
-        commands.command("group_threads_list", { group: boardId }).catch(() => null),
-      ]).then(([list, threads]) => {
+          .catch(() => null);
         if (current !== promoteGeneration) return;
-        if (Array.isArray(list)) setPromoteTasks(list);
-        if (Array.isArray(threads)) {
-          setPromoteTitles(
-            Object.fromEntries(
-              threads.map(
-                (summary: ThreadSummary) =>
-                  [summary.thread.id, plainPreview(summary.thread.preview)] as const,
-              ),
+        const rows = Array.isArray(list) ? (list as TaskView[]) : null;
+        if (rows !== null) setPromoteTasks(rows);
+        const referenced =
+          rows ?? untrack(() => props.tasks.filter((task) => task.group === boardId));
+        const threads = await loadTaskThreadSummaries(commands, boardId, referenced).catch(
+          () => [],
+        );
+        if (current !== promoteGeneration) return;
+        setPromoteTitles(
+          Object.fromEntries(
+            threads.map(
+              (summary: ThreadSummary) =>
+                [summary.thread.id, plainPreview(summary.thread.preview)] as const,
             ),
-          );
-        }
-      });
+          ),
+        );
+      })();
     },
   );
   onCleanup(() => {

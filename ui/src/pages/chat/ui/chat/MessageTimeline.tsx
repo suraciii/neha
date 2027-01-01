@@ -56,6 +56,7 @@ import {
   CredentialDialog,
   GroupApprovalCard,
   requestComputerPermissionGuide,
+  type TaskOpenWaitFocus,
 } from "@/widgets/answer-cards";
 import { appContextKey } from "../../model/appContext";
 import {
@@ -194,6 +195,8 @@ export interface MessageTimelineView {
   canTrackFromChat?: boolean;
   // Optional live Task Status hydration override for embedded Task Status Cards.
   taskStatusOf?: (message: Message) => TaskStatusHydration | null | undefined;
+  // Whether a wait pointer can open in place in the 1:1 Chat.
+  canOpenWaitInPlace?: (wait: TaskOpenWaitFocus) => boolean;
   /**
    * The verified coding-conversation action for one Message, when the host
    * found readable work related to it (its origin, or its Group topic).

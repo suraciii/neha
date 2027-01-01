@@ -228,8 +228,30 @@ impl StoreReader {
         group: Id,
         archived: neha::surface::ArchiveFilter,
     ) -> Result<Vec<ThreadSnapshot>, StoreError> {
+        self.threads_for_group_page(group, archived, None, None)
+            .await
+    }
+
+    /// Reads one page of a Group's Threads, most recently active first.
+    ///
+    /// `before` is the `(last_activity_seq, thread id)` cursor of the last
+    /// Thread the caller already holds; `limit` bounds the page. Both absent
+    /// reads the whole directory, which is what a caller with no paging need
+    /// still asks for.
+    pub async fn threads_for_group_page(
+        &self,
+        group: Id,
+        archived: neha::surface::ArchiveFilter,
+        before: Option<(Seq, Id)>,
+        limit: Option<usize>,
+    ) -> Result<Vec<ThreadSnapshot>, StoreError> {
         self.backend
-            .projection_read(read::ReadRequest::Threads { group, archived })
+            .projection_read(read::ReadRequest::Threads {
+                group,
+                archived,
+                before,
+                limit,
+            })
             .await?
             .threads()
     }

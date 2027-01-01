@@ -111,6 +111,8 @@ const INTERACTIVE_SELECTOR =
   "input, textarea, select, button, a, label, summary, [contenteditable]:not([contenteditable='false']), [role='button'], pre, code, .approval__steps, .approval__command, .question__option, .triage__reply";
 
 export interface BoardRequestsSheetProps {
+  // One attention item to land on when the deck opens from a 1:1 wait row.
+  focusAttentionId?: string | null;
   entries: AttentionEntry[];
   outcomes: BoardTaskOutcome[];
   boards: BoardView[];
@@ -237,7 +239,12 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   });
 
   const [order, setOrder] = createSignal<string[]>([]);
-  const [currentKey, setCurrentKey] = createSignal<string | null>(null);
+  const [currentKey, setCurrentKey] = createSignal<string | null>(
+    untrack(() => {
+      const focus = props.focusAttentionId ?? null;
+      return focus !== null && liveKeys().includes(focus) ? focus : null;
+    }),
+  );
   const [handledKeys, setHandledKeys] = createSignal<Set<string>>(new Set());
   const [handledCount, setHandledCount] = createSignal(0);
   const [itemSnapshots, setItemSnapshots] = createSignal<Map<string, TriageItem>>(new Map());
@@ -268,6 +275,18 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   const [otherSpacesWaiting, setOtherSpacesWaiting] = createSignal(0);
   const [suspendedHandled, setSuspendedHandled] = createSignal(false);
   const [drag, setDrag] = createSignal<{ dx: number; dy: number } | null>(null);
+
+  createEffect(
+    () => props.focusAttentionId,
+    (focus) => {
+      if (focus === null || focus === undefined) return;
+      if (untrack(() => liveKeys()).includes(focus) && !untrack(() => handledKeys()).has(focus)) {
+        setCurrentKey(focus);
+        setFinishPreview(false);
+        setDirectoryOpen(false);
+      }
+    },
+  );
 
   let panel: HTMLDivElement | undefined;
   let advanceTimer: number | undefined;
@@ -341,7 +360,40 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       .map((key) => map.get(key) ?? snapshots.get(key))
       .filter((item): item is TriageItem => item !== undefined);
   });
-  const queueGroups = createMemo(() => partitionQueue(orderedItems()));
+  const focusedKey = createMemo(() => {
+    const focus = props.focusAttentionId ?? null;
+    if (focus === null || handledKeys().has(focus)) return null;
+    return liveKeys().includes(focus) ? focus : null;
+  });
+  const queueGroups = createMemo(() => {
+    const groups = partitionQueue(orderedItems());
+    const focus = focusedKey();
+    if (focus === null) return groups;
+    const pinFirst = (list: TriageItem[]): TriageItem[] => {
+      const index = list.findIndex((item) => item.key === focus);
+      const item = list[index];
+      if (index <= 0 || item === undefined) return list;
+      return [item, ...list.slice(0, index), ...list.slice(index + 1)];
+    };
+    return {
+      expiring: pinFirst(groups.expiring),
+      pending: pinFirst(groups.pending),
+    };
+  });
+  createEffect(
+    () => focusedKey(),
+    (focus) => {
+      if (focus === null) return;
+      queueMicrotask(() => {
+        if (!panel?.isConnected) return;
+        for (const row of panel.querySelectorAll<HTMLElement>("[data-attention-item]")) {
+          if (row.dataset.attentionItem !== focus) continue;
+          row.scrollIntoView?.({ block: "nearest" });
+          break;
+        }
+      });
+    },
+  );
   const currentItem = createMemo(() => {
     const key = currentKey();
     if (key === null) return null;
@@ -1409,6 +1461,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         class={`triage__qitem${
           item.key === currentKey() && !showFinish() ? " triage__qitem--active" : ""
         }`}
+        data-attention-item={item.key}
         data-triage-queue-item={item.key}
         onClick={() => jumpToQueue(item.key)}
       >

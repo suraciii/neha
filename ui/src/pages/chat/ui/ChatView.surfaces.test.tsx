@@ -2113,6 +2113,65 @@ describe("ChatView Task Status refresh boundaries", () => {
     }
   });
 
+  it("refreshes an unhydrated task_detail card and hides it when the refresh omits the task", async () => {
+    vi.useFakeTimers();
+    try {
+      const taskId = "0190a5b0-0000-7000-8000-000000000023";
+      let include = true;
+      const command = vi.fn(async (name: string) =>
+        name === "task_status_refresh"
+          ? {
+              items: include
+                ? [
+                    entry({
+                      task: taskId,
+                      title: "Hydrated detail",
+                      group: GROUP,
+                      thread: THREAD,
+                      state: "completed",
+                    }),
+                  ]
+                : [],
+            }
+          : {},
+      );
+      const commands = { command } as unknown as Commands;
+      const detail: Message = {
+        ...message("", "bot", AT, "m-detail"),
+        card: {
+          kind: "task_detail",
+          input: {
+            task: taskId,
+            group: GROUP,
+            thread: THREAD,
+            state: "in_progress",
+            completed: [{ text: "One" }, { text: "Two" }],
+            next_steps: [],
+          },
+        },
+      };
+      const [taskEvents, setTaskEvents] = createSignal(0);
+      const screen = view({
+        conversationId: "c1",
+        messages: [detail],
+        commands,
+        taskEvents,
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(command).toHaveBeenCalledWith("task_status_refresh", { tasks: [taskId] });
+      await waitFor(() => expect(screen.getByText("Hydrated detail")).toBeTruthy());
+      command.mockClear();
+
+      include = false;
+      flush(() => setTaskEvents(1));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(command).toHaveBeenCalledWith("task_status_refresh", { tasks: [taskId] });
+      await waitFor(() => expect(screen.container.querySelector("[data-task-status]")).toBeNull());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("chunks more than 40 thread targets into bounded task_status_refresh batches", async () => {
     vi.useFakeTimers();
     try {

@@ -202,6 +202,9 @@ function mountActionSlice(options: ActionHarnessOptions) {
       chatRuntime: { ...routeChat, refreshGroups } as unknown as ReturnType<
         typeof createChatRuntime
       >,
+      attentionEntries: () => [],
+      openBoardInbox: vi.fn(),
+      boardInboxOpen: () => false,
       allBoards: boards,
       taskCard: {
         state: () => null,

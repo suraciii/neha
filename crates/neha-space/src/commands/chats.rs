@@ -2145,19 +2145,110 @@ pub(crate) async fn group_bot_subscribe(
 }
 
 /// Lists a Group's Threads, most recently active first.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn group_threads_list(
     context: &ChatsEnv<'_>,
     account: &Account,
     group: Id,
     archived: Option<neha::surface::ArchiveFilter>,
+    limit: Option<usize>,
+    before_seq: Option<Seq>,
+    before_thread: Option<Id>,
+    threads: Option<Vec<Id>>,
 ) -> Result<Outcome, ApiError> {
-    let threads = context
-        .core
-        .store
-        .reader()
-        .threads_for_group_filtered(group, archived.unwrap_or_default())
-        .await
-        .map_err(store_error)?;
+    let archived = archived.unwrap_or_default();
+    if threads.is_some() && (limit.is_some() || before_seq.is_some() || before_thread.is_some()) {
+        return Err(ApiError::invalid_argument(
+            "name either threads or a page, not both",
+        ));
+    }
+    {
+        // Refuse an unreadable Group before reading its directory.
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !state.is_threaded_container(group) || !state.reads_container(group, account.id) {
+            return Err(ApiError::not_found("no such Group"));
+        }
+    }
+    let threads = match threads {
+        Some(ids) => {
+            if ids.is_empty() {
+                return Err(ApiError::invalid_argument(
+                    "threads must name at least one Thread",
+                ));
+            }
+            if ids.len() > neha::surface::MAX_GROUP_THREAD_IDS {
+                return Err(ApiError::invalid_argument(format!(
+                    "threads must name at most {} Threads",
+                    neha::surface::MAX_GROUP_THREAD_IDS
+                )));
+            }
+            let mut ids = ids;
+            ids.sort_unstable();
+            ids.dedup();
+            let mut selected: Vec<_> = context
+                .core
+                .store
+                .reader()
+                .threads_by_ids(&ids)
+                .await
+                .map_err(store_error)?
+                .into_iter()
+                .filter(|snapshot| {
+                    snapshot.thread.chat == group
+                        && match archived {
+                            neha::surface::ArchiveFilter::Exclude => {
+                                snapshot.thread.archived_at.is_none()
+                            }
+                            neha::surface::ArchiveFilter::Only => {
+                                snapshot.thread.archived_at.is_some()
+                            }
+                            neha::surface::ArchiveFilter::Include => true,
+                        }
+                })
+                .collect();
+            // The page order is part of the answer contract, so named Threads
+            // arrive newest-active first just like a directory page.
+            selected.sort_by(|left, right| {
+                right
+                    .thread
+                    .last_activity_seq
+                    .cmp(&left.thread.last_activity_seq)
+                    .then_with(|| right.thread.id.cmp(&left.thread.id))
+            });
+            selected
+        }
+        None => {
+            if before_seq.is_some() != before_thread.is_some() {
+                return Err(ApiError::invalid_argument(
+                    "before_seq and before_thread travel together",
+                ));
+            }
+            if limit == Some(0) {
+                return Err(ApiError::invalid_argument(
+                    "limit must be greater than zero",
+                ));
+            }
+            let effective_limit = limit
+                .unwrap_or(neha::surface::DEFAULT_GROUP_THREAD_LIST_LIMIT)
+                .min(neha::surface::MAX_GROUP_THREAD_LIST_LIMIT);
+            context
+                .core
+                .store
+                .reader()
+                .threads_for_group_page(
+                    group,
+                    archived,
+                    before_seq.zip(before_thread),
+                    Some(effective_limit),
+                )
+                .await
+                .map_err(store_error)?
+        }
+    };
     let mut next_wake_by_thread: std::collections::HashMap<Id, neha::time::Timestamp> =
         std::collections::HashMap::new();
     for row in context

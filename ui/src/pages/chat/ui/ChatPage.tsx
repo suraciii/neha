@@ -246,6 +246,7 @@ export default function ChatPage(props: ChatPageProps) {
   } = page.notifications;
   const {
     unreadThreads: allUnreadThreads,
+    participatedThreadIds,
     readSeqs,
     readBaselineSeq,
     openReadSeq,
@@ -990,6 +991,7 @@ export default function ChatPage(props: ChatPageProps) {
                   ? Promise.resolve("failed")
                   : sendMessage(text, files, route, inFlightMode, onSent, options),
               unreadThreads: () => allUnreadThreads()[pane.id],
+              participatedThreadIds: () => participatedThreadIds(pane.id),
               readSeqs,
               readBaselineSeq,
               openReadSeq: () =>
