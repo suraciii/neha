@@ -845,6 +845,10 @@ pub(crate) async fn finish_run(
     let secrets: &Secrets = &plane.secrets;
     let model: &dyn BotModelPort = deps.model.as_ref();
     let _events: &tokio::sync::broadcast::Sender<Arc<Event>> = &plane.events;
+    let conversation_continuity = deps.plane.flags.is_enabled(
+        neha::flags::FeatureFlag::BotConversationContinuity,
+        pending.acting,
+    );
 
     let prerequisite_evidence =
         neha_bot::run::load_prerequisite_evidence(store.backend(), state, pending.run).await;
@@ -1070,6 +1074,26 @@ pub(crate) async fn finish_run(
             &mut offered,
         );
     }
+    // A pre-run compaction rebuilt the history from the record, so read the
+    // prior tool traces against that final snapshot. Without a compaction the
+    // snapshot already loaded for the history is authoritative.
+    let trace_snapshot = if conversation_continuity
+        && pending.subagent.is_none()
+        && memory_window != initial_memory_window
+    {
+        match load_history_snapshot(store, state, pending.run).await {
+            Ok((snapshot, _guard)) => Some(snapshot),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let prior_tool_traces = if conversation_continuity && pending.subagent.is_none() {
+        let snapshot = trace_snapshot.as_ref().unwrap_or(&history_snapshot);
+        neha_bot::run::load_prior_tool_traces(store.backend(), snapshot).await
+    } else {
+        Vec::new()
+    };
     neha_bot::run::append_background_processes(&mut history, background_processes.as_deref());
     neha_bot::run::apply_interrupted_context(
         &mut history,
@@ -1093,6 +1117,20 @@ pub(crate) async fn finish_run(
     .await
     {
         neha_bot::run::attach_recalled_history_hints(&mut history, &hints);
+    }
+    // Insert replayed tool traces only after every cursor-based annotation and
+    // pre-run compaction: those readers map history indices through
+    // `history_cursors`, and the loop's own compaction maps Chat Messages past
+    // replayed tool work.
+    if !prior_tool_traces.is_empty() {
+        let snapshot = trace_snapshot.as_ref().unwrap_or(&history_snapshot);
+        neha_bot::run::insert_prior_tool_traces(
+            &mut history,
+            &history_cursors,
+            memory_window.is_some_and(|window| window.has_summary),
+            snapshot,
+            &prior_tool_traces,
+        );
     }
     // The finish and loop futures are large in a debug build. Boxing each
     // boundary keeps the pump's poll frames within a worker's stack.

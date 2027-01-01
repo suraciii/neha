@@ -1575,46 +1575,96 @@ fn parse_note_entries(entries: Vec<Value>) -> Vec<FlushedNote> {
         .collect()
 }
 
+/// Maps each visible Chat-history cursor to its actual prompt index.
+///
+/// The prompt may carry replayed tool traces between Chat Messages. They are
+/// not Chat Messages and must not shift the cursor mapping.
+fn chat_message_indices(
+    messages: &[LoopMessage],
+    visible: &[super::super::prompt::HistoryCursor],
+    summary: usize,
+) -> Option<Vec<usize>> {
+    let indices: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .skip(1 + summary)
+        .filter_map(|(index, message)| {
+            super::super::prompt::is_chat_history_message(message).then_some(index)
+        })
+        .take(visible.len())
+        .collect();
+    (indices.len() == visible.len()).then_some(indices)
+}
+
+/// Returns the first prompt index of the contiguous non-Chat Messages that
+/// precede one Chat Message. A replayed tool-call block belongs with the reply
+/// that follows it and is retained or summarized with that reply, never split.
+fn chat_message_block_start(messages: &[LoopMessage], chat_index: usize) -> usize {
+    let mut start = chat_index;
+    while start > 1 && !super::super::prompt::is_chat_history_message(&messages[start - 1]) {
+        start -= 1;
+    }
+    start
+}
+
 /// Returns the prompt index of the first turn a mid-run compaction keeps and
 /// how many Chat Messages it summarizes.
 ///
 /// `visible` is the Chat history exactly as the prompt holds it, with the
 /// record cursor each entry was read from. `messages` starts with the system
-/// turn, so `messages[1 + summary + index]` is `visible[index]`. This is the
-/// same mapping `history_parts` reads from a projected snapshot, and the
-/// returned cut makes the summarized prefix end at a real cursor. The cut
-/// keeps the most recent Chat Messages whose estimated tokens reach
+/// turn; Chat Messages map to `visible` in order, while replayed tool traces
+/// between them are not Chat Messages. The returned cut is an actual prompt
+/// index at the start of a retained Chat Message's tool block, so a
+/// tool-call block is never split. The cut keeps the most recent Chat
+/// Messages, with their preceding tool blocks, whose estimated tokens reach
 /// `retain_tokens` raw. `None` means the Chat history's whole token count is
-/// still below `retain_tokens`, or the cut would summarize no Chat Message.
+/// still below `retain_tokens`, the mapping is incomplete, or the cut would
+/// summarize no Chat Message.
 pub fn mid_run_cut(
     messages: &[LoopMessage],
     visible: &[super::super::prompt::HistoryCursor],
     summary: usize,
     retain_tokens: u32,
 ) -> Option<(usize, usize)> {
-    let history_len = summary + visible.len();
-    if history_len == 0 || messages.len() < history_len + 1 {
+    let chat_indices = chat_message_indices(messages, visible, summary)?;
+    if chat_indices.is_empty() {
         return None;
     }
+    // Only Chat Messages and the tool blocks that precede them count toward the
+    // retained tail, preserving the pre-trace budget behavior for ordinary
+    // Runs. Trailing recovered steps or tool work stay in the tail outside
+    // this Chat retention budget.
+    let mut kept = 0u32;
+    let mut cut = messages.len();
+    let mut kept_chat = 0usize;
     // Walk back from the newest Chat Message until the retained tail reaches
     // the token budget. The prior summary counts only after every Chat
     // Message has been kept, and the cut then advances no boundary.
-    let mut kept = 0u32;
-    let mut cut = history_len;
-    for index in (1..=history_len).rev() {
-        kept = kept.saturating_add(neha_loop::estimate_tokens(
-            std::slice::from_ref(&messages[index]),
-            &[],
-        ));
-        cut = index;
+    for &index in chat_indices.iter().rev() {
+        let start = chat_message_block_start(messages, index);
+        kept = kept.saturating_add(neha_loop::estimate_tokens(&messages[start..=index], &[]));
+        cut = start;
+        kept_chat += 1;
         if kept >= retain_tokens {
             break;
         }
     }
     // The span must cover at least one Chat Message: a cut on the summary
     // alone advances no boundary.
-    let summarized = (cut - 1).saturating_sub(summary);
+    let summarized = visible.len() - kept_chat;
     (summarized > 0).then_some((cut, summarized))
+}
+
+/// Returns the prompt index of the Chat Message immediately before `before`.
+fn previous_chat_message_index(messages: &[LoopMessage], before: usize) -> Option<usize> {
+    messages
+        .iter()
+        .enumerate()
+        .take(before)
+        .rev()
+        .find_map(|(index, message)| {
+            super::super::prompt::is_chat_history_message(message).then_some(index)
+        })
 }
 
 /// Shrinks a planned mid-run compaction cut so `up_to_seq` never passes
@@ -1623,13 +1673,18 @@ pub fn mid_run_cut(
 pub fn cap_mid_run_cut(
     mut cut: usize,
     mut summarized: usize,
+    messages: &[LoopMessage],
     visible: &[super::super::prompt::HistoryCursor],
     user_cutoff: Option<Seq>,
 ) -> Option<(usize, usize)> {
     if let Some(limit) = user_cutoff {
         while summarized > 0 && visible[summarized - 1].seq > limit {
             summarized -= 1;
-            cut -= 1;
+            if summarized == 0 {
+                return None;
+            }
+            let previous = previous_chat_message_index(messages, cut)?;
+            cut = chat_message_block_start(messages, previous);
         }
     }
     (summarized > 0).then_some((cut, summarized))
@@ -3012,12 +3067,75 @@ mod tests {
             },
         ];
         assert_eq!(
-            cap_mid_run_cut(3, 2, &capped_visible, Some(Seq::from_i64(100).unwrap())),
+            cap_mid_run_cut(
+                3,
+                2,
+                &messages,
+                &capped_visible,
+                Some(Seq::from_i64(100).unwrap())
+            ),
             Some((2, 1))
         );
         assert_eq!(
-            cap_mid_run_cut(2, 1, &capped_visible, Some(Seq::from_i64(80).unwrap())),
+            cap_mid_run_cut(
+                2,
+                1,
+                &messages,
+                &capped_visible,
+                Some(Seq::from_i64(80).unwrap())
+            ),
             None
+        );
+    }
+
+    #[test]
+    fn a_mid_run_cut_keeps_a_replayed_tool_block_with_its_reply() {
+        use super::super::super::prompt::HistoryCursor;
+
+        let visible = vec![
+            HistoryCursor {
+                seq: Seq::from_i64(1).unwrap(),
+                at: Timestamp::UNIX_EPOCH,
+            },
+            HistoryCursor {
+                seq: Seq::from_i64(2).unwrap(),
+                at: Timestamp::UNIX_EPOCH,
+            },
+            HistoryCursor {
+                seq: Seq::from_i64(3).unwrap(),
+                at: Timestamp::UNIX_EPOCH,
+            },
+        ];
+        let messages = vec![
+            LoopMessage::system("system"),
+            LoopMessage::user("first"),
+            LoopMessage::assistant_with_calls(
+                None,
+                vec![neha_loop::model::ToolCall {
+                    id: "a1".to_owned(),
+                    name: "read_file".to_owned(),
+                    arguments: "{}".to_owned(),
+                }],
+            ),
+            LoopMessage::tool_result("a1", "ok"),
+            LoopMessage::assistant("first answer"),
+            LoopMessage::user("second"),
+        ];
+        assert_eq!(
+            mid_run_cut(&messages, &visible, 0, 0),
+            Some((5, 2)),
+            "the newest Chat Message alone covers a zero-token tail"
+        );
+        let second_tokens = neha_loop::estimate_tokens(std::slice::from_ref(&messages[5]), &[]);
+        assert_eq!(
+            mid_run_cut(&messages, &visible, 0, second_tokens + 1),
+            Some((2, 1)),
+            "keeping the reply keeps the tool block that precedes it"
+        );
+        assert_eq!(
+            cap_mid_run_cut(5, 2, &messages, &visible, Some(Seq::from_i64(1).unwrap())),
+            Some((2, 1)),
+            "capping the cut keeps the tool block with the reply it introduces"
         );
     }
 

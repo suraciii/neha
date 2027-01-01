@@ -542,6 +542,24 @@ impl StoreReader {
             .pop())
     }
 
+    /// Reads one Run of any status with only its most recent action rows.
+    pub async fn run_trace(
+        &self,
+        run: Id,
+        action_limit: usize,
+    ) -> Result<Option<read::RunSnapshot>, StoreError> {
+        Ok(self
+            .backend
+            .projection_read(read::ReadRequest::Runs(read::RunReadRequest::Trace {
+                run,
+                action_limit,
+            }))
+            .await?
+            .runs()?
+            .runs
+            .pop())
+    }
+
     /// Reads the terminal page and active markers for one Run list scope.
     pub async fn run_page(
         &self,

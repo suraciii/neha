@@ -1,10 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use neha::id::Id;
 use neha::record::{ActionStatus, PlanState, RunOrigin, RunStatus, TaskState};
 use neha::seq::Seq;
-use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
+use neha_loop::model::{Message as LoopMessage, Role as LoopRole, ToolCall};
 
+use neha_record::state::{ActionView, RunView};
 use neha_record::store::read::{ConversationUserRunsQuery, HistorySnapshot};
 
 use super::*;
@@ -1105,4 +1106,341 @@ pub(super) fn trim_inline(text: &str, max_chars: usize) -> String {
         head.push('…');
         head
     }
+}
+
+/// Maximum number of prior terminal Runs whose tool traces are replayed into
+/// a new Run of the same Bot Conversation.
+pub(super) const PRIOR_RUN_TRACE_LIMIT: usize = 4;
+
+/// Maximum number of prior terminal Runs read before filtering for traces.
+const PRIOR_RUN_TRACE_QUERY_LIMIT: usize = 8;
+
+/// Maximum number of prior Actions replayed across all prior Runs.
+pub(super) const MAX_PRIOR_ACTIONS: usize = 256;
+
+/// Maximum characters of one prior Action's result replayed into context.
+pub(super) const MAX_PRIOR_ACTION_OUTPUT_CHARS: usize = 4_000;
+
+/// Character budget for one prior Action's arguments replayed into context.
+/// Larger arguments keep valid JSON and point at the Record; escaping the
+/// preview may put the serialized result slightly over this budget.
+pub(super) const MAX_PRIOR_ACTION_ARGUMENTS_CHARS: usize = 1_000;
+
+/// Maximum rendered characters across all prior tool traces in one prompt.
+/// Individual limits still apply; this bounds their total cost.
+pub(super) const MAX_PRIOR_TRACE_CHARS: usize = 32_000;
+
+/// Factual warning attached to a prior Action whose result is unknown.
+pub const PRIOR_UNKNOWN_ACTION_NOTE: &str =
+    "This action's result is unknown. Inspect the current state before retrying it.";
+
+/// One prior terminal Run of the same Bot Conversation, with its projected
+/// Actions and results. The final Bot reply is already a Message in the Chat
+/// history; this carries the tool work that happened before that reply.
+#[derive(Clone, Debug)]
+pub struct PriorRunToolTrace {
+    /// The prior terminal Run with its bounded projected Actions.
+    pub run: RunView,
+}
+
+/// Loads bounded tool traces of prior terminal Runs in the same Bot
+/// Conversation (same Chat or Thread), shared across Acting Users.
+///
+/// The caller decides whether the feature is enabled. This loader itself is
+/// fail-closed: a missing Thread for a Group, a missing Run, or an unreadable
+/// prior Run contributes nothing.
+pub async fn load_prior_tool_traces(
+    store: &dyn neha_record::store::RecordBackend,
+    snapshot: &HistorySnapshot,
+) -> Vec<PriorRunToolTrace> {
+    let Some(current_run) = snapshot.run(snapshot.run) else {
+        return Vec::new();
+    };
+    if current_run.subagent.is_some() {
+        return Vec::new();
+    }
+    let thread = current_run.thread_id.or_else(|| {
+        snapshot
+            .message(current_run.message)
+            .and_then(|message| message.thread_id)
+    });
+    if snapshot.group && thread.is_none() {
+        return Vec::new();
+    }
+    let compaction_cutoff = snapshot
+        .compactions
+        .iter()
+        .find(|view| {
+            view.bot == snapshot.bot && view.thread == thread && view.up_to_seq < snapshot.cutoff
+        })
+        .map_or(Seq::ZERO, |view| view.up_to_seq);
+    let Ok(batch) = store
+        .reader()
+        .conversation_user_runs(ConversationUserRunsQuery {
+            chat: snapshot.chat,
+            bot: snapshot.bot,
+            thread,
+            acting: None,
+            before_seq: snapshot.cutoff,
+            limit: PRIOR_RUN_TRACE_QUERY_LIMIT,
+            include_handoff_origins: true,
+        })
+        .await
+    else {
+        return Vec::new();
+    };
+    let candidates: Vec<_> = batch
+        .runs
+        .into_iter()
+        .filter(|item| {
+            // Anchor a Run with a reply on that reply Message: once a summary
+            // covers it, the Run belongs to the summarized span. A replyless
+            // Run falls back to when it finished.
+            let trace_anchor = item
+                .run
+                .reply
+                .and_then(|reply| snapshot.message(reply))
+                .map_or_else(
+                    || item.run.usage_seq.max(item.run.seq),
+                    |message| message.seq,
+                );
+            item.run.subagent.is_none()
+                && item.run.id != current_run.id
+                && item.run.thread_id == thread
+                && item.run.status.is_terminal()
+                && !item.run.quiet
+                && matches!(
+                    item.run.origin,
+                    RunOrigin::User
+                        | RunOrigin::BoardTask
+                        | RunOrigin::ProcessEvent
+                        | RunOrigin::SubagentDelivery
+                )
+                && trace_anchor > compaction_cutoff
+        })
+        .collect();
+    let mut traces = Vec::new();
+    for item in candidates {
+        // The global Action cap means no Run needs more than its newest
+        // `MAX_PRIOR_ACTIONS` actions loaded; the read stays bounded even for
+        // a Run with a very large action record.
+        let Ok(Some(detail)) = store
+            .reader()
+            .run_trace(item.run.id, MAX_PRIOR_ACTIONS)
+            .await
+        else {
+            continue;
+        };
+        if detail.run.actions.is_empty() {
+            continue;
+        }
+        traces.push(PriorRunToolTrace { run: detail.run });
+        if traces.len() >= PRIOR_RUN_TRACE_LIMIT {
+            break;
+        }
+    }
+    traces.sort_by_key(|trace| trace.run.seq);
+    trim_prior_tool_traces(traces)
+}
+
+/// Keeps the most recent bounded Actions across the selected prior Runs,
+/// respecting both the Action count and the total rendered-character budget.
+pub(super) fn trim_prior_tool_traces(traces: Vec<PriorRunToolTrace>) -> Vec<PriorRunToolTrace> {
+    let mut remaining_actions = MAX_PRIOR_ACTIONS;
+    let mut remaining_chars = MAX_PRIOR_TRACE_CHARS;
+    let mut kept_any = false;
+    let mut kept_traces = Vec::new();
+    for mut trace in traces.into_iter().rev() {
+        if remaining_actions == 0 {
+            break;
+        }
+        let mut kept_actions = Vec::new();
+        for action in trace.run.actions.iter().rev() {
+            if kept_actions.len() >= remaining_actions {
+                break;
+            }
+            let cost = prior_action_char_cost(action);
+            if kept_any && cost > remaining_chars {
+                break;
+            }
+            remaining_chars = remaining_chars.saturating_sub(cost);
+            kept_any = true;
+            kept_actions.push(action.clone());
+        }
+        kept_actions.reverse();
+        remaining_actions -= kept_actions.len();
+        if !kept_actions.is_empty() {
+            trace.run.actions = kept_actions;
+            kept_traces.push(trace);
+        }
+    }
+    kept_traces.reverse();
+    kept_traces
+}
+
+/// The rendered-character cost of one replayed Action, including its call and
+/// result wrappers.
+fn prior_action_char_cost(action: &ActionView) -> usize {
+    bounded_prior_arguments(action).chars().count()
+        + prior_action_result_text(action).chars().count()
+        + 64
+}
+
+/// Renders one prior Run's Actions as assistant tool calls and their tool
+/// results, paired by the action identifier. The final Bot reply remains the
+/// Message already present in the Chat history.
+fn prior_tool_trace_messages(trace: &PriorRunToolTrace) -> Vec<LoopMessage> {
+    let mut by_step: BTreeMap<u32, Vec<&ActionView>> = BTreeMap::new();
+    for action in &trace.run.actions {
+        by_step.entry(action.step).or_default().push(action);
+    }
+    let mut messages = Vec::new();
+    for actions in by_step.into_values() {
+        let calls: Vec<ToolCall> = actions
+            .iter()
+            .map(|action| ToolCall {
+                id: action.id.to_string(),
+                name: action.tool.clone(),
+                arguments: bounded_prior_arguments(action),
+            })
+            .collect();
+        messages.push(LoopMessage::assistant_with_calls(None, calls));
+        for action in actions {
+            messages.push(LoopMessage::tool_result(
+                action.id.to_string(),
+                prior_action_result_text(action),
+            ));
+        }
+    }
+    messages
+}
+
+/// The arguments text one prior Action contributes. Oversized arguments keep
+/// valid JSON and point the Model at the complete Record entry.
+fn bounded_prior_arguments(action: &ActionView) -> String {
+    let serialized = serde_json::to_string(&action.arguments).unwrap_or_else(|_| "null".to_owned());
+    if serialized.chars().count() <= MAX_PRIOR_ACTION_ARGUMENTS_CHARS {
+        return serialized;
+    }
+    let preview: String = serialized
+        .chars()
+        .take(MAX_PRIOR_ACTION_ARGUMENTS_CHARS.saturating_sub(80))
+        .collect();
+    serde_json::json!({
+        "_note": "arguments clipped; the full call remains in the Record",
+        "preview": preview,
+    })
+    .to_string()
+}
+
+/// The result text one prior Action contributes to the next Run's history.
+fn prior_action_result_text(action: &ActionView) -> String {
+    let mut text = crate::run::recovery::action_result_text(action);
+    if action.status == ActionStatus::Unknown {
+        text.push_str("\n\n");
+        text.push_str(PRIOR_UNKNOWN_ACTION_NOTE);
+    }
+    clip_prior_action_output(text)
+}
+
+/// Clips one prior tool result while pointing to the complete Record entry.
+fn clip_prior_action_output(text: String) -> String {
+    if text.chars().count() <= MAX_PRIOR_ACTION_OUTPUT_CHARS {
+        return text;
+    }
+    let mut clipped: String = text.chars().take(MAX_PRIOR_ACTION_OUTPUT_CHARS).collect();
+    clipped.push_str("\n[... prior action output clipped; the full result remains in the Record]");
+    clipped
+}
+
+/// Inserts prior Runs' tool traces into the visible Chat history before the
+/// final reply Message (or before the next visible Message when the Run had no
+/// reply). A replyless Run with no later visible Message still goes before the
+/// current Run's trigger Message, never after it. The caller must run this
+/// after the cursor-based annotations
+/// (`apply_interrupted_context`, `attach_window_memories`, task context) so
+/// those annotations keep their original `history_cursors` alignment.
+pub fn insert_prior_tool_traces(
+    history: &mut Vec<LoopMessage>,
+    history_cursors: &[HistoryCursor],
+    has_summary: bool,
+    snapshot: &HistorySnapshot,
+    traces: &[PriorRunToolTrace],
+) {
+    if traces.is_empty() || history_cursors.is_empty() {
+        return;
+    }
+    let summary_offset = usize::from(has_summary);
+    let mut cursor_index = HashMap::new();
+    for (index, cursor) in history_cursors.iter().enumerate() {
+        cursor_index.insert(cursor.seq, index);
+    }
+    let mut insertions: BTreeMap<usize, Vec<(Seq, Seq, Vec<LoopMessage>)>> = BTreeMap::new();
+    for trace in traces {
+        let mut target_seq = None;
+        if let Some(reply) = trace.run.reply
+            && let Some(message) = snapshot.message(reply)
+            && cursor_index.contains_key(&message.seq)
+        {
+            target_seq = Some(message.seq);
+        }
+        if target_seq.is_none() {
+            target_seq = history_cursors
+                .iter()
+                .find(|cursor| cursor.seq > trace.run.usage_seq)
+                .map(|cursor| cursor.seq);
+        }
+        if target_seq.is_none() {
+            target_seq = snapshot
+                .run(snapshot.run)
+                .and_then(|current| snapshot.message(current.message))
+                .map(|message| message.seq)
+                .filter(|seq| cursor_index.contains_key(seq));
+        }
+        let target = match target_seq {
+            Some(seq) => match cursor_index.get(&seq) {
+                Some(index) => summary_offset + index,
+                None => continue,
+            },
+            None => history.len(),
+        };
+        debug_assert!(
+            target <= history.len(),
+            "a prior trace target must be inside or at the end of history"
+        );
+        let messages = prior_tool_trace_messages(trace);
+        if messages.is_empty() {
+            continue;
+        }
+        insertions
+            .entry(target)
+            .or_default()
+            .push((trace.run.usage_seq, trace.run.seq, messages));
+    }
+    if insertions.is_empty() {
+        return;
+    }
+    let history_len = history.len();
+    let mut blocks: BTreeMap<usize, Vec<LoopMessage>> = BTreeMap::new();
+    for (index, mut entries) in insertions {
+        entries.sort_by_key(|(usage, seq, _)| (*usage, *seq));
+        let mut block = Vec::new();
+        for (_, _, messages) in entries {
+            block.extend(messages);
+        }
+        blocks.insert(index, block);
+    }
+    let old = std::mem::take(history);
+    let extra: usize = blocks.values().map(Vec::len).sum();
+    let mut new_history = Vec::with_capacity(old.len() + extra);
+    for (index, message) in old.into_iter().enumerate() {
+        if let Some(block) = blocks.remove(&index) {
+            new_history.extend(block);
+        }
+        new_history.push(message);
+    }
+    if let Some(block) = blocks.remove(&history_len) {
+        new_history.extend(block);
+    }
+    *history = new_history;
 }
