@@ -477,6 +477,79 @@ async fn claimed_commands_settle_once<F: ContractFixture>() {
     assert_eq!(row.result, Some(json!({"ok": true})));
 }
 
+async fn restart_recovery_boot_count_dedupes_boots_and_window<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let base = Timestamp::from_microseconds(2_000_000_000_000_000).unwrap();
+    let boot_a = Id::new();
+    let boot_b = Id::new();
+    let boot_c = Id::new();
+    for (boot, offset_seconds) in [(boot_a, 0_i64), (boot_a, 1), (boot_b, 2), (boot_c, 3)] {
+        let at = Timestamp::from_microseconds(base.as_microseconds() + offset_seconds * 1_000_000)
+            .unwrap();
+        fixture
+            .store
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    format!("recover.restart:{boot}:{}:{}", Id::new(), Id::new()),
+                    vec![event()],
+                )
+                .with_at(at),
+            )
+            .await
+            .unwrap();
+    }
+    fixture
+        .store
+        .append(
+            AppendRequest::new(Id::new(), "recover.step:ignored:command", vec![event()])
+                .with_at(Timestamp::from_microseconds(base.as_microseconds() + 4_000_000).unwrap()),
+        )
+        .await
+        .unwrap();
+    let reader = fixture.store.reader();
+    let since = |seconds: i64| {
+        Timestamp::from_microseconds(base.as_microseconds() + seconds * 1_000_000).unwrap()
+    };
+    assert_eq!(
+        reader
+            .recent_restart_recovery_boot_count(since(-1))
+            .await
+            .unwrap(),
+        3,
+        "three distinct boots count once each"
+    );
+    assert_eq!(
+        reader
+            .recent_restart_recovery_boot_count(since(0))
+            .await
+            .unwrap(),
+        3
+    );
+    assert_eq!(
+        reader
+            .recent_restart_recovery_boot_count(since(2))
+            .await
+            .unwrap(),
+        2,
+        "older commands fall out of the window"
+    );
+    assert_eq!(
+        reader
+            .recent_restart_recovery_boot_count(since(3))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        reader
+            .recent_restart_recovery_boot_count(since(4))
+            .await
+            .unwrap(),
+        0
+    );
+}
+
 /// A command's receipt names the User who ran it; a system append names no
 /// one, and confirming another command's result never changes its actor.
 async fn command_receipts_keep_their_actor_across_confirmations<F: ContractFixture>() {
@@ -16672,6 +16745,7 @@ macro_rules! contract_tests {
             contract_case!(total_file_bytes_deduplicates_and_isolates_spaces);
 
             contract_case!(claimed_commands_settle_once);
+            contract_case!(restart_recovery_boot_count_dedupes_boots_and_window);
             contract_case!(command_receipts_keep_their_actor_across_confirmations);
 
             contract_case!(sequence_allocation_is_monotonic_and_unique);

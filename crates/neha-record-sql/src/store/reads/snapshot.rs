@@ -650,6 +650,28 @@ pub async fn read_projection_snapshot_with_batch(
                 read_run_origin_automation(exec, run, queued_seq).await?,
             ))
         }
+        ReadRequest::RecentRestartRecoveryBootCount { since } => {
+            let mut q = exec.sql();
+            q.push("SELECT DISTINCT fingerprint FROM commands WHERE ")
+                .where_space()
+                .push("created_at >= ")
+                .bind(since.as_microseconds())
+                .push(" AND fingerprint LIKE 'recover.restart:%'");
+            let mut boots = HashSet::new();
+            for row in &exec.fetch_all(q).await? {
+                let fingerprint = row.get_str("fingerprint")?;
+                if let Some(boot) = fingerprint
+                    .strip_prefix("recover.restart:")
+                    .and_then(|rest| rest.split(':').next())
+                    .filter(|boot| !boot.is_empty())
+                {
+                    boots.insert(boot.to_owned());
+                }
+            }
+            Ok(ReadResponse::RestartRecoveryBootCount(
+                u64::try_from(boots.len()).unwrap_or(u64::MAX),
+            ))
+        }
         ReadRequest::Runs(request) => Ok(ReadResponse::Runs(read_runs(exec, request).await?)),
         ReadRequest::RunInputMessages {
             runs,
