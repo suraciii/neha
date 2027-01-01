@@ -94,6 +94,7 @@ interface GroupApprovalCardProps {
   onNavigate?: (position: number) => void;
   canAnswer?: boolean;
   pending?: boolean;
+  offline?: boolean;
   draftEditable?: boolean;
   // The source Thread a Group main-stream card belongs to. Absent inside a
   // Thread and on a Board, so those draw nothing.
@@ -773,7 +774,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                         <>
                           <Button
                             variant="primary"
-                            disabled={props.pending}
+                            disabled={props.pending || props.offline === true}
                             onClick={() => props.onDecide?.(props.approval, true)}
                           >
                             {t("chat.approval.allowOnce")}
@@ -781,7 +782,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                           <Button
                             variant="quiet"
                             class="approval__deny"
-                            disabled={props.pending}
+                            disabled={props.pending || props.offline === true}
                             onClick={() => props.onDecide?.(props.approval, false)}
                           >
                             {t("chat.approval.deny")}
@@ -793,7 +794,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                         <AppApprovalActions
                           kind={kind()}
                           lasting={appLasting()}
-                          disabled={props.pending}
+                          disabled={props.pending || props.offline === true}
                           onAllow={(lasting) =>
                             appLasting()
                               ? props.onDecide?.(props.approval, true, undefined, lasting)
@@ -811,7 +812,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                       <>
                         <Button
                           variant="primary"
-                          disabled={props.pending}
+                          disabled={props.pending || props.offline === true}
                           onClick={() => props.onDecide?.(props.approval, true)}
                         >
                           {targetIsWindows()
@@ -833,7 +834,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                   >
                     <Button
                       variant="primary"
-                      disabled={props.pending || guideBusy()}
+                      disabled={props.pending || props.offline === true || guideBusy()}
                       onClick={() => void requestPermissionGuide()}
                     >
                       {guideBusy()
@@ -841,7 +842,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                         : t("approval.permission.guide")}
                     </Button>
                     <Button
-                      disabled={props.pending}
+                      disabled={props.pending || props.offline === true}
                       onClick={() => props.onDecide?.(props.approval, true)}
                     >
                       {targetIsWindows()
@@ -852,7 +853,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                   <Button
                     variant="quiet"
                     class="approval__deny"
-                    disabled={props.pending}
+                    disabled={props.pending || props.offline === true}
                     onClick={() => props.onDecide?.(props.approval, false)}
                   >
                     {targetIsWindows()
@@ -936,6 +937,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
             decidedValues={props.approval.decided_outgoing_draft}
             expired={props.approval.expired}
             pending={props.pending}
+            offline={props.offline === true}
             editable={props.draftEditable !== false}
             showOldServerHint={props.draftEditable === false && props.canAnswer === true}
             canAnswer={props.canAnswer === true}

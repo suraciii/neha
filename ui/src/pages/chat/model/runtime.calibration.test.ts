@@ -1789,6 +1789,44 @@ describe("calibration", () => {
     expect(value.threadCache.getGroup("g1")).toBeUndefined();
     expect(value.threadCache.getThread("board1", "t1")).toBeDefined();
   });
+  it("distinguishes an older Space's omitted waiting count from a new Space's omitted zero", async () => {
+    const response: AttentionListResult = { items: [] };
+    const legacyCommand = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") return response;
+      throw new Error(`unexpected command ${name}`);
+    });
+    const legacy = runtimeWith(legacyCommand);
+    await legacy.value.startFollowing();
+    legacy.handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(legacy.chatState.attentionLoaded).toBe(true));
+    expect(legacy.chatState.attentionWaitingRequests).toBeNull();
+    expect(legacy.chatState.attentionWaitingRequestsSupported).toBe(false);
+
+    let modernResponse: AttentionListResult = { items: [], summons: [] };
+    const modernCommand = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") return modernResponse;
+      throw new Error(`unexpected command ${name}`);
+    });
+    const modern = runtimeWith(modernCommand);
+    await modern.value.startFollowing();
+    modern.handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(modern.chatState.attentionLoaded).toBe(true));
+    expect(modern.chatState.attentionWaitingRequests).toBe(0);
+    expect(modern.chatState.attentionWaitingRequestsSupported).toBe(true);
+
+    modernResponse = { items: [] };
+    modern.handlers().onEvent?.(event("neha.summon.dismissed", { summon: "s1", user: "u1" }, "5"));
+    await settle(() => expect(modern.chatState.attentionWaitingRequests).toBe(0));
+    expect(modern.chatState.attentionWaitingRequestsSupported).toBe(true);
+  });
 });
 
 const bot = {

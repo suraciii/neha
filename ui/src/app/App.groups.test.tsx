@@ -1125,6 +1125,11 @@ describe("Thread back navigation across containers", () => {
       typeDraft(view, `draft ${width}`);
       await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
       flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
+      await waitFor(() =>
+        expect(document.querySelector('[data-triage-card="q-wait"]')).toBeTruthy(),
+      );
+      const waitCard = document.querySelector<HTMLElement>('[data-triage-card="q-wait"]')!;
+      flush(() => fireEvent.click(within(waitCard).getByRole("button", { name: /Staging/ })));
       const outcomeRow = await waitFor(() => {
         const found = view.baseElement.querySelector<HTMLElement>(
           '[data-completed-task="t-group-done"]',
@@ -1141,9 +1146,7 @@ describe("Thread back navigation across containers", () => {
 
       await goBack();
       await waitForChatName(view, "Scout");
-      expect(
-        view.baseElement.querySelector('[role="dialog"][aria-label="Waiting and progress"]'),
-      ).toBeNull();
+      expect(view.baseElement.querySelector('[role="dialog"][aria-label="Needs you"]')).toBeNull();
       expect(draftValue(view)).toBe(`draft ${width}`);
       expect(history.state?.chat).toBe("h1");
       view.unmount();

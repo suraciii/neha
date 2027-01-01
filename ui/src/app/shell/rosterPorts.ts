@@ -49,6 +49,8 @@ export interface RosterDataPort {
   mentionUnread: Accessor<Record<string, boolean> | undefined>;
   relevantPreviews: Accessor<Record<string, RelevantPreview> | undefined>;
   attention: Accessor<AttentionEntry[]>;
+  // The authoritative attention_list waiting count, when the Space supplies it.
+  waitingRequests?: Accessor<number | undefined>;
   computerUpdates: Accessor<ComputerUpdateNotice[] | undefined>;
   attentionGroups: Accessor<AttentionGroups | undefined>;
   workspaceFailed: Accessor<boolean>;

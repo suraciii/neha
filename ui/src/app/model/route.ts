@@ -221,6 +221,11 @@ export interface RouteDeps {
   // Dismisses global overlays that never wrote a history step of their own
   // when a wide window's Back/Forward moves the screen beneath them.
   dismissUnrecordedOverlays?: () => void;
+  // Opens the waiting triage deck from Cmd/Ctrl+J, or shows a quiet status
+  // hint when nothing waits.
+  openTriage?: () => void;
+  // Whether the triage deck is suspended behind a conversation or Task card.
+  triageSuspended?: () => boolean;
 }
 
 type ChatShortcutRow = { bot: Bot; chat?: never } | { bot?: never; chat: Chat };
@@ -1142,9 +1147,13 @@ export function createRoute(deps: RouteDeps) {
 
   // Closes the Settings dialog and gives focus back to the account menu that
   // opened it.
-  function closeSettings() {
+  function closeSettings(options: { force?: boolean } = {}) {
     noteNavigation();
     accountWanted = true;
+    if (options.force === true) {
+      finishCloseSettings();
+      return;
+    }
     // The system Back closes the dialog the same way its Close button does,
     // so the Close button asks the history for the step back rather than
     // taking one of its own: the two must land on the same screen. When the
@@ -1218,10 +1227,10 @@ export function createRoute(deps: RouteDeps) {
 
   // Closes the search surface, giving the focus back to the control that
   // opened it.
-  function closeSearch() {
+  function closeSearch(options: { force?: boolean } = {}) {
     noteNavigation();
     if (!searchOpen()) return;
-    if (isMobile() && onPhoneStep()) {
+    if (!options.force && isMobile() && onPhoneStep()) {
       backWithFallback(() => {
         setSearchOpen(false);
         const next: Screen = { ...screen(), search: false };
@@ -1230,6 +1239,10 @@ export function createRoute(deps: RouteDeps) {
       return;
     }
     setSearchOpen(false);
+    if (options.force === true && isMobile() && screenOf(history.state).search) {
+      const next: Screen = { ...screen(), search: false };
+      writeHistory(next, { replace: true });
+    }
   }
 
   // The result takes Search's history step so Back never reopens a blank search.
@@ -1404,6 +1417,10 @@ export function createRoute(deps: RouteDeps) {
   function runShortcut(press: ShortcutMatch) {
     if (press.id === "search") {
       openSearch();
+      return;
+    }
+    if (press.id === "triage") {
+      deps.openTriage?.();
       return;
     }
     if (press.id === "new-bot") {
@@ -1694,6 +1711,13 @@ export function createRoute(deps: RouteDeps) {
         if (closeShortcutLayer()) event.preventDefault();
         return;
       }
+      // While the deck is suspended, Cmd/Ctrl+J brings it back even when a
+      // dialog or full conversation owns the keyboard layer.
+      if (press.id === "triage" && deps.triageSuspended?.() === true) {
+        event.preventDefault();
+        deps.openTriage?.();
+        return;
+      }
       // A dialog holds the keyboard: Escape closes it, and no other shortcut
       // reaches the client behind it.
       if (searchOpen() || settingsOpen() || shortcutLayerCount() > 0) return;
@@ -1707,7 +1731,7 @@ export function createRoute(deps: RouteDeps) {
       // A wide window's unrecorded overlays (the waiting sheet, Run details)
       // never owned a history step, so a Back/Forward that moves the screen
       // beneath them closes them instead of leaving them over another surface.
-      if (!isMobile()) deps.dismissUnrecordedOverlays?.();
+      if (!isMobile() && deps.triageSuspended?.() !== true) deps.dismissUnrecordedOverlays?.();
       // The entry the User landed on names the screen it showed, so a Back or a
       // Forward restores that screen: out of a detail, out of a surface, out of
       // a Chat, in that order.

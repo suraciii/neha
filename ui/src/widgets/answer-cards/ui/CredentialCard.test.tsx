@@ -1097,6 +1097,37 @@ describe("CredentialCard", () => {
     expect(onDecline).toHaveBeenCalledTimes(2);
   });
 
+  it("drops an inline decline error when the request switches mid-flight", async () => {
+    let release!: (value: string | null) => void;
+    const onDecline = vi.fn(
+      () =>
+        new Promise<string | null>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const [request, setRequest] = createSignal<VaultRequest>(legacy);
+    const view = render(() => (
+      <CredentialCard
+        request={request()}
+        botName="Scout"
+        pending={false}
+        showInlineDecline
+        onSave={vi.fn()}
+        onGrant={vi.fn()}
+        onDecline={onDecline}
+      />
+    ));
+    flush(() => fireEvent.click(button(view.container, "Decline")));
+    await waitFor(() => expect(onDecline).toHaveBeenCalledTimes(1));
+    flush(() => setRequest({ ...legacy, request: "v2", label: "Other key" }));
+    await waitFor(() => expect(view.container.textContent).toContain("Other key"));
+    release("The request could not be declined.");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flush();
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    expect(view.container.textContent).not.toContain("The request could not be declined.");
+  });
+
   it("shows the six honest completion states from the request alone", () => {
     const base = structuredRequest({ request: "v-state", defaults: {} });
     const statusOf = (request: VaultRequest, entries: VaultEntry[] = []) => {

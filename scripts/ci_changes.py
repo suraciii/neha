@@ -102,6 +102,7 @@ DOCS_SCRIPTS = {
     "scripts/test_check_windows_paths.py",
     "scripts/test_distribute_cdn.py",
     "scripts/test_download_nightly.py",
+    "scripts/test_doctest_scan.py",
     "scripts/test_local_dx.py",
     "scripts/test_release_prep.py",
     "scripts/test_verify_release_draft.py",
@@ -112,6 +113,7 @@ DOCS_SCRIPTS = {
 ARCH_SCRIPTS = {
     "scripts/check_arch.py",
     "scripts/check_test_hygiene.py",
+    "scripts/doctest_scan.py",
     "scripts/test_check_arch.py",
     "scripts/test_check_test_hygiene.py",
 }
