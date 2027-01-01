@@ -2458,6 +2458,13 @@ export default function ThreadView(props: ThreadViewProps) {
             return root ? rootOriginExtra(root) : null;
           }}
         />
+        <Show when={props.group.archived !== true && !isArchived()}>
+          <DeferredWakeBar
+            chatId={props.group.id}
+            threadId={props.thread}
+            commands={view.workspace.commands}
+          />
+        </Show>
         <Show
           when={
             props.group.archived !== true && canPostGroup(props.group, view.workspace.account())
@@ -2467,11 +2474,6 @@ export default function ThreadView(props: ThreadViewProps) {
             class={`thread-view__composer${questionWait() ? " thread-view__composer--hidden" : ""}`}
             inert={questionWait()}
           >
-            <DeferredWakeBar
-              chatId={props.group.id}
-              threadId={props.thread}
-              commands={view.workspace.commands}
-            />
             <Composer
               identity={identity}
               status={status}

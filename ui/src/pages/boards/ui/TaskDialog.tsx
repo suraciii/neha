@@ -1944,11 +1944,13 @@ export default function TaskDialog(props: TaskDialogProps) {
       </div>
       <Show when={task()}>
         {(current) => (
-          <DeferredWakeBar
-            chatId={current().group}
-            threadId={current().thread}
-            commands={props.commands}
-          />
+          <Show when={!containerArchived() && current().archived_at == null}>
+            <DeferredWakeBar
+              chatId={current().group}
+              threadId={current().thread}
+              commands={props.commands}
+            />
+          </Show>
         )}
       </Show>
       <Show when={canCompose()}>

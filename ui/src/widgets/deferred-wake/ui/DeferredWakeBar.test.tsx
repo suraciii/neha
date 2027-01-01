@@ -192,7 +192,7 @@ describe("DeferredWakeBar", () => {
     expect(command).toHaveBeenCalledTimes(2);
   });
 
-  it("filters change events strictly to the exact (chatId, threadId) scope", async () => {
+  it("refreshes on exact thread, container-level, and global wake change events", async () => {
     const root = fakeCommands(async () => ({ wakes: [wakeItem({ reason: "Root wake" })] }));
     const rootView = render(() => <DeferredWakeBar chatId="chat-1" commands={root.commands} />);
     expect(await rootView.findByText("Root wake")).toBeTruthy();
@@ -217,14 +217,20 @@ describe("DeferredWakeBar", () => {
     expect(await threadView.findByText("Thread wake")).toBeTruthy();
     expect(thread.command).toHaveBeenCalledTimes(1);
 
-    // Thread ignores root-scoped and sibling-thread wake changes.
-    thread.emit("chat-1", undefined);
+    // Thread ignores sibling-thread wake changes.
     thread.emit("chat-1", "thread-2");
     await Promise.resolve();
     expect(thread.command).toHaveBeenCalledTimes(1);
 
-    thread.emit("chat-1", "thread-1");
+    // Container-level broadcasts (missing or empty thread) refresh every bar
+    // in the container, including Thread bars.
+    thread.emit("chat-1", undefined);
     await waitFor(() => expect(thread.command).toHaveBeenCalledTimes(2));
+    thread.emit("chat-1", "");
+    await waitFor(() => expect(thread.command).toHaveBeenCalledTimes(3));
+
+    thread.emit("chat-1", "thread-1");
+    await waitFor(() => expect(thread.command).toHaveBeenCalledTimes(4));
   });
 
   it("preserves existing wakes when a refresh fails transiently", async () => {

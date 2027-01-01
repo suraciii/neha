@@ -7,6 +7,7 @@ import type {
   Bot,
   CommandResultMap,
   Commands,
+  DeferredWakeItem,
   FileSummary,
   Group,
   GroupApproval,
@@ -18,7 +19,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import type { BackgroundProcessItem } from "@/shared/lib/computers";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { fileOf } from "@/test/builders";
@@ -71,6 +72,21 @@ function summary(thread: string, items = background): ThreadSummary {
     },
     status: "idle",
     background: items,
+  };
+}
+
+function deferredWake(overrides: Partial<DeferredWakeItem> = {}): DeferredWakeItem {
+  return {
+    bot: "b1",
+    chat: "g1",
+    acting: "u1",
+    reason: "Check CI",
+    due_at: new Date(Date.now() + 5 * 60_000).toISOString(),
+    created_at: new Date().toISOString(),
+    consecutive_wakes: 0,
+    max_wakes: 8,
+    can_cancel: true,
+    ...overrides,
   };
 }
 
@@ -142,6 +158,7 @@ function threadView(
     onEditTask?: (task: TaskView, options?: { thenSetReady?: boolean }) => void;
     onTaskChanged?: () => void;
     connectionUncertain?: boolean;
+    deferredWakes?: DeferredWakeItem[];
     onRunStop?: (run: string) => Promise<unknown>;
     runShow?: (args?: Record<string, unknown>) => Promise<unknown> | unknown;
     runStop?: (args?: Record<string, unknown>) => Promise<unknown> | unknown;
@@ -171,6 +188,9 @@ function threadView(
     if (name === "bot_active_runs") {
       if (options.activeWork) return options.activeWork;
       throw new Error("no active work configured");
+    }
+    if (name === "deferred_wake_list") {
+      return { wakes: (options.deferredWakes ?? []).map((wake) => ({ ...wake })) };
     }
     if (name === "task_promote") {
       return {
@@ -217,7 +237,12 @@ function threadView(
     }
     throw new Error(`unexpected command ${name}`);
   });
-  const commands = { command } as unknown as Commands;
+  const commands = {
+    command,
+    connectionRevision: () => 1,
+    supportsDeferredWakes: () => (options.deferredWakes?.length ?? 0) > 0,
+    onDeferredWakeChanged: () => () => {},
+  } as unknown as Commands;
   const [thread, setThread] = createSignal("t1");
   const [tasks, setTasks] = createSignal<TaskView[]>(options.tasks ?? []);
   const [liveGroup, setLiveGroup] = createSignal(options.group ?? group);
@@ -630,6 +655,18 @@ describe("ThreadView question dock and editor", () => {
       option: 1,
     });
     expect(view.command).not.toHaveBeenCalledWith("message_send", expect.anything());
+  });
+
+  it("keeps the deferred wake bar visible outside the hidden composer while a question waits", async () => {
+    const view = threadView({
+      messages: [root, questionMessage],
+      questions: { q1: question },
+      deferredWakes: [deferredWake({ reason: "Check CI while waiting" })],
+    });
+    expect(await view.findByText("Check CI while waiting")).toBeTruthy();
+    const bar = view.getByRole("status", { name: t("chat.deferredWake.title") });
+    expect(bar.closest("[inert]")).toBeNull();
+    expect(view.container.querySelector("[inert]")).toBeTruthy();
   });
 
   it("keeps the dock draft when folded and requires confirmation before skipping", async () => {
@@ -1579,6 +1616,41 @@ describe("ThreadView active Run attribution via GroupRunSummary.thread_id", () =
 });
 
 describe("ThreadView Task bar and archived Group", () => {
+  it("hides the deferred wake bar when the Group or Thread is archived", async () => {
+    const active = threadView({
+      summaries: [summary("t1", [])],
+      deferredWakes: [deferredWake({ reason: "Active thread wake" })],
+    });
+    expect(await active.findByText("Active thread wake")).toBeTruthy();
+    expect(active.getByRole("status", { name: t("chat.deferredWake.title") })).toBeTruthy();
+    active.unmount();
+
+    const archivedSummary = summary("t1", []);
+    archivedSummary.thread.archived_at = "2026-01-02T00:00:00.000Z";
+    const archivedThread = threadView({
+      summaries: [archivedSummary],
+      deferredWakes: [deferredWake({ reason: "Archived thread wake" })],
+    });
+    await waitFor(() =>
+      expect(archivedThread.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+    await Promise.resolve();
+    expect(archivedThread.queryByRole("status", { name: t("chat.deferredWake.title") })).toBeNull();
+    archivedThread.unmount();
+
+    const archivedGroup = threadView({
+      group: { ...group, archived: true },
+      background: [],
+      messages: [root],
+      deferredWakes: [deferredWake({ reason: "Archived group wake" })],
+    });
+    await waitFor(() =>
+      expect(archivedGroup.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+    await Promise.resolve();
+    expect(archivedGroup.queryByRole("status", { name: t("chat.deferredWake.title") })).toBeNull();
+  });
+
   it("shows the archived banner and unarchives from the quiet action", async () => {
     const archived = summary("t1", []);
     archived.thread.archived_at = "2026-01-02T00:00:00.000Z";

@@ -83,17 +83,30 @@ pub trait ReasoningRedactor: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
         Box::pin(async { json!({"redacted": true}) })
     }
+
+    /// Scrubs `schedule_wake` arguments before they are written to `RunReply`,
+    /// `ActionStarted`, or `run_actions`.
+    ///
+    /// Fails closed to `{"redacted": true}` whenever Vault verification fails,
+    /// an unreadable secret exists, or the reason carries a credential.
+    fn scrub_schedule_wake<'a>(
+        &'a self,
+        _arguments: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+        Box::pin(async { json!({"redacted": true}) })
+    }
 }
 
 /// Sanitizes one free-text display field (or `present_card` payload) for the
 /// event copy of a call.
 ///
-/// Built-in `present_card` arguments are scrubbed fail-closed before `RunReply`
-/// or `ActionStarted` hits the record so no unredacted Vault secret or hidden
-/// Local Workspace path ever persists or streams to clients. The two
-/// conversation MCP URL tools are scrubbed the same way. On other built-in
-/// tools only `summary`, `process_start.label`, and `ping_user.reason` are
-/// touched. An MCP server owns its arguments, so they are returned unchanged.
+/// Built-in `present_card`, `present_widget`, and `schedule_wake` arguments are
+/// scrubbed fail-closed before `RunReply` or `ActionStarted` hits the record so
+/// no unredacted Vault secret or hidden Local Workspace path ever persists or
+/// streams to clients. The two conversation MCP URL tools are scrubbed the
+/// same way. On other built-in tools only `summary`, `process_start.label`, and
+/// `ping_user.reason` are touched. An MCP server owns its arguments, so they
+/// are returned unchanged.
 pub(super) async fn record_arguments<'a>(
     redactor: Option<&dyn ReasoningRedactor>,
     server: Option<Id>,
@@ -125,6 +138,13 @@ pub(super) async fn record_arguments<'a>(
     if neha_loop::tools::is_present_widget(tool) {
         let scrubbed = match redactor {
             Some(redactor) => redactor.scrub_present_widget(arguments).await,
+            None => json!({"redacted": true}),
+        };
+        return Cow::Owned(scrubbed);
+    }
+    if tool == neha_loop::tools::SCHEDULE_WAKE {
+        let scrubbed = match redactor {
+            Some(redactor) => redactor.scrub_schedule_wake(arguments).await,
             None => json!({"redacted": true}),
         };
         return Cow::Owned(scrubbed);
@@ -789,6 +809,62 @@ mod tests {
         }
     }
 
+    struct FakeScheduleWakeRedactor {
+        answer: Value,
+        seen: Mutex<Vec<Value>>,
+    }
+
+    impl FakeScheduleWakeRedactor {
+        fn new(answer: Value) -> Self {
+            Self {
+                answer,
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl ReasoningRedactor for FakeScheduleWakeRedactor {
+        fn row(
+            &self,
+            _capture: neha_loop::model::ReasoningCapture,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<neha_record::store::ReasoningRow, neha_loop::LoopError>,
+                    > + Send
+                    + '_,
+            >,
+        > {
+            Box::pin(async { Err(neha_loop::LoopError::Record("unused".to_owned())) })
+        }
+
+        fn review_texts<'a>(
+            &'a self,
+            _texts: Vec<String>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<String>>> + Send + 'a>>
+        {
+            Box::pin(async { None })
+        }
+
+        fn scrub_summary<'a>(
+            &'a self,
+            _text: &'a str,
+            _limit: usize,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>
+        {
+            Box::pin(async { None })
+        }
+
+        fn scrub_schedule_wake<'a>(
+            &'a self,
+            arguments: &'a Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+            self.seen.lock().unwrap().push(arguments.clone());
+            let answer = self.answer.clone();
+            Box::pin(async move { answer })
+        }
+    }
+
     fn minimal_requested() -> ApprovalRequested {
         ApprovalRequested {
             approval: Id::new(),
@@ -1242,6 +1318,56 @@ mod tests {
             recorded["reason"], "Choose the release window",
             "a clean reason is kept after scrubbing"
         );
+    }
+
+    #[tokio::test]
+    async fn schedule_wake_arguments_are_scrubbed_before_they_reach_the_record() {
+        let arguments = json!({
+            "delay_seconds": 120,
+            "reason": "Check vault-secret in CI",
+        });
+        let redactor = FakeScheduleWakeRedactor::new(json!({"redacted": true}));
+        let recorded = super::record_arguments(
+            Some(&redactor),
+            None,
+            neha_loop::tools::SCHEDULE_WAKE,
+            &arguments,
+        )
+        .await;
+        assert_eq!(recorded.as_ref(), &json!({"redacted": true}));
+        assert_eq!(
+            redactor.seen.lock().unwrap().as_slice(),
+            std::slice::from_ref(&arguments)
+        );
+        assert_eq!(
+            arguments["reason"], "Check vault-secret in CI",
+            "the live call keeps its argument; only the recorded copy is scrubbed"
+        );
+
+        let cleaned = json!({"delay_seconds": 120, "reason": "Check CI"});
+        let redactor = FakeScheduleWakeRedactor::new(cleaned.clone());
+        let recorded = super::record_arguments(
+            Some(&redactor),
+            None,
+            neha_loop::tools::SCHEDULE_WAKE,
+            &arguments,
+        )
+        .await;
+        assert_eq!(recorded.as_ref(), &cleaned);
+
+        // No redactor, or a redactor without schedule_wake scrubbing, fails
+        // closed instead of persisting the raw reason.
+        let unavailable = FakeSummaryRedactor::new(Some("unused"));
+        for redactor in [Some(&unavailable as &dyn ReasoningRedactor), None] {
+            let recorded = super::record_arguments(
+                redactor,
+                None,
+                neha_loop::tools::SCHEDULE_WAKE,
+                &arguments,
+            )
+            .await;
+            assert_eq!(recorded.as_ref(), &json!({"redacted": true}));
+        }
     }
 
     #[tokio::test]
