@@ -720,6 +720,26 @@ describe("the triage deck", () => {
     expect(failed.onMarkSeen).not.toHaveBeenCalled();
   });
 
+  it("localizes failure sentences in a failed outcome title and result hint", async () => {
+    flush(() => setLocale("zh-CN"));
+    const title = "I could not answer: the Provider cut the reply at its output limit";
+    const hint = "The Model returned an empty reply.";
+    renderDeck({
+      outcomes: [
+        outcome({
+          task: "t-fail-localized",
+          state: "failed",
+          title,
+          result_hint: hint,
+        }),
+      ],
+    });
+    await waitFor(() => expect(document.body.textContent).toContain(t("chat.failure.truncated")));
+    expect(document.body.textContent).toContain(t("chat.failure.empty_reply"));
+    expect(document.body.textContent).not.toContain("Provider cut");
+    expect(document.body.textContent).not.toContain(hint);
+  });
+
   it("routes desktop keys: J/K switch, S moves to the end, R focuses the reply, Enter approves only routine cards", async () => {
     const world = makeCommands();
     renderDeck({

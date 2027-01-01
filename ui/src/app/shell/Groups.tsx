@@ -15,7 +15,7 @@ import type {
 import { locale, t } from "@/shared/i18n";
 import { botHomeIsLocal } from "@/shared/lib/computers";
 import { type GroupWaiting, WAITING_KIND_KEYS } from "@/shared/lib/domain";
-import { budgetFailureCopy, failureCodeOf, failureKey } from "@/shared/lib/errors";
+import { localizedFailureCopy } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import Avatar from "@/shared/ui/Avatar";
 import Badge from "@/shared/ui/Badge";
@@ -104,18 +104,15 @@ export function GroupRow(props: GroupRowProps) {
     return t("chat.working");
   };
   const draft = () => props.draft?.trim() ?? "";
+  const viewerIsAdmin = () => props.account.role === "owner" || props.account.role === "admin";
   const preview = () => {
     const relevant = props.unread ? props.relevantPreview : undefined;
     if (relevant) {
       const prefix = `${authorName(relevant.author)}: `;
       if (relevant.text) {
-        const code = failureCodeOf(undefined, relevant.text);
-        if (code === "budget_exceeded") {
-          const copy = budgetFailureCopy(relevant.text, locale());
-          return `${prefix}${plainPreview(t(copy.key, copy.params))}`;
-        }
-        if (code !== null) return `${prefix}${plainPreview(t(failureKey(code)))}`;
-        return `${prefix}${plainPreview(relevant.text)}`;
+        const copy = localizedFailureCopy(relevant.text, undefined, locale(), viewerIsAdmin());
+        const text = copy === null ? relevant.text : t(copy.key, copy.params);
+        return `${prefix}${plainPreview(text)}`;
       }
       if (relevant.card) return `${prefix}${t("roster.app")}`;
       if (relevant.file) return `${prefix}${t("roster.file")}`;
@@ -123,13 +120,8 @@ export function GroupRow(props: GroupRowProps) {
     const recorded = props.preview;
     if (recorded && "text" in recorded) {
       if (recorded.text) {
-        const code = failureCodeOf(undefined, recorded.text);
-        if (code === "budget_exceeded") {
-          const copy = budgetFailureCopy(recorded.text, locale());
-          return plainPreview(t(copy.key, copy.params));
-        }
-        if (code !== null) return plainPreview(t(failureKey(code)));
-        return plainPreview(recorded.text);
+        const copy = localizedFailureCopy(recorded.text, undefined, locale(), viewerIsAdmin());
+        return plainPreview(copy === null ? recorded.text : t(copy.key, copy.params));
       }
       if (recorded.card) return t("roster.app");
       if (recorded.file) return t("roster.file");

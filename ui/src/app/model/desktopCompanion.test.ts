@@ -11,6 +11,7 @@ import {
 } from "@/shared/desktop";
 import { dictationVoiceChoice, setDictationVoiceChoice } from "@/shared/dictation";
 import { api } from "@/shared/http";
+import { setLocale, t } from "@/shared/i18n";
 import { parseScreenContextMessage } from "@/shared/lib/format";
 import { formatCompanionContextsPrompt, installDesktopCompanion } from "./desktopCompanion";
 import { emptyShellState, type ShellState } from "./store";
@@ -373,6 +374,93 @@ describe("installDesktopCompanion IPC snapshot cloning", () => {
       expect(streaming?.activity).toBeNull();
       expect(streaming?.text).toBe("**Score: 10/12**");
     } finally {
+      dispose();
+    }
+  });
+
+  it("localizes failure sentences in the companion reply snapshot", async () => {
+    const received: CompanionSnapshotPayload[] = [];
+    const relay: { send: ((command: unknown) => void) | null } = { send: null };
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: vi.fn(),
+        reportCompanionSnapshot: vi.fn((snapshot: CompanionSnapshotPayload) => {
+          received.push(structuredClone(snapshot));
+          return Promise.resolve({ ok: true });
+        }),
+        onCompanionCommand: (cb: (command: unknown) => void) => {
+          relay.send = cb;
+          return () => {
+            relay.send = null;
+          };
+        },
+      },
+    });
+    const commands = {
+      supportsVoiceInput: () => false,
+      supportsVoiceSession: () => false,
+      command: vi.fn(async () => ({ message: "m1", targets: [{ run: "run-9" }] })),
+    } as unknown as Commands;
+    const [chatState] = createStore<ChatState>({
+      ...emptyChatState(),
+      bots: [
+        { id: "b1", name: "Grader", primary: true, chat: "c1" },
+      ] as unknown as ChatState["bots"],
+      chats: [{ id: "c1", bot: "b1" }] as unknown as ChatState["chats"],
+    });
+    const [shellState] = createStore<ShellState>({
+      ...emptyShellState(),
+      account: {
+        id: "u1",
+        display_name: "Teacher",
+        is_admin: true,
+        role: "owner",
+        created: 0,
+      } as unknown as NonNullable<ShellState["account"]>,
+    });
+    let controller!: ReturnType<typeof installDesktopCompanion>;
+    const dispose = createRoot((disposeRoot) => {
+      controller = installDesktopCompanion({
+        commands,
+        chatState,
+        shellState,
+        inFlightMode: () => "queue",
+        openChat: () => {},
+        openCompanionSettings: () => {},
+      });
+      return disposeRoot;
+    });
+    flush(() => setLocale("zh-CN"));
+    try {
+      flush();
+      relay.send?.({ type: "send", botId: "b1", text: "Grade Q15", requestId: "cmp-fail" });
+      await Promise.resolve();
+      await Promise.resolve();
+      const truncated = "I could not answer: the Provider cut the reply at its output limit";
+      controller.onRecordEvent({
+        seq: 1,
+        kind: "neha.message.added",
+        at: 1,
+        data: { chat: "c1", run: "run-9", message: "m1", text: truncated },
+      } as never);
+      flush();
+      const failed = received[received.length - 1]?.reply;
+      expect(failed?.text).toBe(t("chat.failure.truncated"));
+      expect(failed?.text).not.toContain("Provider cut");
+
+      controller.onRecordEvent({
+        seq: 2,
+        kind: "neha.run.finished",
+        at: 2,
+        data: { run: "run-9", status: "failed", error: "The Model returned an empty reply." },
+      } as never);
+      flush();
+      const finished = received[received.length - 1]?.reply;
+      expect(finished?.error).toBe(t("chat.failure.empty_reply"));
+      expect(finished?.error).not.toContain("The Model returned an empty reply.");
+    } finally {
+      flush(() => setLocale("en-US"));
       dispose();
     }
   });

@@ -391,6 +391,30 @@ describe("Roster Bot rows, states, and Primary Bot peek", () => {
     await waitFor(() => expect(quill.getAttribute("aria-current")).toBe("page"));
   });
 
+  it("uses the Owner/Admin quota wording in a Bot preview", () => {
+    const fake = createFakeSpace();
+    const { space } = fake;
+    const raw =
+      "I could not answer: your monthly Space Model spending limit is reached ($1.00 / $2.00, resets 2026-12-01); ask a Space Admin to adjust your limit or switch a private Bot to a Personal Model";
+    flush(() => setLocale("zh-CN"));
+    const { view } = mountRoster({
+      bots: [space.bot],
+      chats: [space.chat],
+      activeChat: space.chat,
+      previews: {
+        [space.chat.id]: {
+          text: raw,
+          at: "2026-01-01T09:30:00.000Z",
+          file: false,
+          card: false,
+        },
+      },
+    });
+    const scout = botRow(view.container, "b1");
+    expect(scout.textContent).toContain(t("chat.failure.quota.member_limit_admin"));
+    expect(scout.textContent).not.toContain("联系 Space 管理员");
+  });
+
   it("protects the Primary Bot in its row menu and offers no Primary switch", async () => {
     const fake = createFakeSpace();
     const { space } = fake;

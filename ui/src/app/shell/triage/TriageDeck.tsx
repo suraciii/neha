@@ -67,7 +67,7 @@ import {
   outcomeDeliverables,
   projectAttentionGroups,
 } from "@/shared/lib/domain";
-import { messageFor } from "@/shared/lib/errors";
+import { localizedFailureCopy, messageFor } from "@/shared/lib/errors";
 import { timeOfDay } from "@/shared/lib/format";
 import {
   createMediaQuery,
@@ -193,6 +193,15 @@ function kindIcon(kind: TriageItem["kind"]): IconName {
 
 export default function TriageDeck(props: BoardRequestsSheetProps) {
   const titleId = createUniqueId();
+  const localizedFailure = (raw: string): string => {
+    const copy = localizedFailureCopy(
+      raw,
+      undefined,
+      locale(),
+      props.account.role === "owner" || props.account.role === "admin",
+    );
+    return copy === null ? raw : t(copy.key, copy.params);
+  };
   const phone = createMediaQuery("(max-width: 900px)");
   const reducedMotion = useReducedMotion();
   const now = createNowTicker(30_000);
@@ -1394,11 +1403,14 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
             <For each={done()}>
               {(outcome) => {
                 const deliverables = () => outcomeDeliverables([outcome], 4);
+                const title = createMemo(() =>
+                  localizedFailure(outcome.title ?? outcome.board_name),
+                );
                 return (
                   <li class="triage__outcome" data-completed-task={outcome.task}>
                     <div class="triage__outcome-head">
                       <div class="triage__outcome-copy">
-                        <strong>{outcome.title ?? outcome.board_name}</strong>
+                        <strong>{title()}</strong>
                         <span>
                           {outcome.board_name}
                           <Show when={outcome.at}>
@@ -1494,11 +1506,17 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
               {(outcome) => {
                 const retryable = () =>
                   projection().retryable.some((known) => known.task === outcome.task);
+                const title = createMemo(() =>
+                  localizedFailure(outcome.title ?? outcome.board_name),
+                );
+                const hint = createMemo(() =>
+                  outcome.result_hint ? localizedFailure(outcome.result_hint) : null,
+                );
                 return (
                   <li class="triage__outcome" data-failed-outcome={outcome.task}>
                     <div class="triage__outcome-head">
                       <div class="triage__outcome-copy">
-                        <strong>{outcome.title ?? outcome.board_name}</strong>
+                        <strong>{title()}</strong>
                         <span>{outcome.board_name}</span>
                       </div>
                       <Show when={retryable()}>
@@ -1522,8 +1540,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
                         {t("attention.openTask")}
                       </Button>
                     </div>
-                    <Show when={outcome.result_hint}>
-                      {(hint) => <p class="triage__outcome-hint">{hint()}</p>}
+                    <Show when={hint()}>
+                      {(value) => <p class="triage__outcome-hint">{value()}</p>}
                     </Show>
                   </li>
                 );

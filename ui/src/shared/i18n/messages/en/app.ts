@@ -1329,7 +1329,7 @@ const app = {
   "chat.failure.context_too_long":
     "This conversation is larger than the Model's context. Start a new chat or attach less and try again.",
   "chat.failure.empty_reply":
-    "The Model returned an empty reply. Try again or rephrase your request.",
+    "I couldn't generate a reply this time. Try again, or rephrase what you need.",
   "chat.failure.filtered": "The Provider filtered the reply. Adjust your message and try again.",
   "chat.failure.provider_unavailable":
     "The Provider is temporarily unavailable or returned an unexpected reply. Try again later; if it keeps failing, check the Provider status or switch models.",
@@ -1381,17 +1381,19 @@ const app = {
     "The Hosted Compute spending quota cannot be verified right now. Try again shortly.",
   "chat.failure.rate_limited":
     "The Provider is rate-limiting requests. Wait a moment and try again.",
+  "chat.failure.repeated":
+    "That failed twice in a row. Try starting with one part first, or switch to another model.",
   "chat.failure.request_rejected":
     "The Provider rejected the request. Check the Model settings or try again.",
   "chat.failure.stream_ended":
     "The Provider's reply stream ended before it was complete. Try again; if it keeps happening, check your connection or switch models.",
   "chat.failure.truncated":
-    'Reply reached this Model\'s output limit and nothing could be kept; reply "continue" or split into smaller steps.',
+    'This reply was too long to finish in one go. Tap "Continue" to pick up where I stopped, or let me know which part to start with.',
   "chat.failure.truncated.partial":
-    'Reply reached this Model\'s output limit. The generated portion is kept above; reply "continue" or split into smaller steps.',
+    'This reply was too long to finish in one go. The part above is saved; tap "Continue" for the rest.',
   "chat.failure.retry": "Retry",
-  "chat.failure.continue": "Continue from where it left off",
-  "chat.failure.continuePrompt": "Continue from where you left off.",
+  "chat.failure.continue": "Continue",
+  "chat.failure.continuePrompt": "Continue",
   "chat.failure.interrupted":
     'The service restarted before the last action could be confirmed, so I paused here. Tap "Continue" for me to check the state and pick up, or send your next instruction.',
   "chat.failure.interrupted.continue": "Continue",
@@ -1616,6 +1618,8 @@ const app = {
   "chat.composer.queue": "Queue",
   "chat.composer.queued": "Sending a Message queues another request for {name}.",
   "chat.composer.retry": "Resend",
+  "chat.composer.tools": "Message tools",
+  "chat.composer.voice": "Voice conversation",
   "chat.composer.controlRequest": "{name} waits for you to take control of its screen.",
   "chat.composer.unknown": "No delivery receipt yet. The message may have been delivered.",
   "chat.composer.unknown.checking": "Checking…",
@@ -3353,6 +3357,7 @@ const app = {
   "search.result.group": "Group",
   "search.results": "Search results",
   "search.retry": "Try again",
+  "search.row.archived": "Archived",
   "search.scope": "Scope",
   "search.scope.all": "All scopes",
   "search.scope.clear": "Clear name",

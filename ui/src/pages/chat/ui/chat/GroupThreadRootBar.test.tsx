@@ -1,9 +1,14 @@
 import { cleanup, render } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Message, ThreadSummary, UnreadThreadSummary } from "@/shared/api";
+import { setLocale, t } from "@/shared/i18n";
 import { GroupThreadRootBar } from "./GroupThreadRootBar";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  flush(() => setLocale("en-US"));
+});
 
 const message = {
   id: "m1",
@@ -173,5 +178,41 @@ describe("GroupThreadRootBar state mark order", () => {
       connectionUncertain: true,
     });
     expect(zeroReply.queryByRole("button")).toBeNull();
+  });
+});
+
+describe("GroupThreadRootBar failure previews", () => {
+  it("localizes a failure preview in the row label and waiting prompt without touching normal text", () => {
+    flush(() => setLocale("zh-CN"));
+    const raw = "I could not answer: the Provider cut the reply at its output limit";
+    const failed = summary("failed");
+    failed.thread.preview = raw;
+    const failedView = renderBar({ phone: false, thread: failed });
+    const failedLabel = failedView.getByRole("button").getAttribute("aria-label") ?? "";
+    expect(failedLabel).toContain(t("chat.failure.truncated"));
+    expect(failedLabel).not.toContain("Provider cut");
+    failedView.unmount();
+
+    const normal = summary("idle");
+    normal.thread.preview = "Normal root text";
+    const normalView = renderBar({ phone: false, thread: normal });
+    expect(normalView.getByRole("button").getAttribute("aria-label")).toContain("Normal root text");
+    normalView.unmount();
+
+    const waiting = summary("waiting");
+    waiting.thread.latest = {
+      author: { kind: "bot", id: "b1" },
+      preview: "The Model returned an empty reply.",
+      at: "2026-01-01T09:05:00.000Z",
+      seq: "r1",
+    };
+    const waitingView = renderBar({
+      phone: true,
+      thread: waiting,
+      waiting: { prompt: "", bot: "b1", kind: "approval" },
+    });
+    const waitingButton = waitingView.getByRole("button");
+    expect(waitingButton.textContent).toContain(t("chat.failure.empty_reply"));
+    expect(waitingButton.textContent).not.toContain("The Model returned an empty reply.");
   });
 });

@@ -77,7 +77,7 @@ fn thread_archive_permission(
 }
 
 /// Returns the D2 guard that keeps a Thread active, when one applies.
-async fn archive_blocker(
+pub(crate) async fn archive_blocker(
     context: &BoardEnv<'_>,
     chat: Id,
     thread: Id,

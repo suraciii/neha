@@ -1196,4 +1196,41 @@ describe("the command palette", () => {
     await vi.runAllTimersAsync();
     expect(onSearch).toHaveBeenCalledExactlyOnceWith("2026 预算", expect.anything());
   });
+
+  it("marks only search rows that open an archived Thread", async () => {
+    const answer: SearchResults = {
+      groups: [
+        {
+          kind: "message",
+          more: false,
+          results: [
+            { id: "m1", snippet: "archived budget note", archived: true },
+            { id: "m2", snippet: "active budget note" },
+          ],
+        },
+        {
+          kind: "file",
+          more: false,
+          results: [
+            { id: "f1", title: "archived-budget.xlsx", archived: true },
+            { id: "f2", title: "active-budget.xlsx" },
+          ],
+        },
+      ],
+    };
+    const onOpen = vi.fn(() => true);
+    const { type } = openSearch({ onSearch: vi.fn(async () => answer), onOpen });
+    type("budget");
+    await vi.runAllTimersAsync();
+    const rows = resultOptions();
+    expect(rows).toHaveLength(4);
+    expect(within(rows[0]!).getByText("Archived")).toBeTruthy();
+    expect(within(rows[1]!).queryByText("Archived")).toBeNull();
+    expect(within(rows[2]!).getByText("Archived")).toBeTruthy();
+    expect(within(rows[3]!).queryByText("Archived")).toBeNull();
+    expect(rows[0]?.textContent).toContain("archived budget note");
+    expect(rows[0]?.textContent).toContain("Archived");
+    flush(() => fireEvent.click(rows[0]!));
+    expect(onOpen).toHaveBeenCalledWith("message", expect.objectContaining({ id: "m1" }));
+  });
 });
