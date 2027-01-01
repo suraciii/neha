@@ -83,6 +83,7 @@ def recipes_for_domains(
     *,
     checks_only: bool = False,
     changed_paths: list[str] | None = None,
+    fail_closed: bool = False,
 ) -> list[str]:
     recipes: list[str] = []
     if domains.get("docs"):
@@ -95,7 +96,9 @@ def recipes_for_domains(
         recipes.append("desktop-check")
     if domains.get("android"):
         recipes.append("checks-android")
-    if needs_android_ffi_bindings_check(changed_paths):
+    if domains.get("android") and (
+        fail_closed or needs_android_ffi_bindings_check(changed_paths)
+    ):
         recipes.append("check-android-ffi-bindings")
     if domains.get("deploy"):
         recipes.append("test-deploy")
@@ -115,7 +118,7 @@ def plan_local_ci(
     if changed is None:
         domains = all_domains()
         reason = f"base ref unavailable ({base or 'origin/main'}); failing closed"
-        recipes = recipes_for_domains(domains, checks_only=checks_only)
+        recipes = recipes_for_domains(domains, checks_only=checks_only, fail_closed=True)
     elif not changed:
         domains = {domain: False for domain in DOMAINS}
         reason = f"no changed paths relative to {resolved_base}"
