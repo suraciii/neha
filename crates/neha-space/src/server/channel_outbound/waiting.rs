@@ -584,7 +584,7 @@ pub(super) async fn flush_waiting(
     server: &Arc<SpaceServer>,
     batch: &mut WaitingBatch<WaitingEntry>,
     now: i64,
-    deliveries: &mut tokio::task::JoinSet<()>,
+    deliveries: &mut DeliveryPool,
 ) {
     for (connection_id, entries) in batch.due(now) {
         deliver_waiting_connection(server, connection_id, entries, now, deliveries).await;
@@ -601,7 +601,7 @@ pub(super) async fn flush_escalating(
     server: &Arc<SpaceServer>,
     batch: &mut WaitingBatch<WaitingEntry>,
     now: i64,
-    deliveries: &mut tokio::task::JoinSet<()>,
+    deliveries: &mut DeliveryPool,
 ) {
     for (connection_id, entries) in batch.due(now) {
         deliver_waiting_connection(server, connection_id, entries, now, deliveries).await;
@@ -620,7 +620,7 @@ async fn deliver_waiting_connection(
     connection_id: Id,
     entries: Vec<WaitingEntry>,
     now: i64,
-    deliveries: &mut tokio::task::JoinSet<()>,
+    deliveries: &mut DeliveryPool,
 ) {
     deliver_waiting_connection_mode(server, connection_id, entries, now, Some(deliveries)).await;
 }
@@ -640,7 +640,7 @@ async fn deliver_waiting_connection_mode(
     connection_id: Id,
     entries: Vec<WaitingEntry>,
     now: i64,
-    deliveries: Option<&mut tokio::task::JoinSet<()>>,
+    deliveries: Option<&mut DeliveryPool>,
 ) {
     if server.channels.ensure_loaded().await.is_err() {
         return;
@@ -814,7 +814,9 @@ async fn deliver_waiting_connection_mode(
     let server = Arc::clone(server);
     let connection = connection.clone();
     if let Some(deliveries) = deliveries {
-        deliveries.spawn(deliver_waiting_task(server, connection, cards));
+        deliveries
+            .spawn(deliver_waiting_task(server, connection, cards))
+            .await;
     } else {
         deliver_waiting_task(server, connection, cards).await;
     }

@@ -79,7 +79,7 @@ pub(super) fn bot_display_name(server: &SpaceServer, bot: Id) -> Option<String> 
 pub(super) async fn deliver_run_finished(
     server: &Arc<SpaceServer>,
     event: &Event,
-    deliveries: &mut tokio::task::JoinSet<()>,
+    deliveries: &mut DeliveryPool,
 ) {
     let Ok(data) = serde_json::from_value::<RunFinished>(event.data.clone()) else {
         return;
@@ -269,7 +269,7 @@ async fn deliver_finished_result(
     event: &Event,
     data: &RunFinished,
     origin: Option<Id>,
-    deliveries: &mut tokio::task::JoinSet<()>,
+    deliveries: &mut DeliveryPool,
 ) {
     if server.channels.ensure_loaded().await.is_err() {
         return;
@@ -478,9 +478,11 @@ async fn deliver_finished_result(
         };
         let server = Arc::clone(server);
         let connection = connection.clone();
-        deliveries.spawn(async move {
-            deliver_result_task(&server, &connection, delivery).await;
-        });
+        deliveries
+            .spawn(async move {
+                deliver_result_task(&server, &connection, delivery).await;
+            })
+            .await;
     }
 }
 
