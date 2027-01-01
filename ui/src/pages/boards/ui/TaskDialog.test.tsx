@@ -568,6 +568,7 @@ describe("TaskDialog", () => {
     expect(called(fixture.command, "group_threads_list")).toContainEqual({
       group: "board1",
       archived: "only",
+      threads: ["m1"],
     });
     fixture.view.unmount();
 
@@ -641,7 +642,9 @@ describe("TaskDialog", () => {
     );
     expect(called(fixture.command, "task_show")).toEqual([{ task: "t1" }]);
     expect(called(fixture.command, "task_list")).toEqual([{ board: "board1" }]);
-    expect(called(fixture.command, "group_threads_list")).toEqual([{ group: "board1" }]);
+    expect(called(fixture.command, "group_threads_list")).toEqual([
+      { group: "board1", threads: ["m1"] },
+    ]);
     expect(called(fixture.command, "file_list")).toEqual([{ chat: "board1" }]);
     expect(called(fixture.command, "conversation_read")).toEqual([
       { conversation: "board1", thread: "m1", limit: 50 },
@@ -1311,14 +1314,18 @@ describe("TaskDialog", () => {
       titles: { m1: "Print hello", m0: "Prepare outline", m2: "Review notes" },
       messages: (args) => messagesByThread[String(args.thread)] ?? [],
     });
-    await waitFor(() =>
-      expect(element(fixture.view, '.task-dialog__task-link[data-task-id="t0"]')).toBeTruthy(),
-    );
-    const preLink = element<HTMLButtonElement>(
-      fixture.view,
-      '.task-dialog__task-link[data-task-id="t0"]',
-    );
-    expect(preLink.textContent).toContain("Prepare outline");
+    const preLink = await waitFor(() => {
+      const link = element<HTMLButtonElement>(
+        fixture.view,
+        '.task-dialog__task-link[data-task-id="t0"]',
+      );
+      expect(link.textContent).toContain("Prepare outline");
+      return link;
+    });
+    expect(called(fixture.command, "group_threads_list")).toContainEqual({
+      group: "board1",
+      threads: ["m0", "m1", "m2"],
+    });
     expect(preLink.textContent).toContain(t("task.state.canceled"));
     expect(preLink.textContent).toContain("Scout");
     expect(
@@ -1712,7 +1719,9 @@ describe("TaskDialog", () => {
     );
     expect(called(fixture.command, "board_show")).toEqual([{ board: "board1" }]);
     expect(called(fixture.command, "task_list")).toEqual([{ board: "board1" }]);
-    expect(called(fixture.command, "group_threads_list")).toEqual([{ group: "board1" }]);
+    expect(called(fixture.command, "group_threads_list")).toEqual([
+      { group: "board1", threads: ["m1"] },
+    ]);
     expect(called(fixture.command, "file_list")).toEqual([{ chat: "board1" }]);
     expect(called(fixture.command, "conversation_read")[0]).toEqual({
       conversation: "board1",
@@ -2044,7 +2053,9 @@ describe("TaskDialog", () => {
     );
     expect(document.querySelectorAll(".task-dialog__message")).toHaveLength(2);
     expect(called(fixture.command, "task_list")).toEqual([{ group: "g1" }]);
-    expect(called(fixture.command, "group_threads_list")).toEqual([{ group: "g1" }]);
+    expect(called(fixture.command, "group_threads_list")).toEqual([
+      { group: "g1", threads: ["m1"] },
+    ]);
     expect(called(fixture.command, "file_list")).toEqual([{ chat: "g1" }]);
     expect(called(fixture.command, "conversation_read")).toEqual([
       { conversation: "g1", thread: "m1", limit: 50 },

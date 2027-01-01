@@ -141,11 +141,16 @@ import { createWaitCardVisibility } from "./chat/waitVisibility";
 import { exportConversation } from "./exportConversation";
 import type { GroupAction } from "./GroupActionDialog";
 import GroupBoardFilter from "./GroupBoardFilter";
+import type { DirectoryFilter } from "./GroupThreads";
 import "./ChatView.css";
 
 const GroupCanvas = lazy(() => import("./GroupCanvas"));
 const GroupThreads = lazy(() => import("./GroupThreads"));
 const ThreadView = lazy(() => import("./ThreadView"));
+
+// The most referenced Thread ids one directory read names at once; the
+// workspace chunks each request to the server's per-call id bound.
+const MAX_REFERENCED_THREAD_IDS = 2000;
 
 export type { ChatViewProps } from "./chat/props";
 
@@ -419,6 +424,16 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
   const [groupView, setGroupView] = createSignal<GroupMainView>("stream");
+  // The Threads directory's active filter, mirrored from GroupThreads so the
+  // "mine" filter can read the whole Group's participated Threads on demand.
+  const [threadDirectoryFilter, setThreadDirectoryFilter] = createSignal<DirectoryFilter>("all");
+  createEffect(
+    () => [ports.team.group()?.id ?? null, groupView() === "threads"] as const,
+    ([group, threads], previous) => {
+      const groupChanged = previous !== undefined && previous[0] !== group;
+      if (group === null || !threads || groupChanged) setThreadDirectoryFilter("all");
+    },
+  );
   const [canvasOpen, setCanvasOpen] = createSignal(false);
   // Latches once the Canvas is first opened so its chunk stays unloaded on
   // 1:1 Chats and Groups that never open Canvas, while keeping mounted state
@@ -605,7 +620,9 @@ export default function ChatView(props: ChatViewProps) {
     boardFilterOpen,
     loadArchivedTasks,
     loadArchivedThreads,
+    loadMoreThreads,
     loadTasks,
+    loadThreadSummaries,
     loadThreads,
     offscreenHasWaiting,
     offscreenUnreadThreads,
@@ -618,6 +635,8 @@ export default function ChatView(props: ChatViewProps) {
     setTaskForm,
     setTasksError,
     summaries,
+    summariesHasMore,
+    summariesLoadingMore,
     taskForm,
     tasks,
     tasksError,
@@ -1646,6 +1665,58 @@ export default function ChatView(props: ChatViewProps) {
       map.set(item.thread.id, item);
     }
     return map;
+  });
+  // Threads other surfaces name (Tasks, the open Thread, unread, waiting, and
+  // draft Threads, running processes, active Runs, and the "mine" filter) are
+  // read by id so they stay complete without loading the whole directory.
+  const referencedThreadIds = createMemo<string[]>(() => {
+    const group = ports.team.group();
+    if (!group) return [];
+    const ids = new Set<string>();
+    const add = (id: string | null | undefined) => {
+      if (id) ids.add(id);
+    };
+    for (const task of tasks()) {
+      add(task.thread);
+      add(task.root_message);
+    }
+    for (const task of archivedTasks()) {
+      add(task.thread);
+      add(task.root_message);
+    }
+    add(threadId());
+    for (const id of Object.keys(ports.session.unreadThreads() ?? {})) add(id);
+    for (const id of threadWaitingByThread().keys()) add(id);
+    for (const id of Object.keys(ports.session.threadDrafts() ?? {})) add(id);
+    for (const item of processList.running()) {
+      if (item.thread && (item.chat === undefined || item.chat === group.id)) add(item.thread);
+    }
+    for (const run of group.active_runs ?? []) add(run.thread_id);
+    if (threadDirectoryFilter() === "mine") {
+      for (const id of ports.session.participatedThreadIds() ?? []) add(id);
+    }
+    return [...ids].sort().slice(0, MAX_REFERENCED_THREAD_IDS);
+  });
+  const referencedThreadRequest = createMemo(() => {
+    const group = ports.team.group();
+    if (!group) return null;
+    const known = new Set(summaries().map((summary) => summary.thread.id));
+    const ids = referencedThreadIds().filter((id) => !known.has(id));
+    if (ids.length === 0) return null;
+    // The first-page read settling is part of the key: before it lands, the
+    // missing set can name Threads its page is about to bring.
+    return {
+      group: group.id,
+      ids,
+      key: `${group.id}\0${threadView().loading ? "1" : "0"}\0${ids.join("\0")}`,
+    };
+  });
+  const referencedThreadKey = createMemo(() => referencedThreadRequest()?.key ?? null);
+  createEffect(referencedThreadKey, (key) => {
+    if (key === null) return;
+    const request = untrack(referencedThreadRequest);
+    if (request === null) return;
+    void loadThreadSummaries(request.group, request.ids);
   });
   const groupTaskLiveOf = (task: TaskView): TaskLiveInfo | null => {
     const summary = summaryByThread().get(task.thread) ?? summaryByThread().get(task.root_message);
@@ -3119,6 +3190,10 @@ export default function ChatView(props: ChatViewProps) {
                     loading={threadView().loading}
                     error={threadView().error}
                     onRetry={() => void loadThreads(group().id)}
+                    hasMore={summariesHasMore()}
+                    loadingMore={summariesLoadingMore()}
+                    onLoadMore={() => void loadMoreThreads(group().id)}
+                    onFilterChange={setThreadDirectoryFilter}
                     onOpen={(thread) => {
                       setRestoreThreadId(null);
                       const entry = waitingEntryForThread(thread);

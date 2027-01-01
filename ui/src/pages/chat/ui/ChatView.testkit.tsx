@@ -303,6 +303,7 @@ export interface Overrides {
   localComputerId?: string | null;
   messages?: Message[] | Accessor<Message[]>;
   unreadThreads?: Record<string, UnreadThreadSummary>;
+  participatedThreadIds?: string[] | Accessor<string[]>;
   threadDrafts?: Record<string, string>;
   approvals?: Approval[] | Accessor<Approval[]>;
   groupApprovals?: ChatFlatProps["groupApprovals"];
@@ -612,6 +613,11 @@ export function view(overrides: Overrides = {}) {
     onGroupAction: overrides.onGroupAction,
     get threadDrafts() {
       return overrides.threadDrafts;
+    },
+    get participatedThreadIds() {
+      return typeof overrides.participatedThreadIds === "function"
+        ? overrides.participatedThreadIds()
+        : overrides.participatedThreadIds;
     },
     get quote() {
       return typeof overrides.quote === "function" ? overrides.quote() : overrides.quote;

@@ -1417,4 +1417,29 @@ describe("Group Thread directory", () => {
     expect(row.textContent).toContain(t("chat.failure.truncated"));
     expect(row.textContent).not.toContain("Provider cut");
   });
+
+  it("renders Load earlier threads at the end of All and reports filter changes", async () => {
+    const onLoadMore = vi.fn();
+    const onFilterChange = vi.fn();
+    const view = directory({ hasMore: true, onLoadMore, onFilterChange });
+    const more = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: "Load earlier threads" }),
+    );
+    expect(onFilterChange).toHaveBeenLastCalledWith("all");
+    flush(() => fireEvent.click(more));
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
+
+    await chooseFilter(view, "Mine");
+    expect(onFilterChange).toHaveBeenLastCalledWith("mine");
+    expect(view.queryByRole("button", { name: "Load earlier threads" })).toBeNull();
+  });
+
+  it("hides Load earlier threads without an older page and disables it while loading", () => {
+    const withoutMore = directory({ hasMore: false, onLoadMore: vi.fn() });
+    expect(withoutMore.queryByRole("button", { name: "Load earlier threads" })).toBeNull();
+    cleanup();
+    const loading = directory({ hasMore: true, loadingMore: true, onLoadMore: vi.fn() });
+    const button = loading.getByRole<HTMLButtonElement>("button", { name: "Working…" });
+    expect(button.disabled).toBe(true);
+  });
 });

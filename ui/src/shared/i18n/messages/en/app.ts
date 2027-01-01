@@ -2541,6 +2541,7 @@ const app = {
   "group.directory.taskBlocked": "Blocked",
   "group.directory.taskState": "Task · {state}",
   "group.directory.me": "You",
+  "group.directory.loadMore": "Load earlier threads",
   "group.view.region": "Group messages",
   "group.threads.region": "Group Threads",
   "group.threads.empty": "No Threads yet.",

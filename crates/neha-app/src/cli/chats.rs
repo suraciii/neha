@@ -164,6 +164,9 @@ pub(super) enum ThreadCommand {
         /// List Threads older than this cursor.
         #[arg(long = "before-seq", value_name = "SEQ")]
         before_seq: Option<Seq>,
+        /// The Thread id that breaks a tie at `--before-seq` (from the previous page's last row).
+        #[arg(long = "before-thread", value_name = "THREAD", requires = "before_seq")]
+        before_thread: Option<Id>,
         /// Print the answer as JSON.
         #[arg(long)]
         json: bool,
@@ -237,6 +240,10 @@ async fn thread_container(credential: &Credential, explicit: Option<Id>, thread:
             CommandCall::GroupThreadsList {
                 group,
                 archived: Some(neha::surface::ArchiveFilter::Include),
+                limit: None,
+                before_seq: None,
+                before_thread: None,
+                threads: None,
             },
         )
         .await?;
@@ -259,6 +266,7 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
                 archived,
                 limit,
                 before_seq,
+                before_thread,
                 json,
             } => {
                 if group.is_some() || group_option.is_some() || board.is_some() {
@@ -269,6 +277,11 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
                 if archived.is_some_and(|filter| filter != neha::surface::ArchiveFilter::Exclude) {
                     bail!(
                         "a Bot's shell lists only active Threads; omit --archived or use --archived exclude"
+                    );
+                }
+                if before_thread.is_some() {
+                    bail!(
+                        "a Bot's shell lists Threads by --before-seq alone; omit --before-thread"
                     );
                 }
                 let limit = limit.unwrap_or(20).clamp(1, 100);
@@ -331,19 +344,52 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
             group_option,
             board,
             archived,
+            limit,
+            before_seq,
+            before_thread,
             ..
         } => {
             let group = group
                 .or(group_option)
                 .or(board)
                 .context("choose a Group or --board")?;
+            if limit == Some(0) {
+                bail!("--limit must be greater than zero");
+            }
+            if before_seq.is_some() != before_thread.is_some() {
+                bail!("--before-seq and --before-thread travel together");
+            }
             let threads: Vec<ThreadSummary> = client::command_typed(
                 &credential,
-                CommandCall::GroupThreadsList { group, archived },
+                CommandCall::GroupThreadsList {
+                    group,
+                    archived,
+                    limit,
+                    before_seq,
+                    before_thread,
+                    threads: None,
+                },
             )
             .await?;
+            // The server bounds a page to its maximum even when the caller
+            // names no limit, so a full page is measured against that bound.
+            let effective_limit = limit
+                .unwrap_or(neha::surface::DEFAULT_GROUP_THREAD_LIST_LIMIT)
+                .min(neha::surface::MAX_GROUP_THREAD_LIST_LIMIT);
+            let page_full = threads.len() >= effective_limit;
+            let last = threads.last().map(|entry| {
+                (
+                    entry.thread.last_activity_seq.to_string(),
+                    entry.thread.id.to_string(),
+                )
+            });
             for entry in threads {
                 println!("{}", group_thread_row(&entry));
+            }
+            if page_full && let Some((seq, thread)) = last {
+                println!(
+                    "more Threads available; pass --before-seq {seq} --before-thread {thread}"
+                );
             }
             return Ok(());
         }
@@ -1779,6 +1825,10 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
                 CommandCall::GroupThreadsList {
                     group,
                     archived: None,
+                    limit: None,
+                    before_seq: None,
+                    before_thread: None,
+                    threads: None,
                 },
             )
             .await?;
@@ -1821,6 +1871,10 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
                     CommandCall::GroupThreadsList {
                         group,
                         archived: None,
+                        limit: None,
+                        before_seq: None,
+                        before_thread: None,
+                        threads: None,
                     },
                 )
                 .await?;

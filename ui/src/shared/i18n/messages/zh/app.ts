@@ -2414,6 +2414,7 @@ const app: Record<AppKey, string> = {
   "group.directory.taskBlocked": "受阻",
   "group.directory.taskState": "任务 · {state}",
   "group.directory.me": "我",
+  "group.directory.loadMore": "加载更早话题",
   "group.view.region": "群组消息",
   "group.threads.region": "本群话题",
   "group.threads.empty": "还没有话题。",

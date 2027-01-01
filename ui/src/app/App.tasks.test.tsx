@@ -621,7 +621,7 @@ describe("App Tasks and Boards", () => {
       principal: { kind: "user", id: "u1" },
     });
     await waitFor(() => expect(taskRows(view)).toHaveLength(1));
-    expect(taskRows(view)[0]?.textContent).toContain("Second task");
+    await waitFor(() => expect(taskRows(view)[0]?.textContent).toContain("Second task"));
 
     space.groups = space.groups.filter((group) => group.id !== "g2");
     space.tasks = space.tasks.filter((task) => task.group !== "g2");

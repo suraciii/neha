@@ -1405,7 +1405,27 @@ group: string,
 /**
  * Whether to include archived Threads; defaults to excluding them.
  */
-archived?: ArchiveFilter, } } | { "name": "thread_archive", "args": {
+archived?: ArchiveFilter,
+/**
+ * Maximum number of Threads to return (clamped to
+ * [`MAX_GROUP_THREAD_LIST_LIMIT`]); omitted reads the newest
+ * [`DEFAULT_GROUP_THREAD_LIST_LIMIT`] Threads.
+ */
+limit?: number,
+/**
+ * Keyset cursor: return Threads older than this activity cursor.
+ * `before_seq` and `before_thread` travel together.
+ */
+before_seq?: string,
+/**
+ * The Thread id that breaks a tie at `before_seq`.
+ */
+before_thread?: string,
+/**
+ * Read these Threads by id instead of paging the directory; bounded
+ * to [`MAX_GROUP_THREAD_IDS`] ids.
+ */
+threads?: Array<string>, } } | { "name": "thread_archive", "args": {
 /**
  * The Group or standalone Board that holds the Thread.
  */

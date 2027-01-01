@@ -321,13 +321,12 @@ export default function ThreadView(props: ThreadViewProps) {
     );
   });
   async function refreshThreadBackground(): Promise<readonly BackgroundWorkItem[]> {
-    if (props.onRefreshThreads !== undefined) {
-      const list = await props.onRefreshThreads();
-      if (list === null) throw new Error("Thread background refresh failed");
-      return liveBackground(list.find((entry) => entry.thread.id === props.thread)?.background);
-    }
+    // Only this Thread's summary matters here, so the refresh reads it by id
+    // instead of pulling the Group's whole directory.
     const answer = await view.workspace.commands.command("group_threads_list", {
       group: props.group.id,
+      threads: [props.thread],
+      archived: "include",
     });
     if (!Array.isArray(answer)) throw new Error("Thread background refresh failed");
     return liveBackground(answer.find((entry) => entry.thread.id === props.thread)?.background);

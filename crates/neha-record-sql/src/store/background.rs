@@ -389,6 +389,101 @@ pub async fn background_processes_all_summaries(
         .collect()
 }
 
+/// Applies the optional Chat, Thread, and Computer predicates of one process
+/// list read.
+fn push_list_window_filters(
+    q: &mut crate::db::Sql<'_>,
+    chat: Option<Id>,
+    thread: Option<Id>,
+    computer: Option<Id>,
+) {
+    if let Some(chat) = chat {
+        q.push(" AND chat_id = ").bind(chat);
+    }
+    if let Some(thread) = thread {
+        q.push(" AND thread_id = ").bind(thread);
+    }
+    if let Some(computer) = computer {
+        q.push(" AND computer_id = ").bind(computer);
+    }
+}
+
+/// Applies the visibility predicate of one process list read: the acting
+/// User's own rows, plus rows on the Computers whose owner also reads other
+/// Users' resource lines.
+fn push_list_window_visibility(
+    q: &mut crate::db::Sql<'_>,
+    acting_user: Id,
+    resource_computers: &[Id],
+) {
+    q.push(" AND (acting_user_id = ").bind(acting_user);
+    if !resource_computers.is_empty() {
+        let ids: Vec<String> = resource_computers.iter().map(ToString::to_string).collect();
+        q.push(" OR computer_id ").in_strings(&ids);
+    }
+    q.push(")");
+}
+
+/// Returns the bounded list window one `background_process_list` call sends:
+/// every running process plus the newest `ended_limit` ended processes that
+/// match the optional Chat, Thread, and Computer filter and the caller's
+/// visibility predicate.
+///
+/// The running count is bounded by the Computer's own background limit; the
+/// ended window is fixed, so a Conversation that has run many processes over a
+/// long life never returns its whole history in one answer.
+pub async fn background_processes_list_window(
+    exec: &mut DbExec<'_>,
+    chat: Option<Id>,
+    thread: Option<Id>,
+    computer: Option<Id>,
+    acting_user: Id,
+    resource_computers: &[Id],
+    ended_limit: usize,
+) -> Result<Vec<BackgroundProcessSummary>, StoreError> {
+    let mut summaries = Vec::new();
+    let mut running = exec.sql();
+    running
+        .push("SELECT ")
+        .push(COLUMNS_SUMMARY)
+        .push(" FROM background_processes WHERE ")
+        .where_space()
+        .push("status = 'running'");
+    push_list_window_filters(&mut running, chat, thread, computer);
+    push_list_window_visibility(&mut running, acting_user, resource_computers);
+    running.push(" ORDER BY created_at DESC, session_id DESC");
+    for row in &exec.fetch_all(running).await? {
+        summaries.push(BackgroundProcessSummary {
+            has_conversation_snapshot: row.get_bool("has_conversation_snapshot")?,
+            row: background_process_from_row(row)?,
+        });
+    }
+    if ended_limit == 0 {
+        return Ok(summaries);
+    }
+    let limit = i64::try_from(ended_limit)
+        .map_err(|_| corrupt("background process list limit is too large"))?;
+    let mut ended = exec.sql();
+    ended
+        .push("SELECT ")
+        .push(COLUMNS_SUMMARY)
+        .push(" FROM background_processes WHERE ")
+        .where_space()
+        .push("status = 'exited'");
+    push_list_window_filters(&mut ended, chat, thread, computer);
+    push_list_window_visibility(&mut ended, acting_user, resource_computers);
+    ended
+        .push(" ORDER BY created_at DESC, session_id DESC LIMIT ")
+        .bind(limit);
+    for row in &exec.fetch_all(ended).await? {
+        summaries.push(BackgroundProcessSummary {
+            has_conversation_snapshot: row.get_bool("has_conversation_snapshot")?,
+            row: background_process_from_row(row)?,
+        });
+    }
+    Ok(summaries)
+}
+
 /// Returns the recent recorded turns of one coding-agent session inside one
 /// permission domain, oldest first.
 ///
