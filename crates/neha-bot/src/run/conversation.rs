@@ -82,13 +82,13 @@ pub fn decode_snapshot(json: &str) -> Option<CodingConversationTurn> {
 /// same way, and a session id is dropped entirely rather than shortened. Every
 /// change sets `truncated`.
 pub fn fit_turn(mut turn: CodingConversationTurn) -> CodingConversationTurn {
+    if turn.reply_times.len() != turn.replies.len() {
+        turn.reply_times.clear();
+    }
     if serialized_len(&turn) <= MAX_CONVERSATION_SNAPSHOT_BYTES {
         return turn;
     }
     turn.truncated = true;
-    if turn.reply_times.len() != turn.replies.len() {
-        turn.reply_times.clear();
-    }
     let reply_times_tracked = !turn.reply_times.is_empty();
     // Earliest reply paragraphs go first; always keep at least the newest one
     // until only its tail needs trimming.
@@ -147,6 +147,9 @@ pub fn fit_turn(mut turn: CodingConversationTurn) -> CodingConversationTurn {
     if serialized_len(&turn) > MAX_CONVERSATION_SNAPSHOT_BYTES {
         turn.agent_session_id = None;
     }
+    if !turn.reply_times.iter().any(Option::is_some) {
+        turn.reply_times.clear();
+    }
     debug_assert!(
         serialized_len(&turn) <= MAX_CONVERSATION_SNAPSHOT_BYTES,
         "a turn without replies, prompt, error, or session id must fit the snapshot budget"
@@ -186,6 +189,8 @@ fn longest_fitting_prefix(text: &str, fits: impl Fn(&str) -> bool) -> String {
 #[cfg(test)]
 mod tests {
     use neha::coding_conversation::CodingTurnStatus;
+
+    use crate::run::redaction::Scrubbed;
 
     use super::*;
 
@@ -237,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_json_never_carries_the_live_word() {
+    fn snapshot_json_never_carries_transient_or_legacy_live_fields() {
         let at: neha::time::Timestamp = "2026-01-01T00:00:00Z".parse().expect("a timestamp");
         let mut turn = turn_with_replies(&["done"]);
         turn.reply_times = vec![Some(at)];
@@ -293,5 +298,38 @@ mod tests {
         let fitted = fit_turn(single);
         assert_eq!(fitted.replies.len(), 1);
         assert_eq!(fitted.reply_times, vec![Some(at("2026-01-01T00:00:05Z"))]);
+    }
+
+    #[test]
+    fn scrubbing_preserves_reply_times() {
+        let at: neha::time::Timestamp = "2026-01-01T00:00:00Z".parse().expect("a timestamp");
+        let mut turn = turn_with_replies(&["uses secret-value"]);
+        turn.reply_times = vec![Some(at)];
+        let scrubber = Scrubbed::new(None, &["secret-value".to_owned()]);
+        let scrubbed = scrub_turn(&turn, &scrubber);
+        assert_eq!(scrubbed.replies, vec!["uses [redacted]".to_owned()]);
+        assert_eq!(scrubbed.reply_times, vec![Some(at)]);
+    }
+
+    #[test]
+    fn fitting_clears_mismatched_reply_times_even_under_budget() {
+        let at: neha::time::Timestamp = "2026-01-01T00:00:00Z".parse().expect("a timestamp");
+        let mut turn = turn_with_replies(&["one", "two"]);
+        turn.reply_times = vec![Some(at)];
+        let fitted = fit_turn(turn);
+        assert!(!fitted.truncated);
+        assert_eq!(fitted.replies, vec!["one".to_owned(), "two".to_owned()]);
+        assert!(fitted.reply_times.is_empty());
+    }
+
+    #[test]
+    fn fitting_folds_all_unknown_reply_times_to_empty() {
+        let large = "x".repeat(9 * 1024);
+        let larger = "z".repeat(9 * 1024);
+        let mut turn = turn_with_replies(&["oldest", &large, &larger, "newest"]);
+        turn.reply_times = vec![None, None, None, None];
+        let fitted = fit_turn(turn);
+        assert_eq!(fitted.replies.last().map(String::as_str), Some("newest"));
+        assert!(fitted.reply_times.is_empty());
     }
 }

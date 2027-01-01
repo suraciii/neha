@@ -296,6 +296,9 @@ impl SliceBuilder {
             reply_times.drain(..excess);
             self.truncated = true;
         }
+        if !reply_times.iter().any(Option::is_some) {
+            reply_times.clear();
+        }
         self.slice.reply_times = reply_times;
         self.slice.truncated = self.truncated;
         self.slice.entered_session = self.slice.user_messages > 0;
@@ -1317,13 +1320,13 @@ fn longest_fitting_prefix(text: &str, fits: impl Fn(&str) -> bool) -> String {
 }
 
 fn fit_turn_budget(turn: &mut CodingConversationTurn) {
+    if turn.reply_times.len() != turn.replies.len() {
+        turn.reply_times.clear();
+    }
     if serialized_turn_len(turn) <= MAX_TRANSCRIPT_TURN_BYTES {
         return;
     }
     turn.truncated = true;
-    if turn.reply_times.len() != turn.replies.len() {
-        turn.reply_times.clear();
-    }
     let reply_times_tracked = !turn.reply_times.is_empty();
     while turn.replies.len() > 1 && serialized_turn_len(turn) > MAX_TRANSCRIPT_TURN_BYTES {
         turn.replies.remove(0);
@@ -1380,6 +1383,9 @@ fn fit_turn_budget(turn: &mut CodingConversationTurn) {
     if serialized_turn_len(turn) > MAX_TRANSCRIPT_TURN_BYTES {
         turn.agent_session_id = None;
     }
+    if !turn.reply_times.iter().any(Option::is_some) {
+        turn.reply_times.clear();
+    }
     debug_assert!(serialized_turn_len(turn) <= MAX_TRANSCRIPT_TURN_BYTES);
 }
 
@@ -1399,6 +1405,8 @@ pub fn merge_stream_and_transcript(
     transcript: Option<&TranscriptSlice>,
 ) -> CodingConversationTurn {
     let mut merged = stream.clone();
+    merged.stream_structured = false;
+    merged.stream_unstructured = false;
     merged.no_turn_recorded = false;
 
     if merged.agent_session_id.is_none() {

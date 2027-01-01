@@ -1132,7 +1132,11 @@ async fn backfill_stored_turn(
         }
         if !slice.replies.is_empty() {
             updated.replies = slice.replies;
-            updated.reply_times = slice.reply_times;
+            updated.reply_times = if slice.reply_times.len() == updated.replies.len() {
+                slice.reply_times
+            } else {
+                Vec::new()
+            };
         }
         updated.no_turn_recorded =
             slice.no_turn_recorded && updated.prompt.is_none() && updated.replies.is_empty();

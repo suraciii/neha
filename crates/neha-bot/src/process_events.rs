@@ -2284,7 +2284,7 @@ mod tests {
     }
 
     #[test]
-    fn a_capture_scrubs_its_text_and_never_stores_the_live_word() {
+    fn a_capture_scrubs_its_text_and_never_stores_transient_or_legacy_live_fields() {
         let scrubber = Scrubbed::new(None, &["vault-secret-value".to_owned()]);
         let json = captured_snapshot(&captured_turn(), Some(&scrubber), true, false)
             .expect("a small turn fits the snapshot budget");

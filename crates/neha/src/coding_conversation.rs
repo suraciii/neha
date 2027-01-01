@@ -2360,18 +2360,6 @@ fn first_string_at<'a>(value: &'a Value, paths: &[&[&str]]) -> Option<&'a str> {
     None
 }
 
-fn tool_name_from_value(value: Option<&Value>) -> Option<String> {
-    let value = value?;
-    if let Some(text) = value.as_str() {
-        return (!text.trim().is_empty()).then(|| text.to_string());
-    }
-    first_string_at(
-        value,
-        &[&["name"], &["tool"], &["toolName"], &["tool_name"]],
-    )
-    .map(str::to_string)
-}
-
 pub(crate) fn block_text(block: &Value) -> Option<&str> {
     match block {
         Value::String(text) => Some(text.as_str()),
@@ -2767,7 +2755,11 @@ pub(crate) fn collect_replies_with_times(
         replies.push((cut, at));
         *truncated = true;
     }
-    let (replies, reply_times) = replies.into_iter().unzip();
+    let (replies, mut reply_times): (Vec<String>, Vec<Option<crate::time::Timestamp>>) =
+        replies.into_iter().unzip();
+    if !reply_times.iter().any(Option::is_some) {
+        reply_times.clear();
+    }
     (replies, reply_times)
 }
 
@@ -3085,21 +3077,12 @@ fn parse_agy(events: &[Value]) -> ProtocolOutcome {
         match event_key {
             "step_update" => {
                 let step = event.get("step_update");
-                let tool_name = step
-                    .and_then(|step| value_string(step, "tool_name"))
-                    .map(str::to_string)
-                    .or_else(|| value_string(event, "tool_name").map(str::to_string))
-                    .or_else(|| step.and_then(|step| tool_name_from_value(step.get("tool_info"))))
-                    .or_else(|| tool_name_from_value(event.get("tool_info")));
                 // A field that is present but `null` names no tool: `agy`
                 // sends `"tool_name": null` on every plain text step, so
-                // `is_some()` alone would start a paragraph and report a tool
-                // on each delta.
-                let tool_present = tool_name.is_some()
-                    || step.is_some_and(|step| {
-                        value_present(step.get("tool_name")) || value_present(step.get("tool_info"))
-                    })
-                    || value_present(event.get("tool_name"))
+                // only a present non-empty value starts a new reply paragraph.
+                let tool_present = step.is_some_and(|step| {
+                    value_present(step.get("tool_name")) || value_present(step.get("tool_info"))
+                }) || value_present(event.get("tool_name"))
                     || value_present(event.get("tool_info"));
                 if tool_present {
                     // A tool step ends the reply paragraph before it.
@@ -5300,7 +5283,7 @@ mod tests {
         assert!(mid.stream_structured);
         assert!(!mid.stream_unstructured);
 
-        // Finishing the second tool still keeps the turn in Working (never Waiting).
+        // Finishing the second tool adds no reply or time, only structured evidence.
         let between_steps = format!(
             "{concurrent}{{\"type\":\"tool_result\",\"callId\":\"c2\",\"status\":\"ok\",\"result\":\"...\"}}\n{{\"type\":\"status\",\"phase\":\"step_end\",\"turn\":1,\"step\":1}}\n"
         );
@@ -5309,7 +5292,7 @@ mod tests {
         assert!(idle_step.reply_times.is_empty());
         assert!(idle_step.stream_structured);
 
-        // Pure thinking before any tool call also reports Working, not Waiting.
+        // Pure thinking before any tool call adds no reply or time either.
         let thinking_only = concat!(
             "{\"type\":\"session\",\"sessionId\":\"sess-42\"}\n",
             "{\"type\":\"thinking\",\"text\":\"Reviewing architecture\"}\n",

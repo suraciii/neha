@@ -729,19 +729,24 @@ fn merged_turns_stay_within_the_sixteen_kib_budget() {
 fn transcript_reply_count_is_bounded_and_keeps_the_newest_replies() {
     let mut text = String::new();
     for index in 0..100 {
+        let minute = index / 60;
+        let second = index % 60;
         text.push_str(&format!(
-            "{{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-12-30T12:00:00Z\",\"content\":\"reply {index}\"}}\n"
+            "{{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"2026-12-30T12:{minute:02}:{second:02}Z\",\"content\":\"reply {index}\"}}\n"
         ));
     }
     let slice = parse_agy_transcript(&text, None);
     assert_eq!(slice.replies.len(), 64);
+    assert_eq!(slice.replies.first().map(String::as_str), Some("reply 36"));
     assert_eq!(slice.replies.last().map(String::as_str), Some("reply 99"));
     assert_eq!(slice.reply_times.len(), 64);
-    assert!(
-        slice
-            .reply_times
-            .iter()
-            .all(|time| *time == Some(at("2026-12-30T12:00:00Z")))
+    assert_eq!(
+        slice.reply_times.first().copied().flatten(),
+        Some(at("2026-12-30T12:00:36Z"))
+    );
+    assert_eq!(
+        slice.reply_times.last().copied().flatten(),
+        Some(at("2026-12-30T12:01:39Z"))
     );
     assert!(slice.truncated);
 }
@@ -875,4 +880,75 @@ fn merge_passes_through_transcript_failure_without_overriding_stopped_or_stream_
     );
     assert_eq!(kept.status, CodingTurnStatus::Completed);
     assert_eq!(kept.error.as_deref(), Some("stream already failed"));
+}
+
+#[test]
+fn merge_clears_transient_stream_flags() {
+    let stream = CodingConversationTurn {
+        replies: vec!["streamed".to_owned()],
+        status: CodingTurnStatus::Running,
+        stream_structured: true,
+        stream_unstructured: true,
+        ..CodingConversationTurn::default()
+    };
+    let merged = merge_stream_and_transcript(
+        CodingAgentKind::Agy,
+        "agy --resume conv-1 -p \"task\"",
+        "",
+        true,
+        &stream,
+        None,
+    );
+    assert!(!merged.stream_structured);
+    assert!(!merged.stream_unstructured);
+    let decoded: CodingConversationTurn =
+        serde_json::from_str(&serde_json::to_string(&merged).unwrap()).unwrap();
+    assert_eq!(decoded, merged);
+}
+
+#[test]
+fn fit_turn_budget_normalizes_mismatched_reply_times_even_under_budget() {
+    let mut turn = CodingConversationTurn {
+        replies: vec!["one".to_owned(), "two".to_owned()],
+        reply_times: vec![Some(at("2026-12-30T12:00:03Z"))],
+        status: CodingTurnStatus::Completed,
+        ..CodingConversationTurn::default()
+    };
+    fit_turn_budget(&mut turn);
+    assert!(!turn.truncated);
+    assert_eq!(turn.replies.len(), 2);
+    assert!(turn.reply_times.is_empty());
+}
+
+#[test]
+fn fit_turn_budget_drops_oldest_replies_and_times_together() {
+    let large = "x".repeat(9 * 1024);
+    let larger = "z".repeat(9 * 1024);
+    let mut turn = CodingConversationTurn {
+        replies: vec!["oldest".to_owned(), large, larger, "newest".to_owned()],
+        reply_times: vec![
+            Some(at("2026-12-30T12:00:01Z")),
+            Some(at("2026-12-30T12:00:02Z")),
+            Some(at("2026-12-30T12:00:03Z")),
+            Some(at("2026-12-30T12:00:04Z")),
+        ],
+        status: CodingTurnStatus::Completed,
+        ..CodingConversationTurn::default()
+    };
+    fit_turn_budget(&mut turn);
+    assert!(turn.truncated);
+    assert_eq!(turn.replies.len(), turn.reply_times.len());
+    assert_eq!(turn.replies.last().map(String::as_str), Some("newest"));
+    assert_eq!(
+        turn.reply_times.last().copied().flatten(),
+        Some(at("2026-12-30T12:00:04Z"))
+    );
+}
+
+#[test]
+fn undated_transcript_replies_fold_reply_times_to_empty() {
+    let text = "{\"type\":\"PLANNER_RESPONSE\",\"conversation_id\":\"agy-undated\",\"status\":\"DONE\",\"content\":\"Undated reply.\"}\n";
+    let slice = parse_agy_transcript(text, None);
+    assert_eq!(slice.replies, vec!["Undated reply.".to_owned()]);
+    assert!(slice.reply_times.is_empty());
 }

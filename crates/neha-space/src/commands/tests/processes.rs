@@ -3302,9 +3302,9 @@ async fn a_running_conversation_without_launch_rules_is_withheld() {
 }
 
 /// A running row reads its Computer live, scrubs every field, keeps the
-/// transient running word, and persists the fitted snapshot.
+/// live-replies-unavailable fact, and leaves persistence to the exit capture.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_running_conversation_is_scrubbed_and_kept_with_its_live_word() {
+async fn a_running_conversation_is_scrubbed_and_keeps_its_live_replies_unavailable_fact() {
     let fixture = Fixture::open().await;
     let context = fixture.space.context();
     let author = fixture.account(fixture.owner, false);
@@ -4859,9 +4859,9 @@ async fn superseded_empty_failed_retries_are_omitted_from_stitched_history() {
 }
 
 /// A stored or live turn never projects a raw shell expression prompt, and
-/// each turn carries its own label and statically computed redirect fact.
+/// each turn carries its own label and prompt source.
 #[tokio::test(flavor = "multi_thread")]
-async fn read_sanitizes_prompts_and_projects_each_turns_own_label_and_redirect() {
+async fn read_sanitizes_prompts_and_projects_each_turns_own_label_and_prompt_source() {
     let fixture = Fixture::open().await;
     let context = fixture.space.context();
     let author = fixture.account(fixture.owner, false);
@@ -5411,6 +5411,62 @@ async fn backfill_orchestration_recovers_scrubs_windows_and_dedupes() {
         3,
         "a second open must not ask the Computer again"
     );
+}
+
+/// Backfill only adopts reply times that pair with the recovered replies.
+#[tokio::test(flavor = "multi_thread")]
+async fn backfill_discards_mismatched_reply_times() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let env = context.computers_env();
+    let base = 1_700_000_000_000_i64;
+    let row = timed_turn(
+        &fixture,
+        "bf-mismatch",
+        "Mismatched times",
+        base,
+        base + 57_000,
+        snapshot_with(None, &[], CodingTurnStatus::Completed),
+    );
+    insert_row(&fixture, row).await;
+    seal_launch(&fixture, "bf-mismatch", &LaunchSecrets::default()).await;
+    let source = ScriptedSlices::new(
+        true,
+        vec![(
+            "bf-mismatch",
+            CodingTranscriptSlice {
+                agent_session_id: "bf-mismatch".to_owned(),
+                readable: true,
+                prompt: Some("Recovered prompt.".to_owned()),
+                replies: vec!["First reply.".to_owned(), "Second reply.".to_owned()],
+                reply_times: vec![Some("2026-12-30T12:00:05Z".parse::<Timestamp>().unwrap())],
+                entered_session: true,
+                no_turn_recorded: false,
+                status: Some(CodingTurnStatus::Completed),
+                error: None,
+                truncated: false,
+            },
+        )],
+    );
+    let target_row = fixture
+        .space
+        .plane
+        .store
+        .processes()
+        .background_process(fixture.computer, "bf-mismatch".to_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    let outcome = inspect_conversation_with_source(&env, fixture.owner, &target_row, &source)
+        .await
+        .unwrap();
+    let snapshot: BackgroundProcessSnapshot = serde_json::from_value(outcome.result).unwrap();
+    let turn = &snapshot.conversation.expect("the conversation").turns[0];
+    assert_eq!(
+        turn.replies,
+        vec!["First reply.".to_owned(), "Second reply.".to_owned()]
+    );
+    assert!(turn.reply_times.is_empty());
 }
 
 /// Backfill fails closed before the Computer is asked when launch rules cannot

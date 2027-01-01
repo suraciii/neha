@@ -37,9 +37,6 @@ pub(super) struct SessionState {
     pub(super) terminal: Option<vt100::Parser>,
     /// When this session last produced output, for an unwatched idle limit.
     pub(super) last_output_at: Option<tokio::time::Instant>,
-    /// Wall-clock timestamp of the latest output chunk, surfaced as live
-    /// heartbeat recency in the coding conversation reader.
-    pub(super) last_output_wall_at: Option<neha::time::Timestamp>,
     /// When this session's last one-shot watch was spent or fired.
     ///
     /// The unwatched idle limit counts from whichever came last, the output or
@@ -619,7 +616,6 @@ impl Session {
                 Stream::Stderr => state.stderr.push(bytes),
             }
             state.last_output_at = Some(tokio::time::Instant::now());
-            state.last_output_wall_at = Some(neha::time::Timestamp::now());
             if self.watch_armed.load(Ordering::Relaxed) {
                 // Only a new byte can change a watch's marker: without this
                 // flag the supervisor would have to re-render the terminal
