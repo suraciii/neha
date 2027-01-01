@@ -25,6 +25,8 @@ import type {
   Preview,
   Provider,
   RelevantPreview,
+  SummonAttentionItem,
+  TaskRequestAttentionItem,
   User,
 } from "@/shared/api";
 import type { AttentionGroups } from "@/shared/lib/domain";
@@ -51,6 +53,9 @@ export interface RosterDataPort {
   attention: Accessor<AttentionEntry[]>;
   // The authoritative attention_list waiting count, when the Space supplies it.
   waitingRequests?: Accessor<number | undefined>;
+  // Soft summons and blocked/failed Task requests the Space named for the User.
+  attentionSummons?: Accessor<SummonAttentionItem[]>;
+  attentionTaskRequests?: Accessor<TaskRequestAttentionItem[]>;
   computerUpdates: Accessor<ComputerUpdateNotice[] | undefined>;
   attentionGroups: Accessor<AttentionGroups | undefined>;
   workspaceFailed: Accessor<boolean>;

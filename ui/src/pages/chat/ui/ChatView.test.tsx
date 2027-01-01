@@ -2296,7 +2296,7 @@ describe("ChatView", () => {
     await waitFor(() => expect(screen.container.querySelector(".thread-view")).toBeTruthy());
   });
 
-  it("keeps Group mention chips in the main Stream and literal inside a Thread", async () => {
+  it("keeps Group mention chips in the main Stream and renders verified chips inside a Thread", async () => {
     const root: Message = {
       ...message("@Scout and @Ghost", "user", "2026-01-01T09:00:00.000Z", "root"),
       mentions: ["b1", "u-missing"],
@@ -2335,7 +2335,7 @@ describe("ChatView", () => {
       screen.container,
       '.thread-view [data-message="reply"] .chat__text',
     );
-    expect(threadText.querySelector(".group-mention-chip")).toBeNull();
+    expect(threadText.querySelector(".group-mention-chip")?.textContent).toBe("@Scout");
     expect(threadText.textContent).toBe("@Scout in Thread");
   });
 

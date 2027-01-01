@@ -163,7 +163,7 @@ describe("roster background-work status", () => {
       }),
     );
     expect(waiting.container.querySelector(".roster__state--waiting")?.textContent).toBe(
-      "2 waiting for you",
+      "2 pending",
     );
     expect(waiting.container.textContent).not.toContain("Working");
     waiting.unmount();

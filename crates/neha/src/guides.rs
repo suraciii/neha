@@ -294,7 +294,7 @@ mod tests {
             ("computers", 6144usize),
             ("collaboration", 5120),
             ("primary-bot", 8192),
-            ("computer-use", 4864),
+            ("computer-use", 6144),
             ("hosted-browser", 4096),
             ("template", 6144),
             ("skill-authoring", 6144),

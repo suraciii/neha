@@ -294,6 +294,7 @@ export interface MessageRowStream {
     author: { kind: "user" | "bot"; id: string } | null | undefined,
   ) => GroupAvatar | null;
   groupMentionBots: (message: Message) => { name: string; picture?: BotPicture | null }[];
+  groupMentionUsers: (message: Message) => { name: string }[];
   replyLabel: (count: number) => string;
   templateLinkStateFor: (message: Message) => {
     owned: boolean;
@@ -801,6 +802,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     (message.mentions ?? []).flatMap((id) => {
       const bot = props.identity.botOf(id);
       return bot ? [{ name: bot.name, picture: bot.picture }] : [];
+    });
+  const groupMentionUsers = (message: Message) =>
+    (message.mentions ?? []).flatMap((id) => {
+      const user = knownUser(id);
+      return user ? [{ name: user.display_name }] : [];
     });
 
   const [openCredentialId, setOpenCredentialId] = createSignal<string | null>(null);
@@ -2208,6 +2214,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     compactActions,
     groupAvatar,
     groupMentionBots,
+    groupMentionUsers,
     replyLabel,
     templateLinkStateFor,
     templateCardState,

@@ -96,13 +96,14 @@
   }
 
   .group-reading__choice--waiting {
-    border: 1px solid var(--line-strong);
-    background: var(--bg);
+    border: 0;
+    background: var(--warning-soft);
     color: var(--warning);
   }
 
   .group-reading__choice--waiting:hover {
-    background: var(--ink-hover-soft);
+    background: var(--warning-soft);
+    color: var(--warning);
   }
 
   .group-reading__choice--waiting .group-reading__count {
@@ -361,16 +362,11 @@
   }
 
   .group-threads__task {
-    padding-inline: var(--sp-2);
-    border-radius: var(--r-sm);
-    background: var(--accent-wash);
     color: var(--ink-3);
     font-weight: 400;
   }
 
   .group-threads__task--danger {
-    padding-inline: 0;
-    background: transparent;
     color: var(--danger);
   }
 
@@ -414,6 +410,14 @@
     border-radius: 50%;
     background: var(--ink);
     vertical-align: middle;
+  }
+
+  .group-threads__dot--warning {
+    background: var(--warning);
+  }
+
+  .group-threads__dot--danger {
+    background: var(--danger);
   }
 
   .group-threads__empty {
@@ -892,14 +896,18 @@
       forced-color-adjust: none;
     }
 
+    .group-threads__dot--warning,
+    .group-threads__dot--danger {
+      background: Highlight;
+    }
+
     .group-reading__bar::after,
     .group-threads__list > li + li::before {
       background: CanvasText;
       forced-color-adjust: none;
     }
 
-    .group-reading__choice,
-    .group-threads__task {
+    .group-reading__choice {
       border: 1px solid ButtonText;
     }
 

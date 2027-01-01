@@ -207,4 +207,33 @@ describe("createFakeSpace() instance isolation", () => {
     // stubApi must not clobber the instance's active FakeCommands.current pointer.
     expect(first.FakeCommands.current).toBe(active);
   });
+
+  it("counts muted waits in digest_snapshot while attention_list hides them", async () => {
+    const fake = createFakeSpace();
+    const commands = fake.createCommands();
+    fake.space.attentionSummons = [
+      {
+        summon: "s1",
+        message: "m1",
+        conversation: "h1",
+        conversation_kind: "chat",
+        thread: null,
+        bot: "b1",
+        run: "r1",
+        kind: "decision",
+        reason: "Pick a rollout",
+        users: [],
+        tasks: [],
+        waiting_on: "u1",
+        created_at: "2026-01-01T09:00:00.000Z",
+        seq: "1",
+      },
+    ];
+    fake.space.storedNotificationMutes = [{ scope: { kind: "space" }, muted: true }];
+
+    const listed = await commands.command("attention_list");
+    expect(listed.waiting_requests).toBeUndefined();
+    const digest = await commands.command("digest_snapshot", {});
+    expect(digest.waiting).toBe(1);
+  });
 });

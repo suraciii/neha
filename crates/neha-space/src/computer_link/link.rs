@@ -348,6 +348,10 @@ impl ComputerLink {
         }
         if state.screen.permission_granted("accessibility") {
             Ok(())
+        } else if state.screen.os == Some(PlatformOs::Windows)
+            || (state.screen.os.is_none() && self.path_style == neha::folder::PathStyle::Windows)
+        {
+            Err("desktop_locked")
         } else {
             Err("permission_required")
         }

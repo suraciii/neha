@@ -181,6 +181,7 @@ async fn a_local_background_limit_change_reaches_the_daemon_without_recording_ev
             capabilities: vec![neha::computer::MAX_BACKGROUND_PROCESSES_CAPABILITY.to_owned()],
             max_background_processes: Some(20),
             max_background_processes_pinned: Some(false),
+            desktop_auto_install: None,
             ..Default::default()
         },
     );

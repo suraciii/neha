@@ -1192,6 +1192,11 @@ pub enum DeviceFrame {
         /// Absent in a greeting written by an older daemon.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_background_processes_pinned: Option<bool>,
+        /// Whether this Desktop installs updates automatically when idle.
+        ///
+        /// Absent for a CLI Local Computer or an older Desktop that does not report it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        desktop_auto_install: Option<bool>,
     },
     /// Replaces this channel's permission observations after a query.
     Permissions {
@@ -1931,24 +1936,41 @@ mod tests {
             capabilities: vec![neha::computer::MAX_BACKGROUND_PROCESSES_CAPABILITY.to_owned()],
             max_background_processes: Some(25),
             max_background_processes_pinned: Some(false),
+            desktop_auto_install: Some(true),
         };
         let wire = serde_json::to_value(&greeting).unwrap();
         assert_eq!(wire["max_background_processes"], 25);
         assert_eq!(wire["max_background_processes_pinned"], false);
+        assert_eq!(wire["desktop_auto_install"], true);
         assert_eq!(
             serde_json::from_value::<DeviceFrame>(wire).unwrap(),
             greeting
         );
+        for value in [true, false] {
+            let mut other = greeting.clone();
+            if let DeviceFrame::Hello {
+                desktop_auto_install,
+                ..
+            } = &mut other
+            {
+                *desktop_auto_install = Some(value);
+            }
+            let wire = serde_json::to_value(&other).unwrap();
+            assert_eq!(wire["desktop_auto_install"], value);
+            assert_eq!(serde_json::from_value::<DeviceFrame>(wire).unwrap(), other);
+        }
 
         let mut absent = greeting.clone();
         if let DeviceFrame::Hello {
             max_background_processes,
             max_background_processes_pinned,
+            desktop_auto_install,
             ..
         } = &mut absent
         {
             *max_background_processes = None;
             *max_background_processes_pinned = None;
+            *desktop_auto_install = None;
         }
         let wire = serde_json::to_value(&absent).unwrap();
         assert!(wire.get("max_background_processes").is_none(), "{wire}");
@@ -1956,8 +1978,9 @@ mod tests {
             wire.get("max_background_processes_pinned").is_none(),
             "{wire}"
         );
+        assert!(wire.get("desktop_auto_install").is_none(), "{wire}");
 
-        // A greeting from an older daemon omits both fields and still decodes.
+        // A greeting from an older daemon omits these fields and still decodes.
         let old: DeviceFrame = serde_json::from_value(json!({
             "type": "hello",
             "version": 30,
@@ -1970,6 +1993,7 @@ mod tests {
         let DeviceFrame::Hello {
             max_background_processes,
             max_background_processes_pinned,
+            desktop_auto_install,
             ..
         } = old
         else {
@@ -1977,6 +2001,7 @@ mod tests {
         };
         assert_eq!(max_background_processes, None);
         assert_eq!(max_background_processes_pinned, None);
+        assert_eq!(desktop_auto_install, None);
     }
 
     #[test]
@@ -3264,6 +3289,7 @@ mod tests {
                     capabilities: Vec::new(),
                     max_background_processes: None,
                     max_background_processes_pinned: None,
+                    desktop_auto_install: None,
                 },
                 json!({
                     "type": "hello",
@@ -3748,6 +3774,7 @@ mod tests {
             capabilities: Vec::new(),
             max_background_processes: None,
             max_background_processes_pinned: None,
+            desktop_auto_install: None,
         };
         let json = serde_json::to_value(&hello).unwrap();
         assert_eq!(json["supports_text_input"], true);
@@ -4436,6 +4463,7 @@ mod working_dir_fallback_tests {
             capabilities: Vec::new(),
             max_background_processes: None,
             max_background_processes_pinned: None,
+            desktop_auto_install: None,
         };
         let text = serde_json::to_string(&hello).unwrap();
         assert!(text.contains("\"mcp_servers\""), "{text}");
@@ -4494,6 +4522,7 @@ mod working_dir_fallback_tests {
             capabilities: Vec::new(),
             max_background_processes: None,
             max_background_processes_pinned: None,
+            desktop_auto_install: None,
         };
         let json = serde_json::to_value(&hello).unwrap();
         assert_eq!(

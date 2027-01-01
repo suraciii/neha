@@ -6,6 +6,10 @@ use super::*;
 /// How one Board Task ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TerminalOutcome {
+    // Retained for the text and summary helpers and tests; enqueue_terminal
+    // no longer produces a completed notice because Board/Group Task
+    // completion is T3a silent on external channels.
+    #[cfg_attr(not(test), allow(dead_code))]
     Completed,
     Failed,
 }
@@ -45,11 +49,8 @@ pub(super) async fn enqueue_terminal(
     let Ok(data) = serde_json::from_value::<TaskStateChanged>(event.data.clone()) else {
         return;
     };
-    let outcome = match data.state {
-        TaskState::Completed => TerminalOutcome::Completed,
-        TaskState::Failed => TerminalOutcome::Failed,
-        // A canceled Task is the User's own action and never pushes.
-        _ => return,
+    let Some(outcome) = terminal_outcome(data.state) else {
+        return;
     };
     let Some(task) = server
         .store
@@ -182,6 +183,16 @@ pub(super) async fn enqueue_terminal(
     };
     for connection_id in eligible {
         batch.push(connection_id, event.seq.as_i64(), entry.clone(), now);
+    }
+}
+
+/// Maps one Board Task terminal transition to the external-channel notice it
+/// may send. Completed and canceled Tasks stay silent (T3a); a failed Task is
+/// T1 and still reaches the phone.
+pub(super) fn terminal_outcome(state: TaskState) -> Option<TerminalOutcome> {
+    match state {
+        TaskState::Failed => Some(TerminalOutcome::Failed),
+        _ => None,
     }
 }
 

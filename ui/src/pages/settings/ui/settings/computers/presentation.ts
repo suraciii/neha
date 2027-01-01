@@ -24,6 +24,7 @@ import {
   computerUpdateStatusLabel,
   hostedWorkerState,
   hostedWorkerStateLabel,
+  isWindowsComputer,
   sshStatusText,
 } from "@/shared/lib/computers";
 import type { IconName } from "@/shared/ui/Icon";
@@ -287,9 +288,19 @@ export function rowActionLabel(action: string, name: string): string {
 // answered, whether any permission was refused, and who the Bot's shell runs
 // as. The full list and the fence it implies sit behind the row.
 export function deviceSummary(computer: Computer): string {
+  const permissions = computer.permissions ?? [];
+  if (isWindowsComputer(computer)) {
+    const session =
+      permissions.find(
+        (permission) =>
+          permission.kind === "desktop_session" || permission.kind === "accessibility",
+      ) ?? permissions[0];
+    if (session) {
+      return `${permissionKind(session.kind, true)} · ${permissionState(session.state, true)}`;
+    }
+  }
   if (computer.sandboxed === false) return t("settings.computers.device.machine");
   if (computer.sandboxed == null) return t("settings.computers.access.unknown");
-  const permissions = computer.permissions ?? [];
   if (permissions.length === 0) return t("settings.computers.device.none");
   if (permissions.length === 1) {
     const permission = permissions[0];

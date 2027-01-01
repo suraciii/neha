@@ -80,6 +80,7 @@ const CHANNELS = Object.freeze({
   updaterCheck: "updater:check",
   updaterDownload: "updater:download",
   updaterSetReceiveBeta: "updater:receive-beta",
+  updaterSetAutoInstall: "updater:set-auto-install",
   updaterInstall: "updater:install",
   updaterDismiss: "updater:dismiss",
   updaterReleaseNotes: "updater:release-notes",
@@ -152,6 +153,7 @@ const CHANNELS = Object.freeze({
  *   check: () => Promise<unknown>,
  *   download: () => Promise<unknown>,
  *   setReceiveBeta: (enabled: unknown) => Promise<unknown>,
+ *   setAutoInstall: (enabled: unknown) => Promise<unknown>,
  *   install: (confirmed?: boolean) => Promise<unknown>,
  *   dismiss: () => Promise<unknown>,
  *   openReleaseNotes: () => Promise<unknown>,
@@ -402,6 +404,8 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
     download: () => ipcRenderer.invoke(CHANNELS.updaterDownload),
     setReceiveBeta: (enabled) =>
       ipcRenderer.invoke(CHANNELS.updaterSetReceiveBeta, enabled === true),
+    setAutoInstall: (enabled) =>
+      ipcRenderer.invoke(CHANNELS.updaterSetAutoInstall, enabled === true),
     install: (confirmed = false) =>
       ipcRenderer.invoke(CHANNELS.updaterInstall, { confirmed: confirmed === true }),
     dismiss: () => ipcRenderer.invoke(CHANNELS.updaterDismiss),

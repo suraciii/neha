@@ -107,6 +107,7 @@ pub(crate) fn viewed_computer_for(
         // The update policy and the live progress are the owner's alone too.
         view.update_policy = None;
         view.update_progress = None;
+        view.desktop_auto_install = None;
         view.update_status = view.update_status.filter(|status| {
             matches!(
                 status,
@@ -147,6 +148,7 @@ pub(crate) fn viewed_computer(
     computer.missing_capabilities = None;
     computer.max_background_processes = None;
     computer.max_background_processes_pinned = None;
+    computer.desktop_auto_install = None;
     computer.update_progress = None;
     // A non-Local Computer never has an update policy, whatever a damaged
     // row says. Application grants and foreground consent are Local-only too.
@@ -186,6 +188,7 @@ pub(crate) fn viewed_computer(
             .and_then(|limit| u32::try_from(limit).ok());
         computer.max_background_processes_pinned =
             links.max_background_processes_pinned(computer.id);
+        computer.desktop_auto_install = links.desktop_auto_install(computer.id);
     } else if computer.kind == "hosted" {
         if links.hosted_workers() {
             computer.max_background_processes = links

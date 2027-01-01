@@ -2138,6 +2138,53 @@ describe("Summon attention refreshes", () => {
     expect(world.host.desktop.notify).toHaveBeenCalledTimes(2);
   });
 
+  it("ignores another member's dismissal and only handles the current account's own", () => {
+    const world = summonHost();
+    world.host.chat.attentionSummons = [summonItem("h1")];
+
+    handleRecordEvent(world.host, {
+      seq: "2",
+      kind: "neha.summon.dismissed",
+      version: 1,
+      at: "2026-01-02T10:00:01.000Z",
+      author: { kind: "user", id: "u2" },
+      acting: "u2",
+      data: { summon: "s1", user: "u2", chat: "h1" },
+    } as unknown as RecordEvent);
+    expect(world.host.chat.handledSummons["m-s1"]).toBeUndefined();
+    expect(world.queueAttentionRefresh).not.toHaveBeenCalled();
+
+    handleRecordEvent(world.host, {
+      seq: "3",
+      kind: "neha.summon.dismissed",
+      version: 1,
+      at: "2026-01-02T10:00:02.000Z",
+      author: { kind: "user", id: "u1" },
+      acting: "u1",
+      data: { summon: "s1", user: "u1", chat: "h1" },
+    } as unknown as RecordEvent);
+    expect(world.host.chat.handledSummons["m-s1"]).toBe(true);
+    expect(world.queueAttentionRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a dismissal with no user before the account is known", () => {
+    const world = summonHost();
+    world.host.chat.attentionSummons = [summonItem("h1")];
+    world.host.accountId = () => null;
+
+    handleRecordEvent(world.host, {
+      seq: "2",
+      kind: "neha.summon.dismissed",
+      version: 1,
+      at: "2026-01-02T10:00:01.000Z",
+      author: { kind: "user", id: "u1" },
+      acting: "u1",
+      data: { summon: "s1", chat: "h1" },
+    } as unknown as RecordEvent);
+    expect(world.host.chat.handledSummons["m-s1"]).toBeUndefined();
+    expect(world.queueAttentionRefresh).not.toHaveBeenCalled();
+  });
+
   it("queues an attention refresh for a Message in a Conversation with an active summon", () => {
     const world = summonHost();
     world.host.chat.attentionSummons = [summonItem("h1")];

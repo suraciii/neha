@@ -753,6 +753,7 @@ mod automation {
                     update_progress: None,
                     max_background_processes: None,
                     max_background_processes_pinned: None,
+                    desktop_auto_install: None,
                 },
             );
             let (events, _) = tokio::sync::broadcast::channel(64);
@@ -2291,6 +2292,7 @@ mod process_events {
             update_progress: None,
             max_background_processes: None,
             max_background_processes_pinned: None,
+            desktop_auto_install: None,
         }
     }
 

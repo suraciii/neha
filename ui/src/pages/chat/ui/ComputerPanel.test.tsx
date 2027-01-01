@@ -492,7 +492,7 @@ describe("ComputerPanel screen capability", () => {
 
     flush(() => setLocale("zh-CN"));
     expect(permissionRows(screen.container)).toEqual([
-      ["系统访问", "已授权"],
+      ["辅助功能", "已授权"],
       ["屏幕录制", "已拒绝"],
       ["AT-SPI", "未知"],
       ["桌面录制", "未知"],
@@ -507,7 +507,7 @@ describe("ComputerPanel screen capability", () => {
       {
         kind: "local",
         online: true,
-        path_style: "windows",
+        path_style: "posix",
         permissions: [
           { kind: "accessibility", state: "denied" },
           { kind: "screen_recording", state: "denied" },
@@ -520,9 +520,7 @@ describe("ComputerPanel screen capability", () => {
     );
     const rows = [...screen.container.querySelectorAll(".computer__permissions .computer__fact")];
     expect(rows).toHaveLength(3);
-    expect(screen.container.textContent).toContain(
-      "If permissions stay denied, sign in and keep the desktop active",
-    );
+    expect(screen.container.textContent).not.toContain("The desktop is locked or inactive");
     expect(rows[0]?.querySelectorAll("button")).toHaveLength(2);
     expect(rows[1]?.querySelectorAll("button")).toHaveLength(2);
     expect(rows[2]?.querySelectorAll("button")).toHaveLength(0);
@@ -578,7 +576,7 @@ describe("ComputerPanel screen capability", () => {
       bot,
       { commands: { command } as unknown as Commands },
     );
-    expect(mac.container.textContent).not.toContain("If permissions stay denied");
+    expect(mac.container.textContent).not.toContain("The desktop is locked or inactive");
     platform.mockRestore();
 
     // Another account, an offline Computer, or an SSH/Hosted kind gets no guide.
@@ -601,6 +599,30 @@ describe("ComputerPanel screen capability", () => {
     ]) {
       expect(denied.container.querySelector(".computer__permission-action")).toBeNull();
     }
+  });
+
+  it("shows a locked Windows desktop session without permission buttons", () => {
+    const screen = view({
+      kind: "local",
+      online: true,
+      path_style: "windows",
+      permissions: [{ kind: "accessibility", state: "denied" }],
+    });
+    expect(permissionRows(screen.container)).toEqual([["Desktop session", "Locked"]]);
+    expect(screen.queryByRole("button", { name: "Request permission" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open settings" })).toBeNull();
+    expect(screen.container.textContent).toContain(
+      "The desktop is locked or inactive; commands and files still work.",
+    );
+
+    const unlocked = view({
+      kind: "local",
+      online: true,
+      path_style: "windows",
+      permissions: [{ kind: "desktop_session", state: "unlocked" }],
+    });
+    expect(permissionRows(unlocked.container)).toEqual([["Desktop session", "Active"]]);
+    expect(unlocked.container.textContent).not.toContain("The desktop is locked or inactive");
   });
 });
 

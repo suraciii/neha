@@ -659,6 +659,17 @@ fn screen_declaration(
     }
 }
 
+/// Whether a live connection should ask the daemon to re-probe its desktop
+/// permissions on each heartbeat.
+///
+/// A Windows daemon can start with a locked desktop and report an empty
+/// permission list while its app driver is present; the driver flag keeps
+/// that connection polling so unlocking restores readiness without a
+/// reconnect.
+fn permission_refresh_due(screen: &computer_link::ScreenDeclaration) -> bool {
+    !screen.permissions.is_empty() || screen.has_app_driver
+}
+
 /// Whether a greeting's machine has an application-control driver.
 ///
 /// A current daemon names its driver explicitly: `Some(None)` means neither
@@ -756,6 +767,7 @@ struct Greeting {
     capabilities: Vec<String>,
     max_background_processes: Option<usize>,
     max_background_processes_pinned: Option<bool>,
+    desktop_auto_install: Option<bool>,
 }
 
 /// Verifies under the revocation gate that a token still authorizes one
@@ -980,6 +992,7 @@ async fn handle_computer_socket(
                             capabilities,
                             max_background_processes,
                             max_background_processes_pinned,
+                            desktop_auto_install,
                         }) => Some(Greeting {
                             version,
                             min_version,
@@ -1018,6 +1031,7 @@ async fn handle_computer_socket(
                             capabilities,
                             max_background_processes,
                             max_background_processes_pinned,
+                            desktop_auto_install,
                         }),
                         _ => None,
                     }
@@ -1053,6 +1067,7 @@ async fn handle_computer_socket(
         capabilities,
         max_background_processes,
         max_background_processes_pinned,
+        desktop_auto_install,
     } = hello;
     // A Hosted Computer must still declare its container fence: it is what
     // keeps an untrusted repository away from the machine. A Local Computer
@@ -1103,6 +1118,7 @@ async fn handle_computer_socket(
                 .contains(limit)
         }),
         max_background_processes_pinned,
+        desktop_auto_install: local.then_some(desktop_auto_install).flatten(),
     };
     let mut route = handshake_route_for(client_min, version, MIN_CHANNEL_VERSION, hosted);
     if !local && matches!(route, HandshakeRoute::UpdateOnly { .. }) {
@@ -1231,7 +1247,7 @@ async fn handle_computer_socket(
             .await
             .expect("the fresh channel queue accepts its restatement");
     }
-    let refresh_permissions = !screen.permissions.is_empty();
+    let refresh_permissions = permission_refresh_due(&screen);
     // A greeting's workspace is a path the machine reports. Strip Windows'
     // verbatim prefix and refuse anything that cannot be a recorded workspace
     // before the Space shows or pins it.
@@ -2392,6 +2408,7 @@ mod tests {
                     capabilities: Vec::new(),
                     max_background_processes: None,
                     max_background_processes_pinned: None,
+                    desktop_auto_install: None,
                 },
                 frames.clone(),
             ) else {
@@ -2650,8 +2667,8 @@ mod wire_tests {
     use super::{
         CLOSE_POLICY, COMPUTER_VERSION_CLOSE_REASON, HandshakeRoute, MAINTENANCE_BUSY_CLOSE_REASON,
         SPACE_OUTDATED_CLOSE_REASON, greeting_has_app_driver, handshake_route, handshake_route_for,
-        hello_rejected_frame, screen_declaration, serialize_host_frame, version_close_frame,
-        welcome_frame,
+        hello_rejected_frame, permission_refresh_due, screen_declaration, serialize_host_frame,
+        version_close_frame, welcome_frame,
     };
     use neha::computer::AppControlDriver;
     use neha_computer::channel::{
@@ -2945,5 +2962,56 @@ mod wire_tests {
         let current_no_driver = declaration(true, Some(AppControlDriver::None));
         assert!(!current_no_driver.has_app_driver);
         assert!(!current_no_driver.apps);
+    }
+
+    #[test]
+    fn a_driven_windows_greeting_with_empty_permissions_keeps_polling() {
+        let windows_locked = screen_declaration(
+            Some(false),
+            true,
+            true,
+            false,
+            true,
+            false,
+            false,
+            false,
+            Some(neha_computer::channel::PlatformOs::Windows),
+            Vec::new(),
+        );
+        assert!(
+            permission_refresh_due(&windows_locked),
+            "a Windows connection with a driver but no observed permission must re-probe"
+        );
+
+        let no_driver = screen_declaration(
+            Some(true),
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            Some(neha_computer::channel::PlatformOs::Macos),
+            Vec::new(),
+        );
+        assert!(!permission_refresh_due(&no_driver));
+
+        let observed_without_driver = screen_declaration(
+            Some(true),
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            vec![neha_computer::channel::PlatformPermission {
+                kind: "accessibility".to_owned(),
+                state: "denied".to_owned(),
+            }],
+        );
+        assert!(permission_refresh_due(&observed_without_driver));
     }
 }
