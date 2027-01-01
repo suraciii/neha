@@ -12,7 +12,7 @@ A Bot is an intimate teammate. You talk to it in plain language, and it carries 
 
 A Bot has its own Computer—Hosted or Local—and can use granted Local Computers you control. It signs into your tools, uses the browser and installed software, and drives coding agents on those machines—such as `dsh`, `pi`, Claude Code, Codex, Antigravity, or OpenCode. Rather than touching source code directly, the Bot reads, investigates, and edits software through them.
 
-A Bot remembers how you work. What it learns in one conversation carries forward to the next.
+A Bot remembers how you work. What it learns in one conversation carries forward to the next. A Bot's conversation in a Chat or Thread is continuous: a Run ends, the conversation stays, and the next message continues the work; stopping a Run pauses the work, not the conversation.
 
 A Bot is always on. It keeps working while you are away and returns when the result is verified or when it needs information, judgment, or authorization.
 
