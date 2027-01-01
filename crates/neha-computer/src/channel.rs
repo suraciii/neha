@@ -26,12 +26,13 @@ pub use neha::computer::{
     CODING_CONVERSATION_CAPABILITY, CODING_CONVERSATION_CHANNEL_VERSION,
     CODING_TRANSCRIPT_CAPABILITY, COMPUTER_MCP_CAPABILITY, ChannelCapabilities,
     ComputerMcpServerConfig, DOCUMENT_ENGINE_CAPABILITY, FILE_EDIT_WINDOW_CAPABILITY,
-    MAINTENANCE_PROTOCOL_MIN_VERSION, MIN_CHANNEL_VERSION, MIN_SPACE_CHANNEL_VERSION,
-    McpContentBlock, McpServerInfo, McpServerState, McpToolInfo, McpToolResult, ProcessReadView,
-    ProcessSignal, REMOTE_UPDATE_CAPABILITY, ReadIsolationReport, SyncedProcessSession,
-    UpdateStage, WORKER_HAS_BROWSER_CAPABILITY, WORKER_HAS_LIBREOFFICE_CAPABILITY,
-    WORKER_HAS_OFFICE_PYTHON_CAPABILITY, WORKER_HAS_SCREEN_CAPABILITY,
-    WORKSPACE_MANAGEMENT_CAPABILITY, WatchReason, WirePicture,
+    MAINTENANCE_PROTOCOL_MIN_VERSION, MAX_BACKGROUND_PROCESSES_CAPABILITY,
+    MAX_MAX_BACKGROUND_PROCESSES, MIN_CHANNEL_VERSION, MIN_MAX_BACKGROUND_PROCESSES,
+    MIN_SPACE_CHANNEL_VERSION, McpContentBlock, McpServerInfo, McpServerState, McpToolInfo,
+    McpToolResult, ProcessReadView, ProcessSignal, REMOTE_UPDATE_CAPABILITY, ReadIsolationReport,
+    SyncedProcessSession, UpdateStage, WORKER_HAS_BROWSER_CAPABILITY,
+    WORKER_HAS_LIBREOFFICE_CAPABILITY, WORKER_HAS_OFFICE_PYTHON_CAPABILITY,
+    WORKER_HAS_SCREEN_CAPABILITY, WORKSPACE_MANAGEMENT_CAPABILITY, WatchReason, WirePicture,
 };
 
 const _: () = assert!(
@@ -694,6 +695,19 @@ pub enum HostFrame {
         /// The normalized absolute directory the owner chose.
         workspace: String,
     },
+    /// Asks this Local Computer to change its background-process limit.
+    ///
+    /// The Computer validates the range, refuses a Hosted Worker or a limit
+    /// pinned by its launch option, persists the new value in the machine's
+    /// pairing table, applies it live without stopping running processes, and
+    /// answers with [`DeviceFrame::MaxBackgroundProcessesUpdated`] naming this
+    /// request.
+    SetMaxBackgroundProcesses {
+        /// The id the Space assigned this request.
+        id: u64,
+        /// The new maximum number of running background processes.
+        limit: usize,
+    },
     /// Injects one input event a viewer sent while holding control.
     ///
     /// Only a controlled session's events reach this frame; the Space drops
@@ -839,6 +853,7 @@ impl HostFrame {
             | Self::CodingTranscriptSlice { id, .. }
             | Self::SetScreenGeometry { id, .. }
             | Self::SetWorkspace { id, .. }
+            | Self::SetMaxBackgroundProcesses { id, .. }
             | Self::PermissionRequest { id, .. }
             | Self::McpList { id, .. }
             | Self::McpCall { id, .. }
@@ -1157,6 +1172,18 @@ pub enum DeviceFrame {
         /// capabilities from the negotiated channel version alone.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         capabilities: Vec<String>,
+        /// The most background processes this Computer may run at once.
+        ///
+        /// Absent in a greeting written by an older daemon; readers then show
+        /// no limit instead of guessing a default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_background_processes: Option<usize>,
+        /// Whether that limit is pinned by the daemon's launch option or
+        /// `NEHA_MAX_BACKGROUND_PROCESSES` instead of editable in Settings.
+        ///
+        /// Absent in a greeting written by an older daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_background_processes_pinned: Option<bool>,
     },
     /// Replaces this channel's permission observations after a query.
     Permissions {
@@ -1323,6 +1350,21 @@ pub enum DeviceFrame {
         workspace: Option<String>,
         /// Why the Computer could not change its working directory; absent on
         /// success.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Answers [`HostFrame::SetMaxBackgroundProcesses`].
+    ///
+    /// The Computer sends it only after persisting and applying the new limit,
+    /// so the Space can treat its absence as the change not having landed.
+    /// `error` carries a value-free sentence a User can act on when refused.
+    MaxBackgroundProcessesUpdated {
+        /// The id of the request this answers.
+        id: u64,
+        /// The limit the Computer now applies; absent on failure.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+        /// Why the Computer could not change its limit; absent on success.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -1792,6 +1834,132 @@ mod tests {
             serde_json::from_value::<DeviceFrame>(wire).unwrap(),
             refused
         );
+    }
+
+    #[test]
+    fn background_limit_frames_round_trip_and_old_greetings_omit_the_limit() {
+        let request = HostFrame::SetMaxBackgroundProcesses { id: 51, limit: 25 };
+        assert_eq!(request.request_id(), Some(51));
+        let wire = serde_json::to_value(&request).unwrap();
+        assert_eq!(
+            wire,
+            json!({ "type": "set_max_background_processes", "id": 51, "limit": 25 })
+        );
+        assert_eq!(serde_json::from_value::<HostFrame>(wire).unwrap(), request);
+
+        let updated = DeviceFrame::MaxBackgroundProcessesUpdated {
+            id: 51,
+            limit: Some(25),
+            error: None,
+        };
+        let wire = serde_json::to_value(&updated).unwrap();
+        assert_eq!(
+            wire,
+            json!({ "type": "max_background_processes_updated", "id": 51, "limit": 25 })
+        );
+        assert_eq!(
+            serde_json::from_value::<DeviceFrame>(wire).unwrap(),
+            updated
+        );
+
+        let refused = DeviceFrame::MaxBackgroundProcessesUpdated {
+            id: 51,
+            limit: None,
+            error: Some("this Computer's background process limit is pinned".to_owned()),
+        };
+        let wire = serde_json::to_value(&refused).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "type": "max_background_processes_updated",
+                "id": 51,
+                "error": "this Computer's background process limit is pinned",
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<DeviceFrame>(wire).unwrap(),
+            refused
+        );
+
+        let greeting = DeviceFrame::Hello {
+            version: CHANNEL_VERSION,
+            min_version: None,
+            computer: "computer-1".to_owned(),
+            workspace: "/home/me/.neha/workspace".to_owned(),
+            sandbox: false,
+            supports_grants: Some(true),
+            supports_full_access: Some(true),
+            supports_cwd: Some(true),
+            path_style: None,
+            supports_screen: Some(true),
+            supports_local_viewing: false,
+            supports_local_control: false,
+            supports_app_control: false,
+            supports_text_input: false,
+            supports_horizontal_wheel: true,
+            supports_app_scroll_target: true,
+            os: Some(PlatformOs::Linux),
+            permissions: vec![],
+            read_isolation: None,
+            origin: None,
+            connection: None,
+            app_control_driver: Some(AppControlDriver::None),
+            mcp_servers: vec![],
+            mcp_error: None,
+            office_python: None,
+            app_version: None,
+            build_id: None,
+            target_triple: None,
+            update_capability: None,
+            capabilities: vec![neha::computer::MAX_BACKGROUND_PROCESSES_CAPABILITY.to_owned()],
+            max_background_processes: Some(25),
+            max_background_processes_pinned: Some(false),
+        };
+        let wire = serde_json::to_value(&greeting).unwrap();
+        assert_eq!(wire["max_background_processes"], 25);
+        assert_eq!(wire["max_background_processes_pinned"], false);
+        assert_eq!(
+            serde_json::from_value::<DeviceFrame>(wire).unwrap(),
+            greeting
+        );
+
+        let mut absent = greeting.clone();
+        if let DeviceFrame::Hello {
+            max_background_processes,
+            max_background_processes_pinned,
+            ..
+        } = &mut absent
+        {
+            *max_background_processes = None;
+            *max_background_processes_pinned = None;
+        }
+        let wire = serde_json::to_value(&absent).unwrap();
+        assert!(wire.get("max_background_processes").is_none(), "{wire}");
+        assert!(
+            wire.get("max_background_processes_pinned").is_none(),
+            "{wire}"
+        );
+
+        // A greeting from an older daemon omits both fields and still decodes.
+        let old: DeviceFrame = serde_json::from_value(json!({
+            "type": "hello",
+            "version": 30,
+            "computer": "computer-1",
+            "workspace": "/home/me/.neha/workspace",
+            "sandbox": false,
+            "permissions": [],
+        }))
+        .unwrap();
+        let DeviceFrame::Hello {
+            max_background_processes,
+            max_background_processes_pinned,
+            ..
+        } = old
+        else {
+            panic!("an old greeting decodes as a Hello");
+        };
+        assert_eq!(max_background_processes, None);
+        assert_eq!(max_background_processes_pinned, None);
     }
 
     #[test]
@@ -3075,6 +3243,8 @@ mod tests {
                     target_triple: None,
                     update_capability: None,
                     capabilities: Vec::new(),
+                    max_background_processes: None,
+                    max_background_processes_pinned: None,
                 },
                 json!({
                     "type": "hello",
@@ -3557,6 +3727,8 @@ mod tests {
             target_triple: None,
             update_capability: None,
             capabilities: Vec::new(),
+            max_background_processes: None,
+            max_background_processes_pinned: None,
         };
         let json = serde_json::to_value(&hello).unwrap();
         assert_eq!(json["supports_text_input"], true);
@@ -4243,6 +4415,8 @@ mod working_dir_fallback_tests {
             target_triple: None,
             update_capability: None,
             capabilities: Vec::new(),
+            max_background_processes: None,
+            max_background_processes_pinned: None,
         };
         let text = serde_json::to_string(&hello).unwrap();
         assert!(text.contains("\"mcp_servers\""), "{text}");
@@ -4299,6 +4473,8 @@ mod working_dir_fallback_tests {
             target_triple: None,
             update_capability: None,
             capabilities: Vec::new(),
+            max_background_processes: None,
+            max_background_processes_pinned: None,
         };
         let json = serde_json::to_value(&hello).unwrap();
         assert_eq!(

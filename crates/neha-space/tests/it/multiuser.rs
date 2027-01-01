@@ -586,6 +586,8 @@ async fn group_fixture_with_presence(
                 target_triple: None,
                 update_capability: None,
                 capabilities: Vec::new(),
+                max_background_processes: None,
+                max_background_processes_pinned: None,
             })
             .unwrap()
             .into(),

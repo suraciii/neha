@@ -23,6 +23,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt as _, StreamExt as _};
+use neha::computer::{
+    MAX_BACKGROUND_PROCESSES_CAPABILITY, MAX_MAX_BACKGROUND_PROCESSES, MIN_MAX_BACKGROUND_PROCESSES,
+};
 use neha::folder::{PathStyle, normalize_recorded_workspace_for, normalize_workspace_for};
 use neha::record::ScreenGeometry;
 use neha_computer::channel::{PlatformOs, PlatformPermission};
@@ -367,6 +370,10 @@ fn capabilities_for_version(version: u32) -> Vec<String> {
 fn hello_capabilities(version: u32, worker: bool, worker_tools: &[&'static str]) -> Vec<String> {
     let mut capabilities = capabilities_for_version(version);
     if worker {
+        // A Hosted Worker's limit is pinned by its container environment and
+        // cannot be changed through the channel, so it does not advertise the
+        // editable capability even though its greeting reports the limit.
+        capabilities.retain(|name| name != MAX_BACKGROUND_PROCESSES_CAPABILITY);
         capabilities.extend(worker_tools.iter().map(|tool| (*tool).to_owned()));
     }
     capabilities
@@ -1116,6 +1123,8 @@ pub(super) async fn connect_and_serve(
         // instruction from the Space.
         update_capability: update_capability.clone(),
         capabilities: hello_capabilities(version, worker, &worker_tools),
+        max_background_processes: Some(processes.max_background_per_computer()),
+        max_background_processes_pinned: Some(config.max_background_processes_pinned),
     };
     let hello_frame = build_hello(CHANNEL_VERSION);
     let hello = send(&mut socket, &hello_frame, timings.write_timeout);
@@ -1744,6 +1753,8 @@ enum ControlRequest {
     },
     /// A Local Computer's working-directory change.
     SetWorkspace { id: u64, workspace: String },
+    /// A Local Computer's background-process limit change.
+    SetMaxBackgroundProcesses { id: u64, limit: usize },
 }
 
 /// Serves one open channel: reads frames, runs them one at a time, and kills
@@ -2282,6 +2293,36 @@ fn spawn_control_worker(
                     if !queue_answer(&answers, &outbound_bytes, answer).await {
                         break Err(anyhow::anyhow!(
                             "the working directory answer could not be queued"
+                        ));
+                    }
+                }
+                ControlRequest::SetMaxBackgroundProcesses { id, limit } => {
+                    let worker = shared.worker;
+                    let pinned = shared.config.max_background_processes_pinned;
+                    let processes = Arc::clone(&shared.processes);
+                    let store = shared.workspace_store.clone();
+                    let answer = match tokio::task::spawn_blocking(move || {
+                        set_max_background_processes_answer(
+                            id,
+                            limit,
+                            worker,
+                            pinned,
+                            &processes,
+                            store.as_ref(),
+                        )
+                    })
+                    .await
+                    {
+                        Ok(answer) => answer,
+                        Err(_) => {
+                            break Err(anyhow::anyhow!(
+                                "the background process limit change task failed"
+                            ));
+                        }
+                    };
+                    if !queue_answer(&answers, &outbound_bytes, answer).await {
+                        break Err(anyhow::anyhow!(
+                            "the background process limit answer could not be queued"
                         ));
                     }
                 }
@@ -2929,6 +2970,15 @@ fn spawn_reader(
                             // directory only after this acknowledgement.
                             if control_tx
                                 .send(ControlRequest::SetWorkspace { id, workspace })
+                                .await
+                                .is_err()
+                            {
+                                break Err(ChannelStopped.into());
+                            }
+                        }
+                        Ok(HostFrame::SetMaxBackgroundProcesses { id, limit }) => {
+                            if control_tx
+                                .send(ControlRequest::SetMaxBackgroundProcesses { id, limit })
                                 .await
                                 .is_err()
                             {
@@ -3796,6 +3846,52 @@ fn refuse_protected_workspace(
     Ok(())
 }
 
+/// Answers one background-process limit change request.
+///
+/// The new value is validated, persisted, and applied in that order: a failed
+/// save leaves the running limit untouched, and a successful change takes
+/// effect without stopping any process already running.
+fn set_max_background_processes_answer(
+    id: u64,
+    limit: usize,
+    worker: bool,
+    pinned: bool,
+    processes: &crate::ProcessManager,
+    workspace_store: Option<&WorkspaceStore>,
+) -> DeviceFrame {
+    let refuse = |message: String| DeviceFrame::MaxBackgroundProcessesUpdated {
+        id,
+        limit: None,
+        error: Some(message),
+    };
+    if worker {
+        return refuse("a Hosted Computer's background process limit cannot be changed".to_owned());
+    }
+    if pinned {
+        return refuse(
+            "this Computer's background process limit is pinned by its launch option or NEHA_MAX_BACKGROUND_PROCESSES"
+                .to_owned(),
+        );
+    }
+    if !(MIN_MAX_BACKGROUND_PROCESSES..=MAX_MAX_BACKGROUND_PROCESSES).contains(&limit) {
+        return refuse(format!(
+            "the background process limit must be between {MIN_MAX_BACKGROUND_PROCESSES} and {MAX_MAX_BACKGROUND_PROCESSES}"
+        ));
+    }
+    let Some(store) = workspace_store else {
+        return refuse("this Computer has no saved pairing to update".to_owned());
+    };
+    if let Err(message) = store.persist_max_background_processes(limit) {
+        return refuse(message);
+    }
+    processes.set_max_background_per_computer(limit);
+    DeviceFrame::MaxBackgroundProcessesUpdated {
+        id,
+        limit: Some(limit),
+        error: None,
+    }
+}
+
 /// Answers one working-directory change on a Local Computer.
 ///
 /// Every check runs before the active directory changes, so a refusal leaves
@@ -4223,6 +4319,16 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 "this Computer cannot change its working directory on this channel".to_owned(),
             ),
         },
+        HostFrame::SetMaxBackgroundProcesses { id, .. } => {
+            DeviceFrame::MaxBackgroundProcessesUpdated {
+                id,
+                limit: None,
+                error: Some(
+                    "this Computer cannot change its background process limit on this channel"
+                        .to_owned(),
+                ),
+            }
+        }
         // The greeting was acknowledged before this channel served any
         // frame; a repeated acknowledgement needs no work. Cancel is handled
         // out of band by the reader.
@@ -5281,6 +5387,52 @@ mod tests {
 
         let local = super::hello_capabilities(crate::CHANNEL_VERSION, false, &tools);
         assert_eq!(local, crate::ChannelCapabilities::advertised());
+        assert!(local.contains(&crate::MAX_BACKGROUND_PROCESSES_CAPABILITY.to_owned()));
+        assert!(!worker.contains(&crate::MAX_BACKGROUND_PROCESSES_CAPABILITY.to_owned()));
+    }
+
+    #[test]
+    fn a_limit_change_refuses_worker_pinned_and_out_of_range_before_touching_the_store() {
+        let processes = crate::ProcessManager::with_scope("test-limit-answer");
+        assert_eq!(
+            super::set_max_background_processes_answer(1, 25, true, false, &processes, None),
+            DeviceFrame::MaxBackgroundProcessesUpdated {
+                id: 1,
+                limit: None,
+                error: Some(
+                    "a Hosted Computer's background process limit cannot be changed".to_owned()
+                ),
+            }
+        );
+        assert_eq!(
+            super::set_max_background_processes_answer(2, 25, false, true, &processes, None),
+            DeviceFrame::MaxBackgroundProcessesUpdated {
+                id: 2,
+                limit: None,
+                error: Some(
+                    "this Computer's background process limit is pinned by its launch option or NEHA_MAX_BACKGROUND_PROCESSES"
+                        .to_owned(),
+                ),
+            }
+        );
+        for limit in [0, 101] {
+            assert_eq!(
+                super::set_max_background_processes_answer(
+                    3, limit, false, false, &processes, None
+                ),
+                DeviceFrame::MaxBackgroundProcessesUpdated {
+                    id: 3,
+                    limit: None,
+                    error: Some(
+                        "the background process limit must be between 1 and 100".to_owned()
+                    ),
+                }
+            );
+        }
+        assert_eq!(
+            processes.max_background_per_computer(),
+            neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER
+        );
     }
 }
 
@@ -7238,6 +7390,9 @@ for line in sys.stdin:
         store_calls: Arc<Mutex<Vec<PathBuf>>>,
         reject_store: Arc<AtomicBool>,
         check_reject: Arc<Mutex<Option<PathBuf>>>,
+        limit_calls: Arc<Mutex<Vec<usize>>>,
+        reject_limit: Arc<AtomicBool>,
+        processes: Arc<ProcessManager>,
     }
 
     /// Serves one Local channel on a Workspace with hidden and denied roots.
@@ -7251,10 +7406,14 @@ for line in sys.stdin:
         let store_calls = Arc::new(Mutex::new(Vec::new()));
         let reject_store = Arc::new(AtomicBool::new(false));
         let check_reject = Arc::new(Mutex::new(Option::<PathBuf>::None));
+        let limit_calls = Arc::new(Mutex::new(Vec::new()));
+        let reject_limit = Arc::new(AtomicBool::new(false));
         let store: super::super::WorkspaceStore = {
             let store_calls = Arc::clone(&store_calls);
             let reject_store = Arc::clone(&reject_store);
             let check_reject = Arc::clone(&check_reject);
+            let limit_calls = Arc::clone(&limit_calls);
+            let reject_limit = Arc::clone(&reject_limit);
             super::super::workspace_store_with_check(
                 move |candidate: &Path| {
                     if let Some(prefix) =
@@ -7280,13 +7439,24 @@ for line in sys.stdin:
                         Ok(path.to_path_buf())
                     }
                 },
+                move |limit: usize| {
+                    limit_calls
+                        .lock()
+                        .expect("the limit calls lock")
+                        .push(limit);
+                    if reject_limit.load(Ordering::SeqCst) {
+                        Err("the saved pairing could not be updated".to_owned())
+                    } else {
+                        Ok(())
+                    }
+                },
             )
         };
         let active_workspace = Arc::new(std::sync::RwLock::new(workspace.to_path_buf()));
         let processes = Arc::new(ProcessManager::with_scope("test-computer-workspace"));
         let config = test_config(workspace.to_path_buf());
         let (mut client, server) = connect_with_state(
-            processes,
+            Arc::clone(&processes),
             config,
             worker,
             false,
@@ -7311,6 +7481,9 @@ for line in sys.stdin:
             store_calls,
             reject_store,
             check_reject,
+            limit_calls,
+            reject_limit,
+            processes,
         }
     }
 
@@ -7507,6 +7680,54 @@ for line in sys.stdin:
             .await
             .expect("the channel ends")
             .expect("the channel task ends");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_background_limit_change_persists_and_applies_live() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
+        let mut channel =
+            workspace_channel(&workspace, Vec::new(), Vec::new(), runtimes, false).await;
+        assert_eq!(
+            channel.processes.max_background_per_computer(),
+            neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER
+        );
+
+        send_host(
+            &mut channel.client,
+            &HostFrame::SetMaxBackgroundProcesses { id: 61, limit: 25 },
+        )
+        .await;
+        assert_eq!(
+            next_device(&mut channel.client).await,
+            DeviceFrame::MaxBackgroundProcessesUpdated {
+                id: 61,
+                limit: Some(25),
+                error: None,
+            }
+        );
+        assert_eq!(channel.limit_calls.lock().unwrap().as_slice(), &[25]);
+        assert_eq!(channel.processes.max_background_per_computer(), 25);
+
+        // A failed persistence leaves the live limit and the reply untouched.
+        channel.reject_limit.store(true, Ordering::SeqCst);
+        send_host(
+            &mut channel.client,
+            &HostFrame::SetMaxBackgroundProcesses { id: 62, limit: 30 },
+        )
+        .await;
+        assert_eq!(
+            next_device(&mut channel.client).await,
+            DeviceFrame::MaxBackgroundProcessesUpdated {
+                id: 62,
+                limit: None,
+                error: Some("the saved pairing could not be updated".to_owned()),
+            }
+        );
+        assert_eq!(channel.limit_calls.lock().unwrap().as_slice(), &[25, 30]);
+        assert_eq!(channel.processes.max_background_per_computer(), 25);
     }
 
     #[tokio::test(flavor = "multi_thread")]

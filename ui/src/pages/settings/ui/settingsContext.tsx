@@ -173,6 +173,7 @@ export interface SettingsComputersPort {
   onApplyComputerUpdate: SettingsDialogActions["onApplyComputerUpdate"];
   onReadComputer: SettingsDialogActions["onReadComputer"];
   onSetWorkspace: SettingsDialogActions["onSetWorkspace"];
+  onSetBackgroundLimit: SettingsDialogActions["onSetBackgroundLimit"];
   onGetMcpConfig: SettingsDialogActions["onGetMcpConfig"];
   onSetMcpConfig: SettingsDialogActions["onSetMcpConfig"];
   onTestMcp: SettingsDialogActions["onTestMcp"];
@@ -425,6 +426,7 @@ export function createSettingsPagePorts(
       onApplyComputerUpdate: settings.applyComputerUpdate,
       onReadComputer: settings.readComputer,
       onSetWorkspace: settings.setComputerWorkspace,
+      onSetBackgroundLimit: settings.setComputerBackgroundLimit,
       onGetMcpConfig: settings.getComputerMcpConfig,
       onSetMcpConfig: settings.setComputerMcpConfig,
       onTestMcp: settings.testComputerMcp,
@@ -750,6 +752,9 @@ export function createLegacySettingsPorts(
       },
       get onSetWorkspace() {
         return actions().onSetWorkspace;
+      },
+      get onSetBackgroundLimit() {
+        return actions().onSetBackgroundLimit;
       },
       get onGetMcpConfig() {
         return actions().onGetMcpConfig;

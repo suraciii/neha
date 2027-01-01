@@ -949,7 +949,7 @@ fn presentation_context(state: &State, runs: &[RunView]) -> PresentationContext 
     let mut automation_names = HashMap::new();
     let mut run_threads = HashMap::new();
     for run in runs {
-        if let Some(name) = conversation_name_of(state, run.chat) {
+        if let Some(name) = state.conversation_name(run.chat) {
             conversation_names.entry(run.chat).or_insert(name);
         }
         if run.subagent.is_none() && state.is_threaded_container(run.chat) {
@@ -976,16 +976,6 @@ fn presentation_context(state: &State, runs: &[RunView]) -> PresentationContext 
         automation_names,
         run_threads,
     }
-}
-
-fn conversation_name_of(state: &State, chat: Id) -> Option<String> {
-    state
-        .groups
-        .get(&chat)
-        .map(|group| group.name.clone())
-        .or_else(|| state.boards.get(&chat).map(|board| board.name.clone()))
-        .map(|name| name.trim().to_owned())
-        .filter(|name| !name.is_empty())
 }
 
 /// Resolves the human titles and Conversation names of one Run batch.
@@ -1529,7 +1519,7 @@ pub(crate) async fn bot_active_runs(
             };
             let mut item = run_list_item(run, None, None, action_count(run), has_reasoning(run));
             item.thread_id = run.thread_id;
-            item.conversation_name = conversation_name_of(state, run.chat);
+            item.conversation_name = state.conversation_name(run.chat);
             item.queued_at = run.queued_at;
             item.current_step_label = current_step_label;
             item.current_step_kind = current_step_kind;

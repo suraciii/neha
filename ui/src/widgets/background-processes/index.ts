@@ -2,8 +2,13 @@ export {
   BackgroundProcessesPill,
   BackgroundProcessPill,
   BackgroundProcessSection,
+  createProcessClock,
+  type ProcessStopHandle,
 } from "./ui/BackgroundProcesses";
-export { BackgroundProcessPeek } from "./ui/BackgroundProcessPeek";
+export {
+  BackgroundProcessPeek,
+  BackgroundProcessPeekRow,
+} from "./ui/BackgroundProcessPeek";
 export {
   type CodingConversationViewProps,
   default as CodingConversationView,

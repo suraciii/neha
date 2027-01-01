@@ -36,6 +36,7 @@ fn main() -> anyhow::Result<()> {
     };
     match result {
         Ok(()) => Ok(()),
+        Err(error) if is_broken_pipe(&error) => Ok(()),
         Err(error) => {
             if let Some(refusal) = error.downcast_ref::<neha_app::client::SpaceRefusal>() {
                 eprintln!("Error: {refusal}");
@@ -57,4 +58,13 @@ fn main() -> anyhow::Result<()> {
             Err(error)
         }
     }
+}
+
+/// Whether an error is a downstream pipe closing before all output was written.
+fn is_broken_pipe(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::BrokenPipe)
+    })
 }

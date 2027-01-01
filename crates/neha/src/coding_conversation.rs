@@ -37,6 +37,10 @@ pub const CONVERSATION_NO_REPLY_NOTE: &str = "The coding agent recorded an instr
 pub const CONVERSATION_NO_CONTENT_NOTE: &str = "The coding agent recorded no natural-language prompt or reply for this turn. Read its raw output with process_read view: \"stream\".";
 /// The non-blocking reminder for a coding-agent command that masks its exit code.
 pub const EXIT_CODE_MASKED_NOTE: &str = "A trailing command such as `; echo \"EXIT=$?\"` replaces the coding agent's exit code with 0, hiding failures; run the agent directly and read its result with process_read(view: \"conversation\").";
+/// The non-blocking notice for a coding-agent command whose stdout is
+/// redirected to a file, so the live conversation view and streaming output
+/// cannot follow it.
+pub const REDIRECTED_OUTPUT_NOTE: &str = "This coding agent's stdout is redirected to a file, so the live coding chat view and streaming output are unavailable; run the agent without stdout redirection to follow it live.";
 
 /// Builds the conversation-view reply a Computer cannot answer with a turn.
 ///

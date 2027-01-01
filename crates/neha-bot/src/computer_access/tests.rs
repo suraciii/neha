@@ -160,6 +160,8 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
             update_capability: None,
             missing_capabilities: None,
             update_progress: None,
+            max_background_processes: None,
+            max_background_processes_pinned: None,
         },
     );
     state.computer_order.push(id);

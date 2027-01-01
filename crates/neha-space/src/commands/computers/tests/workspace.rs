@@ -48,6 +48,7 @@ async fn a_size_change_rpc_does_not_hold_the_computer_assignment_lock() {
             sharing: Some(ComputerSharing::Exclusive),
             working_dir: None,
             screen_geometry: Some(ScreenGeometry::Hd),
+            max_background_processes: None,
         },
     ));
     let request = tokio::select! {
@@ -148,7 +149,291 @@ fn workspace_update(computer: Id, workspace: Option<&str>) -> neha::surface::Com
         sharing: None,
         working_dir: workspace.map(ToOwned::to_owned),
         screen_geometry: None,
+        max_background_processes: None,
     }
+}
+
+fn background_limit_update(computer: Id, limit: Option<u32>) -> neha::surface::ComputerUpdate {
+    neha::surface::ComputerUpdate {
+        computer,
+        sharing: None,
+        working_dir: None,
+        screen_geometry: None,
+        max_background_processes: limit,
+    }
+}
+
+#[tokio::test]
+async fn a_local_background_limit_change_reaches_the_daemon_without_recording_events() {
+    let (space, account, computer) = local_computer_space("/home/ada/Neha").await;
+    let links = crate::computer_link::ComputerLinks::new();
+    let (frames, mut outgoing) = tokio::sync::mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link = links.connect_with_hello(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        crate::computer_link::ScreenDeclaration::default(),
+        neha_computer::channel::CHANNEL_VERSION,
+        None,
+        crate::computer_link::HelloMetadata {
+            capabilities: vec![neha::computer::MAX_BACKGROUND_PROCESSES_CAPABILITY.to_owned()],
+            max_background_processes: Some(20),
+            max_background_processes_pinned: Some(false),
+            ..Default::default()
+        },
+    );
+    let context = space.context_builder().links(&links).build();
+    let context = context.computers_env();
+    let mut update = Box::pin(computer_update(
+        &context,
+        &account,
+        Id::new(),
+        "limit-change".to_owned(),
+        background_limit_update(computer, Some(25)),
+    ));
+    let request = tokio::select! {
+        frame = outgoing.recv() => match frame {
+            Some(neha_computer::channel::HostFrame::SetMaxBackgroundProcesses { id, limit }) => {
+                assert_eq!(limit, 25);
+                id
+            }
+            other => panic!("expected the limit request, got {other:?}"),
+        },
+        result = &mut update => {
+            panic!("the update ended before its limit request: ok={}", result.is_ok())
+        }
+    };
+    assert_eq!(
+        links.max_background_processes(computer),
+        Some(20),
+        "the live value waits for the daemon's acknowledgement"
+    );
+    link.deliver(
+        request,
+        crate::computer_link::Answer::MaxBackgroundProcessesUpdated {
+            limit: Some(25),
+            error: None,
+        },
+    );
+    let outcome = update.await.expect("the acknowledged limit change commits");
+    assert_eq!(outcome.result["max_background_processes"], 25);
+    assert!(
+        outcome.events.is_empty(),
+        "a live limit change records no event"
+    );
+    assert_eq!(links.max_background_processes(computer), Some(25));
+
+    // A daemon refusal is passed through without changing the cached value.
+    let mut refused = Box::pin(computer_update(
+        &context,
+        &account,
+        Id::new(),
+        "limit-refused".to_owned(),
+        background_limit_update(computer, Some(30)),
+    ));
+    let request = tokio::select! {
+        frame = outgoing.recv() => match frame {
+            Some(neha_computer::channel::HostFrame::SetMaxBackgroundProcesses { id, limit }) => {
+                assert_eq!(limit, 30);
+                id
+            }
+            other => panic!("expected the limit request, got {other:?}"),
+        },
+        result = &mut refused => {
+            panic!("the update ended before its limit request: ok={}", result.is_ok())
+        }
+    };
+    link.deliver(
+        request,
+        crate::computer_link::Answer::MaxBackgroundProcessesUpdated {
+            limit: None,
+            error: Some("this Computer's background process limit is pinned by its launch option or NEHA_MAX_BACKGROUND_PROCESSES".to_owned()),
+        },
+    );
+    let error = refused.await.err().expect("the daemon refusal is returned");
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+    assert!(
+        error.message().contains("pinned by its launch option"),
+        "{error}"
+    );
+    assert_eq!(links.max_background_processes(computer), Some(25));
+}
+
+#[tokio::test]
+async fn a_background_limit_change_refuses_bad_values_and_unsupported_computers() {
+    let (space, account, local) = local_computer_space("/home/ada/Neha").await;
+    let hosted = Id::new();
+    let ssh = Id::new();
+    space
+        .record(
+            Id::new(),
+            "limit-kinds-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(account.id),
+                    json!({
+                        "computer": hosted,
+                        "owner": account.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/hosted",
+                        "name": "Hosted",
+                        "sharing": "shared",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(account.id),
+                    json!({
+                        "computer": ssh,
+                        "owner": account.id,
+                        "kind": "ssh",
+                        "workspace": "/srv",
+                        "name": "Build",
+                        "sharing": "shared",
+                        "ssh": {
+                            "host": "build.example.com",
+                            "port": 22,
+                            "username": "ada",
+                            "host_key_fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                            "auth_kind": "private_key",
+                            "read_only": false,
+                        },
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let links = crate::computer_link::ComputerLinks::new();
+    let context = space.context_builder().links(&links).build();
+    let context = context.computers_env();
+
+    for limit in [0, 101] {
+        let error = computer_update(
+            &context,
+            &account,
+            Id::new(),
+            format!("invalid-limit:{limit}"),
+            background_limit_update(local, Some(limit)),
+        )
+        .await
+        .err()
+        .expect("an out-of-range limit is refused");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+        assert_eq!(
+            error.message(),
+            "the background process limit must be between 1 and 100"
+        );
+    }
+
+    let error = computer_update(
+        &context,
+        &account,
+        Id::new(),
+        "offline-limit".to_owned(),
+        background_limit_update(local, Some(25)),
+    )
+    .await
+    .err()
+    .expect("an offline Local Computer refuses the change");
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+    assert_eq!(
+        error.message(),
+        "This computer is offline. Connect it before changing its background process limit."
+    );
+
+    // A connected daemon below the capability version cannot change its limit.
+    let (link, _outgoing) =
+        connect_test_link(&links, local, neha_computer::channel::CHANNEL_VERSION);
+    let error = computer_update(
+        &context,
+        &account,
+        Id::new(),
+        "old-daemon-limit".to_owned(),
+        background_limit_update(local, Some(25)),
+    )
+    .await
+    .err()
+    .expect("an old daemon refuses the change");
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+    assert!(
+        error.message().contains("update"),
+        "the refusal names the update: {error}"
+    );
+    drop(link);
+
+    let error = computer_update(
+        &context,
+        &account,
+        Id::new(),
+        "hosted-limit".to_owned(),
+        background_limit_update(hosted, Some(25)),
+    )
+    .await
+    .err()
+    .expect("a Hosted Computer refuses the change");
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+    assert_eq!(
+        error.message(),
+        "only a Local Computer's owner changes its background process limit"
+    );
+    let error = computer_update(
+        &context,
+        &account,
+        Id::new(),
+        "ssh-limit".to_owned(),
+        background_limit_update(ssh, Some(25)),
+    )
+    .await
+    .err()
+    .expect("an SSH Computer refuses the change");
+    assert_eq!(
+        error.message(),
+        "only a Local Computer's owner changes its background process limit"
+    );
+
+    let other = Account {
+        id: Id::new(),
+        display_name: "Eve".to_owned(),
+        is_admin: false,
+        role: neha::role::Role::Member,
+    };
+    let error = computer_update(
+        &context,
+        &other,
+        Id::new(),
+        "foreign-limit".to_owned(),
+        background_limit_update(local, Some(25)),
+    )
+    .await
+    .err()
+    .expect("another user cannot change the limit");
+    assert_eq!(error.code(), ErrorCode::NotFound, "{error}");
+
+    let error = computer_update(
+        &context,
+        &account,
+        Id::new(),
+        "both-limit-and-workspace".to_owned(),
+        neha::surface::ComputerUpdate {
+            computer: local,
+            sharing: None,
+            working_dir: Some("/home/ada/Work".to_owned()),
+            screen_geometry: None,
+            max_background_processes: Some(25),
+        },
+    )
+    .await
+    .err()
+    .expect("a Local update changes one field at a time");
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+    assert_eq!(
+        error.message(),
+        "a Local Computer update changes either its working directory or its background process limit, not both"
+    );
 }
 
 #[tokio::test]

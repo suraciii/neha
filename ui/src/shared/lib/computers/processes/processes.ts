@@ -11,7 +11,7 @@ import {
   onCleanup,
   reconcile,
 } from "solid-js";
-import type { CommandResultMap, Commands } from "@/shared/api";
+import type { CommandResultMap, Commands, Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { ProtocolError } from "@/shared/lib/errors";
 import { durationLabel } from "@/shared/lib/format";
@@ -84,6 +84,43 @@ export function processTitle(item: BackgroundProcessItem): string {
   const command = item.command?.trim() ?? "";
   if (command !== "") return commandHeadline(command);
   return shortSession(item.session_id);
+}
+
+// The Bot's current name, when the Space reported one. An older Space omits
+// the field; the row then shows no guessed name.
+export function processBotName(item: BackgroundProcessItem): string | null {
+  const name = item.bot_name?.trim() ?? "";
+  return name === "" ? null : name;
+}
+
+// The Conversation name a reader may see beside the Bot. Another User's
+// process never carries one, and the privacy rule is enforced before reading
+// the field even if an older Space left it populated.
+export function processConversationName(item: BackgroundProcessItem): string | null {
+  if (!item.can_inspect) return null;
+  const name = item.conversation_name?.trim() ?? "";
+  return name === "" ? null : name;
+}
+
+// Whether the signed-in owner may change one Computer's background-process
+// limit in Settings. Only an online Local Computer whose limit is not pinned
+// by its launch option and whose daemon reported the field qualifies.
+export function canAdjustBackgroundLimit(
+  computer: Pick<
+    Computer,
+    "kind" | "owner" | "online" | "max_background_processes" | "max_background_processes_pinned"
+  >,
+  accountId: string | null | undefined,
+): boolean {
+  return (
+    computer.kind === "local" &&
+    accountId !== null &&
+    accountId !== undefined &&
+    computer.owner === accountId &&
+    computer.online === true &&
+    typeof computer.max_background_processes === "number" &&
+    computer.max_background_processes_pinned !== true
+  );
 }
 
 // A session id is long; its first characters are enough to tell two apart.
@@ -694,6 +731,9 @@ export interface ProcessList {
   items: Accessor<BackgroundProcessItem[]>;
   /** The sessions still running, in the Space's order. */
   running: Accessor<BackgroundProcessItem[]>;
+  /** The Computer's current background-process limit, when the list names one
+   * Computer and its daemon reported a limit; older daemons answer null. */
+  computerBackgroundLimit: Accessor<number | null>;
   /** Reads the list again, after a stop or when its popover opens. */
   refresh: () => void;
   /** Whether the current filter has had at least one successful read. */
@@ -776,6 +816,7 @@ export function createProcessList(
   // stay put.
   const [sessions, setSessions] = createStore<BackgroundProcessItem[]>([]);
   const items = () => sessions.map((item) => item);
+  const [computerBackgroundLimit, setComputerBackgroundLimit] = createSignal<number | null>(null);
   const [revision, setRevision] = createSignal(0);
   const [loaded, setLoaded] = createSignal(false);
   const [readyKey, setReadyKey] = createSignal<string | null>(null);
@@ -818,6 +859,7 @@ export function createProcessList(
       if (key !== listed) {
         listed = key;
         setSessions(reconcile([], processRowKey));
+        setComputerBackgroundLimit(null);
         setLoaded(false);
         setReadyKey(null);
         setFailure(null);
@@ -831,6 +873,7 @@ export function createProcessList(
         // rather than reporting a failure it cannot act on.
         setLoading(false);
         setSessions(reconcile([], processRowKey));
+        setComputerBackgroundLimit(null);
         setLoaded(false);
         setReadyKey(null);
         setFailure(null);
@@ -842,6 +885,11 @@ export function createProcessList(
         .then((snapshot) => {
           if (answer !== generation) return;
           setSessions(reconcile(sessionsOf(snapshot), processRowKey));
+          const limit =
+            snapshot !== null && typeof snapshot === "object"
+              ? (snapshot as { computer_background_limit?: unknown }).computer_background_limit
+              : undefined;
+          setComputerBackgroundLimit(typeof limit === "number" ? limit : null);
           setLoaded(true);
           setReadyKey(key);
           setFailure(null);
@@ -855,6 +903,7 @@ export function createProcessList(
             // no stale title, Stop control, or conversation stays reachable.
             // `loaded` still records that this scope once answered readably.
             setSessions(reconcile([], processRowKey));
+            setComputerBackgroundLimit(null);
             setReadyKey(null);
             setFailure("denied");
             return;
@@ -892,6 +941,7 @@ export function createProcessList(
   return {
     items,
     running: () => runningProcesses(items()),
+    computerBackgroundLimit,
     refresh,
     loaded,
     ready,

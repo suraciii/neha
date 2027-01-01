@@ -392,6 +392,17 @@ pub trait StateAccess: StateCollections {
             .is_some_and(|role| role.includes(GroupRole::Read))
     }
 
+    /// The human name of a Conversation: a Group's or standalone Board's name.
+    ///
+    /// A 1:1 Chat has no name of its own; callers fall back to the Bot's name.
+    fn conversation_name(&self, id: Id) -> Option<String> {
+        self.group(&id)
+            .map(|group| group.name.clone())
+            .or_else(|| self.board(&id).map(|board| board.name.clone()))
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty())
+    }
+
     /// Board Canvas tools act under a writer's authority, independently of
     /// whether the Bot is a Task claimant. Recheck this rule during replay.
     ///

@@ -8,7 +8,7 @@ Users want to check Bots, answer Approvals or Questions, watch Screens, and mess
 
 - **Thin native shell over the same web client**: Wrapping the Space web client in WebView keeps feature parity automatic. The shell adds a native Space chooser, saved Spaces, and system Back.
 - **Aligned navigation history**: System Back unwinds overlays, Settings, and Chat routes using the web client's history contract (enforced by `just ui-check`), leaving the app only from the root surface.
-- **Chrome Custom Tabs for sign-in, system browser for external links**: External OIDC sign-in and Space invitations open in Chrome Custom Tabs, falling back to the system browser. Bridge-free WebView overlays handle same-deployment account and connector flows, while unrelated links open externally.
+- **Chrome Custom Tabs for sign-in, system browser for external links**: External OIDC sign-in, Space invitations, and MCP plugin sign-in open in Chrome Custom Tabs, falling back to the system browser. MCP sign-in returns through `neha://auth-done` via its one-time ticketed bind link; bridge-free WebView overlays handle same-deployment account linking and ticketless fallback flows, and unrelated links open externally.
 - **Encrypted background notifications**: Per-Space push ships built-in delivery with UnifiedPush as an optional alternative, keeping end-to-end Web Push encryption without proprietary push SDKs.
 - **Native Direct P2P transport**: Reaching a Local Space directly runs through a native peer-to-peer bridge inside the shell, keeping Space WebView isolation intact.
 

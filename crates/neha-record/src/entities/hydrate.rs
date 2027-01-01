@@ -130,6 +130,8 @@ pub fn recorded_computer(
         missing_capabilities: None,
         // Update progress is a process-local observation, never recorded.
         update_progress: None,
+        max_background_processes: None,
+        max_background_processes_pinned: None,
     })
 }
 
