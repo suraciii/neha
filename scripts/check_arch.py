@@ -39,8 +39,14 @@ Checks deterministic invariants over `crates/` with zero Rust compilation:
    and compatibility-fallback modules listed in `EVENT_READ_ALLOWLIST`.
 9. Normal/build `sqlx` dependencies, feature forwarding to `sqlx`, and production
    `sqlx` tokens are allowed only in the SQL-boundary crates
-   (`NORMAL_SQLX_ALLOWED_CRATES`); `[dev-dependencies]`, `#[cfg(test)]`,
-   `#[cfg(feature = "test-support")]`, and test-only files are exempt.
+   (`NORMAL_SQLX_ALLOWED_CRATES`). Non-SQL-boundary crates should access the
+   database through the `neha-sql` / `neha-record-sql` helper layer and never
+   add direct `sqlx` in any dependency section; only SQL-boundary crates may
+   gate optional `sqlx` behind an explicit non-default feature. Direct `sqlx`
+   or `sqlx-*` in `[dev-dependencies]` is separately forbidden by
+   `scripts/check_test_hygiene.py`; `#[cfg(test)]`,
+   `#[cfg(feature = "test-support")]`, and test-only files are exempt from the
+   production source token rule.
 10. Command domains inside `crates/neha-space/src/commands/`: a module of one
     domain never imports another domain's module, with a shrinking allowlist
     of the cross-domain edges that exist today, and domain production code
@@ -471,9 +477,13 @@ INFORMATION_SCHEMA_SCAN_CRATES = (
 )
 INFORMATION_SCHEMA_RE = re.compile(r"information_schema\.", re.IGNORECASE)
 
-# Crate boundary for direct SQLx ownership. No other workspace crate may carry
-# a normal/build `sqlx` dependency, forward a feature to `sqlx`, or name `sqlx`
-# in production source (tests, test-support code, and `tests/` are exempt).
+# Crate boundary for direct SQLx ownership. Only these SQL-boundary crates may
+# carry a normal/build `sqlx` dependency, forward a feature to `sqlx`, or gate
+# optional `sqlx` behind an explicit non-default feature; other crates use the
+# `neha-sql` / `neha-record-sql` helper layer and never add direct `sqlx`.
+# Direct `sqlx` / `sqlx-*` in `[dev-dependencies]` is separately guarded by
+# `scripts/check_test_hygiene.py`; `#[cfg(test)]`, test-support code, and
+# `tests/` stay exempt from the production source token rule.
 NORMAL_SQLX_ALLOWED_CRATES = frozenset({
     "neha-sql",
     "neha-record-sql",
@@ -2547,10 +2557,14 @@ def check_no_normal_sqlx(
 ) -> list[str]:
     """Enforce the normal-SQLx dependency and source boundary.
 
-    Only `allowed` crates may declare a normal/build `sqlx` dependency, forward
-    a Cargo feature to `sqlx`, or name `sqlx` in production Rust source. Dev
-    dependencies, test-only files, `#[cfg(test)]`, and
-    `#[cfg(feature = "test-support")]` items are exempt.
+    Only `allowed` SQL-boundary crates may declare a normal/build `sqlx`
+    dependency, forward a Cargo feature to `sqlx`, or name `sqlx` in production
+    Rust source. Non-boundary crates should use the `neha-sql` /
+    `neha-record-sql` helper layer instead of adding direct `sqlx` in any
+    dependency section; direct `sqlx` or `sqlx-*` in `[dev-dependencies]` is
+    separately guarded by `scripts/check_test_hygiene.py`. Test-only files,
+    `#[cfg(test)]`, and `#[cfg(feature = "test-support")]` items are exempt
+    from the production source token rule.
     """
     problems: list[str] = []
     cache = _cache or _ScanCache()
@@ -2576,7 +2590,8 @@ def check_no_normal_sqlx(
                 problems.append(
                     f"{relative_manifest}: normal/build dependency `{alias}` on `sqlx` is "
                     f"not allowed; only {allowed_list} may own direct SQLx "
-                    "(keep test-only SQLx in `[dev-dependencies]`)"
+                    "(use the `neha_sql` / `neha_record_sql` helper layer instead; "
+                    "only SQL-boundary crates may own direct SQLx)"
                 )
         for feature in _sqlx_forwarding_features(data, frozenset(aliases)):
             problems.append(

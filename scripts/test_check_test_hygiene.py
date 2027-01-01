@@ -339,11 +339,16 @@ def test_shrinking_allowlists_pass_matching_and_reject_stale_entries() -> None:
         )
         exact_statics = frozenset({("crates/demo/src/lib.rs", "LEGACY")})
         exact_splits = frozenset({("crates/demo/src/lib.rs", "LEGACY_TIMEOUT")})
-        assert check_test_hygiene.run_checks(root, exact_statics, exact_splits) == []
+        assert (
+            check_test_hygiene.run_checks(root, exact_statics, exact_splits, frozenset())
+            == []
+        )
 
         stale_statics = exact_statics | {("crates/demo/src/lib.rs", "REMOVED_STATIC")}
         stale_splits = exact_splits | {("crates/demo/src/lib.rs", "REMOVED_SPLIT")}
-        problems = check_test_hygiene.run_checks(root, stale_statics, stale_splits)
+        problems = check_test_hygiene.run_checks(
+            root, stale_statics, stale_splits, frozenset()
+        )
         joined = "\n".join(problems)
         assert "stale UNKEYED_TEST_STATIC_ALLOWLIST entry" in joined, joined
         assert "REMOVED_STATIC" in joined, joined
@@ -372,6 +377,9 @@ def test_cli_entry_passes_on_clean_repo_and_fails_on_violation() -> None:
         assert ok.returncode == 1
         assert "production test-cfg split `BAD_SPLIT`" in ok.stdout
         assert "stale UNKEYED_TEST_STATIC_ALLOWLIST entry" in ok.stdout
+        # This synthetic root has no crate manifests, so the default SQLx
+        # dev-dependency allowlist also reports its two entries as stale.
+        assert "stale DEV_DEP_SQLX_ALLOWLIST entry" in ok.stdout
 
     # Running against the real workspace root must pass cleanly.
     repo = subprocess.run(
@@ -530,7 +538,9 @@ def test_detects_raw_advisory_lock_literals_and_exempts_registry_and_comments() 
             ("crates/demo/tests/it/main.rs", 4, "734220013i64"),
         ], findings
 
-        problems = check_test_hygiene.run_checks(root, frozenset(), frozenset())
+        problems = check_test_hygiene.run_checks(
+            root, frozenset(), frozenset(), frozenset()
+        )
         assert len(problems) == 7, problems
         assert all("advisory_locks.rs" in p for p in problems), problems
 
@@ -557,6 +567,9 @@ def test_detects_dev_dependency_postgres_and_sqlx_leaks() -> None:
             neha-gateway = { path = "../neha-gateway", features = ["postgres", "test-support"] }
             sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
             pg = { package = "sqlx", version = "0.9" }
+            pg_sub = { package = "sqlx-sqlite", version = "0.9" }
+            sqlx-core = { version = "0.9" }
+            sqlx-postgres = { version = "0.9" }
             serde = { version = "1", features = ["derive"] }
 
             [dev-dependencies.extra]
@@ -575,7 +588,15 @@ def test_detects_dev_dependency_postgres_and_sqlx_leaks() -> None:
             ("crates/demo/Cargo.toml", "[dev-dependencies]", "extra", "postgres"),
             ("crates/demo/Cargo.toml", "[dev-dependencies]", "neha-gateway", "postgres"),
             ("crates/demo/Cargo.toml", "[dev-dependencies]", "pg", "sqlx"),
+            ("crates/demo/Cargo.toml", "[dev-dependencies]", "pg_sub", "sqlx-sqlite"),
             ("crates/demo/Cargo.toml", "[dev-dependencies]", "sqlx", "sqlx"),
+            ("crates/demo/Cargo.toml", "[dev-dependencies]", "sqlx-core", "sqlx-core"),
+            (
+                "crates/demo/Cargo.toml",
+                "[dev-dependencies]",
+                "sqlx-postgres",
+                "sqlx-postgres",
+            ),
             (
                 "crates/demo/Cargo.toml",
                 "[target.'cfg(unix)'.dev-dependencies]",
@@ -612,7 +633,7 @@ def test_exempts_normal_and_non_postgres_dev_dependencies() -> None:
             """,
         )
         assert check_test_hygiene.find_dev_dependency_leaks(root) == []
-        assert check_test_hygiene.check_dev_dependency_leaks(root) == []
+        assert check_test_hygiene.check_dev_dependency_leaks(root, frozenset()) == []
 
 
 def test_dev_sqlx_allowlist_matches_and_rejects_stale_entries() -> None:
@@ -672,6 +693,143 @@ def test_dev_sqlx_allowlist_matches_and_rejects_stale_entries() -> None:
         assert len(problems) == 2, problems
 
 
+def test_dev_sqlx_subcrates_are_never_allowlisted() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write(
+            root,
+            "crates/neha-app/Cargo.toml",
+            """
+            [package]
+            name = "neha-app"
+            version = "0.0.0"
+
+            [dev-dependencies]
+            sqlx-postgres = "0.9"
+            """,
+        )
+        allow = frozenset({("crates/neha-app/Cargo.toml", "sqlx-postgres")})
+        problems = check_test_hygiene.check_dev_dependency_leaks(root, allow)
+        joined = "\n".join(problems)
+        assert len(problems) == 2, problems
+        assert "directly depends on `sqlx-postgres`" in joined, joined
+        assert "stale DEV_DEP_SQLX_ALLOWLIST entry" in joined, joined
+
+        # A renamed key whose package is a sqlx-* subcrate is not exempt either,
+        # even if its key matches an allowlisted `sqlx` key.
+        write(
+            root,
+            "crates/neha-app/Cargo.toml",
+            """
+            [package]
+            name = "neha-app"
+            version = "0.0.0"
+
+            [dev-dependencies]
+            sqlx = { package = "sqlx-postgres", version = "0.9" }
+            """,
+        )
+        allow = frozenset({("crates/neha-app/Cargo.toml", "sqlx")})
+        problems = check_test_hygiene.check_dev_dependency_leaks(root, allow)
+        joined = "\n".join(problems)
+        assert len(problems) == 2, problems
+        assert "directly depends on `sqlx-postgres`" in joined, joined
+        assert "stale DEV_DEP_SQLX_ALLOWLIST entry" in joined, joined
+
+
+def test_dev_dependency_guard_fails_closed_on_malformed_manifest() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write(root, "crates/broken/Cargo.toml", "[dev-dependencies\n")
+        findings = check_test_hygiene.find_dev_dependency_leaks(root)
+        assert len(findings) == 1, findings
+        rel, section, _error, kind = findings[0]
+        assert (rel, section, kind) == (
+            "crates/broken/Cargo.toml",
+            "[manifest]",
+            "manifest-error",
+        ), findings
+        problems = check_test_hygiene.check_dev_dependency_leaks(root, frozenset())
+        assert len(problems) == 1, problems
+        assert "crates/broken/Cargo.toml" in problems[0]
+        assert "cannot read/parse Cargo.toml" in problems[0]
+
+
+def test_run_checks_propagates_dev_dependency_allowlist_and_reports_stale() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write(
+            root,
+            "crates/neha-app/Cargo.toml",
+            """
+            [package]
+            name = "neha-app"
+            version = "0.0.0"
+
+            [dev-dependencies]
+            sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
+            """,
+        )
+        write(
+            root,
+            "crates/neha-space/Cargo.toml",
+            """
+            [package]
+            name = "neha-space"
+            version = "0.0.0"
+
+            [dev-dependencies]
+            sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
+            """,
+        )
+        assert check_test_hygiene.run_checks(root, frozenset(), frozenset()) == []
+
+        write(
+            root,
+            "crates/demo/Cargo.toml",
+            """
+            [package]
+            name = "demo"
+            version = "0.0.0"
+
+            [dev-dependencies]
+            neha-gateway = { path = "../neha-gateway", features = ["postgres"] }
+            sqlx-postgres = "0.9"
+            """,
+        )
+        problems = check_test_hygiene.run_checks(root, frozenset(), frozenset())
+        joined = "\n".join(problems)
+        assert len(problems) == 2, problems
+        assert "crates/demo/Cargo.toml" in joined
+        assert "enables the `postgres` feature" in joined
+        assert "directly depends on `sqlx-postgres`" in joined
+        (root / "crates/demo/Cargo.toml").unlink()
+
+        # Deleting an allowlisted manifest must report its allowlist entry as stale.
+        (root / "crates/neha-space/Cargo.toml").unlink()
+        problems = check_test_hygiene.run_checks(root, frozenset(), frozenset())
+        joined = "\n".join(problems)
+        assert len(problems) == 1, problems
+        assert "stale DEV_DEP_SQLX_ALLOWLIST entry" in joined
+        assert "crates/neha-space/Cargo.toml" in joined
+
+        # Rewriting it without the dev-dependency must report the same stale entry.
+        write(
+            root,
+            "crates/neha-space/Cargo.toml",
+            """
+            [package]
+            name = "neha-space"
+            version = "0.0.0"
+            """,
+        )
+        problems = check_test_hygiene.run_checks(root, frozenset(), frozenset())
+        joined = "\n".join(problems)
+        assert len(problems) == 1, problems
+        assert "stale DEV_DEP_SQLX_ALLOWLIST entry" in joined
+        assert "crates/neha-space/Cargo.toml" in joined
+
+
 def main() -> int:
     tests = (
         test_detects_unkeyed_mutable_test_statics,
@@ -684,6 +842,9 @@ def main() -> int:
         test_detects_dev_dependency_postgres_and_sqlx_leaks,
         test_exempts_normal_and_non_postgres_dev_dependencies,
         test_dev_sqlx_allowlist_matches_and_rejects_stale_entries,
+        test_dev_sqlx_subcrates_are_never_allowlisted,
+        test_dev_dependency_guard_fails_closed_on_malformed_manifest,
+        test_run_checks_propagates_dev_dependency_allowlist_and_reports_stale,
         test_cli_entry_passes_on_clean_repo_and_fails_on_violation,
     )
     for test in tests:

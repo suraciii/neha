@@ -38,12 +38,18 @@ Rust comment/string/cfg scanner in `scripts/check_arch.py`:
 5. **No PostgreSQL or direct SQLx `[dev-dependencies]`**:
    Across `crates/*/Cargo.toml` (including `[target.*.dev-dependencies]`),
    forbids any dev-dependency whose `features` list contains `"postgres"` or
-   that directly depends on `sqlx`. Cargo cannot mark dev-dependencies
+   that directly depends on `sqlx` or a `sqlx-*` subcrate; unreadable or
+   malformed manifests fail closed. Cargo cannot mark dev-dependencies
    optional, so an unconditional PostgreSQL dev-dependency leaks
-   `sqlx-postgres` into default-feature test builds; gate such test-only
-   dependencies behind an explicit non-default feature instead. Existing
-   SQLite-only direct `sqlx` dev-dependencies are grandfathered through the
-   shrinking exact-match `DEV_DEP_SQLX_ALLOWLIST`.
+   `sqlx-postgres` into default-feature test builds; remove the feature and
+   gate the test-only dependency behind an explicit non-default feature
+   instead. Non-SQL-boundary crates must access the database through the
+   `neha-sql` / `neha-record-sql` helper layer and never add direct `sqlx` in
+   any dependency section; only `NORMAL_SQLX_ALLOWED_CRATES` may gate optional
+   `sqlx` behind an explicit non-default feature. Existing SQLite-only direct
+   `sqlx` dev-dependencies are grandfathered through the shrinking exact-match
+   `DEV_DEP_SQLX_ALLOWLIST` (exact `sqlx` package only; `sqlx-*` subcrates and
+   the `postgres` feature are never allowlisted).
 
 Checks 1, 2, and the check-5 SQLx allowlist enforce shrinking exact-match
 allowlists: any new violation fails and any stale allowlist entry fails so the
@@ -1043,10 +1049,10 @@ def check_raw_advisory_lock_literals(
 
 
 # Exact-match shrinking allowlist of pre-existing SQLite-only direct `sqlx`
-# `[dev-dependencies]`. Never add entries; remove an entry in the PR that
-# eliminates the dev-dependency. Stale entries fail when the manifest still
-# exists so the ratchet only tightens. The `postgres` feature is never
-# allowlisted.
+# `[dev-dependencies]`. Only the exact `sqlx` package can be allowlisted;
+# `sqlx-*` subcrates and the `postgres` feature are never exempt. Never add
+# entries; remove an entry in the PR that eliminates the dev-dependency. Stale
+# entries fail so the ratchet only tightens.
 DEV_DEP_SQLX_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
     {
         ("crates/neha-app/Cargo.toml", "sqlx"),
@@ -1080,7 +1086,9 @@ def find_dev_dependency_leaks(root: Path) -> list[tuple[str, str, str, str]]:
     """Return `(rel_path, section, dep_key, kind)` for dev-dependency leaks.
 
     `kind` is `"postgres"` when the dependency enables the `postgres` feature
-    and `"sqlx"` when it directly depends on `sqlx`.
+    `"sqlx"` when it directly depends on `sqlx`, the `sqlx-*` package name
+    when it directly depends on a SQLx subcrate, or `"manifest-error"` when
+    the manifest cannot be read or parsed.
     """
     findings: list[tuple[str, str, str, str]] = []
     crates_dir = root / "crates"
@@ -1090,7 +1098,8 @@ def find_dev_dependency_leaks(root: Path) -> list[tuple[str, str, str, str]]:
         rel = manifest.relative_to(root).as_posix()
         try:
             data = tomllib.loads(manifest.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
+        except (OSError, tomllib.TOMLDecodeError) as error:
+            findings.append((rel, "[manifest]", str(error), "manifest-error"))
             continue
         for section, deps in _dev_dependency_tables(data):
             for key, spec in sorted(deps.items()):
@@ -1109,6 +1118,8 @@ def find_dev_dependency_leaks(root: Path) -> list[tuple[str, str, str, str]]:
                     findings.append((rel, section, key, "postgres"))
                 if package == "sqlx":
                     findings.append((rel, section, key, "sqlx"))
+                elif package.startswith("sqlx-"):
+                    findings.append((rel, section, key, package))
     return findings
 
 
@@ -1119,26 +1130,38 @@ def check_dev_dependency_leaks(
     problems: list[str] = []
     seen_allowlisted: set[tuple[str, str]] = set()
     for rel, section, key, kind in find_dev_dependency_leaks(root):
+        if kind == "manifest-error":
+            problems.append(
+                f"{rel}: cannot read/parse Cargo.toml for dev-dependency check: {key}"
+            )
+            continue
         if kind == "sqlx" and (rel, key) in sqlx_allowlist:
             seen_allowlisted.add((rel, key))
             continue
         if kind == "postgres":
             problems.append(
                 f"{rel}: {section} `{key}` enables the `postgres` feature "
-                "(Cargo dev-dependencies cannot be optional; gate PostgreSQL test "
-                "dependencies behind an explicit non-default feature)"
+                "(Cargo dev-dependencies cannot be optional; remove it from "
+                "`[dev-dependencies]` and gate the test-only dependency behind an "
+                "explicit non-default feature)"
             )
         elif kind == "sqlx":
             problems.append(
                 f"{rel}: {section} `{key}` directly depends on `sqlx` "
-                "(keep direct SQLx out of `[dev-dependencies]`; gate it behind an "
-                "explicit non-default feature)"
+                "(keep direct SQLx out of `[dev-dependencies]`; only SQL-boundary "
+                "crates may gate optional SQLx behind an explicit non-default "
+                "feature, and other crates should use the `neha-sql` / "
+                "`neha-record-sql` helper layer)"
+            )
+        elif kind.startswith("sqlx-"):
+            problems.append(
+                f"{rel}: {section} `{key}` directly depends on `{kind}` "
+                "(keep direct SQLx out of `[dev-dependencies]`; only SQL-boundary "
+                "crates may gate optional SQLx behind an explicit non-default "
+                "feature, and other crates should use the `neha-sql` / "
+                "`neha-record-sql` helper layer)"
             )
     for stale_rel, stale_key in sorted(sqlx_allowlist - seen_allowlisted):
-        # Synthetic workspaces only materialize the manifests they test; a
-        # missing manifest cannot prove its allowlist entry is stale.
-        if not (root / stale_rel).is_file():
-            continue
         problems.append(
             f"scripts/check_test_hygiene.py: stale DEV_DEP_SQLX_ALLOWLIST entry "
             f"({stale_rel!r}, {stale_key!r}) — dev-dependency is gone, delete it "
@@ -1151,6 +1174,7 @@ def run_checks(
     root: Path,
     static_allowlist: frozenset[tuple[str, str]] = UNKEYED_TEST_STATIC_ALLOWLIST,
     split_allowlist: frozenset[tuple[str, str]] = PRODUCTION_TEST_SPLIT_ALLOWLIST,
+    dev_sqlx_allowlist: frozenset[tuple[str, str]] = DEV_DEP_SQLX_ALLOWLIST,
 ) -> list[str]:
     cache = _ScanCache()
     problems: list[str] = []
@@ -1158,7 +1182,7 @@ def run_checks(
     problems.extend(check_production_test_splits(root, split_allowlist, _cache=cache))
     problems.extend(check_dropped_watch_sends(root))
     problems.extend(check_raw_advisory_lock_literals(root, _cache=cache))
-    problems.extend(check_dev_dependency_leaks(root))
+    problems.extend(check_dev_dependency_leaks(root, dev_sqlx_allowlist))
     return problems
 
 
