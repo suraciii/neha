@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use axum::extract::{Path as PathParams, Query, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, REFERRER_POLICY, SET_COOKIE};
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, REFERRER_POLICY, SET_COOKIE,
+};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use neha::id::Id;
@@ -44,6 +46,10 @@ pub(super) struct SignInBindQuery {
     /// the initiating account.
     #[serde(default)]
     ticket: Option<String>,
+    /// The client that opened the bind URL, when its callback page can return
+    /// to a native app. Only `android` is recognized.
+    #[serde(default)]
+    app_return: Option<String>,
 }
 
 /// The query an authorization server returns the browser with.
@@ -78,8 +84,33 @@ const SIGN_IN_FAILED_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta 
 <title>MCP sign-in failed</title></head><body><h1>MCP sign-in failed</h1>\
 <p>The sign-in did not finish. You can close this window and try again from Neha.</p></body></html>";
 
+/// The page a finished Android app handoff shows.
+///
+/// The page sends the browser back to the Neha app through the fixed
+/// zero-secret `neha://auth-done` deep link, which only brings the app forward
+/// and refreshes its status. The link stays visible for a browser that blocks
+/// a script-initiated navigation to an app scheme.
+const SIGN_IN_FINISHED_ANDROID_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+<title>MCP sign-in finished</title></head><body><h1>MCP sign-in finished</h1>\
+<p>The Space stored the credential. Returning to Neha.</p>\
+<p><a href=\"neha://auth-done\">Return to Neha</a></p>\
+<script>window.location.assign(\"neha://auth-done\");</script></body></html>";
+
+/// The document policy the Android handoff's finished page needs for its one
+/// fixed script. It loads nothing, submits nothing, and may not be framed.
+const SIGN_IN_ANDROID_PAGE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; \
+base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
 fn sign_in_page(status: StatusCode, page: &'static str) -> Response {
-    (
+    sign_in_page_with_policy(status, page, None)
+}
+
+fn sign_in_page_with_policy(
+    status: StatusCode,
+    page: &'static str,
+    csp: Option<&'static str>,
+) -> Response {
+    let mut response = (
         status,
         [
             (CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -87,7 +118,13 @@ fn sign_in_page(status: StatusCode, page: &'static str) -> Response {
         ],
         page,
     )
-        .into_response()
+        .into_response();
+    if let Some(csp) = csp {
+        response
+            .headers_mut()
+            .insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
+    }
+    response
 }
 
 /// The name of the cookie that binds one browser flow to its browser.
@@ -127,7 +164,17 @@ pub(super) fn sign_in_cookie_cleared(sign_in: Id, secure: bool) -> String {
 /// Answers one browser step with a page that also clears the flow's binding
 /// cookie.
 fn sign_in_response(secure: bool, sign_in: Id, status: StatusCode, page: &'static str) -> Response {
-    let mut response = sign_in_page(status, page);
+    sign_in_response_with_policy(secure, sign_in, status, page, None)
+}
+
+fn sign_in_response_with_policy(
+    secure: bool,
+    sign_in: Id,
+    status: StatusCode,
+    page: &'static str,
+    csp: Option<&'static str>,
+) -> Response {
+    let mut response = sign_in_page_with_policy(status, page, csp);
     if let Ok(value) = HeaderValue::from_str(&sign_in_cookie_cleared(sign_in, secure)) {
         response.headers_mut().insert(SET_COOKIE, value);
     }
@@ -207,6 +254,7 @@ pub(super) async fn mcp_sign_in_bind(
     Query(query): Query<SignInBindQuery>,
 ) -> Response {
     let browser_origin = request_origin(&server, &headers);
+    let app_return = query.app_return.as_deref() == Some("android");
     // A command line flow's browser needs no Space session, so first read which
     // kind of flow the URL names. Only that immutable flag is read here; the
     // whole record is read again under the lock below, after the identity
@@ -276,6 +324,12 @@ pub(super) async fn mcp_sign_in_bind(
         // ticket is spent even when the session cookie authenticated this
         // request: a copied URL cannot bind the flow from another browser.
         pending.bind_ticket = None;
+        if app_return {
+            // Android's Custom Tabs handoff names the app on the bind URL so
+            // the finished callback page can return through the fixed
+            // `neha://auth-done` deep link. It changes no validation.
+            pending.app_return = true;
+        }
     }
     let secure = server.request_secure(&headers);
     let mut response = StatusCode::FOUND.into_response();
@@ -470,12 +524,24 @@ pub(super) async fn mcp_sign_in_callback(
     match commands::exchange_and_commit(&server.oauth, &server.signins, &pending, code, writes)
         .await
     {
-        Ok(commands::SignInCommit::Committed { .. }) => sign_in_response(
-            secure,
-            pending.sign_in,
-            StatusCode::OK,
-            SIGN_IN_FINISHED_PAGE,
-        ),
+        Ok(commands::SignInCommit::Committed { .. }) => {
+            if pending.app_return {
+                sign_in_response_with_policy(
+                    secure,
+                    pending.sign_in,
+                    StatusCode::OK,
+                    SIGN_IN_FINISHED_ANDROID_PAGE,
+                    Some(SIGN_IN_ANDROID_PAGE_CSP),
+                )
+            } else {
+                sign_in_response(
+                    secure,
+                    pending.sign_in,
+                    StatusCode::OK,
+                    SIGN_IN_FINISHED_PAGE,
+                )
+            }
+        }
         // The record did not change, so the client reads a fixed sentence.
         Ok(commands::SignInCommit::Failed { .. }) => sign_in_response(
             secure,

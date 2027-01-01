@@ -149,6 +149,8 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     private FrameLayout authLayer;
     private WebView auth;
     private Button authClose;
+    /** Whether the auth window is hidden while the system browser finishes an MCP sign-in. */
+    private boolean authHiddenForMcpBrowser;
     private FrameLayout rootLayer;
     private WebView rootView;
     private int rootHandoffGeneration;
@@ -322,7 +324,11 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         if (space != null && spaceRequested && space.getVisibility() != View.GONE && rootView == null) {
             space.onResume();
         }
-        if (auth != null) auth.onResume();
+        if (authHiddenForMcpBrowser && auth != null) {
+            closeAuth();
+        } else if (auth != null) {
+            auth.onResume();
+        }
         if (rootView != null) rootView.onResume();
         if (updater != null) updater.onResume();
         if (customTabsAuth != null) customTabsAuth.pokePoll();
@@ -1280,6 +1286,30 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         customTabsAuth.startOAuth(rootOrigin, provider, targetUrl, reloadRootOverlay);
     }
 
+    /** Opens a ticketed MCP sign-in bind URL in Chrome Custom Tabs or the system browser. */
+    boolean startMcpSignInInBrowser(String url) {
+        return CustomTabsAuth.openCustomTabOrBrowser(this, url);
+    }
+
+    /**
+     * Hides the temporary auth window while the system browser finishes the
+     * MCP sign-in. The hidden window stays alive so the page's popup is not
+     * reported closed while the flow is still polling.
+     */
+    void hideAuthForMcpBrowser() {
+        runOnUiThread(() -> {
+            if (auth == null || authLayer == null) return;
+            authHiddenForMcpBrowser = true;
+            authLayer.setVisibility(View.GONE);
+        });
+    }
+
+    /** Handles the fixed zero-secret {@code neha://auth-done} return from the browser. */
+    void onAuthDone() {
+        if (customTabsAuth != null) customTabsAuth.pokePoll();
+        closeAuth();
+    }
+
     /** Applies an approved Custom Tabs OIDC session by reloading the active surface. */
     void onCustomTabsOAuthApproved(String rootOrigin, String targetUrl, boolean reloadRootOverlay) {
         // The sign-in made this deployment's Host Session current; refresh its
@@ -1996,6 +2026,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         auth = null;
         authLayer = null;
         authClose = null;
+        authHiddenForMcpBrowser = false;
         authTheme = SurfaceThemePolicy.ResolvedTheme.UNKNOWN;
         if (view != null) view.stopLoading();
         if (layer != null && layer.getParent() instanceof ViewGroup) {

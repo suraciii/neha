@@ -81,15 +81,19 @@ Space's session and a provider sign-in still work.
   where it dismisses each open sheet or confirmation, then returns from adding
   a Space to the list before leaving the app.
 - **External links** open in the system browser. The Space's pages stay in
-  their WebView; a provider sign-in page gets a temporary window of its own.
+  their WebView; a provider sign-in page gets a temporary window of its own or
+  the system browser.
 - **External OIDC sign-in via Chrome Custom Tabs.** Same-origin
   `/api/host/oauth/<provider>/start` navigations and unauthenticated
   `/space-invite#<token>` links on deployments with external providers start a
   `/api/host/connect` handoff (keeping `__Secure-neha_connect` strictly in
   memory), open Chrome Custom Tabs (falling back to the default browser), and
-  return through the zero-secret `neha://auth-done` deep link. MCP sign-in
-  (`/api/mcp/signin/*`) and account linking (`/api/host/oauth/{provider}/link`)
-  stay in their existing in-app flows.
+  return through the zero-secret `neha://auth-done` deep link. A ticketed MCP
+  sign-in bind URL (`/api/mcp/signin/bind`) opens in the same Chrome Custom
+  Tabs / system-browser path with an app-return marker, and its finished page
+  returns through `neha://auth-done`; a bind URL without a ticket and account
+  linking (`/api/host/oauth/{provider}/link`) stay in their existing in-app
+  flows.
 - **Deep links and system Share.** The activity accepts `neha://join`,
   `neha://open`, `neha://auth-done`, and plain-text `ACTION_SEND` shares
   carrying an `https://` URL. Unknown origins and `neha://join` codes always ask

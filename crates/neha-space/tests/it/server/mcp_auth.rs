@@ -2640,6 +2640,97 @@ async fn a_sign_in_bind_ticket_is_bound_to_its_flow_short_lived_and_single_use()
     running.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_android_sign_in_bind_returns_to_the_app_on_the_finished_page() {
+    let (mcp_url, authorization_server, _tokens, _forms, _calls, _registrations, mcp_task, as_task) =
+        fake_sign_in_landscape().await;
+    let (_dir, running, invite) = running().await;
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap();
+    let mut socket = open_socket(&running, token).await;
+    let origin = test_support::browser_origin(&running);
+    let client = no_redirect_http_client();
+
+    let started = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpSignInStart(neha::surface::McpSignInStart {
+            server: None,
+            name: Some("docs".to_owned()),
+            url: Some(mcp_url),
+            scope: None,
+            redirect_uri: None,
+        }),
+    )
+    .await;
+    let sign_in: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
+    let ticket = ticketed_bind_url(&started, &origin, sign_in);
+
+    let bind = client
+        .get(format!("{origin}/api/mcp/signin/bind"))
+        .query(&[
+            ("sign_in", sign_in.to_string()),
+            ("ticket", ticket.clone()),
+            ("app_return", "android".to_owned()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bind.status(), reqwest::StatusCode::FOUND);
+    let cookie = bind
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .expect("the ticketed bind sets a cookie")
+        .split(';')
+        .next()
+        .expect("the cookie's name and value")
+        .to_owned();
+    let location = bind
+        .headers()
+        .get("location")
+        .and_then(|value| value.to_str().ok())
+        .expect("the bind redirects");
+    let state = query_parameter(location, "state").expect("the redirect carries a state");
+
+    let finished = client
+        .get(sign_in_callback(&running, &authorization_server))
+        .query(&[
+            ("code", "fake-code"),
+            ("state", state.as_str()),
+            ("iss", authorization_server.as_str()),
+        ])
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(finished.status(), reqwest::StatusCode::OK);
+    let csp = finished
+        .headers()
+        .get("content-security-policy")
+        .and_then(|value| value.to_str().ok())
+        .expect("the Android return page states its script policy");
+    assert!(
+        csp.contains("script-src 'unsafe-inline'"),
+        "the fixed return script is allowed: {csp}"
+    );
+    let body = finished.text().await.unwrap();
+    assert!(body.contains("finished"), "{body}");
+    assert!(
+        body.contains("neha://auth-done"),
+        "the finished page returns to the app: {body}"
+    );
+    assert!(
+        !body.contains(&ticket) && !body.contains(&sign_in.to_string()),
+        "the finished page names neither the ticket nor the sign-in: {body}"
+    );
+
+    socket.close(None).await.unwrap();
+    mcp_task.abort();
+    as_task.abort();
+    running.shutdown().await;
+}
+
 /// Captures tracing events for the bind-ticket log assertion below.
 mod bind_ticket_logs {
     use std::sync::{Arc, Mutex};

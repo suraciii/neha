@@ -1,5 +1,6 @@
 package ai.neha.android;
 
+import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
@@ -315,6 +316,11 @@ final class CustomTabsAuth {
     }
 
     private boolean openCustomTabOrBrowser(String url) {
+        return openCustomTabOrBrowser(activity, url);
+    }
+
+    /** Opens {@code url} in Chrome Custom Tabs, falling back to the system browser. */
+    static boolean openCustomTabOrBrowser(Activity activity, String url) {
         Uri uri = Uri.parse(url);
         try {
             CustomTabsIntent customTabsIntent = new CustomTabsIntent.Builder()
@@ -326,7 +332,9 @@ final class CustomTabsAuth {
             // Fall through to system default browser.
         }
         try {
-            activity.startActivity(new Intent(Intent.ACTION_VIEW, uri));
+            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            activity.startActivity(intent);
             return true;
         } catch (ActivityNotFoundException | SecurityException ignored) {
             return false;

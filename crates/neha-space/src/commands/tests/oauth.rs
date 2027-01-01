@@ -62,6 +62,7 @@ fn pending_sign_in(account: Id, server: Option<Id>, url: &str) -> PendingSignIn 
         url: url.to_owned(),
         bind_url: String::new(),
         bind_ticket: None,
+        app_return: false,
         origin: "http://neha-test.localhost:8080".to_owned(),
         scope: neha::record::McpScope::Space,
         plan: sign_in_plan(),
@@ -292,6 +293,7 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         url: url.clone(),
         scope: neha::record::McpScope::User,
         plan: sign_in_plan(),
+        app_return: false,
     };
     let writes = super::super::SignInWrites {
         store: context.store(),
@@ -348,6 +350,7 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         url,
         scope: neha::record::McpScope::Space,
         plan: sign_in_plan(),
+        app_return: false,
     };
     let writes = super::super::SignInWrites {
         store: context.store(),
@@ -533,6 +536,7 @@ async fn a_failed_connect_keeps_the_working_credential() {
         url,
         scope: neha::record::McpScope::User,
         plan: sign_in_plan(),
+        app_return: false,
     };
     let writes = super::super::SignInWrites {
         store: context.store(),
@@ -1541,6 +1545,7 @@ async fn a_new_server_sign_in_rechecks_custom_mcp_urls_at_completion() {
         url: "https://docs.example/mcp".to_owned(),
         scope: neha::record::McpScope::Space,
         plan: sign_in_plan(),
+        app_return: false,
     };
 
     // The sign-in started while custom URLs were allowed; disabling them
@@ -1804,6 +1809,7 @@ async fn a_client_change_refuses_a_pending_sign_in() {
         url,
         scope: neha::record::McpScope::Space,
         plan,
+        app_return: false,
     };
     let context = space.context();
     let writes = super::super::SignInWrites {
@@ -1901,6 +1907,7 @@ async fn a_cleared_and_rebuilt_client_refuses_the_old_callback() {
         url,
         scope: neha::record::McpScope::Space,
         plan,
+        app_return: false,
     };
     let context = space.context();
     let writes = super::super::SignInWrites {
@@ -1945,6 +1952,7 @@ async fn a_finished_sign_in_records_the_planned_client_source() {
         url,
         scope: neha::record::McpScope::Space,
         plan,
+        app_return: false,
     };
     let context = space.context();
     let writes = super::super::SignInWrites {
@@ -2047,6 +2055,7 @@ async fn a_signed_in_confidential_client_refreshes_with_its_own_secret() {
         url,
         scope: neha::record::McpScope::Space,
         plan,
+        app_return: false,
     };
     let context = space.context();
     let writes = super::super::SignInWrites {

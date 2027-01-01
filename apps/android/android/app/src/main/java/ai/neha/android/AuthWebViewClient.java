@@ -14,11 +14,15 @@ import java.util.Locale;
  * nonce and the callback must share one cookie jar, so this window shares the
  * app's CookieManager but has no native bridge. It only opens after a same-origin
  * sign-in page asked for it; an ordinary external popup goes to the browser.
+ * A ticketed MCP bind URL is handed to Chrome Custom Tabs instead, keeping the
+ * system browser's GitHub session and Passkey; a bind URL without a ticket
+ * keeps the in-app flow.
  */
 final class AuthWebViewClient extends WebViewClient {
 
     private final MainActivity activity;
     private boolean sawSignIn;
+    private boolean handedOff;
 
     AuthWebViewClient(MainActivity activity) {
         this.activity = activity;
@@ -31,6 +35,14 @@ final class AuthWebViewClient extends WebViewClient {
         if (scheme.equals("http") || scheme.equals("https")) {
             String target = url.toString();
             if (activity.isSpaceAddress(target)) {
+                if (request.isForMainFrame() && !handedOff) {
+                    String handoff = McpSignInHandoff.androidBindUrl(target);
+                    if (handoff != null && activity.startMcpSignInInBrowser(handoff)) {
+                        handedOff = true;
+                        activity.hideAuthForMcpBrowser();
+                        return true;
+                    }
+                }
                 if (isSignIn(url)) {
                     sawSignIn = true;
                     return false;
@@ -64,7 +76,17 @@ final class AuthWebViewClient extends WebViewClient {
 
     @Override
     public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
-        if (sawSignIn || url == null) return;
+        if (handedOff || url == null) return;
+        if (activity.isSpaceAddress(url)) {
+            String handoff = McpSignInHandoff.androidBindUrl(url);
+            if (handoff != null && activity.startMcpSignInInBrowser(handoff)) {
+                handedOff = true;
+                view.stopLoading();
+                activity.hideAuthForMcpBrowser();
+                return;
+            }
+        }
+        if (sawSignIn) return;
         Uri uri = Uri.parse(url);
         String scheme = lower(uri.getScheme());
         if ((scheme.equals("http") || scheme.equals("https")) && !activity.isSpaceAddress(url)) {

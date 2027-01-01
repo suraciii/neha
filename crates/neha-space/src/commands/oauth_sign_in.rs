@@ -99,6 +99,14 @@ pub(crate) struct PendingSignIn {
     /// expires after [`BIND_TICKET_TTL`]. A command line flow owns no browser
     /// binding and carries none.
     pub bind_ticket: Option<BindTicket>,
+    /// Whether the browser that bound this flow asked its callback page to
+    /// return to the Neha Android app.
+    ///
+    /// Android's Custom Tabs handoff names the app on the bind URL; the
+    /// finished page then offers and tries the fixed zero-secret
+    /// `neha://auth-done` deep link. It is a presentation hint only and never
+    /// changes a validation.
+    pub app_return: bool,
     /// The browser origin that started the flow.
     ///
     /// A Space may serve more than one origin. The binding nonce is stored
@@ -161,6 +169,7 @@ impl PendingSignIn {
             url: self.url.clone(),
             scope: self.scope,
             plan: self.plan.clone(),
+            app_return: self.app_return,
         }
     }
 }
@@ -391,6 +400,8 @@ pub(crate) struct PendingExchange {
     pub scope: neha::record::McpScope,
     /// The browser flow the OAuth client planned.
     pub plan: crate::oauth::SignInPlan,
+    /// Whether the finished callback page returns to the Neha Android app.
+    pub app_return: bool,
 }
 
 /// The record, projection, Vault, and library lock a finished sign-in writes.
@@ -931,6 +942,7 @@ pub(super) async fn mcp_sign_in_start(
                 url,
                 bind_url: bind_url.clone(),
                 bind_ticket,
+                app_return: false,
                 origin: context.browser_origin.to_owned(),
                 scope,
                 plan,
