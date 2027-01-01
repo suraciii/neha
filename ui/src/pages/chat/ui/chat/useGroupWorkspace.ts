@@ -239,6 +239,9 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
   const [archivedThreadsError, setArchivedThreadsError] = createSignal<string | null>(null);
   const [archivedThreadsHasMore, setArchivedThreadsHasMore] = createSignal(false);
   const [archivedThreadsLoadingMore, setArchivedThreadsLoadingMore] = createSignal(false);
+  // A deep-linked archived Thread read by id, kept beside the archived pages
+  // so a first-page refresh never drops it.
+  const [pinnedArchived, setPinnedArchived] = createSignal<ThreadSummary | null>(null);
   const [taskForm, setTaskForm] = createSignal<GroupTaskForm | null>(null);
   const [boardFilter, setBoardFilter] = createSignal<TaskFilter>(noTaskFilter());
   const [boardFilterOpen, setBoardFilterOpen] = createSignal(false);
@@ -251,8 +254,12 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
   // both the map and any read still in flight for the previous Group.
   let referencedGeneration = 0;
   const referencedInFlight = new Set<string>();
+  // The ids the latest read asked for. A response that lands after a reference
+  // went away must not write that Thread back into the list.
+  let referencedWanted = new Set<string>();
   let mineGeneration = 0;
   const mineInFlight = new Set<string>();
+  let mineWanted = new Set<string>();
   let summariesCursor: { seq: string; thread: string } | null = null;
   // A synchronous guard: a second click can land before the loading signal
   // renders.
@@ -280,9 +287,11 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
   function resetReferencedSummaries(): void {
     referencedGeneration += 1;
     referencedInFlight.clear();
+    referencedWanted = new Set<string>();
     setReferencedSummaries(new Map());
     mineGeneration += 1;
     mineInFlight.clear();
+    mineWanted = new Set<string>();
     setMineSummaries(new Map());
   }
 
@@ -428,6 +437,7 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
     const currentGroup = untrack(summariesGroup);
     if (currentGroup !== null && currentGroup !== group) return;
     const wantedIds = new Set(ids.filter((id) => id !== ""));
+    referencedWanted = wantedIds;
     const mine = untrack(mineSummaries);
     setReferencedSummaries((existing) => {
       let changed = false;
@@ -466,10 +476,12 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
         // An older Space ignores `threads` and answers its whole directory;
         // keep only the Threads this read named.
         const wantedChunk = new Set(chunk);
+        const currentWanted = referencedWanted;
         const named = list.filter(
           (summary: ThreadSummary) =>
             summary?.thread?.id !== undefined &&
             wantedChunk.has(summary.thread.id) &&
+            currentWanted.has(summary.thread.id) &&
             summary.thread.chat === group,
         );
         if (named.length === 0) continue;
@@ -497,6 +509,7 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
     const currentGroup = untrack(summariesGroup);
     if (currentGroup !== null && currentGroup !== group) return;
     const wantedIds = new Set(ids.filter((id) => id !== ""));
+    mineWanted = wantedIds;
     setMineSummaries((existing) => {
       if (existing.size === 0) return existing;
       let changed = false;
@@ -524,10 +537,12 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
         const list = Array.isArray(answer) ? answer : [];
         if (list.length === 0) continue;
         const wantedChunk = new Set(chunk);
+        const currentWanted = mineWanted;
         const named = list.filter(
           (summary: ThreadSummary) =>
             summary?.thread?.id !== undefined &&
             wantedChunk.has(summary.thread.id) &&
+            currentWanted.has(summary.thread.id) &&
             summary.thread.chat === group,
         );
         if (named.length === 0) continue;
@@ -578,7 +593,9 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
             wantedChunk.has(summary.thread.id) &&
             summary.thread.chat === group,
         );
-        if (named.length === 0) continue;
+        const returned = new Set(named.map((summary) => summary.thread.id));
+        const gone = new Set(chunk.filter((id) => !returned.has(id)));
+        if (named.length === 0 && gone.size === 0) continue;
         setReferencedSummaries((existing) => {
           let changed = false;
           const next = new Map(existing);
@@ -586,6 +603,9 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
             if (!next.has(summary.thread.id)) continue;
             next.set(summary.thread.id, summary);
             changed = true;
+          }
+          for (const id of gone) {
+            if (next.delete(id)) changed = true;
           }
           return changed ? next : existing;
         });
@@ -597,9 +617,12 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
             next.set(summary.thread.id, summary);
             changed = true;
           }
+          for (const id of gone) {
+            if (next.delete(id)) changed = true;
+          }
           return changed ? next : existing;
         });
-        ports.session.onGroupThreadsLoaded()?.(group, named);
+        if (named.length > 0) ports.session.onGroupThreadsLoaded()?.(group, named);
       } catch {
         // Keep the held copy when the refresh cannot be read.
       }
@@ -763,6 +786,7 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
       setArchivedThreadsLoadingMore(false);
       loadingMoreArchivedThreads = false;
       archivedThreadsCursor = null;
+      setPinnedArchived(null);
     }
     const current = ++archivedThreadGeneration;
     setArchivedThreadsLoading(true);
@@ -779,7 +803,14 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
       const list = (Array.isArray(answer) ? answer : []).filter(
         (summary: ThreadSummary) => summary?.thread?.chat === group,
       );
-      setArchivedThreads(list);
+      const pinned = untrack(pinnedArchived);
+      const withPinned =
+        pinned !== null &&
+        pinned.thread.chat === group &&
+        !list.some((item) => item.thread.id === pinned.thread.id)
+          ? [...list, pinned]
+          : list;
+      setArchivedThreads(withPinned);
       setArchivedThreadsHasMore(list.length === THREAD_DIRECTORY_PAGE_SIZE);
       archivedThreadsCursor = cursorOf(list);
       setArchivedThreadsLoaded(true);
@@ -840,6 +871,36 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
         loadingMoreArchivedThreads = false;
         setArchivedThreadsLoadingMore(false);
       }
+    }
+  }
+
+  // Reads one named Thread regardless of its archive state and keeps it with
+  // the archived list, so a deep link to an archived Thread beyond the first
+  // archived page still carries its summary and archive state.
+  async function loadArchivedThread(group: string, thread: string): Promise<void> {
+    const currentGroup = untrack(archivedThreadsGroup);
+    if (currentGroup !== null && currentGroup !== group) return;
+    if (currentGroup === null) setArchivedThreadsGroup(group);
+    try {
+      const answer = await ports.workspace.commands.command("group_threads_list", {
+        group,
+        archived: "include",
+        threads: [thread],
+      });
+      if (group !== untrack(archivedThreadsGroup)) return;
+      const list = Array.isArray(answer) ? answer : [];
+      const found = list.find(
+        (summary: ThreadSummary) => summary?.thread?.id === thread && summary.thread.chat === group,
+      );
+      if (found === undefined) return;
+      setPinnedArchived(found);
+      setArchivedThreads((existing) =>
+        existing.some((item) => item.thread.id === found.thread.id)
+          ? existing
+          : [...existing, found],
+      );
+    } catch {
+      // The open Thread keeps its active summary when the lookup cannot be read.
     }
   }
 
@@ -933,6 +994,7 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
         setArchivedThreadsLoadingMore(false);
         loadingMoreArchivedThreads = false;
         archivedThreadsCursor = null;
+        setPinnedArchived(null);
         setTaskForm(null);
         hydratedGroup = null;
         if (group !== null) untrack(() => hydrateCachedGroup(group));
@@ -996,6 +1058,7 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
     loadMineThreadSummaries,
     loadThreadSummaries,
     loadArchivedTasks,
+    loadArchivedThread,
     loadArchivedThreads,
     offscreenHasWaiting,
     offscreenUnreadThreads,

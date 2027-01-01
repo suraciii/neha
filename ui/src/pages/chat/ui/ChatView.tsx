@@ -621,6 +621,7 @@ export default function ChatView(props: ChatViewProps) {
     boardFilter,
     boardFilterOpen,
     loadArchivedTasks,
+    loadArchivedThread,
     loadArchivedThreads,
     loadMoreArchivedThreads,
     loadMoreThreads,
@@ -1479,6 +1480,11 @@ export default function ChatView(props: ChatViewProps) {
       if (!untrack(archivedTasksLoaded) && !untrack(archivedTasksLoading)) {
         void loadArchivedTasks(groupId);
       }
+      // The archived directory pages, so the deep-linked Thread may sit past
+      // its first page: read that one Thread by id so the open view still
+      // knows its summary and archive state.
+      const thread = untrack(threadId);
+      if (thread !== null) void loadArchivedThread(groupId, thread);
     },
   );
   // A one-time request from the roster's write entry focuses the real editor

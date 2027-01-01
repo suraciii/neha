@@ -1079,7 +1079,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                             .iter()
                             .filter(|item| item.status == BackgroundProcessStatus::Exited)
                             .collect();
-                        if ended.len() >= neha::surface::BACKGROUND_PROCESS_LIST_ENDED_LIMIT
+                        if result.has_more_ended
                             && let Some(last) = ended.last()
                             && let Some(started_at) = last.started_at
                         {

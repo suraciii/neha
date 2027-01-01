@@ -12588,6 +12588,10 @@ async fn background_processes_list_window_bounds_and_scopes<F: ContractFixture>(
         "a Chat-scoped window keeps every running row and the newest ended rows of the acting User"
     );
     assert!(
+        chat_window.has_more_ended,
+        "a window that stopped at its ended limit reports older ended rows"
+    );
+    assert!(
         chat_window
             .iter()
             .all(|summary| summary.row.conversation_snapshot.is_none()),
@@ -12797,6 +12801,10 @@ async fn background_processes_list_window_bounds_and_scopes<F: ContractFixture>(
             "ended-0"
         ],
         "the history cursor keeps every running row and only older ended rows"
+    );
+    assert!(
+        !older.has_more_ended,
+        "a history page with no older ended rows reports no more"
     );
 
     // The window stays Space-scoped.

@@ -872,6 +872,9 @@ export function createProcessList(
     },
     ([key, current]) => {
       const answer = ++generation;
+      // A fresh list read supersedes an older history page still in flight.
+      readingEarlier = false;
+      setLoadingEarlier(false);
       if (key !== listed) {
         listed = key;
         setSessions(reconcile([], processRowKey));
@@ -923,6 +926,8 @@ export function createProcessList(
         .catch((error: unknown) => {
           if (answer !== generation) return;
           setLoading(false);
+          readingEarlier = false;
+          setLoadingEarlier(false);
           if (isDeniedFailure(error)) {
             // Permission or the record is gone: immediately drop every row so
             // no stale title, Stop control, or conversation stays reachable.
