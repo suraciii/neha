@@ -2304,19 +2304,19 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
       </Show>
       <Show when={archivedList().length > 0}>
         <ul class="board-lanes__archived-list">
-          <For each={archivedList()}>
+          <For each={archivedList()} keyed={(row) => (groupReading() ? row.task : row)}>
             {(task) => (
               <li class="board-lanes__archived-row">
                 <button
                   type="button"
                   class="board-lanes__archived-open"
-                  data-archived-task={task.task}
-                  onClick={() => props.onOpen(task)}
+                  data-archived-task={task().task}
+                  onClick={() => props.onOpen(task())}
                 >
-                  <span class="board-lanes__archived-name">{titleOf(task)}</span>
+                  <span class="board-lanes__archived-name">{titleOf(task())}</span>
                   <span class="board-lanes__archived-meta">
-                    <span class="board-lanes__archived-state">{archivedStateLabel(task)}</span>
-                    <Show when={task.archived_at}>
+                    <span class="board-lanes__archived-state">{archivedStateLabel(task())}</span>
+                    <Show when={task().archived_at}>
                       {(at) => (
                         <time datetime={at()}>
                           {t("boards.lane.archivedOn", { date: dateTimeLabel(at()) })}
@@ -2326,14 +2326,16 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                   </span>
                 </button>
                 <Show
-                  when={permissionsFor(task)?.canUnarchive === true && props.commands !== undefined}
+                  when={
+                    permissionsFor(task())?.canUnarchive === true && props.commands !== undefined
+                  }
                 >
                   <Button
                     variant="quiet"
                     size="sm"
                     loading={archiveBusy()}
                     disabled={archiveBusy()}
-                    onClick={() => void restoreArchived(task)}
+                    onClick={() => void restoreArchived(task())}
                   >
                     {t("boards.lane.restore")}
                   </Button>

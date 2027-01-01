@@ -1958,7 +1958,6 @@ describe("BoardTaskLanes archive controls", () => {
 
   it("keeps a tall restored row anchored at its title when scrollIntoView is unavailable", async () => {
     const originalRect = HTMLElement.prototype.getBoundingClientRect;
-    stubScrollIntoView();
     const [archived, setArchived] = createSignal<TaskView[]>([
       task("archived-a", "completed", {
         title: "Archive the old rollout plan",
@@ -2030,6 +2029,76 @@ describe("BoardTaskLanes archive controls", () => {
     );
     const scrollHost = view.container.querySelector<HTMLElement>("[data-test-scroll]");
     expect(scrollHost?.scrollTop).toBe(396);
+  });
+
+  it("keeps the selected archived row and updates its fields when a refresh returns new objects", async () => {
+    let releaseArchive: (() => void) | undefined;
+    const [archived, setArchived] = createSignal<TaskView[]>([
+      task("archived-a", "completed", {
+        title: "Archive the old rollout plan",
+        archived_at: "2026-12-30T12:34:00.000Z",
+      }),
+      task("archived-b", "completed", {
+        title: "Export feedback screenshots",
+        archived_at: "2026-12-29T08:05:00.000Z",
+      }),
+      task("archived-c", "completed", {
+        title: "Old third title",
+        archived_at: "2026-12-28T09:15:00.000Z",
+      }),
+    ]);
+    const commands = {
+      command: vi.fn(async () => {
+        await new Promise<void>((resolve) => {
+          releaseArchive = resolve;
+        });
+        setArchived([
+          task("archived-b", "completed", {
+            title: "Updated second title",
+            archived_at: "2026-12-29T08:05:00.000Z",
+          }),
+          task("archived-c", "completed", {
+            title: "Updated third title",
+            archived_at: "2026-12-28T09:15:00.000Z",
+          }),
+        ]);
+        return {};
+      }),
+    } as unknown as Commands;
+    const view = render(() => (
+      <Harness
+        tasks={[]}
+        archivedTasks={archived()}
+        archivedTasksLoaded
+        onLoadArchived={vi.fn(async () => {})}
+        commands={commands}
+        permissionsOf={() => ({ canUnarchive: true }) as TaskPermissions}
+        account={owner}
+        groupReading
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "View archived" })));
+    await waitFor(() => expect(view.getAllByRole("button", { name: "Restore" })).toHaveLength(3));
+    const scrollHost = view.container.querySelector<HTMLElement>("[data-test-scroll]");
+    if (scrollHost) scrollHost.scrollTop = 120;
+    const restore = view.getAllByRole<HTMLButtonElement>("button", { name: "Restore" })[0]!;
+    restore.focus();
+    flush(() => fireEvent.click(restore));
+    const thirdOpen = view.container.querySelector<HTMLButtonElement>(
+      '[data-archived-task="archived-c"]',
+    );
+    if (!thirdOpen) throw new Error("no third archived row");
+    thirdOpen.focus();
+    releaseArchive?.();
+    await waitFor(() => expect(view.getAllByRole("button", { name: "Restore" })).toHaveLength(2));
+    await waitFor(() => expect(view.getByText("Updated third title")).toBeTruthy());
+    expect(document.activeElement).toBe(thirdOpen);
+    expect(thirdOpen.isConnected).toBe(true);
+    expect(
+      view.container.querySelector('[data-archived-task="archived-b"]')?.textContent,
+    ).toContain("Updated second title");
+    expect(thirdOpen.textContent).toContain("Updated third title");
+    expect(scrollHost?.scrollTop).toBe(120);
   });
 
   it("keeps the empty-board class off a short archive opened from a blank board", async () => {
