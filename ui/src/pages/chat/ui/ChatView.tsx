@@ -1209,6 +1209,7 @@ export default function ChatView(props: ChatViewProps) {
     draft: () => ports.session.draft(),
     attachmentsCount: () => composer.attachments().length,
     mentionOpen: () => composer.mentionOpen(),
+    visible: () => ports.chrome.retiring() !== true,
   });
   // Setup replaces only an unused composer. An unconfirmed first send can
   // leave both the draft and the stream empty while Check status is needed.

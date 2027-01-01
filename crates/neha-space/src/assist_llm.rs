@@ -539,7 +539,9 @@ impl Assist {
                 if kind == AssistKind::NextPrompt {
                     let review = &target.review_thinking;
                     if !review.thinking_required {
-                        (Some(ThinkingLevel::Off), None, NEXT_PROMPT_MAX_OUTPUT)
+                        let effort = review.effort.clone();
+                        let thinking = effort.is_none().then_some(ThinkingLevel::Off);
+                        (thinking, effort, NEXT_PROMPT_MAX_OUTPUT)
                     } else if matches!(review.label, "minimal" | "low") {
                         match review.effort.as_deref() {
                             Some(effort) => (
@@ -903,24 +905,37 @@ mod tests {
         base_url: String,
         thinking: Option<Value>,
     ) -> Id {
+        seed_local_model_full(space, base_url, "assist-model", None, thinking).await
+    }
+
+    async fn seed_local_model_full(
+        space: &TestSpace,
+        base_url: String,
+        name: &str,
+        vendor: Option<&str>,
+        thinking: Option<Value>,
+    ) -> Id {
         let provider_id = Id::new();
         let model_id = Id::new();
-        let provider: ProviderView = serde_json::from_value(json!({
+        let mut provider_json = json!({
             "id": provider_id,
             "protocol": "chat_completions",
             "base_url": base_url,
             "enabled": true,
             "scope": ProviderScope::Space,
-        }))
-        .unwrap();
+        });
+        if let Some(vendor) = vendor {
+            provider_json["vendor"] = json!(vendor);
+        }
+        let provider: ProviderView = serde_json::from_value(provider_json).unwrap();
         let mut model_json = json!({
             "id": model_id,
             "provider": provider_id,
-            "name": "assist-model",
+            "name": name,
             "context_limit": 8_000,
             "max_output": 512,
             "reads_images": false,
-            "thinks": false,
+            "thinks": thinking.is_some(),
             "tools": true,
             "scope": ProviderScope::Space,
             "pricing": {"input": 1_000_000, "output": 1_000_000},
@@ -1002,6 +1017,68 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
         (format!("http://{address}/v1"), bodies, task)
+    }
+
+    /// A Provider that records the request, signals its arrival, and waits on
+    /// a watch gate before answering. Tests abort after the signal instead of
+    /// sleeping for a fixed interval.
+    async fn gated_provider() -> (
+        String,
+        Arc<Mutex<Vec<Value>>>,
+        Arc<tokio::sync::Notify>,
+        Arc<tokio::sync::watch::Sender<bool>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&bodies);
+        let arrived = Arc::new(tokio::sync::Notify::new());
+        let arrived_for_request = Arc::clone(&arrived);
+        let (release_tx, _) = tokio::sync::watch::channel(false);
+        let release = Arc::new(release_tx);
+        let release_for_request = Arc::clone(&release);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |axum::Json(body): axum::Json<Value>| {
+                let recorded = Arc::clone(&recorded);
+                let arrived = Arc::clone(&arrived_for_request);
+                let release = Arc::clone(&release_for_request);
+                async move {
+                    recorded.lock().unwrap().push(body);
+                    arrived.notify_one();
+                    let mut released = release.subscribe();
+                    while !*released.borrow() {
+                        if released.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                    let mut stream = format!(
+                        "data: {}\n\n",
+                        json!({"choices": [{"delta": {"content": "trimmed reply"}}]})
+                    );
+                    stream.push_str(&format!(
+                        "data: {}\n\n",
+                        json!({"choices": [], "usage": {"prompt_tokens": 1000, "completion_tokens": 10}})
+                    ));
+                    stream.push_str("data: [DONE]\n\n");
+                    Response::builder()
+                        .header(CONTENT_TYPE, "text/event-stream")
+                        .body(Body::from(stream))
+                        .unwrap()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (
+            format!("http://{address}/v1"),
+            bodies,
+            arrived,
+            release,
+            task,
+        )
     }
 
     #[tokio::test]
@@ -1461,6 +1538,7 @@ mod tests {
             AssistKind::WechatBatch,
             AssistKind::ChatSuggestions,
             AssistKind::Digest,
+            AssistKind::NextPrompt,
         ] {
             let output = space
                 .plane
@@ -1682,7 +1760,7 @@ mod tests {
             assist: Assist::new(Arc::clone(&model_client)),
             suggestions: crate::commands::suggestions::SuggestionCache::new(),
             digests: crate::commands::attention::DigestCache::new(),
-            next_prompt: Arc::new(crate::commands::next_prompt::NextPromptCache::new()),
+            next_prompt: crate::commands::next_prompt::NextPromptCache::new(),
             identity: crate::identity::Identity::open(&home).await.unwrap(),
             links: Arc::new(crate::computer_link::ComputerLinks::new()),
             ssh: neha_ssh::SshPool::new(
@@ -1878,36 +1956,94 @@ mod tests {
             .await;
         assert_eq!(aborted, None);
         assert_eq!(bodies.lock().unwrap().len(), 1);
-
-        // Aborting mid-stream ends the attempt promptly.
-        let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
-        let slow_prompt = || {
-            let mut prompt = AssistPrompt::new(
-                AssistKind::NextPrompt,
-                "Predict.",
-                "{\"text\":\"slow\"}".to_owned(),
-            );
-            prompt.max_output = NEXT_PROMPT_MAX_OUTPUT;
-            prompt
-        };
-        let deps = space.plane.assist_deps();
-        let call = space.plane.assist.complete_uncached_with_abort(
-            &deps,
-            acting,
-            slow_prompt(),
-            Some(abort_rx),
-        );
-        let aborter = async move {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let _ = abort_tx.send(true);
-        };
-        let (result, ()) = tokio::join!(call, aborter);
-        assert_eq!(result, None);
         assert_eq!(
             space.plane.assist.cache.lock().unwrap().entries.len(),
             0,
             "a next-prompt call never writes the shared assist cache"
         );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn next_prompt_sends_explicit_none_effort_and_128_on_an_explicit_none_model() {
+        let space = TestSpace::open().await;
+        space.plane.catalog.use_full_seed_for_test();
+        let (base_url, bodies, task) = fake_provider().await;
+        let thinking = json!({
+            "levels": [
+                {"level": "off", "api": null},
+                {"level": "minimal", "api": "minimal"}
+            ]
+        });
+        seed_local_model_full(&space, base_url, "gpt-5.4", Some("openai"), Some(thinking)).await;
+        let acting = Id::new();
+        let prompt = AssistPrompt::new(
+            AssistKind::NextPrompt,
+            "Predict.",
+            "{\"text\":\"hello\"}".to_owned(),
+        );
+        let answer = space
+            .plane
+            .assist
+            .complete_uncached(&space.plane.assist_deps(), acting, prompt)
+            .await;
+        assert_eq!(answer, Some("trimmed reply".to_owned()));
+        let bodies = bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies[0]["reasoning_effort"], json!("none"));
+        assert_eq!(bodies[0]["max_tokens"].as_u64(), Some(128));
+        assert!(
+            bodies[0]
+                .get("tools")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn next_prompt_abort_mid_stream_ends_without_usage_or_cache() {
+        let space = TestSpace::open().await;
+        let (base_url, bodies, arrived, release, task) = gated_provider().await;
+        seed_local_model(&space, base_url).await;
+        let acting = Id::new();
+        let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+        let deps = space.plane.assist_deps();
+        let prompt = AssistPrompt::new(
+            AssistKind::NextPrompt,
+            "Predict.",
+            "{\"text\":\"hello\"}".to_owned(),
+        );
+        let call =
+            space
+                .plane
+                .assist
+                .complete_uncached_with_abort(&deps, acting, prompt, Some(abort_rx));
+        let arrived_for_abort = Arc::clone(&arrived);
+        let aborter = async move {
+            arrived_for_abort.notified().await;
+            abort_tx.send_replace(true);
+        };
+        let (result, ()) = tokio::join!(call, aborter);
+        assert_eq!(result, None);
+        assert_eq!(bodies.lock().unwrap().len(), 1);
+        assert_eq!(
+            space.plane.assist.cache.lock().unwrap().entries.len(),
+            0,
+            "a next-prompt call never writes the shared assist cache"
+        );
+        assert!(
+            space
+                .plane
+                .store
+                .usage()
+                .usage_records(Some(acting), None, false)
+                .await
+                .unwrap()
+                .is_empty(),
+            "an aborted call writes no usage row"
+        );
+        let _release = release;
         task.abort();
     }
 

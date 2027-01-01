@@ -17,9 +17,10 @@ use neha::surface::{ChatNextPrompt, ChatNextPromptCancel, CommandCall};
 use neha::time::Timestamp;
 use neha::usage::{ProviderScope, UsageCallKind};
 use serde_json::{Value, json};
+use tokio::sync::{Notify, watch};
 
 use super::super::fixtures::{TestSpace, account, bot_view, refused};
-use super::super::next_prompt::{MAX_INPUT_TOKENS, SYSTEM_PROMPT};
+use super::super::next_prompt::{MAX_INPUT_TOKENS, NextPromptKey, SYSTEM_PROMPT};
 use super::super::suggestions::estimate_tokens;
 use super::super::*;
 use crate::identity::Session;
@@ -45,6 +46,8 @@ fn session() -> Session {
 struct Provider {
     base_url: String,
     bodies: Arc<Mutex<Vec<Value>>>,
+    arrived: Arc<Notify>,
+    release: Arc<watch::Sender<bool>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -54,17 +57,43 @@ impl Drop for Provider {
     }
 }
 
-async fn fake_provider(delay: Duration, reply: &'static str) -> Provider {
+impl Provider {
+    /// Waits until the Provider has received one request, without polling or
+    /// sleeping, so concurrency tests synchronize on the real arrival.
+    async fn wait_for_request(&self) {
+        tokio::time::timeout(Duration::from_secs(5), self.arrived.notified())
+            .await
+            .expect("the Provider received the request");
+    }
+
+    /// Lets every request waiting on the gate answer normally.
+    fn release(&self) {
+        self.release.send_replace(true);
+    }
+}
+
+async fn fake_provider(reply: &'static str, blocked: bool) -> Provider {
     let bodies = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&bodies);
+    let arrived = Arc::new(Notify::new());
+    let (release_tx, _) = watch::channel(!blocked);
+    let release = Arc::new(release_tx);
+    let arrived_for_request = Arc::clone(&arrived);
+    let release_for_request = Arc::clone(&release);
     let app = Router::new().route(
         "/v1/chat/completions",
         post(move |axum::Json(body): axum::Json<Value>| {
             let recorded = Arc::clone(&recorded);
+            let arrived = Arc::clone(&arrived_for_request);
+            let release = Arc::clone(&release_for_request);
             async move {
                 recorded.lock().unwrap().push(body);
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
+                arrived.notify_one();
+                let mut released = release.subscribe();
+                while !*released.borrow() {
+                    if released.changed().await.is_err() {
+                        break;
+                    }
                 }
                 let mut stream = format!(
                     "data: {}\n\n",
@@ -90,6 +119,8 @@ async fn fake_provider(delay: Duration, reply: &'static str) -> Provider {
     Provider {
         base_url: format!("http://{address}/v1"),
         bodies,
+        arrived,
+        release,
         task,
     }
 }
@@ -106,10 +137,10 @@ struct Fixture {
 async fn open_fixture(
     space: TestSpace,
     reply: &'static str,
-    delay: Duration,
+    blocked: bool,
     thinking: Option<Value>,
 ) -> Fixture {
-    let provider = fake_provider(delay, reply).await;
+    let provider = fake_provider(reply, blocked).await;
     seed_model(&space, provider.base_url.clone(), thinking).await;
     let owner = account(true);
     let (bot, chat, computer) = {
@@ -129,8 +160,8 @@ async fn open_fixture(
     }
 }
 
-async fn simple_fixture(reply: &'static str, delay: Duration) -> Fixture {
-    open_fixture(TestSpace::open().await, reply, delay, None).await
+async fn simple_fixture(reply: &'static str, blocked: bool) -> Fixture {
+    open_fixture(TestSpace::open().await, reply, blocked, None).await
 }
 
 async fn seed_model(space: &TestSpace, base_url: String, thinking: Option<Value>) {
@@ -326,6 +357,57 @@ async fn record_group(
     group
 }
 
+async fn record_working_subagent_run(
+    space: &TestSpace,
+    owner: &Account,
+    bot: Id,
+    chat: Id,
+    message: Id,
+) -> Id {
+    let run = Id::new();
+    let subagent = Id::new();
+    space
+        .record(
+            Id::new(),
+            "next-prompt-subagent-run",
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": run,
+                        "message": message,
+                        "settles_command": false,
+                        "origin": "subagent",
+                        "subagent": subagent,
+                        "subagent_title": "Helper",
+                        "input": "do the work",
+                    }),
+                )
+                .acting(owner.id),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": run,
+                        "message": message,
+                        "subagent": subagent,
+                    }),
+                )
+                .acting(owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+    run
+}
+
 fn command(chat: Id, thread: Option<Id>, last_message_id: Id, locale: Option<&str>) -> CommandCall {
     CommandCall::ChatNextPrompt(ChatNextPrompt {
         chat,
@@ -361,6 +443,16 @@ async fn suggest(
         command(fixture.chat, None, last_message_id, locale),
     )
     .await
+}
+
+async fn wait_for_waiters(space: &TestSpace, key: NextPromptKey, count: usize) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while space.plane.next_prompt.waiters(key) < count {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("callers share the flight");
 }
 
 #[derive(Clone, Default)]
@@ -410,24 +502,9 @@ impl CapturedLogs {
     }
 }
 
-static GLOBAL_LOGS: std::sync::OnceLock<CapturedLogs> = std::sync::OnceLock::new();
-
-fn install_global_capture() -> CapturedLogs {
-    GLOBAL_LOGS
-        .get_or_init(|| {
-            let logs = CapturedLogs::default();
-            use tracing_subscriber::layer::SubscriberExt as _;
-            let subscriber = tracing_subscriber::registry().with(logs.clone());
-            let _ = tracing::subscriber::set_global_default(subscriber);
-            tracing::callsite::rebuild_interest_cache();
-            logs
-        })
-        .clone()
-}
-
 #[tokio::test]
 async fn a_valid_suggestion_is_returned_cached_and_keeps_private_data_out() {
-    let fixture = simple_fixture(ZH_REPLY, Duration::ZERO).await;
+    let fixture = simple_fixture(ZH_REPLY, false).await;
     let secret = "sk-proj-Abc123defGHI456jkl012345";
     let user = record_message(
         &fixture.space,
@@ -491,9 +568,21 @@ async fn a_valid_suggestion_is_returned_cached_and_keeps_private_data_out() {
         .await;
 
     let seq_before = fixture.space.plane.store.record().last_seq().await.unwrap();
-    let logs = install_global_capture();
-    logs.0.lock().unwrap().clear();
-    let answer = suggest(&fixture, reply, Some("zh-CN")).await;
+    use tracing::instrument::WithSubscriber as _;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let logs = CapturedLogs::default();
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(logs.clone()).into();
+    let answer = async {
+        // Warm the production log callsite inside this local subscriber and
+        // let any concurrent first registration in a parallel test finish
+        // before rebuilding callsite interest under this subscriber.
+        assert_eq!(suggest(&fixture, user, Some("zh")).await.message, None);
+        assert!(fixture.provider.bodies.lock().unwrap().is_empty());
+        tracing::callsite::rebuild_interest_cache();
+        suggest(&fixture, reply, Some("zh-CN")).await
+    }
+    .with_subscriber(dispatch)
+    .await;
     assert_eq!(answer.message.as_deref(), Some("再画一张竖版封面"));
     assert_eq!(
         fixture.space.plane.store.record().last_seq().await.unwrap(),
@@ -552,6 +641,10 @@ async fn a_valid_suggestion_is_returned_cached_and_keeps_private_data_out() {
 
     let logs = logs.contents();
     assert!(logs.contains("assist.next_prompt"), "logs: {logs}");
+    assert!(
+        logs.contains(&format!("chat_id={}", fixture.chat)),
+        "logs: {logs}"
+    );
     assert!(logs.contains("outcome=suggested"), "logs: {logs}");
     assert!(!logs.contains("再画一张竖版封面"), "logs: {logs}");
     assert!(!logs.contains(secret), "logs: {logs}");
@@ -559,7 +652,7 @@ async fn a_valid_suggestion_is_returned_cached_and_keeps_private_data_out() {
 
 #[tokio::test]
 async fn a_valid_no_answer_is_negatively_cached_and_invalid_replies_cool_down() {
-    let fixture = simple_fixture(NO_REPLY, Duration::ZERO).await;
+    let fixture = simple_fixture(NO_REPLY, false).await;
     let user = record_message(
         &fixture.space,
         fixture.chat,
@@ -592,7 +685,7 @@ async fn a_valid_no_answer_is_negatively_cached_and_invalid_replies_cool_down() 
     assert_eq!(fixture.space.plane.next_prompt.len(), 1);
 
     // An invalid JSON reply is not cached and cools the key for sixty seconds.
-    let fixture = simple_fixture("not json", Duration::ZERO).await;
+    let fixture = simple_fixture("not json", false).await;
     let user = record_message(
         &fixture.space,
         fixture.chat,
@@ -634,7 +727,7 @@ async fn a_timeout_is_silent_cools_down_and_writes_no_result_cache() {
         .assist_timeout(Duration::from_millis(50))
         .open()
         .await;
-    let fixture = open_fixture(space, ZH_REPLY, Duration::from_millis(200), None).await;
+    let fixture = open_fixture(space, ZH_REPLY, true, None).await;
     let user = record_message(
         &fixture.space,
         fixture.chat,
@@ -656,10 +749,11 @@ async fn a_timeout_is_silent_cools_down_and_writes_no_result_cache() {
     )
     .await;
     assert_eq!(suggest(&fixture, reply, Some("zh")).await.message, None);
+    let bodies_after_first = fixture.provider.bodies.lock().unwrap().len();
     assert_eq!(suggest(&fixture, reply, Some("zh")).await.message, None);
     assert_eq!(
         fixture.provider.bodies.lock().unwrap().len(),
-        1,
+        bodies_after_first,
         "a timeout cools the key instead of billing on every retry"
     );
     assert_eq!(fixture.space.plane.next_prompt.len(), 0);
@@ -667,7 +761,7 @@ async fn a_timeout_is_silent_cools_down_and_writes_no_result_cache() {
 
 #[tokio::test]
 async fn concurrent_callers_share_one_flight_and_only_the_last_cancel_aborts() {
-    let fixture = simple_fixture(ZH_REPLY, Duration::from_millis(200)).await;
+    let fixture = simple_fixture(ZH_REPLY, true).await;
     let user = record_message(
         &fixture.space,
         fixture.chat,
@@ -690,10 +784,8 @@ async fn concurrent_callers_share_one_flight_and_only_the_last_cancel_aborts() {
     .await;
     let space = Arc::new(fixture.space);
     let owner = fixture.owner;
-    let bot = fixture.bot;
     let chat = fixture.chat;
     let first_call = command(chat, None, reply, Some("zh"));
-    let second_call = command(chat, None, reply, Some("zh"));
     let first = {
         let space = Arc::clone(&space);
         let owner = owner.clone();
@@ -701,6 +793,8 @@ async fn concurrent_callers_share_one_flight_and_only_the_last_cancel_aborts() {
             execute(&space.context(), &owner, &session(), Id::new(), first_call).await
         })
     };
+    fixture.provider.wait_for_request().await;
+    let second_call = command(chat, None, reply, Some("zh"));
     let second = {
         let space = Arc::clone(&space);
         let owner = owner.clone();
@@ -708,26 +802,13 @@ async fn concurrent_callers_share_one_flight_and_only_the_last_cancel_aborts() {
             execute(&space.context(), &owner, &session(), Id::new(), second_call).await
         })
     };
-    // Wait until both callers share the flight and the Provider saw one request,
-    // then cancel one caller only.
-    let key = crate::commands::next_prompt::NextPromptKey {
+    let key = NextPromptKey {
         account: owner.id,
         chat,
         thread: None,
         last_message_id: reply,
     };
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if space.plane.next_prompt.waiters(key) >= 2
-                && !fixture.provider.bodies.lock().unwrap().is_empty()
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("both callers share the flight and the Provider received the request");
+    wait_for_waiters(&space, key, 2).await;
     let cancel_one = execute(
         &space.context(),
         &owner,
@@ -738,6 +819,7 @@ async fn concurrent_callers_share_one_flight_and_only_the_last_cancel_aborts() {
     .await
     .unwrap();
     assert_eq!(cancel_one.result, json!({"cancelled": true}));
+    fixture.provider.release();
     let first = first.await.unwrap().unwrap();
     let second = second.await.unwrap().unwrap();
     let first: ChatNextPromptResult = serde_json::from_value(first.result).unwrap();
@@ -759,12 +841,11 @@ async fn concurrent_callers_share_one_flight_and_only_the_last_cancel_aborts() {
     .await
     .unwrap();
     assert_eq!(cancel_after.result, json!({"cancelled": false}));
-    let _ = bot;
 }
 
 #[tokio::test]
 async fn cancelling_the_last_waiter_aborts_the_request_without_cache_or_cooldown() {
-    let fixture = simple_fixture(ZH_REPLY, Duration::from_millis(300)).await;
+    let fixture = simple_fixture(ZH_REPLY, true).await;
     let user = record_message(
         &fixture.space,
         fixture.chat,
@@ -796,16 +877,7 @@ async fn cancelling_the_last_waiter_aborts_the_request_without_cache_or_cooldown
             async move { execute(&space.context(), &owner, &session(), Id::new(), call).await },
         )
     };
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if !fixture.provider.bodies.lock().unwrap().is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("the Provider received the request");
+    fixture.provider.wait_for_request().await;
     let cancel = execute(
         &space.context(),
         &owner,
@@ -820,16 +892,163 @@ async fn cancelling_the_last_waiter_aborts_the_request_without_cache_or_cooldown
     let answer: ChatNextPromptResult = serde_json::from_value(answer.result).unwrap();
     assert_eq!(answer.message, None);
     assert_eq!(space.plane.next_prompt.len(), 0);
+    assert_eq!(space.plane.next_prompt.in_flight_for_test(), 0);
     // A cancellation records no cooldown, so clearing the draft can ask again.
+    fixture.provider.release();
     let again = result_of(&space, &owner, command(chat, None, reply, Some("zh"))).await;
     assert_eq!(again.message.as_deref(), Some("再画一张竖版封面"));
     assert_eq!(fixture.provider.bodies.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
+async fn dropping_a_waiter_keeps_the_leader_flight_and_its_cancel_slot() {
+    let fixture = simple_fixture(ZH_REPLY, true).await;
+    let user = record_message(
+        &fixture.space,
+        fixture.chat,
+        Author::User(fixture.owner.id),
+        "帮我写下一步",
+        None,
+        None,
+        None,
+    )
+    .await;
+    let reply = record_message(
+        &fixture.space,
+        fixture.chat,
+        Author::Bot(fixture.bot),
+        "写好了初稿。",
+        None,
+        Some(user),
+        None,
+    )
+    .await;
+    let space = Arc::new(fixture.space);
+    let owner = fixture.owner;
+    let chat = fixture.chat;
+    let leader_call = command(chat, None, reply, Some("zh"));
+    let leader = {
+        let space = Arc::clone(&space);
+        let owner = owner.clone();
+        tokio::spawn(async move {
+            execute(&space.context(), &owner, &session(), Id::new(), leader_call).await
+        })
+    };
+    fixture.provider.wait_for_request().await;
+    let waiter_call = command(chat, None, reply, Some("zh"));
+    let waiter = {
+        let space = Arc::clone(&space);
+        let owner = owner.clone();
+        tokio::spawn(async move {
+            execute(&space.context(), &owner, &session(), Id::new(), waiter_call).await
+        })
+    };
+    let key = NextPromptKey {
+        account: owner.id,
+        chat,
+        thread: None,
+        last_message_id: reply,
+    };
+    wait_for_waiters(&space, key, 2).await;
+
+    // The waiter disconnects before the leader finishes. Its guard must not
+    // evict the live flight or abort the leader.
+    waiter.abort();
+    assert!(matches!(waiter.await, Err(error) if error.is_cancelled()));
+    assert_eq!(space.plane.next_prompt.waiters(key), 1);
+    assert_eq!(space.plane.next_prompt.in_flight_for_test(), 1);
+
+    // The leader's own cancel still finds the flight and aborts upstream.
+    let cancel = execute(
+        &space.context(),
+        &owner,
+        &session(),
+        Id::new(),
+        cancel_command(chat, None, reply),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cancel.result, json!({"cancelled": true}));
+    let answer = leader.await.unwrap().unwrap();
+    let answer: ChatNextPromptResult = serde_json::from_value(answer.result).unwrap();
+    assert_eq!(answer.message, None);
+    assert_eq!(space.plane.next_prompt.in_flight_for_test(), 0);
+    assert_eq!(
+        fixture.provider.bodies.lock().unwrap().len(),
+        1,
+        "the dropped waiter did not start a second upstream request"
+    );
+}
+
+#[tokio::test]
+async fn another_accounts_cancel_does_not_abort_the_owners_flight() {
+    let fixture = simple_fixture(ZH_REPLY, true).await;
+    let user = record_message(
+        &fixture.space,
+        fixture.chat,
+        Author::User(fixture.owner.id),
+        "帮我写下一步",
+        None,
+        None,
+        None,
+    )
+    .await;
+    let reply = record_message(
+        &fixture.space,
+        fixture.chat,
+        Author::Bot(fixture.bot),
+        "写好了初稿。",
+        None,
+        Some(user),
+        None,
+    )
+    .await;
+    let stranger = account(false);
+    {
+        let mut state = fixture.space.plane.state.write().unwrap();
+        seed_user(&mut state, &stranger, "member");
+    }
+    let space = Arc::new(fixture.space);
+    let owner = fixture.owner;
+    let chat = fixture.chat;
+    let call = command(chat, None, reply, Some("zh"));
+    let task = {
+        let space = Arc::clone(&space);
+        let owner = owner.clone();
+        tokio::spawn(
+            async move { execute(&space.context(), &owner, &session(), Id::new(), call).await },
+        )
+    };
+    fixture.provider.wait_for_request().await;
+    let stranger_cancel = execute(
+        &space.context(),
+        &stranger,
+        &session(),
+        Id::new(),
+        cancel_command(chat, None, reply),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stranger_cancel.result, json!({"cancelled": false}));
+    let key = NextPromptKey {
+        account: owner.id,
+        chat,
+        thread: None,
+        last_message_id: reply,
+    };
+    assert_eq!(space.plane.next_prompt.waiters(key), 1);
+    assert_eq!(space.plane.next_prompt.in_flight_for_test(), 1);
+    fixture.provider.release();
+    let answer = task.await.unwrap().unwrap();
+    let answer: ChatNextPromptResult = serde_json::from_value(answer.result).unwrap();
+    assert_eq!(answer.message.as_deref(), Some("再画一张竖版封面"));
+    assert_eq!(fixture.provider.bodies.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn state_gates_return_silent_none_and_permission_returns_not_found() {
     // Another User cannot read this Chat: not_found, not a silent None.
-    let fixture = simple_fixture(ZH_REPLY, Duration::ZERO).await;
+    let fixture = simple_fixture(ZH_REPLY, false).await;
     let user = record_message(
         &fixture.space,
         fixture.chat,
@@ -868,15 +1087,30 @@ async fn state_gates_return_silent_none_and_permission_returns_not_found() {
     assert_eq!(error.test_code(), ErrorCode::NotFound);
     assert!(fixture.provider.bodies.lock().unwrap().is_empty());
 
-    // The latest Message must be the named Bot reply, non-empty, and fresh.
-    let not_bot = suggest(&fixture, user, Some("zh")).await;
-    assert_eq!(not_bot.message, None);
+    // The latest Message must be the named Bot reply: when the latest
+    // Message is a User Message, even passing its own id is silent.
+    let user_only = simple_fixture(ZH_REPLY, false).await;
+    let latest_user = record_message(
+        &user_only.space,
+        user_only.chat,
+        Author::User(user_only.owner.id),
+        "最新一条是用户消息",
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        suggest(&user_only, latest_user, Some("zh")).await.message,
+        None
+    );
+    assert!(user_only.provider.bodies.lock().unwrap().is_empty());
     let mismatched = suggest(&fixture, Id::new(), Some("zh")).await;
     assert_eq!(mismatched.message, None);
     assert!(fixture.provider.bodies.lock().unwrap().is_empty());
 
     // An archived Group is silent and never calls the Model.
-    let fixture = simple_fixture(ZH_REPLY, Duration::ZERO).await;
+    let fixture = simple_fixture(ZH_REPLY, false).await;
     let group = record_group(&fixture.space, &fixture.owner, fixture.bot, None, true).await;
     let user = record_message(
         &fixture.space,
@@ -908,7 +1142,7 @@ async fn state_gates_return_silent_none_and_permission_returns_not_found() {
     assert!(fixture.provider.bodies.lock().unwrap().is_empty());
 
     // An active Run blocks the suggestion.
-    let fixture = simple_fixture(ZH_REPLY, Duration::ZERO).await;
+    let fixture = simple_fixture(ZH_REPLY, false).await;
     let user = record_message(
         &fixture.space,
         fixture.chat,
@@ -959,9 +1193,13 @@ async fn state_gates_return_silent_none_and_permission_returns_not_found() {
         "an active main Run blocks the suggestion"
     );
     assert!(fixture.provider.bodies.lock().unwrap().is_empty());
+}
 
-    // A pending Approval blocks the suggestion.
-    let fixture = simple_fixture(ZH_REPLY, Duration::ZERO).await;
+#[tokio::test]
+async fn pending_subagent_requests_block_the_suggestion() {
+    // A pending Approval on a working Subagent Run blocks, proving the
+    // pending_approvals gate rather than the active main Run gate.
+    let fixture = simple_fixture(ZH_REPLY, false).await;
     let user = record_message(
         &fixture.space,
         fixture.chat,
@@ -982,38 +1220,20 @@ async fn state_gates_return_silent_none_and_permission_returns_not_found() {
         None,
     )
     .await;
-    let run = Id::new();
+    let run = record_working_subagent_run(
+        &fixture.space,
+        &fixture.owner,
+        fixture.bot,
+        fixture.chat,
+        user,
+    )
+    .await;
     fixture
         .space
         .record(
             Id::new(),
-            "next-prompt-approval",
+            "next-prompt-subagent-approval",
             vec![
-                EventDraft::new(
-                    EventKind::RunQueued,
-                    Author::Bot(fixture.bot),
-                    json!({
-                        "run": run,
-                        "chat": fixture.chat,
-                        "bot": fixture.bot,
-                        "command": run,
-                        "message": user,
-                        "origin": "user",
-                    }),
-                )
-                .acting(fixture.owner.id),
-                EventDraft::new(
-                    EventKind::RunStarted,
-                    Author::Bot(fixture.bot),
-                    json!({
-                        "run": run,
-                        "chat": fixture.chat,
-                        "bot": fixture.bot,
-                        "command": run,
-                        "message": user,
-                    }),
-                )
-                .acting(fixture.owner.id),
                 EventDraft::new(
                     EventKind::ApprovalRequested,
                     Author::Bot(fixture.bot),
@@ -1044,6 +1264,337 @@ async fn state_gates_return_silent_none_and_permission_returns_not_found() {
         .await;
     assert_eq!(suggest(&fixture, reply, Some("zh")).await.message, None);
     assert!(fixture.provider.bodies.lock().unwrap().is_empty());
+
+    // A pending control request blocks.
+    let fixture = simple_fixture(ZH_REPLY, false).await;
+    let user = record_message(
+        &fixture.space,
+        fixture.chat,
+        Author::User(fixture.owner.id),
+        "帮我接管",
+        None,
+        None,
+        None,
+    )
+    .await;
+    let reply = record_message(
+        &fixture.space,
+        fixture.chat,
+        Author::Bot(fixture.bot),
+        "需要你登录一下。",
+        None,
+        Some(user),
+        None,
+    )
+    .await;
+    let run = record_working_subagent_run(
+        &fixture.space,
+        &fixture.owner,
+        fixture.bot,
+        fixture.chat,
+        user,
+    )
+    .await;
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "next-prompt-subagent-control",
+            vec![
+                EventDraft::new(
+                    EventKind::RunWaiting,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "run": run,
+                        "reason": "control_request",
+                        "text": "Please sign in.",
+                        "request": Id::new(),
+                    }),
+                )
+                .acting(fixture.owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+    assert_eq!(suggest(&fixture, reply, Some("zh")).await.message, None);
+    assert!(fixture.provider.bodies.lock().unwrap().is_empty());
+
+    // A pending Question blocks.
+    let fixture = simple_fixture(ZH_REPLY, false).await;
+    let user = record_message(
+        &fixture.space,
+        fixture.chat,
+        Author::User(fixture.owner.id),
+        "帮我选一个",
+        None,
+        None,
+        None,
+    )
+    .await;
+    let reply = record_message(
+        &fixture.space,
+        fixture.chat,
+        Author::Bot(fixture.bot),
+        "需要你确认。",
+        None,
+        Some(user),
+        None,
+    )
+    .await;
+    let run = record_working_subagent_run(
+        &fixture.space,
+        &fixture.owner,
+        fixture.bot,
+        fixture.chat,
+        user,
+    )
+    .await;
+    let question = Id::new();
+    let card = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "next-prompt-subagent-question",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "message": card,
+                        "chat": fixture.chat,
+                        "text": "Which folder?",
+                        "run": run,
+                        "card": {
+                            "kind": "question",
+                            "question": question,
+                            "input": {"text": "Which folder?"},
+                        },
+                    }),
+                )
+                .acting(fixture.owner.id),
+                EventDraft::new(
+                    EventKind::QuestionRequested,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "question": question,
+                        "message": card,
+                        "run": run,
+                        "chat": fixture.chat,
+                        "bot": fixture.bot,
+                        "acting": fixture.owner.id,
+                        "step": 1,
+                        "index": 0,
+                        "call": "ask",
+                        "input": {"text": "Which folder?"},
+                        "expires_at": null,
+                    }),
+                )
+                .acting(fixture.owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+    assert_eq!(suggest(&fixture, reply, Some("zh")).await.message, None);
+    assert!(fixture.provider.bodies.lock().unwrap().is_empty());
+
+    // A pending Vault request blocks.
+    let fixture = simple_fixture(ZH_REPLY, false).await;
+    let user = record_message(
+        &fixture.space,
+        fixture.chat,
+        Author::User(fixture.owner.id),
+        "帮我保存密钥",
+        None,
+        None,
+        None,
+    )
+    .await;
+    let reply = record_message(
+        &fixture.space,
+        fixture.chat,
+        Author::Bot(fixture.bot),
+        "需要一把密钥。",
+        None,
+        Some(user),
+        None,
+    )
+    .await;
+    let run = record_working_subagent_run(
+        &fixture.space,
+        &fixture.owner,
+        fixture.bot,
+        fixture.chat,
+        user,
+    )
+    .await;
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "next-prompt-subagent-vault",
+            vec![
+                EventDraft::new(
+                    EventKind::VaultRequested,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "request": Id::new(),
+                        "run": run,
+                        "chat": fixture.chat,
+                        "bot": fixture.bot,
+                        "acting": fixture.owner.id,
+                        "step": 1,
+                        "index": 0,
+                        "call": "call-credential",
+                        "kind": "secret",
+                        "name": "site-api-key",
+                        "label": "Site API key",
+                        "purpose": "Use it to call the site.",
+                        "replace": null,
+                    }),
+                )
+                .acting(fixture.owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+    assert_eq!(suggest(&fixture, reply, Some("zh")).await.message, None);
+    assert!(fixture.provider.bodies.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn board_archived_thread_and_group_main_stream_are_silent() {
+    // A Board container is always silent.
+    let fixture = simple_fixture(ZH_REPLY, false).await;
+    let board = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "next-prompt-board",
+            vec![
+                EventDraft::new(
+                    EventKind::BoardCreated,
+                    Author::User(fixture.owner.id),
+                    json!({
+                        "board": board,
+                        "owner": fixture.owner.id,
+                        "name": "Roadmap",
+                        "standalone": true,
+                        "claimants": [],
+                        "tags": [],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BoardGrantSet,
+                    Author::User(fixture.owner.id),
+                    json!({
+                        "board": board,
+                        "principal": {"kind": "bot", "id": fixture.bot},
+                        "role": "post",
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let user = record_message(
+        &fixture.space,
+        board,
+        Author::User(fixture.owner.id),
+        "帮我看看",
+        None,
+        None,
+        None,
+    )
+    .await;
+    let reply = record_message(
+        &fixture.space,
+        board,
+        Author::Bot(fixture.bot),
+        "看好了。",
+        None,
+        Some(user),
+        None,
+    )
+    .await;
+    assert_eq!(
+        result_of(
+            &fixture.space,
+            &fixture.owner,
+            command(board, None, reply, Some("zh"))
+        )
+        .await
+        .message,
+        None
+    );
+    assert!(fixture.provider.bodies.lock().unwrap().is_empty());
+
+    // A Group main stream is silent; a Group Thread is the only Group context.
+    let fixture = simple_fixture(ZH_REPLY, false).await;
+    let group = record_group(&fixture.space, &fixture.owner, fixture.bot, None, false).await;
+    let root = record_message(
+        &fixture.space,
+        group,
+        Author::User(fixture.owner.id),
+        "请帮我整理",
+        None,
+        None,
+        None,
+    )
+    .await;
+    let reply = record_message(
+        &fixture.space,
+        group,
+        Author::Bot(fixture.bot),
+        "整理好了。",
+        None,
+        Some(root),
+        None,
+    )
+    .await;
+    assert_eq!(
+        result_of(
+            &fixture.space,
+            &fixture.owner,
+            command(group, None, reply, Some("zh"))
+        )
+        .await
+        .message,
+        None
+    );
+    assert!(fixture.provider.bodies.lock().unwrap().is_empty());
+
+    // An archived Thread is silent.
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "next-prompt-thread-archive",
+            vec![EventDraft::new(
+                EventKind::ThreadArchived,
+                Author::User(fixture.owner.id),
+                json!({
+                    "chat": group,
+                    "thread": root,
+                    "archived": true,
+                    "source": "manual",
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        result_of(
+            &fixture.space,
+            &fixture.owner,
+            command(group, Some(root), reply, Some("zh"))
+        )
+        .await
+        .message,
+        None
+    );
+    assert!(fixture.provider.bodies.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1051,7 +1602,7 @@ async fn freshness_uses_the_injected_clock_and_group_threads_require_own_speech(
     let manual = Arc::new(ManualClock::new(Timestamp::now()));
     let clock: Arc<dyn Clock> = manual.clone();
     let space = TestSpace::builder().clock(clock).open().await;
-    let fixture = open_fixture(space, ZH_REPLY, Duration::ZERO, None).await;
+    let fixture = open_fixture(space, ZH_REPLY, false, None).await;
     let user = record_message(
         &fixture.space,
         fixture.chat,
@@ -1089,7 +1640,7 @@ async fn freshness_uses_the_injected_clock_and_group_threads_require_own_speech(
     );
 
     // A Group Thread where another member spoke last is silent.
-    let fixture = simple_fixture(ZH_REPLY, Duration::ZERO).await;
+    let fixture = simple_fixture(ZH_REPLY, false).await;
     let member = account(false);
     {
         let mut state = fixture.space.plane.state.write().unwrap();
@@ -1133,7 +1684,7 @@ async fn freshness_uses_the_injected_clock_and_group_threads_require_own_speech(
     assert!(fixture.provider.bodies.lock().unwrap().is_empty());
 
     // A Group Thread where the caller just spoke can suggest.
-    let fixture = simple_fixture(ZH_REPLY, Duration::ZERO).await;
+    let fixture = simple_fixture(ZH_REPLY, false).await;
     let group = record_group(&fixture.space, &fixture.owner, fixture.bot, None, false).await;
     let root = record_message(
         &fixture.space,
@@ -1176,7 +1727,7 @@ async fn thinking_required_models_skip_without_a_fast_level_and_use_512_with_one
     let fixture = open_fixture(
         TestSpace::open().await,
         ZH_REPLY,
-        Duration::ZERO,
+        false,
         Some(slow_thinking),
     )
     .await;
@@ -1224,7 +1775,7 @@ async fn thinking_required_models_skip_without_a_fast_level_and_use_512_with_one
     let fixture = open_fixture(
         TestSpace::open().await,
         ZH_REPLY,
-        Duration::ZERO,
+        false,
         Some(fast_thinking),
     )
     .await;
@@ -1263,7 +1814,7 @@ async fn thinking_required_models_skip_without_a_fast_level_and_use_512_with_one
 
 #[tokio::test]
 async fn external_channel_and_missing_model_answers_are_silent() {
-    let fixture = simple_fixture(ZH_REPLY, Duration::ZERO).await;
+    let fixture = simple_fixture(ZH_REPLY, false).await;
     let user = record_message(
         &fixture.space,
         fixture.chat,

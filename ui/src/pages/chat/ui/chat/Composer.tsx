@@ -286,10 +286,10 @@ export default function Composer(props: ComposerProps) {
   let inputEl: HTMLTextAreaElement | undefined;
   let inputTouched = false;
   let pendingSelection: { start: number; end: number } | undefined;
-  let composing = false;
+  const [composing, setComposing] = createSignal(false, { ownedWrite: true });
   onCleanup(() => {
-    if (composing) {
-      composing = false;
+    if (composing()) {
+      setComposing(false);
       queueMicrotask(() => props.onComposingChange?.(false));
     }
   });
@@ -916,6 +916,7 @@ export default function Composer(props: ComposerProps) {
     }
     if (
       props.nextPrompt &&
+      (event.key === "Tab" || event.key === "ArrowRight") &&
       !event.metaKey &&
       !event.ctrlKey &&
       !event.altKey &&
@@ -924,18 +925,17 @@ export default function Composer(props: ComposerProps) {
       view.session.draft() === "" &&
       !composer.mentionOpen() &&
       !dictating() &&
-      !voiceOpen()
+      !voiceOpen() &&
+      (nextGhostText() !== null || nextPromptQueuedVisible())
     ) {
-      if (event.key === "Tab" || event.key === "ArrowRight") {
-        const accepted = props.nextPrompt.accept();
-        if (accepted.handled) {
-          event.preventDefault();
-          if (accepted.text !== null) {
-            props.nextPrompt.clearAccepted();
-            fillNextPrompt(accepted.text);
-          }
-          return;
+      const accepted = props.nextPrompt.accept();
+      if (accepted.handled) {
+        event.preventDefault();
+        if (accepted.text !== null) {
+          props.nextPrompt.clearAccepted();
+          fillNextPrompt(accepted.text);
         }
+        return;
       }
     }
     if (event.key === "Enter" && !event.shiftKey && !composer.mentionOpen() && composer.canSend()) {
@@ -976,7 +976,7 @@ export default function Composer(props: ComposerProps) {
       void dictation.cancel();
       return;
     }
-    if (props.nextPrompt && props.nextPrompt.suggestion() !== null) {
+    if (props.nextPrompt && (nextGhostText() !== null || nextChipText() !== null)) {
       event.preventDefault();
       props.nextPrompt.dismiss();
     }
@@ -1228,14 +1228,14 @@ export default function Composer(props: ComposerProps) {
     },
   );
   function rememberPress(pointer: boolean) {
-    pressed = { action: composing ? "composing" : showStop() ? "stop" : "send", pointer };
+    pressed = { action: composing() ? "composing" : showStop() ? "stop" : "send", pointer };
   }
   function onStopClick(event: MouseEvent) {
     event.preventDefault();
     const pointerClick = event.detail > 0;
     const pressedStop = stopPressed;
     stopPressed = false;
-    if (composing || event.detail > 1 || (pointerClick && !pressedStop)) return;
+    if (composing() || event.detail > 1 || (pointerClick && !pressedStop)) return;
     if (stoppingNow() || props.submitting) return;
     stopNow();
   }
@@ -1247,7 +1247,7 @@ export default function Composer(props: ComposerProps) {
     pressed = null;
     // Never reinterpret a held press or the second half of a double click as
     // Stop. A new click or keyboard activation works immediately after Send.
-    if (changed || composing || event.detail > 1) {
+    if (changed || composing() || event.detail > 1) {
       event.preventDefault();
       return;
     }
@@ -1308,23 +1308,34 @@ export default function Composer(props: ComposerProps) {
     if (!controller) return false;
     if (view.session.draft() !== "") return false;
     if (composer.attachments().length !== 0) return false;
-    if (composer.mentionOpen() || composing || dictating() || voiceOpen()) return false;
+    if (composer.mentionOpen() || composing() || dictating() || voiceOpen()) return false;
     if (!canPost()) return false;
     if (!view.team.group() && !view.team.bot()) return false;
     if (shownPlaceholder() !== fieldLabel()) return false;
     return controller.suggestion() !== null;
   };
-  function nextPromptHintVisible(): boolean {
-    if (!nextPromptVisible()) return false;
-    if (!narrow()) return true;
-    return !(props.nextPrompt?.focused() ?? false);
-  }
+  const nextPromptQueuedVisible = () =>
+    !narrow() &&
+    props.nextPrompt?.pending() === true &&
+    props.nextPrompt.focused() &&
+    view.session.draft() === "" &&
+    composer.attachments().length === 0 &&
+    !composer.mentionOpen() &&
+    !composing() &&
+    !dictating() &&
+    !voiceOpen() &&
+    canPost() &&
+    shownPlaceholder() === fieldLabel() &&
+    (view.team.group() !== null || view.team.bot() !== null);
   const nextGhostText = () =>
     nextPromptVisible() && !narrow() ? (props.nextPrompt?.suggestion() ?? null) : null;
   const nextChipText = () =>
     nextPromptVisible() && narrow() && !(props.nextPrompt?.focused() ?? false)
       ? (props.nextPrompt?.suggestion() ?? null)
       : null;
+  function nextPromptHintVisible(): boolean {
+    return nextGhostText() !== null;
+  }
   const inputPlaceholder = () => (nextGhostText() !== null ? "" : shownPlaceholder());
   createEffect(
     () => props.nextPrompt?.acceptedText() ?? null,
@@ -1549,7 +1560,7 @@ export default function Composer(props: ComposerProps) {
           pressed = null;
       }}
       onSubmit={(event) => {
-        if (dictating() || voiceOpen() || composing || composer.uploading()) {
+        if (dictating() || voiceOpen() || composing() || composer.uploading()) {
           event.preventDefault();
           return;
         }
@@ -2038,12 +2049,12 @@ export default function Composer(props: ComposerProps) {
                         }}
                         onBlur={() => props.nextPrompt?.blur()}
                         onCompositionStart={() => {
-                          composing = true;
+                          setComposing(true);
                           props.onComposingChange?.(true);
                           props.nextPrompt?.onCompositionStart();
                         }}
                         onCompositionEnd={() => {
-                          composing = false;
+                          setComposing(false);
                           props.onComposingChange?.(false);
                           props.nextPrompt?.onCompositionEnd();
                         }}
@@ -2086,12 +2097,12 @@ export default function Composer(props: ComposerProps) {
                       }}
                       onBlur={() => props.nextPrompt?.blur()}
                       onCompositionStart={() => {
-                        composing = true;
+                        setComposing(true);
                         props.onComposingChange?.(true);
                         props.nextPrompt?.onCompositionStart();
                       }}
                       onCompositionEnd={() => {
-                        composing = false;
+                        setComposing(false);
                         props.onComposingChange?.(false);
                         props.nextPrompt?.onCompositionEnd();
                       }}

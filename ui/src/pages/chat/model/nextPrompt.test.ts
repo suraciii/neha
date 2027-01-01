@@ -85,8 +85,9 @@ function setup(options: SetupOptions = {}) {
   );
   const [thread, setThread] = createSignal<string | null>(options.thread ?? null);
   const [group, setGroup] = createSignal<Group | null>(options.group ?? null);
-  const [account, setAccount] = createSignal<string | null>("u1");
+  const [account] = createSignal<string | null>("u1");
   const [now, setNow] = createSignal(NOW_MS);
+  const [locale, setLocale] = createSignal<"en-US" | "zh-CN">(options.locale ?? "en-US");
   const defer = options.deferred ?? false;
   let pendingResolve: ((value: unknown) => void) | null = null;
   const command = vi.fn((name: string, _args?: unknown) => {
@@ -124,7 +125,7 @@ function setup(options: SetupOptions = {}) {
     mentionOpen: () => mentionOpen(),
     controlPending: () => controlPending(),
     now: () => now(),
-    locale: () => options.locale ?? "en-US",
+    locale: () => locale(),
     enabled: () => enabled(),
     supports: () => supports(),
     visible: () => visible(),
@@ -148,6 +149,8 @@ function setup(options: SetupOptions = {}) {
       activeChat?: string;
       activeThread?: string | null;
       board?: boolean;
+      readsConversation?: boolean;
+      chatOfUnknown?: boolean;
     } = {},
   ) {
     const run = overrides.run ?? "run1";
@@ -158,9 +161,11 @@ function setup(options: SetupOptions = {}) {
       activeThreadId: () =>
         overrides.activeThread !== undefined ? overrides.activeThread : triggerThread,
       isBoardConversation: () => overrides.board === true,
+      readsConversation: () => overrides.readsConversation ?? true,
       accountId: () => account(),
       registry: {
-        chatOf: (id: string) => (id === run ? triggerChat : undefined),
+        chatOf: (id: string) =>
+          overrides.chatOfUnknown === true ? undefined : id === run ? triggerChat : undefined,
         botOf: () => "b1",
         threadOf: (id: string) =>
           id === run ? (triggerThread === null ? undefined : triggerThread) : undefined,
@@ -209,6 +214,7 @@ function setup(options: SetupOptions = {}) {
     setThread: (value: string | null) => flush(() => setThread(value)),
     setGroup: (value: Group | null) => flush(() => setGroup(value)),
     setNow: (value: number) => flush(() => setNow(value)),
+    setLocale: (value: "en-US" | "zh-CN") => flush(() => setLocale(value)),
     resolvePending: async (value: unknown = { message: "再画一张竖版封面" }) => {
       pendingResolve?.(value);
       await settle();
@@ -289,6 +295,7 @@ describe("next prompt controller", () => {
       ["pending attachments", () => setup()],
       ["mention menu open", () => setup()],
       ["non-empty draft", () => setup()],
+      ["whitespace draft", () => setup()],
       ["group main stream", () => setup({ group: baseGroup, thread: null })],
       ["group other member spoke", () => setup({ group: baseGroup, thread: "m1" })],
       [
@@ -322,6 +329,7 @@ describe("next prompt controller", () => {
       if (label === "pending attachments") state.setAttachments(1);
       if (label === "mention menu open") state.setMentionOpen(true);
       if (label === "non-empty draft") state.setDraft("x");
+      if (label === "whitespace draft") state.setDraft(" ");
       if (label === "group other member spoke") {
         state.setMessages([
           {
@@ -341,7 +349,7 @@ describe("next prompt controller", () => {
           ]);
         }
       }
-      state.trigger({ chat: state === undefined ? "chat1" : undefined });
+      state.trigger();
       await settle();
       expect(commandCalls(state.command, "chat_next_prompt"), label).toHaveLength(0);
       expect(state.controller.suggestion(), label).toBeNull();
@@ -484,7 +492,139 @@ describe("next prompt controller", () => {
     state.trigger({ activeChat: "other" });
     state.trigger({ board: true });
     state.trigger({ activeThread: "m1" });
+    state.trigger({ readsConversation: false });
+    state.trigger({ chatOfUnknown: true });
     await settle();
     expect(commandCalls(state.command, "chat_next_prompt")).toHaveLength(0);
+  });
+
+  it("removes its document and window listeners on dispose", async () => {
+    const docRemove = vi.spyOn(document, "removeEventListener");
+    const winRemove = vi.spyOn(window, "removeEventListener");
+    onTestFinished(() => {
+      docRemove.mockRestore();
+      winRemove.mockRestore();
+    });
+    const state = setup({ deferred: true });
+    state.trigger();
+    expect(state.controller.pending()).toBe(true);
+    flush(() => state.controller.dispose());
+    expect(state.command).toHaveBeenCalledWith("chat_next_prompt_cancel", {
+      chat: "chat1",
+      last_message_id: "m2",
+    });
+    expect(docRemove).toHaveBeenCalledWith("visibilitychange", expect.any(Function));
+    expect(winRemove).toHaveBeenCalledWith("neha:window-hidden", expect.any(Function));
+    expect(winRemove).toHaveBeenCalledWith("focus", expect.any(Function));
+    const callsAfterDispose = state.command.mock.calls.length;
+
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+    }
+    window.dispatchEvent(new Event("neha:window-hidden"));
+    window.dispatchEvent(new Event("focus"));
+    expect(state.command.mock.calls.length).toBe(callsAfterDispose);
+    expect(state.controller.suggestion()).toBeNull();
+    expect(state.controller.pending()).toBe(false);
+  });
+
+  it("triggers once a Group Thread's async messages reach the reply", async () => {
+    const state = setup({ messages: [userMessage] });
+    state.trigger();
+    await settle();
+    expect(commandCalls(state.command, "chat_next_prompt")).toHaveLength(0);
+    expect(state.controller.pending()).toBe(false);
+
+    state.setMessages([userMessage, botMessage]);
+    await settle();
+    expect(state.command).toHaveBeenCalledWith("chat_next_prompt", {
+      chat: "chat1",
+      last_message_id: "m2",
+      locale: "en",
+    });
+    expect(state.controller.suggestion()).toBe("再画一张竖版封面");
+  });
+
+  it("clears a stale suggestion and cancels its flight when a newer message arrives", async () => {
+    const state = setup();
+    state.trigger();
+    await settle();
+    expect(state.controller.suggestion()).toBe("再画一张竖版封面");
+    const next = {
+      ...botMessage,
+      id: "m3",
+      seq: "3",
+      author: { kind: "user", id: "u1" },
+    } as Message;
+    state.setMessages([userMessage, botMessage, next]);
+    expect(state.controller.suggestion()).toBeNull();
+    expect(commandCalls(state.command, "chat_next_prompt_cancel")).toHaveLength(0);
+
+    const pending = setup({ deferred: true });
+    pending.trigger();
+    expect(pending.controller.pending()).toBe(true);
+    pending.setMessages([userMessage, botMessage, { ...next, chat: "chat1" }]);
+    expect(commandCalls(pending.command, "chat_next_prompt_cancel")).toHaveLength(1);
+    await pending.resolvePending({ message: "过时的建议" });
+    expect(pending.controller.suggestion()).toBeNull();
+    expect(pending.controller.pending()).toBe(false);
+  });
+
+  it("caches a valid show:no answer and never re-requests on later restores", async () => {
+    const state = setup({ reply: null });
+    state.trigger();
+    await settle();
+    expect(state.controller.suggestion()).toBeNull();
+    expect(commandCalls(state.command, "chat_next_prompt")).toHaveLength(1);
+
+    state.setDraft("x");
+    state.setDraft("");
+    state.setVisible(false);
+    state.setVisible(true);
+    state.setMentionOpen(true);
+    state.setMentionOpen(false);
+    await settle();
+    expect(commandCalls(state.command, "chat_next_prompt")).toHaveLength(1);
+    expect(state.controller.suggestion()).toBeNull();
+  });
+
+  it("does not restore an expired result cache or issue another request", async () => {
+    const future = new Date(NOW_MS + 10 * 60_000).toISOString();
+    const state = setup({
+      messages: [
+        { ...userMessage, at: future },
+        { ...botMessage, at: future },
+      ],
+    });
+    state.trigger();
+    await settle();
+    expect(state.controller.suggestion()).toBe("再画一张竖版封面");
+    state.setNow(NOW_MS + 6 * 60_000);
+    state.setDraft("x");
+    state.setDraft("");
+    expect(state.controller.suggestion()).toBeNull();
+    expect(commandCalls(state.command, "chat_next_prompt")).toHaveLength(1);
+  });
+
+  it("keys the result cache by locale so a language switch cannot restore the old text", async () => {
+    const state = setup({ locale: "zh-CN" });
+    state.trigger();
+    await settle();
+    expect(state.controller.suggestion()).toBe("再画一张竖版封面");
+    state.setDraft("x");
+    state.setDraft("");
+    expect(state.controller.suggestion()).toBe("再画一张竖版封面");
+
+    state.setLocale("en-US");
+    state.setDraft("x");
+    state.setDraft("");
+    expect(state.controller.suggestion()).toBeNull();
+    expect(commandCalls(state.command, "chat_next_prompt")).toHaveLength(1);
   });
 });

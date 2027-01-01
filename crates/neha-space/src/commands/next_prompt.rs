@@ -17,7 +17,7 @@
 //! [`Assist`]: crate::assist_llm::Assist
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,7 +28,7 @@ use neha_space_api::responses::{ChatNextPromptCancelResult, ChatNextPromptResult
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::assist_llm::{AssistKind, AssistPrompt, NEXT_PROMPT_MAX_OUTPUT};
+use crate::assist_llm::{AssistKind, AssistPrompt};
 use crate::commands::suggestions::{
     Locale, contains_emoji, contains_jargon, estimate_tokens, has_multiple_sentences, is_cjk,
     strip_code_fence,
@@ -133,43 +133,111 @@ impl NextPromptEntries {
     }
 }
 
+/// One caller's interest in an in-flight next-prompt flight.
+struct NextPromptWaiter {
+    active: AtomicBool,
+}
+
+impl NextPromptWaiter {
+    fn new() -> Self {
+        Self {
+            active: AtomicBool::new(true),
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
+    fn release(&self) -> bool {
+        self.active.swap(false, Ordering::AcqRel)
+    }
+}
+
 /// The shared outcome of one in-flight next-prompt request.
 struct NextPromptFlight {
     /// `None` while in progress, `Some(result)` once settled.
     done: watch::Sender<Option<Option<String>>>,
     /// `true` tells the leader's upstream request to stop.
     abort_tx: watch::Sender<bool>,
-    /// Callers still interested in this flight; cancellation is real at zero.
-    waiters: AtomicUsize,
+    /// The leader's own interest token.
+    leader: Arc<NextPromptWaiter>,
+    /// Extra callers sharing this flight. Each owns one token so a waiter that
+    /// cancels and then drops its guard releases its interest exactly once.
+    waiters: Mutex<Vec<Arc<NextPromptWaiter>>>,
 }
 
 impl NextPromptFlight {
-    fn new() -> Self {
+    fn new() -> (Self, Arc<NextPromptWaiter>) {
         let (done, _) = watch::channel(None);
         let (abort_tx, _) = watch::channel(false);
-        Self {
-            done,
-            abort_tx,
-            waiters: AtomicUsize::new(1),
-        }
+        let leader = Arc::new(NextPromptWaiter::new());
+        (
+            Self {
+                done,
+                abort_tx,
+                leader: Arc::clone(&leader),
+                waiters: Mutex::new(Vec::new()),
+            },
+            leader,
+        )
     }
 
     fn finish(&self, value: Option<String>) {
         self.done.send_replace(Some(value));
     }
 
-    fn decrement_waiters(&self) -> usize {
-        loop {
-            let current = self.waiters.load(Ordering::Acquire);
-            let next = current.saturating_sub(1);
-            if self
-                .waiters
-                .compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                return current;
-            }
+    #[cfg(test)]
+    fn active_waiters(&self) -> usize {
+        let extra = self
+            .waiters
+            .lock()
+            .map(|waiters| waiters.iter().filter(|token| token.is_active()).count())
+            .unwrap_or(0);
+        usize::from(self.leader.is_active()) + extra
+    }
+
+    /// Releases one waiter token and returns the number of callers still
+    /// interested. The caller holds no cache slot; only the leader removes it.
+    fn release_waiter(&self, token: &Arc<NextPromptWaiter>) -> usize {
+        let mut waiters = self
+            .waiters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if token.release() {
+            waiters.retain(|candidate| candidate.is_active());
         }
+        usize::from(self.leader.is_active())
+            + waiters
+                .iter()
+                .filter(|candidate| candidate.is_active())
+                .count()
+    }
+
+    /// Releases the newest active extra waiter, or the leader when none is
+    /// left. Returns `false` when no caller is interested.
+    fn cancel_one(&self) -> bool {
+        let mut waiters = self
+            .waiters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(token) = waiters.iter().rev().find(|token| token.is_active()) {
+            token.release();
+            waiters.retain(|candidate| candidate.is_active());
+            let remaining = usize::from(self.leader.is_active()) + waiters.len();
+            if remaining == 0 {
+                self.abort_tx.send_replace(true);
+            }
+            return true;
+        }
+        if self.leader.release() {
+            let remaining = waiters.iter().filter(|token| token.is_active()).count();
+            if remaining == 0 {
+                self.abort_tx.send_replace(true);
+            }
+            return true;
+        }
+        false
     }
 
     async fn wait(&self) -> Option<String> {
@@ -234,19 +302,25 @@ impl Drop for FlightGuard<'_> {
 }
 
 /// Releases one waiter's interest when it returns, disconnects, or drops.
-struct WaiterGuard<'a> {
-    cache: &'a NextPromptCache,
-    key: NextPromptKey,
+///
+/// The guard never removes the flight slot: only the leader's [`FlightGuard`]
+/// owns that slot. A waiter whose interest was already released by
+/// `chat_next_prompt_cancel` is a no-op here, so cancelling and then dropping
+/// the request cannot double-decrement and abort a live leader.
+struct WaiterGuard {
     flight: Arc<NextPromptFlight>,
+    token: Arc<NextPromptWaiter>,
 }
 
-impl Drop for WaiterGuard<'_> {
+impl Drop for WaiterGuard {
     fn drop(&mut self) {
-        let previous = self.flight.decrement_waiters();
-        if previous <= 1 {
+        if self.flight.done.borrow().is_some() || !self.token.is_active() {
+            return;
+        }
+        let remaining = self.flight.release_waiter(&self.token);
+        if remaining == 0 {
             self.flight.abort_tx.send_replace(true);
         }
-        self.cache.leave_flight(self.key, &self.flight);
     }
 }
 
@@ -302,20 +376,27 @@ impl NextPromptCache {
 
     /// Joins or starts the one flight for `key`.
     ///
-    /// The returned flag is true for the leader. A waiter increments the
-    /// reference count and reads the same settled outcome.
-    fn join_flight(&self, key: NextPromptKey) -> (Arc<NextPromptFlight>, bool) {
+    /// The returned flag is true for the leader. A waiter receives its own
+    /// interest token and reads the same settled outcome.
+    fn join_flight(
+        &self,
+        key: NextPromptKey,
+    ) -> (Arc<NextPromptFlight>, Option<Arc<NextPromptWaiter>>, bool) {
         let mut flights = self
             .flights
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(flight) = flights.get(&key) {
-            flight.waiters.fetch_add(1, Ordering::AcqRel);
-            return (Arc::clone(flight), false);
+            let token = Arc::new(NextPromptWaiter::new());
+            if let Ok(mut waiters) = flight.waiters.lock() {
+                waiters.push(Arc::clone(&token));
+            }
+            return (Arc::clone(flight), Some(token), false);
         }
-        let flight = Arc::new(NextPromptFlight::new());
+        let (flight, _leader) = NextPromptFlight::new();
+        let flight = Arc::new(flight);
         flights.insert(key, Arc::clone(&flight));
-        (flight, true)
+        (flight, None, true)
     }
 
     /// Removes one finished flight, never another flight that replaced it.
@@ -342,11 +423,10 @@ impl NextPromptCache {
         let Some(flight) = flights.get(&key) else {
             return false;
         };
-        let previous = flight.decrement_waiters();
-        if previous <= 1 {
-            flight.abort_tx.send_replace(true);
+        if flight.done.borrow().is_some() {
+            return false;
         }
-        true
+        flight.cancel_one()
     }
 
     #[cfg(test)]
@@ -395,15 +475,16 @@ impl NextPromptCache {
     }
 
     #[cfg(test)]
+    pub(crate) fn in_flight_for_test(&self) -> usize {
+        self.in_flight()
+    }
+
+    #[cfg(test)]
     pub(crate) fn waiters(&self, key: NextPromptKey) -> usize {
         self.flights
             .lock()
             .ok()
-            .and_then(|flights| {
-                flights
-                    .get(&key)
-                    .map(|flight| flight.waiters.load(Ordering::Acquire))
-            })
+            .and_then(|flights| flights.get(&key).map(|flight| flight.active_waiters()))
             .unwrap_or(0)
     }
 }
@@ -540,6 +621,11 @@ async fn next_prompt_for(
         }
         is_group
     };
+    if is_group && thread.is_none() {
+        // A Group main stream mixes every Thread; only one Group Thread is a
+        // coherent reply context for a next-message suggestion.
+        return Ok((None, "gate"));
+    }
 
     if let Some(thread_id) = thread {
         let Some(snapshot) = context
@@ -686,12 +772,14 @@ async fn next_prompt_for(
         return Ok((None, "cooling_down"));
     }
 
-    let (flight, leader) = cache.join_flight(key);
+    let (flight, waiter_token, leader) = cache.join_flight(key);
     if !leader {
+        let Some(token) = waiter_token else {
+            return Ok((None, "gate"));
+        };
         let _guard = WaiterGuard {
-            cache,
-            key,
             flight: Arc::clone(&flight),
+            token,
         };
         let result = flight.wait().await;
         return Ok((result, "shared"));
@@ -716,7 +804,6 @@ async fn next_prompt_for(
     let abort_check = guard.flight.abort_tx.subscribe();
     let abort_watch = guard.flight.abort_tx.subscribe();
     let mut prompt = AssistPrompt::new(AssistKind::NextPrompt, SYSTEM_PROMPT, payload);
-    prompt.max_output = NEXT_PROMPT_MAX_OUTPUT;
     if let Author::Bot(bot) = latest.author {
         prompt = prompt.with_attribution_bot(bot);
     }
@@ -924,7 +1011,9 @@ fn has_assistant_prefix(message: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assist_llm::{NEXT_PROMPT_THINKING_MAX_OUTPUT, max_output_for};
+    use crate::assist_llm::{
+        NEXT_PROMPT_MAX_OUTPUT, NEXT_PROMPT_THINKING_MAX_OUTPUT, max_output_for,
+    };
 
     fn key(n: u64) -> NextPromptKey {
         let id = |offset: u64| Id::from_deterministic(n + offset, &[b"next-prompt-test"]);
@@ -1011,37 +1100,89 @@ mod tests {
     fn cancel_decrements_waiters_and_aborts_only_at_zero() {
         let cache = NextPromptCache::new();
         let flight_key = key(7);
-        let (flight, leader) = cache.join_flight(flight_key);
+        let (flight, leader_token, leader) = cache.join_flight(flight_key);
         assert!(leader);
+        assert!(leader_token.is_none());
         assert!(!*flight.abort_tx.borrow());
         assert_eq!(cache.in_flight(), 1);
+        assert_eq!(cache.waiters(flight_key), 1);
 
         // A second caller shares the same flight.
-        let (shared, leader) = cache.join_flight(flight_key);
+        let (shared, waiter_token, leader) = cache.join_flight(flight_key);
         assert!(!leader);
         assert!(Arc::ptr_eq(&flight, &shared));
-        assert_eq!(flight.waiters.load(Ordering::Acquire), 2);
+        let waiter_token = waiter_token.expect("a waiter token");
+        assert_eq!(cache.waiters(flight_key), 2);
 
         // Cancelling one caller leaves the other interested: no abort yet.
         assert!(cache.cancel_flight(flight_key));
         assert!(!*flight.abort_tx.borrow());
-        assert_eq!(flight.waiters.load(Ordering::Acquire), 1);
+        assert_eq!(cache.waiters(flight_key), 1);
+
+        // Dropping the cancelled waiter's guard is a no-op: the live leader
+        // keeps its slot and the upstream request is not aborted.
+        drop(WaiterGuard {
+            flight: Arc::clone(&shared),
+            token: waiter_token,
+        });
+        assert!(!*flight.abort_tx.borrow());
+        assert_eq!(cache.in_flight(), 1);
+        assert_eq!(cache.waiters(flight_key), 1);
 
         // Cancelling the last caller aborts the upstream request.
         assert!(cache.cancel_flight(flight_key));
         assert!(*flight.abort_tx.borrow());
-        // A repeated cancel saturates instead of underflowing.
-        assert!(cache.cancel_flight(flight_key));
-        assert_eq!(flight.waiters.load(Ordering::Acquire), 0);
+        assert_eq!(cache.waiters(flight_key), 0);
+        // With no interested caller left, another cancel is a no-op.
+        assert!(!cache.cancel_flight(flight_key));
         // A key with no flight reports false.
         assert!(!cache.cancel_flight(key(900)));
+    }
+
+    #[test]
+    fn waiter_drop_keeps_the_leader_slot_and_a_third_caller_joins_it() {
+        let cache = NextPromptCache::new();
+        let flight_key = key(9);
+        let (flight, _, leader) = cache.join_flight(flight_key);
+        assert!(leader);
+        let (shared, waiter_token, leader) = cache.join_flight(flight_key);
+        assert!(!leader);
+        assert!(Arc::ptr_eq(&flight, &shared));
+
+        // The waiter leaves without cancelling; the leader's slot survives.
+        drop(WaiterGuard {
+            flight: Arc::clone(&shared),
+            token: waiter_token.expect("a waiter token"),
+        });
+        assert_eq!(cache.in_flight(), 1);
+        assert_eq!(cache.waiters(flight_key), 1);
+        assert!(!*flight.abort_tx.borrow());
+
+        // A third caller joins the same flight instead of starting a second
+        // upstream request.
+        let (third, third_token, leader) = cache.join_flight(flight_key);
+        assert!(!leader);
+        assert!(Arc::ptr_eq(&flight, &third));
+        assert_eq!(cache.waiters(flight_key), 2);
+
+        // Its drop leaves the leader alive and the slot still present.
+        drop(WaiterGuard {
+            flight: Arc::clone(&third),
+            token: third_token.expect("a third waiter token"),
+        });
+        assert_eq!(cache.in_flight(), 1);
+        assert_eq!(cache.waiters(flight_key), 1);
+
+        // The leader's cancel still finds the slot and aborts upstream.
+        assert!(cache.cancel_flight(flight_key));
+        assert!(*flight.abort_tx.borrow());
     }
 
     #[test]
     fn flight_guard_drop_cleans_the_slot_and_wakes_waiters() {
         let cache = NextPromptCache::new();
         let key = key(8);
-        let (flight, leader) = cache.join_flight(key);
+        let (flight, _, leader) = cache.join_flight(key);
         assert!(leader);
         let guard = FlightGuard::new(&cache, key, Arc::clone(&flight));
         drop(guard);
@@ -1201,10 +1342,17 @@ mod tests {
             Some(ValidatedReply::Yes(_))
         ));
         assert!(validate_reply("not json", Locale::En, None).is_none());
-        assert!(validate_reply(r#"{"show":"maybe","message":"ok"}"#, Locale::En, None).is_none());
         assert!(
             validate_reply(
-                r#"{"show":"yes","message":"ok","extra":1}"#,
+                r#"{"show":"maybe","message":"Make a portrait cover too"}"#,
+                Locale::En,
+                None
+            )
+            .is_none()
+        );
+        assert!(
+            validate_reply(
+                r#"{"show":"yes","message":"Make a portrait cover too","extra":1}"#,
                 Locale::En,
                 None
             )

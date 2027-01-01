@@ -92,6 +92,7 @@ const botMessage = messageOf({
 interface MountOptions {
   narrow?: boolean;
   group?: boolean;
+  thread?: string | null;
   holdHint?: string;
   deferred?: boolean;
   reply?: string;
@@ -105,12 +106,24 @@ async function settle(): Promise<void> {
   flush(() => {});
 }
 
+function keyDown(target: Element, key: string, options: KeyboardEventInit = {}): KeyboardEvent {
+  const event = new KeyboardEvent("keydown", {
+    key,
+    bubbles: true,
+    cancelable: true,
+    ...options,
+  });
+  target.dispatchEvent(event);
+  flush(() => {});
+  return event;
+}
+
 function mount(options: MountOptions = {}) {
   stubMatchMedia({ width: options.narrow ? 700 : 1200 });
   const group = options.group === true ? baseGroup : null;
   const chat = options.chat ?? (group ? group.id : "chat1");
   const [draft, setDraft] = createSignal("", { ownedWrite: true });
-  const [messages, setMessages] = createSignal<Message[]>(
+  const [messages] = createSignal<Message[]>(
     options.messages ?? [
       { ...userMessage, chat },
       { ...botMessage, chat },
@@ -200,7 +213,7 @@ function mount(options: MountOptions = {}) {
       commands,
       accountId: () => "u1",
       chatId: () => chat,
-      thread: () => null,
+      thread: () => options.thread ?? null,
       messages: () => messages(),
       group: () => group,
       archived: () => false,
@@ -262,15 +275,17 @@ function mount(options: MountOptions = {}) {
   });
 
   function trigger() {
+    const thread = options.thread ?? null;
     const host = {
       activeId: () => chat,
-      activeThreadId: () => null,
+      activeThreadId: () => thread,
       isBoardConversation: () => false,
+      readsConversation: () => true,
       accountId: () => "u1",
       registry: {
         chatOf: (id: string) => (id === "run1" ? chat : undefined),
         botOf: () => "b1",
-        threadOf: () => undefined,
+        threadOf: (id: string) => (id === "run1" && thread !== null ? thread : undefined),
       },
       chat: {
         get messages() {
@@ -280,7 +295,12 @@ function mount(options: MountOptions = {}) {
       retention: {
         withCards: (_conversation: string, listed: readonly Message[]) => listed,
       },
-      threadCache: undefined,
+      threadCache:
+        thread === null
+          ? undefined
+          : {
+              getThread: () => ({ messages: messages() }),
+            },
     } as unknown as RecordHost;
     const event = {
       kind: "neha.run.finished",
@@ -342,8 +362,13 @@ describe("Composer next prompt", () => {
     fireEvent.focus(input);
     fireEvent.keyDown(input, { key: "Tab" });
     flush(() => {});
+    await Promise.resolve();
+    await Promise.resolve();
+    flush(() => {});
     expect(view.controller().acceptedText()).toBeNull();
     expect(input.value).toBe("再画一张竖版封面");
+    expect(input.selectionStart).toBe(input.value.length);
+    expect(input.selectionEnd).toBe(input.value.length);
     expect(view.onSend).not.toHaveBeenCalled();
     expect(view.ghost()).toBeNull();
     expect(view.send()?.disabled).toBe(false);
@@ -467,9 +492,10 @@ describe("Composer next prompt", () => {
     fireEvent.compositionEnd(input);
     flush(() => {});
 
-    const group = mount({ group: true });
+    const group = mount({ group: true, thread: "thread-1" });
     group.trigger();
     await group.settle();
+    expect(group.ghost()).not.toBeNull();
     const groupInput = group.input();
     if (!groupInput) throw new Error("no group input");
     fireEvent.input(groupInput, { target: { value: "@" } });
@@ -497,6 +523,61 @@ describe("Composer next prompt", () => {
     expect(view.ghost()).toBeNull();
   });
 
+  it("does not intercept keys while the hold hint hides the suggestion", async () => {
+    const view = mount({ holdHint: "Long-press a message to copy or select text" });
+    view.trigger();
+    await view.settle();
+    const input = view.input();
+    if (!input) throw new Error("no input");
+    expect(view.ghost()).toBeNull();
+    expect(keyDown(input, "Tab").defaultPrevented).toBe(false);
+    expect(keyDown(input, "ArrowRight").defaultPrevented).toBe(false);
+    expect(keyDown(input, "Escape").defaultPrevented).toBe(false);
+    expect(input.value).toBe("");
+    expect(view.controller().suggestion()).toBe("再画一张竖版封面");
+  });
+
+  it("does not intercept keys on a narrow focused field without visible controls", async () => {
+    const view = mount({ narrow: true });
+    view.trigger();
+    await view.settle();
+    const input = view.input();
+    if (!input) throw new Error("no input");
+    fireEvent.focus(input);
+    flush(() => {});
+    expect(view.chip()).toBeNull();
+    expect(keyDown(input, "Tab").defaultPrevented).toBe(false);
+    expect(keyDown(input, "ArrowRight").defaultPrevented).toBe(false);
+    expect(keyDown(input, "Escape").defaultPrevented).toBe(false);
+    expect(input.value).toBe("");
+    expect(view.controller().suggestion()).toBe("再画一张竖版封面");
+  });
+
+  it("does not intercept Tab, ArrowRight, or Escape without a suggestion or flight", async () => {
+    const view = mount();
+    const input = view.input();
+    if (!input) throw new Error("no input");
+    expect(keyDown(input, "Tab").defaultPrevented).toBe(false);
+    expect(keyDown(input, "ArrowRight").defaultPrevented).toBe(false);
+    expect(keyDown(input, "Escape").defaultPrevented).toBe(false);
+    expect(input.value).toBe("");
+  });
+
+  it("does not intercept modified or repeated keys for a visible suggestion", async () => {
+    const view = mount();
+    view.trigger();
+    await view.settle();
+    const input = view.input();
+    if (!input) throw new Error("no input");
+    expect(view.ghost()).not.toBeNull();
+    expect(keyDown(input, "Tab", { shiftKey: true }).defaultPrevented).toBe(false);
+    expect(keyDown(input, "Tab", { ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(keyDown(input, "ArrowRight", { altKey: true }).defaultPrevented).toBe(false);
+    expect(keyDown(input, "Tab", { repeat: true }).defaultPrevented).toBe(false);
+    expect(input.value).toBe("");
+    expect(view.ghost()).not.toBeNull();
+  });
+
   it("shows one phone suggestion above the pill, hides it on focus, and restores it on blur", async () => {
     const view = mount({ narrow: true });
     view.trigger();
@@ -511,6 +592,7 @@ describe("Composer next prompt", () => {
     expect(chip?.textContent).toContain("再画一张竖版封面");
     expect(chip?.textContent).toContain("Insert");
     expect(view.ghost()).toBeNull();
+    expect(view.view.queryByText("Press Tab or Right Arrow to insert. Does not send.")).toBeNull();
 
     const input = view.input();
     if (!input) throw new Error("no input");

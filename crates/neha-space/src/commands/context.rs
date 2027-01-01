@@ -431,7 +431,7 @@ impl<'a> CommandContext<'a> {
                 assist: &plane.assist,
                 suggestions: &plane.suggestions,
                 digests: &plane.digests,
-                next_prompt: plane.next_prompt.as_ref(),
+                next_prompt: &plane.next_prompt,
             },
             reservations: &plane.quota_reservations,
             unsynced_deployment: &plane.unsynced_deployment,

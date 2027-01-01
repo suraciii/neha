@@ -72,8 +72,9 @@ export function notifyNextPromptRunFinished(
   if (event.data.status !== "succeeded") return;
   const reply = event.data.reply;
   if (typeof reply !== "string" || reply === "") return;
-  const chat = host.registry.chatOf(run) ?? host.activeId();
+  const chat = host.registry.chatOf(run);
   if (!chat || host.activeId() !== chat) return;
+  if (host.readsConversation && !host.readsConversation(chat)) return;
   if (host.isBoardConversation?.(chat)) return;
   const thread = host.registry.threadOf(run) ?? null;
   if ((host.activeThreadId?.() ?? null) !== thread) return;
@@ -149,7 +150,6 @@ export interface NextPromptController {
   onPasteAttachment: () => void;
   onSend: () => void;
   cancel: () => void;
-  refresh: () => void;
   dispose: () => void;
 }
 
@@ -165,13 +165,15 @@ interface Candidate {
 
 interface FlightKey {
   key: string;
+  cacheKey: string;
   chat: string;
   thread: string | null;
   lastMessageId: string;
 }
 
 interface CachedResult {
-  message: string;
+  /** `null` caches a valid `show: "no"` answer for the same five minutes. */
+  message: string | null;
   cachedAt: number;
 }
 
@@ -179,11 +181,12 @@ function isDocumentVisible(): boolean {
   return typeof document === "undefined" || document.visibilityState !== "hidden";
 }
 
-function readAnswerMessage(answer: unknown): string | null {
-  if (typeof answer !== "object" || answer === null) return null;
+function readAnswer(answer: unknown): { message: string | null } | null {
+  if (typeof answer !== "object" || answer === null || !("message" in answer)) return null;
   const message = (answer as { message?: unknown }).message;
-  if (typeof message !== "string" || message.trim() === "") return null;
-  return message;
+  if (message === null || message === undefined) return { message: null };
+  if (typeof message !== "string") return null;
+  return { message: message.trim() === "" ? null : message };
 }
 
 /**
@@ -197,6 +200,7 @@ export function createNextPromptController(deps: NextPromptDeps): NextPromptCont
   let disposed = false;
   let generation = 0;
   let current: Candidate | null = null;
+  let requestedKey: string | null = null;
   let inflight: FlightKey | null = null;
   let queuedAccept = false;
   let windowHidden = false;
@@ -221,11 +225,22 @@ export function createNextPromptController(deps: NextPromptDeps): NextPromptCont
     deps.commands.connectionRevision?.();
     return deps.supports?.() ?? deps.commands.supportsChatNextPrompt?.() ?? true;
   };
-  const visibleNow = () => deps.visible?.() ?? (documentVisible && !windowHidden);
+  const visibleNow = () => (deps.visible?.() ?? true) && documentVisible && !windowHidden;
   const requestedLocale = () => {
     const value = deps.locale?.() ?? currentLocale();
     return value.startsWith("zh") ? "zh" : "en";
   };
+  const cacheKeyFor = (candidate: Candidate) => `${candidate.key}|${requestedLocale()}`;
+  function cachedFor(candidate: Candidate): CachedResult | null {
+    const cacheKey = cacheKeyFor(candidate);
+    const cached = resultCache.get(cacheKey);
+    if (cached === undefined) return null;
+    if (now() - cached.cachedAt > RESULT_TTL_MS) {
+      resultCache.delete(cacheKey);
+      return null;
+    }
+    return cached;
+  }
 
   function pruneCache(): void {
     const cutoff = now() - RESULT_TTL_MS;
@@ -289,7 +304,7 @@ export function createNextPromptController(deps: NextPromptDeps): NextPromptCont
     if (deps.archived() || deps.isBoard?.() === true) return null;
     if (consumedKeys.has(current.key) || dismissedKeys.has(current.key)) return null;
     if (composing() || deps.mentionOpen()) return null;
-    if (deps.draft().trim() !== "") return null;
+    if (deps.draft() !== "") return null;
     if (deps.attachmentsCount() !== 0) return null;
     if (deps.busy()) return null;
     if (deps.controlPending?.() === true) return null;
@@ -337,8 +352,10 @@ export function createNextPromptController(deps: NextPromptDeps): NextPromptCont
   function startRequest(candidate: Candidate): void {
     generation += 1;
     const requestGeneration = generation;
+    requestedKey = candidate.key;
     const flight: FlightKey = {
       key: candidate.key,
+      cacheKey: cacheKeyFor(candidate),
       chat: candidate.chat,
       thread: candidate.thread,
       lastMessageId: candidate.reply,
@@ -368,18 +385,23 @@ export function createNextPromptController(deps: NextPromptDeps): NextPromptCont
         if (disposed || requestGeneration !== generation || inflight?.key !== flight.key) return;
         inflight = null;
         setPending(false);
-        const message = readAnswerMessage(result);
-        if (message === null) {
+        const reply = readAnswer(result);
+        if (reply === null) {
           queuedAccept = false;
           return;
         }
-        resultCache.set(flight.key, { message, cachedAt: now() });
+        resultCache.set(flight.cacheKey, { message: reply.message, cachedAt: now() });
         pruneCache();
         if (canShowForCurrent() === null) {
           queuedAccept = false;
           return;
         }
-        setSuggestion(message);
+        if (reply.message === null) {
+          queuedAccept = false;
+          setSuggestion(null);
+          return;
+        }
+        setSuggestion(reply.message);
         if (queuedAccept) {
           queuedAccept = false;
           if (
@@ -391,7 +413,7 @@ export function createNextPromptController(deps: NextPromptDeps): NextPromptCont
           ) {
             if (current !== null) consumedKeys.add(current.key);
             setSuggestion(null);
-            setAcceptedText(message);
+            setAcceptedText(reply.message);
           }
         }
       })
@@ -403,23 +425,36 @@ export function createNextPromptController(deps: NextPromptDeps): NextPromptCont
       });
   }
 
-  function refresh(): void {
-    if (disposed) return;
-    const allowed = canShowForCurrent();
-    if (allowed === null) {
+  function attemptFirstRequest(): void {
+    if (disposed || current === null) return;
+    if (requestedKey === current.key) return;
+    // A Group Thread's local message list may load asynchronously after the
+    // run finished event; wait until it actually reaches this reply.
+    if (resolveCurrent() === null) return;
+    requestedKey = current.key;
+    if (canShowForCurrent() === null) {
       if (suggestion() !== null) setSuggestion(null);
-      if (inflight !== null) cancel();
+      queuedAccept = false;
+      return;
+    }
+    const cached = cachedFor(current);
+    if (cached !== null) {
+      setSuggestion(cached.message);
+      return;
+    }
+    startRequest(current);
+  }
+
+  function restoreCached(): void {
+    if (disposed) return;
+    if (canShowForCurrent() === null) {
+      if (suggestion() !== null) setSuggestion(null);
       queuedAccept = false;
       return;
     }
     if (current === null) return;
-    const cached = resultCache.get(current.key);
-    if (cached !== undefined && now() - cached.cachedAt <= RESULT_TTL_MS) {
-      setSuggestion(cached.message);
-      return;
-    }
-    if (inflight?.key === current.key) return;
-    startRequest(current);
+    const cached = cachedFor(current);
+    setSuggestion(cached?.message ?? null);
   }
 
   function handleTrigger(trigger: NextPromptTrigger): void {
@@ -428,8 +463,13 @@ export function createNextPromptController(deps: NextPromptDeps): NextPromptCont
     const thread = deps.thread() ?? null;
     if (!chat || chat !== trigger.chat || thread !== trigger.thread) return;
     const account = deps.accountId() ?? "";
+    const key = `${account}|${trigger.chat}|${trigger.thread ?? ""}|${trigger.reply}`;
+    if (current?.key !== key) {
+      if (suggestion() !== null || pending() || inflight !== null) cancel();
+      requestedKey = null;
+    }
     current = {
-      key: `${account}|${trigger.chat}|${trigger.thread ?? ""}|${trigger.reply}`,
+      key,
       chat: trigger.chat,
       thread: trigger.thread,
       reply: trigger.reply,
@@ -437,11 +477,12 @@ export function createNextPromptController(deps: NextPromptDeps): NextPromptCont
       latestHuman: trigger.latestHuman,
       replyMessage: trigger.replyMessage,
     };
-    refresh();
+    attemptFirstRequest();
   }
 
   function accept(): NextPromptAccept {
     if (disposed) return { handled: false, text: null };
+    if (canShowForCurrent() === null) return { handled: false, text: null };
     if (suggestion() !== null && deps.draft() === "" && !deps.mentionOpen() && !composing()) {
       const text = suggestion() as string;
       if (current !== null) consumedKeys.add(current.key);
@@ -487,7 +528,7 @@ export function createNextPromptController(deps: NextPromptDeps): NextPromptCont
   function onCompositionEnd(): void {
     if (disposed) return;
     setComposing(false);
-    refresh();
+    restoreCached();
   }
 
   function onPasteAttachment(): void {
@@ -506,7 +547,7 @@ export function createNextPromptController(deps: NextPromptDeps): NextPromptCont
   function onVisibilityChange(): void {
     documentVisible = isDocumentVisible();
     if (!documentVisible || windowHidden) cancel();
-    else refresh();
+    else restoreCached();
   }
 
   function onWindowHidden(): void {
@@ -518,13 +559,20 @@ export function createNextPromptController(deps: NextPromptDeps): NextPromptCont
     if (!windowHidden) return;
     windowHidden = false;
     documentVisible = isDocumentVisible();
-    refresh();
+    restoreCached();
   }
 
   function cleanup(): void {
     if (disposed) return;
     disposed = true;
     unsubscribe();
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
+    if (typeof window !== "undefined") {
+      window.removeEventListener("neha:window-hidden", onWindowHidden);
+      window.removeEventListener("focus", onWindowFocus);
+    }
     generation += 1;
     queuedAccept = false;
     const flight = inflight;
@@ -559,7 +607,7 @@ export function createNextPromptController(deps: NextPromptDeps): NextPromptCont
           queuedAccept = false;
           if (suggestion() !== null || pending() || inflight !== null) cancel();
         } else {
-          refresh();
+          restoreCached();
         }
       }),
   );
@@ -575,6 +623,7 @@ export function createNextPromptController(deps: NextPromptDeps): NextPromptCont
         if (conversation === previousConversation) return;
         previousConversation = conversation;
         current = null;
+        requestedKey = null;
         queuedAccept = false;
         cancel();
         setAcceptedText(null);
@@ -593,12 +642,12 @@ export function createNextPromptController(deps: NextPromptDeps): NextPromptCont
         if (enabled === previousEnabled) return;
         previousEnabled = enabled;
         if (!enabled) cancel();
-        else refresh();
+        else restoreCached();
       }),
   );
 
   createEffect(
-    () => deps.visible?.() ?? (documentVisible && !windowHidden),
+    () => deps.visible?.() ?? true,
     (visible) =>
       untrack(() => {
         if (previousVisible === undefined) {
@@ -608,7 +657,32 @@ export function createNextPromptController(deps: NextPromptDeps): NextPromptCont
         if (visible === previousVisible) return;
         previousVisible = visible;
         if (!visible) cancel();
-        else refresh();
+        else restoreCached();
+      }),
+  );
+
+  createEffect(
+    () => {
+      const list = deps.messages();
+      return {
+        length: list.length,
+        lastId: list.length > 0 ? (list[list.length - 1]?.id ?? null) : null,
+      };
+    },
+    ({ lastId }) =>
+      untrack(() => {
+        if (disposed || current === null) return;
+        if (lastId !== current.reply) {
+          queuedAccept = false;
+          requestedKey = null;
+          if (suggestion() !== null || pending() || inflight !== null) cancel();
+          return;
+        }
+        if (requestedKey !== current.key) {
+          attemptFirstRequest();
+        } else if (inflight === null && suggestion() === null) {
+          restoreCached();
+        }
       }),
   );
 
@@ -632,7 +706,7 @@ export function createNextPromptController(deps: NextPromptDeps): NextPromptCont
           if (suggestion() !== null || pending() || inflight !== null) cancel();
           return;
         }
-        refresh();
+        restoreCached();
       }),
   );
 
@@ -652,6 +726,7 @@ export function createNextPromptController(deps: NextPromptDeps): NextPromptCont
       if (disposed) return;
       queuedAccept = false;
       setFocused(false);
+      restoreCached();
     },
     onInput,
     onCompositionStart,
@@ -659,7 +734,6 @@ export function createNextPromptController(deps: NextPromptDeps): NextPromptCont
     onPasteAttachment,
     onSend,
     cancel,
-    refresh,
     dispose: cleanup,
   };
 }

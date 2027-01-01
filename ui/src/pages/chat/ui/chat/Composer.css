@@ -1039,15 +1039,7 @@
       font-size: var(--text-lg);
     }
 
-    .composer__ghost {
-      padding: 8px 2px;
-    }
-
     .chat--single .composer__input {
-      padding: 10px 2px;
-    }
-
-    .chat--single .composer__ghost {
       padding: 10px 2px;
     }
 
@@ -1137,10 +1129,6 @@
       /* Keep the measured and painted insets in sync. Even the short global
          reduced-motion transition would defer one side of the layout read. */
       transition-property: none;
-    }
-
-    .composer:not(.composer--group) .composer__ghost {
-      padding-inline: var(--draft-inset, 2px);
     }
 
     /* A long Bot name shouldn't grow an empty draft into multiple lines. */
