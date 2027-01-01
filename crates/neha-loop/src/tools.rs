@@ -180,10 +180,11 @@ use self::subagent::{
     SubagentListArguments, SubagentSendArguments, SubagentSpawnArguments, SubagentStopArguments,
 };
 use self::task::{
-    TaskArguments, TaskAttachArguments, TaskCompleteArguments, TaskCreateArguments,
-    TaskListArguments, TaskPlanArguments, TaskSetStateArguments, check_attach_state,
-    check_draft_or_ready, check_settable_state, normalize_task_reason, normalize_task_title,
-    task_specs,
+    DEFAULT_TASK_LIST_LIMIT, MAX_TASK_LIST_COMPLETED_SINCE_HOURS, MAX_TASK_LIST_LIMIT,
+    MAX_TASK_LIST_STATES, TaskArguments, TaskAttachArguments, TaskCompleteArguments,
+    TaskCreateArguments, TaskListArguments, TaskPlanArguments, TaskSetStateArguments,
+    check_attach_state, check_draft_or_ready, check_settable_state, normalize_task_reason,
+    normalize_task_title, task_specs,
 };
 use self::vault::vault_specs;
 
@@ -1614,6 +1615,16 @@ fn question_error(error: &neha::record::EventDataError) -> String {
 /// 4 KiB each fit well under this.
 const MAX_SCRIPT_CALL_BYTES: usize = 300 * 1024;
 
+/// Whether a JSON value carries an explicit `null` anywhere.
+fn contains_json_null(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => true,
+        serde_json::Value::Array(items) => items.iter().any(contains_json_null),
+        serde_json::Value::Object(map) => map.values().any(contains_json_null),
+        _ => false,
+    }
+}
+
 /// Turns one raw tool call into what it asks for.
 pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
     // The optional target Computer is read by the Space before it parses the
@@ -1850,8 +1861,13 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
             })))
         }
         TASK_LIST => {
-            let arguments: TaskListArguments =
+            let value: serde_json::Value =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            if contains_json_null(&value) {
+                return Err("task_list arguments cannot be null".to_owned());
+            }
+            let arguments: TaskListArguments =
+                serde_json::from_value(value).map_err(|error| error.to_string())?;
             let activity = match arguments.activity {
                 Some(activity)
                     if matches!(activity.as_str(), "waiting" | "running" | "failed" | "idle") =>
@@ -1865,10 +1881,46 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 }
                 None => None,
             };
+            let states = match arguments.states {
+                None => Vec::new(),
+                Some(states) => {
+                    if states.is_empty() || states.len() > MAX_TASK_LIST_STATES {
+                        return Err(format!(
+                            "task_list states must name 1 to {MAX_TASK_LIST_STATES} lifecycle states"
+                        ));
+                    }
+                    let mut unique = Vec::with_capacity(states.len());
+                    for state in states {
+                        if unique.contains(&state) {
+                            return Err(
+                                "task_list states must not repeat a lifecycle state".to_owned()
+                            );
+                        }
+                        unique.push(state);
+                    }
+                    unique
+                }
+            };
+            if let Some(hours) = arguments.completed_since_hours
+                && !(1..=MAX_TASK_LIST_COMPLETED_SINCE_HOURS).contains(&hours)
+            {
+                return Err(format!(
+                    "task_list completed_since_hours must be 1 to {MAX_TASK_LIST_COMPLETED_SINCE_HOURS}"
+                ));
+            }
+            let limit = arguments.limit.unwrap_or(DEFAULT_TASK_LIST_LIMIT);
+            if !(1..=MAX_TASK_LIST_LIMIT).contains(&limit) {
+                return Err(format!(
+                    "task_list limit must be 1 to {MAX_TASK_LIST_LIMIT}"
+                ));
+            }
             Ok(Call::Space(SpaceCall::Task(TaskCall::List {
                 group: arguments.group,
                 activity,
                 mine_only: arguments.mine_only,
+                states,
+                completed_since_hours: arguments.completed_since_hours,
+                limit,
             })))
         }
         TASK_RELEASE => {
