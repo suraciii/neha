@@ -493,16 +493,18 @@ impl SpokenFilter {
     }
 }
 
-/// Whether one bare token starts like a URL or a file path.
+/// Whether one bare token starts like a URL, a `neha:` entity URI or deep
+/// link, or a file path.
 ///
-/// Only a token that begins with a URL scheme, `www.`, a rooted path (`/`,
-/// `~/`, `./`, `../`, `\\`), or a Windows drive path is a bare link. A
-/// Markdown link's `[text](url)` token or a prose token that merely contains
-/// a slash is left to the existing inline cleanup, so its anchor text is
-/// kept.
+/// Only a token that begins with a `neha:` URI, a URL scheme, `www.`, a
+/// rooted path (`/`, `~/`, `./`, `../`, `\\`), or a Windows drive path is a
+/// bare link. A Markdown link's `[text](url)` token or a prose token that
+/// merely contains a slash is left to the existing inline cleanup, so its
+/// anchor text is kept.
 fn is_bare_link(token: &str) -> bool {
     let lower = token.to_ascii_lowercase();
-    if lower.starts_with("www.")
+    if lower.starts_with("neha:")
+        || lower.starts_with("www.")
         || lower.starts_with('/')
         || lower.starts_with("~/")
         || lower.starts_with("./")
@@ -565,18 +567,28 @@ fn is_table_delimiter_row(row: &str) -> bool {
     cells > 0
 }
 
-/// Removes canonical lowercase UUIDv7 tokens from one bare prose token.
+/// Removes bare `neha:<kind>/<uuidv7>` URIs and canonical lowercase UUIDv7
+/// tokens from one bare prose token.
 ///
-/// UUIDv7 values are short enough to pass the overlong-link filter, yet
-/// reading thirty-six random hex characters aloud is noise. A UUID inside a
-/// Markdown link or URL token is left to the inline cleanup, and adjacent
-/// hex digits or hyphens keep an embedded identifier from matching. Returns
-/// `None` when the token carries no bare UUIDv7.
+/// Entity URIs go first so the whole URI is removed with its UUID and no
+/// `neha:thread/` prefix is left to speak. UUIDv7 values are short enough to
+/// pass the overlong-link filter, yet reading thirty-six random hex
+/// characters aloud is noise. A UUID inside a Markdown link or URL token is
+/// left to the inline cleanup, and adjacent hex digits or hyphens keep an
+/// embedded identifier from matching. Returns `None` when the token carries
+/// neither a bare entity URI nor a bare UUIDv7.
 fn without_bare_uuidv7s(token: &str) -> Option<String> {
     if token.starts_with('[') || token.contains("](") || token.contains("://") {
         return None;
     }
-    neha::entity_ref::strip_bare_uuidv7s(token)
+    let entity_stripped = neha::entity_ref::strip_bare_entity_uris(token);
+    let uuid_stripped =
+        neha::entity_ref::strip_bare_uuidv7s(entity_stripped.as_deref().unwrap_or(token));
+    match (entity_stripped, uuid_stripped) {
+        (_, Some(cleaned)) => Some(cleaned),
+        (Some(cleaned), None) => Some(cleaned),
+        (None, None) => None,
+    }
 }
 
 /// The sentence splitter and the spoken filter together, so every place that
@@ -618,7 +630,7 @@ impl SpokenStream {
 
 #[cfg(test)]
 mod tests {
-    use super::{SpokenFilter, SpokenStream};
+    use super::{SpokenFilter, SpokenStream, without_bare_uuidv7s};
 
     /// Feeds `text` one character at a time, the strongest split a delta can
     /// make of a fence, a table row, or a link.
@@ -948,6 +960,42 @@ mod tests {
             feed_whole(&markdown_link),
             markdown_link,
             "a Markdown link URL keeps its target intact"
+        );
+    }
+
+    #[test]
+    fn bare_neha_entity_uris_are_removed_but_ordinary_prose_speaks() {
+        let id = "01890a5d-ac96-774b-bcce-b302099a8059";
+        let uri = format!("neha:thread/{id}");
+        let reply = format!("Open {uri} and continue.");
+        let spoken = feed_whole(&reply);
+        assert!(!spoken.contains("neha:"), "{spoken:?}");
+        assert!(!spoken.contains(id), "{spoken:?}");
+        assert!(spoken.contains("Open"), "{spoken:?}");
+        assert!(spoken.contains("continue."), "{spoken:?}");
+        assert_eq!(
+            feed_by_char(&mut SpokenFilter::new(), &reply),
+            spoken,
+            "a delta may split a bare entity URI at any character"
+        );
+        assert_eq!(
+            without_bare_uuidv7s(&uri),
+            Some(String::new()),
+            "the whole bare URI is stripped"
+        );
+        assert_eq!(without_bare_uuidv7s("ordinary prose"), None);
+        assert_eq!(feed_whole("Ordinary prose stays."), "Ordinary prose stays.");
+
+        // `neha://` deep links keep their existing URL handling.
+        let deep_link = format!("neha://thread/{id}");
+        let reply = format!("See {deep_link} now.");
+        let spoken = feed_whole(&reply);
+        assert_eq!(spoken, "See  now.");
+        assert_eq!(feed_by_char(&mut SpokenFilter::new(), &reply), spoken);
+        assert_eq!(
+            without_bare_uuidv7s(&deep_link),
+            None,
+            "a deep link token is left to the existing URL handling"
         );
     }
 

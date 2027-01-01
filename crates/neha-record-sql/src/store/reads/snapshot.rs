@@ -406,6 +406,7 @@ pub async fn read_projection_snapshot_with_batch(
             after_task,
             limit,
             archived,
+            completed_since,
         } => {
             let groups = sorted_unique_ids(groups);
             let sql_limit = read_limit(limit)?;
@@ -441,6 +442,11 @@ pub async fn read_projection_snapshot_with_batch(
                         q.push(" AND archived_at IS NOT NULL");
                     }
                     neha::surface::ArchiveFilter::Include => {}
+                }
+                if let Some(completed_since) = completed_since {
+                    q.push(" AND (state <> 'completed' OR COALESCE(state_changed_at, created) >= ")
+                        .bind(completed_since.as_microseconds())
+                        .push(")");
                 }
                 if let Some(after_task) = after_task {
                     q.push(" AND task_id > ").bind(after_task);

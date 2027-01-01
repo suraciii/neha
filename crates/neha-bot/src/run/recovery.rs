@@ -2306,13 +2306,25 @@ pub async fn prepare_recovery_snapshot(
     run: &neha_record::state::RunView,
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
+    allowed_origins: &[String],
 ) -> Result<RecoveryPlan, String> {
-    prepare_recovery_snapshot_with_memory_cutoff(store, state, run, mcp, pictures, None, None).await
+    prepare_recovery_snapshot_with_memory_cutoff(
+        store,
+        state,
+        run,
+        mcp,
+        pictures,
+        None,
+        None,
+        allowed_origins,
+    )
+    .await
 }
 
 /// Builds a recovery plan while optionally re-attaching window-delta memories
 /// (`entry.seq > memory_cutoff_seq`) onto the Chat-history prefix so a steered
 /// continuation keeps parity with its already-frozen system prompt.
+#[allow(clippy::too_many_arguments)]
 pub async fn prepare_recovery_snapshot_with_memory_cutoff(
     store: &ProjectedStore,
     state: neha_record::state::StateRef<'_>,
@@ -2321,6 +2333,7 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
     pictures: &HashMap<String, Picture>,
     memory_cutoff_seq: Option<neha::seq::Seq>,
     yielded_run: Option<Id>,
+    allowed_origins: &[String],
 ) -> Result<RecoveryPlan, String> {
     let prerequisite_evidence =
         super::prompt::load_prerequisite_evidence(store.backend(), state, run.id).await;
@@ -2424,6 +2437,15 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
         let task_context =
             Box::pin(super::prompt::load_task_context(store.backend(), &snapshot)).await;
         super::prompt::append_task_context(&mut history, task_context.as_deref());
+        let referenced_threads = Box::pin(super::prompt::load_referenced_threads_note(
+            store.backend(),
+            state,
+            &snapshot,
+            allowed_origins,
+        ))
+        .await
+        .map_err(|error| error.to_string())?;
+        super::prompt::append_referenced_threads_note(&mut history, referenced_threads.as_deref());
     }
     let state_guard = state.read().map_err(|_| "state lock poisoned".to_owned())?;
     let input = RecoveryInput {

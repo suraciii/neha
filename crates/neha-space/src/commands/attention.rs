@@ -135,16 +135,38 @@ fn readable_task_containers(state: &State, account: Id) -> (Vec<Id>, HashMap<Id,
     (readable, names)
 }
 
-/// Loads the soft summons and blocked/failed Task requests that wait for
-/// `account`, applying target visibility, auto-dismissal, manual dismissal,
-/// and the 7-day aging bound.
-pub(crate) async fn summon_and_task_items(
-    context: &AttentionEnv<'_>,
+/// Loads the soft summons that wait for `account`, applying target visibility,
+/// auto-dismissal, manual dismissal, and the 7-day aging bound.
+pub(crate) async fn active_summons_for_account(
+    store: &neha_record_sql::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
     account: Id,
-) -> Result<(Vec<SummonAttentionItem>, Vec<TaskRequestAttentionItem>), ApiError> {
-    let now = Timestamp::now().as_microseconds();
-    let cutoff = now.saturating_sub(SUMMON_MAX_AGE_MICROS);
-    let reader = context.core.store.reader();
+) -> Result<Vec<SummonAttentionItem>, ApiError> {
+    let cutoff = Timestamp::now()
+        .as_microseconds()
+        .saturating_sub(SUMMON_MAX_AGE_MICROS);
+    Ok(scan_active_summons(store, state, account, cutoff)
+        .await?
+        .summons)
+}
+
+/// The active soft summons for one account and every dismissal event in the
+/// same aging window.
+struct SummonScan {
+    summons: Vec<SummonAttentionItem>,
+    dismissals: HashMap<Id, HashMap<Id, Seq>>,
+    dismissed_tasks: HashMap<Id, Seq>,
+}
+
+/// Loads the soft summons for `account` at or after `cutoff`, together with
+/// every summon dismissal event in that window.
+async fn scan_active_summons(
+    store: &neha_record_sql::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    account: Id,
+    cutoff: i64,
+) -> Result<SummonScan, ApiError> {
+    let reader = store.reader();
     let events = reader.summon_events(cutoff).await.map_err(store_error)?;
     let mut dismissals: HashMap<Id, HashMap<Id, Seq>> = HashMap::new();
     let mut summon_added: Vec<(neha::record::Event, SummonAdded)> = Vec::new();
@@ -304,11 +326,7 @@ pub(crate) async fn summon_and_task_items(
         if dismissed {
             continue;
         }
-        let state = context
-            .core
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         if !state.reads_conversation(data.chat, account)
             || !state.bots.contains_key(&data.bot)
             || !state.users.contains_key(&account)
@@ -338,6 +356,29 @@ pub(crate) async fn summon_and_task_items(
         });
     }
     summons.sort_by_key(|item| (item.created_at, item.seq));
+    Ok(SummonScan {
+        summons,
+        dismissals,
+        dismissed_tasks,
+    })
+}
+
+/// Loads the soft summons and blocked/failed Task requests that wait for
+/// `account`, applying target visibility, auto-dismissal, manual dismissal,
+/// and the 7-day aging bound.
+pub(crate) async fn summon_and_task_items(
+    context: &AttentionEnv<'_>,
+    account: Id,
+) -> Result<(Vec<SummonAttentionItem>, Vec<TaskRequestAttentionItem>), ApiError> {
+    let cutoff = Timestamp::now()
+        .as_microseconds()
+        .saturating_sub(SUMMON_MAX_AGE_MICROS);
+    let reader = context.core.store.reader();
+    let SummonScan {
+        summons,
+        dismissals,
+        dismissed_tasks,
+    } = scan_active_summons(context.core.store, context.core.state, account, cutoff).await?;
     let mut covered_blocked_tasks: HashSet<Id> = HashSet::new();
     for item in &summons {
         for task in &item.tasks {

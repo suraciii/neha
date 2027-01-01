@@ -2493,6 +2493,10 @@ impl PumpTurn<'_> {
                 return PumpFlow::Return;
             }
             if cancel.is_cancelled() {
+                // A stop can land between the check above and
+                // `next_recovery_jitter`, which would leave this Run's stagger
+                // slot behind after `cancel_run` already forgot it.
+                deps.plane.runs.forget_recovery_jitter(run.id);
                 return PumpFlow::Continue;
             }
         }
@@ -3488,15 +3492,13 @@ pub(super) fn next_resumable(
 /// Returns whether one Run needs the startup reconnect grace and stagger.
 ///
 /// A runtime `RunResumed` (such as a screen hand-back) marks the Run recovered
-/// and leaves a resume note; it resumes immediately instead of waiting for
-/// startup-only grace or drawing a startup stagger slot.
+/// without entering the startup-recovered set; it resumes immediately instead
+/// of waiting for startup-only grace or drawing a startup stagger slot.
 pub(super) fn needs_startup_recovery_wait(
     state: &neha_record::state::State,
     run: &RunView,
 ) -> bool {
-    state.is_recovering(run)
-        && !state.is_final_recovered(run.id)
-        && state.resume_note(run.id).is_none()
+    state.is_recovering(run) && state.is_startup_recovered(run.id)
 }
 
 /// Returns the Local Computers one recovering Run may wait for: the Computer

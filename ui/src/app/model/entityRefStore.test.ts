@@ -510,6 +510,7 @@ describe("createEntityRefStore", () => {
       "neha.bot.renamed",
       "neha.bot.deleted",
       "neha.group.grant_revoked",
+      "neha.thread.archived",
       "neha.board.archived",
       "neha.task.updated",
       "neha.page.access.changed",

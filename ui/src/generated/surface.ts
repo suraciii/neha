@@ -5227,7 +5227,19 @@ assignee_name?: string,
 /**
  * Whether a plain Thread has no Bot reply yet.
  */
-no_replies_yet?: boolean, };
+no_replies_yet?: boolean,
+/**
+ * Whether the Task is archived; absent while active.
+ */
+archived?: boolean,
+/**
+ * When the earliest pending deferred wake fires, when one is scheduled.
+ */
+next_wake_at?: string,
+/**
+ * Whether an unresolved soft summon (`ping_user`) targets the viewer for this Task or Thread.
+ */
+has_active_summon?: boolean, };
 
 /**
  * The read-time hydration attached to one Message carrying a Task Status Card.

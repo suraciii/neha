@@ -45,8 +45,8 @@ pub(crate) use self::boards::{
 pub(super) use self::boards::{board_list, board_show};
 pub(crate) use self::bot_ops::{
     ThreadLiveSummary, apply_thread_live_fields, attach_from_bot, complete_from_bot,
-    create_from_bot, list_from_bot, list_tasks_with_live_from_bot, plan_from_bot,
-    set_state_from_bot, settle_from_bot, task_write_approval,
+    create_from_bot, list_from_bot, list_from_bot_cross_container, list_tasks_with_live_from_bot,
+    plan_from_bot, set_state_from_bot, settle_from_bot, task_write_approval,
 };
 pub(crate) use self::delivery::{
     DeliveryDecision, claim_cascade_drafts, delivery_decision_locked,
@@ -90,6 +90,7 @@ fn group_post(state: &neha_record::state::State, group: Id, account: Id) -> Resu
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn tasks_for_groups_page(
     store: &neha_record_sql::store::ProjectedStore,
     state: neha_record::state::StateRef<'_>,
@@ -98,6 +99,7 @@ async fn tasks_for_groups_page(
     after_task: Option<Id>,
     limit: Option<usize>,
     archived: neha::surface::ArchiveFilter,
+    completed_since: Option<neha::time::Timestamp>,
 ) -> Result<Vec<TaskView>, ApiError> {
     let mut groups = groups;
     groups.sort_unstable();
@@ -113,46 +115,12 @@ async fn tasks_for_groups_page(
     }
     let mut tasks = store
         .reader()
-        .tasks_page_filtered(&groups, after_task, limit, archived)
+        .tasks_page_filtered_since(&groups, after_task, limit, archived, completed_since)
         .await
         .map_err(store_error)?;
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     tasks.retain(|task| state.reads_container(task.group, account));
     Ok(tasks)
-}
-
-async fn tasks_for_groups(
-    store: &neha_record_sql::store::ProjectedStore,
-    state: neha_record::state::StateRef<'_>,
-    groups: Vec<Id>,
-    account: Id,
-) -> Result<Vec<TaskView>, ApiError> {
-    let mut tasks = tasks_for_groups_page(
-        store,
-        state,
-        groups,
-        account,
-        None,
-        None,
-        neha::surface::ArchiveFilter::Exclude,
-    )
-    .await?;
-    tasks.sort_by_key(|task| (task.created, task.task));
-    Ok(tasks)
-}
-
-/// Lists the Tasks one Group's Board shows, after checking read access.
-async fn tasks_for_group(
-    store: &neha_record_sql::store::ProjectedStore,
-    state: neha_record::state::StateRef<'_>,
-    group: Id,
-    account: Id,
-) -> Result<Vec<neha_record::state::TaskView>, ApiError> {
-    {
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        group_read(&state, group, account)?;
-    }
-    tasks_for_groups(store, state, vec![group], account).await
 }
 
 /// The capabilities a bot-side Board write needs from the Run it works.

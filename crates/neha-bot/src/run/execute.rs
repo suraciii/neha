@@ -1505,6 +1505,7 @@ async fn steered_continuation(
         &pictures,
         memory_cutoff_seq,
         yielded_run,
+        &pending.allowed_origins,
     )
     .await
     .map_err(BotError::internal)?;
@@ -2677,6 +2678,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                             &pictures,
                             log.parts.capabilities.memory_cutoff_seq,
                             yielded_run,
+                            &pending.allowed_origins,
                         )
                         .await
                         {
@@ -3962,6 +3964,7 @@ mod tests {
             api_key: String::new(),
             thinking: None,
             web_search: Default::default(),
+            allowed_origins: Vec::new(),
         }
     }
 

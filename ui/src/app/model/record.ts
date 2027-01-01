@@ -707,7 +707,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
         !requested &&
         !requestedLanding &&
         history.state == null;
-      const matchedConversation = requested
+      let matchedConversation = requested
         ? [...chats, ...groups].find((chat) => chat.id === requested)
         : undefined;
       // A wide window reloading on a screen this client wrote restores that
@@ -727,6 +727,27 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
           }
         } catch {
           // Not a readable standalone Board; fall through to the default Chat.
+        }
+      }
+      if (!active && requested && !matchedConversation && !openedBoard) {
+        // A Thread link may name a Group outside the active workspace list
+        // (for example an archived Group). Confirm it directly before falling
+        // back to the default Chat.
+        try {
+          const shown = await commands.command("group_show", { group: requested });
+          if (generation !== workspaceLoad) return;
+          if (shown && typeof shown === "object" && "id" in shown) {
+            const fetched = shown;
+            if (!orderedGroups.some((group) => group.id === fetched.id)) {
+              orderedGroups.push(fetched);
+              orderedGroups.sort((left, right) => left.id.localeCompare(right.id));
+              seedGroups(orderedGroups);
+              updateChat({ groups: [...orderedGroups] });
+            }
+            matchedConversation = fetched;
+          }
+        } catch {
+          // Not a readable Group; fall through to the default Chat.
         }
       }
       const target = openedBoard

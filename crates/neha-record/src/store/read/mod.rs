@@ -114,6 +114,8 @@ pub enum ReadRequest {
         after_task: Option<Id>,
         limit: Option<usize>,
         archived: neha::surface::ArchiveFilter,
+        /// When set, completed Tasks must have entered `completed` at or after this instant.
+        completed_since: Option<neha::time::Timestamp>,
     },
     OutcomeTasks {
         /// The readable containers to search; an empty list reads nothing.

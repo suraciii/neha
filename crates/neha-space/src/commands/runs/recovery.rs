@@ -16,6 +16,7 @@ use neha::record::Event;
 use neha_computer::Picture;
 use neha_loop::Resume;
 
+use super::execution::link_allowed_origins;
 use crate::commands::plane::CommandPlane;
 use crate::commands::store_error;
 use crate::computer_link::ComputerLinks;
@@ -527,7 +528,7 @@ async fn resume_run_inner(
             )
             .await
         };
-        let pending = match pending {
+        let mut pending = match pending {
             Ok(pending) => pending,
             Err(error) => {
                 let events = fail_run(
@@ -542,6 +543,7 @@ async fn resume_run_inner(
                 return Ok(Finished::Completed(events));
             }
         };
+        pending.allowed_origins = link_allowed_origins(plane);
         let deployment_oauth_clients =
             super::execution::deployment_oauth_clients_for_run(plane, run.bot, run.acting).await?;
         let bot_links: &dyn neha_bot::ports::BotLinksPort = deps.plane.links.as_ref();
@@ -613,15 +615,24 @@ async fn resume_run_inner(
         let yielded_run = plane.worker_runtime.as_deref().and_then(|worker| {
             worker.yielded_run_for_conversation(run.chat, run.bot, run.thread_id)
         });
-        let (history, history_cursors, resume, base_usage) =
-            match prepare_resume(store, state, run, &offered.mcp, &pictures, yielded_run).await {
-                Ok(plan) => plan,
-                Err(error) => {
-                    eprintln!("neha: cannot resume run {}: {error}", run.id);
-                    let events = fail_resume(store, state, run, runs).await?;
-                    return Ok(Finished::Completed(events));
-                }
-            };
+        let (history, history_cursors, resume, base_usage) = match prepare_resume(
+            store,
+            state,
+            run,
+            &offered.mcp,
+            &pictures,
+            yielded_run,
+            &link_allowed_origins(plane),
+        )
+        .await
+        {
+            Ok(plan) => plan,
+            Err(error) => {
+                eprintln!("neha: cannot resume run {}: {error}", run.id);
+                let events = fail_resume(store, state, run, runs).await?;
+                return Ok(Finished::Completed(events));
+            }
+        };
         let mut resume = Some(resume);
         load_resume_continuation(store.backend(), run.id, &mut resume).await?;
         let Some(resume) = resume else {
@@ -752,31 +763,39 @@ async fn resume_run_inner(
         recovered_offered.mcp.set_gateway_forced(true);
     }
     let pictures = replay_pictures(blobs_port, picture_computer, run).await;
-    let mut recovery =
-        match prepare_recovery(store, state, run, &recovered_offered.mcp, &pictures).await {
-            Ok(plan) => plan,
-            Err(error) => {
-                tracing::warn!(
-                    target: "neha::runs",
-                    event = "run.recover.failed",
-                    run_id = %run.id,
-                    error_message = scrub_error(&error.to_string()).as_str(),
-                    "cannot recover run"
-                );
-                let text = format!("I could not continue after the interruption: {error}");
-                let events = fail_run_with_code(
-                    store,
-                    state,
-                    run,
-                    &text,
-                    &text,
-                    Some(neha::model::RunFailureCode::Interrupted),
-                    runs,
-                )
-                .await?;
-                return Ok(Finished::Completed(events));
-            }
-        };
+    let mut recovery = match prepare_recovery(
+        store,
+        state,
+        run,
+        &recovered_offered.mcp,
+        &pictures,
+        &link_allowed_origins(plane),
+    )
+    .await
+    {
+        Ok(plan) => plan,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::runs",
+                event = "run.recover.failed",
+                run_id = %run.id,
+                error_message = scrub_error(&error.to_string()).as_str(),
+                "cannot recover run"
+            );
+            let text = format!("I could not continue after the interruption: {error}");
+            let events = fail_run_with_code(
+                store,
+                state,
+                run,
+                &text,
+                &text,
+                Some(neha::model::RunFailureCode::Interrupted),
+                runs,
+            )
+            .await?;
+            return Ok(Finished::Completed(events));
+        }
+    };
     loop {
         match recovery {
             RecoveryPlan::Final {
@@ -821,6 +840,7 @@ async fn resume_run_inner(
                             &current,
                             &recovered_offered.mcp,
                             &pictures,
+                            &link_allowed_origins(plane),
                         )
                         .await
                         {
@@ -878,7 +898,7 @@ async fn resume_run_inner(
                 {
                     continuation = Some(state);
                 }
-                let pending = match pending {
+                let mut pending = match pending {
                     Ok(pending) => pending,
                     Err(error) => {
                         let events = fail_run(
@@ -893,6 +913,7 @@ async fn resume_run_inner(
                         return Ok(Finished::Completed(events));
                     }
                 };
+                pending.allowed_origins = link_allowed_origins(plane);
                 return Box::pin(finish_run_with(
                     plane,
                     deps,
@@ -958,6 +979,7 @@ pub(crate) async fn prepare_resume(
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
     yielded_run: Option<Id>,
+    allowed_origins: &[String],
 ) -> Result<
     (
         Vec<neha_loop::Message>,
@@ -1014,6 +1036,17 @@ pub(crate) async fn prepare_resume(
         ))
         .await;
         neha_bot::run::append_task_context(&mut input.history, task_context.as_deref());
+        let referenced_threads = Box::pin(neha_bot::run::load_referenced_threads_note(
+            store.backend(),
+            state,
+            &input.snapshot,
+            allowed_origins,
+        ))
+        .await?;
+        neha_bot::run::append_referenced_threads_note(
+            &mut input.history,
+            referenced_threads.as_deref(),
+        );
     }
     let state_guard = state
         .read()
@@ -1035,8 +1068,9 @@ pub(crate) async fn prepare_recovery(
     run: &neha_record::state::RunView,
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
+    allowed_origins: &[String],
 ) -> Result<RecoveryPlan, String> {
-    prepare_recovery_snapshot(store, state, run, mcp, pictures).await
+    prepare_recovery_snapshot(store, state, run, mcp, pictures, allowed_origins).await
 }
 
 #[cfg(test)]

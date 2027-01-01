@@ -112,7 +112,7 @@ pub async fn answer(
     scope: &HistoryScope,
     mcp: &McpCatalog,
     request: &MemoryCall,
-) -> Result<String, LoopError> {
+) -> Result<(String, Option<Id>), LoopError> {
     // Every path checks the Conversation boundary before it reads: a Run that
     // outlives its membership fails closed even for a recorded result.
     {
@@ -120,15 +120,15 @@ pub async fn answer(
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
         if let Err(refusal) = access(&state, scope, None, true) {
-            return Ok(refusal);
+            return Ok((refusal, None));
         }
     }
-    let answer = match request {
-        MemoryCall::SearchHistory(call) => search(store, state, scope, call).await?,
-        MemoryCall::ReadHistory(call) => read(store, state, scope, mcp, call).await?,
+    let (answer, resolved_group) = match request {
+        MemoryCall::SearchHistory(call) => (search(store, state, scope, call).await?, None),
+        MemoryCall::ReadHistory(call) => (read(store, state, scope, mcp, call).await?, None),
         MemoryCall::GroupRead(call) => group_read(store, state, scope, call).await?,
-        MemoryCall::GroupSearch(call) => group_search(store, state, scope, call).await?,
-        MemoryCall::LibrarySearch(call) => library_search(store, state, scope, call).await?,
+        MemoryCall::GroupSearch(call) => (group_search(store, state, scope, call).await?, None),
+        MemoryCall::LibrarySearch(call) => (library_search(store, state, scope, call).await?, None),
         _ => {
             return Err(LoopError::Record(
                 "the history reader was given another memory call".to_owned(),
@@ -136,7 +136,7 @@ pub async fn answer(
         }
     };
 
-    Ok(bound_answer(answer))
+    Ok((bound_answer(answer), resolved_group))
 }
 
 /// Rechecks one read-only call under the write lock before its answer commits.
@@ -148,10 +148,15 @@ pub fn recheck_call(
     state: &State,
     scope: &HistoryScope,
     request: &MemoryCall,
+    resolved_group: Option<Id>,
 ) -> Result<(), String> {
     match request {
         MemoryCall::GroupRead(call) => {
-            resolve_for_call(state, scope, call.group, false).map(|_| ())
+            let requested = call.group.or(resolved_group);
+            if requested.is_none() && call.thread.is_some() && !scope.group {
+                return Err(NO_SUCH_READABLE_CONTAINER.to_owned());
+            }
+            resolve_for_call(state, scope, requested, false).map(|_| ())
         }
         MemoryCall::GroupSearch(call) => {
             resolve_for_call(state, scope, call.group, false).map(|_| ())
@@ -701,14 +706,29 @@ async fn group_read(
     state: neha_record::state::StateRef<'_>,
     scope: &HistoryScope,
     call: &GroupReadCall,
-) -> Result<String, LoopError> {
+) -> Result<(String, Option<Id>), LoopError> {
+    let mut requested_group = call.group;
+    if !scope.group
+        && requested_group.is_none()
+        && let Some(thread) = call.thread
+    {
+        let found = store
+            .reader()
+            .threads_by_ids(&[thread])
+            .await
+            .map_err(|error| LoopError::Record(format!("Group read thread: {error}")))?;
+        let Some(snapshot) = found.into_iter().next() else {
+            return Ok((NO_SUCH_READABLE_CONTAINER.to_owned(), None));
+        };
+        requested_group = Some(snapshot.thread.chat);
+    }
     let target = {
         let state = state
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        match resolve_for_call(&state, scope, call.group, false) {
+        match resolve_for_call(&state, scope, requested_group, false) {
             Ok(target) => target,
-            Err(refusal) => return Ok(refusal),
+            Err(refusal) => return Ok((refusal, requested_group)),
         }
     };
     let target_scope = HistoryScope {
@@ -717,7 +737,7 @@ async fn group_read(
         ..*scope
     };
     let live = live_seq(store).await?;
-    match call.thread {
+    let answer = match call.thread {
         Some(thread) => group_thread(store, state, scope, &target_scope, thread, call, live).await,
         None => {
             thread_list(
@@ -735,7 +755,8 @@ async fn group_read(
             )
             .await
         }
-    }
+    }?;
+    Ok((answer, Some(target)))
 }
 
 /// Reads one Group Thread's Messages, oldest first.
@@ -760,7 +781,7 @@ async fn group_thread(
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
         // The target container and the Thread must both still be readable and
         // belong together.
-        match resolve_for_call(&state, scope, call.group, false) {
+        match resolve_for_call(&state, scope, Some(target_scope.chat), false) {
             Ok(target) if target == target_scope.chat => {}
             Ok(_) => return Ok(NO_SUCH_READABLE_CONTAINER.to_owned()),
             Err(refusal) => return Ok(refusal),

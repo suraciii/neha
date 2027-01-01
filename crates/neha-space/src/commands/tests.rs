@@ -56,6 +56,7 @@ mod ssh_computers;
 mod suggestions;
 mod task_status;
 mod test_support;
+mod thread_links;
 mod trust_core;
 mod ui_interaction;
 mod vault;

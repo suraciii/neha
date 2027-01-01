@@ -1028,6 +1028,65 @@
     color: var(--bg);
   }
 
+  /* Inline entity references inside the ink User bubble (1:1 Chat and the
+     desktop Thread) invert to the bubble's ground with no new palette token.
+     The mobile Thread and the Group stream restore the paper palette below. */
+  .chat__bubble--user .md-ref {
+    color: var(--bg);
+  }
+
+  .chat__bubble--user :is(.md-ref--topic, .md-ref--bot) {
+    font-weight: 600;
+  }
+
+  .chat__bubble--user :is(.md-ref__hash, .md-ref__icon) {
+    color: color-mix(in srgb, var(--bg) 68%, transparent);
+  }
+
+  .chat__bubble--user button.md-ref:is(:hover, :focus-visible) {
+    background: color-mix(in srgb, var(--bg) 14%, transparent);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, var(--bg) 48%, transparent);
+    text-underline-offset: 3px;
+  }
+
+  .chat__bubble--user button.md-ref:is(:hover, :focus-visible) :is(.md-ref__hash, .md-ref__icon) {
+    color: var(--bg);
+  }
+
+  .chat__bubble--user button.md-ref:active {
+    background: color-mix(in srgb, var(--bg) 22%, transparent);
+  }
+
+  .chat__bubble--user :is(.md-ref--pending, .md-ref--unavailable) {
+    color: color-mix(in srgb, var(--bg) 62%, transparent);
+    font-weight: 400;
+  }
+
+  /* Every focusable child of the ink bubble (entity refs, File cards, image
+     controls) needs the dark ground backing around the focus blue. The paper
+     fallbacks below reset this token to the plain ring. */
+  .chat__bubble--user {
+    --focus-ring:
+      0 0 0 1px var(--focus-inverted-backing), 0 0 0 3px var(--focus),
+      0 0 0 4px var(--focus-inverted-backing);
+  }
+
+  @media (forced-colors: none) {
+    .chat__bubble--user button.md-ref:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .chat__bubble--user button.md-ref:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 1px;
+      box-shadow: none;
+    }
+  }
+
   /* A bubble carrying a multi-image group keeps a definite inline width so
      short text never shrinks the image container under the 400px fold
      threshold on desktop; single-image bubbles stay fit-content. */
@@ -1652,6 +1711,72 @@
   .chat__stream--group .chat__bubble--user {
     background: var(--sunken);
     color: var(--ink);
+    --focus-ring: 0 0 0 2px var(--focus);
+  }
+
+  /* Paper fallback for the Group stream's User bubble: restore the paper ink
+     tokens while Bot entity names keep their eleven-ink palette. */
+  .chat__stream--group .chat__bubble--user .md-ref {
+    color: var(--md-ref-bot-ink, var(--ink));
+  }
+
+  .chat__stream--group .chat__bubble--user :is(.md-ref__hash, .md-ref__icon) {
+    color: var(--ink-3);
+  }
+
+  .chat__stream--group
+    .chat__bubble--user
+    button.md-ref:not(.md-ref--bot):is(:hover, :focus-visible) {
+    background: var(--ink-hover);
+    text-decoration: underline;
+    text-decoration-color: var(--control-line);
+    text-underline-offset: 3px;
+  }
+
+  .chat__stream--group
+    .chat__bubble--user
+    button.md-ref:not(.md-ref--bot):is(:hover, :focus-visible)
+    :is(.md-ref__hash, .md-ref__icon) {
+    color: var(--ink);
+  }
+
+  .chat__stream--group .chat__bubble--user button.md-ref:not(.md-ref--bot):active {
+    background: var(--accent-soft);
+  }
+
+  .chat__stream--group .chat__bubble--user button.md-ref--bot:is(:hover, :focus-visible) {
+    background-color: color-mix(in srgb, currentColor 9%, transparent);
+    text-decoration: none;
+  }
+
+  .chat__stream--group
+    .chat__bubble--user
+    button.md-ref--bot:is(:hover, :focus-visible)
+    :is(.md-ref__hash, .md-ref__icon) {
+    color: var(--ink);
+  }
+
+  .chat__stream--group .chat__bubble--user button.md-ref--bot:active {
+    background-color: color-mix(in srgb, currentColor 14%, transparent);
+  }
+
+  .chat__stream--group .chat__bubble--user :is(.md-ref--pending, .md-ref--unavailable) {
+    color: var(--ink-3);
+    font-weight: 400;
+  }
+
+  .chat__stream--group .chat__bubble--user button.md-ref:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+    box-shadow: none;
+  }
+
+  @media (forced-colors: active) {
+    .chat__stream--group .chat__bubble--user button.md-ref:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 1px;
+      box-shadow: none;
+    }
   }
 
   .chat__stream--group .chat__bubble--user .chat__screen-context-toggle,

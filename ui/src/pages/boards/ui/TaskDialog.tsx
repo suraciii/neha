@@ -31,12 +31,14 @@ import {
 import { locale, t } from "@/shared/i18n";
 import { botDisplayName, createProcessList } from "@/shared/lib/computers";
 import {
+  buildThreadLink,
   canReadBoard,
   groupThreadRunSignals,
   isActiveTaskState,
   isLiveInfoNotRunning,
   planPlainGroupReady,
   resolveTaskLiveInfo,
+  spaceExternalOrigin,
   type TaskSourceKind,
   type TaskTarget,
   taskDisplayTitle,
@@ -51,6 +53,7 @@ import { createNowTicker, useComposerFit } from "@/shared/lib/interaction";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import CopyLinkFeedback, { createCopyLinkFeedback } from "@/shared/ui/CopyLinkFeedback";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -133,6 +136,7 @@ export default function TaskDialog(props: TaskDialogProps) {
   const [actionError, setActionError] = createSignal<string | null>(null);
   const [taskBusy, setTaskBusy] = createSignal(false);
   const [menuOpen, setMenuOpen] = createSignal(false);
+  const copyLinkFeedback = createCopyLinkFeedback();
   const [editing, setEditing] = createSignal(false);
   const [editThenSetReady, setEditThenSetReady] = createSignal(false);
   const [cancelArmed, setCancelArmed] = createSignal(false);
@@ -180,7 +184,6 @@ export default function TaskDialog(props: TaskDialogProps) {
   const currentTarget = () => currentEntry().target;
   const containerId = () => currentTarget().container;
   const currentContainer = createMemo(() => currentTarget().container);
-
   createEffect(
     () => [task()?.thread ?? null, props.onActiveThreadChange] as const,
     ([thread, report]) => {
@@ -290,6 +293,13 @@ export default function TaskDialog(props: TaskDialogProps) {
     }
     return snapshotFor(target);
   };
+  const shownTaskHidden = createMemo(() => shownTask() === null);
+  createEffect(
+    () => [currentTarget().task, shownTaskHidden()] as const,
+    () => {
+      copyLinkFeedback.clear();
+    },
+  );
   const permissions = createMemo(() => {
     const current = shownTask();
     const kindNow = resolvedKind();
@@ -1596,6 +1606,24 @@ export default function TaskDialog(props: TaskDialogProps) {
   function menuItem(id: TaskMenuActionId) {
     const current = () => shownTask();
     switch (id) {
+      case "copyLink": {
+        return (
+          <MenuItem
+            label={t("page.link.copy")}
+            icon="link"
+            data-task-action="copy-link"
+            data-task-menu-action="copy-link"
+            onSelect={() => {
+              const task = shownTask();
+              if (task !== null) {
+                copyLinkFeedback.copy(
+                  buildThreadLink(containerId(), task.thread, spaceExternalOrigin()),
+                );
+              }
+            }}
+          />
+        );
+      }
       case "open":
         return (
           <MenuItem
@@ -1904,6 +1932,11 @@ export default function TaskDialog(props: TaskDialogProps) {
         </div>
       }
     >
+      <CopyLinkFeedback
+        controller={copyLinkFeedback}
+        copiedLabel={t("page.link.copied")}
+        class="task-dialog__copy-feedback"
+      />
       <div class="task-dialog__confirm" hidden={!cancelArmed()}>
         <InlineConfirm
           armed={cancelArmed()}

@@ -233,6 +233,9 @@ function createDesktopShell(options = {}) {
   ctx.COMPUTER_RESTART_MAX_MS = 60_000;
   ctx.COMPUTER_CONNECT_TIMEOUT_MS = 20_000;
   ctx.SPACE_STOP_TIMEOUT_MS = 5_000;
+  // A Local Space drains for up to 20 seconds before exiting; an update waits
+  // past that drain plus its shutdown tail instead of killing it early.
+  ctx.SPACE_UPDATE_STOP_TIMEOUT_MS = 30_000;
   ctx.READY_GRACE_MS = 300;
   // Bounded waits for direct Space bridge children; tests shorten the poll.
   ctx.DIRECT_BRIDGE_TIMEOUT_MS = createDirect.PAIR_TIMEOUT_MS;

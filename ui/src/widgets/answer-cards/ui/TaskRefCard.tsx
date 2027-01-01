@@ -8,6 +8,7 @@ import {
   deriveTaskStatusPresentation,
   fallbackTaskRefEntry,
   resolveTaskStatusRowReason,
+  shouldShowArchivedTag,
   shouldShowAssignee,
   type TaskStatusIconName,
   taskStatusWord,
@@ -164,6 +165,9 @@ export default function TaskRefCard(props: TaskRefCardProps) {
                       <span class="task-status-card__meta">
                         {shownEntry().group_name.trim() || props.groupName?.trim()}
                       </span>
+                    </Show>
+                    <Show when={shouldShowArchivedTag(shownEntry())}>
+                      <span class="task-status-card__meta">· {t("taskStatus.archived")}</span>
                     </Show>
                   </span>
                   <Show when={reason()}>

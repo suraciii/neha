@@ -46,7 +46,7 @@ impl RunRecorder<'_, '_> {
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
             HistoryScope::for_run(&state, self.log.run)?
         };
-        let answer = answer_history(
+        let (answer, resolved_group) = answer_history(
             self.log.store().backend(),
             self.log.state(),
             &scope,
@@ -72,7 +72,7 @@ impl RunRecorder<'_, '_> {
                 .state()
                 .read()
                 .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            match action::recheck_call(&state, &scope, request) {
+            match action::recheck_call(&state, &scope, request, resolved_group) {
                 Ok(()) => answer,
                 Err(refusal) => refusal,
             }

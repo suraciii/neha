@@ -2459,10 +2459,13 @@ async fn live_activity_surfaces_idle_in_progress_tasks_across_attention_task_lis
         bot,
         None,
         false,
+        &[],
+        None,
+        20,
     )
     .await
     .expect("list_from_bot succeeds");
-    let rows = listed.as_array().unwrap();
+    let rows = listed["tasks"].as_array().unwrap();
     let find_task = |id: Id| {
         rows.iter()
             .find(|row| row["task"] == json!(id))
@@ -2490,7 +2493,7 @@ async fn live_activity_surfaces_idle_in_progress_tasks_across_attention_task_lis
         cutoff: neha::seq::Seq::from_i64(i64::MAX).unwrap(),
     };
     let mcp = McpCatalog::build(Vec::new());
-    let raw = run_record_tool(
+    let (raw, _) = run_record_tool(
         space.plane.store.backend(),
         &space.plane.state,
         &scope,
@@ -2577,10 +2580,13 @@ async fn live_activity_surfaces_idle_in_progress_tasks_across_attention_task_lis
         bot,
         None,
         false,
+        &[],
+        None,
+        20,
     )
     .await
     .expect("list_from_bot succeeds");
-    let silent_task_row = listed_with_wake
+    let silent_task_row = listed_with_wake["tasks"]
         .as_array()
         .unwrap()
         .iter()
@@ -2603,7 +2609,7 @@ async fn live_activity_surfaces_idle_in_progress_tasks_across_attention_task_lis
 
     // group_read also marks `root_silent` as `running` while keeping
     // `running_processes` absent.
-    let raw_with_wake = run_record_tool(
+    let (raw_with_wake, _) = run_record_tool(
         space.plane.store.backend(),
         &space.plane.state,
         &scope,
@@ -2765,10 +2771,13 @@ async fn list_from_bot_keeps_latest_preview_for_untitled_task_without_replies() 
         bot,
         None,
         false,
+        &[],
+        None,
+        20,
     )
     .await
     .expect("list_from_bot succeeds");
-    let rows = listed.as_array().unwrap();
+    let rows = listed["tasks"].as_array().unwrap();
 
     let untitled = rows
         .iter()
@@ -2993,10 +3002,13 @@ async fn task_list_activity_and_mine_only_filters_find_stalled_tasks_and_report_
         bot,
         Some("idle".to_owned()),
         true,
+        &[],
+        None,
+        20,
     )
     .await
     .expect("list_from_bot succeeds");
-    let rows = idle_mine.as_array().unwrap();
+    let rows = idle_mine["tasks"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0]["task"], json!(task_idle));
 
@@ -3008,10 +3020,13 @@ async fn task_list_activity_and_mine_only_filters_find_stalled_tasks_and_report_
         bot,
         Some("idle".to_owned()),
         false,
+        &[],
+        None,
+        20,
     )
     .await
     .expect("list_from_bot succeeds");
-    let rows = idle_all.as_array().unwrap();
+    let rows = idle_all["tasks"].as_array().unwrap();
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert!(rows.iter().any(|row| row["task"] == json!(task_idle)));
     assert!(rows.iter().any(|row| row["task"] == json!(task_other)));
@@ -3024,10 +3039,13 @@ async fn task_list_activity_and_mine_only_filters_find_stalled_tasks_and_report_
         bot,
         Some("running".to_owned()),
         true,
+        &[],
+        None,
+        20,
     )
     .await
     .expect("list_from_bot succeeds");
-    let rows = running.as_array().unwrap();
+    let rows = running["tasks"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0]["task"], json!(task_running));
     assert_eq!(
@@ -3044,10 +3062,13 @@ async fn task_list_activity_and_mine_only_filters_find_stalled_tasks_and_report_
         bot,
         Some("failed".to_owned()),
         true,
+        &[],
+        None,
+        20,
     )
     .await
     .expect("list_from_bot succeeds");
-    let rows = failed.as_array().unwrap();
+    let rows = failed["tasks"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0]["task"], json!(task_failed));
 }

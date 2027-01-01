@@ -4293,6 +4293,9 @@ fn task_status_cards_degrade_to_plain_text_without_ids_or_entity_uris() {
         assignee_id: None,
         assignee_name: None,
         no_replies_yet: None,
+        archived: false,
+        next_wake_at: None,
+        has_active_summon: false,
     };
 
     let reference = TaskCardReference {

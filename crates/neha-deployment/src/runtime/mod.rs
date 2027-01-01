@@ -652,7 +652,7 @@ pub mod test_support {
 #[derive(Clone, Copy, Debug)]
 pub struct DrainPolicy {
     /// The longest one Space waits for its active Runs to reach a safe point.
-    /// `None` stops without waiting, as a Local desktop does.
+    /// `None` stops without waiting.
     budget: Option<Duration>,
     /// Whether another Pod serves the Space after this one stops. A Cluster
     /// handoff has a successor Owner; a Standalone stop does not.
@@ -673,10 +673,13 @@ impl DrainPolicy {
         }
     }
 
-    /// Local desktops stop at once: the process is the whole deployment.
-    pub fn immediate() -> Self {
+    /// A Local desktop waits briefly for active work to reach a safe point.
+    ///
+    /// A Local Space stops or updates in place, so it gives in-flight work a
+    /// short drain window before exiting. A second Ctrl-C still stops at once.
+    pub fn local_graceful() -> Self {
         Self {
-            budget: None,
+            budget: Some(LOCAL_DRAIN_BUDGET),
             handoff: false,
         }
     }
@@ -723,6 +726,9 @@ impl SpaceDrain {
 
 /// How many Spaces one stopping Pod releases at the same time.
 const DRAIN_CONCURRENCY: usize = 16;
+
+/// How long a stopping Local Space waits for active Runs to reach a safe point.
+const LOCAL_DRAIN_BUDGET: Duration = Duration::from_secs(20);
 
 /// How long a stopping listener may take to finish short in-flight HTTP.
 const LISTENER_GRACE: Duration = Duration::from_secs(5);
@@ -1524,7 +1530,7 @@ impl RunningHosting {
             let _ = channel_task.await;
         }
         let policy = match self.hosting.cp.proxy.deployment() {
-            neha_space::config::DeploymentMode::Local => DrainPolicy::immediate(),
+            neha_space::config::DeploymentMode::Local => DrainPolicy::local_graceful(),
             // A Cluster handoff leaves the Space to a successor Owner; a
             // Standalone stop has none and must stop its Hosted Workers.
             neha_space::config::DeploymentMode::Cluster => DrainPolicy::graceful(true),

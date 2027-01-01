@@ -1021,13 +1021,43 @@ fn reads_desktop_stdin(managed: bool, stop_on_eof: bool) -> bool {
     managed || stop_on_eof
 }
 
+/// Whether the Desktop shell asked this process to stop when its stdin closes.
+fn stops_on_desktop_stdin_eof(value: Option<&std::ffi::OsStr>) -> bool {
+    value == Some(std::ffi::OsStr::new("1"))
+}
+
+/// Returns the stop receiver for a Space launched by the Desktop shell with
+/// `NEHA_DESKTOP_STOP_ON_EOF=1`.
+///
+/// The shell closes stdin instead of force-killing on Windows; draining stdin
+/// to EOF lets the Space run its normal drain path before exiting.
+pub(crate) fn desktop_stdin_eof_signal() -> Option<tokio::sync::oneshot::Receiver<()>> {
+    let stop_on_eof = std::env::var_os("NEHA_DESKTOP_STOP_ON_EOF");
+    if !stops_on_desktop_stdin_eof(stop_on_eof.as_deref()) {
+        return None;
+    }
+    let (closed, closed_rx) = tokio::sync::oneshot::channel();
+    // A dedicated blocking read can outlive an OS signal. Keeping it off
+    // Tokio's blocking pool lets the process exit even if stdin stays open.
+    std::thread::spawn(move || {
+        drain_stdin_to_eof(std::io::stdin().lock(), closed);
+    });
+    Some(closed_rx)
+}
+
+/// Drains a stop pipe until EOF, then signals the stop receiver.
+fn drain_stdin_to_eof(mut input: impl std::io::Read, closed: tokio::sync::oneshot::Sender<()>) {
+    let _ = std::io::copy(&mut input, &mut std::io::sink());
+    let _ = closed.send(());
+}
+
 /// Starts the bounded Desktop stdin control loop when this is a Desktop
 /// daemon, or when the shell asked the daemon to stop on EOF.
 fn stdin_control_loop() -> DesktopStdin {
     let managed =
         std::env::var_os("NEHA_DESKTOP_MANAGED").as_deref() == Some(std::ffi::OsStr::new("1"));
     let stop_on_eof =
-        std::env::var_os("NEHA_DESKTOP_STOP_ON_EOF").as_deref() == Some(std::ffi::OsStr::new("1"));
+        stops_on_desktop_stdin_eof(std::env::var_os("NEHA_DESKTOP_STOP_ON_EOF").as_deref());
     if !reads_desktop_stdin(managed, stop_on_eof) {
         return DesktopStdin {
             inbound: None,
@@ -2145,6 +2175,25 @@ mod tests {
         assert!(
             received.try_recv().is_err(),
             "overlong lines are discarded, not parsed"
+        );
+    }
+
+    #[test]
+    fn desktop_stdin_eof_signal_drains_to_eof_and_only_when_requested() {
+        use super::{drain_stdin_to_eof, stops_on_desktop_stdin_eof};
+
+        assert!(stops_on_desktop_stdin_eof(Some(std::ffi::OsStr::new("1"))));
+        assert!(!stops_on_desktop_stdin_eof(None));
+        assert!(!stops_on_desktop_stdin_eof(Some(std::ffi::OsStr::new("0"))));
+
+        let (closed, closed_rx) = tokio::sync::oneshot::channel();
+        drain_stdin_to_eof(
+            std::io::Cursor::new(b"ignored stop-pipe bytes\n".to_vec()),
+            closed,
+        );
+        assert!(
+            closed_rx.blocking_recv().is_ok(),
+            "EOF signals the Desktop stop receiver"
         );
     }
 }

@@ -487,7 +487,8 @@ pub(super) fn memory_specs() -> Vec<ToolSpec> {
             name: GROUP_READ.to_owned(),
             description: "List a Group's recent Threads (including plain Threads without a \
                           Task), or read one Thread's Messages with `thread`. In a Group or Board \
-                          omit `group`; in a 1:1 Chat pass `group` (from `list_my_groups`). \
+                          omit `group`; in a 1:1 Chat pass `group` (from `list_my_groups`) or \
+                          pass just `thread` to read its owning Group or Board. \
                           Read-only; no approval."
                 .to_owned(),
             parameters: json!({
@@ -496,7 +497,7 @@ pub(super) fn memory_specs() -> Vec<ToolSpec> {
                     "group": {
                         "type": "string",
                         "format": "uuid",
-                        "description": "Target Group or Board in a 1:1 Chat; omit in a Group or Board."
+                        "description": "Target Group or Board in a 1:1 Chat; omit in a Group or Board, or when `thread` alone names its container."
                     },
                     "thread": {
                         "type": "string",

@@ -518,7 +518,7 @@ fn search(query: &str, kind: LibraryKind, limit: usize) -> MemoryCall {
 /// Answers one call and returns the JSON rows it names.
 async fn rows(space: &LibrarySpace, scope: &HistoryScope, request: &MemoryCall) -> Vec<Value> {
     let mcp = McpCatalog::build(Vec::new());
-    let answer = answer(
+    let (answer, _) = answer(
         space.projected.backend(),
         &space.state,
         scope,
@@ -700,5 +700,5 @@ async fn library_search_filters_by_query_kind_and_limit_and_fails_closed() {
     )
     .await
     .unwrap();
-    assert_eq!(answer, group_refusal_for_test());
+    assert_eq!(answer.0, group_refusal_for_test());
 }

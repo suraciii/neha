@@ -767,7 +767,7 @@ async fn thread_has_newer_succeeded_run_matches_thread_rules<F: ContractFixture>
     .await;
     finish_thread_run(&first, owner, bot, self_run, "failed", history_at(21)).await;
     let middle_run = Id::new();
-    append_thread_run(
+    let middle_seq = append_thread_run(
         &first,
         owner,
         bot,
@@ -902,6 +902,20 @@ async fn thread_has_newer_succeeded_run_matches_thread_rules<F: ContractFixture>
             .await
             .unwrap(),
         "a middle succeeded Run blocks even after a later failed Run"
+    );
+    assert!(
+        !reader
+            .thread_has_newer_succeeded_run(group, root, middle_run, middle_seq, history_at(23))
+            .await
+            .unwrap(),
+        "the queried succeeded Run itself is excluded and no later Run succeeded"
+    );
+    assert!(
+        reader
+            .thread_has_newer_succeeded_run(group, root, self_run, self_seq, history_at(99))
+            .await
+            .unwrap(),
+        "a newer succeeded Run counts by seq even before the since cutoff"
     );
     assert!(
         !reader

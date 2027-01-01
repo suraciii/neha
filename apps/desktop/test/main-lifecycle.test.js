@@ -57,6 +57,9 @@ function fakeClock() {
     clearInterval(id) {
       tasks.delete(id);
     },
+    now() {
+      return now;
+    },
     advance(milliseconds) {
       const end = now + milliseconds;
       for (;;) {
@@ -89,7 +92,38 @@ function fakeChild(clock, closeDelay) {
   child.exitCode = null;
   child.signalCode = null;
   child.killed = false;
-  child.kill = () => {
+  child.signals = [];
+  child.kill = (signal = "SIGTERM") => {
+    child.signals.push(signal);
+    if (child.killed) return;
+    child.killed = true;
+    clock.setTimeout(() => {
+      child.exitCode = 0;
+      child.emit("close", 0, null);
+    }, closeDelay);
+  };
+  return child;
+}
+
+function fakeDrainChild(clock, closeDelay) {
+  const child = new EventEmitter();
+  child.pid = 4242;
+  child.exitCode = null;
+  child.signalCode = null;
+  child.killed = false;
+  child.signals = [];
+  child.stdin = {
+    ended: false,
+    end() {
+      this.ended = true;
+      clock.setTimeout(() => {
+        child.exitCode = 0;
+        child.emit("close", 0, null);
+      }, closeDelay);
+    },
+  };
+  child.kill = (signal = "SIGTERM") => {
+    child.signals.push(signal);
     if (child.killed) return;
     child.killed = true;
     clock.setTimeout(() => {
@@ -208,7 +242,7 @@ function readyUpdater(main, clock, home, options = {}) {
     userDataDir: () => home,
     spaceHome: () => path.join(home, "space"),
     currentVersion: "0.2.0",
-    quiesce: () => main.ctx.quiesce(),
+    quiesce: () => main.ctx.quiesce(main.ctx.SPACE_UPDATE_STOP_TIMEOUT_MS),
     getQuitState: () => ({
       quitting: main.ctx.quitting,
       cleanupDone: main.ctx.cleanupDone,
@@ -465,11 +499,245 @@ test("a late cleanup completion cannot mark a restarted Local Space as cleaned",
   assert.equal(main.quitCalls(), 1, "quit happens after the restarted service stops");
 });
 
+test("an update waits past the quit stop timeout for a draining Local Space", async (t) => {
+  const clock = fakeClock();
+  const main = createLifecycleShell(t, { timers: clock });
+  assert.equal(main.ctx.SPACE_STOP_TIMEOUT_MS, 5_000);
+  assert.equal(main.ctx.SPACE_UPDATE_STOP_TIMEOUT_MS, 30_000);
+  const local = localSpaceStarter(main, clock);
+  const child = await local.start(12_000);
+  const updater = readyUpdater(main, clock, main.home, { waitForInstallExit: async () => {} });
+  t.after(() => updater.dispose());
+  await updater.check({ manual: true });
+  let launches = 0;
+  updater.__autoUpdater.quitAndInstall = () => {
+    launches += 1;
+  };
+
+  const installing = updater.install({ confirmed: true });
+  await flush();
+  assert.equal(child.killed, true, "the update sends SIGTERM first");
+  clock.advance(5_000);
+  await flush();
+  assert.deepEqual(
+    child.signals,
+    ["SIGTERM"],
+    "the update does not SIGKILL the Space at the quit stop timeout",
+  );
+  assert.equal(main.ctx.cleanupDone, false);
+
+  clock.advance(7_000);
+  await flush();
+  await flush();
+  assert.equal((await installing).ok, true);
+  assert.equal(launches, 1);
+  assert.deepEqual(child.signals, ["SIGTERM"], "the draining Space exited before any SIGKILL");
+});
+
+test("a user quit still stops a Local Space after five seconds", async (t) => {
+  const clock = fakeClock();
+  const main = createLifecycleShell(t, { timers: clock });
+  const local = localSpaceStarter(main, clock);
+  const child = await local.start(12_000);
+  let prevented = false;
+  main.handlers.get("before-quit")({
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
+  assert.equal(prevented, true);
+  await flush();
+  assert.equal(child.killed, true);
+  assert.deepEqual(child.signals, ["SIGTERM"]);
+  clock.advance(5_000);
+  await flush();
+  assert.ok(child.signals.includes("SIGKILL"), "a user quit kills after five seconds");
+  clock.advance(1_000);
+  await flush();
+  await flush();
+  assert.equal(main.ctx.cleanupDone, true);
+  assert.equal(main.quitCalls(), 1);
+});
+
+test("a longer update request extends an ordinary stop already in flight", async (t) => {
+  const clock = fakeClock();
+  const main = createLifecycleShell(t, {
+    timers: clock,
+    lib: { Date: { now: () => clock.now() } },
+  });
+  const local = localSpaceStarter(main, clock);
+  const child = await local.start(20_000);
+
+  const short = main.ctx.quiesce(5_000);
+  await flush();
+  assert.deepEqual(child.signals, ["SIGTERM"]);
+  clock.advance(1_000);
+  const update = main.ctx.quiesce(main.ctx.SPACE_UPDATE_STOP_TIMEOUT_MS);
+  await flush();
+
+  clock.advance(4_000);
+  await flush();
+  assert.deepEqual(child.signals, ["SIGTERM"], "the old 5s deadline does not force-kill");
+  assert.equal(main.ctx.cleanupDone, false);
+
+  clock.advance(15_000);
+  await flush();
+  await flush();
+  await Promise.all([short, update]);
+  assert.deepEqual(child.signals, ["SIGTERM"], "the draining Space exits before any force-kill");
+  assert.equal(main.ctx.cleanupDone, true);
+});
+
+test("a user quit shortens an update cleanup already waiting for thirty seconds", async (t) => {
+  const clock = fakeClock();
+  const main = createLifecycleShell(t, {
+    timers: clock,
+    lib: { Date: { now: () => clock.now() } },
+  });
+  const local = localSpaceStarter(main, clock);
+  const child = await local.start(60_000);
+
+  const update = main.ctx.quiesce(main.ctx.SPACE_UPDATE_STOP_TIMEOUT_MS);
+  await flush();
+  assert.deepEqual(child.signals, ["SIGTERM"]);
+  clock.advance(1_000);
+  let prevented = false;
+  main.handlers.get("before-quit")({
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
+  assert.equal(prevented, true);
+  await flush();
+
+  clock.advance(4_000);
+  await flush();
+  assert.deepEqual(child.signals, ["SIGTERM"], "user quit does not inherit the update's 30s");
+  assert.equal(main.quitCalls(), 0);
+
+  clock.advance(1_000);
+  await flush();
+  assert.ok(child.signals.includes("SIGKILL"), "user quit force-kills at its own 5s deadline");
+  clock.advance(1_000);
+  await flush();
+  await flush();
+  await update;
+  assert.equal(main.ctx.cleanupDone, true);
+  assert.equal(main.quitCalls(), 1);
+});
+
+test("a no-argument stopSpace join leaves an in-flight update deadline at thirty seconds", async (t) => {
+  const clock = fakeClock();
+  const taskkills = [];
+  const main = createLifecycleShell(t, {
+    platform: "win32",
+    timers: clock,
+    lib: {
+      Date: { now: () => clock.now() },
+      spawnSync: (command, args) => {
+        taskkills.push([command, ...args]);
+        return { status: 0, stdout: "", stderr: "" };
+      },
+    },
+  });
+  const child = fakeDrainChild(clock, 60_000);
+  main.ctx.server = child;
+
+  const update = main.ctx.stopSpace(main.ctx.SPACE_UPDATE_STOP_TIMEOUT_MS);
+  await flush();
+  clock.advance(1_000);
+  const joined = main.ctx.stopSpace();
+  assert.equal(joined, update, "the joining caller shares the in-flight task");
+  await flush();
+  clock.advance(4_000);
+  await flush();
+  assert.deepEqual(taskkills, [], "the no-argument join does not shorten to 5s");
+  clock.advance(1_000);
+  await flush();
+  assert.deepEqual(taskkills, [], "t=6s still waits for the 30s update deadline");
+  clock.advance(24_000);
+  await flush();
+  assert.deepEqual(taskkills, [["taskkill", "/PID", "4242", "/T", "/F"]]);
+  clock.advance(1_000);
+  await flush();
+  await Promise.all([update, joined]);
+  assert.equal(main.ctx.server, undefined);
+});
+
+test("a Windows update drains through stdin and force-kills only at its deadline", async (t) => {
+  const clock = fakeClock();
+  const taskkills = [];
+  const main = createLifecycleShell(t, {
+    platform: "win32",
+    timers: clock,
+    lib: {
+      Date: { now: () => clock.now() },
+      spawnSync: (command, args) => {
+        taskkills.push([command, ...args]);
+        return { status: 0, stdout: "", stderr: "" };
+      },
+    },
+  });
+  const child = fakeDrainChild(clock, 20_000);
+  main.ctx.server = child;
+
+  const stopping = main.ctx.stopSpace(main.ctx.SPACE_UPDATE_STOP_TIMEOUT_MS);
+  await flush();
+  assert.equal(child.stdin.ended, true, "Windows closes the Space's stdin first");
+  assert.deepEqual(taskkills, []);
+  clock.advance(5_000);
+  await flush();
+  assert.deepEqual(taskkills, [], "the update does not force-kill at the 5s quit timeout");
+  clock.advance(15_000);
+  await flush();
+  await stopping;
+  assert.deepEqual(taskkills, [], "the Space drained and exited before the 30s deadline");
+  assert.equal(main.ctx.server, undefined);
+});
+
+test("a Windows stop force-kills only after its requested deadline", async (t) => {
+  for (const [name, timeoutMs, killAt] of [
+    ["update", 30_000, 30_000],
+    ["quit", undefined, 5_000],
+  ]) {
+    const clock = fakeClock();
+    const taskkills = [];
+    const main = createLifecycleShell(t, {
+      platform: "win32",
+      timers: clock,
+      lib: {
+        Date: { now: () => clock.now() },
+        spawnSync: (command, args) => {
+          taskkills.push([command, ...args]);
+          return { status: 0, stdout: "", stderr: "" };
+        },
+      },
+    });
+    const child = fakeDrainChild(clock, 60_000);
+    main.ctx.server = child;
+    const stopping = main.ctx.stopSpace(timeoutMs);
+    await flush();
+    clock.advance(killAt - 1);
+    await flush();
+    assert.deepEqual(taskkills, [], `${name} must not force-kill before its deadline`);
+    clock.advance(1);
+    await flush();
+    assert.deepEqual(
+      taskkills,
+      [["taskkill", "/PID", "4242", "/T", "/F"]],
+      `${name} force-kills the tree at its deadline`,
+    );
+    clock.advance(1_000);
+    await flush();
+    await stopping;
+  }
+});
+
 test("an immediate quit after an install timeout waits for the real late cleanup", async (t) => {
   const clock = fakeClock();
   const main = createLifecycleShell(t, { timers: clock });
   const local = localSpaceStarter(main, clock);
-  const child = await local.start(20_000);
+  const child = await local.start(45_000);
   const updater = readyUpdater(main, clock, main.home);
   t.after(() => updater.dispose());
   await updater.check({ manual: true });
@@ -1342,6 +1610,7 @@ test("startup consumes one pending marker and shares it with the hidden-restore 
         createDesktopUpdater: (options) => {
           updaterOptions = options;
           return {
+            consumeLibraryQuit: () => null,
             getState: () => ({ autoInstall: false }),
             subscribe() {},
             start() {},
@@ -1376,6 +1645,63 @@ test("startup consumes one pending marker and shares it with the hidden-restore 
     pending,
     "the updater receives the same parsed marker the hidden-restore check used",
   );
+});
+
+test("the production updater quiesces with the update timeout while quit keeps five seconds", async (t) => {
+  let ready;
+  let updaterOptions;
+  const main = createLifecycleShell(t, {
+    onReady: (callback) => {
+      ready = callback;
+    },
+    lib: {
+      updater: {
+        createDesktopUpdater: (options) => {
+          updaterOptions = options;
+          return {
+            consumeLibraryQuit: () => null,
+            getState: () => ({ autoInstall: false }),
+            subscribe() {},
+            start() {},
+            stop() {},
+          };
+        },
+      },
+    },
+  });
+  main.ctx.installUiProtocol = () => {};
+  main.ctx.installTray = () => {};
+  main.ctx.createWindow = () => {};
+  main.ctx.registerIpc = () => {};
+  main.ctx.installMenu = () => {};
+  main.ctx.openSavedSpace = async () => {};
+  main.ctx.startSavedComputerControllers = () => {};
+  main.ctx.markDesktopLinkReady = () => {};
+  main.ctx.handleDeepLinkArgv = () => {};
+  main.ctx.syncCompanion = () => {};
+  main.ctx.spaceMonitor = null;
+  await ready();
+
+  const cleanupTimeouts = [];
+  main.ctx.cleanup = async (timeoutMs) => {
+    cleanupTimeouts.push(timeoutMs);
+    main.ctx.cleanupDone = true;
+  };
+  await updaterOptions.quiesce();
+  assert.deepEqual(cleanupTimeouts, [30_000]);
+
+  cleanupTimeouts.length = 0;
+  main.ctx.cleanupDone = false;
+  let prevented = false;
+  main.handlers.get("before-quit")({
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
+  assert.equal(prevented, true);
+  await flush();
+  await flush();
+  assert.deepEqual(cleanupTimeouts, [5_000]);
 });
 
 test("toggling automatic updates restarts live computer daemons to refresh their greeting", async (t) => {

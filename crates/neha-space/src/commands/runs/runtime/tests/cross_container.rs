@@ -6,7 +6,9 @@ use neha::record::GroupRole;
 use neha_loop::SpaceCall;
 use neha_loop::run::Runtime as _;
 use neha_loop::tools::TaskCall;
-use neha_record::state::{BotView, ChatView, NO_SUCH_READABLE_CONTAINER};
+use neha_record::state::{
+    BotView, CROSS_CONTAINER_GROUP_GUIDANCE, ChatView, NO_SUCH_READABLE_CONTAINER,
+};
 
 fn insert_primary(space: &TestSpace, owner: Id, computer: Id) -> (Id, Id, Id) {
     let primary = Id::new();
@@ -121,6 +123,9 @@ async fn task_list_reads_a_cross_container_group_with_a_read_role_and_fails_clos
                 group: Some(group),
                 activity: None,
                 mine_only: false,
+                states: Vec::new(),
+                completed_since_hours: None,
+                limit: 20,
             }),
         )
         .await
@@ -131,9 +136,9 @@ async fn task_list_reads_a_cross_container_group_with_a_read_role_and_fails_clos
         "{result:?}"
     );
     let tasks: Value = serde_json::from_str(&result.output.text).unwrap();
-    assert_eq!(tasks.as_array().unwrap().len(), 1);
-    assert_eq!(tasks[0]["task"], json!(task));
-    assert_eq!(tasks[0]["title"], json!("Cross-container Task"));
+    assert_eq!(tasks["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(tasks["tasks"][0]["task"], json!(task));
+    assert_eq!(tasks["tasks"][0]["title"], json!("Cross-container Task"));
 
     // A missing target Group is an opaque refusal.
     let missing = rt
@@ -144,6 +149,9 @@ async fn task_list_reads_a_cross_container_group_with_a_read_role_and_fails_clos
                 group: Some(Id::new()),
                 activity: None,
                 mine_only: false,
+                states: Vec::new(),
+                completed_since_hours: None,
+                limit: 20,
             }),
         )
         .await
@@ -175,6 +183,9 @@ async fn task_list_reads_a_cross_container_group_with_a_read_role_and_fails_clos
                 group: Some(group),
                 activity: None,
                 mine_only: false,
+                states: Vec::new(),
+                completed_since_hours: None,
+                limit: 20,
             }),
         )
         .await
@@ -212,6 +223,9 @@ async fn task_list_lets_a_primary_bot_read_a_group_it_has_not_joined() {
                 group: Some(group),
                 activity: None,
                 mine_only: false,
+                states: Vec::new(),
+                completed_since_hours: None,
+                limit: 20,
             }),
         )
         .await
@@ -222,5 +236,185 @@ async fn task_list_lets_a_primary_bot_read_a_group_it_has_not_joined() {
         "{result:?}"
     );
     let tasks: Value = serde_json::from_str(&result.output.text).unwrap();
-    assert_eq!(tasks[0]["title"], json!("Primary visible Task"));
+    assert_eq!(tasks["tasks"][0]["title"], json!("Primary visible Task"));
+}
+
+#[tokio::test]
+async fn task_list_omitting_group_in_one_to_one_chat_reads_only_jointly_readable_containers() {
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let (_primary, _primary_chat, _primary_run) = insert_primary(&space, owner, computer);
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.runs.get_mut(&run).unwrap().origin_attended = true;
+    }
+    let group = Id::new();
+    let task = Id::new();
+    seed_group(&space, owner, bot, group, task, "Visible Task").await;
+
+    let hidden_group = Id::new();
+    let hidden_root = Id::new();
+    let hidden_task = Id::new();
+    space
+        .record(
+            Id::new(),
+            "task-list-hidden-group",
+            vec![
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group": hidden_group, "owner": owner, "name": "Hidden"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": hidden_root, "chat": hidden_group, "text": "Hidden"}),
+                ),
+                EventDraft::new(
+                    EventKind::TaskCreated,
+                    Author::User(owner),
+                    json!({
+                        "task": hidden_task,
+                        "group": hidden_group,
+                        "root_message": hidden_root,
+                        "owner": owner,
+                        "title": "Hidden Task",
+                        "state": "ready",
+                    }),
+                )
+                .at_version(2),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let archived_group = Id::new();
+    let archived_task = Id::new();
+    seed_group(
+        &space,
+        owner,
+        bot,
+        archived_group,
+        archived_task,
+        "Archived Task",
+    )
+    .await;
+    space
+        .record(
+            Id::new(),
+            "task-list-archived-group",
+            vec![EventDraft::new(
+                EventKind::GroupArchived,
+                Author::User(owner),
+                json!({"group": archived_group, "archived": true}),
+            )],
+            json!({}),
+        )
+        .await;
+
+    let groups = GroupLocks::default();
+    let (inner, _outgoing, _link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    let result = rt
+        .serve_on(
+            None,
+            Id::new(),
+            SpaceCall::Task(TaskCall::List {
+                group: None,
+                activity: None,
+                mine_only: false,
+                states: Vec::new(),
+                completed_since_hours: None,
+                limit: 20,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        result.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{result:?}"
+    );
+    let value: Value = serde_json::from_str(&result.output.text).unwrap();
+    assert_eq!(value["total_count"], json!(1), "{value}");
+    assert_eq!(value["truncated"], json!(false));
+    assert_eq!(value["counts_by_state"]["backlog"], json!(1));
+    let rows = value["tasks"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["task"], json!(task));
+    assert_eq!(rows[0]["group_name"], json!("Tasks"));
+}
+
+#[tokio::test]
+async fn task_list_omitting_group_without_cross_container_read_keeps_guidance() {
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let groups = GroupLocks::default();
+    let (inner, _outgoing, _link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    let result = rt
+        .serve_on(
+            None,
+            Id::new(),
+            SpaceCall::Task(TaskCall::List {
+                group: None,
+                activity: None,
+                mine_only: false,
+                states: Vec::new(),
+                completed_since_hours: None,
+                limit: 20,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.status, neha_computer::ActionStatus::Failed);
+    assert_eq!(
+        result.error.as_deref(),
+        Some(CROSS_CONTAINER_GROUP_GUIDANCE)
+    );
+}
+
+#[tokio::test]
+async fn task_list_omitting_group_in_a_group_reads_only_the_current_container() {
+    let (space, owner, computer, bot, _chat, run) = protocol_space().await;
+    let group = Id::new();
+    let task = Id::new();
+    seed_group(&space, owner, bot, group, task, "Current Group Task").await;
+    let other = Id::new();
+    let other_task = Id::new();
+    seed_group(&space, owner, bot, other, other_task, "Other Group Task").await;
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.runs.get_mut(&run).unwrap().chat = group;
+    }
+    let groups = GroupLocks::default();
+    let (inner, _outgoing, _link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(&space, (owner, computer, bot, group, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    let result = rt
+        .serve_on(
+            None,
+            Id::new(),
+            SpaceCall::Task(TaskCall::List {
+                group: None,
+                activity: None,
+                mine_only: false,
+                states: Vec::new(),
+                completed_since_hours: None,
+                limit: 20,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        result.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{result:?}"
+    );
+    let value: Value = serde_json::from_str(&result.output.text).unwrap();
+    assert_eq!(value["total_count"], json!(1), "{value}");
+    assert_eq!(value["tasks"][0]["task"], json!(task));
 }

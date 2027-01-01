@@ -20,6 +20,7 @@ import { useEntityRefResolver } from "@/shared/ui/Markdown";
 import {
   deriveTaskStatusPresentation,
   detailCompletedVisibleCount,
+  isTerminalTaskState,
   parseTaskDetailCardInput,
   TASK_DETAIL_ALL_VISIBLE,
   TASK_DETAIL_FOLD_VISIBLE,
@@ -232,7 +233,7 @@ export default function TaskDetailCard(props: TaskDetailCardProps) {
               );
             const nextSteps = () => {
               const current = effectiveState();
-              if (current === "completed" || current === "failed" || current === "canceled") {
+              if (isTerminalTaskState(current)) {
                 return [];
               }
               return current === "blocked"
