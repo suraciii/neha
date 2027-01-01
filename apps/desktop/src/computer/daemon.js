@@ -160,7 +160,7 @@ function createComputerDaemon({ ctx, electron, lib, controllers, noteCredentialR
     const hiddenAutoInstall = () => {
       if (request.auto_install !== true) return false;
       try {
-        if (ctx.mainWindow?.isDestroyed?.() === true) return true;
+        if (ctx.mainWindow === null || ctx.mainWindow?.isDestroyed?.() === true) return true;
         return ctx.mainWindow?.isVisible?.() === false;
       } catch {
         return false;

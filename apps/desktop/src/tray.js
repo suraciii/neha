@@ -37,7 +37,6 @@ function updaterNightlyRun(state) {
  *   downloadUpdate?: () => void,
  *   installUpdate?: () => void,
  *   onQuitOnClose?: (checked: boolean | undefined) => void,
- *   autoInstall?: boolean,
  *   onToggleAutoInstall?: (checked: boolean) => void,
  *   companionEnabled?: boolean,
  *   companionOrbVisible?: boolean,
@@ -75,7 +74,6 @@ function createTray({
   downloadUpdate,
   installUpdate,
   onQuitOnClose,
-  autoInstall = false,
   onToggleAutoInstall,
   companionEnabled,
   companionOrbVisible,
@@ -97,7 +95,6 @@ function createTray({
   let currentLocale = normalizeLocale(locale);
   let currentStatus = status;
   let currentQuitOnClose = quitOnClose === true;
-  let currentAutoInstall = autoInstall === true;
   let currentRemoteAccess = remoteAccess;
   let currentUpdaterState = updaterState;
   let currentCompanionEnabled =
@@ -112,13 +109,12 @@ function createTray({
     tray.on("click", () => show?.());
   }
 
-  /** @param {{ locale?: unknown, status?: string, quitOnClose?: boolean, remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null }, updaterState?: { status?: string, availableVersion?: string | null, progress?: number, track?: string, nightlyRun?: number | null, dismissedVersion?: string | null, supported?: boolean, autoInstall?: boolean } | null, autoInstall?: boolean, companionEnabled?: boolean, companionOrbVisible?: boolean, voiceCall?: { active?: boolean, botName?: string | null } | null }} [next] */
+  /** @param {{ locale?: unknown, status?: string, quitOnClose?: boolean, remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null }, updaterState?: { status?: string, availableVersion?: string | null, progress?: number, track?: string, nightlyRun?: number | null, dismissedVersion?: string | null, supported?: boolean, autoInstall?: boolean } | null, companionEnabled?: boolean, companionOrbVisible?: boolean, voiceCall?: { active?: boolean, botName?: string | null } | null }} [next] */
   function update(next = {}) {
     if (destroyed) return;
     if (next.locale !== undefined) currentLocale = normalizeLocale(next.locale);
     if (next.status !== undefined) currentStatus = next.status;
     if (next.quitOnClose !== undefined) currentQuitOnClose = next.quitOnClose === true;
-    if (next.autoInstall !== undefined) currentAutoInstall = next.autoInstall === true;
     if (next.remoteAccess !== undefined) currentRemoteAccess = next.remoteAccess;
     if (next.updaterState !== undefined) currentUpdaterState = next.updaterState;
     if (next.companionEnabled !== undefined) {
@@ -214,7 +210,7 @@ function createTray({
             {
               label: copy.autoInstallUpdates,
               type: "checkbox",
-              checked: currentAutoInstall === true,
+              checked: uState?.autoInstall === true,
               click: (/** @type {{ checked?: boolean }} */ item) =>
                 onToggleAutoInstall?.(item.checked === true),
             },
@@ -765,7 +761,6 @@ function createTrayShell({ ctx, electron, lib }) {
       quitOnClose: ctx.model.quitOnClose === true,
       remoteAccess: ctx.remoteAccessStatus(),
       updaterState,
-      autoInstall: updaterState?.autoInstall === true,
       companionEnabled:
         ctx.companionSettingsView?.()?.supported === true &&
         ctx.companionSettingsView?.()?.enabled === true,
@@ -785,7 +780,8 @@ function createTrayShell({ ctx, electron, lib }) {
 
   /** @param {boolean | undefined} checked */
   function setAutoInstall(checked) {
-    ctx.desktopUpdater?.setAutoInstall(checked === true);
+    const result = ctx.desktopUpdater?.setAutoInstall(checked === true);
+    if (result?.ok !== true) ctx.installMenu();
   }
 
   /**
@@ -841,7 +837,6 @@ function createTrayShell({ ctx, electron, lib }) {
       openLocalSpaceInBrowser: () => void ctx.openLocalSpaceInBrowserFromMenu(),
       turnOffRemoteAccess: () => void ctx.turnOffRemoteAccess(),
       updaterState: ctx.desktopUpdater?.getState() ?? null,
-      autoInstall: ctx.desktopUpdater?.getState()?.autoInstall === true,
       checkForUpdate: () => void ctx.checkForUpdateFromMenu(),
       downloadUpdate: () => void ctx.downloadUpdateFromMenu(),
       installUpdate: () => void ctx.installUpdateFromMenu(),

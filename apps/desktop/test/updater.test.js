@@ -3249,6 +3249,7 @@ test("setAutoInstall persists its choice and refuses to change mid-install or mi
   assert.equal(installing.updater.getState().status, STATUS.INSTALLING);
   const refused = installing.updater.setAutoInstall(false);
   assert.equal(refused.ok, false);
+  assert.equal(refused.reason, "auto-install-busy");
   assert.equal(installing.updater.getState().autoInstall, true);
   void pendingInstall;
 });
@@ -3281,6 +3282,7 @@ test("a Space-triggered update blocks changing the automatic-update setting", as
   assert.equal(sleepStarted, true);
   const refused = updater.setAutoInstall(true);
   assert.equal(refused.ok, false);
+  assert.equal(refused.reason, "update-in-progress");
   assert.equal(updater.getState().autoInstall, false);
   releaseSleep();
   await running;
@@ -3417,6 +3419,193 @@ test("a newer ready version clears the failed-version breaker", async (t) => {
   assert.equal(setup.updater.getState().autoInstallBlockedReason, null);
   const saved = JSON.parse(fs.readFileSync(setup.file, "utf8"));
   assert.equal(saved.autoInstallFailedVersion, null);
+});
+
+test("a second cold start keeps the failed breaker when the same version becomes ready", async (t) => {
+  const setup = autoInstallSetup(t, { autoInstallFailedVersion: "0.2.1" });
+  assert.equal(setup.updater.getState().autoInstallFailedVersion, "0.2.1");
+  assert.equal(setup.updater.getState().autoInstallBlockedReason, "failed");
+
+  await setup.ready();
+  assert.equal(setup.updater.getState().availableVersion, "0.2.1");
+  assert.equal(setup.updater.getState().autoInstallFailedVersion, "0.2.1");
+  assert.equal(setup.updater.getState().autoInstallBlockedReason, "failed");
+
+  assert.equal(setup.updater.setAutoInstall(false).ok, true);
+  assert.equal(setup.updater.getState().autoInstallBlockedReason, null);
+  assert.equal(setup.updater.setAutoInstall(true).ok, true);
+  assert.equal(setup.updater.getState().autoInstallBlockedReason, "failed");
+});
+
+test("a malformed automatic-update pending marker never clears the persisted failed breaker", (t) => {
+  for (const initialPending of [
+    { source: "auto", fromVersion: "0.2.0" },
+    { source: "auto", toVersion: "0.2.1" },
+    { source: "auto", fromVersion: "0.2.0", toVersion: null },
+    { source: "auto", fromVersion: "", toVersion: "0.2.1" },
+    { source: "auto", fromVersion: "0.2.0", toVersion: "" },
+  ]) {
+    const h = harness(t);
+    fs.writeFileSync(
+      path.join(h.userData, "desktop-update.json"),
+      JSON.stringify({ version: 1, autoInstall: true, autoInstallFailedVersion: "0.2.1" }),
+    );
+    const { updater } = h.make("0.2.1", {
+      deps: {
+        currentVersion: "0.2.0",
+        notifyAutoInstall: () => {},
+        initialPending,
+      },
+    });
+    assert.equal(
+      updater.getState().autoInstallFailedVersion,
+      "0.2.1",
+      JSON.stringify(initialPending),
+    );
+    assert.equal(
+      updater.getState().autoInstallBlockedReason,
+      "failed",
+      JSON.stringify(initialPending),
+    );
+  }
+});
+
+test("a restored writable install directory clears the permission block even while busy", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "neha-update-permission-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  const installDir = path.join(root, "install");
+  let local = {};
+  const setup = autoInstallSetup(t, {
+    execPath: path.join(installDir, "Neha.exe"),
+    localState: () => local,
+  });
+  await setup.ready();
+  setup.setNow(AUTO_INSTALL_STARTUP_GRACE_MS);
+  await setup.evaluate();
+  assert.equal(setup.updater.getState().autoInstallBlockedReason, "permission");
+  assert.deepEqual(setup.notifications, [{ kind: "permission", version: "0.2.1" }]);
+
+  fs.mkdirSync(installDir, { recursive: true });
+  local = { activeActions: true };
+  await setup.evaluate();
+  assert.equal(setup.updater.getState().autoInstallBlockedReason, null);
+  assert.deepEqual(setup.quitCalls(), []);
+  assert.equal(fs.existsSync(path.join(setup.h.userData, PENDING_UPDATE_FILE)), false);
+});
+
+test("a user quit during automatic install cleanup never trips the failure breaker", async (t) => {
+  const setup = autoInstallSetup(t, {
+    deps: {
+      cleanup: async () => {
+        setup.h.startUserQuit();
+      },
+    },
+  });
+  await setup.ready();
+  setup.setNow(AUTO_INSTALL_STARTUP_GRACE_MS);
+  await setup.evaluate();
+  assert.deepEqual(setup.quitCalls(), []);
+  assert.equal(setup.updater.getState().autoInstallFailedVersion, null);
+  assert.equal(setup.updater.getState().autoInstallBlockedReason, null);
+  assert.deepEqual(setup.notifications, []);
+  assert.equal(fs.existsSync(path.join(setup.h.userData, PENDING_UPDATE_FILE)), false);
+  const saved = JSON.parse(fs.readFileSync(setup.file, "utf8"));
+  assert.equal(saved.autoInstallFailedVersion, null);
+
+  const quitting = autoInstallSetup(t);
+  await quitting.ready();
+  quitting.setNow(AUTO_INSTALL_STARTUP_GRACE_MS);
+  quitting.h.startUserQuit();
+  await quitting.evaluate();
+  assert.deepEqual(quitting.quitCalls(), []);
+  assert.equal(quitting.updater.getState().autoInstallFailedVersion, null);
+  assert.equal(quitting.updater.getState().autoInstallBlockedReason, null);
+  assert.deepEqual(quitting.notifications, []);
+});
+
+test("a throwing local state stops auto install without an unhandled rejection", async (t) => {
+  const setup = autoInstallSetup(t, {
+    localState: () => {
+      throw new Error("local state unavailable");
+    },
+  });
+  await setup.ready();
+  setup.setNow(AUTO_INSTALL_STARTUP_GRACE_MS);
+  await setup.evaluate();
+  assert.deepEqual(setup.quitCalls(), []);
+  assert.equal(setup.updater.getState().autoInstallFailedVersion, null);
+  assert.equal(setup.updater.getState().autoInstallBlockedReason, null);
+  assert.equal(fs.existsSync(path.join(setup.h.userData, PENDING_UPDATE_FILE)), false);
+  assert.ok(setup.h.logs.some((line) => line.includes("could not read the local computer state")));
+});
+
+test("a rejected automatic install cleans the pending marker and records one failure", async (t) => {
+  const setup = autoInstallSetup(t, {
+    deps: {
+      cleanup: async () => {
+        throw new Error("stop failed");
+      },
+      setQuitState: () => {
+        throw new Error("quit state unavailable");
+      },
+    },
+  });
+  await setup.ready();
+  setup.setNow(AUTO_INSTALL_STARTUP_GRACE_MS);
+  await setup.evaluate();
+  assert.equal(fs.existsSync(path.join(setup.h.userData, PENDING_UPDATE_FILE)), false);
+  assert.equal(setup.updater.getState().autoInstallFailedVersion, "0.2.1");
+  assert.equal(setup.updater.getState().autoInstallBlockedReason, "failed");
+  assert.deepEqual(setup.notifications, [{ kind: "failed", version: "0.2.1" }]);
+  await setup.evaluate();
+  assert.deepEqual(setup.notifications, [{ kind: "failed", version: "0.2.1" }]);
+});
+
+test("a failed pending marker write aborts the automatic install without tripping the breaker", async (t) => {
+  const setup = autoInstallSetup(t);
+  fs.mkdirSync(path.join(setup.h.userData, PENDING_UPDATE_FILE));
+  await setup.ready();
+  setup.setNow(AUTO_INSTALL_STARTUP_GRACE_MS);
+  await setup.evaluate();
+  assert.deepEqual(setup.quitCalls(), []);
+  assert.equal(setup.updater.getState().autoInstallFailedVersion, null);
+  assert.equal(setup.updater.getState().autoInstallBlockedReason, null);
+  assert.deepEqual(setup.notifications, []);
+  assert.ok(
+    setup.h.logs.some((line) => line.includes("could not write the pending update marker")),
+  );
+});
+
+test("a permission notice never suppresses the later failure notice for the same version", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "neha-update-notify-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  const installDir = path.join(root, "install");
+  const setup = autoInstallSetup(t, {
+    execPath: path.join(installDir, "Neha.exe"),
+    deps: {
+      cleanup: async () => {
+        throw new Error("stop failed");
+      },
+    },
+  });
+  await setup.ready();
+  setup.setNow(AUTO_INSTALL_STARTUP_GRACE_MS);
+  await setup.evaluate();
+  await setup.evaluate();
+  assert.equal(setup.updater.getState().autoInstallBlockedReason, "permission");
+  assert.equal(
+    setup.h.logs.filter((line) => line.includes("install directory is not writable")).length,
+    1,
+  );
+  assert.deepEqual(setup.notifications, [{ kind: "permission", version: "0.2.1" }]);
+
+  fs.mkdirSync(installDir, { recursive: true });
+  await setup.evaluate();
+  assert.equal(setup.updater.getState().autoInstallBlockedReason, "failed");
+  assert.deepEqual(setup.notifications, [
+    { kind: "permission", version: "0.2.1" },
+    { kind: "failed", version: "0.2.1" },
+  ]);
 });
 
 test("the automatic installer polls every 60 seconds once ready", async (t) => {

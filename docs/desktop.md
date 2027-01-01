@@ -85,7 +85,7 @@ Packaged Release builds check the official release feed, published on [GitHub Re
 - When you trigger an update from a Space—using **Update** on the Computer's page or approving a Bot's update request—a newer version of Neha Desktop installs it and restarts safely on its own, then reconnects to the Space automatically. If Neha was hidden in the menu bar or tray before the restart, it returns hidden there instead of bringing the window forward.
 - Closing or quitting Neha never installs an update automatically, even when automatic updates are on. Background checks alone never install an update unless you turned on **Install updates automatically** on this computer. If your Local Space is already paused for recovery, installing an update keeps the existing backup instead of replacing it.
 - Older Desktop versions only pre-download an update and wait for you to choose **Restart to Update** from the menu bar or tray; after that one-time upgrade, Space-triggered updates finish automatically.
-- If Neha's install folder requires administrator permission, or the app runs from a read-only volume on macOS, the update stays ready and asks you to choose **Restart to Update** from the menu bar or tray on this computer.
+- If the app runs from a read-only volume on macOS, the update stays ready and asks you to choose **Restart to Update** from the menu bar or tray on this computer.
 - Nightly builds update only to newer Nightly builds and never switch back to Release automatically. Unsigned macOS Nightly builds do not update automatically. To move from Nightly back to Release, see [Release channels](install.md#release-channels).
 
 ## If your Local Space will not open after an update

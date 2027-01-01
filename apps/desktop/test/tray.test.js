@@ -913,7 +913,7 @@ test("the tray shows the automatic-update checkbox only on supported builds and 
   item.click({ checked: true });
   assert.deepEqual(toggles, [true]);
 
-  tray.update({ autoInstall: true });
+  tray.update({ updaterState: { status: "idle", supported: true, autoInstall: true } });
   assert.equal(
     native.menu.find((entry) => entry.label === "Install updates automatically").checked,
     true,
@@ -960,8 +960,10 @@ test("the application menu places the automatic-update checkbox beside the updat
   );
 });
 
-test("the tray shell writes automatic-update toggles back to the updater", () => {
+test("the tray shell writes automatic-update toggles back to the updater and resyncs on refusal", () => {
   const calls = [];
+  const menus = [];
+  let refuse = false;
   const ctx = {
     REPO_ROOT: "/tmp",
     appIdentity: { productName: "Neha", iconDir: "build" },
@@ -971,10 +973,14 @@ test("the tray shell writes automatic-update toggles back to the updater", () =>
     aggregateComputerStatus: () => "Online",
     remoteAccessStatus: () => ({ enabled: false, port: 7337, hasLocalSpace: true }),
     companionSettingsView: () => ({ supported: false, enabled: false, orbVisible: false }),
+    installMenu: () => menus.push("install"),
     desktopUpdater: {
       getState: () => ({ status: "idle", supported: true, autoInstall: false }),
       setAutoInstall: (checked) => {
         calls.push(checked);
+        if (refuse) {
+          return { ok: false, reason: "auto-install-busy", message: "busy", autoInstall: false };
+        }
         return { ok: true, autoInstall: checked };
       },
     },
@@ -988,4 +994,9 @@ test("the tray shell writes automatic-update toggles back to the updater", () =>
   shell.setAutoInstall(true);
   shell.setAutoInstall(false);
   assert.deepEqual(calls, [true, false]);
+  assert.deepEqual(menus, []);
+  refuse = true;
+  shell.setAutoInstall(true);
+  assert.deepEqual(calls, [true, false, true]);
+  assert.deepEqual(menus, ["install"]);
 });

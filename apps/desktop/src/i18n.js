@@ -397,7 +397,7 @@ function buildEnglishMessages(appName) {
     updateStopDetailRemote:
       "The Local Space and Local Computer will stop temporarily. The current remote viewing or control session will disconnect.",
     autoInstallUpdates: "Install updates automatically",
-    autoInstallNotificationTitle: "Neha update ready",
+    autoInstallNotificationTitle: `${appName} update ready`,
     autoInstallNotificationPermission: (/** @type {string} */ version) =>
       `Restart to Update on this computer to finish installing v${version}.`,
     autoInstallNotificationFailed: (/** @type {string} */ version) =>
@@ -583,7 +583,7 @@ function buildChineseMessages(appName) {
     updateStopDetail: "本地 Space 和本地电脑将临时停止。",
     updateStopDetailRemote: "本地 Space 和本地电脑将临时停止。当前的远程观看或控制会话将断开。",
     autoInstallUpdates: "自动安装更新",
-    autoInstallNotificationTitle: "Neha 更新已就绪",
+    autoInstallNotificationTitle: `${appName} 更新已就绪`,
     autoInstallNotificationPermission: (/** @type {string} */ version) =>
       `请在电脑上点击「重启并更新」以完成 v${version} 安装。`,
     autoInstallNotificationFailed: (/** @type {string} */ version) =>
