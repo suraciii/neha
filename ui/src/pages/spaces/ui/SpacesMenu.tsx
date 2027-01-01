@@ -101,11 +101,22 @@ export default function SpacesMenu() {
   let closeButton: HTMLButtonElement | undefined;
   let addInput: HTMLInputElement | undefined;
   let cancelWaitButton: HTMLButtonElement | undefined;
+  let backdropElement: HTMLDivElement | undefined;
 
+  let closing = false;
   function close() {
+    if (closing) return;
+    closing = true;
     addGeneration += 1;
     if (waiting() !== null) void cancelWaiting();
     api?.close();
+  }
+
+  // The transparent backdrop is the only outside target; listen to every
+  // gesture family so touch stacks that do not deliver pointerdown still
+  // dismiss the picker.
+  function dismissBackdrop(event: Event) {
+    if (event.target === backdropElement) close();
   }
 
   async function load() {
@@ -203,9 +214,15 @@ export default function SpacesMenu() {
       close();
     };
     document.addEventListener("keydown", onKeyDown);
+    for (const gesture of ["pointerdown", "touchstart", "mousedown", "click"] as const) {
+      document.addEventListener(gesture, dismissBackdrop);
+    }
     return () => {
       stopTheme();
       document.removeEventListener("keydown", onKeyDown);
+      for (const gesture of ["pointerdown", "touchstart", "mousedown", "click"] as const) {
+        document.removeEventListener(gesture, dismissBackdrop);
+      }
     };
   });
 
@@ -432,8 +449,8 @@ export default function SpacesMenu() {
   return (
     <div
       class="spaces-backdrop"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) close();
+      ref={(element) => {
+        backdropElement = element;
       }}
     >
       <div class="spaces" ref={rootElement} style={panelStyle()}>

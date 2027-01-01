@@ -1,4 +1,4 @@
-import { cleanup, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { stubResizeObserver } from "@/test/browserEnv";
@@ -298,6 +298,42 @@ describe("Popover", () => {
     await waitFor(() => expect(document.querySelector(".popover")).toBeTruthy());
     trigger.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
     expect(anchorClosed).not.toHaveBeenCalled();
+  });
+
+  it.each(["touchStart", "mouseDown", "click"] as const)(
+    "closes on an outside %s even when pointerdown is not delivered",
+    async (eventName) => {
+      const closed = vi.fn();
+      const anchor = document.createElement("button");
+      const outside = document.createElement("button");
+      document.body.append(anchor, outside);
+      render(() => (
+        <Popover anchor={anchor} open={true} onClose={closed} role="dialog">
+          <div>Menu</div>
+        </Popover>
+      ));
+      await screen.findByRole("dialog");
+      fireEvent[eventName](outside);
+      expect(closed).toHaveBeenCalledWith("outside");
+    },
+  );
+
+  it("closes an outside gesture once across pointer, touch, mouse, and click events", async () => {
+    const closed = vi.fn();
+    const anchor = document.createElement("button");
+    const outside = document.createElement("button");
+    document.body.append(anchor, outside);
+    render(() => (
+      <Popover anchor={anchor} open={true} onClose={closed} role="dialog">
+        <div>Menu</div>
+      </Popover>
+    ));
+    await screen.findByRole("dialog");
+    fireEvent.pointerDown(outside);
+    fireEvent.touchStart(outside);
+    fireEvent.mouseDown(outside);
+    fireEvent.click(outside);
+    expect(closed).toHaveBeenCalledTimes(1);
   });
 
   it("clamps inside window.visualViewport when a mobile keyboard shrinks the visible height", async () => {

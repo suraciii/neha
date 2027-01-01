@@ -249,7 +249,13 @@ export default function Popover(props: PopoverProps) {
         observer.observe(currentPanel);
         if (children.length === 1 && children[0]) observer.observe(children[0]);
       }
-      const dismiss = (event: PointerEvent) => {
+      // A press outside dismisses the panel. Pointer events cover mouse, pen,
+      // and modern touch, while touchstart/mousedown/click keep older WebViews
+      // and touch stacks that drop or delay pointerdown working. The first
+      // event of one gesture closes the surface; the rest see `closed`.
+      let closed = false;
+      const dismiss = (event: Event) => {
+        if (closed) return;
         const target = event.target as Node | null;
         if (target && currentPanel.contains(target)) return;
         // Let the sheet scrim own its pointerdown + click sequence so the
@@ -270,6 +276,7 @@ export default function Popover(props: PopoverProps) {
           anchor?.contains(target)
         )
           return;
+        closed = true;
         props.onClose("outside");
       };
       const dismissFromIframe = () => {
@@ -290,6 +297,9 @@ export default function Popover(props: PopoverProps) {
       };
       const vv = window.visualViewport;
       document.addEventListener("pointerdown", dismiss, true);
+      document.addEventListener("touchstart", dismiss, true);
+      document.addEventListener("mousedown", dismiss, true);
+      document.addEventListener("click", dismiss, true);
       window.addEventListener("blur", dismissFromIframe);
       window.addEventListener("resize", place);
       window.addEventListener("scroll", onScroll, { capture: true, passive: true });
@@ -302,6 +312,9 @@ export default function Popover(props: PopoverProps) {
       return () => {
         observer?.disconnect();
         document.removeEventListener("pointerdown", dismiss, true);
+        document.removeEventListener("touchstart", dismiss, true);
+        document.removeEventListener("mousedown", dismiss, true);
+        document.removeEventListener("click", dismiss, true);
         window.removeEventListener("blur", dismissFromIframe);
         window.removeEventListener("resize", place);
         window.removeEventListener("scroll", onScroll, { capture: true });

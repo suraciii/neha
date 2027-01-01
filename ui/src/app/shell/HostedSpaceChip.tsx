@@ -87,6 +87,30 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
     setError(null);
   }
 
+  // The menu is anchored to the chip, so a scroll elsewhere or a history step
+  // must not leave it floating over another view. Scrolling the menu's own
+  // list keeps it open.
+  createEffect(
+    () => open(),
+    (shown) => {
+      if (!shown) return;
+      const onScroll = (event: Event) => {
+        const target = event.target;
+        if (target instanceof Node && menuPanel?.contains(target)) return;
+        closeMenu();
+      };
+      const onRoute = () => closeMenu();
+      window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+      window.addEventListener("popstate", onRoute);
+      window.addEventListener("hashchange", onRoute);
+      return () => {
+        window.removeEventListener("scroll", onScroll, { capture: true });
+        window.removeEventListener("popstate", onRoute);
+        window.removeEventListener("hashchange", onRoute);
+      };
+    },
+  );
+
   // The invitation field takes the keyboard when the inline form folds out.
   createEffect(
     () => joining(),

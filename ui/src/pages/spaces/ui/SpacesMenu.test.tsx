@@ -241,21 +241,25 @@ describe("the Spaces picker", () => {
     expect(api.close).toHaveBeenCalledTimes(1);
   });
 
-  it("closes when pressing the transparent backdrop outside the panel, not inside it", async () => {
-    const api = picker();
-    const view = render(() => <SpacesMenu />);
-    await waitFor(() => expect(rows(view)).toHaveLength(3));
+  it.each(["pointerDown", "touchStart", "mouseDown", "click"] as const)(
+    "closes when %s lands on the transparent backdrop outside the panel, not inside it",
+    async (eventName) => {
+      const api = picker();
+      const view = render(() => <SpacesMenu />);
+      await waitFor(() => expect(rows(view)).toHaveLength(3));
 
-    const panel = view.container.querySelector<HTMLElement>(".spaces");
-    const backdrop = view.container.querySelector<HTMLElement>(".spaces-backdrop");
-    if (!panel || !backdrop) throw new Error("missing spaces backdrop or panel");
+      const panel = view.container.querySelector<HTMLElement>(".spaces");
+      const backdrop = view.container.querySelector<HTMLElement>(".spaces-backdrop");
+      if (!panel || !backdrop) throw new Error("missing spaces backdrop or panel");
 
-    flush(() => fireEvent.pointerDown(panel));
-    expect(api.close).not.toHaveBeenCalled();
+      flush(() => fireEvent[eventName](panel));
+      expect(api.close).not.toHaveBeenCalled();
 
-    flush(() => fireEvent.pointerDown(backdrop));
-    expect(api.close).toHaveBeenCalledTimes(1);
-  });
+      flush(() => fireEvent[eventName](backdrop));
+      flush(() => fireEvent.click(backdrop));
+      expect(api.close).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("tracks panel position updates pushed from the desktop shell", async () => {
     let pushLayout:

@@ -1,6 +1,6 @@
 // The desktop Space chip shares the roster header with the account avatar.
 // It names the current Space, counts waits in other Spaces, and anchors its picker.
-import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, AttentionEntry, BoardView, Chat, Computer, Group } from "@/shared/api";
@@ -345,6 +345,70 @@ describe("the roster's Hosted Space chip", () => {
     expect(view.baseElement.querySelector(".spacechip__menu")).toBeNull();
   });
 
+  it("closes the Space menu on an outside touch in the header, list, or footer", async () => {
+    hostedLocation();
+    const view = render(() => hostedRoster());
+    for (const tag of ["header", "nav", "footer"] as const) {
+      flush(() => fireEvent.click(hostedChip(view)));
+      await waitFor(() => expect(screen.queryByRole("menu", { name: "Space menu" })).toBeTruthy());
+      const region = view.container.querySelector<HTMLElement>(tag);
+      if (!region) throw new Error(`no ${tag} in the roster`);
+      flush(() => fireEvent.pointerDown(region, { pointerType: "touch" }));
+      expect(screen.queryByRole("menu", { name: "Space menu" })).toBeNull();
+    }
+  });
+
+  it.each(["touchStart", "mouseDown", "click"] as const)(
+    "closes the Space menu on an outside %s even without pointerdown",
+    async (eventName) => {
+      hostedLocation();
+      const view = render(() => hostedRoster());
+      flush(() => fireEvent.click(hostedChip(view)));
+      await waitFor(() => expect(screen.queryByRole("menu", { name: "Space menu" })).toBeTruthy());
+      const list = view.container.querySelector<HTMLElement>("nav");
+      if (!list) throw new Error("no roster list");
+      flush(() => fireEvent[eventName](list));
+      expect(screen.queryByRole("menu", { name: "Space menu" })).toBeNull();
+    },
+  );
+
+  it("closes the Space menu on an outside scroll or history step, but keeps its own scroll", async () => {
+    hostedLocation();
+    const view = render(() => hostedRoster());
+    flush(() => fireEvent.click(hostedChip(view)));
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "Space menu" })).toBeTruthy());
+    flush(() => fireEvent.scroll(hostedMenu(view)));
+    expect(screen.queryByRole("menu", { name: "Space menu" })).not.toBeNull();
+
+    flush(() => window.dispatchEvent(new Event("scroll")));
+    expect(screen.queryByRole("menu", { name: "Space menu" })).toBeNull();
+
+    flush(() => fireEvent.click(hostedChip(view)));
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "Space menu" })).toBeTruthy());
+    flush(() => window.dispatchEvent(new PopStateEvent("popstate")));
+    expect(screen.queryByRole("menu", { name: "Space menu" })).toBeNull();
+  });
+
+  it("toggles the Space menu closed on a second press of the chip", async () => {
+    hostedLocation();
+    const view = render(() => hostedRoster());
+    flush(() => fireEvent.click(hostedChip(view)));
+    await waitFor(() => expect(screen.queryByRole("menu", { name: "Space menu" })).toBeTruthy());
+    flush(() => fireEvent.click(hostedChip(view)));
+    expect(screen.queryByRole("menu", { name: "Space menu" })).toBeNull();
+  });
+
+  it("closes the Space menu after choosing Your Spaces and keeps the link", async () => {
+    hostedLocation();
+    const view = render(() => hostedRoster());
+    flush(() => fireEvent.click(hostedChip(view)));
+    const link = menuItem(view, "Your Spaces");
+    expect(link.getAttribute("href")).toBe("https://neha.test");
+    link.addEventListener("click", (event) => event.preventDefault(), { once: true });
+    flush(() => fireEvent.click(link));
+    expect(screen.queryByRole("menu", { name: "Space menu" })).toBeNull();
+  });
+
   it("accepts a same-deployment invitation and leaves for it", async () => {
     const assign = hostedLocation();
     const view = render(() => hostedRoster());
@@ -363,6 +427,7 @@ describe("the roster's Hosted Space chip", () => {
     flush(() => fireEvent.input(field, { target: { value: "/space-invite#secret" } }));
     flush(() => fireEvent.submit(form));
     expect(assign).toHaveBeenCalledWith("https://neha.test/space-invite#secret");
+    expect(screen.queryByRole("menu", { name: "Space menu" })).toBeNull();
   });
 
   it("refuses a link from another origin and stays in the Space", async () => {
