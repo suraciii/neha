@@ -1324,6 +1324,8 @@ public class NehaSpacePlugin extends Plugin {
         result.put("currentVersion", updater.currentVersion());
         result.put("channel", updater.channel());
         result.put("status", updater.stateName());
+        result.put("failure", updater.failureName());
+        result.put("nightly", UpdatePolicy.isNightlyTrack(updater.currentVersion()));
         result.put("supported", updater.isSupported());
         result.put("availableVersion", version == null ? JSONObject.NULL : version);
         result.put("availableVersionCode", updater.availableVersionCode());

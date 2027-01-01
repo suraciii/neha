@@ -42,11 +42,12 @@ public final class AppUpdaterStateTest {
         assertEquals(UpdateState.CHECKING, state.state());
         assertFalse(state.dialogLifecycle().isRequested());
 
-        // A manual caller joining an in-flight silent check upgrades it and requests the dialog.
+        // A manual caller joining an in-flight silent check upgrades it, but the
+        // panel owns the checking feedback and no native dialog is requested.
         AppUpdaterState.CheckDecision joined = state.beginCheck(true, true, now, now);
         assertEquals(AppUpdaterState.CheckAction.JOIN_IN_FLIGHT, joined.action);
         assertEquals(started.generation, joined.generation);
-        assertTrue(state.dialogLifecycle().isRequested());
+        assertFalse(state.dialogLifecycle().isRequested());
 
         // Completing without update transitions to UP_TO_DATE because a manual caller joined.
         assertEquals(
@@ -55,6 +56,7 @@ public final class AppUpdaterStateTest {
         );
         assertEquals(UpdateState.UP_TO_DATE, state.state());
         assertNull(state.failure());
+        assertFalse(state.dialogLifecycle().isRequested());
 
         // Switching channel mid-check invalidates the in-flight generation and bypasses cooldown.
         AppUpdaterState.CheckDecision next = state.beginCheck(false, true, now, 0);
@@ -76,7 +78,7 @@ public final class AppUpdaterStateTest {
     }
 
     @Test
-    public void silentCheckFailureKeepsExistingCandidateWhileManualFailureOpensErrorDialog() {
+    public void silentCheckFailureKeepsExistingCandidateWhileManualFailureReportsInline() {
         AppUpdaterState state = new AppUpdaterState();
         UpdateManifest v1 = manifest("2026.12.1", 2048);
 
@@ -94,12 +96,12 @@ public final class AppUpdaterStateTest {
         assertEquals(UpdateFailure.CHECK, state.failure());
         assertFalse(state.dialogLifecycle().isRequested());
 
-        // Manual check fails: transitions to ERROR and opens dialog.
+        // Manual check fails: transitions to ERROR for the panel without a dialog.
         AppUpdaterState.CheckDecision check3 = state.beginCheck(true, true, 3000L, 2000L);
         assertEquals(AppUpdaterState.CheckResultEffect.APPLIED, state.onCheckFailure(check3.generation));
         assertEquals(UpdateState.ERROR, state.state());
         assertEquals(UpdateFailure.CHECK, state.failure());
-        assertTrue(state.dialogLifecycle().isRequested());
+        assertFalse(state.dialogLifecycle().isRequested());
 
         // Manual incompatible check withdraws candidate and shows INCOMPATIBLE error.
         AppUpdaterState.CheckDecision check4 = state.beginCheck(true, true, 4000L, 3000L);
@@ -110,6 +112,7 @@ public final class AppUpdaterStateTest {
         assertEquals(UpdateState.ERROR, state.state());
         assertEquals(UpdateFailure.INCOMPATIBLE, state.failure());
         assertNull(state.available());
+        assertFalse(state.dialogLifecycle().isRequested());
     }
 
     @Test
@@ -122,6 +125,7 @@ public final class AppUpdaterStateTest {
 
         assertEquals(v1, state.beginDownload());
         assertEquals(UpdateState.DOWNLOADING, state.state());
+        assertTrue(state.dialogLifecycle().isRequested());
         assertTrue(state.isBusy());
         assertEquals(0, state.progress());
 
@@ -157,6 +161,17 @@ public final class AppUpdaterStateTest {
         assertEquals(UpdateState.AVAILABLE, state.state());
         assertFalse(state.isCached());
         assertEquals(0, state.progress());
+
+        // A failed transaction keeps the dialog requested for the error state.
+        AppUpdaterState failedDownload = new AppUpdaterState();
+        AppUpdaterState.CheckDecision found = failedDownload.beginCheck(false, true, 1000L, 0);
+        assertTrue(failedDownload.onCheckAvailable(found.generation, v1, false));
+        assertEquals(AppUpdaterState.StartUpdateAction.BEGIN_DOWNLOAD, failedDownload.startUpdate(true));
+        assertEquals(v1, failedDownload.beginDownload());
+        assertTrue(failedDownload.onDownloadFailed(UpdateFailure.DOWNLOAD));
+        assertEquals(UpdateState.ERROR, failedDownload.state());
+        assertEquals(UpdateFailure.DOWNLOAD, failedDownload.failure());
+        assertTrue(failedDownload.dialogLifecycle().isRequested());
     }
 
     @Test
@@ -169,6 +184,7 @@ public final class AppUpdaterStateTest {
         // Without install permission, enter PERMISSION_REQUIRED and resume once granted.
         assertEquals(AppUpdaterState.ContinueInstallAction.REQUEST_PERMISSION, state.beginInstall(false));
         assertEquals(UpdateState.PERMISSION_REQUIRED, state.state());
+        assertTrue(state.dialogLifecycle().isRequested());
         state.onOpenInstallSettingsSucceeded();
         assertEquals(AppUpdaterState.ResumeAction.NONE, state.onResume(false));
         assertEquals(AppUpdaterState.ResumeAction.CONTINUE_INSTALL, state.onResume(true));
@@ -254,6 +270,24 @@ public final class AppUpdaterStateTest {
         assertEquals(UpdateState.ERROR, unsupported.state());
         assertEquals(UpdateFailure.UNSUPPORTED, unsupported.failure());
         assertEquals(UpdateManifest.releasesPageUrl(), unsupported.releasesUrl());
+        assertFalse(unsupported.dialogLifecycle().isRequested());
+
+        // A Nightly build routes manual downloads and failures to the install docs.
+        unsupported.setNightlyTrack(true);
+        assertEquals(UpdateManifest.nightlyInstallUrl(), unsupported.releasesUrl());
+        AppUpdaterState nightly = new AppUpdaterState();
+        nightly.setNightlyTrack(true);
+        UpdateManifest next = UpdateManifest.parseNightly(
+            "{\"version\":\"0.0.83-ci.g4d2e1ab\","
+                + "\"versionCode\":83,"
+                + "\"minSdk\":24,"
+                + "\"apk\":\"Neha-0.0.83-ci.g4d2e1ab-release.apk\","
+                + "\"size\":1024,"
+                + "\"sha256\":\"" + SHA + "\"}"
+        );
+        AppUpdaterState.CheckDecision nightlyCheck = nightly.beginCheck(true, true, 1000L, 0);
+        assertTrue(nightly.onCheckAvailable(nightlyCheck.generation, next, false));
+        assertEquals(UpdateManifest.nightlyInstallUrl(), nightly.releasesUrl());
 
         // Destroy blocks subsequent operations.
         state.destroy();

@@ -195,23 +195,48 @@ reconnecting a direct Space in the foreground.
 A Release build checks for a Neha shell update five seconds after launch and
 then at most once every 12 hours. The check reads the official Release manifest
 `android-latest.json`; it does not download an APK. When a newer compatible
-version exists, a one-line banner above the Space names its version, such as
-`Neha v2026.12.1`, and offers Update and Not now. Not now hides that version's
-banner. Tap the gear on the connection screen or the Spaces list to check
-manually. It opens **Version and updates** directly unless you can also
-configure notifications (you have a saved Space). In that case, choose
-**Version and updates** from the app settings menu.
+version exists, a 44dp banner above the Space names its version and size, such
+as `Neha v2026.12.4 · 38.4 MB`, and offers Update and a `×` button whose
+accessible name is Not now. Not now hides that version's banner. Tap the gear
+on the connection screen or the Spaces list to check manually. It opens
+**Version and updates** directly unless you can also configure notifications
+(you have a saved Space). In that case, choose **Version and updates** from the
+app settings menu.
 
 A signed Nightly build checks the official Nightly feed at
 `https://dl.neha.bot/nightly/android-latest.json` on the same schedule and shows
-updates in the same banner and **Version and updates** panel. It offers only a
-newer Nightly run (`0.0.<N>-ci.g<sha7>`) and never offers a Release build or
-switches tracks automatically. Nightly builds follow only the Nightly feed and
-do not read Beta update channels, and the app has no Beta switch. Only a signed
-release Nightly build with `NEHA_NIGHTLY_FEED_URL` configured updates
-automatically. Debug Nightly builds, unsigned Nightly builds, and Nightly builds
-without the feed do not update automatically; a manual check reports that
-automatic updates are unavailable.
+updates in the same banner and **Version and updates** panel. The banner names
+the target as `Neha #83 · 38.4 MB`; once downloaded it changes to `✓ Neha #83`
+with an Install action and no size. Nightly offers only a newer Nightly run
+(`0.0.<N>-ci.g<sha7>`) and never offers a Release build or switches tracks
+automatically. Nightly builds follow only the Nightly feed and do not read Beta
+update channels, and the app has no Beta switch. Only a signed release Nightly
+build with `NEHA_NIGHTLY_FEED_URL` configured updates automatically. Debug
+Nightly builds, unsigned Nightly builds, and Nightly builds without the feed do
+not update automatically; the panel replaces Check for updates with a Download
+manually link and states Auto-update unavailable.
+
+**Version and updates** merges the app identity and title, showing the full
+version and a close button. Release builds carry no badge. A Nightly build shows
+one neutral `Nightly ⓘ` badge; tapping it expands an explanation and a Download
+Release link in place, and tapping it again or pressing system Back collapses
+it. A development build shows a static Dev badge. The panel has one primary
+action slot: Check for updates, a disabled Checking spinner, Up to date with a
+refresh button, Update to the target version with its download size, Install
+with the downloaded tray check, or Download manually for unsupported builds.
+Checks, failures, incompatible devices, and unsupported builds are reported in
+place inside the panel rather than in a native dialog; only downloads,
+verification, install permission, system confirmation, and their failures use
+the native dialog. Failed checks and transactions show one of eight specific
+reasons: check, Android version, download, verification, storage, signature
+conflict, install permission, or installation. Supported builds keep one
+secondary link: Release notes (the candidate tag or the Releases list) for
+Release builds and View changes (`commits/main`) for Nightly builds. Unsupported
+builds hide it. Nightly manual downloads and failure links open the installation
+guide's Release channels section; development builds open the Releases list.
+The app settings row shows the compact value `v2026.12.3`, `Nightly #82`, or
+`Dev`, or an orange dot with the accessible Update available label when a newer
+build exists.
 
 A release version maps to Android's `versionCode` as
 `(YYYY - 2000) * 10_000_000 + M * 100_000 + N * 100 + 99`. For example,
@@ -228,11 +253,11 @@ place.
 Update downloads the APK into the app's private cache and verifies its size and
 SHA-256 digest. Android then asks you to allow installs from Neha when required
 and shows its own installation confirmation. Cancelling Android's confirmation
-keeps the verified APK, so Install does not download it again. Saved Spaces and
-the sign-in cookie remain in the app.
+keeps the verified APK, so the banner and the panel switch to Install and do not
+download it again. Saved Spaces and the sign-in cookie remain in the app.
 
-Development builds do not update themselves; a manual check opens the official
-Releases page. Release notes and the downloadable APK are on that page. A
+Development builds do not update themselves; their Download manually link opens
+the official Releases page, where release notes and the downloadable APK live. A
 Release uses a calendar version such as `2026.12.0`; a Nightly build is
 `0.0.<N>-ci.g<sha7>`, and a local development build is `0.0.0-dev`.
 

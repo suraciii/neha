@@ -821,22 +821,59 @@ a.action:active {
   line-height: 1.55;
 }
 
+#panel-settings .group small {
+  flex: none;
+  margin-top: 0;
+  color: var(--quiet);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+#panel-settings .row-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--warning);
+}
+
 .toggle-row {
   cursor: pointer;
 }
 
 /* --- version panel -------------------------------------------------------- */
 
+.sheet-version {
+  --edge: var(--control-line);
+  --error-edge: color-mix(in srgb, var(--danger) 76%, var(--danger-soft));
+}
+
+.sheet-version .grabber {
+  background: var(--edge);
+}
+
 .version {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin: 8px 0 24px;
+  margin: 22px 0 24px;
 }
 
 .version img {
   width: 46px;
   height: 46px;
+}
+
+.version-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.identity {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 28px;
 }
 
 .version b {
@@ -845,9 +882,178 @@ a.action:active {
 }
 
 .version p {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--muted);
   font-size: 14px;
   overflow-wrap: anywhere;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+.version .close {
+  flex: none;
+  margin-left: auto;
+}
+
+.channel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  background: var(--sunken);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 24px;
+}
+
+.channel-info {
+  display: inline-flex;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  margin: -8px 0;
+  padding: 0;
+  border-radius: var(--r-pill);
+}
+
+.channel-info .channel {
+  padding: 0 7px 0 9px;
+}
+
+.channel-info .i {
+  width: 15px;
+  height: 15px;
+}
+
+.channel-info[aria-expanded="true"] .channel {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.channel-help {
+  margin: -8px 0 20px;
+  color: var(--quiet);
+  font-size: 14px;
+  line-height: 1.5;
+  text-wrap: balance;
+}
+
+.channel-help .get {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 44px;
+  padding-right: 10px;
+  color: var(--ink);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.channel-help .i,
+.references .i {
+  width: 15px;
+  height: 15px;
+}
+
+#panel-version .update-action {
+  min-height: var(--control);
+  padding-inline: 18px;
+  gap: 8px;
+}
+
+#panel-version .update-action > * + * {
+  margin-left: 0;
+}
+
+#panel-version .update-action:not(.primary) {
+  border-color: var(--edge);
+}
+
+#panel-version .update-action.has-size {
+  justify-content: space-between;
+}
+
+#panel-version .action.primary:disabled {
+  border-color: var(--muted);
+  background: var(--muted);
+  color: var(--ground);
+  opacity: 1;
+}
+
+#panel-version .update-action.busy::before {
+  content: "";
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: update-spin 1s linear infinite;
+}
+
+#panel-version .action-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+#panel-version .bytes {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+#panel-version .action .out {
+  width: 16px;
+  height: 16px;
+}
+
+#panel-version .result-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--control);
+  padding-left: 1px;
+}
+
+#panel-version .result-row .update-status {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 500;
+  text-wrap: balance;
+}
+
+#panel-version .result-row .update-action {
+  flex: none;
+  width: 48px;
+  min-height: 48px;
+  padding: 0;
+  border-radius: var(--r-pill);
+}
+
+#panel-version .error-banner {
+  --danger-line: var(--error-edge);
+  text-wrap: balance;
+}
+
+#panel-version .references {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 10px;
+}
+
+@keyframes update-spin {
+  to {
+    transform: rotate(1turn);
+  }
 }
 
 .toggle {
@@ -1029,6 +1235,23 @@ a.action:active {
 .sheet .action + .action,
 .screen--message .action + .action {
   margin-top: 10px;
+}
+
+#panel-version .references .action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: auto;
+  min-height: 44px;
+  padding: 0 10px;
+  font-size: 15px;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+#panel-version .references .action > * + * {
+  margin-left: 0;
 }
 
 /* --- message page --------------------------------------------------------- */

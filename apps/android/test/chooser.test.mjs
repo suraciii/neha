@@ -9,7 +9,7 @@
 // changed selector, a leaked pairing code, or a lost focus restoration fails
 // here.
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -150,6 +150,7 @@ function seedFromHtml(document) {
     const id = attributes.id;
     if (id) {
       const node = document.getElementById(id);
+      node.tagName = match[1].toLowerCase();
       for (const [name, value] of Object.entries(attributes)) {
         if (name === "id") continue;
         node.attributes[name] = value;
@@ -169,6 +170,7 @@ function openChooser(options = {}) {
   let pushState = options.pushState || { distributors: [], defaultDistributor: null, spaces: [] };
   let scan = options.scan || (async () => ({ cancelled: true }));
   let nextCheck = options.nextCheck || update;
+  let deferCheck = options.checkDeferred === true;
   const calls = {
     connect: [],
     forget: [],
@@ -246,6 +248,12 @@ function openChooser(options = {}) {
     checkUpdate: async () => {
       calls.checkUpdate += 1;
       if (options.checkError) throw options.checkError;
+      if (deferCheck) {
+        deferCheck = false;
+        return await new Promise((resolve) => {
+          resolveCheck = resolve;
+        });
+      }
       update = nextCheck;
       return update;
     },
@@ -341,6 +349,7 @@ function openChooser(options = {}) {
   };
 
   const replacedUrls = [];
+  let resolveCheck = null;
   const history = {
     replaceState(_state, _title, url) {
       replacedUrls.push(url);
@@ -379,6 +388,13 @@ function openChooser(options = {}) {
     setUpdate(next) {
       update = next;
       nextCheck = next;
+    },
+    resolveCheck(value) {
+      update = value;
+      nextCheck = value;
+      const resolve = resolveCheck;
+      resolveCheck = null;
+      if (resolve) resolve(value);
     },
     emit(event) {
       const listener = listeners.get(event);
@@ -1350,50 +1366,100 @@ test("an already-enabled Space stays controllable even when no new transport is 
   assert.equal(toggle.disabled, false);
 });
 
-test("only the reported status decides whether an update check succeeded", async () => {
+test("a manual update check stays inline and never starts an update transaction", async () => {
   const base = {
     currentVersion: "2026.12.1",
     channel: "stable",
+    nightly: false,
+    status: "idle",
+    failure: "",
     supported: true,
     availableVersion: null,
     size: 0,
     cached: false,
     receiveBeta: false,
   };
-  const upToDate = openChooser({
-    update: { ...base, status: "idle" },
-    nextCheck: { ...base, status: "up_to_date" },
-  });
+  const chooser = openChooser({ update: base, checkDeferred: true });
   await settle();
-  upToDate.el("settings-open").fire("click");
-  upToDate.el("update-action").fire("click");
-  await settle();
-  assert.equal(upToDate.el("update-status").hidden, false);
-  assert.equal(upToDate.el("update-status").textContent, "Neha is up to date.");
-  assert.equal(upToDate.el("update-status").attributes.role, "status");
-  assert.equal(upToDate.el("update-status").classList.contains("error-banner"), false);
+  chooser.el("settings-open").fire("click");
+  assert.equal(chooser.panel(), "version");
 
-  // checkUpdate resolves for a failed check too, so an idle-looking state must
-  // not be reported as "up to date".
-  const failed = openChooser({
-    update: { ...base, status: "idle" },
-    nextCheck: { ...base, status: "error" },
-  });
+  const action = chooser.el("update-action");
+  chooser.el("update-action").fire("click");
+  assert.equal(chooser.calls.checkUpdate, 1);
+  assert.equal(chooser.calls.startUpdate, 0);
+  assert.equal(action.hidden, false);
+  assert.equal(action.disabled, true);
+  assert.equal(action.classList.contains("busy"), true);
+  assert.equal(chooser.el("update-action-label").textContent, "Checking");
+  assert.equal(action.attributes["aria-label"], "Checking for updates…");
+  assert.equal(chooser.el("update-status").hidden, true);
+
+  // A native event while the manual check is pending must not overwrite the
+  // local checking state or race the final snapshot.
+  chooser.emit("updateChanged");
   await settle();
-  failed.el("settings-open").fire("click");
-  failed.el("update-action").fire("click");
+  assert.equal(chooser.el("update-action-label").textContent, "Checking");
+
+  chooser.resolveCheck({ ...base, status: "up_to_date" });
   await settle();
-  assert.equal(failed.el("update-status").hidden, false);
-  assert.equal(failed.el("update-status").textContent, "Could not check for updates");
-  assert.equal(failed.el("update-status").attributes.role, "alert");
-  assert.equal(failed.el("update-status").classList.contains("error-banner"), true);
+  assert.equal(chooser.el("update-result").hidden, false);
+  assert.equal(chooser.el("update-action").hidden, true);
+  assert.equal(chooser.el("update-latest-text").textContent, "Up to date");
+  assert.equal(chooser.el("update-refresh").attributes["aria-label"], "Check for updates");
+  assert.equal(chooser.el("update-status").hidden, true);
+  assert.equal(chooser.calls.startUpdate, 0);
+
+  // The refresh button repeats the same inline check without a dialog.
+  chooser.el("update-refresh").fire("click");
+  await settle();
+  assert.equal(chooser.calls.checkUpdate, 2);
+  assert.equal(chooser.calls.startUpdate, 0);
 });
 
-test("an available update names its version and offers to install it", async () => {
+test("a failed manual check shows the exact inline failure and offers Retry", async () => {
+  const base = {
+    currentVersion: "2026.12.1",
+    channel: "stable",
+    nightly: false,
+    status: "idle",
+    failure: "",
+    supported: true,
+    availableVersion: null,
+    size: 0,
+    cached: false,
+  };
+  const chooser = openChooser({
+    update: base,
+    nextCheck: { ...base, status: "error", failure: "check" },
+  });
+  await settle();
+  chooser.el("settings-open").fire("click");
+  chooser.el("update-action").fire("click");
+  await settle();
+
+  assert.equal(chooser.el("update-action").hidden, false);
+  assert.equal(chooser.el("update-action-label").textContent, "Retry");
+  assert.equal(chooser.el("update-status").hidden, false);
+  assert.equal(chooser.el("update-status").textContent, "Check failed. Check your connection.");
+  assert.equal(chooser.el("update-status").attributes.role, "alert");
+  assert.equal(chooser.el("update-status").classList.contains("error-banner"), true);
+  assert.equal(chooser.el("update-references").hidden, false);
+  assert.equal(
+    chooser.el("update-link").attributes.href,
+    "https://github.com/suraciii/neha/releases",
+  );
+  assert.equal(chooser.el("update-link-label").textContent, "Release notes");
+  assert.equal(chooser.calls.startUpdate, 0);
+});
+
+test("an available update names its target and size and starts the update", async () => {
   const available = {
     currentVersion: "2026.12.1",
     channel: "stable",
+    nightly: false,
     status: "available",
+    failure: "",
     supported: true,
     availableVersion: "2026.12.2",
     size: 8812544,
@@ -1405,19 +1471,50 @@ test("an available update names its version and offers to install it", async () 
 
   assert.equal(chooser.el("update-dot").hidden, false);
   chooser.el("settings-open").fire("click");
-  assert.equal(chooser.el("update-action").textContent, "Update to v2026.12.2 (8.4 MB)");
+  assert.equal(chooser.el("update-action").hidden, false);
+  assert.equal(chooser.el("update-action-label").textContent, "Update to v2026.12.2");
+  assert.equal(chooser.el("update-action-size").textContent, "8.4 MB");
+  assert.equal(chooser.el("update-action-size").hidden, false);
   assert.equal(chooser.el("update-action").disabled, false);
+  assert.equal(chooser.el("update-references").hidden, false);
+  assert.equal(
+    chooser.el("update-link").attributes.href,
+    "https://github.com/suraciii/neha/releases/tag/v2026.12.2",
+  );
+  assert.equal(chooser.el("update-link-label").textContent, "Release notes");
   chooser.el("update-action").fire("click");
   await settle();
   assert.equal(chooser.calls.startUpdate, 1);
   assert.equal(chooser.calls.checkUpdate, 0);
+
+  const nightly = openChooser({
+    update: {
+      ...available,
+      currentVersion: "0.0.82-ci.g099e114",
+      channel: "nightly",
+      nightly: true,
+      availableVersion: "0.0.83-ci.g4d2e1ab",
+      size: 40265318,
+    },
+  });
+  await settle();
+  nightly.el("settings-open").fire("click");
+  assert.equal(nightly.el("update-action-label").textContent, "Update to #83");
+  assert.equal(nightly.el("update-action-size").textContent, "38.4 MB");
+  assert.equal(
+    nightly.el("update-link").attributes.href,
+    "https://github.com/suraciii/neha/commits/main",
+  );
+  assert.equal(nightly.el("update-link-label").textContent, "View changes");
 });
 
 test("the version panel follows native update events without polling", async () => {
   const downloading = {
     currentVersion: "2026.12.1",
     channel: "stable",
+    nightly: false,
     status: "downloading",
+    failure: "",
     supported: true,
     availableVersion: "2026.12.2",
     size: 8812544,
@@ -1429,19 +1526,31 @@ test("the version panel follows native update events without polling", async () 
   chooser.el("settings-open").fire("click");
 
   const action = chooser.el("update-action");
-  assert.equal(action.textContent, "Downloading…");
+  assert.equal(chooser.el("update-action-label").textContent, "");
+  assert.equal(action.attributes["aria-label"], "Downloading…");
+  assert.equal(action.disabled, true);
+  assert.equal(action.classList.contains("busy"), true);
+
+  chooser.setUpdate({ ...downloading, status: "verifying" });
+  chooser.emit("updateChanged");
+  await settle();
+  assert.equal(action.attributes["aria-label"], "Verifying");
   assert.equal(action.disabled, true);
 
   chooser.setUpdate({ ...downloading, status: "available" });
   chooser.emit("updateChanged");
   await settle();
-  assert.equal(action.textContent, "Update to v2026.12.2 (8.4 MB)");
+  assert.equal(chooser.el("update-action-label").textContent, "Update to v2026.12.2");
   assert.equal(action.disabled, false);
+  assert.equal(action.classList.contains("busy"), false);
 
   chooser.setUpdate({ ...downloading, status: "ready_to_install", cached: true });
   chooser.emit("updateChanged");
   await settle();
-  assert.equal(action.textContent, "Install v2026.12.2");
+  assert.equal(chooser.el("update-action-label").textContent, "Install v2026.12.2");
+  assert.equal(chooser.el("update-action-icon").hidden, false);
+  assert.equal(chooser.el("update-action-size").hidden, true);
+  assert.equal(action.attributes["aria-label"], "Install v2026.12.2, already downloaded");
 });
 
 test("the version panel hides the retired Beta switch", async () => {
@@ -1449,7 +1558,9 @@ test("the version panel hides the retired Beta switch", async () => {
     update: {
       currentVersion: "2026.12.0-beta.1",
       channel: "beta",
+      nightly: false,
       status: "idle",
+      failure: "",
       supported: true,
       availableVersion: null,
       size: 0,
@@ -1462,10 +1573,335 @@ test("the version panel hides the retired Beta switch", async () => {
   chooser.el("settings-open").fire("click");
 
   assert.equal(chooser.panel(), "version");
+  assert.equal(chooser.el("sheet-head").hidden, true);
+  assert.equal(chooser.el("sheet").attributes["aria-label"], "Version and updates");
   assert.equal(chooser.el("update-version").textContent, "v2026.12.0-beta.1");
-  assert.equal(chooser.el("update-action").textContent, "Check for updates");
+  assert.equal(chooser.el("update-action-label").textContent, "Check for updates");
+  assert.equal(chooser.el("version-badge").hidden, true);
+  assert.equal(chooser.el("version-dev-badge").hidden, true);
   assert.doesNotMatch(chooserHtml, /id="update-beta"/);
   assert.doesNotMatch(source, /setReceiveBeta|update-beta|update-channel/);
+});
+
+test("the Nightly badge expands in place and Back or Escape collapses it to the badge", async () => {
+  const chooser = openChooser({
+    state: TWO_SPACES,
+    update: {
+      currentVersion: "0.0.82-ci.g099e114",
+      channel: "nightly",
+      nightly: true,
+      status: "idle",
+      failure: "",
+      supported: true,
+      availableVersion: null,
+      size: 0,
+      cached: false,
+    },
+  });
+  await settle();
+  chooser.el("settings-open").fire("click");
+  assert.equal(chooser.panel(), "settings");
+  assert.equal(chooser.el("settings-version-value").textContent, "Nightly #82");
+  assert.equal(chooser.el("settings-version-dot").hidden, true);
+  assert.equal(
+    chooser.el("settings-version").attributes["aria-label"],
+    "Version and updates, Nightly #82",
+  );
+
+  chooser.el("settings-version").fire("click");
+  assert.equal(chooser.panel(), "version");
+  assert.equal(chooser.el("sheet-head").hidden, true);
+  assert.equal(chooser.el("sheet").attributes["aria-label"], "Version and updates");
+  assert.equal(chooser.el("update-version").textContent, "v0.0.82-ci.g099e114");
+  const badge = chooser.el("version-badge");
+  assert.equal(badge.hidden, false);
+  assert.equal(badge.attributes["aria-label"], "About Nightly");
+  assert.equal(badge.attributes["aria-expanded"], "false");
+  assert.equal(chooser.el("channel-help").hidden, true);
+  assert.equal(chooser.el("version-dev-badge").hidden, true);
+  assert.equal(chooser.el("update-link-label").textContent, "View changes");
+  assert.equal(
+    chooser.el("update-link").attributes.href,
+    "https://github.com/suraciii/neha/commits/main",
+  );
+
+  badge.fire("click");
+  assert.equal(chooser.el("channel-help").hidden, false);
+  assert.equal(badge.attributes["aria-expanded"], "true");
+  assert.equal(chooser.active(), badge);
+  assert.equal(
+    chooser.el("channel-help-text").textContent,
+    "Receives Nightly updates only; install Release manually. Same-signature installs keep your login and Spaces.",
+  );
+  assert.equal(
+    chooser.el("get-release").attributes.href,
+    "https://github.com/suraciii/neha/releases",
+  );
+  assert.equal(chooser.el("get-release-label").textContent, "Download Release");
+
+  badge.fire("click");
+  assert.equal(chooser.el("channel-help").hidden, true);
+  assert.equal(badge.attributes["aria-expanded"], "false");
+  assert.equal(chooser.active(), badge);
+
+  badge.fire("click");
+  assert.equal(chooser.back(), true);
+  assert.equal(chooser.panel(), "version");
+  assert.equal(chooser.sheetOpen(), true);
+  assert.equal(chooser.el("channel-help").hidden, true);
+  assert.equal(chooser.active(), badge);
+
+  badge.fire("click");
+  assert.equal(chooser.escape(), true);
+  assert.equal(chooser.el("channel-help").hidden, true);
+  assert.equal(chooser.active(), badge);
+
+  assert.equal(chooser.back(), true);
+  assert.equal(chooser.panel(), "settings");
+  assert.equal(chooser.sheetOpen(), true);
+  assert.equal(chooser.active(), chooser.el("settings-version"));
+  assert.equal(chooser.back(), true);
+  assert.equal(chooser.sheetOpen(), false);
+  assert.equal(chooser.active(), chooser.el("settings-open"));
+});
+
+test("unsupported builds offer an outlined manual download instead of a fake check", async () => {
+  const dev = openChooser({
+    state: TWO_SPACES,
+    update: {
+      currentVersion: "0.0.0-dev",
+      channel: "debug",
+      nightly: false,
+      status: "idle",
+      failure: "",
+      supported: false,
+      availableVersion: null,
+      size: 0,
+      cached: false,
+    },
+  });
+  await settle();
+  dev.el("settings-open").fire("click");
+  assert.equal(dev.el("settings-version-value").textContent, "Dev");
+  dev.el("settings-version").fire("click");
+  assert.equal(dev.panel(), "version");
+  assert.equal(dev.el("update-action").hidden, true);
+  assert.equal(dev.el("update-manual").hidden, false);
+  assert.equal(dev.el("update-manual").tagName, "a");
+  assert.equal(
+    dev.el("update-manual").attributes.href,
+    "https://github.com/suraciii/neha/releases",
+  );
+  assert.equal(dev.el("update-manual-label").textContent, "Download manually");
+  assert.equal(dev.el("update-status").hidden, false);
+  assert.equal(dev.el("update-status").textContent, "Auto-update unavailable");
+  assert.equal(dev.el("update-status").attributes.role, "status");
+  assert.equal(dev.el("update-status").classList.contains("error-banner"), false);
+  assert.equal(dev.el("update-references").hidden, true);
+  assert.equal(dev.el("version-badge").hidden, true);
+  assert.equal(dev.el("version-dev-badge").hidden, false);
+  assert.equal(dev.el("version-dev-badge").textContent, "Dev");
+  dev.el("update-action").fire("click");
+  await settle();
+  assert.equal(dev.calls.checkUpdate, 0);
+  assert.equal(dev.calls.startUpdate, 0);
+
+  const nightly = openChooser({
+    state: TWO_SPACES,
+    update: {
+      currentVersion: "0.0.82-ci.g099e114",
+      channel: "nightly",
+      nightly: true,
+      status: "error",
+      failure: "unsupported",
+      supported: false,
+      availableVersion: null,
+      size: 0,
+      cached: false,
+    },
+  });
+  await settle();
+  nightly.el("settings-open").fire("click");
+  assert.equal(nightly.el("settings-version-value").textContent, "Nightly #82");
+  nightly.el("settings-version").fire("click");
+  assert.equal(nightly.el("update-action").hidden, true);
+  assert.equal(nightly.el("update-manual").hidden, false);
+  assert.equal(
+    nightly.el("update-manual").attributes.href,
+    "https://github.com/suraciii/neha/blob/main/docs/install.md#release-channels",
+  );
+  assert.equal(nightly.el("update-manual-label").textContent, "Download manually");
+  assert.equal(nightly.el("update-references").hidden, true);
+  assert.equal(nightly.el("version-badge").hidden, false);
+  assert.equal(nightly.el("version-dev-badge").hidden, true);
+  nightly.el("version-badge").fire("click");
+  assert.equal(nightly.el("channel-help").hidden, false);
+  assert.equal(
+    nightly.el("get-release").attributes.href,
+    "https://github.com/suraciii/neha/releases",
+  );
+});
+
+test("all eight failure reasons render their exact inline copy in both languages", async () => {
+  const base = {
+    currentVersion: "2026.12.3",
+    channel: "stable",
+    nightly: false,
+    status: "error",
+    supported: true,
+    availableVersion: null,
+    size: 0,
+    cached: false,
+  };
+  const candidate = { availableVersion: "2026.12.4", size: 8812544 };
+  const cases = [
+    {
+      failure: "check",
+      update: {},
+      en: ["Check failed. Check your connection.", "Retry"],
+      zh: ["检查失败，请检查网络", "重试"],
+    },
+    {
+      failure: "incompatible",
+      update: {},
+      en: ["A newer Android version is required.", "Check for updates"],
+      zh: ["需要更高版本的 Android", "检查更新"],
+    },
+    {
+      failure: "download",
+      update: candidate,
+      en: ["Download failed. Check your connection and storage.", "Update to v2026.12.4"],
+      zh: ["下载失败，请检查网络和存储空间", "更新到 v2026.12.4"],
+    },
+    {
+      failure: "verify",
+      update: candidate,
+      en: ["Verification failed. File deleted.", "Update to v2026.12.4"],
+      zh: ["校验失败，安装包已删除", "更新到 v2026.12.4"],
+    },
+    {
+      failure: "storage",
+      update: { ...candidate, cached: true },
+      en: ["Not enough storage", "Install v2026.12.4"],
+      zh: ["存储空间不足", "安装 v2026.12.4"],
+    },
+    {
+      failure: "conflict",
+      update: {},
+      en: ["Signature mismatch. Can’t update in place.", "Retry"],
+      zh: ["签名不一致，无法覆盖安装", "重试"],
+    },
+    {
+      failure: "permission",
+      update: { ...candidate, cached: true },
+      en: ["Can’t open install permission settings", "Install v2026.12.4"],
+      zh: ["无法打开安装权限设置", "安装 v2026.12.4"],
+    },
+    {
+      failure: "install",
+      update: { ...candidate, cached: true },
+      en: ["Installation failed", "Install v2026.12.4"],
+      zh: ["安装失败", "安装 v2026.12.4"],
+    },
+  ];
+  for (const [locale, key] of [
+    [{ language: "en-US", languages: ["en-US"] }, "en"],
+    [{ language: "zh-CN", languages: ["zh-CN"] }, "zh"],
+  ]) {
+    for (const item of cases) {
+      const chooser = openChooser({
+        locale,
+        update: { ...base, failure: item.failure, ...item.update },
+      });
+      await settle();
+      chooser.el("settings-open").fire("click");
+      const [status, label] = item[key];
+      assert.equal(chooser.el("update-status").hidden, false, `${key} ${item.failure}`);
+      assert.equal(chooser.el("update-status").textContent, status, `${key} ${item.failure}`);
+      assert.equal(chooser.el("update-status").attributes.role, "alert");
+      assert.equal(chooser.el("update-status").classList.contains("error-banner"), true);
+      assert.equal(chooser.el("update-action-label").textContent, label, `${key} ${item.failure}`);
+      assert.notEqual(chooser.el("update-status").textContent, "Could not check for updates");
+      assert.notEqual(chooser.el("update-status").textContent, "无法检查更新");
+    }
+  }
+});
+
+test("the settings row shows the compact version value and the update dot", async () => {
+  const stable = openChooser({
+    state: TWO_SPACES,
+    update: {
+      currentVersion: "2026.12.3",
+      channel: "stable",
+      nightly: false,
+      status: "idle",
+      failure: "",
+      supported: true,
+      availableVersion: null,
+      size: 0,
+      cached: false,
+    },
+  });
+  await settle();
+  stable.el("settings-open").fire("click");
+  assert.equal(stable.panel(), "settings");
+  assert.equal(stable.el("settings-version-value").textContent, "v2026.12.3");
+  assert.equal(stable.el("settings-version-value").hidden, false);
+  assert.equal(stable.el("settings-version-dot").hidden, true);
+  assert.equal(
+    stable.el("settings-version").attributes["aria-label"],
+    "Version and updates, v2026.12.3",
+  );
+  assert.equal(stable.el("settings-open").attributes["aria-label"], "App settings");
+
+  const newer = openChooser({
+    state: TWO_SPACES,
+    update: {
+      currentVersion: "0.0.82-ci.g099e114",
+      channel: "nightly",
+      nightly: true,
+      status: "available",
+      failure: "",
+      supported: true,
+      availableVersion: "0.0.83-ci.g4d2e1ab",
+      size: 40265318,
+      cached: false,
+    },
+  });
+  await settle();
+  assert.equal(newer.el("update-dot").hidden, false);
+  newer.el("settings-open").fire("click");
+  assert.equal(newer.panel(), "settings");
+  assert.equal(newer.el("settings-version-value").hidden, true);
+  assert.equal(newer.el("settings-version-dot").hidden, false);
+  assert.equal(
+    newer.el("settings-version").attributes["aria-label"],
+    "Version and updates, update available",
+  );
+  assert.equal(
+    newer.el("settings-open").attributes["aria-label"],
+    "App settings, update available",
+  );
+
+  const chinese = openChooser({
+    locale: { language: "zh-CN", languages: ["zh-CN"] },
+    state: TWO_SPACES,
+    update: {
+      currentVersion: "0.0.0-dev",
+      channel: "debug",
+      nightly: false,
+      status: "idle",
+      failure: "",
+      supported: false,
+      availableVersion: null,
+      size: 0,
+      cached: false,
+    },
+  });
+  await settle();
+  chinese.el("settings-open").fire("click");
+  assert.equal(chinese.el("settings-version-value").textContent, "开发版");
+  assert.equal(chinese.el("settings-version-dot").hidden, true);
 });
 
 test("a switch failure keeps the row usable and shows the native words", async () => {
@@ -1627,7 +2063,13 @@ test("the Chinese chooser localizes the first screen, panels, and feedback", asy
   chooser.el("sheet-close").fire("click");
   chooser.el("settings-open").fire("click");
   assert.equal(chooser.el("sheet-title").textContent, "版本与更新");
-  assert.equal(chooser.el("update-action").textContent, "更新到 v2026.12.2（8.4 MB）");
+  assert.equal(chooser.el("update-action-label").textContent, "更新到 v2026.12.2");
+  assert.equal(chooser.el("update-action-size").textContent, "8.4 MB");
+  assert.equal(chooser.el("update-link-label").textContent, "更新说明");
+  assert.equal(
+    chooser.el("update-link").attributes.href,
+    "https://github.com/suraciii/neha/releases/tag/v2026.12.2",
+  );
 });
 
 test("the Chinese notification guide localizes its copy and browser action", async () => {
@@ -1697,6 +2139,16 @@ test("the bundled pages keep their strict CSP, ids, and no device chrome", () =>
   // device shell, or demo data.
   assert.doesNotMatch(chooserHtml, /class="(?:os|gesture|device|scan-target)"/);
   assert.doesNotMatch(chooserHtml, /12:42|离线演示|demo/i);
+  // The Nightly pill owns the info icon: a sibling svg would render outside the capsule.
+  const versionBadge = chooserHtml.match(
+    /<button\b[^>]*\bid="version-badge"[\s\S]*?<\/button>/,
+  )?.[0];
+  assert.ok(versionBadge, "index.html declares the #version-badge button");
+  assert.match(
+    versionBadge,
+    /<span\b[^>]*\bclass="channel"[^>]*>\s*<span\b[^>]*\bid="version-badge-text"[^>]*>[\s\S]*?<\/span>\s*<svg\b[^>]*>[\s\S]*?<use\b[^>]*\bhref="#i-info"[\s\S]*?<\/svg>\s*<\/span>/,
+    "#version-badge keeps #version-badge-text and #i-info inside one .channel pill",
+  );
 
   // A fake DOM that fabricates an element for every id would miss broken bindings.
   for (const [, id] of source.matchAll(/(?:getElementById|writeText)\("([\w-]+)"/g)) {
@@ -1737,7 +2189,10 @@ test("the Android shell assets avoid technical leaks and retired Chinese terms",
     ["private config paths", /~\/\.config\/neha/i],
     ["raw HTTP status placeholders", /HTTP \{status\}/i],
     ["cookie terminology", /\bcookies?\b/i],
-    ["retired Chinese terms", /计算机|凭据|子代理|运维|候选名单|账户|接管|子智能体|允许规则/],
+    [
+      "retired Chinese terms",
+      /计算机|凭据|子代理|运维|候选名单|账户|接管|子智能体|允许规则|每日构建/,
+    ],
   ];
   for (const [file, text] of Object.entries(assets)) {
     for (const [label, pattern] of forbidden) {
@@ -1762,6 +2217,32 @@ test("the Android shell assets avoid technical leaks and retired Chinese terms",
   assert.doesNotMatch(styles, /font-weight:\s*(?:550|650)\s*;/i);
   assert.doesNotMatch(chooserHtml, /id="update-beta"/, "index.html hides the retired Beta switch");
   assert.doesNotMatch(source, /setReceiveBeta|update-beta|update-channel/);
+});
+
+test("the Android shell resources and updater never use the retired 每日构建 translation", () => {
+  const res = join(ANDROID, "android/app/src/main/res");
+  const java = join(ANDROID, "android/app/src/main/java/ai/neha/android");
+  const files = [
+    ...readdirSync(res, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.startsWith("values"))
+      .map((entry) => join(res, entry.name, "strings.xml"))
+      .filter((file) => existsSync(file)),
+    ...readdirSync(java, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".java"))
+      .map((entry) => join(java, entry.name)),
+  ];
+  assert.ok(
+    files.some((file) => file.endsWith("strings.xml")),
+    "scans shell strings",
+  );
+  assert.ok(
+    files.some((file) => file.endsWith(".java")),
+    "scans shell Java sources",
+  );
+  for (const file of files) {
+    const text = readFileSync(file, "utf8");
+    assert.equal(text.includes("每日构建"), false, `${file} contains 每日构建`);
+  }
 });
 
 test("the error page follows the device language for its copy and actions", async () => {

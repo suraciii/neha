@@ -329,3 +329,13 @@ test("SystemBars keeps native inset handling and the keyboard resize contract", 
   );
   assert.match(manifest, /android:windowSoftInputMode="adjustResize"/);
 });
+
+test("updateState exposes the derived failure and nightly fields without adding bridge methods", () => {
+  const plugin = fs.readFileSync(PLUGIN_JAVA, "utf8");
+  assert.match(plugin, /result\.put\("failure",\s*updater\.failureName\(\)\)/);
+  assert.match(
+    plugin,
+    /result\.put\("nightly",\s*UpdatePolicy\.isNightlyTrack\(updater\.currentVersion\(\)\)\)/,
+  );
+  assert.doesNotMatch(plugin, /@PluginMethod\s+public\s+void\s+openReleases\b/);
+});

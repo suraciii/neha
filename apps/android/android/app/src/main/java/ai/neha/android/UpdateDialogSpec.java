@@ -23,6 +23,7 @@ final class UpdateDialogSpec {
 
     final boolean visible;
     final String title;
+    final String titleAccessibility;
     final String message;
     final String positive;
     final Action positiveAction;
@@ -37,6 +38,7 @@ final class UpdateDialogSpec {
     private UpdateDialogSpec(
         boolean visible,
         String title,
+        String titleAccessibility,
         String message,
         String positive,
         Action positiveAction,
@@ -50,6 +52,7 @@ final class UpdateDialogSpec {
     ) {
         this.visible = visible;
         this.title = title;
+        this.titleAccessibility = titleAccessibility;
         this.message = message;
         this.positive = positive;
         this.positiveAction = positiveAction;
@@ -73,6 +76,7 @@ final class UpdateDialogSpec {
         boolean chinese
     ) {
         String title = "Neha";
+        String titleAccessibility = "";
         String message = "";
         String positive = "";
         String negative = "";
@@ -85,103 +89,87 @@ final class UpdateDialogSpec {
         boolean cancelable = true;
 
         switch (state) {
-            case CHECKING:
-                message = text("Checking for updates…", "正在检查更新…", chinese);
-                negative = text("Close", "关闭", chinese);
-                negativeAction = Action.CLOSE;
-                indeterminate = true;
-                break;
-            case UP_TO_DATE:
-                message = text("Up to date", "已是最新版本", chinese);
-                positive = text("Close", "关闭", chinese);
-                positiveAction = Action.CLOSE;
-                break;
-            case AVAILABLE:
-                if (version != null) {
-                    message = chinese
-                        ? "Neha v" + version + " 可用（" + UpdatePolicy.formatSize(size) + "）"
-                        : "Neha v" + version + " is available (" + UpdatePolicy.formatSize(size) + ")";
-                    positive = text("Update", "更新", chinese);
-                    positiveAction = Action.START_DOWNLOAD;
-                    negative = text("Not now", "稍后", chinese);
-                    negativeAction = Action.CLOSE;
-                }
-                break;
             case DOWNLOADING:
-                message = cancelling
-                    ? text("Cancelling…", "正在取消…", chinese)
-                    : text("Downloading v" + version + " (" + progress + "%)", "正在下载 v" + version + "（" + progress + "%）", chinese);
+                title = "↓ " + appTarget(version) + "   " + progress + "%";
+                titleAccessibility = text(
+                    "Downloading " + appTarget(version) + " " + progress + "%",
+                    "正在下载 " + appTarget(version) + " " + progress + "%",
+                    chinese
+                );
+                if (cancelling) message = text("Cancelling…", "正在取消…", chinese);
                 negative = text("Cancel", "取消", chinese);
                 negativeAction = Action.CANCEL_DOWNLOAD;
                 horizontal = true;
                 cancelable = !cancelling;
                 break;
             case VERIFYING:
-                message = text("Verifying update…", "正在校验更新包…", chinese);
+                title = text("Verifying", "校验中", chinese);
+                titleAccessibility = title;
                 indeterminate = true;
                 cancelable = false;
                 break;
             case PERMISSION_REQUIRED:
-                message = text("Allow Neha to install app updates to continue", "允许 Neha 安装应用更新以继续", chinese);
+                title = text("Allow Neha to install updates", "允许 Neha 安装更新", chinese);
+                titleAccessibility = title;
                 positive = text("Open settings", "前往设置", chinese);
                 positiveAction = Action.OPEN_SETTINGS;
                 negative = text("Cancel", "取消", chinese);
                 negativeAction = Action.CANCEL_PERMISSION;
                 break;
             case INSTALLING:
-                message = text(
-                    "Follow Android's prompt to install Neha v" + version + ".",
-                    "请按 Android 提示安装 Neha v" + version + "。",
-                    chinese
-                );
+                title = appTarget(version);
+                titleAccessibility = title;
+                message = text("Confirm installation in Android.", "请在 Android 中确认安装", chinese);
                 // Android may block the background confirmation activity, so the
                 // dialog stays closable and the verified APK remains for a retry.
                 indeterminate = true;
                 negative = text("Close", "关闭", chinese);
                 negativeAction = Action.CLOSE;
                 break;
-            case READY_TO_INSTALL:
-                if (version != null) {
-                    message = text("Neha v" + version + " is downloaded", "Neha v" + version + " 已下载", chinese);
-                    positive = text("Install", "安装", chinese);
+            case ERROR:
+                if (!isTransactionFailure(failure)) break;
+                title = failureCopy(failure, chinese);
+                titleAccessibility = title;
+                if (failure == UpdateFailure.DOWNLOAD || failure == UpdateFailure.VERIFY) {
+                    positive = text("Retry", "重试", chinese);
+                    positiveAction = Action.START_DOWNLOAD;
+                    negative = text("Close", "关闭", chinese);
+                    negativeAction = Action.CLOSE;
+                } else if (failure == UpdateFailure.STORAGE || failure == UpdateFailure.INSTALL) {
+                    positive = text("Retry", "重试", chinese);
                     positiveAction = Action.INSTALL;
-                    negative = text("Not now", "稍后", chinese);
+                    neutral = text("Download manually ↗", "手动下载 ↗", chinese);
+                    neutralAction = Action.VIEW_RELEASES;
+                    negative = text("Close", "关闭", chinese);
+                    negativeAction = Action.CLOSE;
+                } else if (failure == UpdateFailure.PERMISSION) {
+                    positive = text("Retry", "重试", chinese);
+                    positiveAction = Action.INSTALL;
+                    negative = text("Close", "关闭", chinese);
+                    negativeAction = Action.CLOSE;
+                } else if (failure == UpdateFailure.CONFLICT) {
+                    positive = text("Download manually ↗", "手动下载 ↗", chinese);
+                    positiveAction = Action.VIEW_RELEASES;
+                    negative = text("Close", "关闭", chinese);
+                    negativeAction = Action.CLOSE;
+                } else {
+                    negative = text("Close", "关闭", chinese);
                     negativeAction = Action.CLOSE;
                 }
                 break;
-            case ERROR:
-                title = text("Update", "更新", chinese);
-                message = errorMessage(failure, chinese);
-                if (failure == UpdateFailure.CHECK) {
-                    positive = text("Retry", "重试", chinese);
-                    positiveAction = Action.RETRY_CHECK;
-                } else if (failure == UpdateFailure.DOWNLOAD || failure == UpdateFailure.VERIFY) {
-                    positive = text("Retry", "重试", chinese);
-                    positiveAction = Action.START_DOWNLOAD;
-                } else if (failure == UpdateFailure.STORAGE
-                    || failure == UpdateFailure.INSTALL
-                    || failure == UpdateFailure.PERMISSION) {
-                    positive = text("Retry", "重试", chinese);
-                    positiveAction = Action.INSTALL;
-                    if (failure == UpdateFailure.STORAGE || failure == UpdateFailure.INSTALL) {
-                        neutral = text("View releases", "查看发布页", chinese);
-                        neutralAction = Action.VIEW_RELEASES;
-                    }
-                } else {
-                    positive = text("View releases", "查看发布页", chinese);
-                    positiveAction = Action.VIEW_RELEASES;
-                }
-                negative = text("Close", "关闭", chinese);
-                negativeAction = Action.CLOSE;
-                break;
+            case CHECKING:
+            case UP_TO_DATE:
+            case AVAILABLE:
+            case READY_TO_INSTALL:
             case IDLE:
             default:
                 break;
         }
 
         return new UpdateDialogSpec(
-            requested && state != UpdateState.IDLE,
+            requested && isTransactionDialog(state, failure),
             title,
+            titleAccessibility,
             message,
             positive,
             positiveAction,
@@ -195,56 +183,68 @@ final class UpdateDialogSpec {
         );
     }
 
-    private static String errorMessage(UpdateFailure failure, boolean chinese) {
+    private static boolean isTransactionDialog(UpdateState state, UpdateFailure failure) {
+        if (state == UpdateState.DOWNLOADING
+            || state == UpdateState.VERIFYING
+            || state == UpdateState.PERMISSION_REQUIRED
+            || state == UpdateState.INSTALLING) {
+            return true;
+        }
+        return state == UpdateState.ERROR && isTransactionFailure(failure);
+    }
+
+    private static boolean isTransactionFailure(UpdateFailure failure) {
+        return failure == UpdateFailure.DOWNLOAD
+            || failure == UpdateFailure.VERIFY
+            || failure == UpdateFailure.STORAGE
+            || failure == UpdateFailure.CONFLICT
+            || failure == UpdateFailure.PERMISSION
+            || failure == UpdateFailure.INSTALL;
+    }
+
+    private static String failureCopy(UpdateFailure failure, boolean chinese) {
         if (failure == UpdateFailure.CHECK) {
-            return text(
-                "Could not check for updates. Check your connection and try again.",
-                "无法检查更新。请检查网络后重试。",
-                chinese
-            );
+            return text("Check failed. Check your connection.", "检查失败，请检查网络", chinese);
+        }
+        if (failure == UpdateFailure.INCOMPATIBLE) {
+            return text("A newer Android version is required.", "需要更高版本的 Android", chinese);
         }
         if (failure == UpdateFailure.DOWNLOAD) {
             return text(
-                "The update could not be downloaded. Check your connection or free storage, then try again.",
-                "无法下载更新包。请检查网络或释放存储空间后重试。",
+                "Download failed. Check your connection and storage.",
+                "下载失败，请检查网络和存储空间",
                 chinese
             );
         }
         if (failure == UpdateFailure.VERIFY) {
-            return text("Update verification failed. The downloaded file was discarded.", "更新包校验失败，已删除下载的文件。", chinese);
+            return text("Verification failed. File deleted.", "校验失败，安装包已删除", chinese);
         }
         if (failure == UpdateFailure.STORAGE) {
-            return text(
-                "Not enough storage to install the update. Free some space and try again.",
-                "存储空间不足，无法安装更新。请释放空间后重试。",
-                chinese
-            );
+            return text("Not enough storage", "存储空间不足", chinese);
         }
         if (failure == UpdateFailure.CONFLICT) {
             return text(
-                "This build uses a different signature and cannot update in place",
-                "当前安装包签名与官方版本不一致，无法直接覆盖更新",
+                "Signature mismatch. Can’t update in place.",
+                "签名不一致，无法覆盖安装",
                 chinese
             );
-        }
-        if (failure == UpdateFailure.INCOMPATIBLE) {
-            return text("This update requires a newer version of Android.", "此更新需要更高版本的 Android。", chinese);
         }
         if (failure == UpdateFailure.UNSUPPORTED) {
+            return text("Auto-update unavailable", "不支持自动更新", chinese);
+        }
+        if (failure == UpdateFailure.PERMISSION) {
             return text(
-                "Development builds and Nightly builds without an update feed do not update automatically.",
-                "开发版和未配置更新源的每日构建不支持自动更新。",
+                "Can’t open install permission settings",
+                "无法打开安装权限设置",
                 chinese
             );
         }
-        if (failure == UpdateFailure.PERMISSION) {
-            return text("Android could not open the install-permission screen.", "无法打开 Android 安装权限设置。", chinese);
-        }
-        return text(
-            "Android could not install the update. Try again, or view the official releases.",
-            "Android 无法安装更新。请重试或查看官方发布页。",
-            chinese
-        );
+        return text("Installation failed", "安装失败", chinese);
+    }
+
+    private static String appTarget(String version) {
+        if (version == null || version.isEmpty()) return "Neha";
+        return UpdatePolicy.appTarget(version);
     }
 
     private static String text(String english, String chinese, boolean chineseLanguage) {

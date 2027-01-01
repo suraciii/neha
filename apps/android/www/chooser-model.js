@@ -3,6 +3,12 @@
 // imported directly as CommonJS by Node tests without a VM harness.
 (() => {
   const DEFAULT_SPACE_LIMIT = 20;
+  const UPDATE_LINKS = {
+    releases: "https://github.com/suraciii/neha/releases",
+    changes: "https://github.com/suraciii/neha/commits/main",
+    nightly: "https://github.com/suraciii/neha/blob/main/docs/install.md#release-channels",
+  };
+  const NIGHTLY_VERSION = /^0\.0\.([1-9]\d*)-ci\.g[0-9a-f]{7}$/;
 
   function isChineseLocale(navigatorLike) {
     const locale = navigatorLike?.languages?.[0] || navigatorLike?.language || "en";
@@ -190,36 +196,216 @@
     }).format(megabytes)} MB`;
   }
 
+  function nightlyRun(version) {
+    if (typeof version !== "string") return null;
+    const match = NIGHTLY_VERSION.exec(version);
+    if (!match) return null;
+    const run = Number(match[1]);
+    return run >= 1 && run <= 65535 ? run : null;
+  }
+
+  function isNightlyVersion(version) {
+    return nightlyRun(version) !== null;
+  }
+
+  function isNightlyBuild(update) {
+    return Boolean(update) && (update.nightly === true || isNightlyVersion(update.currentVersion));
+  }
+
+  function isDevBuild(update) {
+    if (!update || isNightlyBuild(update)) return false;
+    return update.channel === "debug" || update.currentVersion === "0.0.0-dev";
+  }
+
+  /** The compact target shown in the update panel: `#83` or `v2026.12.4`. */
+  function updateTarget(version) {
+    const run = nightlyRun(version);
+    return run === null ? `v${version}` : `#${run}`;
+  }
+
   function hasAvailableUpdate(update) {
-    return Boolean(update?.availableVersion || update?.cached);
+    return update?.supported !== false && Boolean(update?.availableVersion || update?.cached);
+  }
+
+  function settingsValue(update, copy) {
+    if (!update) return "";
+    if (isNightlyBuild(update)) {
+      const run = nightlyRun(update.currentVersion);
+      return run === null ? copy.nightly : `${copy.nightly} #${run}`;
+    }
+    if (isDevBuild(update)) return copy.dev;
+    return update.currentVersion ? `v${update.currentVersion}` : "";
+  }
+
+  function updateSecondaryLink(update) {
+    if (!update || update.supported === false) return null;
+    if (isNightlyBuild(update)) return { kind: "changes", href: UPDATE_LINKS.changes };
+    const version = update.availableVersion;
+    const href =
+      version && !isNightlyVersion(version)
+        ? `${UPDATE_LINKS.releases}/tag/v${version}`
+        : UPDATE_LINKS.releases;
+    return { kind: "notes", href };
+  }
+
+  function updateManualLink(update) {
+    return isNightlyBuild(update) ? UPDATE_LINKS.nightly : UPDATE_LINKS.releases;
   }
 
   function describeUpdate(update, copy, options = {}) {
     const busy = options.busy === true;
     const overrideMessage = options.message || "";
     const isChinese = options.isChinese === true;
-    let label = copy.check;
-    let disabled = busy;
-    if (update?.status === "checking") {
-      label = copy.checking;
-      disabled = true;
-    } else if (update?.status === "downloading" || update?.status === "verifying") {
-      label = copy.downloading;
-      disabled = true;
-    } else if (update?.status === "installing" || update?.status === "permission_required") {
-      label = copy.installing;
-      disabled = true;
-    } else if (update?.cached && update.availableVersion) {
-      label = copy.install(update.availableVersion);
-    } else if (update?.availableVersion) {
-      label = copy.available(update.availableVersion, formattedSize(update.size, isChinese));
+    const secondary = updateSecondaryLink(update);
+    const failures = copy.failures || {};
+    const base = {
+      kind: "check",
+      action: "check",
+      label: copy.check,
+      ariaLabel: copy.check,
+      disabled: busy,
+      busy: false,
+      icon: null,
+      statusText: "",
+      alert: false,
+      latest: false,
+      href: "",
+      secondary,
+      target: "",
+      sizeText: "",
+    };
+    const result = (next) => {
+      const combined = { ...base, ...next };
+      combined.statusText = overrideMessage || combined.statusText;
+      combined.alert = Boolean(overrideMessage) || combined.alert;
+      return combined;
+    };
+
+    // `supported` wins over every native status: an unsupported build never
+    // offers a fake check, even if an older shell reports an error or candidate.
+    if (update && update.supported === false) {
+      return {
+        ...base,
+        kind: "unsupported",
+        action: "manual",
+        label: copy.manualDownload,
+        ariaLabel: copy.manualDownload,
+        disabled: false,
+        statusText: copy.unsupported,
+        href: updateManualLink(update),
+        secondary: null,
+      };
     }
-    // `checkUpdate` resolves even when the check failed or this build has no
-    // automatic updates, so only the reported status says what happened.
-    let statusText = overrideMessage;
-    if (!statusText && update?.status === "up_to_date") statusText = copy.upToDate;
-    else if (!statusText && update?.status === "error") statusText = copy.failed;
-    return { label, disabled, statusText };
+
+    const status = update?.status || "idle";
+    const availableVersion = update?.availableVersion || "";
+    const target = availableVersion ? updateTarget(availableVersion) : "";
+    const sizeText = availableVersion ? formattedSize(update?.size, isChinese) : "";
+    const cached = update?.cached === true && Boolean(availableVersion);
+
+    if (options.checking === true || status === "checking") {
+      return result({
+        kind: "checking",
+        action: "none",
+        label: copy.checking,
+        ariaLabel: copy.checkingAria || copy.checking,
+        disabled: true,
+        busy: true,
+      });
+    }
+    if (status === "up_to_date") {
+      return result({
+        kind: "latest",
+        action: "check",
+        label: copy.latest,
+        ariaLabel: copy.check,
+        disabled: busy,
+        latest: true,
+      });
+    }
+    if (status === "downloading" || status === "verifying") {
+      return result({
+        kind: "busy",
+        action: "none",
+        label: "",
+        ariaLabel: status === "downloading" ? copy.downloading : copy.verifying,
+        disabled: true,
+        busy: true,
+      });
+    }
+    if (status === "permission_required" || status === "installing") {
+      return result({
+        kind: "busy",
+        action: "none",
+        label: "",
+        ariaLabel: copy.installing,
+        disabled: true,
+        busy: true,
+      });
+    }
+
+    if (status === "error") {
+      const failureKey = typeof update.failure === "string" ? update.failure : "";
+      const failureText = failures[failureKey] || failures.check || "";
+      let label = copy.retry;
+      let ariaLabel = copy.retry;
+      let icon = null;
+      let errorSize = "";
+      let action = "check";
+      if (failureKey === "incompatible") {
+        label = copy.check;
+        ariaLabel = copy.check;
+      } else if (failureKey === "check" || failureKey === "conflict") {
+        label = copy.retry;
+        ariaLabel = copy.retry;
+      } else if (cached) {
+        label = copy.install(target);
+        ariaLabel = copy.installAria ? copy.installAria(target) : label;
+        icon = "local";
+        action = "start";
+      } else if (availableVersion) {
+        label = copy.available(target);
+        ariaLabel = "";
+        errorSize = sizeText;
+        action = "start";
+      }
+      return result({
+        kind: "error",
+        action,
+        label,
+        ariaLabel,
+        icon,
+        disabled: busy,
+        statusText: failureText,
+        alert: true,
+        target,
+        sizeText: errorSize,
+      });
+    }
+
+    if (cached) {
+      return result({
+        kind: "install",
+        action: "start",
+        label: copy.install(target),
+        ariaLabel: copy.installAria ? copy.installAria(target) : copy.install(target),
+        icon: "local",
+        disabled: busy,
+        target,
+      });
+    }
+    if (availableVersion) {
+      return result({
+        kind: "available",
+        action: "start",
+        label: copy.available(target),
+        ariaLabel: "",
+        disabled: busy,
+        target,
+        sizeText,
+      });
+    }
+    return result({});
   }
 
   function pushStatusLabel(space, copy) {
@@ -261,7 +447,16 @@
     showNotifications,
     browserPushSpace,
     formattedSize,
+    nightlyRun,
+    isNightlyVersion,
+    isNightlyBuild,
+    isDevBuild,
+    updateTarget,
     hasAvailableUpdate,
+    settingsValue,
+    updateSecondaryLink,
+    updateManualLink,
+    UPDATE_LINKS,
     describeUpdate,
     pushStatusLabel,
     stripChooserQuery,

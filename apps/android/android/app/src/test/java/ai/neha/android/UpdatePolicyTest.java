@@ -64,6 +64,14 @@ public class UpdatePolicyTest {
     @Test
     public void bannerKeepsTheVersionAndDownloadSizeFirstForNarrowScreens() {
         assertEquals("Neha v2026.12.1 · 8.4 MB", UpdatePolicy.bannerText("2026.12.1", 8812544));
+        assertEquals("Neha #83 · 8.4 MB", UpdatePolicy.bannerText("0.0.83-ci.g4d2e1ab", 8812544));
+        assertEquals("✓ Neha v2026.12.1", UpdatePolicy.bannerReadyText("2026.12.1"));
+        assertEquals("✓ Neha #83", UpdatePolicy.bannerReadyText("0.0.83-ci.g4d2e1ab"));
+        assertEquals("Neha v2026.12.1", UpdatePolicy.appTarget("2026.12.1"));
+        assertEquals("Neha #83", UpdatePolicy.appTarget("0.0.83-ci.g4d2e1ab"));
+        assertTrue(UpdatePolicy.isNightlyTrack("0.0.83-ci.g4d2e1ab"));
+        assertFalse(UpdatePolicy.isNightlyTrack("2026.12.1"));
+        assertFalse(UpdatePolicy.isNightlyTrack("0.0.0-dev"));
     }
 
     @Test

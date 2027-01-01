@@ -101,6 +101,14 @@ public class UpdateManifestTest {
             "https://github.com/suraciii/neha/commits/main",
             UpdateManifest.releasePageUrl(version)
         );
+        assertEquals(
+            "https://github.com/suraciii/neha/commits/main",
+            UpdateManifest.changesUrl()
+        );
+        assertEquals(
+            "https://github.com/suraciii/neha/blob/main/docs/install.md#release-channels",
+            UpdateManifest.nightlyInstallUrl()
+        );
         assertTrue(UpdateManifest.isNightlyVersion(version));
         assertFalse(UpdateManifest.isNightlyVersion("0.0.0-ci.gfe3c569"));
         assertFalse(UpdateManifest.isNightlyVersion("0.0.65536-ci.gfe3c569"));
