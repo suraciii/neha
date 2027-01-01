@@ -1565,6 +1565,7 @@ mod tests {
                 message: None,
             })
             .unwrap();
+        tokio::task::yield_now().await;
         tokio::time::advance(super::DESKTOP_REMOTE_INSTALL_TIMEOUT + Duration::from_secs(1)).await;
         tokio::time::timeout(Duration::from_secs(2), task)
             .await

@@ -2155,8 +2155,14 @@ fn desktop_auto_install_follows_greetings_and_clears_with_the_computer() {
 
     let mut enabled = desktop_metadata(None, None, true);
     enabled.desktop_auto_install = Some(true);
-    let (_link, _outgoing) = connect_full(&links, computer, CHANNEL_VERSION, enabled);
+    let (enabled_link, _outgoing) = connect_full(&links, computer, CHANNEL_VERSION, enabled);
     assert_eq!(links.desktop_auto_install(computer), Some(true));
+    assert!(links.disconnect(&enabled_link));
+    assert_eq!(
+        links.desktop_auto_install(computer),
+        Some(true),
+        "a transient disconnect preserves the last declared automatic-update setting"
+    );
 
     // A CLI Local Computer or an older Desktop omits the field and clears it.
     let (link, _outgoing) = connect_full(

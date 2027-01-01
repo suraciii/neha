@@ -8334,6 +8334,10 @@ for line in sys.stdin:
             Some(false)
         );
         assert_eq!(
+            super::desktop_auto_install_fact(false, true, Some("true")),
+            Some(false)
+        );
+        assert_eq!(
             super::desktop_auto_install_fact(false, true, None),
             Some(false)
         );
