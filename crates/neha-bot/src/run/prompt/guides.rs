@@ -1,7 +1,7 @@
 use neha::id::Id;
 
 use crate::ports::BotLinksPort;
-use neha_record::state::State;
+use neha_record::state::{RunView, State};
 
 use super::*;
 
@@ -40,7 +40,31 @@ pub fn guide_scene(
     hosted_browser: bool,
     interactive_widgets: bool,
 ) -> GuideScene {
-    let run = run.and_then(|run| state.runs.get(&run));
+    guide_scene_for_run_view(
+        state,
+        bot,
+        acting,
+        run.and_then(|run| state.runs.get(&run)),
+        chat,
+        screen_tools,
+        hosted_browser,
+        interactive_widgets,
+    )
+}
+
+/// Reads the context of a caller-resolved Run to decide which guides its index
+/// may advertise.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn guide_scene_for_run_view(
+    state: &State,
+    bot: Id,
+    acting: Id,
+    run: Option<&RunView>,
+    chat: Option<Id>,
+    screen_tools: bool,
+    hosted_browser: bool,
+    interactive_widgets: bool,
+) -> GuideScene {
     let home = run
         .and_then(|run| run.computer)
         .or_else(|| state.bots.get(&bot).map(|bot| bot.computer));
@@ -291,6 +315,44 @@ pub fn run_tools_and_skills_with_budget(
     context_window: u32,
     interactive_widgets: bool,
 ) -> (Vec<neha_loop::ToolSpec>, String) {
+    let run_view = run.and_then(|run| {
+        state
+            .read()
+            .ok()
+            .and_then(|state| state.runs.get(&run).cloned())
+    });
+    run_tools_and_skills_with_budget_for_run_view(
+        state,
+        bot,
+        acting,
+        instructions_only,
+        solo_local,
+        screens,
+        run_view.as_ref(),
+        chat,
+        links,
+        context_window,
+        interactive_widgets,
+    )
+}
+
+/// Returns the tools a Bot may call and the skills it may load, using a
+/// caller-resolved Run view so an evicted terminal Run keeps its recorded
+/// Subagent, owner-Chat, and Computer context.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_tools_and_skills_with_budget_for_run_view(
+    state: neha_record::state::StateRef<'_>,
+    bot: Id,
+    acting: Id,
+    instructions_only: bool,
+    solo_local: bool,
+    screens: crate::run::ScreenOffer,
+    run: Option<&RunView>,
+    chat: Option<Id>,
+    links: Option<&dyn BotLinksPort>,
+    context_window: u32,
+    interactive_widgets: bool,
+) -> (Vec<neha_loop::ToolSpec>, String) {
     let max_skill_chars = skill_index_chars(context_window);
     let manages_space = state
         .read()
@@ -322,9 +384,7 @@ pub fn run_tools_and_skills_with_budget(
                     false,
                 ));
             }
-            let subagent = run
-                .and_then(|run| state.runs.get(&run))
-                .is_some_and(|view| view.subagent.is_some());
+            let subagent = run.is_some_and(|view| view.subagent.is_some());
             (skills, subagent)
         })
         .unwrap_or_default();
@@ -335,7 +395,7 @@ pub fn run_tools_and_skills_with_budget(
     let (guides, tracked_work_pointer) = state
         .read()
         .map(|state| {
-            let scene = guide_scene(
+            let scene = guide_scene_for_run_view(
                 &state,
                 bot,
                 acting,
@@ -354,9 +414,11 @@ pub fn run_tools_and_skills_with_budget(
         .read()
         .map(|state| {
             (
-                crate::computer_access::shell_target_for_run(&state, run, bot, links),
-                crate::computer_access::ssh_only_for_run(&state, run, bot),
-                crate::computer_access::file_edit_window_offered_for_run(&state, run, bot, links),
+                crate::computer_access::shell_target_for_run_view(&state, run, bot, links),
+                crate::computer_access::ssh_only_for_run_view(&state, run, bot),
+                crate::computer_access::file_edit_window_offered_for_run_view(
+                    &state, run, bot, links,
+                ),
             )
         })
         .unwrap_or((neha_loop::tools::ShellTarget::Posix, false, true));

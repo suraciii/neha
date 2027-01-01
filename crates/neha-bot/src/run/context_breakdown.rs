@@ -11,18 +11,18 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use neha::computer::Picture;
+use neha::seq::Seq;
 use neha::usage::ProviderScope;
 use neha_loop::model::{Message as LoopMessage, ToolCall};
-use neha_record::state::{
-    FatalHandlers, MemoryView, ModelView, RunView, SharedState, State, StateRef,
-};
-use neha_record::store::read::HistoryRequest;
+use neha_record::state::{MemoryView, ModelView, RunView, State, StateRef};
+use neha_record::store::read::{HistoryRequest, HistorySnapshot};
 use neha_record::store::{ProjectedStore, StoredRunMetadata};
 
 use super::prompt::{
     MAX_TURN_PICTURES, PromptCapabilities, history_messages_from_snapshot, is_vision_image,
-    memory_prompt_for_entries, prompt_for_with_previews_and_memories_and_locale_and_capabilities,
-    run_tools_and_skills_with_budget,
+    memory_prompt_for_entries,
+    prompt_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view,
+    run_tools_and_skills_with_budget_for_run_view, subagent_history_from_snapshot,
 };
 
 /// The four unscaled estimates, in tokens, for one Run's current context.
@@ -96,6 +96,21 @@ pub fn resolve_context_limit(
     metadata: Option<&StoredRunMetadata>,
     deployment_models: &[ModelView],
 ) -> Option<u32> {
+    resolve_model_context(state, run, metadata, deployment_models).map(|(limit, _)| limit)
+}
+
+/// Resolves the Model's context limit and whether it reads inline image pixels.
+///
+/// The bound Model wins and keeps its own `reads_images`. Without a matching
+/// bound Model every visible same-name Model must agree on one positive limit;
+/// the limit is kept even when those matches disagree on `reads_images`, which
+/// is `true` only when every matching Model supports vision.
+fn resolve_model_context(
+    state: &State,
+    run: &RunView,
+    metadata: Option<&StoredRunMetadata>,
+    deployment_models: &[ModelView],
+) -> Option<(u32, bool)> {
     let model_name = metadata?.model_name.as_str();
     if model_name.is_empty() {
         return None;
@@ -118,26 +133,32 @@ pub fn resolve_context_limit(
             && model.name == model_name
             && model.context_limit > 0
         {
-            return Some(model.context_limit);
+            return Some((model.context_limit, model.reads_images));
         }
         if let Some(model) = deployment_models.iter().find(|model| model.id == bound)
             && model.name == model_name
             && model.context_limit > 0
         {
-            return Some(model.context_limit);
+            return Some((model.context_limit, model.reads_images));
         }
     }
-    let mut unique = None;
+    let mut unique: Option<(u32, bool)> = None;
     let mut consider = |model: &ModelView| -> bool {
         if model.name != model_name || model.context_limit == 0 {
             return true;
         }
         match unique {
             None => {
-                unique = Some(model.context_limit);
+                unique = Some((model.context_limit, model.reads_images));
                 true
             }
-            Some(limit) => limit == model.context_limit,
+            Some((limit, reads_images)) => {
+                if limit != model.context_limit {
+                    return false;
+                }
+                unique = Some((limit, reads_images && model.reads_images));
+                true
+            }
         }
     };
     // Space-scope matches are considered first, then the acting User's own
@@ -236,38 +257,29 @@ pub async fn estimate_context_parts(
     deployment_models: &[ModelView],
 ) -> Option<ContextBreakdown> {
     let (step, used) = last_usage_step(run)?;
-    // A terminal Run may no longer be in Hot state. Insert a read-only copy
-    // into a private state handle so prompt and history builders can see its
-    // recorded Bot, locale, subagent flag, and plan without mutating Space
-    // state.
-    let synthetic = {
+    let (limit, reads_images) = {
         let guard = state.read().ok()?;
-        if guard.runs.contains_key(&run.id) {
-            None
-        } else {
-            let mut cloned = guard.clone();
-            cloned.runs.insert(run.id, run.clone());
-            Some(SharedState::new(cloned, Arc::new(FatalHandlers::default())))
-        }
+        resolve_model_context(&guard, run, metadata, deployment_models)?
     };
-    let state_ref = synthetic.as_ref().unwrap_or(state);
-    let limit = {
-        let guard = state_ref.read().ok()?;
-        resolve_context_limit(&guard, run, metadata, deployment_models)?
-    };
-    let memories = store
+    let mut memories = store
         .reader()
         .bot_memories(run.bot, true)
         .await
         .unwrap_or_default();
-    let conversation = if run.subagent.is_some() {
-        subagent_conversation_tokens(state_ref, run, step)
+    let memory_cutoff = if run.usage_seq > Seq::ZERO {
+        run.usage_seq
     } else {
-        main_conversation_tokens(store, state_ref, run).await?
+        run.started.unwrap_or(run.seq)
     };
-    let fixed = estimate_fixed(state_ref, run, limit);
-    let memory = estimate_memory(state_ref, run, &memories);
-    let actions = estimate_actions(run, step);
+    memories.retain(|memory| memory.seq <= memory_cutoff);
+    let conversation = if run.subagent.is_some() {
+        subagent_conversation_tokens(store, state, run, step).await?
+    } else {
+        main_conversation_tokens(store, state, run, reads_images).await?
+    };
+    let fixed = estimate_fixed(state, run, limit, reads_images);
+    let memory = estimate_memory(state, run, &memories);
+    let actions = estimate_actions(run, step, reads_images);
     let estimates = ContextEstimates {
         fixed,
         memory,
@@ -311,20 +323,20 @@ fn fallback_picture_tokens(count: usize) -> u64 {
 
 /// Estimates the fixed system prompt and offered tool schemas, without the
 /// memory block (memory is estimated separately).
-fn estimate_fixed(state: StateRef<'_>, run: &RunView, limit: u32) -> u64 {
+fn estimate_fixed(state: StateRef<'_>, run: &RunView, limit: u32, reads_images: bool) -> u64 {
     let bot_name = state
         .read()
         .ok()
         .and_then(|state| state.bots.get(&run.bot).map(|bot| bot.name.clone()))
         .unwrap_or_default();
-    let (mut tools, skills) = run_tools_and_skills_with_budget(
+    let (mut tools, skills) = run_tools_and_skills_with_budget_for_run_view(
         state,
         run.bot,
         run.acting,
         false,
         false,
         super::ScreenOffer::NONE,
-        Some(run.id),
+        Some(run),
         Some(run.chat),
         None,
         limit,
@@ -385,12 +397,12 @@ fn estimate_fixed(state: StateRef<'_>, run: &RunView, limit: u32) -> u64 {
             tools.extend(neha_loop::tools::multi_computer_specs());
         }
     }
-    let system = prompt_for_with_previews_and_memories_and_locale_and_capabilities(
+    let system = prompt_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view(
         state,
         &bot_name,
         run.bot,
         run.chat,
-        run.id,
+        Some(run),
         run.acting,
         &skills,
         "",
@@ -398,7 +410,10 @@ fn estimate_fixed(state: StateRef<'_>, run: &RunView, limit: u32) -> u64 {
         None,
         &[],
         run.locale.as_deref(),
-        PromptCapabilities::default(),
+        PromptCapabilities {
+            reads_images,
+            ..Default::default()
+        },
     );
     u64::from(neha_loop::estimate_tokens_with_system(
         Some(&LoopMessage::system(system)),
@@ -433,29 +448,54 @@ async fn main_conversation_tokens(
     store: &ProjectedStore,
     state: StateRef<'_>,
     run: &RunView,
+    reads_images: bool,
 ) -> Option<u64> {
     let request = {
         let guard = state.read().ok()?;
         HistoryRequest::for_run(run, &guard)
     };
+    // The `compactions` table keeps only the latest boundary per
+    // `(chat, thread_key, bot)`. Once that boundary reaches the Run's cutoff,
+    // the history read would see no usable compaction and scan the whole
+    // uncompacted span, so fail closed before the SQL read.
+    let latest = store
+        .reader()
+        .compaction(run.chat, request.thread.filter(|_| request.group), run.bot)
+        .await
+        .ok()?;
+    if latest.is_some_and(|compaction| compaction.up_to_seq >= request.cutoff) {
+        return None;
+    }
     let snapshot = store.reader().history_snapshot(request).await.ok()?;
     let history = {
         let guard = state.read().ok()?;
         history_messages_from_snapshot(&snapshot, &guard, Some(run.message), &HashMap::new())
     };
     let tokens = u64::from(neha_loop::estimate_tokens(&history, &[]));
-    let pictures = current_turn_picture_count(&snapshot, run);
+    let pictures = if reads_images {
+        current_turn_picture_count(&snapshot, run)
+    } else {
+        0
+    };
     Some(tokens.saturating_add(fallback_picture_tokens(pictures)))
 }
 
 /// Counts the vision attachments the current turn injects, capped by the
 /// loop's per-turn picture allowance.
-fn current_turn_picture_count(
-    snapshot: &neha_record::store::read::HistorySnapshot,
-    run: &RunView,
-) -> usize {
+fn current_turn_picture_count(snapshot: &HistorySnapshot, run: &RunView) -> usize {
+    let thread = snapshot
+        .message(run.message)
+        .and_then(|message| message.thread_id);
+    let compaction_up_to = snapshot
+        .compactions
+        .iter()
+        .find(|view| {
+            view.bot == snapshot.bot && view.thread == thread && view.up_to_seq < snapshot.cutoff
+        })
+        .map_or(Seq::ZERO, |view| view.up_to_seq);
     let mut ids = Vec::new();
     if let Some(message) = snapshot.message(run.message)
+        && message.seq > compaction_up_to
         && (matches!(message.author, neha::record::Author::User(_))
             || (snapshot.group && message.thread_id == Some(message.id)))
     {
@@ -489,25 +529,56 @@ fn current_turn_picture_count(
 ///
 /// The measured Step's input does not include its own reply or the final
 /// `run.result` output, so both stay out of the conversation estimate.
-fn subagent_conversation_tokens(state: StateRef<'_>, run: &RunView, last_usage_step: u32) -> u64 {
-    let mut messages = Vec::new();
-    if let Some(input) = run.input.as_deref().filter(|input| !input.is_empty()) {
-        messages.push(LoopMessage::user(input));
-    }
-    let replies: Vec<String> = state
+async fn subagent_conversation_tokens(
+    store: &ProjectedStore,
+    state: StateRef<'_>,
+    run: &RunView,
+    last_usage_step: u32,
+) -> Option<u64> {
+    let mut request = {
+        let guard = state.read().ok()?;
+        HistoryRequest::for_run(run, &guard)
+    };
+    // A Subagent never reads its parent Chat's history: it only needs the
+    // current Run's anchor Message point-read plus its own earlier Runs.
+    // Setting `after` to the cutoff makes the range scan empty and immune to
+    // the parent Chat's latest compaction.
+    request.after = request.cutoff;
+    request.message_ids.clear();
+    request.run_ids.clear();
+    let snapshot = store.reader().history_snapshot(request).await.ok()?;
+    let replies = state
         .read()
-        .map(|guard| {
-            guard
-                .run_replies(run.id)
-                .iter()
-                .filter(|reply| reply.step < last_usage_step)
-                .filter_map(|reply| reply.content.clone())
-                .filter(|content| !content.trim().is_empty())
-                .collect()
-        })
+        .map(|guard| guard.run_replies(run.id).to_vec())
         .unwrap_or_default();
+    Some(subagent_conversation_tokens_from_snapshot(
+        &snapshot,
+        run,
+        &replies,
+        last_usage_step,
+    ))
+}
+
+/// Estimates a Subagent's conversation from its snapshot and still-resident
+/// replies recorded before the measured Step.
+fn subagent_conversation_tokens_from_snapshot(
+    snapshot: &HistorySnapshot,
+    run: &RunView,
+    replies: &[neha::record::RunReply],
+    last_usage_step: u32,
+) -> u64 {
+    let mut messages = subagent_history_from_snapshot(snapshot, run);
     for reply in replies {
-        messages.push(LoopMessage::assistant(reply));
+        if reply.step >= last_usage_step {
+            continue;
+        }
+        if let Some(content) = reply
+            .content
+            .as_deref()
+            .filter(|content| !content.trim().is_empty())
+        {
+            messages.push(LoopMessage::assistant(content));
+        }
     }
     u64::from(neha_loop::estimate_tokens(&messages, &[]))
 }
@@ -515,7 +586,7 @@ fn subagent_conversation_tokens(state: StateRef<'_>, run: &RunView, last_usage_s
 /// Estimates earlier tool calls and their results. Only actions from Steps
 /// before the measured Step are in that Step's request: an action the
 /// measured Step just requested has not returned to the Model yet.
-fn estimate_actions(run: &RunView, last_usage_step: u32) -> u64 {
+fn estimate_actions(run: &RunView, last_usage_step: u32, reads_images: bool) -> u64 {
     let mut messages = Vec::new();
     for action in &run.actions {
         if action.step >= last_usage_step {
@@ -534,7 +605,11 @@ fn estimate_actions(run: &RunView, last_usage_step: u32) -> u64 {
         messages.push(LoopMessage::tool_result_with_picture(
             call_id,
             super::recovery::action_result_text(action),
-            action.image.as_ref().map(|_| fallback_picture()),
+            if reads_images {
+                action.image.as_ref().map(|_| fallback_picture())
+            } else {
+                None
+            },
         ));
     }
     u64::from(neha_loop::estimate_tokens(&messages, &[]))
@@ -542,13 +617,15 @@ fn estimate_actions(run: &RunView, last_usage_step: u32) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
     use neha::id::Id;
     use neha::record::{ActionStatus, RunOrigin, RunStatus};
     use neha::seq::Seq;
     use neha::surface::ThinkingLevel;
     use neha::usage::Usage;
-    use neha_record::state::{ActionView, BotView, ProviderView, StepView};
+    use neha_record::state::{ActionView, BotView, MessageView, ProviderView, StepView};
     use serde_json::json;
 
     fn run_view() -> RunView {
@@ -651,13 +728,24 @@ mod tests {
         context_limit: u32,
         scope: ProviderScope,
     ) -> ModelView {
+        model_with_reads_images(id, provider, name, context_limit, scope, false)
+    }
+
+    fn model_with_reads_images(
+        id: Id,
+        provider: Id,
+        name: &str,
+        context_limit: u32,
+        scope: ProviderScope,
+        reads_images: bool,
+    ) -> ModelView {
         serde_json::from_value(json!({
             "id": id,
             "provider": provider,
             "name": name,
             "context_limit": context_limit,
             "max_output": 100,
-            "reads_images": false,
+            "reads_images": reads_images,
             "thinks": false,
             "tools": true,
             "scope": scope,
@@ -702,6 +790,12 @@ mod tests {
             error: None,
             image: None,
         }
+    }
+
+    fn action_with_image(step: u32, tool: &str, output: &str, image: Option<&str>) -> ActionView {
+        let mut view = action(step, tool, output);
+        view.image = image.map(str::to_owned);
+        view
     }
 
     #[test]
@@ -818,16 +912,30 @@ mod tests {
             action(2, "shell", "second result"),
             action(3, "shell", "the measured step's own call"),
         ];
-        let before_third = estimate_actions(&run, 3);
-        let before_second = estimate_actions(&run, 2);
+        let before_third = estimate_actions(&run, 3, true);
+        let before_second = estimate_actions(&run, 2, true);
         assert!(before_third > before_second);
-        assert_eq!(before_second, estimate_actions(&run, 2));
+        assert_eq!(before_second, estimate_actions(&run, 2, true));
         let only_measured = {
             let mut run = run.clone();
             run.actions.retain(|action| action.step == 3);
-            estimate_actions(&run, 3)
+            estimate_actions(&run, 3, true)
         };
         assert_eq!(only_measured, 0);
+
+        let mut pictured = run_view();
+        pictured.actions = vec![action_with_image(1, "screenshot", "screen", Some("sha"))];
+        assert!(
+            estimate_actions(&pictured, 2, true) > estimate_actions(&pictured, 2, false),
+            "a vision Model pays for the action picture"
+        );
+        let mut plain_actions = run_view();
+        plain_actions.actions = vec![action(1, "shell", "first result")];
+        assert_eq!(
+            estimate_actions(&plain_actions, 2, true),
+            estimate_actions(&plain_actions, 2, false),
+            "a text-only action result has no picture to gate"
+        );
     }
 
     fn reply(run: Id, step: u32, content: &str) -> neha::record::RunReply {
@@ -840,44 +948,120 @@ mod tests {
         .expect("a RunReply")
     }
 
-    fn state_ref(state: State) -> SharedState {
-        SharedState::new(state, Arc::new(FatalHandlers::default()))
+    fn message_view(
+        id: Id,
+        chat: Id,
+        author: neha::record::Author,
+        text: &str,
+        seq: i64,
+    ) -> MessageView {
+        MessageView {
+            id,
+            chat,
+            author,
+            acting: None,
+            text: text.to_owned(),
+            file: None,
+            files: Vec::new(),
+            card: None,
+            app_context: Vec::new(),
+            at: neha::time::Timestamp::UNIX_EPOCH,
+            seq: Seq::from_i64(seq).expect("a positive sequence"),
+            run: None,
+            runs: Vec::new(),
+            mentions: Vec::new(),
+            all_bots: false,
+            thread_id: None,
+            reply_to: None,
+            handoff: None,
+            compacted: Some(false),
+            compacted_summary: None,
+            run_summary: None,
+            automation: None,
+            source_channel: None,
+        }
+    }
+
+    fn subagent_snapshot(
+        current: &RunView,
+        prior: Vec<RunView>,
+        messages: Vec<MessageView>,
+    ) -> HistorySnapshot {
+        let mut runs = HashMap::new();
+        for run in prior.into_iter().chain(std::iter::once(current.clone())) {
+            runs.insert(run.id, run);
+        }
+        HistorySnapshot {
+            run: current.id,
+            chat: current.chat,
+            group: false,
+            bot: current.bot,
+            acting: current.acting,
+            cutoff: current.started.unwrap_or(current.seq),
+            messages,
+            files: HashMap::new(),
+            compactions: Vec::new(),
+            runs,
+            consumed_messages: Vec::new(),
+        }
     }
 
     #[test]
-    fn a_subagent_conversation_counts_only_replies_before_the_measured_step() {
+    fn a_subagent_conversation_counts_prior_rounds_the_anchor_and_prior_replies() {
         let mut run = run_view();
+        run.seq = Seq::from_i64(10).unwrap();
+        run.started = Some(Seq::from_i64(11).unwrap());
         run.subagent = Some(Id::new());
         run.input = Some("Find the receipt".to_owned());
-        let input_only = subagent_conversation_tokens(&state_ref(State::default()), &run, 1);
+        let anchor = message_view(
+            run.message,
+            run.chat,
+            neha::record::Author::User(run.acting),
+            "The user asked about the quarterly receipt.",
+            1,
+        );
+        let snapshot = subagent_snapshot(&run, Vec::new(), vec![anchor]);
+        let input_only = subagent_conversation_tokens_from_snapshot(&snapshot, &run, &[], 1);
+        let no_anchor = subagent_snapshot(&run, Vec::new(), Vec::new());
+        assert!(
+            input_only > subagent_conversation_tokens_from_snapshot(&no_anchor, &run, &[], 1),
+            "the first turn carries the User's anchor Message"
+        );
 
         // The final result is output, never input to the measured Step.
         let mut with_result = run.clone();
         with_result.result = Some("very long final report ".repeat(500));
         assert_eq!(
-            subagent_conversation_tokens(&state_ref(State::default()), &with_result, 1),
+            subagent_conversation_tokens_from_snapshot(&snapshot, &with_result, &[], 1),
             input_only
         );
 
         // A reply recorded for the measured Step itself is its output.
-        let mut same_step = State::default();
-        same_step.replies.insert(
-            run.id,
-            vec![reply(run.id, 1, &"step one output ".repeat(200))],
-        );
+        let same_step = [reply(run.id, 1, &"step one output ".repeat(200))];
         assert_eq!(
-            subagent_conversation_tokens(&state_ref(same_step), &with_result, 1),
+            subagent_conversation_tokens_from_snapshot(&snapshot, &with_result, &same_step, 1),
             input_only
         );
 
         // An earlier Step's reply is input to the measured Step.
-        let mut prior = State::default();
-        prior
-            .replies
-            .insert(run.id, vec![reply(run.id, 1, "earlier answer")]);
+        let prior_reply = [reply(run.id, 1, "earlier answer")];
         assert!(
-            subagent_conversation_tokens(&state_ref(prior), &run, 2) > input_only,
+            subagent_conversation_tokens_from_snapshot(&snapshot, &run, &prior_reply, 2)
+                > input_only,
             "a prior Step's reply belongs to the next Step's input"
+        );
+
+        // An earlier Subagent Run contributes its own input and final result.
+        let mut prior_run = run.clone();
+        prior_run.id = Id::new();
+        prior_run.seq = Seq::from_i64(2).unwrap();
+        prior_run.started = Some(Seq::from_i64(3).unwrap());
+        prior_run.input = Some("First research task".to_owned());
+        prior_run.result = Some("First answer ".repeat(100));
+        let continued = subagent_snapshot(&run, vec![prior_run], Vec::new());
+        assert!(
+            subagent_conversation_tokens_from_snapshot(&continued, &run, &[], 1) > input_only,
+            "an earlier Subagent round belongs to the continuation"
         );
     }
 
@@ -1051,6 +1235,88 @@ mod tests {
         assert_eq!(
             resolve_context_limit(&state, &run, Some(&meta), &[second]),
             None
+        );
+    }
+
+    #[test]
+    fn model_context_keeps_the_limit_and_requires_all_matches_for_vision() {
+        let mut run = run_view();
+        run.acting = Id::new();
+        let provider_id = Id::new();
+        let mut state = State::default();
+        state.providers.insert(
+            provider_id,
+            provider(provider_id, None, ProviderScope::Space),
+        );
+        let text_id = Id::new();
+        state.models.insert(
+            text_id,
+            model_with_reads_images(
+                text_id,
+                provider_id,
+                "same-name",
+                128_000,
+                ProviderScope::Space,
+                false,
+            ),
+        );
+        let meta = metadata(run.id, "same-name");
+        assert_eq!(
+            resolve_model_context(&state, &run, Some(&meta), &[]),
+            Some((128_000, false))
+        );
+        assert_eq!(
+            resolve_context_limit(&state, &run, Some(&meta), &[]),
+            Some(128_000)
+        );
+
+        let vision_id = Id::new();
+        state.models.insert(
+            vision_id,
+            model_with_reads_images(
+                vision_id,
+                provider_id,
+                "same-name",
+                128_000,
+                ProviderScope::Space,
+                true,
+            ),
+        );
+        assert_eq!(
+            resolve_model_context(&state, &run, Some(&meta), &[]),
+            Some((128_000, false)),
+            "mixed vision support keeps the limit but disables picture tokens"
+        );
+        assert_eq!(
+            resolve_context_limit(&state, &run, Some(&meta), &[]),
+            Some(128_000)
+        );
+
+        state.models.remove(&text_id);
+        assert_eq!(
+            resolve_model_context(&state, &run, Some(&meta), &[]),
+            Some((128_000, true))
+        );
+
+        // The bound Model keeps its own vision support even when another
+        // same-name Model differs.
+        state.models.insert(
+            text_id,
+            model_with_reads_images(
+                text_id,
+                provider_id,
+                "same-name",
+                128_000,
+                ProviderScope::Space,
+                false,
+            ),
+        );
+        let mut bound = bot(run.bot, run.acting, Some(vision_id));
+        bound.id = run.bot;
+        state.bots.insert(run.bot, bound);
+        assert_eq!(
+            resolve_model_context(&state, &run, Some(&meta), &[]),
+            Some((128_000, true))
         );
     }
 }
