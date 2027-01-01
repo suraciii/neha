@@ -1528,6 +1528,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                                         : "";
                                     const restartNote = () =>
                                       row.status === "unknown" &&
+                                      action.server == null &&
                                       isRestartRecoveredError(action.error)
                                         ? t("runDetails.action.interruptedByRestart")
                                         : "";

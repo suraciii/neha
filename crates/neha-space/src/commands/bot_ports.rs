@@ -618,7 +618,7 @@ impl BotLinksPort for CommandPlane {
     }
 
     fn online_changes(&self) -> Option<tokio::sync::broadcast::Receiver<Id>> {
-        Some(self.links.changes())
+        Some(self.links.channel_changes())
     }
 
     fn path_style(&self, computer: Id) -> neha::folder::PathStyle {
@@ -897,7 +897,7 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
     }
 
     fn online_changes(&self) -> Option<tokio::sync::broadcast::Receiver<Id>> {
-        Some(ComputerLinks::changes(self))
+        Some(ComputerLinks::channel_changes(self))
     }
 
     fn path_style(&self, computer: Id) -> neha::folder::PathStyle {

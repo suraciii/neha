@@ -1868,6 +1868,23 @@ describe("ActivityCard restart resume", () => {
     );
     expect(titleOf(completed.view)).not.toBe(t("chat.activity.resumedAfterRestart"));
   });
+
+  it("keeps the resumed class off a Group observer and a voice jobline", () => {
+    const closed = toolAction({
+      action: "a1",
+      tool: "shell",
+      status: "unknown",
+      error: tier2Marker,
+    });
+    const observer = renderCard(activity({ actions: [closed] }), { showBot: true });
+    expect(titleOf(observer.view)).toBe(t("chat.activity.thinking"));
+    expect(observer.view.container.firstElementChild?.classList).not.toContain("activity--resumed");
+    const voice = renderCard(activity({ actions: [closed] }), {
+      jobline: true,
+      voiceJobline: true,
+    });
+    expect(voice.view.container.firstElementChild?.classList).not.toContain("activity--resumed");
+  });
 });
 
 describe("ActivityCard desktop app aggregation", () => {

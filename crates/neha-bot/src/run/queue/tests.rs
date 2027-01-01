@@ -5,7 +5,7 @@ use neha_record::state::RunStatus;
 pub(super) struct FakeLinks {
     online: std::sync::Mutex<std::collections::HashSet<neha::id::Id>>,
     resetting: std::sync::Mutex<std::collections::HashSet<neha::id::Id>>,
-    changes: tokio::sync::broadcast::Sender<neha::id::Id>,
+    changes: Option<tokio::sync::broadcast::Sender<neha::id::Id>>,
 }
 
 impl FakeLinks {
@@ -13,13 +13,31 @@ impl FakeLinks {
         Self {
             online: std::sync::Mutex::new(std::collections::HashSet::new()),
             resetting: std::sync::Mutex::new(std::collections::HashSet::new()),
-            changes: tokio::sync::broadcast::channel(16).0,
+            changes: Some(tokio::sync::broadcast::channel(16).0),
+        }
+    }
+
+    pub(super) fn silent() -> Self {
+        Self {
+            online: std::sync::Mutex::new(std::collections::HashSet::new()),
+            resetting: std::sync::Mutex::new(std::collections::HashSet::new()),
+            changes: None,
         }
     }
 
     pub(super) fn connect(&self, computer: neha::id::Id) {
         self.online.lock().unwrap().insert(computer);
-        let _ = self.changes.send(computer);
+        if let Some(changes) = &self.changes {
+            let _ = changes.send(computer);
+        }
+    }
+
+    pub(super) fn send_noise(&self, count: usize) {
+        if let Some(changes) = &self.changes {
+            for _ in 0..count {
+                let _ = changes.send(neha::id::Id::new());
+            }
+        }
     }
 
     pub(super) fn set_resetting(&self, computer: neha::id::Id, resetting: bool) {
@@ -38,7 +56,7 @@ impl crate::ports::BotLinksPort for FakeLinks {
     }
 
     fn online_changes(&self) -> Option<tokio::sync::broadcast::Receiver<neha::id::Id>> {
-        Some(self.changes.subscribe())
+        self.changes.as_ref().map(|changes| changes.subscribe())
     }
 
     fn path_style(&self, _computer: neha::id::Id) -> neha::folder::PathStyle {
@@ -1574,10 +1592,19 @@ async fn local_reconnect_grace_wakes_on_connect_without_holding_a_slot_or_gate()
         let queue = Arc::clone(&queue);
         let links = Arc::clone(&links);
         async move {
-            super::pump::wait_for_local_reconnect(&queue, links.as_ref(), computer, || false).await;
+            let run_id = neha::id::Id::new();
+            let (_hold, mut cancel) = queue.hold_cancel(run_id);
+            super::pump::wait_for_local_reconnect(
+                &queue,
+                links.as_ref(),
+                computer,
+                || false,
+                &mut cancel,
+            )
+            .await;
         }
     });
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    clock.wait_for_sleepers(1).await;
     assert!(
         !waiter.is_finished(),
         "the offline Local Computer holds the wait"
@@ -1609,35 +1636,43 @@ async fn local_reconnect_grace_wakes_on_connect_without_holding_a_slot_or_gate()
 }
 
 #[tokio::test]
-async fn local_reconnect_grace_exits_on_drain_and_stop() {
+async fn local_reconnect_grace_exits_on_drain_stop_and_cancel() {
     use std::sync::Arc;
     use std::time::Duration;
 
-    for stop in [false, true] {
+    for action in ["drain", "stop", "cancel"] {
         let clock = Arc::new(neha_record::clock::ManualClock::default());
         let queue = Arc::new(super::RunQueue::with_clock(
             Arc::clone(&clock) as Arc<dyn neha_record::clock::Clock>
         ));
         let links = Arc::new(FakeLinks::new());
         let computer = neha::id::Id::new();
+        let run_id = neha::id::Id::new();
         let waiter = tokio::spawn({
             let queue = Arc::clone(&queue);
             let links = Arc::clone(&links);
             async move {
-                super::pump::wait_for_local_reconnect(&queue, links.as_ref(), computer, || false)
-                    .await;
+                let (_hold, mut cancel) = queue.hold_cancel(run_id);
+                super::pump::wait_for_local_reconnect(
+                    &queue,
+                    links.as_ref(),
+                    computer,
+                    || false,
+                    &mut cancel,
+                )
+                .await;
             }
         });
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        clock.wait_for_sleepers(1).await;
         assert!(!waiter.is_finished());
-        if stop {
-            queue.stop();
-        } else {
-            queue.begin_drain();
+        match action {
+            "drain" => queue.begin_drain(),
+            "stop" => queue.stop(),
+            _ => queue.cancel_run(run_id),
         }
         tokio::time::timeout(Duration::from_secs(1), waiter)
             .await
-            .expect("drain and stop end the reconnect wait immediately")
+            .expect("drain, stop, and cancel end the reconnect wait immediately")
             .expect("the waiter does not panic");
     }
 }
@@ -1657,10 +1692,19 @@ async fn local_reconnect_grace_ends_at_the_shared_startup_deadline() {
         let queue = Arc::clone(&queue);
         let links = Arc::clone(&links);
         async move {
-            super::pump::wait_for_local_reconnect(&queue, links.as_ref(), computer, || false).await;
+            let run_id = neha::id::Id::new();
+            let (_hold, mut cancel) = queue.hold_cancel(run_id);
+            super::pump::wait_for_local_reconnect(
+                &queue,
+                links.as_ref(),
+                computer,
+                || false,
+                &mut cancel,
+            )
+            .await;
         }
     });
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    clock.wait_for_sleepers(1).await;
     assert!(!waiter.is_finished());
     clock.advance(Duration::from_secs(10));
     tokio::time::timeout(Duration::from_secs(1), waiter)
@@ -1669,10 +1713,18 @@ async fn local_reconnect_grace_ends_at_the_shared_startup_deadline() {
         .expect("the waiter does not panic");
 
     // A Run resuming after the deadline does not wait at all.
-    let late = tokio::time::timeout(
-        Duration::from_millis(100),
-        super::pump::wait_for_local_reconnect(&queue, links.as_ref(), computer, || false),
-    )
+    let late = tokio::time::timeout(Duration::from_millis(100), async {
+        let run_id = neha::id::Id::new();
+        let (_hold, mut cancel) = queue.hold_cancel(run_id);
+        super::pump::wait_for_local_reconnect(
+            &queue,
+            links.as_ref(),
+            computer,
+            || false,
+            &mut cancel,
+        )
+        .await;
+    })
     .await;
     assert!(
         late.is_ok(),
@@ -1680,19 +1732,189 @@ async fn local_reconnect_grace_ends_at_the_shared_startup_deadline() {
     );
 }
 
+#[tokio::test]
+async fn local_reconnect_grace_skips_when_the_port_publishes_no_changes() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let clock = Arc::new(neha_record::clock::ManualClock::default());
+    let queue = Arc::new(super::RunQueue::with_clock(
+        Arc::clone(&clock) as Arc<dyn neha_record::clock::Clock>
+    ));
+    let links = FakeLinks::silent();
+    let computer = neha::id::Id::new();
+    let run_id = neha::id::Id::new();
+    let (_hold, mut cancel) = queue.hold_cancel(run_id);
+    tokio::time::timeout(
+        Duration::from_millis(100),
+        super::pump::wait_for_local_reconnect(&queue, &links, computer, || false, &mut cancel),
+    )
+    .await
+    .expect("a port with no change stream skips the wait instead of sleeping");
+    assert_eq!(clock.sleepers(), 0);
+}
+
+#[tokio::test]
+async fn local_reconnect_grace_wakes_on_a_lagged_broadcast() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let clock = Arc::new(neha_record::clock::ManualClock::default());
+    let queue = Arc::new(super::RunQueue::with_clock(
+        Arc::clone(&clock) as Arc<dyn neha_record::clock::Clock>
+    ));
+    let links = Arc::new(FakeLinks::new());
+    let computer = neha::id::Id::new();
+    let waiter = tokio::spawn({
+        let queue = Arc::clone(&queue);
+        let links = Arc::clone(&links);
+        async move {
+            let run_id = neha::id::Id::new();
+            let (_hold, mut cancel) = queue.hold_cancel(run_id);
+            super::pump::wait_for_local_reconnect(
+                &queue,
+                links.as_ref(),
+                computer,
+                || false,
+                &mut cancel,
+            )
+            .await;
+        }
+    });
+    clock.wait_for_sleepers(1).await;
+    // Overflow the receiver's buffer, then connect: the receiver observes
+    // Lagged and must re-check `links.online(computer)` instead of waiting
+    // for the ten-second deadline.
+    links.send_noise(20);
+    links.connect(computer);
+    tokio::time::timeout(Duration::from_secs(1), waiter)
+        .await
+        .expect("a lagged online broadcast wakes the wait")
+        .expect("the waiter does not panic");
+    assert_eq!(clock.sleepers(), 0);
+}
+
 #[test]
-fn recovery_jitter_starts_after_the_first_resume_and_honors_the_override() {
+fn authorized_local_computer_is_a_reconnect_grace_target() {
+    let owner = neha::id::Id::new();
+    let home = neha::id::Id::new();
+    let granted = neha::id::Id::new();
+    let bot = neha::id::Id::new();
+    let mut state = neha_record::state::State::default();
+    state.computers.insert(
+        home,
+        serde_json::from_value(serde_json::json!({
+            "id": home, "owner": owner, "kind": "hosted", "online": true,
+            "workspace": "workspaces/home", "name": "Home",
+            "sharing": "exclusive", "space": false,
+        }))
+        .unwrap(),
+    );
+    state.computers.insert(
+        granted,
+        serde_json::from_value(serde_json::json!({
+            "id": granted, "owner": owner, "kind": "local", "online": false,
+            "workspace": "workspaces/granted", "name": "Laptop",
+            "sharing": "exclusive", "space": false,
+        }))
+        .unwrap(),
+    );
+    state.bots.insert(
+        bot,
+        serde_json::from_value(serde_json::json!({
+            "id": bot, "owner": owner, "name": "Scout",
+            "computer": home, "chat": neha::id::Id::new(),
+        }))
+        .unwrap(),
+    );
+    let mut run = run_view();
+    run.bot = bot;
+    run.computer = Some(home);
+    run.actions = vec![neha_record::state::ActionView {
+        id: neha::id::Id::new(),
+        step: 1,
+        tool: "shell".to_owned(),
+        arguments: serde_json::json!({"command": "pwd"}),
+        server: None,
+        skill: None,
+        script: None,
+        script_sha256: None,
+        computer: Some(granted),
+        finished: true,
+        status: neha::record::ActionStatus::Unknown,
+        output: String::new(),
+        shell: None,
+        truncated: false,
+        omitted_bytes: 0,
+        error: Some(crate::run::RESTART_UNKNOWN_TIER2_MARKER.to_owned()),
+        image: None,
+    }];
+    assert_eq!(
+        super::pump::restart_grace_targets(&state, &run),
+        vec![granted],
+        "a restart-closed action on a granted Local Computer is the grace target"
+    );
+    state.computers.get_mut(&home).unwrap().kind = "local".to_owned();
+    assert_eq!(
+        super::pump::restart_grace_targets(&state, &run),
+        vec![granted, home],
+        "a granted Local target and a different Local Home share one deadline"
+    );
+    run.actions[0].finished = true;
+    run.actions[0].error = None;
+    run.actions[0].status = neha::record::ActionStatus::Succeeded;
+    assert_eq!(
+        super::pump::restart_grace_targets(&state, &run),
+        vec![home],
+        "a finished ordinary action does not redirect the grace target"
+    );
+}
+
+#[test]
+fn recovery_jitter_is_per_run_deduped_skips_quiet_and_can_be_nonzero() {
     use std::time::Duration;
 
     let queue = super::RunQueue::new();
-    assert_eq!(
-        queue.next_recovery_jitter(),
-        Duration::ZERO,
-        "the first recovered Run resumes immediately"
-    );
     queue.set_recovery_jitter_for_test(Duration::from_millis(10));
-    let jitter = queue.next_recovery_jitter();
-    assert!(jitter <= Duration::from_millis(10));
+    let quiet = {
+        let mut run = run_view();
+        run.quiet = true;
+        run
+    };
+    assert_eq!(
+        queue.next_recovery_jitter(&quiet),
+        Duration::ZERO,
+        "a quiet recovered Run never draws a stagger delay or the first slot"
+    );
+    let first = run_view();
+    assert_eq!(
+        queue.next_recovery_jitter(&first),
+        Duration::ZERO,
+        "the first non-quiet recovered Run resumes immediately"
+    );
+    assert_eq!(
+        queue.next_recovery_jitter(&first),
+        Duration::ZERO,
+        "a parked or re-entered Run never draws a second delay"
+    );
+    let mut saw_nonzero = false;
+    for _ in 0..100 {
+        let run = run_view();
+        let jitter = queue.next_recovery_jitter(&run);
+        assert!(jitter <= Duration::from_millis(10));
+        if !jitter.is_zero() {
+            saw_nonzero = true;
+            break;
+        }
+    }
+    assert!(
+        saw_nonzero,
+        "later distinct recovered Runs can draw a non-zero stagger"
+    );
     queue.set_recovery_jitter_for_test(Duration::ZERO);
-    assert_eq!(queue.next_recovery_jitter(), Duration::ZERO);
+    assert_eq!(
+        queue.next_recovery_jitter(&run_view()),
+        Duration::ZERO,
+        "the test override can disable the stagger"
+    );
 }

@@ -624,6 +624,55 @@ describe("RunDetailsView", () => {
     );
   });
 
+  it("opens a restart-closed action with a neutral localized note and no raw marker", async () => {
+    const marker = "[Service restarted — action result unknown]";
+    const initial = trace({
+      run: runItem({ status: "running" }),
+      steps: [
+        step({
+          step: 1,
+          actions: [
+            action({
+              action: "a1",
+              tool: "shell",
+              status: "unknown",
+              summary: "check state",
+              error: marker,
+            }),
+          ],
+        }),
+      ],
+    });
+    const h = setup(initial, (name) => {
+      if (name === "run_trace") return initial;
+      if (name !== "run_item_detail") throw new Error(`unexpected ${name}`);
+      return {
+        run: "r1",
+        action: {
+          action: "a1",
+          tool: "shell",
+          arguments: { command: "sleep 10" },
+          output: "restarted",
+          truncated: false,
+          omitted_bytes: 0,
+          error: marker,
+        },
+      } satisfies RunItemDetailResult;
+    });
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a1"]')).toBeTruthy(),
+    );
+    const row = element<HTMLElement>(h.view.baseElement, '[data-action="a1"]');
+    fireEvent.click(within(row).getByRole("button"));
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    expect(sheet.getElementsByClassName("run-detail-sheet__error-line").length).toBe(0);
+    expect(sheet.textContent).toContain("Service restarted before this step returned");
+    expect(sheet.textContent).not.toContain(marker);
+    expect(sheet.querySelector('[role="note"]')?.textContent).toBe(
+      "Service restarted before this step returned",
+    );
+  });
+
   it("shows a running action only while in_progress is true", async () => {
     const initial = trace({
       steps: [

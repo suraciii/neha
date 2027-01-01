@@ -230,8 +230,9 @@ pub trait BotLinksPort: Send + Sync {
     /// publishes them.
     ///
     /// A pump waiting for a Local Computer to reconnect wakes as soon as the
-    /// channel comes online. Ports that do not model link changes return
-    /// `None`; the waiter then sleeps to its deadline.
+    /// channel comes online. Ports that do not publish a change stream return
+    /// `None`; the waiter then skips the reconnect wait instead of sleeping
+    /// until the deadline.
     fn online_changes(&self) -> Option<broadcast::Receiver<Id>> {
         None
     }

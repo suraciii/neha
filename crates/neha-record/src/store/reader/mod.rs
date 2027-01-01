@@ -472,6 +472,28 @@ impl StoreReader {
             .run()
     }
 
+    /// Returns whether another top-level Run in the same Thread succeeded
+    /// after `run` was queued or after its last recorded activity.
+    pub async fn thread_has_newer_succeeded_run(
+        &self,
+        chat: Id,
+        thread: Id,
+        run: Id,
+        seq: Seq,
+        finished_at: Timestamp,
+    ) -> Result<bool, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::ThreadHasNewerSucceededRun {
+                chat,
+                thread,
+                run,
+                seq,
+                finished_at,
+            })
+            .await?
+            .thread_has_newer_succeeded_run()
+    }
+
     /// Reads only the identity, Thread anchor, and status used by Hot gates.
     pub async fn run_identity(&self, run: Id) -> Result<Option<read::RunIdentity>, StoreError> {
         self.backend

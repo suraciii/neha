@@ -229,6 +229,7 @@
      neutral ink with no sweep while the Model picks up from the closed step. */
   .activity--working.activity--resumed .activity__title {
     background-image: none;
+    background-clip: border-box;
     color: var(--ink-3);
     animation: none;
   }

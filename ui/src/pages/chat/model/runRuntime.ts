@@ -19,6 +19,7 @@ import type {
 } from "@/shared/api";
 import { isGroup, windowPreviewsOf } from "@/shared/api";
 import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/shared/lib/chat";
+import { isRestartRecoveredError } from "@/shared/lib/errors";
 import { webActionSources, webActivitiesOf } from "@/shared/lib/tools";
 import { hasUsage } from "@/shared/lib/usage";
 import { liveActionResultHint, liveActionSummary, processSessionFromOutput } from "./actionIntent";
@@ -708,7 +709,10 @@ export function createRunRuntime(deps: RunDeps) {
         // run_show cannot prove an Unknown action is still running. Only a
         // buffered ActionStarted (observed before the Run was followed) does.
         status:
-          isUnfinished(view.status) && buffered !== null && status === "unknown"
+          isUnfinished(view.status) &&
+          buffered !== null &&
+          status === "unknown" &&
+          !isRestartRecoveredError(action.error)
             ? "running"
             : status,
         error: action.error ?? null,
@@ -760,7 +764,14 @@ export function createRunRuntime(deps: RunDeps) {
         // Space compacted can name an action unknown, and an answer that reads
         // older than the record must not put a finished action back to work.
         if (!known) merged.push(action);
-        else if (ended(action.status)) merged[merged.indexOf(known)] = action;
+        else if (
+          ended(action.status) ||
+          (action.status === "unknown" &&
+            isRestartRecoveredError(action.error) &&
+            !ended(known.status))
+        ) {
+          merged[merged.indexOf(known)] = action;
+        }
       }
       const restored: RunActivity = {
         run: view.id,

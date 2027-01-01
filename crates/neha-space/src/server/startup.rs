@@ -3225,7 +3225,8 @@ async fn record_recovered_management(
         .actions
         .iter()
         .filter(|action| {
-            action.status == neha::record::ActionStatus::Unknown
+            !action.finished
+                && action.status == neha::record::ActionStatus::Unknown
                 && action.server.is_none()
                 && neha_loop::tools::is_space_management(&action.tool)
                 && !neha_loop::tools::is_space_management_read(&action.tool)
@@ -3395,8 +3396,17 @@ async fn close_restart_step_if_safe(
         restart_run_step_draft(&run, &closure),
     ];
     let key = format!("recover.restart:{boot_id}:{}:{}", run.id, closure.action.id);
+    let command = Id::from_deterministic(
+        0,
+        &[
+            b"recover.restart",
+            boot_id.as_uuid().as_bytes(),
+            run.id.as_uuid().as_bytes(),
+            closure.action.id.as_uuid().as_bytes(),
+        ],
+    );
     store
-        .append(AppendRequest::new(Id::new(), key, drafts).with_at(now))
+        .append(AppendRequest::new(command, key, drafts).with_at(now))
         .await?;
     let refreshed = state
         .read()
@@ -3463,10 +3473,19 @@ async fn classify_restart_closure(
             .read()
             .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
         match run.origin {
+            neha::record::RunOrigin::User => run.origin_attended,
+            neha::record::RunOrigin::BoardTask => true,
+            neha::record::RunOrigin::Subagent | neha::record::RunOrigin::SubagentDelivery => {
+                run.origin_attended || neha_record::state::clean_owner_schedule(&state, run)
+            }
+            neha::record::RunOrigin::ProcessEvent => {
+                run.origin_attended
+                    || (run.external_taint == Some(false)
+                        && neha_record::state::clean_owner_schedule(&state, run))
+            }
             neha::record::RunOrigin::Automation => {
                 neha_record::state::clean_owner_schedule(&state, run)
             }
-            _ => true,
         }
     };
     if !source_allowed {
@@ -3518,7 +3537,7 @@ fn restart_downtime_minutes(now: Timestamp, last_activity: Timestamp) -> Option<
         return None;
     }
     Some(
-        u64::try_from(elapsed_us / 60_000_000)
+        u64::try_from((elapsed_us.saturating_add(30_000_000)) / 60_000_000)
             .unwrap_or(u64::MAX)
             .max(1),
     )
@@ -3545,10 +3564,9 @@ async fn shared_container_moved_on(
     if !shared {
         return Ok(false);
     }
-    if let Some(latest) = reader.latest_thread_run(run.chat, thread).await?
-        && latest.id != run.id
-        && latest.seq > run.seq
-        && latest.status == neha_record::state::RunStatus::Succeeded
+    if reader
+        .thread_has_newer_succeeded_run(run.chat, thread, run.id, run.seq, last_activity)
+        .await?
     {
         return Ok(true);
     }
@@ -5496,6 +5514,94 @@ mod restart_recovery_tests {
             recover_interrupted(&self.space.plane).await.unwrap();
         }
 
+        async fn seed_group(&self, shared: bool, at: Timestamp) -> (Id, Id) {
+            let group = Id::new();
+            let root = Id::new();
+            let mut drafts = vec![
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(self.owner),
+                    json!({"group": group, "owner": self.owner, "name": "Team"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(self.owner),
+                    json!({
+                        "group": group,
+                        "principal": {"kind": "bot", "id": self.bot},
+                        "role": "post",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(self.owner),
+                    json!({"message": root, "chat": group, "text": "thread root"}),
+                ),
+            ];
+            if shared {
+                drafts.push(EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(self.owner),
+                    json!({
+                        "group": group,
+                        "principal": {"kind": "user", "id": self.other},
+                        "role": "post",
+                    }),
+                ));
+            }
+            append(&self.space, drafts, at).await;
+            (group, root)
+        }
+
+        async fn seed_finished_run(&self, chat: Id, root: Id, status: &str, at: Timestamp) -> Id {
+            let run = Id::new();
+            append(
+                &self.space,
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(self.bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": self.bot,
+                            "command": run,
+                            "message": root,
+                            "origin": "user",
+                        }),
+                    )
+                    .acting(self.owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(self.bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": self.bot,
+                            "command": run,
+                            "message": root,
+                        }),
+                    )
+                    .acting(self.owner),
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(self.bot),
+                        json!({
+                            "run": run,
+                            "status": status,
+                            "reply": null,
+                            "usage": null,
+                            "error": null,
+                        }),
+                    )
+                    .acting(self.owner),
+                ],
+                at,
+            )
+            .await;
+            run
+        }
+
         async fn action(&self, run: Id, action: Id) -> neha_record::state::ActionView {
             self.run(run)
                 .await
@@ -5662,6 +5768,26 @@ mod restart_recovery_tests {
             1,
             "one boot that closes one Run counts once"
         );
+        // A crash after the closure and before the pump took over must not
+        // close or append anything a second time.
+        fixture.recover().await;
+        let after = fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .events_from(Seq::ZERO, 100)
+            .await
+            .unwrap()
+            .events;
+        assert_eq!(
+            events.len(),
+            after.len(),
+            "a second recovery pass over a closed step appends nothing"
+        );
+        let again = fixture.action(run, action).await;
+        assert_eq!(again.status, ActionStatus::Unknown);
+        assert_eq!(again.error.as_deref(), Some(RESTART_UNKNOWN_TIER2_MARKER));
     }
 
     #[tokio::test]
@@ -6680,7 +6806,7 @@ mod restart_recovery_tests {
             )
             .await;
         let webhook_run = fixture
-            .seed_automation_run(webhook, Some(true), fixture.now)
+            .seed_automation_run(webhook, None, fixture.now)
             .await;
         let webhook_action = Id::new();
         fixture
@@ -6691,6 +6817,63 @@ mod restart_recovery_tests {
                 vec![("call-0", neha::tool::SHELL)],
                 vec![ActionSeed {
                     action: webhook_action,
+                    ..ActionSeed::unfinished(neha::tool::SHELL)
+                }],
+            )
+            .await;
+        let watcher = fixture
+            .seed_automation(
+                json!({"kind": "watch", "command": "true", "every_seconds": 300}),
+                fixture.now,
+            )
+            .await;
+        let watcher_run = fixture
+            .seed_automation_run(watcher, None, fixture.now)
+            .await;
+        let watcher_action = Id::new();
+        fixture
+            .seed_step(
+                watcher_run,
+                1,
+                fixture.now,
+                vec![("call-0", neha::tool::SHELL)],
+                vec![ActionSeed {
+                    action: watcher_action,
+                    ..ActionSeed::unfinished(neha::tool::SHELL)
+                }],
+            )
+            .await;
+        let foreign = fixture
+            .seed_automation(
+                json!({"kind": "schedule", "every_seconds": 300}),
+                fixture.now,
+            )
+            .await;
+        append(
+            &fixture.space,
+            vec![
+                EventDraft::new(
+                    EventKind::AutomationUpdated,
+                    Author::Bot(fixture.bot),
+                    json!({"work": foreign, "prompt": "changed by another User"}),
+                )
+                .acting(fixture.other),
+            ],
+            fixture.now,
+        )
+        .await;
+        let foreign_run = fixture
+            .seed_automation_run(foreign, None, fixture.now)
+            .await;
+        let foreign_action = Id::new();
+        fixture
+            .seed_step(
+                foreign_run,
+                1,
+                fixture.now,
+                vec![("call-0", neha::tool::SHELL)],
+                vec![ActionSeed {
+                    action: foreign_action,
                     ..ActionSeed::unfinished(neha::tool::SHELL)
                 }],
             )
@@ -6711,6 +6894,211 @@ mod restart_recovery_tests {
             fixture.action(webhook_run, webhook_action).await.error,
             None,
             "a Webhook Automation write pauses at Tier 3"
+        );
+        assert_eq!(fixture.run(watcher_run).await.status, RunStatus::Failed);
+        assert_eq!(
+            fixture.action(watcher_run, watcher_action).await.error,
+            None,
+            "a Watcher Automation write pauses at Tier 3"
+        );
+        assert_eq!(fixture.run(foreign_run).await.status, RunStatus::Failed);
+        assert_eq!(
+            fixture.action(foreign_run, foreign_action).await.error,
+            None,
+            "a Schedule whose prompt another User changed pauses at Tier 3"
+        );
+    }
+    #[tokio::test]
+    async fn a_closed_management_action_is_not_rescanned_after_a_second_restart() {
+        let (fixture, _) = Fixture::new("hosted", false).await;
+        let run = fixture
+            .seed_run(
+                fixture.chat,
+                fixture.root,
+                RunOrigin::User,
+                None,
+                fixture.now,
+            )
+            .await;
+        let action = Id::new();
+        let arguments = json!({"name": "Second"});
+        append(
+            &fixture.space,
+            vec![
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "content": null,
+                        "calls": [{
+                            "call": "call-0",
+                            "tool": neha_loop::tools::SPACE_CREATE_BOT,
+                            "arguments": arguments,
+                            "refused": null,
+                        }],
+                        "usage": null,
+                    }),
+                )
+                .acting(fixture.owner),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "action": action,
+                        "tool": neha_loop::tools::SPACE_CREATE_BOT,
+                        "arguments": arguments,
+                    }),
+                )
+                .acting(fixture.owner),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "action": action,
+                        "tool": neha_loop::tools::SPACE_CREATE_BOT,
+                        "status": "unknown",
+                        "output": "closed body",
+                        "truncated": false,
+                        "omitted_bytes": 0,
+                        "error": RESTART_UNKNOWN_TIER2_MARKER,
+                    }),
+                )
+                .acting(fixture.owner),
+                EventDraft::new(
+                    EventKind::RunStep,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "tool_calls": 1,
+                        "skipped": [],
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            fixture.now,
+        )
+        .await;
+        // Seed the receipt the old code would have consumed on a second
+        // restart, overwriting the already-closed management action.
+        let Ok(neha_loop::tools::Call::Space(neha_loop::tools::SpaceCall::SpaceManagement(call))) =
+            neha_loop::tools::parse(neha_loop::tools::SPACE_CREATE_BOT, &arguments.to_string())
+        else {
+            panic!("space_create_bot parses as a Space management call");
+        };
+        let expected = neha_bot::run::management_call::tool_fingerprint(&call);
+        let command = Id::from_deterministic(0, &[b"space-tool", action.as_uuid().as_bytes()]);
+        fixture
+            .space
+            .plane
+            .store
+            .record_command_result(command, expected, fixture.owner, json!({"ok": true}))
+            .await
+            .unwrap();
+        let before = fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .events_from(Seq::ZERO, 100)
+            .await
+            .unwrap()
+            .events
+            .len();
+        fixture.recover().await;
+        fixture.recover().await;
+        let closed = fixture.action(run, action).await;
+        assert!(closed.finished);
+        assert_eq!(closed.status, ActionStatus::Unknown);
+        assert_eq!(closed.error.as_deref(), Some(RESTART_UNKNOWN_TIER2_MARKER));
+        let after = fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .events_from(Seq::ZERO, 100)
+            .await
+            .unwrap()
+            .events
+            .len();
+        assert_eq!(
+            before, after,
+            "a finished management action is never rescanned or overwritten"
+        );
+    }
+
+    #[tokio::test]
+    async fn shared_group_guard_sees_an_earlier_success_before_a_later_failed_run() {
+        let (fixture, _) = Fixture::new("hosted", false).await;
+        let run_at = offset(fixture.now, -120);
+        let (group, root) = fixture.seed_group(true, run_at).await;
+        let run = fixture
+            .seed_run(group, root, RunOrigin::User, None, run_at)
+            .await;
+        let action = Id::new();
+        fixture
+            .seed_step(
+                run,
+                1,
+                run_at,
+                vec![("call-0", neha::tool::SHELL)],
+                vec![ActionSeed {
+                    action,
+                    ..ActionSeed::unfinished(neha::tool::SHELL)
+                }],
+            )
+            .await;
+        fixture
+            .seed_finished_run(group, root, "succeeded", offset(run_at, 30))
+            .await;
+        fixture
+            .seed_finished_run(group, root, "failed", offset(run_at, 40))
+            .await;
+        fixture.recover().await;
+        assert_eq!(fixture.run(run).await.status, RunStatus::Failed);
+        assert_eq!(
+            fixture.action(run, action).await.error,
+            None,
+            "a middle successful Run in the shared Thread blocks Tier 2"
+        );
+    }
+
+    #[tokio::test]
+    async fn solo_group_newer_success_does_not_pause_the_restart_guard() {
+        let (fixture, _) = Fixture::new("hosted", false).await;
+        let run_at = offset(fixture.now, -120);
+        let (group, root) = fixture.seed_group(false, run_at).await;
+        let run = fixture
+            .seed_run(group, root, RunOrigin::User, None, run_at)
+            .await;
+        let action = Id::new();
+        fixture
+            .seed_step(
+                run,
+                1,
+                run_at,
+                vec![("call-0", neha::tool::SHELL)],
+                vec![ActionSeed {
+                    action,
+                    ..ActionSeed::unfinished(neha::tool::SHELL)
+                }],
+            )
+            .await;
+        fixture
+            .seed_finished_run(group, root, "succeeded", offset(run_at, 30))
+            .await;
+        fixture.recover().await;
+        assert_eq!(fixture.run(run).await.status, RunStatus::Running);
+        assert_eq!(
+            fixture.action(run, action).await.error.as_deref(),
+            Some(RESTART_UNKNOWN_TIER2_MARKER),
+            "a solo group is not a shared-container guard target"
         );
     }
 }

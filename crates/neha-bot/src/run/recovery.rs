@@ -57,7 +57,7 @@ pub fn restart_unknown_tier2_output(tool: &str, downtime_minutes: Option<u64>) -
 }
 
 fn append_downtime(text: &mut String, downtime_minutes: Option<u64>) {
-    if let Some(minutes) = downtime_minutes {
+    if let Some(minutes) = downtime_minutes.filter(|minutes| *minutes > 0) {
         text.push_str(&format!("\nDowntime: ~{minutes} min."));
     }
 }
@@ -277,7 +277,7 @@ pub fn plan_restart_step_closure(
         {
             return None;
         }
-        if !next_action.finished {
+        if !next_action.finished || next_action.status == RecordedActionStatus::Unknown {
             return None;
         }
     }
@@ -1379,11 +1379,10 @@ pub fn prepare_resume_with(
         snapshot,
         mcp,
     } = input;
-    let completed_max_step = run.steps.iter().map(|step| step.index).max().unwrap_or(0);
     if run.actions.iter().any(|action| {
         action.status == RecordedActionStatus::Unknown
             && !(action.finished
-                && action.step <= completed_max_step
+                && run.steps.iter().any(|step| step.index == action.step)
                 && is_restart_recovered_unknown(action))
     }) {
         return Err(BotError::internal(
@@ -1849,6 +1848,17 @@ pub fn prepare_recovery_with(
             .iter()
             .filter(|action| action.step == step.index)
             .collect();
+        for action in &actions {
+            if !action.finished
+                || (action.status == RecordedActionStatus::Unknown
+                    && !is_restart_recovered_unknown(action))
+            {
+                return Err(format!(
+                    "step {} has an action that did not finish cleanly",
+                    step.index
+                ));
+            }
+        }
         append_replay_with(
             state,
             run_approvals,
@@ -3772,5 +3782,224 @@ mod tests {
         assert!(succeeded);
         assert_eq!(text, "steered final answer");
         assert_eq!(record_step, Some(2));
+    }
+    #[test]
+    fn restart_step_closure_appends_skipped_calls_and_rejects_unknown_prior_actions() {
+        let mut run = run();
+        let id = run.id;
+        let finished = action(
+            neha_loop::tools::SHELL,
+            true,
+            ActionStatusRecorded::Succeeded,
+            "ok",
+        );
+        let mut unfinished =
+            restart_closed_action(neha_loop::tools::SHELL, RESTART_UNKNOWN_TIER2_MARKER, false);
+        unfinished.error = None;
+        run.actions = vec![finished.clone(), unfinished.clone()];
+        let state = state_with(
+            run.clone(),
+            vec![reply(
+                id,
+                1,
+                vec![
+                    recorded_call("call-0", neha_loop::tools::SHELL, None),
+                    recorded_call("call-1", neha_loop::tools::SHELL, None),
+                    recorded_call("call-2", neha_loop::tools::SHELL, None),
+                ],
+            )],
+        );
+        let mcp = McpCatalog::build(Vec::new());
+        let plan = plan_restart_step_closure(&state, &run, &[], &mcp)
+            .expect("the unfinished action closes the step");
+        assert_eq!(plan.skipped.len(), 1);
+        assert_eq!(plan.skipped[0].call, "call-2");
+        assert_eq!(plan.skipped[0].index, Some(2));
+        assert_eq!(plan.skipped[0].text, RESTART_SKIPPED_CALL_TEXT);
+
+        // A prior completed action that is itself Unknown is not safe history.
+        let mut prior_unknown = action(
+            neha_loop::tools::SHELL,
+            true,
+            ActionStatusRecorded::Unknown,
+            "closed",
+        );
+        prior_unknown.error = Some(RESTART_UNKNOWN_TIER2_MARKER.to_owned());
+        let mut run = run;
+        run.actions = vec![prior_unknown, unfinished];
+        let state = state_with(
+            run.clone(),
+            vec![reply(
+                id,
+                1,
+                vec![
+                    recorded_call("call-0", neha_loop::tools::SHELL, None),
+                    recorded_call("call-1", neha_loop::tools::SHELL, None),
+                ],
+            )],
+        );
+        assert!(
+            plan_restart_step_closure(&state, &run, &[], &mcp).is_none(),
+            "a prior Unknown action must not be replayed as clean history"
+        );
+    }
+
+    #[test]
+    fn a_restart_closed_first_step_does_not_allow_a_lost_computer_second_step() {
+        let mut run = run();
+        let id = run.id;
+        let mut first = action(
+            neha_loop::tools::SHELL,
+            true,
+            ActionStatusRecorded::Unknown,
+            "closed body",
+        );
+        first.error = Some(RESTART_UNKNOWN_TIER2_MARKER.to_owned());
+        let mut lost = action(
+            neha_loop::tools::SHELL,
+            true,
+            ActionStatusRecorded::Unknown,
+            "",
+        );
+        lost.step = 2;
+        lost.error = Some("the Computer went offline".to_owned());
+        run.actions = vec![first, lost];
+        run.steps = vec![StepView {
+            index: 1,
+            usage: None,
+            tool_calls: 1,
+            skipped: Vec::new(),
+            web_activities: Vec::new(),
+        }];
+        let state = state_with(
+            run.clone(),
+            vec![
+                reply(
+                    id,
+                    1,
+                    vec![recorded_call("call-0", neha_loop::tools::SHELL, None)],
+                ),
+                reply(
+                    id,
+                    2,
+                    vec![recorded_call("call-1", neha_loop::tools::SHELL, None)],
+                ),
+            ],
+        );
+        let mcp = McpCatalog::build(Vec::new());
+        let Err(error) = prepare_recovery(
+            &state,
+            &run,
+            recovery_input(&state, &run, &mcp),
+            &HashMap::new(),
+        ) else {
+            panic!("a lostComputer Unknown in step 2 stays rejected");
+        };
+        assert!(error.contains("unknown"), "{error}");
+        let Err(error) = prepare_resume(
+            &state,
+            &run,
+            recovery_input(&state, &run, &mcp),
+            &HashMap::new(),
+        ) else {
+            panic!("resume must reject the lostComputer Unknown in step 2");
+        };
+        assert!(matches!(error, BotError::Internal), "{error:?}");
+    }
+
+    #[test]
+    fn resume_requires_the_restart_closed_step_to_be_recorded() {
+        let mut run = run();
+        let id = run.id;
+        let mut closed = action(
+            neha_loop::tools::SHELL,
+            true,
+            ActionStatusRecorded::Unknown,
+            "closed body",
+        );
+        closed.step = 2;
+        closed.error = Some(RESTART_UNKNOWN_TIER2_MARKER.to_owned());
+        run.actions = vec![closed];
+        run.steps = vec![
+            StepView {
+                index: 1,
+                usage: None,
+                tool_calls: 0,
+                skipped: Vec::new(),
+                web_activities: Vec::new(),
+            },
+            StepView {
+                index: 3,
+                usage: None,
+                tool_calls: 0,
+                skipped: Vec::new(),
+                web_activities: Vec::new(),
+            },
+        ];
+        let state = state_with(
+            run.clone(),
+            vec![reply(
+                id,
+                2,
+                vec![recorded_call("call-0", neha_loop::tools::SHELL, None)],
+            )],
+        );
+        let mcp = McpCatalog::build(Vec::new());
+        let error = prepare_resume(
+            &state,
+            &run,
+            recovery_input(&state, &run, &mcp),
+            &HashMap::new(),
+        )
+        .expect_err("a marker action outside the recorded steps cannot resume");
+        assert!(matches!(error, BotError::Internal), "{error:?}");
+    }
+
+    #[test]
+    fn prepare_recovery_rejects_non_restart_unknown_or_unfinished_completed_steps() {
+        let mcp = McpCatalog::build(Vec::new());
+        for (finished, error, expected) in [
+            (
+                true,
+                Some("the Computer went offline"),
+                "did not finish cleanly",
+            ),
+            (false, None, "did not finish cleanly"),
+        ] {
+            let mut run = run();
+            let id = run.id;
+            let mut completed = action(
+                neha_loop::tools::SHELL,
+                finished,
+                ActionStatusRecorded::Unknown,
+                "body",
+            );
+            completed.error = error.map(str::to_owned);
+            run.actions = vec![completed];
+            run.steps = vec![StepView {
+                index: 1,
+                usage: None,
+                tool_calls: 1,
+                skipped: Vec::new(),
+                web_activities: Vec::new(),
+            }];
+            let state = state_with(
+                run.clone(),
+                vec![reply(
+                    id,
+                    1,
+                    vec![recorded_call("call-0", neha_loop::tools::SHELL, None)],
+                )],
+            );
+            let Err(message) = prepare_recovery(
+                &state,
+                &run,
+                recovery_input(&state, &run, &mcp),
+                &HashMap::new(),
+            ) else {
+                panic!("a malformed completed step must be rejected");
+            };
+            assert!(message.contains(expected), "{message}");
+        }
     }
 }

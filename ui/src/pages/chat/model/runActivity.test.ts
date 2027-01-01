@@ -725,3 +725,32 @@ describe("active time across waits", () => {
     expect(run.activeMsOf("r2")).toBe(30_000);
   });
 });
+
+describe("restart-closed unknown actions", () => {
+  it("keeps the restart marker on live and stopped unknown finishes", () => {
+    const marker = "[Service restarted — action result unknown]";
+    const run = runtime();
+    run.setActivity(emptyActivity({ actions: [shellAction()] }));
+    run.setGroupActivities({ r1: emptyActivity({ actions: [shellAction()] }) });
+    run.finishAction("r1", 1, "a1", "unknown", marker, null);
+    flush();
+    expect(run.activity()?.actions[0]).toMatchObject({ status: "unknown", error: marker });
+    expect(run.groupActivities().r1?.actions[0]).toMatchObject({
+      status: "unknown",
+      error: marker,
+    });
+
+    run.setStoppedActivity(emptyActivity({ actions: [shellAction()] }));
+    run.finishStoppedAction("r1", 1, "a1", "unknown", marker, null);
+    flush();
+    expect(run.stoppedActivity()?.actions[0]).toMatchObject({
+      status: "unknown",
+      error: marker,
+    });
+
+    // Non-unknown finishes still clear any earlier error.
+    run.finishAction("r1", 1, "a1", "succeeded", marker, null);
+    flush();
+    expect(run.activity()?.actions[0]).toMatchObject({ status: "succeeded", error: null });
+  });
+});

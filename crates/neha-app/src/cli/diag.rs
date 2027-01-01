@@ -38,6 +38,11 @@ const REDACTED: &str = "[redacted]";
 const TRACE_PAGE_LIMIT: u32 = 30;
 /// The default number of recent Runs `diag chat` reads.
 const DEFAULT_CHAT_LIMIT: u32 = 10;
+// Mirrors the two fixed restart-closure markers in
+// `crates/neha-bot/src/run/recovery.rs`; `neha-app` does not depend on
+// `neha-bot`, and both values are part of the persisted error contract.
+const RESTART_UNKNOWN_TIER1_MARKER: &str = "[Service restarted — read-only action did not return]";
+const RESTART_UNKNOWN_TIER2_MARKER: &str = "[Service restarted — action result unknown]";
 
 #[derive(Subcommand)]
 pub(super) enum DiagCommand {
@@ -628,7 +633,15 @@ fn unfinished_actions(run: &RunListItem, steps: &[TraceStep]) -> Vec<Anomaly> {
     let mut found = Vec::new();
     for step in ordered_steps(steps) {
         for action in &step.actions {
-            if action.status == ActionStatus::Unknown || action.in_progress == Some(true) {
+            let restart_closed_unknown = action.status == ActionStatus::Unknown
+                && action.in_progress != Some(true)
+                && action.error.as_deref().is_some_and(|error| {
+                    error.starts_with(RESTART_UNKNOWN_TIER1_MARKER)
+                        || error.starts_with(RESTART_UNKNOWN_TIER2_MARKER)
+                });
+            if (action.status == ActionStatus::Unknown || action.in_progress == Some(true))
+                && !restart_closed_unknown
+            {
                 let state = if action.in_progress == Some(true) {
                     "in_progress".to_owned()
                 } else {
@@ -1584,11 +1597,11 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        ActionView, Anomaly, ChatDocument, ChatOverview, DiagCommand, RunDocument, RunOverview,
-        RunReport, StepView, TraceAnswer, cache_hit_drops, collect_trace, context_pressure_high,
-        empty_finish, html_escape, missing_step_usages, output_truncated, redact_run_report,
-        redact_text, render_chat_html, render_run_html, repeated_tool_errors, run_failed,
-        unfinished_actions, write_run_report,
+        ActionView, Anomaly, ChatDocument, ChatOverview, DiagCommand, RESTART_UNKNOWN_TIER1_MARKER,
+        RESTART_UNKNOWN_TIER2_MARKER, RunDocument, RunOverview, RunReport, StepView, TraceAnswer,
+        cache_hit_drops, collect_trace, context_pressure_high, empty_finish, html_escape,
+        missing_step_usages, output_truncated, redact_run_report, redact_text, render_chat_html,
+        render_run_html, repeated_tool_errors, run_failed, unfinished_actions, write_run_report,
     };
     use crate::cli::{Cli, Top};
 
@@ -1894,6 +1907,50 @@ mod tests {
         assert!(
             unfinished_actions(&run, &[trace_step(1, vec![succeeded], None, json!({}))]).is_empty()
         );
+
+        // Restart-closed Unknown actions are expected history on a succeeded
+        // Run, but an in-progress marker or an ordinary Unknown still flags.
+        let succeeded_run = run_item(RunStatus::Succeeded, json!({}));
+        let tier1 = trace_action(
+            "read_file",
+            ActionStatus::Unknown,
+            json!({"error": RESTART_UNKNOWN_TIER1_MARKER}),
+        );
+        let tier2 = trace_action(
+            "shell",
+            ActionStatus::Unknown,
+            json!({"error": format!("{RESTART_UNKNOWN_TIER2_MARKER}\\nprotocol")}),
+        );
+        assert!(
+            unfinished_actions(
+                &succeeded_run,
+                &[trace_step(1, vec![tier1, tier2], None, json!({}))]
+            )
+            .is_empty()
+        );
+        let still_running = trace_action(
+            "shell",
+            ActionStatus::Unknown,
+            json!({
+                "in_progress": true,
+                "error": RESTART_UNKNOWN_TIER2_MARKER,
+            }),
+        );
+        let ordinary = trace_action(
+            "shell",
+            ActionStatus::Unknown,
+            json!({"error": "the Computer went offline"}),
+        );
+        let found = unfinished_actions(
+            &succeeded_run,
+            &[trace_step(
+                1,
+                vec![still_running, ordinary],
+                None,
+                json!({}),
+            )],
+        );
+        assert_eq!(found.len(), 2, "{found:?}");
     }
 
     #[test]

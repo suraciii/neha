@@ -483,6 +483,7 @@ impl OpeningSpace {
     /// Wakes pending Run queues and finishes activation into a live [`HostedSpace`].
     pub fn finish(mut self) -> HostedSpace {
         self.armed = false;
+        self.server.runs.arm_startup_reconnect_grace();
         self.server.runs.wake_all_deps(&self.server.run_deps());
         let server = Arc::clone(&self.server);
         self.tasks
@@ -1075,6 +1076,7 @@ impl Running {
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
         });
+        server.runs.arm_startup_reconnect_grace();
         server.runs.wake_all_deps(&server.run_deps());
         let scheduling_server = Arc::clone(&server);
         tasks.spawn(async move { scheduling_server.schedule_ready_tasks().await });

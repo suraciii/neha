@@ -834,6 +834,14 @@ export default function ActivityCard(props: ActivityCardProps) {
     const last = props.activity.actions.at(-1);
     return isRestartRecoveredAction(last) ? (last ?? null) : null;
   };
+  const showingResumedAfterRestart = (): boolean =>
+    working() &&
+    !props.voiceJobline &&
+    wakingLabel() === null &&
+    !observer() &&
+    lastRunningAction() === null &&
+    userActiveAction() === null &&
+    resumedAfterRestart() !== null;
   const latestWindowPreview = () => props.activity.windowPreviews?.[0] ?? null;
   const userActiveLabel = (): string => {
     const action = userActiveAction();
@@ -884,7 +892,7 @@ export default function ActivityCard(props: ActivityCardProps) {
         return t("chat.activity.workingTool", { tool: actionToolName(running) });
       }
       if (userActiveAction()) return userActiveLabel();
-      if (resumedAfterRestart()) return t("chat.activity.resumedAfterRestart");
+      if (showingResumedAfterRestart()) return t("chat.activity.resumedAfterRestart");
       const after = afterActionSummary();
       const doing = plan().find((entry) => entry.state === "doing");
       if (doing && done() > 0) {
@@ -1418,7 +1426,7 @@ export default function ActivityCard(props: ActivityCardProps) {
     <article
       class={`activity activity--${
         props.failed ? "failed" : props.stopped ? "stopped" : working() ? "working" : "completed"
-      }${resumedAfterRestart() ? " activity--resumed" : ""}`}
+      }${showingResumedAfterRestart() ? " activity--resumed" : ""}`}
       data-run={props.activity.run}
     >
       <div
