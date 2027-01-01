@@ -869,6 +869,7 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                                     messageId={message.id}
                                     files={slice()?.files ?? {}}
                                     tasks={props.tasks}
+                                    taskStatus={message.task_status ?? null}
                                     groups={props.groups}
                                     boards={props.boards}
                                     canPromote={false}

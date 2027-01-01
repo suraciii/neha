@@ -416,16 +416,42 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // A terminal Skill save Card that settles an earlier pending Card draws
   // nothing of its own: filtering the row keeps its empty Message row and time
   // marks out of the stream while the pending Card freezes in place.
+  // A `task_list` Card whose every entry was pruned draws nothing; drop its
+  // bare row too, unless the Message still carries other visible content.
+  const hiddenBareTaskList = (message: Message): boolean => {
+    if (message.card?.kind !== "task_list") return false;
+    const resolved = props.view.taskStatusOf?.(message) ?? message.task_status;
+    if (resolved?.hidden !== true) return false;
+    if (message.text.trim() !== "" || messageFiles(message).length > 0 || message.handoff) {
+      return false;
+    }
+    if (
+      message.author.kind === "bot" &&
+      chat.team.onCreatedBot &&
+      (message.run_summary?.created_bots ?? []).some(
+        (result) => props.identity.botOf(result.bot) !== undefined,
+      )
+    ) {
+      return false;
+    }
+    if ((props.view.threadSummaries ?? []).some((summary) => summary.thread.id === message.id)) {
+      return false;
+    }
+    const isRoot = !message.thread_id || message.thread_id === message.id;
+    if (
+      chat.team.group() &&
+      isRoot &&
+      (props.view.tasks ?? []).some((task) => task.root_message === message.id)
+    ) {
+      return false;
+    }
+    return true;
+  };
   const visibleRows = createMemo(() => {
     const views = skillSaveCards();
     return props.timeline.rows().filter((row) => {
       const message = row.message;
-      const hiddenBareTaskList =
-        message.card?.kind === "task_list" &&
-        message.task_status?.hidden === true &&
-        message.text.trim() === "" &&
-        messageFiles(message).length === 0;
-      return views.get(message.id)?.hidden !== true && !hiddenBareTaskList;
+      return views.get(message.id)?.hidden !== true && !hiddenBareTaskList(message);
     });
   });
   // The original stream position of each row, since the visible list drops a
