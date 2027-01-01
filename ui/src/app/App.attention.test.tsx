@@ -150,7 +150,7 @@ describe("App triage coordination", () => {
     expect(queryDeckDialog()).toBeNull();
   });
 
-  it("shows the authoritative waiting count and truncates at 99+", async () => {
+  it("shows the authoritative waiting count", async () => {
     space.waitingRequestsOverride = 7;
     const view = await openChat();
     await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
