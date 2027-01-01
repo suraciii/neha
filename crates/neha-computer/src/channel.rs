@@ -1662,11 +1662,13 @@ mod tests {
             reply
         );
 
+        let at: neha::time::Timestamp = "2026-12-30T12:00:00Z".parse().unwrap();
         let conversation = neha::coding_conversation::CodingConversationTurn {
             agent_session_id: Some("session-1".to_owned()),
             prompt: Some("fix it".to_owned()),
             replies: vec!["done".to_owned()],
-            live_status: Some(neha::coding_conversation::CodingLiveStatus::Working),
+            reply_times: vec![Some(at)],
+            live_replies_unavailable: true,
             status: neha::coding_conversation::CodingTurnStatus::Running,
             error: None,
             truncated: false,
@@ -1678,6 +1680,11 @@ mod tests {
         };
         let value = serde_json::to_value(&reply).unwrap();
         assert_eq!(value["conversation"]["agent_session_id"], "session-1");
+        assert_eq!(
+            value["conversation"]["reply_times"],
+            serde_json::json!([at])
+        );
+        assert_eq!(value["conversation"]["live_replies_unavailable"], true);
         assert_eq!(
             serde_json::from_value::<neha::computer::ProcessReply>(value).unwrap(),
             reply
@@ -1735,6 +1742,7 @@ mod tests {
             readable: true,
             prompt: Some("Fix the parser.".to_owned()),
             replies: vec!["Parser fixed.".to_owned()],
+            reply_times: vec![Some(started_at)],
             entered_session: true,
             no_turn_recorded: false,
             status: Some(neha::coding_conversation::CodingTurnStatus::Completed),
@@ -1756,6 +1764,7 @@ mod tests {
         assert!(!decoded.entered_session);
         assert!(!decoded.no_turn_recorded);
         assert!(decoded.prompt.is_none());
+        assert!(decoded.reply_times.is_empty());
     }
 
     #[test]

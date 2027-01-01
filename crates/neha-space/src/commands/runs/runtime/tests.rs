@@ -4181,7 +4181,7 @@ async fn conversation_process_read_scrubs_and_sanitizes_the_live_turn() {
         agent_session_id: Some("sess-conv-7".to_owned()),
         prompt: Some("$(cat $WS/brief.txt)".to_owned()),
         replies: vec![format!("fixed with {secret}"), "done".to_owned()],
-        live_status: Some(neha::coding_conversation::CodingLiveStatus::Editing),
+        live_replies_unavailable: true,
         status: neha::coding_conversation::CodingTurnStatus::Completed,
         ..neha::coding_conversation::CodingConversationTurn::default()
     };
@@ -4248,9 +4248,9 @@ async fn conversation_process_read_scrubs_and_sanitizes_the_live_turn() {
         turn.status,
         neha::coding_conversation::CodingTurnStatus::Completed
     );
-    assert_eq!(
-        turn.live_status, None,
-        "an exited turn carries no live word"
+    assert!(
+        !turn.live_replies_unavailable,
+        "an exited turn carries no live-replies fact"
     );
     assert!(
         !result.output.text.contains(secret),

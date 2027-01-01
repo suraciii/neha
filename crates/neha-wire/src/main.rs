@@ -344,7 +344,6 @@ fn main() {
         neha::surface::BackgroundProcessConversation,
         neha::surface::BackgroundProcessConversationTurn,
         neha::coding_conversation::CodingAgentKind,
-        neha::coding_conversation::CodingLiveStatus,
         neha::coding_conversation::CodingTurnStatus,
         neha::surface::ComputerSshCreate,
         neha::surface::ComputerSshProbe,

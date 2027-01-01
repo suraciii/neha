@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::coding_conversation::{
-    CodingAgentKind, CodingConversationTurn, CodingLiveStatus, CodingTurnStatus, MAX_PROMPT_BYTES,
-    ReplyBuilder, classify_tool, clean_text, collect_replies, extract_prompt_from_command,
+    CodingAgentKind, CodingConversationTurn, CodingTurnStatus, MAX_PROMPT_BYTES, ReplyBuilder,
+    clean_text, collect_replies_with_times, command_redirects_output, extract_prompt_from_command,
     extract_prompt_source_from_command, is_safe_session_id, is_unexpanded_shell_expression,
     truncate_bytes,
 };
@@ -79,12 +79,8 @@ pub struct TranscriptSlice {
     pub prompt: Option<String>,
     /// The agent's reply paragraphs in order.
     pub replies: Vec<String>,
-    /// Structured tool steps observed in the slice.
-    pub activity_count: u32,
-    /// The agent's last live activity word, when still running.
-    pub live_status: Option<CodingLiveStatus>,
-    /// The latest timestamped event accepted from the slice.
-    pub last_activity_at: Option<Timestamp>,
+    /// When each reply was recorded, aligned with `replies`.
+    pub reply_times: Vec<Option<Timestamp>>,
     /// A terminal state the agent recorded for this turn.
     pub status: Option<CodingTurnStatus>,
     /// The agent's failure reason, when it recorded one.
@@ -117,6 +113,10 @@ pub struct CodingTranscriptSlice {
     /// The agent's replies within the requested window.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<String>,
+    /// When each reply was recorded, aligned with `replies`; empty means
+    /// every reply's time is unknown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reply_times: Vec<Option<Timestamp>>,
     /// Whether the window recorded at least one real user instruction.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub entered_session: bool,
@@ -145,6 +145,7 @@ impl CodingTranscriptSlice {
             readable: true,
             prompt: slice.prompt.clone(),
             replies: slice.replies.clone(),
+            reply_times: slice.reply_times.clone(),
             entered_session: slice.entered_session,
             no_turn_recorded,
             status: slice.status,
@@ -221,26 +222,9 @@ impl SliceBuilder {
 
     fn accept_time(&mut self, at: Option<Timestamp>, window: Option<&TranscriptWindow>) -> bool {
         if let Some(window) = window {
-            let Some(at) = at.filter(|at| window.contains(*at)) else {
-                return false;
-            };
-            self.note_time(at);
-            true
+            at.is_some_and(|at| window.contains(at))
         } else {
-            if let Some(at) = at {
-                self.note_time(at);
-            }
             true
-        }
-    }
-
-    fn note_time(&mut self, at: Timestamp) {
-        if self
-            .slice
-            .last_activity_at
-            .is_none_or(|previous| at > previous)
-        {
-            self.slice.last_activity_at = Some(at);
         }
     }
 
@@ -278,42 +262,10 @@ impl SliceBuilder {
         }
         let cleaned = clean_text(raw);
         if !cleaned.is_empty() {
-            self.replies.push_complete(&cleaned);
+            self.replies.push_complete_at(&cleaned, at);
             return true;
         }
         false
-    }
-
-    fn note_tool(
-        &mut self,
-        tool: Option<&str>,
-        at: Option<Timestamp>,
-        window: Option<&TranscriptWindow>,
-    ) {
-        if !self.accept_time(at, window) {
-            return;
-        }
-        self.slice.activity_count = self.slice.activity_count.saturating_add(1);
-        self.slice.live_status = Some(tool.map_or(CodingLiveStatus::Working, classify_tool));
-    }
-
-    fn note_live_status(
-        &mut self,
-        status: CodingLiveStatus,
-        at: Option<Timestamp>,
-        window: Option<&TranscriptWindow>,
-    ) {
-        if !self.accept_time(at, window) {
-            return;
-        }
-        self.slice.live_status = Some(status);
-    }
-
-    fn clear_live_status(&mut self, at: Option<Timestamp>, window: Option<&TranscriptWindow>) {
-        if !self.accept_time(at, window) {
-            return;
-        }
-        self.slice.live_status = None;
     }
 
     fn finish_status(
@@ -327,7 +279,6 @@ impl SliceBuilder {
             return;
         }
         self.slice.status = Some(status);
-        self.slice.live_status = None;
         if self.slice.error.is_none()
             && let Some(error) = error.map(clean_text).filter(|value| !value.is_empty())
         {
@@ -336,12 +287,16 @@ impl SliceBuilder {
     }
 
     fn finish(mut self) -> TranscriptSlice {
-        self.slice.replies = collect_replies(self.replies, &mut self.truncated);
+        let (replies, mut reply_times) =
+            collect_replies_with_times(self.replies, &mut self.truncated);
+        self.slice.replies = replies;
         if self.slice.replies.len() > MAX_TRANSCRIPT_REPLIES {
             let excess = self.slice.replies.len() - MAX_TRANSCRIPT_REPLIES;
             self.slice.replies.drain(..excess);
+            reply_times.drain(..excess);
             self.truncated = true;
         }
+        self.slice.reply_times = reply_times;
         self.slice.truncated = self.truncated;
         self.slice.entered_session = self.slice.user_messages > 0;
         self.slice
@@ -439,23 +394,6 @@ fn blocks_text(content: &Value, types: &[&str], separator: &str) -> String {
         }
         _ => String::new(),
     }
-}
-
-fn tool_name_from_value(value: Option<&Value>) -> Option<String> {
-    let value = value?;
-    if let Some(text) = value.as_str() {
-        let trimmed = text.trim();
-        return (!trimmed.is_empty()).then(|| trimmed.to_owned());
-    }
-    for key in ["name", "tool", "toolName", "tool_name"] {
-        if let Some(text) = value.get(key).and_then(Value::as_str) {
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_owned());
-            }
-        }
-    }
-    None
 }
 
 fn strip_thinking_blocks(raw: &str) -> String {
@@ -579,36 +517,18 @@ pub fn parse_agy_transcript(text: &str, window: Option<&TranscriptWindow>) -> Tr
                 let raw = value.get("content").and_then(Value::as_str).unwrap_or("");
                 let stripped = strip_thinking_blocks(raw);
                 let (content, content_truncated) = strip_agy_truncation_markers(&stripped);
-                let tool_calls: Vec<Option<String>> = value
+                let has_tool_calls = value
                     .get("tool_calls")
                     .and_then(Value::as_array)
-                    .map(|calls| {
-                        calls
-                            .iter()
-                            .map(|call| tool_name_from_value(Some(call)))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                    .is_some_and(|calls| !calls.is_empty());
                 match status {
-                    "RUNNING" => {
-                        if tool_calls.is_empty() {
-                            builder.note_tool(None, at, window);
-                        } else {
-                            for tool in &tool_calls {
-                                builder.note_tool(tool.as_deref(), at, window);
-                            }
-                        }
-                    }
+                    "RUNNING" => {}
                     "DONE" => {
                         if builder.push_assistant(&content, at, window) && content_truncated {
                             builder.truncated = true;
                         }
-                        if tool_calls.is_empty() {
+                        if !has_tool_calls {
                             builder.finish_status(CodingTurnStatus::Completed, None, at, window);
-                        } else {
-                            for tool in &tool_calls {
-                                builder.note_tool(tool.as_deref(), at, window);
-                            }
                         }
                     }
                     "ERROR" | "CANCELED" | "CANCELLED" => {
@@ -630,22 +550,8 @@ pub fn parse_agy_transcript(text: &str, window: Option<&TranscriptWindow>) -> Tr
                         if builder.push_assistant(&content, at, window) && content_truncated {
                             builder.truncated = true;
                         }
-                        if !tool_calls.is_empty() {
-                            for tool in &tool_calls {
-                                builder.note_tool(tool.as_deref(), at, window);
-                            }
-                        }
                     }
                 }
-            }
-            other if other.to_ascii_uppercase().contains("TOOL") => {
-                let tool = tool_name_from_value(
-                    value
-                        .get("tool_name")
-                        .or_else(|| value.get("tool"))
-                        .or_else(|| value.get("tool_info")),
-                );
-                builder.note_tool(tool.as_deref(), at, window);
             }
             _ => {}
         }
@@ -698,22 +604,13 @@ pub fn parse_claude_transcript(text: &str, window: Option<&TranscriptWindow>) ->
                     .get("message")
                     .and_then(|message| message.get("content"));
                 if let Some(content) = content {
-                    builder.clear_live_status(at, window);
                     if let Some(blocks) = content.as_array() {
                         for block in blocks {
-                            match block.get("type").and_then(Value::as_str).unwrap_or("") {
-                                "tool_use" | "server_tool_use" => {
-                                    let name = block.get("name").and_then(Value::as_str);
-                                    builder.note_tool(name, at, window);
-                                }
-                                "text" => {
-                                    if let Some(text) = block.get("text").and_then(Value::as_str)
-                                        && !text.trim().is_empty()
-                                    {
-                                        builder.push_assistant(text, at, window);
-                                    }
-                                }
-                                _ => {}
+                            if block.get("type").and_then(Value::as_str).unwrap_or("") == "text"
+                                && let Some(text) = block.get("text").and_then(Value::as_str)
+                                && !text.trim().is_empty()
+                            {
+                                builder.push_assistant(text, at, window);
                             }
                         }
                     } else if let Some(text) = content.as_str() {
@@ -794,47 +691,30 @@ pub fn parse_codex_transcript(text: &str, window: Option<&TranscriptWindow>) -> 
                 let Some(payload) = value.get("payload") else {
                     continue;
                 };
-                match payload.get("type").and_then(Value::as_str).unwrap_or("") {
-                    "message" => {
-                        let role = payload.get("role").and_then(Value::as_str).unwrap_or("");
-                        let content = payload.get("content").unwrap_or(&Value::Null);
-                        let visible = match window {
-                            None => true,
-                            Some(window) => at.is_some_and(|at| window.contains(at)),
-                        };
-                        match role {
-                            "user" => {
-                                saw_response_message |= visible;
-                                let text = codex_user_text(content);
-                                if !text.is_empty() {
-                                    builder.push_user(&text, at, window);
-                                }
+                if payload.get("type").and_then(Value::as_str).unwrap_or("") == "message" {
+                    let role = payload.get("role").and_then(Value::as_str).unwrap_or("");
+                    let content = payload.get("content").unwrap_or(&Value::Null);
+                    let visible = match window {
+                        None => true,
+                        Some(window) => at.is_some_and(|at| window.contains(at)),
+                    };
+                    match role {
+                        "user" => {
+                            saw_response_message |= visible;
+                            let text = codex_user_text(content);
+                            if !text.is_empty() {
+                                builder.push_user(&text, at, window);
                             }
-                            "assistant" => {
-                                saw_response_message |= visible;
-                                let text = blocks_text(content, &["output_text", "text"], "\n");
-                                if !text.trim().is_empty() {
-                                    builder.push_assistant(&text, at, window);
-                                }
-                            }
-                            _ => {}
                         }
+                        "assistant" => {
+                            saw_response_message |= visible;
+                            let text = blocks_text(content, &["output_text", "text"], "\n");
+                            if !text.trim().is_empty() {
+                                builder.push_assistant(&text, at, window);
+                            }
+                        }
+                        _ => {}
                     }
-                    "reasoning" => {
-                        builder.note_live_status(CodingLiveStatus::Working, at, window);
-                    }
-                    "function_call" | "custom_tool_call" | "web_search_call"
-                    | "local_shell_call" | "mcp_tool_call" => {
-                        let tool = payload
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .or_else(|| payload.get("type").and_then(Value::as_str));
-                        builder.note_tool(tool, at, window);
-                    }
-                    "function_call_output" | "custom_tool_call_output" => {
-                        builder.clear_live_status(at, window);
-                    }
-                    _ => {}
                 }
             }
             "event_msg" => {
@@ -842,9 +722,6 @@ pub fn parse_codex_transcript(text: &str, window: Option<&TranscriptWindow>) -> 
                     continue;
                 };
                 match payload.get("type").and_then(Value::as_str).unwrap_or("") {
-                    "task_started" => {
-                        builder.note_live_status(CodingLiveStatus::Working, at, window);
-                    }
                     "task_complete" => {
                         if let Some(message) =
                             payload.get("last_agent_message").and_then(Value::as_str)
@@ -934,19 +811,6 @@ pub fn parse_pi_transcript(text: &str, window: Option<&TranscriptWindow>) -> Tra
                 }
             }
             "assistant" => {
-                if let Some(blocks) = content.as_array() {
-                    for block in blocks {
-                        let block_type = block.get("type").and_then(Value::as_str).unwrap_or("");
-                        if matches!(block_type, "toolCall" | "tool_use" | "tool_call") {
-                            let name = block
-                                .get("name")
-                                .or_else(|| block.get("toolName"))
-                                .or_else(|| block.get("tool"))
-                                .and_then(Value::as_str);
-                            builder.note_tool(name, at, window);
-                        }
-                    }
-                }
                 let text = blocks_text(content, &["text"], "\n");
                 if !text.trim().is_empty() {
                     builder.push_assistant(&text, at, window);
@@ -968,9 +832,6 @@ pub fn parse_pi_transcript(text: &str, window: Option<&TranscriptWindow>) -> Tra
                                 at,
                                 window,
                             );
-                        }
-                        "toolUse" if builder.slice.live_status.is_none() => {
-                            builder.note_live_status(CodingLiveStatus::Working, at, window);
                         }
                         _ => {}
                     }
@@ -1061,11 +922,6 @@ pub fn parse_dsh_transcript(
     let mut builder = SliceBuilder::new();
     if let Some(projection) = &projection {
         builder.set_cwd(projection.cwd.as_deref());
-        if window.is_none()
-            && let Some(at) = projection.last_prompt_at
-        {
-            builder.note_time(at);
-        }
     }
     for line in text.lines() {
         let Some(value) = parse_json_line(line) else {
@@ -1087,9 +943,6 @@ pub fn parse_dsh_transcript(
                         .or_else(|| value.pointer("/session/cwd"))
                         .and_then(Value::as_str),
                 );
-            }
-            "turn/start" => {
-                builder.note_live_status(CodingLiveStatus::Working, at, window);
             }
             "user/message" => {
                 let data = value.get("data").unwrap_or(&Value::Null);
@@ -1146,31 +999,8 @@ pub fn parse_dsh_transcript(
             "session/end-seed" => {
                 builder.finish_status(CodingTurnStatus::Completed, None, at, window);
             }
-            other if other.contains("tool") => {
-                let data = value.get("data").unwrap_or(&Value::Null);
-                if other.contains("result") || other.contains("end") {
-                    builder.clear_live_status(at, window);
-                } else {
-                    let tool = tool_name_from_value(
-                        data.get("tool")
-                            .or_else(|| data.get("name"))
-                            .or_else(|| data.get("toolName"))
-                            .or_else(|| value.get("tool")),
-                    );
-                    builder.note_tool(tool.as_deref(), at, window);
-                }
-            }
             _ => {}
         }
-    }
-    if window.is_none()
-        && builder.slice.status.is_none()
-        && builder.slice.live_status.is_none()
-        && projection
-            .as_ref()
-            .is_some_and(|projection| projection.open_turn)
-    {
-        builder.slice.live_status = Some(CodingLiveStatus::Working);
     }
     builder.finish()
 }
@@ -1244,19 +1074,6 @@ pub fn parse_opencode_export(
             .or_else(|| item.pointer("/info/time/created"))
             .and_then(timestamp_from_value);
         let parts = item.get("parts").filter(|parts| parts.is_array());
-        if let Some(parts) = parts {
-            for part in parts.as_array().into_iter().flatten() {
-                let part_type = part.get("type").and_then(Value::as_str).unwrap_or("");
-                if part_type == "tool" || part_type == "tool_use" || part_type == "tool-invocation"
-                {
-                    let tool = part
-                        .get("tool")
-                        .or_else(|| part.get("name"))
-                        .or_else(|| part.get("toolName"));
-                    builder.note_tool(tool.and_then(Value::as_str), at, window);
-                }
-            }
-        }
         let content = item
             .get("content")
             .or_else(|| item.pointer("/message/content"))
@@ -1504,19 +1321,37 @@ fn fit_turn_budget(turn: &mut CodingConversationTurn) {
         return;
     }
     turn.truncated = true;
+    if turn.reply_times.len() != turn.replies.len() {
+        turn.reply_times.clear();
+    }
+    let reply_times_tracked = !turn.reply_times.is_empty();
     while turn.replies.len() > 1 && serialized_turn_len(turn) > MAX_TRANSCRIPT_TURN_BYTES {
         turn.replies.remove(0);
+        if reply_times_tracked {
+            turn.reply_times.remove(0);
+        }
     }
     if serialized_turn_len(turn) > MAX_TRANSCRIPT_TURN_BYTES
         && let Some(last) = turn.replies.pop()
     {
+        let at = if reply_times_tracked {
+            turn.reply_times.pop().flatten()
+        } else {
+            None
+        };
         let fitted = longest_fitting_prefix(&last, |prefix| {
             let mut probe = turn.clone();
             probe.replies.push(prefix.to_owned());
+            if reply_times_tracked {
+                probe.reply_times.push(at);
+            }
             serialized_turn_len(&probe) <= MAX_TRANSCRIPT_TURN_BYTES
         });
         if !fitted.is_empty() {
             turn.replies.push(fitted);
+            if reply_times_tracked {
+                turn.reply_times.push(at);
+            }
         }
     }
     if serialized_turn_len(turn) > MAX_TRANSCRIPT_TURN_BYTES
@@ -1553,9 +1388,7 @@ fn fit_turn_budget(turn: &mut CodingConversationTurn) {
 ///
 /// `transcript` is `None` only when no safe transcript was readable; a
 /// readable but empty slice is `Some(default)`, which allows an exited turn
-/// to prove `no_turn_recorded`. `transcript_last_activity_at` is the file's
-/// latest modification instant, used only when the stream is silent and the
-/// transcript shows progress.
+/// to prove `no_turn_recorded`.
 #[must_use]
 pub fn merge_stream_and_transcript(
     kind: CodingAgentKind,
@@ -1564,7 +1397,6 @@ pub fn merge_stream_and_transcript(
     running: bool,
     stream: &CodingConversationTurn,
     transcript: Option<&TranscriptSlice>,
-    transcript_last_activity_at: Option<Timestamp>,
 ) -> CodingConversationTurn {
     let mut merged = stream.clone();
     merged.no_turn_recorded = false;
@@ -1612,68 +1444,28 @@ pub fn merge_stream_and_transcript(
     };
     if replies_from_transcript {
         merged.replies = transcript_replies.unwrap_or_default().to_vec();
+        merged.reply_times = transcript
+            .map(|slice| slice.reply_times.clone())
+            .filter(|times| times.len() == merged.replies.len())
+            .unwrap_or_default();
     } else {
         merged.replies = stream.replies.clone();
+        merged.reply_times = if stream.reply_times.len() == stream.replies.len() {
+            stream.reply_times.clone()
+        } else {
+            Vec::new()
+        };
     }
     if transcript.is_some_and(|slice| slice.truncated) {
         merged.truncated = true;
     }
 
     if running {
-        let stream_specific = matches!(
-            stream.live_status,
-            Some(
-                CodingLiveStatus::Reading
-                    | CodingLiveStatus::Editing
-                    | CodingLiveStatus::RunningCommand
-                    | CodingLiveStatus::Searching
-            )
-        );
-        let stream_reports_progress = matches!(
-            stream.live_status,
-            Some(status) if status != CodingLiveStatus::Waiting
-        ) || stream.activity_count > 0
-            || stream.unstructured_output
-            || !stream.replies.is_empty();
-        let transcript_reports_progress = transcript.is_some_and(|slice| {
-            slice.entered_session
-                || slice.activity_count > 0
-                || slice.live_status.is_some()
-                || !slice.replies.is_empty()
-        });
-        if stream_reports_progress {
-            merged.live_status = if stream_specific {
-                stream.live_status
-            } else {
-                Some(CodingLiveStatus::Working)
-            };
-            merged.activity_count = stream
-                .activity_count
-                .max(transcript.map_or(0, |slice| slice.activity_count));
-            merged.last_activity_at = stream
-                .last_activity_at
-                .or(transcript_last_activity_at)
-                .or_else(|| transcript.and_then(|slice| slice.last_activity_at));
-        } else if transcript_reports_progress {
-            merged.live_status = Some(
-                transcript
-                    .and_then(|slice| slice.live_status)
-                    .unwrap_or(CodingLiveStatus::Working),
-            );
-            merged.activity_count = transcript.map_or(0, |slice| slice.activity_count);
-            merged.last_activity_at = transcript_last_activity_at
-                .or_else(|| transcript.and_then(|slice| slice.last_activity_at));
-        } else {
-            merged.live_status = Some(CodingLiveStatus::Waiting);
-            merged.activity_count = 0;
-            merged.last_activity_at = None;
-        }
-        merged.unstructured_output = stream.unstructured_output;
+        merged.live_replies_unavailable = !stream.stream_structured
+            && transcript.is_none()
+            && (stream.stream_unstructured || command_redirects_output(command));
     } else {
-        merged.live_status = None;
-        merged.activity_count = 0;
-        merged.unstructured_output = false;
-        merged.last_activity_at = None;
+        merged.live_replies_unavailable = false;
         if merged.status == CodingTurnStatus::Completed
             && merged.error.is_none()
             && let Some(slice) = transcript

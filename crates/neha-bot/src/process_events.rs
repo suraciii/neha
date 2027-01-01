@@ -2262,7 +2262,7 @@ pub fn listing_entry(
 
 #[cfg(test)]
 mod tests {
-    use neha::coding_conversation::{CodingConversationTurn, CodingLiveStatus, CodingTurnStatus};
+    use neha::coding_conversation::{CodingConversationTurn, CodingTurnStatus};
     use neha::id::Id;
 
     use crate::run::redaction::Scrubbed;
@@ -2275,7 +2275,7 @@ mod tests {
             agent_session_id: Some("session-7".to_owned()),
             prompt: Some("fix the build with vault-secret-value".to_owned()),
             replies: vec!["I ran tests with vault-secret-value".to_owned()],
-            live_status: Some(CodingLiveStatus::RunningCommand),
+            live_replies_unavailable: true,
             status: CodingTurnStatus::Completed,
             error: None,
             truncated: false,
@@ -2290,9 +2290,17 @@ mod tests {
             .expect("a small turn fits the snapshot budget");
         assert!(!json.contains("vault-secret-value"), "{json}");
         assert!(json.contains("[redacted]"), "{json}");
-        assert!(!json.contains("live_status"), "{json}");
+        for field in [
+            "live_replies_unavailable",
+            "live_status",
+            "activity_count",
+            "unstructured_output",
+            "last_activity_at",
+        ] {
+            assert!(!json.contains(field), "{field} must stay out of {json}");
+        }
         let stored: CodingConversationTurn = serde_json::from_str(&json).unwrap();
-        assert_eq!(stored.live_status, None);
+        assert!(!stored.live_replies_unavailable);
         assert_eq!(stored.agent_session_id.as_deref(), Some("session-7"));
         assert_eq!(stored.status, CodingTurnStatus::Completed);
     }

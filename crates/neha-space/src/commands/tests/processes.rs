@@ -525,7 +525,7 @@ async fn a_stop_keeps_the_scrubbed_conversation_the_exit_cannot_read() {
             prompt: Some("fix the build".to_owned()),
             replies: vec!["half done".to_owned()],
             status: neha::coding_conversation::CodingTurnStatus::Running,
-            live_status: Some(neha::coding_conversation::CodingLiveStatus::Editing),
+            live_replies_unavailable: true,
             ..neha::coding_conversation::CodingConversationTurn::default()
         },
     );
@@ -573,7 +573,7 @@ async fn a_stop_keeps_the_scrubbed_conversation_the_exit_cannot_read() {
         neha::coding_conversation::CodingTurnStatus::Stopped
     );
     assert_eq!(kept.error, None);
-    assert_eq!(kept.live_status, None);
+    assert!(!kept.live_replies_unavailable);
     assert_eq!(kept.replies, vec!["half done".to_owned()]);
 
     // The Computer's session is gone when the exit arrives; the reader still
@@ -3337,7 +3337,7 @@ async fn a_running_conversation_is_scrubbed_and_kept_with_its_live_word() {
             agent_session_id: Some("session-7".to_owned()),
             prompt: Some(format!("use {secret} to call the API")),
             replies: vec![format!("read {secret} and retried")],
-            live_status: Some(neha::coding_conversation::CodingLiveStatus::RunningCommand),
+            live_replies_unavailable: true,
             status: neha::coding_conversation::CodingTurnStatus::Running,
             ..neha::coding_conversation::CodingConversationTurn::default()
         },
@@ -3365,10 +3365,7 @@ async fn a_running_conversation_is_scrubbed_and_kept_with_its_live_word() {
         conversation.status,
         neha::coding_conversation::CodingTurnStatus::Running
     );
-    assert_eq!(
-        conversation.turns[0].live_status,
-        Some(neha::coding_conversation::CodingLiveStatus::RunningCommand)
-    );
+    assert!(conversation.turns[0].live_replies_unavailable);
     let json = serde_json::to_string(&snapshot).unwrap();
     assert!(
         !json.contains(secret),
@@ -4002,7 +3999,6 @@ async fn a_read_snapshot_is_scrubbed_again_with_current_keys() {
             agent_session_id: None,
             prompt: Some("continue".to_owned()),
             replies: vec![format!("called the API with {secret}")],
-            live_status: None,
             status: neha::coding_conversation::CodingTurnStatus::Completed,
             error: None,
             truncated: false,
@@ -4925,11 +4921,11 @@ async fn read_sanitizes_prompts_and_projects_each_turns_own_label_and_redirect()
     assert_eq!(ids, vec!["label-1", "label-2"]);
     let first_turn = &conversation.turns[0];
     assert_eq!(first_turn.label.as_deref(), Some("First task"));
-    assert_eq!(first_turn.output_redirected, Some(false));
+    assert!(!first_turn.live_replies_unavailable);
     assert_eq!(first_turn.prompt.as_deref(), Some("first prompt"));
     let target_turn = &conversation.turns[1];
     assert_eq!(target_turn.label.as_deref(), Some("Latest task"));
-    assert_eq!(target_turn.output_redirected, Some(true));
+    assert!(!target_turn.live_replies_unavailable);
     assert_eq!(target_turn.prompt, None);
     assert_eq!(target_turn.prompt_source.as_deref(), Some("brief.txt"));
     assert_eq!(target_turn.replies, vec!["done".to_owned()]);
@@ -4968,7 +4964,7 @@ async fn a_live_turn_prompt_is_sanitized_before_projection() {
         neha::coding_conversation::CodingConversationTurn {
             agent_session_id: Some("session-7".to_owned()),
             prompt: Some("$(cat $WS/brief.txt)".to_owned()),
-            live_status: Some(neha::coding_conversation::CodingLiveStatus::Working),
+            live_replies_unavailable: true,
             status: CodingTurnStatus::Running,
             ..neha::coding_conversation::CodingConversationTurn::default()
         },
@@ -4993,7 +4989,7 @@ async fn a_live_turn_prompt_is_sanitized_before_projection() {
     assert_eq!(turn.prompt, None);
     assert_eq!(turn.prompt_source.as_deref(), Some("brief.txt"));
     assert_eq!(turn.label.as_deref(), Some("Live task"));
-    assert_eq!(turn.output_redirected, Some(false));
+    assert!(turn.live_replies_unavailable);
 }
 
 /// Deterministic new records drop superseded turns that proved the transcript
@@ -5262,6 +5258,7 @@ async fn backfill_orchestration_recovers_scrubs_windows_and_dedupes() {
                     readable: true,
                     prompt: Some(format!("first task with {secret}")),
                     replies: vec![format!("first reply with {secret}")],
+                    reply_times: vec![Some("2026-12-30T12:00:05Z".parse::<Timestamp>().unwrap())],
                     entered_session: true,
                     no_turn_recorded: false,
                     status: Some(CodingTurnStatus::Completed),
@@ -5285,6 +5282,7 @@ async fn backfill_orchestration_recovers_scrubs_windows_and_dedupes() {
                     readable: true,
                     prompt: Some("final task prompt".to_owned()),
                     replies: vec![format!("final answer with {secret}")],
+                    reply_times: vec![Some("2026-12-30T12:00:08Z".parse::<Timestamp>().unwrap())],
                     entered_session: true,
                     no_turn_recorded: false,
                     status: Some(CodingTurnStatus::Completed),
@@ -5320,7 +5318,10 @@ async fn backfill_orchestration_recovers_scrubs_windows_and_dedupes() {
     );
     let first_turn = &conversation.turns[0];
     assert_eq!(first_turn.label.as_deref(), Some("First task"));
-    assert_eq!(first_turn.output_redirected, Some(false));
+    assert_eq!(
+        first_turn.reply_times,
+        vec![Some("2026-12-30T12:00:05Z".parse::<Timestamp>().unwrap())]
+    );
     assert_eq!(
         first_turn.prompt.as_deref(),
         Some("first task with [redacted]")
@@ -5331,7 +5332,10 @@ async fn backfill_orchestration_recovers_scrubs_windows_and_dedupes() {
     );
     let target_turn = &conversation.turns[1];
     assert_eq!(target_turn.label.as_deref(), Some("Final task"));
-    assert_eq!(target_turn.output_redirected, Some(true));
+    assert_eq!(
+        target_turn.reply_times,
+        vec![Some("2026-12-30T12:00:08Z".parse::<Timestamp>().unwrap())]
+    );
     assert_eq!(target_turn.prompt.as_deref(), Some("final task prompt"));
     assert_eq!(
         target_turn.replies,
@@ -5722,6 +5726,7 @@ async fn expired_backfill_scrubs_current_and_historical_vault_values() {
                 replies: vec![format!(
                     "expired reply with {current_secret} and {historical_secret}"
                 )],
+                reply_times: Vec::new(),
                 entered_session: true,
                 no_turn_recorded: false,
                 status: Some(CodingTurnStatus::Completed),
@@ -6185,6 +6190,7 @@ async fn remote_backfill_uses_the_transcript_capability_frame() {
         readable: true,
         prompt: Some("Recovered remote prompt.".to_owned()),
         replies: vec!["Recovered remote reply.".to_owned()],
+        reply_times: vec![Some("2026-12-30T12:00:05Z".parse::<Timestamp>().unwrap())],
         entered_session: true,
         no_turn_recorded: false,
         status: Some(CodingTurnStatus::Completed),
@@ -6250,8 +6256,11 @@ async fn remote_backfill_uses_the_transcript_capability_frame() {
     let turn = &conversation.turns[0];
     assert_eq!(turn.prompt.as_deref(), Some("Recovered remote prompt."));
     assert_eq!(turn.replies, vec!["Recovered remote reply.".to_owned()]);
+    assert_eq!(
+        turn.reply_times,
+        vec![Some("2026-12-30T12:00:05Z".parse::<Timestamp>().unwrap())]
+    );
     assert_eq!(turn.label.as_deref(), Some("Remote task"));
-    assert_eq!(turn.output_redirected, Some(false));
     let stored = fixture
         .space
         .plane
@@ -6616,4 +6625,58 @@ async fn backfill_aborts_remaining_chain_on_transport_failure_but_continues_on_u
             "a transport failure on the target aborts before querying history turns"
         );
     }
+}
+
+#[test]
+fn conversation_turn_wire_compatibility_keeps_old_json_and_new_shape() {
+    let old = serde_json::json!({
+        "process_session_id": "s-1",
+        "status": "running",
+        "prompt": "fix it",
+        "replies": ["partial"],
+        "live_status": "reading",
+        "activity_count": 3,
+        "unstructured_output": true,
+        "last_activity_at": "2026-01-01T00:00:00Z",
+        "output_redirected": true
+    });
+    let turn: neha::surface::BackgroundProcessConversationTurn =
+        serde_json::from_value(old).expect("old wire turn still decodes");
+    assert_eq!(turn.replies, vec!["partial".to_owned()]);
+    assert!(turn.reply_times.is_empty());
+    assert!(!turn.live_replies_unavailable);
+    let json = serde_json::to_value(&turn).expect("turn serializes");
+    for removed in [
+        "live_status",
+        "activity_count",
+        "unstructured_output",
+        "last_activity_at",
+        "output_redirected",
+    ] {
+        assert!(json.get(removed).is_none(), "{removed} must stay absent");
+    }
+    assert!(json.get("reply_times").is_none());
+    assert!(json.get("live_replies_unavailable").is_none());
+
+    let at: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+    let turn = neha::surface::BackgroundProcessConversationTurn {
+        process_session_id: "s-1".to_owned(),
+        started_at: None,
+        ended_at: None,
+        status: CodingTurnStatus::Running,
+        exit_code: None,
+        prompt: None,
+        prompt_source: None,
+        label: None,
+        replies: vec!["one".to_owned()],
+        reply_times: vec![Some(at)],
+        live_replies_unavailable: true,
+        error: None,
+    };
+    let json = serde_json::to_value(&turn).expect("turn serializes");
+    assert_eq!(json["reply_times"], serde_json::json!([at]));
+    assert_eq!(json["live_replies_unavailable"], true);
+    let decoded: neha::surface::BackgroundProcessConversationTurn =
+        serde_json::from_value(json).expect("new wire turn decodes");
+    assert_eq!(decoded, turn);
 }

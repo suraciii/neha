@@ -34,24 +34,21 @@ pub fn scrub_turn(turn: &CodingConversationTurn, scrubber: &Scrubbed) -> CodingC
             .iter()
             .map(|reply| scrubber.text(reply))
             .collect(),
-        live_status: turn.live_status,
-        activity_count: turn.activity_count,
-        unstructured_output: turn.unstructured_output,
-        last_activity_at: turn.last_activity_at,
+        reply_times: turn.reply_times.clone(),
+        live_replies_unavailable: turn.live_replies_unavailable,
         status: turn.status,
         error: turn.error.as_deref().map(|error| scrubber.text(error)),
         truncated: turn.truncated,
         no_turn_recorded: turn.no_turn_recorded,
         backfill_attempted: turn.backfill_attempted,
+        stream_structured: turn.stream_structured,
+        stream_unstructured: turn.stream_unstructured,
     }
 }
 
 /// Clears transient live-only fields so persisted or exited turns never carry them.
 pub fn clear_transient_live_fields(turn: &mut CodingConversationTurn) {
-    turn.live_status = None;
-    turn.activity_count = 0;
-    turn.unstructured_output = false;
-    turn.last_activity_at = None;
+    turn.live_replies_unavailable = false;
 }
 
 /// Serializes one turn as a bounded snapshot, or `None` when it cannot fit.
@@ -89,21 +86,39 @@ pub fn fit_turn(mut turn: CodingConversationTurn) -> CodingConversationTurn {
         return turn;
     }
     turn.truncated = true;
+    if turn.reply_times.len() != turn.replies.len() {
+        turn.reply_times.clear();
+    }
+    let reply_times_tracked = !turn.reply_times.is_empty();
     // Earliest reply paragraphs go first; always keep at least the newest one
     // until only its tail needs trimming.
     while turn.replies.len() > 1 && serialized_len(&turn) > MAX_CONVERSATION_SNAPSHOT_BYTES {
         turn.replies.remove(0);
+        if reply_times_tracked {
+            turn.reply_times.remove(0);
+        }
     }
     if serialized_len(&turn) > MAX_CONVERSATION_SNAPSHOT_BYTES
         && let Some(last) = turn.replies.pop()
     {
+        let at = if reply_times_tracked {
+            turn.reply_times.pop().flatten()
+        } else {
+            None
+        };
         let fitted = longest_fitting_prefix(&last, |prefix| {
             let mut probe = turn.clone();
             probe.replies.push(prefix.to_owned());
+            if reply_times_tracked {
+                probe.reply_times.push(at);
+            }
             serialized_len(&probe) <= MAX_CONVERSATION_SNAPSHOT_BYTES
         });
         if !fitted.is_empty() {
             turn.replies.push(fitted);
+            if reply_times_tracked {
+                turn.reply_times.push(at);
+            }
         }
     }
     if serialized_len(&turn) > MAX_CONVERSATION_SNAPSHOT_BYTES
@@ -223,23 +238,60 @@ mod tests {
 
     #[test]
     fn snapshot_json_never_carries_the_live_word() {
+        let at: neha::time::Timestamp = "2026-01-01T00:00:00Z".parse().expect("a timestamp");
         let mut turn = turn_with_replies(&["done"]);
-        turn.live_status = Some(neha::coding_conversation::CodingLiveStatus::Editing);
-        turn.activity_count = 7;
-        turn.unstructured_output = true;
-        turn.last_activity_at = Some(neha::time::Timestamp::now());
+        turn.reply_times = vec![Some(at)];
+        turn.live_replies_unavailable = true;
         turn.prompt_source = Some("handoff.md".to_owned());
         let json = snapshot_json(&turn).expect("a small turn fits");
-        assert!(!json.contains("live_status"));
-        assert!(!json.contains("activity_count"));
-        assert!(!json.contains("unstructured_output"));
-        assert!(!json.contains("last_activity_at"));
+        for field in [
+            "live_replies_unavailable",
+            "live_status",
+            "activity_count",
+            "unstructured_output",
+            "last_activity_at",
+        ] {
+            assert!(
+                !json.contains(field),
+                "{field} must stay out of the snapshot"
+            );
+        }
         assert!(json.contains("handoff.md"));
         let decoded = decode_snapshot(&json).expect("the snapshot parses");
-        assert_eq!(decoded.live_status, None);
-        assert_eq!(decoded.activity_count, 0);
-        assert!(!decoded.unstructured_output);
-        assert_eq!(decoded.last_activity_at, None);
+        assert!(!decoded.live_replies_unavailable);
+        assert_eq!(decoded.reply_times, vec![Some(at)]);
         assert_eq!(decoded.prompt_source.as_deref(), Some("handoff.md"));
+
+        let transient = serde_json::to_string(&turn).expect("turn serializes");
+        let decoded = decode_snapshot(&transient).expect("the snapshot parses");
+        assert!(!decoded.live_replies_unavailable);
+    }
+
+    #[test]
+    fn fitting_keeps_reply_times_aligned_with_the_remaining_replies() {
+        let at = |text: &str| -> neha::time::Timestamp { text.parse().expect("a timestamp") };
+        let large = "x".repeat(9 * 1024);
+        let larger = "z".repeat(9 * 1024);
+        let mut turn = turn_with_replies(&["oldest", &large, &larger, "newest"]);
+        turn.reply_times = vec![
+            Some(at("2026-01-01T00:00:01Z")),
+            Some(at("2026-01-01T00:00:02Z")),
+            Some(at("2026-01-01T00:00:03Z")),
+            Some(at("2026-01-01T00:00:04Z")),
+        ];
+        let fitted = fit_turn(turn);
+        assert_eq!(fitted.replies.len(), fitted.reply_times.len());
+        assert_eq!(fitted.replies.last().map(String::as_str), Some("newest"));
+        assert_eq!(
+            fitted.reply_times.last().copied().flatten(),
+            Some(at("2026-01-01T00:00:04Z"))
+        );
+
+        let huge = "y".repeat(40 * 1024);
+        let mut single = turn_with_replies(&[&huge]);
+        single.reply_times = vec![Some(at("2026-01-01T00:00:05Z"))];
+        let fitted = fit_turn(single);
+        assert_eq!(fitted.replies.len(), 1);
+        assert_eq!(fitted.reply_times, vec![Some(at("2026-01-01T00:00:05Z"))]);
     }
 }

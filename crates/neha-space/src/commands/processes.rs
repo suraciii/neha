@@ -11,8 +11,8 @@
 use futures_util::future::BoxFuture;
 use neha::clock::ClockExt as _;
 use neha::coding_conversation::{
-    CodingAgentKind, CodingConversationTurn, CodingTurnStatus, command_redirects_output,
-    detect_coding_agent_command, is_safe_session_id, sanitize_turn_prompt,
+    CodingAgentKind, CodingConversationTurn, CodingTurnStatus, detect_coding_agent_command,
+    is_safe_session_id, sanitize_turn_prompt,
 };
 use neha::coding_transcript::CodingTranscriptSlice;
 use neha::computer::CODING_TRANSCRIPT_CAPABILITY;
@@ -1132,6 +1132,7 @@ async fn backfill_stored_turn(
         }
         if !slice.replies.is_empty() {
             updated.replies = slice.replies;
+            updated.reply_times = slice.reply_times;
         }
         updated.no_turn_recorded =
             slice.no_turn_recorded && updated.prompt.is_none() && updated.replies.is_empty();
@@ -1237,12 +1238,9 @@ fn conversation_turn(
         prompt: turn.prompt,
         prompt_source: turn.prompt_source,
         label: non_empty(row.label.clone()),
-        output_redirected: Some(command_redirects_output(&row.command_summary)),
         replies: turn.replies,
-        live_status: turn.live_status,
-        activity_count: turn.activity_count,
-        unstructured_output: turn.unstructured_output,
-        last_activity_at: turn.last_activity_at,
+        reply_times: turn.reply_times,
+        live_replies_unavailable: turn.live_replies_unavailable,
         error: turn.error,
     }
 }
