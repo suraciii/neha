@@ -366,7 +366,10 @@ export function createRunRuntime(deps: RunDeps) {
     // A plan the page already heard about belongs to the card from its first
     // render, so reopening a Run on screen does not flash an empty plan.
     const initial = initialActivity(run, at ?? null);
-    deps.setActivity((current) => (current?.run === run ? current : initial));
+    // A Run that already has a live card keeps what it did: taking over the
+    // working predecessor must not blank its steps and actions.
+    const known = deps.groupActivities()[run] ?? null;
+    deps.setActivity((current) => (current?.run === run ? current : (known ?? initial)));
     deps.updateGroupActivity(run, (current) => current ?? initial);
     // The Chat's working Run is what the queued Run waits behind: keep its card
     // from the first render, so it shows before its next action lands.
@@ -445,6 +448,33 @@ export function createRunRuntime(deps: RunDeps) {
     for (const listener of runChangeListeners) listener();
   }
 
+  // After a 1:1 Chat's followed Run ends, the Chat may still hold another live
+  // main Run. Follow the newest remaining queued Run first, so its working
+  // predecessor keeps the live card and Stop target; otherwise take over a
+  // waiting or running Run. Returns whether the page moved to another Run.
+  function takeOverRemainingRun(chat: string, finished: string): boolean {
+    const active = deps.chat.runs[chat]?.active ?? {};
+    let queued: string | null = null;
+    let waiting: string | null = null;
+    let running: string | null = null;
+    for (const [candidate, step] of Object.entries(active)) {
+      if (candidate === finished || settledRuns.has(candidate) || deps.isSubagentRun(candidate)) {
+        continue;
+      }
+      if (step === "queued") queued = candidate;
+      else if (step === "waiting" && waiting === null) waiting = candidate;
+      else if (step === "running" && running === null) running = candidate;
+    }
+    const next = queued ?? waiting ?? running;
+    if (next === null) return false;
+    const step = active[next];
+    if (step === undefined) return false;
+    followRun(next, step);
+    if (!isFollowing(next)) return false;
+    if (step === "queued") void refreshRunPlace(next);
+    return true;
+  }
+
   function followNamed(run: string | null | undefined) {
     const named = run ?? null;
     if (!named || expectedRun === named) return;
@@ -498,6 +528,13 @@ export function createRunRuntime(deps: RunDeps) {
         ? deps.activity()
         : (deps.groupActivities()[run] ?? deps.activity());
     deps.updateChat({ queue: null });
+    // A 1:1 Chat keeps working on any remaining live main Run after the Run
+    // the page followed ends. Taking it over replaces the finished Run's row,
+    // so a stopped Run writes no stopped row.
+    if (chat !== null && !isGroup(chat) && takeOverRemainingRun(chat.id, run)) {
+      if (outcome.stopped) yieldedRuns.delete(run);
+      return;
+    }
     // A failed Run keeps one line in the stream, with its reason behind it; a
     // stopped Run keeps a quiet line that says so; a Run that answered leaves
     // its reply Message in place.

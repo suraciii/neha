@@ -200,6 +200,7 @@ export function stopTargetRun(input: {
   if (!grouped) {
     let waiting: string | null = null;
     let running: string | null = null;
+    let queued: string | null = null;
     for (const [run, step] of Object.entries(active ?? {})) {
       if (input.isSubagentRun(run)) continue;
       if (step === "waiting") {
@@ -207,9 +208,13 @@ export function stopTargetRun(input: {
         break;
       }
       if (step === "running" && running === null) running = run;
+      if (step === "queued") queued = run;
     }
     if (waiting !== null) return waiting;
     if (running !== null) return running;
+    // The newest remaining queued main Run, as the page follows it, is the
+    // stop target when no working or waiting Run remains.
+    if (queued !== null) return queued;
   }
   return null;
 }

@@ -4210,4 +4210,59 @@ describe("ThreadView queued Run at the bottom", () => {
     flush(() => fireEvent.click(row));
     expect(onOpenActiveWork).toHaveBeenCalledWith(expect.any(HTMLElement), "b1");
   });
+
+  it("prefers the viewer's own queued Run over another member's earlier one", async () => {
+    const beta = { id: "b2", owner: "u1", name: "Beta" } as unknown as Bot;
+    const queuedGroup: Group = {
+      ...group,
+      status: "working",
+      active_runs: [
+        { run: "r-other", bot: "b1", thread_id: "t1", status: "queued", can_stop: true },
+        { run: "r-own", bot: "b2", thread_id: "t1", status: "queued", can_stop: false },
+      ],
+    };
+    const onOpenActiveWork = vi.fn();
+    const runShow = vi.fn(async () => {
+      throw new Error("no such run");
+    });
+    const view = threadView({
+      group: queuedGroup,
+      bots: [bot, beta],
+      messages: [{ ...root, run: "r-own", runs: ["r-own"] }],
+      activeWork,
+      onOpenActiveWork,
+      runShow,
+    });
+    const row = await waitFor(() => view.getByRole("button", { name: "Beta · Queued 3/3" }));
+    expect(runShow).toHaveBeenLastCalledWith({ run: "r-own" });
+    flush(() => fireEvent.click(row));
+    expect(onOpenActiveWork).toHaveBeenCalledWith(expect.any(HTMLElement), "b2");
+  });
+
+  it("falls back to a stoppable queued Run when none belongs to the viewer", async () => {
+    const beta = { id: "b2", owner: "u1", name: "Beta" } as unknown as Bot;
+    const queuedGroup: Group = {
+      ...group,
+      status: "working",
+      active_runs: [
+        { run: "r-other", bot: "b1", thread_id: "t1", status: "queued", can_stop: false },
+        { run: "r-stoppable", bot: "b2", thread_id: "t1", status: "queued", can_stop: true },
+      ],
+    };
+    const onOpenActiveWork = vi.fn();
+    const runShow = vi.fn(async () => {
+      throw new Error("no such run");
+    });
+    const view = threadView({
+      group: queuedGroup,
+      bots: [bot, beta],
+      activeWork,
+      onOpenActiveWork,
+      runShow,
+    });
+    const row = await waitFor(() => view.getByRole("button", { name: "Beta · Queued 3/3" }));
+    expect(runShow).toHaveBeenCalledWith({ run: "r-stoppable" });
+    flush(() => fireEvent.click(row));
+    expect(onOpenActiveWork).toHaveBeenCalledWith(expect.any(HTMLElement), "b2");
+  });
 });

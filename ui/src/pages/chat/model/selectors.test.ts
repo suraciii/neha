@@ -371,6 +371,28 @@ describe("chat selectors", () => {
     expect(stopTargetRun({ ...base, workingPredecessor: "pred" })).toBe("pred");
     expect(queuedCancelTarget({ chatId: "h1", runs, followed })).toBe("q1");
     expect(stopTargetRun({ ...base, workingPredecessor: null })).toBe("q1");
+    // With no working or waiting Run left, the newest remaining queued main
+    // Run is the stop target; a queued Subagent is never one.
+    const queuedOnly: ChatState["runs"] = {
+      h1: { active: { q1: "queued", q2: "queued" }, last: null },
+    };
+    expect(
+      stopTargetRun({
+        ...base,
+        followed: null,
+        runs: queuedOnly,
+        workingPredecessor: null,
+      }),
+    ).toBe("q2");
+    expect(
+      stopTargetRun({
+        ...base,
+        followed: null,
+        runs: queuedOnly,
+        isSubagentRun: (run) => run === "q1",
+        workingPredecessor: null,
+      }),
+    ).toBe("q2");
     expect(
       queuedCancelTarget({
         chatId: "h1",

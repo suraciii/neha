@@ -2058,6 +2058,7 @@ fn active_run(server: &SpaceServer, chat: Id) -> Option<(Id, RunStatus)> {
     let state = server.state.read().ok()?;
     if let Some(run) = state.chats.get(&chat).and_then(|chat| chat.active_run)
         && let Some(view) = state.runs.get(&run)
+        && view.status.is_active()
     {
         return Some((run, view.status));
     }
@@ -2066,6 +2067,8 @@ fn active_run(server: &SpaceServer, chat: Id) -> Option<(Id, RunStatus)> {
         .values()
         .filter(|run| {
             run.chat == chat
+                && !run.quiet
+                && run.subagent.is_none()
                 && matches!(
                     run.status,
                     RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
@@ -2601,23 +2604,8 @@ async fn send_one(
                     serde_json::from_value::<MessageSendResult>(outcome.result.clone())
             {
                 for target in result.targets {
-                    if let DispatchTarget::Queued {
-                        bot,
-                        run,
-                        position,
-                        busy_elsewhere,
-                        ..
-                    } = target
-                    {
-                        spawn_queued_notice(
-                            server,
-                            connection,
-                            locale,
-                            bot,
-                            run,
-                            position,
-                            busy_elsewhere.unwrap_or(false),
-                        );
+                    if let DispatchTarget::Queued { bot, run, .. } = target {
+                        spawn_queued_notice(server, connection.id, locale, bot, run);
                     }
                 }
             }
@@ -2659,12 +2647,10 @@ const QUEUED_NOTICE_DELAY_US: i64 = 5_000_000;
 /// inside the window stays completely silent. The wait ends on Space shutdown.
 fn spawn_queued_notice(
     server: &Arc<SpaceServer>,
-    connection: &ChannelConnection,
+    connection_id: Id,
     locale: ChannelLocale,
     bot: Id,
     run: Id,
-    position: u32,
-    busy_elsewhere: bool,
 ) {
     if server.is_closed() {
         return;
@@ -2673,13 +2659,6 @@ fn spawn_queued_notice(
     if *stop_changes.borrow() {
         return;
     }
-    let bot_name = server
-        .state
-        .read()
-        .ok()
-        .and_then(|state| state.bots.get(&bot).map(|view| view.name.clone()))
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| "Bot".to_owned());
     let clock = server.expiry.clock();
     let deadline = clock
         .now()
@@ -2690,7 +2669,6 @@ fn spawn_queued_notice(
         return;
     };
     let server = Arc::clone(server);
-    let connection = connection.clone();
     let mut stopping = server.subscribe_stopping();
     tokio::spawn(async move {
         let wait = clock.sleep_until(deadline);
@@ -2703,16 +2681,64 @@ fn spawn_queued_notice(
         if server.is_closed() || *stop_changes.borrow() {
             return;
         }
-        let still_queued = server.state.read().ok().is_some_and(|state| {
-            state
-                .runs
-                .get(&run)
-                .is_some_and(|view| view.status == RunStatus::Queued)
-        });
-        if !still_queued {
+        let Some(connection) = server
+            .channels
+            .connection(connection_id)
+            .filter(|connection| connection.status == ChannelStatus::Active)
+        else {
             return;
-        }
-        let notice = copy::queued_light_notice(locale, busy_elsewhere, position, &bot_name);
+        };
+        let Some((bot_name, position, busy_elsewhere, chat)) = ({
+            let Ok(state) = server.state.read() else {
+                return;
+            };
+            let Some(view) = state.runs.get(&run) else {
+                return;
+            };
+            if view.status != RunStatus::Queued {
+                return;
+            }
+            let bot_name = state
+                .bots
+                .get(&bot)
+                .map(|view| view.name.clone())
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| "Bot".to_owned());
+            let earlier = if view.subagent.is_none() {
+                state
+                    .runs
+                    .values()
+                    .filter(|other| {
+                        other.id != view.id
+                            && other.bot == view.bot
+                            && other.chat == view.chat
+                            && other.thread_id == view.thread_id
+                            && other.subagent.is_none()
+                            && matches!(other.status, RunStatus::Queued | RunStatus::Running)
+                            && other.seq < view.seq
+                    })
+                    .count()
+            } else {
+                0
+            };
+            let position = u32::try_from(earlier.saturating_add(1)).unwrap_or(u32::MAX);
+            let effective_limit = neha_bot::concurrency::effective_limits(
+                &state,
+                &server.config.limits,
+                &server.config.ceilings,
+            )
+            .max_concurrent_runs_per_bot;
+            let busy_elsewhere = position == 1
+                && view.subagent.is_none()
+                && server.runs.executing_main_count(view.bot, Some(run))
+                    >= effective_limit as usize;
+            Some((bot_name, position, busy_elsewhere, view.chat))
+        }) else {
+            return;
+        };
+        let can_stop_cancel = active_run(&server, chat).is_some_and(|(id, _)| id == run);
+        let notice =
+            copy::queued_light_notice(locale, busy_elsewhere, position, &bot_name, can_stop_cancel);
         reply(&server, &connection, &notice).await;
     });
 }

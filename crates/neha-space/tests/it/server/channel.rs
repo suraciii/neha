@@ -469,13 +469,81 @@ async fn a_same_chat_queue_notice_distinguishes_the_lane_queue() {
         .iter()
         .find(|text| text.contains("前面还有 1 个请求"))
         .unwrap_or_else(|| panic!("no same-chat queue notice: {sent:?}"));
-    assert!(notice.contains("/stop"), "{notice}");
+    assert!(
+        !notice.contains("/stop"),
+        "a queued Run behind a working predecessor must not offer /stop: {notice}"
+    );
     assert!(
         !notice.contains("正在其他对话中运行"),
         "same-chat notice does not claim busy elsewhere: {notice}"
     );
     assert!(!notice.contains('!') && !notice.contains('！'), "{notice}");
     let _ = first;
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    mock_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_notice_skips_a_connection_that_stopped_being_active() {
+    let clock = Arc::new(ManualClock::default());
+    let (_dir, running) = start_clock_space(
+        Some("[limits]\nmax_concurrent_runs_per_bot = 1\n"),
+        clock.clone(),
+    )
+    .await;
+    let session = join(&running, "", "Ada", "correct horse battery").await;
+    let owner = id_of(&session["account"]["id"]);
+    let token = session["token"].as_str().unwrap().to_owned();
+    let mut socket = open_socket(&running, &token).await;
+    let (mock, base, mock_task) = start_mock_weixin().await;
+    let (provider_base, provider_task, _gates, recorded) =
+        gated_provider(vec![hold("group answer")]).await;
+    command(&mut socket, Id::new(), provider_add(provider_base)).await;
+    let (bot, chat, _computer) = hosted_bot(&mut socket).await;
+    let group = create_group(&mut socket, bot).await;
+    let active = run_of(
+        &command(
+            &mut socket,
+            Id::new(),
+            group_root_message(group, bot, "hold"),
+        )
+        .await,
+    );
+    wait_status(&mut socket, active, "running").await;
+    wait_for_requests(&recorded, 1).await;
+    let connection = neha_space::test_support::server::seed_channel_connection_for_test(
+        &running,
+        owner,
+        "weixin",
+        Some(bot),
+        base.clone(),
+        "wx-user",
+        "token-1",
+    )
+    .await;
+    let server = Arc::clone(neha_space::test_support::server::server_for_test(&running));
+    channel_inbound::handle(&server, inbound(connection, "m1", "hello"))
+        .await
+        .unwrap();
+    let _chat = channel_chat(&server, owner, bot).await;
+    let _queued = queued_run_in_chat(&server, chat).await;
+
+    // The connection is paused inside the five-second window: the wake must
+    // re-read the live connection and send nothing to a stale one.
+    server
+        .channels
+        .sync_paused_in_memory(connection, 1, "paused", 0);
+    clock.advance(Duration::from_secs(5_500));
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let sent = mock.sent_texts();
+    assert!(
+        sent.iter()
+            .all(|text| !text.contains("正在其他对话中运行") && !text.contains("/stop")),
+        "a paused connection receives no queued notice: {sent:?}"
+    );
 
     socket.close(None).await.unwrap();
     provider_task.abort();
