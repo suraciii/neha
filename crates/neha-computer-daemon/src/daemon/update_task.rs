@@ -631,14 +631,20 @@ async fn serve_desktop_remote_install(
             biased;
             _ = stop.changed() => return,
             () = tokio::time::sleep_until(deadline) => {
-                let _ = sink.send(
+                if acknowledged {
+                    return;
+                }
+                send_reliably(
+                    sink,
+                    outbound,
                     UpdateStage::Failed,
                     None,
                     Some(
                         "the Desktop shell did not finish the update within 20 minutes; nothing was replaced"
                             .to_owned(),
                     ),
-                );
+                )
+                .await;
                 let _ = outbound.flush().await;
                 return;
             }
@@ -673,7 +679,9 @@ async fn serve_desktop_remote_install(
                         let _ = outbound.flush().await;
                         return;
                     }
-                    let _ = sink.send(stage, progress_pct, message);
+                    if !acknowledged {
+                        let _ = sink.send(stage, progress_pct, message);
+                    }
                 }
                 Ok(_) => {}
                 Err(broadcast::error::RecvError::Lagged(skipped)) => {
@@ -1485,6 +1493,94 @@ mod tests {
             stages,
             vec![UpdateStage::Queued, UpdateStage::Restarting],
             "stopping after the restart receipt reports nothing more"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn desktop_remote_install_after_ack_never_reports_timeout_or_rolls_back_progress() {
+        let (queue, mut frames) = mpsc::channel(16);
+        let (flush_tx, mut flush_rx) = mpsc::unbounded_channel();
+        let outbound = Outbound::new(
+            queue,
+            Arc::new(AtomicUsize::new(0)),
+            flush_tx,
+            crate::daemon::ChannelTimings::default().write_timeout,
+        );
+        let (inbound_tx, inbound_rx) = broadcast::channel(64);
+        let (mut channel, _stop) = channel(outbound.clone(), Arc::new(|| false));
+        channel.desktop_managed = true;
+        channel.desktop_inbound = Some(inbound_rx);
+        let events = Arc::new(std::sync::Mutex::new(Vec::<DesktopControlEvent>::new()));
+        let captured = Arc::clone(&events);
+        channel.desktop_event = Some(Arc::new(move |event| captured.lock().unwrap().push(event)));
+
+        let task = tokio::spawn(super::serve_update(
+            channel,
+            HostFrame::ApplyUpdate {
+                request_id: "update-deadline".to_owned(),
+                target_version: "2027.1.1".to_owned(),
+                target_build_id: None,
+                manifest_path: "/api/computer/update/manifest".to_owned(),
+                expected_sha256: Some("ab".repeat(32)),
+                desktop_feed_ticket: Some("ticket-1".to_owned()),
+                install_when_ready: true,
+            },
+        ));
+        let flushes = tokio::spawn(async move {
+            while let Some(ack) = flush_rx.recv().await {
+                let _ = ack.send(());
+            }
+        });
+        inbound_tx
+            .send(DesktopInboundEvent::DesktopUpdateProgress {
+                request_id: "update-deadline".to_owned(),
+                stage: UpdateStage::Restarting,
+                progress_pct: None,
+                message: None,
+            })
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|event| matches!(event, DesktopControlEvent::DesktopUpdateAck { .. }))
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the restart receipt arrives");
+
+        // A late non-terminal report after Restarting must not roll the Space
+        // back from Restarting, and reaching the deadline must not emit Failed.
+        inbound_tx
+            .send(DesktopInboundEvent::DesktopUpdateProgress {
+                request_id: "update-deadline".to_owned(),
+                stage: UpdateStage::Downloading,
+                progress_pct: Some(80),
+                message: None,
+            })
+            .unwrap();
+        tokio::time::advance(super::DESKTOP_REMOTE_INSTALL_TIMEOUT + Duration::from_secs(1)).await;
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("the acknowledged install ends at the deadline without a failure report")
+            .expect("the update task does not panic");
+        flushes.abort();
+        let mut stages = Vec::new();
+        while let Ok((text, _)) = frames.try_recv() {
+            if let Ok(DeviceFrame::UpdateProgress { stage, .. }) = serde_json::from_str(&text) {
+                stages.push(stage);
+            }
+        }
+        assert_eq!(
+            stages,
+            vec![UpdateStage::Queued, UpdateStage::Restarting],
+            "a late non-terminal report after the restart receipt is ignored"
         );
     }
 
