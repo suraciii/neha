@@ -47,6 +47,8 @@ pub(super) struct RegistryState {
     pub(super) access: HashMap<Id, AccessCapabilities>,
     pub(super) origins: HashMap<Id, String>,
     pub(super) read_isolation: HashMap<Id, neha_computer::channel::ReadIsolationReport>,
+    pub(super) max_background_processes: HashMap<Id, usize>,
+    pub(super) max_background_processes_pinned: HashMap<Id, bool>,
     pub(super) last_rejection: HashMap<Id, ComputerRejection>,
     pub(super) update_notices: UpdateNotices,
     pub(super) updates: HashMap<Id, TrackedUpdate>,
@@ -62,6 +64,8 @@ impl RegistryState {
         self.access.remove(&computer);
         self.origins.remove(&computer);
         self.read_isolation.remove(&computer);
+        self.max_background_processes.remove(&computer);
+        self.max_background_processes_pinned.remove(&computer);
         self.last_rejection.remove(&computer);
         self.update_notices.remove_computer(computer);
         self.updates.remove(&computer);
@@ -117,6 +121,36 @@ impl RegistryState {
             info.progress = Some(tracked.progress);
         }
         (Some(info), settled_now)
+    }
+}
+
+/// Stores or clears the background-process limit a greeting declared.
+///
+/// A greeting from an older daemon omits the fields, so any value cached from
+/// an earlier build of the same Computer is cleared instead of lingering.
+fn store_background_limit_metadata(
+    state: &mut RegistryState,
+    computer: Id,
+    limit: Option<usize>,
+    pinned: Option<bool>,
+) {
+    match limit {
+        Some(limit) => {
+            state.max_background_processes.insert(computer, limit);
+        }
+        None => {
+            state.max_background_processes.remove(&computer);
+        }
+    }
+    match pinned {
+        Some(pinned) => {
+            state
+                .max_background_processes_pinned
+                .insert(computer, pinned);
+        }
+        None => {
+            state.max_background_processes_pinned.remove(&computer);
+        }
     }
 }
 
@@ -826,6 +860,42 @@ impl ComputerLinks {
         self.link(computer).and_then(|link| link.office_python())
     }
 
+    /// Returns the last background-process limit one Computer declared.
+    ///
+    /// A transient disconnect preserves the last declared value; a revoked or
+    /// deleted Computer clears it, and an older daemon that never reported a
+    /// limit answers `None`.
+    #[must_use]
+    pub fn max_background_processes(&self, computer: Id) -> Option<usize> {
+        self.state
+            .lock()
+            .expect("computer links lock")
+            .max_background_processes
+            .get(&computer)
+            .copied()
+    }
+
+    /// Returns whether one Computer's last declared limit is pinned.
+    #[must_use]
+    pub fn max_background_processes_pinned(&self, computer: Id) -> Option<bool> {
+        self.state
+            .lock()
+            .expect("computer links lock")
+            .max_background_processes_pinned
+            .get(&computer)
+            .copied()
+    }
+
+    /// Records a background-process limit the Computer acknowledged.
+    pub(crate) fn set_max_background_processes(&self, computer: Id, limit: usize) {
+        self.state
+            .lock()
+            .expect("computer links lock")
+            .max_background_processes
+            .insert(computer, limit);
+        self.notify_change(computer);
+    }
+
     /// Returns the active `update_only` maintenance channel of one Computer.
     #[must_use]
     pub fn maintenance_link(&self, computer: Id) -> Option<Arc<MaintenanceLink>> {
@@ -849,6 +919,8 @@ impl ComputerLinks {
         metadata: HelloMetadata,
         frames: mpsc::Sender<HostFrame>,
     ) -> Option<Arc<MaintenanceLink>> {
+        let declared_limit = metadata.max_background_processes;
+        let declared_pinned = metadata.max_background_processes_pinned;
         let link = Arc::new(MaintenanceLink::new(computer, version, metadata, frames));
         let info = update_required_info(&link.metadata, link.capabilities());
         let previous = {
@@ -857,6 +929,7 @@ impl ComputerLinks {
                 return None;
             }
             let previous = state.maintenance_links.insert(computer, Arc::clone(&link));
+            store_background_limit_metadata(&mut state, computer, declared_limit, declared_pinned);
             // A live maintenance channel supersedes any older recorded refusal and
             // reconciles an in-flight update that restarted back onto this version.
             state.last_rejection.remove(&computer);
@@ -1318,6 +1391,8 @@ impl ComputerLinks {
         connection: Option<String>,
         metadata: HelloMetadata,
     ) -> Arc<ComputerLink> {
+        let declared_limit = metadata.max_background_processes;
+        let declared_pinned = metadata.max_background_processes_pinned;
         let link = Arc::new(ComputerLink::new(
             computer,
             version,
@@ -1334,6 +1409,7 @@ impl ComputerLinks {
         let (replaced, maintenance) = {
             let mut state = self.state.lock().expect("computer links lock");
             state.access.insert(computer, access);
+            store_background_limit_metadata(&mut state, computer, declared_limit, declared_pinned);
             match origin {
                 Some(origin) => {
                     state.origins.insert(computer, origin);

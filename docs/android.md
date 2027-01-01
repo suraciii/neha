@@ -166,7 +166,10 @@ reconnecting a direct Space in the foreground.
 - A link outside the Space opens in your browser.
 - External OIDC identity provider sign-in opens in Chrome Custom Tabs using the
   deployment's `/api/host/connect` handoff and returns to the app automatically
-  through `neha://auth-done`; MCP sign-in stays in an in-app bridge-free window.
+  through `neha://auth-done`; MCP plugin sign-in hands its ticketed bind link
+  to Chrome Custom Tabs (falling back to the system browser) and returns
+  through the same deep link, while account linking stays in an in-app
+  bridge-free window.
 - Deep links (`neha://join`, `neha://open`, `neha://auth-done`) and plain-text
   `https://` Space or invitation links shared from other apps open in Neha,
   confirming unknown origins or join codes in a native dialog before saving or

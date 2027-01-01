@@ -765,6 +765,8 @@ struct Greeting {
     target_triple: Option<String>,
     update_capability: Option<ComputerUpdateCapability>,
     capabilities: Vec<String>,
+    max_background_processes: Option<usize>,
+    max_background_processes_pinned: Option<bool>,
 }
 
 /// Verifies under the revocation gate that a token still authorizes one
@@ -987,6 +989,8 @@ async fn handle_computer_socket(
                             target_triple,
                             update_capability,
                             capabilities,
+                            max_background_processes,
+                            max_background_processes_pinned,
                         }) => Some(Greeting {
                             version,
                             min_version,
@@ -1023,6 +1027,8 @@ async fn handle_computer_socket(
                             target_triple,
                             update_capability,
                             capabilities,
+                            max_background_processes,
+                            max_background_processes_pinned,
                         }),
                         _ => None,
                     }
@@ -1056,6 +1062,8 @@ async fn handle_computer_socket(
         target_triple,
         update_capability,
         capabilities,
+        max_background_processes,
+        max_background_processes_pinned,
     } = hello;
     // A Hosted Computer must still declare its container fence: it is what
     // keeps an untrusted repository away from the machine. A Local Computer
@@ -1100,6 +1108,12 @@ async fn handle_computer_socket(
         update_capability: if local { update_capability } else { None },
         reported_channel_version: Some(version),
         capabilities,
+        max_background_processes: max_background_processes.filter(|limit| {
+            (neha::computer::MIN_MAX_BACKGROUND_PROCESSES
+                ..=neha::computer::MAX_MAX_BACKGROUND_PROCESSES)
+                .contains(limit)
+        }),
+        max_background_processes_pinned,
     };
     let mut route = handshake_route_for(client_min, version, MIN_CHANNEL_VERSION, hosted);
     if !local && matches!(route, HandshakeRoute::UpdateOnly { .. }) {
@@ -1824,6 +1838,27 @@ async fn handle_computer_socket(
                             message,
                         );
                     }
+                    // A successful live limit change is the Computer's new
+                    // declared limit; cache it before resolving the waiting
+                    // request so the command's view already names it.
+                    Ok(DeviceFrame::MaxBackgroundProcessesUpdated { id, limit, error }) => {
+                        if error.is_none()
+                            && let Some(limit) = limit
+                            && (neha::computer::MIN_MAX_BACKGROUND_PROCESSES
+                                ..=neha::computer::MAX_MAX_BACKGROUND_PROCESSES)
+                                .contains(&limit)
+                        {
+                            server.links.set_max_background_processes(computer, limit);
+                        }
+                        if let Some((id, answer)) = computer_link::answer(
+                            DeviceFrame::MaxBackgroundProcessesUpdated { id, limit, error },
+                        ) {
+                            link.deliver(id, answer);
+                            if let Some(runtime) = &server.worker_runtime {
+                                runtime.notify_demand();
+                            }
+                        }
+                    }
                     Ok(frame) => {
                         if let Some((id, answer)) = computer_link::answer(frame) {
                             link.deliver(id, answer);
@@ -2366,6 +2401,8 @@ mod tests {
                     update_capability: Some(neha_computer::ComputerUpdateCapability::OneClick),
                     reported_channel_version: None,
                     capabilities: Vec::new(),
+                    max_background_processes: None,
+                    max_background_processes_pinned: None,
                 },
                 frames.clone(),
             ) else {

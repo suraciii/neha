@@ -691,7 +691,7 @@ Worker 不是 Compose 服务，因此 `up` 不会替换它们。请移除仍在�
 docker ps -aq --filter label=neha.worker=1 --filter name=neha-worker- | xargs -r docker rm -f
 ```
 
-与本地电脑守护进程一样，Worker 镜像必须与 Space 使用相同的电脑通道版本；版本不同的 Worker 会拒绝提供服务。仍在运行的 Worker 即使处于空闲状态也会保留旧容器；请将其移除，让下次启动使用新镜像，如果服务栈依赖之前的拉取结果，请重新拉取新镜像。
+Worker 镜像应与 Space 和 Supervisor 使用同一发布版本，不要依赖跨版本协商。本地电脑守护进程则使用受支持的兼容窗口（见[电脑环境](../computer.md#pair-the-machine)）。仍在运行的 Worker 即使处于空闲状态也会保留旧容器；请将其移除，让下次启动使用新镜像，如果服务栈依赖之前的拉取结果，请重新拉取新镜像。
 
 升级前请备份数据目录。模式迁移会在 Space 启动时运行；[升级 Space](../upgrading.md)介绍了版本检查与回滚预期。
 

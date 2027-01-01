@@ -1750,6 +1750,7 @@ const app: Record<AppKey, string> = {
   "chat.coding.topicFallback": "话题",
   "chat.processes.count.one": "1 个后台进程",
   "chat.processes.count.other": "{count} 个后台进程",
+  "chat.processes.adjustLimit": "调整上限",
   "chat.processes.confirmStop": "停止进程",
   "chat.processes.conversation.bot": "Bot",
   "chat.processes.conversation.collapse": "收起",
@@ -1808,10 +1809,13 @@ const app: Record<AppKey, string> = {
   "chat.processes.exitCode": "退出码 {code}",
   "chat.processes.exited": "已退出",
   "chat.processes.exitOnly": "结束后通知",
+  "chat.processes.fullNotice":
+    "这台电脑已达后台进程上限（{running} / {limit}）。等待现有进程结束，或停止一个不需要的进程即可继续。",
   "chat.processes.other": "其他用户的进程",
   "chat.processes.peek.ended": "已结束 · {count}",
   "chat.processes.peek.endedOnly": "最近结束",
   "chat.processes.peek.running": "{count} 个运行中",
+  "chat.processes.peek.runningOfLimit": "运行中 {running} / {limit}",
   "chat.processes.running": "运行中",
   "chat.processes.sessionLabel": "会话 {id}",
   "chat.processes.stop": "停止",
@@ -2660,7 +2664,7 @@ const app: Record<AppKey, string> = {
   "plugins.connection.oauth.deploymentNote":
     "这个客户端由部署提供。在这里保存会覆盖本 Space 的配置。",
   "plugins.connection.oauth.githubGuide":
-    "在 GitHub 的开发者设置中创建 OAuth 应用，并把上方的重定向地址原样填入该应用的授权回调地址。",
+    "在 GitHub 的「设置 → 开发者 → OAuth 应用 → 新建 OAuth 应用」中创建 OAuth 应用，并把上方的重定向地址原样填入该应用的授权回调地址。",
   "plugins.connection.oauth.githubGuideLink": "打开 GitHub 开发者设置",
   "plugins.connection.oauth.githubGuideScopes":
     "推荐授权范围：{scopes}；如需刷新令牌，再加上 {offlineAccess}。",
@@ -3512,6 +3516,16 @@ const app: Record<AppKey, string> = {
   "settings.computers.admin.title": "托管电脑",
   "settings.computers.advanced": "高级设置",
   "settings.computers.backToComputers": "返回电脑",
+  "settings.computers.backgroundLimit.hint":
+    "这台电脑同时最多运行的后台进程数（默认 20，范围 1–100）。修改立即生效，不会中断正在运行的进程。",
+  "settings.computers.backgroundLimit.offline": "电脑在线时可修改。",
+  "settings.computers.backgroundLimit.pinned": "由启动参数指定",
+  "settings.computers.backgroundLimit.saved": "后台进程上限已更新。",
+  "settings.computers.backgroundLimit.title": "后台进程上限",
+  "settings.computers.backgroundLimit.updateRequired": "更新此电脑后可在此调整上限。",
+  "settings.computers.backgroundLimit.warning":
+    "较高的上限可能同时占用更多内存与 CPU，请结合这台电脑的配置调整。",
+  "settings.computers.processes.title": "后台进程",
   "settings.computers.bots.authorize": "选择 Bot",
   "settings.computers.bot.fullAccess": "此 Bot 可以读写这台电脑允许的任何位置。",
   "settings.computers.bot.hide": "收起 {name} 的访问权限",

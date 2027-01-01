@@ -742,7 +742,7 @@ describe("Computer MCP section", () => {
       }),
     );
     expect(configured.view.container.querySelector(".computer-mcp")).toBeTruthy();
-    expect(configured.view.container.querySelector(".computer-advanced")).toBeNull();
+    expect(configured.view.container.querySelector(".computer-advanced")).toBeTruthy();
     expect(configured.view.container.querySelector(".computer-mcp__row")?.textContent).toContain(
       "alpha",
     );

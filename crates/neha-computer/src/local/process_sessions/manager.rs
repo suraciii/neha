@@ -6,11 +6,12 @@
 //! module decides who may touch it and how a call reaches it.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use neha::coding_conversation::detect_coding_agent_command;
+use neha::computer::MIN_MAX_BACKGROUND_PROCESSES;
 use tokio::sync::Notify;
 
 use crate::local::coding_transcript::TranscriptActivityRegistry;
@@ -179,7 +180,13 @@ impl Registry {
             })
             .collect();
         if retained.len() > MAX_RETAINED_EXITED_BACKGROUND {
-            retained.sort_by_key(|(_, ended)| (ended.is_none(), *ended));
+            retained.sort_by(|(left_id, left_ended), (right_id, right_ended)| {
+                (left_ended.is_none(), *left_ended, left_id).cmp(&(
+                    right_ended.is_none(),
+                    *right_ended,
+                    right_id,
+                ))
+            });
             let overflow = retained.len() - MAX_RETAINED_EXITED_BACKGROUND;
             for (id, _) in retained.into_iter().take(overflow) {
                 self.sessions.remove(&id);
@@ -225,7 +232,7 @@ fn computer_background_refusal(limit: usize, stoppable_here: usize) -> String {
         )
     } else {
         format!(
-            "This Computer already has {limit}/{limit} running background processes (none in this conversation, so process_stop here cannot free one). Starts are not queued. Do not sleep, poll, or bypass with '&'/'nohup'/'setsid'; call schedule_wake to retry later, use another available Computer, or tell the User they can stop a process in Activity -> Background processes."
+            "This Computer already has {limit}/{limit} running background processes (none in this conversation, so process_stop here cannot free one). Starts are not queued. Do not sleep, poll, or bypass with '&'/'nohup'/'setsid'; call schedule_wake to retry later, use another available Computer, or tell the User they can stop a process in Activity -> Background processes (or raise the limit in Settings -> Computers)."
         )
     }
 }
@@ -272,7 +279,7 @@ pub struct ProcessManager {
     transcript_activities: Arc<TranscriptActivityRegistry>,
     /// How many running background processes this Computer may have across all
     /// Bots.
-    max_background_per_computer: usize,
+    max_background_per_computer: AtomicUsize,
 }
 
 impl Default for ProcessManager {
@@ -306,16 +313,31 @@ impl ProcessManager {
             supervisors: Mutex::new(Vec::new()),
             unconfirmed: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             transcript_activities: TranscriptActivityRegistry::new(),
-            max_background_per_computer: DEFAULT_MAX_BACKGROUND_PER_COMPUTER,
+            max_background_per_computer: AtomicUsize::new(DEFAULT_MAX_BACKGROUND_PER_COMPUTER),
         }
     }
 
     /// Sets how many running background processes this Computer may have across
     /// all Bots. A limit below one is clamped to one.
     #[must_use]
-    pub fn with_max_background_per_computer(mut self, limit: usize) -> Self {
-        self.max_background_per_computer = limit.max(1);
+    pub fn with_max_background_per_computer(self, limit: usize) -> Self {
+        self.max_background_per_computer
+            .store(limit.max(MIN_MAX_BACKGROUND_PROCESSES), Ordering::SeqCst);
         self
+    }
+
+    /// Returns the current maximum number of running background processes this
+    /// Computer may have across all Bots.
+    #[must_use]
+    pub fn max_background_per_computer(&self) -> usize {
+        self.max_background_per_computer.load(Ordering::SeqCst)
+    }
+
+    /// Changes the running background-process limit without stopping any
+    /// running process. A limit below one is clamped to one.
+    pub fn set_max_background_per_computer(&self, limit: usize) {
+        self.max_background_per_computer
+            .store(limit.max(MIN_MAX_BACKGROUND_PROCESSES), Ordering::SeqCst);
     }
 
     /// Starts delivering every session event to one channel.
@@ -430,18 +452,19 @@ impl ProcessManager {
                     && session.exited()
                     && session.fully_read())
         });
+        let background_limit = self.max_background_per_computer();
         let refused = match scope {
             SessionScope::Run(run) => (registry.run_bound_sessions_for_bot(bot)
                 >= MAX_RUN_SESSIONS_PER_BOT)
                 .then(|| run_session_refusal(registry.sessions_for_run(bot, run))),
-            SessionScope::Background(owner_key) => (registry.running_background_total()
-                >= self.max_background_per_computer)
-                .then(|| {
+            SessionScope::Background(owner_key) => {
+                (registry.running_background_total() >= background_limit).then(|| {
                     computer_background_refusal(
-                        self.max_background_per_computer,
+                        background_limit,
                         registry.running_background_for_owner(bot, owner_key),
                     )
-                }),
+                })
+            }
         };
         if let Some(message) = refused {
             return Err(message);
@@ -1233,7 +1256,7 @@ impl ProcessManager {
         sessions.sort_by(|left, right| left.session.cmp(&right.session));
         ProcessListReply {
             sessions,
-            computer_background_limit: Some(self.max_background_per_computer),
+            computer_background_limit: Some(self.max_background_per_computer()),
         }
     }
 

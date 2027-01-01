@@ -37,6 +37,11 @@ pub struct ComputerUpdate {
     /// changes only who may use it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_geometry: Option<ScreenGeometry>,
+    /// A Local Computer's new background-process limit (1–100); absent leaves
+    /// it unchanged. Applied live by the Computer without a Record event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub max_background_processes: Option<u32>,
 }
 
 /// A credential a create, update, or probe command carries. The Record never
@@ -336,6 +341,15 @@ pub struct BackgroundProcessItem {
     pub computer: Id,
     /// The Bot whose access authorized it.
     pub bot: Id,
+    /// The Bot's current name, from the Space's in-memory state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot_name: Option<String>,
+    /// The name of the Group or Board the process belongs to, when the caller
+    /// may inspect it. A 1:1 Chat has no separate name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub conversation_name: Option<String>,
     /// Whether it still runs.
     pub status: BackgroundProcessStatus,
     /// When it started.
@@ -423,6 +437,11 @@ pub struct BackgroundProcessItem {
 pub struct BackgroundProcessListResult {
     /// The processes the caller may see.
     pub sessions: Vec<BackgroundProcessItem>,
+    /// The Computer's current background-process limit, when the list was
+    /// filtered to one Computer and its limit is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub computer_background_limit: Option<u32>,
 }
 
 /// One rendered terminal screen.

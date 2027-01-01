@@ -1,24 +1,40 @@
 # Notifications
 
-Neha can tell you when a Bot finishes or fails work, when it waits on a Question, Approval, or Credential request Card, and when someone addresses you in a Group. An installed browser client receives them through Web Push; the Electron desktop app draws its own system notification while its window is not focused. Notifications carry no work content and open the source Chat or Group.
+Neha can tell you when a Bot finishes or fails work, when it waits on a Question, Approval, Credential, or Control request, when it asks you to decide, advise, supply non-secret material, or review, and when someone addresses you in a Group or Board. An installed browser client and the Android app receive notices through push; the Electron desktop app draws its own system notifications. Notifications carry no work content and open the source Chat, Group, or Board, the **Waiting and progress** sheet, Computer settings, or the Space.
 
 ## What sends one
 
-| Event | Web Push, installed browser | Desktop app |
+| Event | Web Push and Android | Desktop app |
 | --- | --- | --- |
-| A Bot completes or fails work in a Chat | The User the Bot acts for | The User the Bot acts for, while the window is not focused |
-| A User explicitly addresses a Bot in a Group with `@Bot` or a reply, and it completes or fails that request | That User | That User, while the window is not focused |
-| An [Automation](automations.md) produces a result | The User who created the Automation | The User who created the Automation, while the window is not focused |
-| A Bot posts a Question, Approval, or Credential request Card | The User the Bot acts for | The User the Bot acts for, while the window is not focused |
-| Someone addresses you with `@` | You | No notice |
-| Someone uses `@all` | Every User member, including the sender when the sender is a User | No notice |
-| A Bot posts ordinarily in a Group without addressing anyone | Nobody | The User the Run acts for, while the window is not focused (see below) |
+| A Bot posts a Question, Approval, Credential, or Control request | The User or Users who can answer it | The User the Bot acts for, unless its own Chat or Thread is on screen |
+| A Bot asks you to decide, advise, supply non-secret material, or review (a summon) | The Users `ping_user` names, or the acting User alone | The same, while the window is not focused |
+| A Task is blocked without a summon | No notice; it counts in the waiting number | The Task's owner and Group or Board members with Post, while the window is not focused |
+| A Bot Run fails | The User the Run acts for; in a Group or Board, only when the Message addressed the Bot; an Automation's creator | The User the Run acts for, or an Automation's creator, while the window is not focused |
+| A Bot marks a Task failed | The Task's owner | The Task's owner, while the window is not focused |
+| A User addresses you with `@` in a Group or Board | You | You, while the window is not focused |
+| A User addresses everyone with `@all`, or mentions every reader | Every other User member; the sender gets no notice | Every other User member who can read it, while the window is not focused |
+| A Bot finishes a final 1:1 Chat reply, or an [Automation](automations.md) produces a result | The User the Bot acts for, or the Automation's creator | The same, while the window is not focused |
+| A Local Computer you own needs an update | You, on your signed-in devices | No notice |
+| An Automation you created stops because its Bot was deleted or the Bot's owner left the Space | You | You, while the window is not focused |
+| A Bot posts ordinarily in a Group or Board without addressing anyone | Nobody | No notice |
 
-Progress, steps, stopped runs, and ordinary Group posts send no notification. Through Web Push, a Group Run that addresses nobody notifies nobody when it completes; the desktop app's own notice follows the Run's acting User instead, as described below. A waiting request also shows on the roster row and in the Chat header; its notification opens the request Card, including a Question Card in a Group.
+A request notice asks you to act: a Card, a summon, a failed Run or Task, a mention, or a stopped Automation. A result notice reports an outcome: a final 1:1 reply, an Automation result, an `@all` announcement, or a Computer update. A Run that already sent a request notice does not also send a completion notice.
 
-The desktop app's native path sends only the completion and waiting events. It never sends an `@` or `@all` notice, and it never reports progress, a stopped run, or an ordinary Group post.
+A failed Run that belongs to a Task is reported as a failed Task, not a second Run notice.
 
-The native completion notice follows the Run's acting User rather than the Group address rule: an unaddressed Group reply your own Message started can still appear as a native notice, while Web Push sends none. Mute settings for a Group, Bot, or the whole Space still apply.
+Progress, steps, stopped Runs, ordinary Group or Board Run ends, succeeded process-event follow-ups, and a Bot's free-text `@` mention send no notice. A final 1:1 reply stays silent while a background process, deferred wake, or Subagent continues in that Chat. A reply that ends without a Message sends no notice. A failed Run in a Group or Board sends a push notice only when the Message addressed the Bot, while the desktop app's native notice follows the Run's acting User.
+
+A Bot asks you with the `ping_user` tool, which attaches a summon to its final Message: **Needs your decision.**, **Wants your input.**, **Needs information from you.**, or **Ready for your review.** A blocked Task without a `ping_user` kind appears as **Waiting for your reply.** in the desktop monitor's notice, and a failed Task sends **Could not finish.** The reason stays in the app, never in the notice. A Bot's free-text `@` mention sends nothing; the Bot uses a summon or a blocked Task to ask you.
+
+A summon settles when a target User replies in its Conversation or Thread, when the same Bot posts again there, or when a client dismisses it. A reply from any User settles a summon that is attached only to a blocked Task. A blocked Task request settles when the Task leaves the blocked state or a client dismisses it; a failed Task request settles when the Task changes state or starts a new Run, or when a client dismisses it. A dismissed failed Task reopens when a later Run fails again. A blocked Task that a summon covers appears as that summon; if the summon ends while the Task stays blocked, the Task request appears on its own. A summon and a Task request age out after seven days.
+
+The Task's owner and a Group or Board member with `Post` see a Task request; a summon is visible to the Users it targets. A waiting Card also shows on the roster row and in the Chat header, and its notification opens the request Card. A summon or Task request counts in the waiting number shown in the window title and the desktop badge, and `neha attention --json` reports it; Computer updates are reported separately and do not count in that number. The browser's **Waiting and progress** sheet, roster rows, and plain `neha attention` list show only hard waits; a summon or Task request has no row there, and its notice opens the Chat, Group, Board, Thread, or Message where it waits. A mute removes its scope's requests from the waiting number and from notices.
+
+A blocked Task without a summon sends no push notice; it counts in the waiting number and the desktop monitor draws a notice for it from the waiting list.
+
+On Android, the app shows the same push notices in two system channels: **Needs your attention** for request notices and **Replies and results** for result notices. Android's own channel settings can silence one class on that device; the Space's mutes still apply to both.
+
+When several request notices arrive for you within 15 seconds, the first is delivered as usual and the later ones fold into one summary notice, **{count} more items need you.** (or **1 more item needs you.**), that opens the **Waiting and progress** sheet. The first notice still opens its own request. The fold applies to push; the desktop app draws its own notices one at a time.
 
 ## When a client cannot receive notifications
 
@@ -65,15 +81,22 @@ A Space that is not running cannot send a notification. By default the Space con
 
 ## The desktop app
 
-The Electron desktop app does not use Web Push and asks for no browser push permission. While its window is not focused, it draws one native notification for a Bot result or a waiting request that this client receives.
+The Electron desktop app does not use Web Push and asks for no browser push permission. While the app runs with the Space loaded, its page asks the shell to draw native notices for the same request and result events as push, with these differences:
 
-- The title names the Bot and the body says what happened, never work content.
-- The User's Mute settings for a Bot, Group, or the whole Space apply before the notice is drawn.
-- Choosing the notice focuses the app. A completion opens the reply Message; a failure and a waiting request open their Chat, where a Card waits when one does.
-- The notice names the Run's own Bot, including a Run in a background Chat or Group.
+- A waiting Card notifies unless its own Chat or Thread is on screen; every other native notice appears only while the window is not focused.
+- The title names the Bot or the Group or Board, and the body says what happened, never work content. A mention names the Group or Board and the actor. A summon's reason, a Task's title, and a Card's question stay in the app.
+- Choosing the notice focuses the app. A completion opens its reply Message; a failure, summon, mention, or announcement opens its Message, Thread, or Conversation; a waiting Card opens its Chat, where the Card waits.
+- The User's Mute settings for a Bot, Group, Board, or the whole Space apply before the notice is drawn.
+- A Bot notice names the Run's own Bot, including a Run in a background Chat or Group.
 - A native notice appears only while the app runs. Closing the app ends this path.
+- The desktop app draws its own notices one at a time; it does not fold a burst into a summary.
+- The desktop app draws no Computer update notice.
 
-This path sends no `@` address notice, and it is not a Web Push subscription. It appears only while this window is not focused; another client's Active lease does not drive it.
+For a saved Hosted Space that is not open in the app and is not a Direct Space, the desktop shell watches that Space's waiting list. It draws one native notice for each new waiting item the Space reports: an Approval, Question, Credential, or Control request, a summon, or a blocked or failed Task request. It sends no result, mention, or announcement notice. The waiting count drives the menu and the Dock or taskbar badge.
+
+The desktop app's page follows the Run's acting User for a waiting Card; the Space's waiting list and the desktop monitor follow every User the request is reported to, including a Local Computer's owner.
+
+This path is not a Web Push subscription, and another client's Active lease does not drive it.
 
 ## Client activity
 
@@ -82,8 +105,11 @@ A browser or app client—on a desktop or on a phone—can report an **Active le
 | Notification | Push suppressed from your other devices |
 | --- | --- |
 | A Bot completes or fails work | While a fresh lease exists |
-| An `@` address or `@all` | While a fresh lease names that Group |
-| A Question, Approval, or Credential request | While a fresh lease names that request's Chat or Group |
+| A summon, a failed Task, or an `@all` announcement | While a fresh lease exists |
+| An `@` address | While a fresh lease names that Group, Board, or Thread |
+| A Question, Approval, Credential, or Control request | While a fresh lease names that request's Chat, Group, or Thread |
+| A stopped Automation | While a fresh lease names its Conversation |
+| A Computer update | Not by a lease; the Space-wide mute silences it |
 
 A waiting card that is not about the Conversation on screen is not sent at once while you hold any lease: it waits about 60 seconds in the client, and reaches the channel only if it is still pending and you have not opened its Conversation by then.
 
@@ -104,7 +130,7 @@ Use `neha notification list [--json]` to inspect active mutes and `neha notifica
 
 The individual-mute list in **Settings → Preferences → Notifications** appears only when at least one Bot, Group, or Board is muted. Neha hides it when no individual mutes exist.
 
-Each mute belongs to you and applies across all your devices, including the desktop app's native notices. It does not change unread or waiting state. Unmute to receive later notifications for that scope.
+Each mute belongs to you and applies across all your devices, including the desktop app's native notices. It does not change unread or waiting state, but it removes the scope's requests from the waiting number and stops their notices. Unmute to receive later notifications for that scope.
 
 - **Turn off on this device** removes this browser's subscription. Other devices keep theirs.
 - The browser's own site settings can also block notifications; Neha reports when that is the case.
@@ -210,9 +236,9 @@ sent later.
 
 ## Privacy
 
-The Space encrypts each Web Push payload for the browser that subscribed. Your browser vendor's push service delivers the encrypted bytes and sees the endpoint, timing, and payload size, not the Bot's name or the Chat. The notification names what happened and who caused it, not the Message or work content; open it to read the Chat.
+The Space encrypts each Web Push payload for the browser that subscribed. Your browser vendor's push service delivers the encrypted bytes and sees the endpoint, timing, and payload size, not the Bot's name or the Chat. The notification names what happened and who caused it, not the Message or work content; open it to read the Chat. A summon, Card, or Task notice names only the Bot or container and the kind of request; a summon's reason, a Task's title, and a Card's question stay in the app.
 
-The desktop app draws its native notice locally. Its title and body name the Bot and what happened, never work content, and the operating system's notification center may keep them according to its own settings.
+The desktop app draws its native notice locally. Its title and body name the Bot or container and what happened, never work content, and the operating system's notification center may keep them according to its own settings.
 
 Subscriptions and the VAPID signing key stay in the Space's database. The key is sealed with the Space's secrets; keep the master key with your backup. Replacing that key silently would invalidate every subscription, so Neha never rotates it on its own.
 
@@ -226,13 +252,15 @@ Subscriptions and the VAPID signing key stay in the Space's database. The key is
 | Built-in notifications show Sign in again or Reconnect needed | Sign in to that Space again in Neha, or turn its notifications off and on to replace an expired relay channel. |
 | Built-in notifications arrive late while Neha is in the background | Check that real-time notifications is on, and open the battery settings shortcut in Notifications to stop Android from optimizing Neha's background battery use. |
 | Notifications says the desktop app shows native notices | Expected: the Electron shell does not subscribe to Web Push. |
-| The desktop app shows no native notice | The window is focused, Mute applies to the Bot, Group, or whole Space, the app is not running, or the operating system blocks its notifications. |
-| A native notice opens the Chat but not a Card | A waiting notice opens the Chat; the request Card waits there. A completion notice opens its reply Message. |
+| The desktop app shows no native notice | The window is focused (a waiting Card only needs its own Chat or Thread on screen), Mute applies to the Bot, Group, Board, or whole Space, the app is not running, the operating system blocks its notifications, or the event sends no notice (progress, a stopped Run, an ordinary Group or Board end, or a Bot's free-text mention). |
+| A native notice opens the Chat but not a Card | A waiting notice opens its Chat or Thread; the request Card waits there. A completion notice opens its reply Message; a summon notice opens its Message, and a failed Task notice opens its Thread. |
+| Several requests arrive at once | The first request notice is delivered, and later request notices within 15 seconds fold into one summary notice that opens the **Waiting and progress** sheet. |
+| A Bot wrote `@you` in a Group and no notice arrived | A Bot's free-text mention sends no notice. The Bot asks with a summon or a blocked Task instead; open the Chat to read the Message. |
 | Add to Home Screen hint on iPhone | Add the current Space from Safari's Share menu and open it from the Home Screen. |
 | Notifications are blocked | Allow notifications for this site in the browser's settings, or for the installed app in system settings on iPhone and iPad. Neha shows the recovery path in Settings and rechecks when you return to the page without asking for permission again. |
-| Nothing arrives | Check Mute settings for the Bot, Group, and whole Space, this device's notification setting, and whether the Space is running. |
+| Nothing arrives | Check Mute settings for the Bot, Group, Board, and whole Space, this device's notification setting, and whether the Space is running. |
 | `push.fail` reports `dns_non_public` | Configure `NEHA_PUSH_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`, or set `NEHA_PUSH_ALLOW_BENCHMARK_IP=1` only when the network uses the `198.18.0.0/15` Fake-IP range. |
 | `push.fail` reports `timeout`, `connect`, or `tls` | Check outbound firewall, proxy, DNS, and TLS reachability to the browser vendor's push service. |
 | One device stops trying after repeated failures | Its in-memory cooldown is active. Wait for the cooldown or restart the Space; a successful delivery clears it immediately. |
-| Your phone stays quiet while you work at a desktop | A completion's push is skipped, not deferred, while a browser client's desktop lease is fresh; a waiting request or an `@` address still arrives unless you have that Chat or Group open. |
+| Your phone stays quiet while you work at a desktop | A completion, a summon, a failed Task, or an `@all` announcement is skipped, not deferred, while a browser client's desktop lease is fresh; a waiting request or an `@` address still arrives unless you have that Chat, Group, or Thread open. |
 | The control says notifications are unavailable | The Space could not create its VAPID key or read its push state; check its logs and the Space database. |

@@ -83,6 +83,7 @@ pub async fn run(
     if let Some(limit) = max_background_processes {
         for config in &mut configs {
             config.max_background_processes = limit;
+            config.max_background_processes_pinned = true;
         }
     }
     // The desktop shell starts this daemon for the Space it shows. Its
@@ -352,6 +353,9 @@ async fn serve_space_with_restarts(
             {
                 config.workspace = saved.workspace.clone();
             }
+            if !config.max_background_processes_pinned {
+                config.max_background_processes = saved.max_background_processes;
+            }
         }
         let hidden = hidden.clone();
         let denied = denied.clone();
@@ -404,6 +408,9 @@ where
     let check_directory = directory.clone();
     let check_key = space_key.clone();
     let check_current = Arc::clone(&current);
+    let limit_directory = directory.clone();
+    let limit_key = space_key.clone();
+    let limit_current = Arc::clone(&current);
     daemon::workspace_store_with_check(
         move |candidate: &Path| {
             ensure_configuration_directory(&check_directory, check_current.as_ref())?;
@@ -412,6 +419,15 @@ where
         move |candidate: &Path| {
             ensure_configuration_directory(&directory, current.as_ref())?;
             pairing::persist_workspace(&space_key, candidate).map_err(|error| format!("{error:#}"))
+        },
+        move |limit: usize| {
+            ensure_configuration_directory(&limit_directory, limit_current.as_ref())?;
+            pairing::persist_max_background_processes_at(
+                &pairing::config_path_in(&limit_directory),
+                &limit_key,
+                limit,
+            )
+            .map_err(|error| format!("{error:#}"))
         },
     )
 }
@@ -1544,6 +1560,66 @@ mod tests {
         assert!(error.contains("configuration directory changed"), "{error}");
     }
 
+    #[test]
+    fn the_limit_hook_persists_one_space_and_restores_the_default_shape() {
+        let directory = tempfile::tempdir().unwrap();
+        let pairing_directory = directory.path().join("pairing");
+        let first = directory.path().join("spaces/first");
+        let second = directory.path().join("spaces/second");
+        write_pairing_table(
+            &pairing_directory,
+            &[
+                ("https://a.example.com", &first),
+                ("https://b.example.com", &second),
+            ],
+        );
+        let expected = pairing_directory.clone();
+        let store = workspace_store_for(&pairing_directory, "https://a.example.com", move || {
+            Ok(expected.clone())
+        });
+
+        store.persist_max_background_processes(25).unwrap();
+        let saved =
+            pairing::Pairings::load_from(&pairing::config_path_in(&pairing_directory)).unwrap();
+        assert_eq!(
+            saved
+                .spaces()
+                .iter()
+                .find(|space| space.space_key == "https://a.example.com")
+                .unwrap()
+                .max_background_processes,
+            25
+        );
+        assert_eq!(
+            saved
+                .spaces()
+                .iter()
+                .find(|space| space.space_key == "https://b.example.com")
+                .unwrap()
+                .max_background_processes,
+            neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER
+        );
+        let raw: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(pairing::config_path_in(&pairing_directory)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(raw["spaces"][0]["max_background_processes"], 25);
+
+        store
+            .persist_max_background_processes(
+                neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER,
+            )
+            .unwrap();
+        let raw: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(pairing::config_path_in(&pairing_directory)).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            raw["spaces"][0].get("max_background_processes").is_none(),
+            "the default limit returns the record to its omitted shape: {raw}"
+        );
+    }
+
     fn saved_config(key: &str, url: &str, computer: &str, workspace: &Path) -> Config {
         Config {
             space_key: key.to_owned(),
@@ -1555,6 +1631,7 @@ mod tests {
             trust_space_builds: false,
             direct: None,
             bridge: None,
+            max_background_processes_pinned: false,
         }
     }
 

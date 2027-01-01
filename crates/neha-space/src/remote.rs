@@ -1605,6 +1605,13 @@ impl RemoteRuntime {
                     Vec::new(),
                     None,
                 ),
+                Ok(RequestAttempt::Answered(Answer::MaxBackgroundProcessesUpdated { .. })) => (
+                    ActionResult::failed(
+                        "the Computer answered an action with a background process limit answer",
+                    ),
+                    Vec::new(),
+                    None,
+                ),
                 Ok(
                     RequestAttempt::Answered(Answer::McpTools { .. })
                     | RequestAttempt::Answered(Answer::McpResult { .. })
@@ -1960,6 +1967,11 @@ impl RemoteRuntime {
             Ok(RequestAttempt::Answered(Answer::WorkspaceUpdated { .. })) => ActionResult::failed(
                 "the Computer answered a process call with a working directory answer",
             ),
+            Ok(RequestAttempt::Answered(Answer::MaxBackgroundProcessesUpdated { .. })) => {
+                ActionResult::failed(
+                    "the Computer answered a process call with a background process limit answer",
+                )
+            }
             Ok(RequestAttempt::Answered(
                 Answer::McpTools { .. } | Answer::McpResult { .. } | Answer::McpConfig { .. },
             )) => ActionResult::failed(
@@ -2083,6 +2095,12 @@ impl ComputerRuntime for RemoteRuntime {
                             .to_owned(),
                     ))
                 }
+                Ok(RequestAttempt::Answered(Answer::MaxBackgroundProcessesUpdated { .. })) => {
+                    Err(ByteError::Failed(
+                        "the Computer answered a File take with a background process limit answer"
+                            .to_owned(),
+                    ))
+                }
                 Ok(
                     RequestAttempt::Answered(Answer::McpTools { .. })
                     | RequestAttempt::Answered(Answer::McpResult { .. })
@@ -2191,6 +2209,12 @@ impl ComputerRuntime for RemoteRuntime {
                             .to_owned(),
                     ))
                 }
+                Ok(RequestAttempt::Answered(
+                    Answer::MaxBackgroundProcessesUpdated { .. },
+                )) => Err(ByteError::Failed(
+                    "the Computer answered a File delivery with a background process limit answer"
+                        .to_owned(),
+                )),
                 Ok(
                     RequestAttempt::Answered(Answer::McpTools { .. })
                     | RequestAttempt::Answered(Answer::McpResult { .. })

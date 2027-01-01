@@ -33,6 +33,7 @@ fn resolution_update(
         sharing: Some(sharing),
         working_dir: None,
         screen_geometry: geometry,
+        max_background_processes: None,
     })
 }
 

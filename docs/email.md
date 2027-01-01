@@ -29,7 +29,7 @@ installer does not bundle it or Python.
 
 ### 1. Install and enable it
 
-1. Open **Plugins → Discover**, find **Email**, and select **Add**.
+1. Open **Settings → Plugins → Discover**, find **Email**, and select **Add**.
 2. Enable the **Email** Skill for your Bot. The plugin is a pure Skill package
    with two scripts: `mail-read` reads, searches, and saves drafts; `mail-send`
    sends, deletes, and moves mail.
@@ -79,7 +79,7 @@ If a provider revoked the password, replace the value in Vault.
 
 ### 3. Generate the account configuration
 
-After the plugin is installed, its page in **Plugins → Installed** shows a
+After the plugin is installed, its page in **Settings → Plugins → Installed** shows a
 **Connections** section. Until the Vault holds a readable `himalaya-password`
 entry that you own and that reaches at least one Bot the plugin is enabled for,
 the section says **Setup needed** and offers **Connect email** and **Open
@@ -254,7 +254,7 @@ The Email Plugin is honest about where it runs:
 The built-in **Fastmail** Plugin uses Fastmail's remote MCP server with
 zero-configuration OAuth on a Local Space:
 
-1. Open **Plugins → Discover**, find **Fastmail**, and select **Add**.
+1. Open **Settings → Plugins → Discover**, find **Fastmail**, and select **Add**.
 2. Enable the `fastmail-mcp` server and the **Inbox Manager** Skill for your
    Bot.
 3. Select **Sign in** in the Plugin. For a personal mailbox choose **Only me**,
@@ -284,7 +284,7 @@ project and does not accept a static bearer token.
    describes.
 2. Configure the OAuth consent screen and create an OAuth client of type
    **Web application**. Add the Gmail scopes your Bot needs.
-3. Install **Gmail** from **Plugins → Discover**. This registers the
+3. Install **Gmail** from **Settings → Plugins → Discover**. This registers the
    `gmail-mcp` server in the Space.
 4. Print the exact Redirect URI and register it under the client's
    **Authorized redirect URIs**:
@@ -337,7 +337,7 @@ An unattended Run cannot send through the Email Plugin; `mail-read draft`
 saves drafts, and you send them later from Chat or your mail client. The
 remote Fastmail and Gmail plugins refresh their Vault tokens before an
 unattended Run; if the provider revoked the authorization, the Run reports
-that the mailbox needs a reconnect in Plugins and does not retry the revoked
+that the mailbox needs a reconnect in **Settings → Plugins** and does not retry the revoked
 refresh.
 
 ## Security model

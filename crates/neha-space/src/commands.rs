@@ -326,6 +326,8 @@ use neha_loop::model::Role as LoopRole;
 #[cfg(test)]
 use neha_loop::{RecordedCall as LoopCall, VaultAnswer};
 use notifications::{notification_list, notification_mute, presence_report};
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use oauth_sign_in::BIND_TICKET_TTL;
 #[cfg(feature = "test-support")]
 pub(crate) use oauth_sign_in::SIGN_IN_REPLACED;
 #[cfg(test)]

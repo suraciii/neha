@@ -2025,6 +2025,14 @@ pub const APP_AUTH_CAPABILITY: &str = "app_auth";
 /// Capability name for `read_file` line windowing (`offset`/`limit`) and
 /// `WireAction::EditFile`.
 pub const FILE_EDIT_WINDOW_CAPABILITY: &str = "file_edit_window";
+/// Capability name for live background-process limit changes
+/// (`HostFrame::SetMaxBackgroundProcesses` and the greeting's
+/// `max_background_processes` fields).
+pub const MAX_BACKGROUND_PROCESSES_CAPABILITY: &str = "max_background_processes";
+/// The smallest background-process limit a Computer accepts.
+pub const MIN_MAX_BACKGROUND_PROCESSES: usize = 1;
+/// The largest background-process limit a Computer accepts.
+pub const MAX_MAX_BACKGROUND_PROCESSES: usize = 100;
 /// Capability name reporting that a Hosted Worker's image provides the
 /// screen server (`Xvnc`) a Bot surfaces through.
 pub const WORKER_HAS_SCREEN_CAPABILITY: &str = "has_screen";
@@ -2043,7 +2051,7 @@ pub const WORKER_HAS_OFFICE_PYTHON_CAPABILITY: &str = "has_office_python";
 ///
 /// Future additive capabilities leave their legacy floor as `None` so they are
 /// gated solely by explicit advertisement without bumping [`CHANNEL_VERSION`].
-const KNOWN_CHANNEL_CAPABILITIES: [(&str, Option<u32>); 9] = [
+const KNOWN_CHANNEL_CAPABILITIES: [(&str, Option<u32>); 10] = [
     (COMPUTER_MCP_CAPABILITY, Some(COMPUTER_MCP_CHANNEL_VERSION)),
     (
         WORKSPACE_MANAGEMENT_CAPABILITY,
@@ -2064,6 +2072,7 @@ const KNOWN_CHANNEL_CAPABILITIES: [(&str, Option<u32>); 9] = [
     ),
     (CODING_TRANSCRIPT_CAPABILITY, None),
     (FILE_EDIT_WINDOW_CAPABILITY, None),
+    (MAX_BACKGROUND_PROCESSES_CAPABILITY, None),
     (APP_AUTH_CAPABILITY, Some(APP_AUTH_CHANNEL_VERSION)),
 ];
 
@@ -2205,6 +2214,8 @@ pub enum ComputerFeature {
     RemoteUpdate,
     /// Rendering, converting, and recalculating documents.
     DocumentEngine,
+    /// Changing a Local Computer's background-process limit live.
+    BackgroundProcessLimit,
 }
 
 impl ComputerFeature {
@@ -2217,6 +2228,9 @@ impl ComputerFeature {
             Self::AppendFile => APPEND_FILE_CHANNEL_VERSION,
             Self::RemoteUpdate => REMOTE_UPDATE_CHANNEL_VERSION,
             Self::DocumentEngine => DOCUMENT_ENGINE_CHANNEL_VERSION,
+            // Capability-only: no channel version carries it, so only an
+            // explicit advertisement grants it.
+            Self::BackgroundProcessLimit => u32::MAX,
         }
     }
 
@@ -2229,6 +2243,7 @@ impl ComputerFeature {
             Self::AppendFile => APPEND_FILE_CAPABILITY,
             Self::RemoteUpdate => REMOTE_UPDATE_CAPABILITY,
             Self::DocumentEngine => DOCUMENT_ENGINE_CAPABILITY,
+            Self::BackgroundProcessLimit => MAX_BACKGROUND_PROCESSES_CAPABILITY,
         }
     }
 
@@ -2241,6 +2256,7 @@ impl ComputerFeature {
             Self::AppendFile => "appending files",
             Self::RemoteUpdate => "remote updates",
             Self::DocumentEngine => "document tools",
+            Self::BackgroundProcessLimit => "background process limit changes",
         }
     }
 }
@@ -4483,12 +4499,14 @@ mod tests {
                 super::CODING_CONVERSATION_CAPABILITY.to_owned(),
                 super::CODING_TRANSCRIPT_CAPABILITY.to_owned(),
                 super::FILE_EDIT_WINDOW_CAPABILITY.to_owned(),
+                super::MAX_BACKGROUND_PROCESSES_CAPABILITY.to_owned(),
                 "future_experimental_capability".to_owned(),
             ],
         );
         assert!(with_future.supports(super::CODING_CONVERSATION_CAPABILITY));
         assert!(with_future.supports(super::CODING_TRANSCRIPT_CAPABILITY));
         assert!(with_future.supports(super::FILE_EDIT_WINDOW_CAPABILITY));
+        assert!(with_future.supports(super::MAX_BACKGROUND_PROCESSES_CAPABILITY));
         assert!(!with_future.supports("future_experimental_capability"));
         assert!(with_future.missing_features().is_empty());
         assert!(!with_future.has_missing_known());
@@ -4499,8 +4517,9 @@ mod tests {
         assert!(advertised.contains(&super::FILE_EDIT_WINDOW_CAPABILITY.to_owned()));
         assert!(advertised.contains(&super::DOCUMENT_ENGINE_CAPABILITY.to_owned()));
         assert!(advertised.contains(&super::REMOTE_UPDATE_CAPABILITY.to_owned()));
+        assert!(advertised.contains(&super::MAX_BACKGROUND_PROCESSES_CAPABILITY.to_owned()));
         assert!(advertised.contains(&super::APP_AUTH_CAPABILITY.to_owned()));
-        assert_eq!(super::KNOWN_CHANNEL_CAPABILITIES.len(), 9);
+        assert_eq!(super::KNOWN_CHANNEL_CAPABILITIES.len(), 10);
     }
 
     #[test]

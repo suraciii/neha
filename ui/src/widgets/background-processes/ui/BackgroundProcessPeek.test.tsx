@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandResultMap, Commands } from "@/shared/api";
@@ -189,7 +189,7 @@ describe("BackgroundProcessPeek", () => {
     const close = element<HTMLButtonElement>(dialog, ".dialog__close");
     await waitFor(() => expect(document.activeElement).toBe(close));
 
-    expect(element(dialog, ".process-peek__machine-name").textContent).toBe("pluto");
+    expect(element(dialog, ".process-peek__machine-name").textContent).toContain("pluto");
     expect(element(dialog, ".process-peek__machine-fact").textContent).toBe("Online");
     expect(dialog.querySelector(".process-peek__dot--online")).not.toBeNull();
     const rows = dialog.querySelectorAll(".process-peek-row");
@@ -202,7 +202,7 @@ describe("BackgroundProcessPeek", () => {
     // The ended history folds under the count of the rows it will show.
     const fold = element<HTMLButtonElement>(dialog, ".process-peek__fold");
     expect(fold.getAttribute("aria-expanded")).toBe("false");
-    expect(fold.textContent).toBe("Ended · 8");
+    expect(fold.textContent).toBe("Recently ended");
     fireEvent.click(fold);
     await waitFor(() => expect(dialog.querySelectorAll(".process-peek-row")).toHaveLength(9));
     const failed = element(dialog, "[data-session='ended-3']");
@@ -214,7 +214,7 @@ describe("BackgroundProcessPeek", () => {
     // Both languages name the same summary and fold.
     flush(() => setLocale("zh-CN"));
     expect(element(view.container, ".process-peek__edge").textContent).toBe("1 个运行中");
-    expect(element(dialog, ".process-peek__fold").textContent).toBe("已结束 · 8");
+    expect(element(dialog, ".process-peek__fold").textContent).toBe("最近结束");
 
     fireEvent.click(close);
     await waitFor(() => expect(document.querySelector(".process-peek__dialog")).toBeNull());
@@ -333,20 +333,15 @@ describe("BackgroundProcessPeek", () => {
       />
     ));
     const { dialog } = await openPeek(view);
-    fireEvent.click(
-      element<HTMLButtonElement>(dialog, "[data-session='session-1'] .process-peek__cell"),
-    );
-    const child = await waitFor(() =>
-      element<HTMLElement>(dialog, "[data-session='session-1'] .process-peek__child"),
-    );
-    expect(
-      child.closest(".process-peek-row")?.querySelector(".process-peek__title")?.textContent,
-    ).toBe("Another user's process");
-    expect(child.querySelector(".badge")).toBeNull();
-    expect(child.querySelector(".process-cwd-row")).toBeNull();
-    expect(child.querySelector(".process-ref-row")).toBeNull();
-    expect(child.querySelector(".process-copy")).toBeNull();
-    expect(child.querySelector(".process-stop")).not.toBeNull();
+    const other = element<HTMLElement>(dialog, "[data-session='session-1']");
+    expect(within(other).getByText("Another user's process")).toBeTruthy();
+    expect(within(other).getByRole("button", { name: "Stop Another user's process" })).toBeTruthy();
+    expect(within(other).queryByText(/5m/)).toBeNull();
+    expect(within(other).queryByText("Coding chat")).toBeNull();
+    expect(within(other).queryByText("Tool")).toBeNull();
+    expect(within(other).queryByRole("button", { name: "Another user's process" })).toBeNull();
+    fireEvent.click(within(other).getByText("Another user's process"));
+    expect(within(other).queryByText("Coding chat")).toBeNull();
 
     fireEvent.click(
       element<HTMLButtonElement>(dialog, "[data-session='no-stop'] .process-peek__cell"),
@@ -443,7 +438,7 @@ describe("BackgroundProcessPeek", () => {
     setComputer("p2");
     await waitFor(() => expect(document.querySelector(".process-peek__dialog")).toBeNull());
     const { dialog: reopened } = await openPeek(view);
-    expect(element(reopened, ".process-peek__machine-name").textContent).toBe("mars");
+    expect(element(reopened, ".process-peek__machine-name").textContent).toContain("mars");
     expect(reopened.querySelector(".process-cancel")).toBeNull();
     expect(reopened.querySelector(".process-peek__child")).toBeNull();
     expect(reopened.querySelector("[data-session='session-1']")).toBeNull();
@@ -541,12 +536,13 @@ describe("BackgroundProcessPeek conversation entry", () => {
       "Coding chat",
     );
 
-    // A plain process and a row the reader may not inspect have no
-    // conversation to open.
-    for (const id of ["dev-server", "redacted"]) {
-      const child = await openRow(dialog, id);
-      expect(child.querySelector(".coding-conv-entry")).toBeNull();
-    }
+    // A plain process has no conversation to open, and a row the reader may
+    // not inspect is a static resource line with no disclosure at all.
+    const plainChild = await openRow(dialog, "dev-server");
+    expect(plainChild.querySelector(".coding-conv-entry")).toBeNull();
+    const redacted = element<HTMLElement>(dialog, "[data-session='redacted']");
+    expect(within(redacted).queryByText("Coding chat")).toBeNull();
+    expect(within(redacted).queryByRole("button", { name: "Another user's process" })).toBeNull();
     // Offering the entry is a reader's action, never a background read.
     expect(commands.command).not.toHaveBeenCalled();
   });

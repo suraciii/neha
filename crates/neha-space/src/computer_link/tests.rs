@@ -1729,6 +1729,8 @@ fn computer_view(id: Id, owner: Id, kind: &str) -> neha_record::state::ComputerV
         update_capability: None,
         missing_capabilities: None,
         update_progress: None,
+        max_background_processes: None,
+        max_background_processes_pinned: None,
     }
 }
 
@@ -2213,6 +2215,8 @@ fn metadata(
         update_capability,
         reported_channel_version: None,
         capabilities,
+        max_background_processes: None,
+        max_background_processes_pinned: None,
     }
 }
 
@@ -2319,6 +2323,8 @@ fn a_current_link_is_up_to_date_and_a_different_app_version_is_available() {
                 neha::computer::CODING_CONVERSATION_CAPABILITY.to_owned(),
                 "future_capability".to_owned(),
             ],
+            max_background_processes: None,
+            max_background_processes_pinned: None,
         },
     );
     assert!(newer_link.has_capability(neha::computer::CODING_CONVERSATION_CAPABILITY));

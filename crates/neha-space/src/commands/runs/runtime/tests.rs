@@ -536,6 +536,8 @@ fn computer_view(id: Id, kind: &str) -> neha_record::state::ComputerView {
         update_capability: None,
         missing_capabilities: None,
         update_progress: None,
+        max_background_processes: None,
+        max_background_processes_pinned: None,
     }
 }
 
@@ -4778,6 +4780,101 @@ async fn process_start_notes_a_masked_exit_code_without_blocking() {
 }
 
 #[tokio::test]
+async fn process_start_notes_redirected_coding_output_without_blocking() {
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let groups = GroupLocks::default();
+    let (inner, _outgoing, _link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    let launch = Arc::new(super::LaunchSecrets::default());
+    let scrubber = process_scrubber(None, &launch, &[]);
+    let reply = |session: &str, note: Option<&str>| neha_computer::ProcessReply {
+        watch_id: None,
+        session: session.to_owned(),
+        stdout: neha_computer::local::ProcessChunk {
+            cursor: 0,
+            next_cursor: 2,
+            text: "ok".to_owned(),
+            lost_bytes: 0,
+            at_end: false,
+            full_output_path: None,
+        },
+        stderr: neha_computer::local::ProcessChunk::default(),
+        exited: false,
+        exit_code: None,
+        signal: None,
+        pty: false,
+        screen: None,
+        conversation: None,
+        written: 0,
+        note: note.map(str::to_owned),
+    };
+    let start = |command: &str| neha_computer::ProcessCall::Start {
+        command: command.to_owned(),
+        cwd: None,
+        pty: false,
+        wait_ms: 0,
+        background: false,
+        label: None,
+        notify_on_exit: false,
+        watch_idle_secs: None,
+        watch_max_secs: None,
+    };
+
+    let redirected = start("dsh --profile headless --json -p hi >> out.log");
+    let result = runtime
+        .window_process_result(WindowProcessResult {
+            computer,
+            call: &redirected,
+            result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+                serde_json::to_string(&reply("s-redirect", Some("existing note"))).unwrap(),
+            )),
+            scrubber: &scrubber,
+            launch: Some(Arc::clone(&launch)),
+            connection: None,
+            owner_key: None,
+        })
+        .await;
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    let parsed: neha_computer::ProcessReply = serde_json::from_str(&result.output.text).unwrap();
+    let note = parsed.note.expect("the redirected-output notice");
+    assert!(note.contains("existing note"), "{note}");
+    assert!(note.contains("stdout is redirected to a file"), "{note}");
+    assert!(
+        note.contains("live coding chat view and streaming output are unavailable"),
+        "{note}"
+    );
+    assert!(!parsed.exited, "the notice does not block the start");
+
+    for (command, session) in [
+        ("dsh --profile headless --json -p hi", "s-clean"),
+        ("sh ./run.sh >> out.log", "s-shell"),
+    ] {
+        let call = start(command);
+        let result = runtime
+            .window_process_result(WindowProcessResult {
+                computer,
+                call: &call,
+                result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+                    serde_json::to_string(&reply(session, None)).unwrap(),
+                )),
+                scrubber: &scrubber,
+                launch: Some(Arc::clone(&launch)),
+                connection: None,
+                owner_key: None,
+            })
+            .await;
+        let parsed: neha_computer::ProcessReply =
+            serde_json::from_str(&result.output.text).unwrap();
+        assert!(
+            parsed.note.is_none(),
+            "{command} must not get a redirect notice: {:?}",
+            parsed.note
+        );
+    }
+}
+
+#[tokio::test]
 async fn load_background_processes_enforces_thread_user_and_subagent_isolation() {
     use neha_bot::process_events::owner_key;
     use neha_record_sql::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
@@ -8132,6 +8229,94 @@ async fn shared_computer_caps_a_non_owner_member_across_conversations() {
         Some(
             "You already have 8/8 running background processes on this shared Computer (2 in this conversation). Starts are not queued. Do not sleep or poll; stop one here with process_stop, or call schedule_wake to retry later."
         )
+    );
+}
+
+/// A store read failure on the shared-member capacity check fails open: the
+/// Computer's own machine-wide limit remains the hard cap, so a store hiccup
+/// must not block a shared member from starting a process.
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_user_capacity_read_failure_fails_open() {
+    let (space, _owner, computer, bot, chat, run) = protocol_space().await;
+    let member = Id::new();
+    {
+        let mut state = space.state.write().unwrap();
+        state.runs.get_mut(&run).unwrap().acting = member;
+    }
+    let groups = GroupLocks::default();
+    let (inner, mut outgoing, link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(&space, (member, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    rt.deps = Some(space.deps());
+
+    let responder = tokio::spawn(async move {
+        let frame = tokio::time::timeout(Duration::from_secs(5), outgoing.recv())
+            .await
+            .expect("the process start frame arrives")
+            .expect("the link stays open");
+        let neha_computer::HostFrame::ProcessStart { id, .. } = frame else {
+            panic!("expected ProcessStart, got {frame:?}");
+        };
+        let reply = neha_computer::ProcessReply {
+            watch_id: None,
+            session: "fail-open-bg".to_owned(),
+            stdout: neha_computer::local::ProcessChunk::default(),
+            stderr: neha_computer::local::ProcessChunk::default(),
+            exited: false,
+            exit_code: None,
+            signal: None,
+            pty: false,
+            screen: None,
+            written: 0,
+            note: None,
+            conversation: None,
+        };
+        link.deliver(
+            id,
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+                    serde_json::to_string(&reply).unwrap(),
+                )),
+                picture: None,
+                ui_preview: None,
+            },
+        );
+    });
+
+    let _refuse = neha_record_sql::store::refuse_next_background_computer_list_for_test(computer);
+    let started = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Start {
+                command: "sleep 30".to_owned(),
+                cwd: None,
+                pty: false,
+                wait_ms: 0,
+                background: true,
+                label: Some("fail-open".to_owned()),
+                notify_on_exit: true,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    responder.await.unwrap();
+    assert_eq!(
+        started.status,
+        neha_computer::ActionStatus::Succeeded,
+        "a failed capacity read must not block the start: {started:?}"
+    );
+    let rows = space
+        .plane
+        .store
+        .processes()
+        .background_processes_for_computer(computer)
+        .await
+        .unwrap();
+    assert!(
+        rows.iter().any(|row| row.session_id == "fail-open-bg"),
+        "the started background process is recorded"
     );
 }
 

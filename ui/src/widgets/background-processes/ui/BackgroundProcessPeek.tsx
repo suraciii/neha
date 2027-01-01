@@ -18,6 +18,8 @@ import { t } from "@/shared/i18n";
 import {
   type BackgroundProcessItem,
   listedProcesses,
+  processBotName,
+  processConversationName,
   processCwd,
   processDetail,
   processTitle,
@@ -49,14 +51,14 @@ function endedMark(item: BackgroundProcessItem): "check" | "alert" | "minus" {
 // One row of the card: a disclosure cell with the process's mark, name, and
 // time or exit code, and the directory, session, and Stop parts the Activity
 // panel shows, once the reader opens it.
-function PeekRow(props: {
+export function BackgroundProcessPeekRow(props: {
   item: BackgroundProcessItem;
   commands: Commands;
   now: number;
   onChanged: () => void;
   expanded: boolean;
   onToggle: () => void;
-  onHandle: (handle: ProcessStopHandle) => void;
+  onHandle?: (handle: ProcessStopHandle) => void;
   onOpenConversation?: (item: BackgroundProcessItem, opener?: HTMLButtonElement) => void;
 }) {
   const detailId = createUniqueId();
@@ -65,8 +67,16 @@ function PeekRow(props: {
   // A running row names how long it has been up; an ended one its exit code,
   // or only that it ended when the Computer reported none.
   const hint = () =>
-    processDetail(props.item, props.now) ?? (running() ? null : t("chat.processes.exited"));
+    props.item.can_inspect
+      ? (processDetail(props.item, props.now) ?? (running() ? null : t("chat.processes.exited")))
+      : null;
   const agent = createMemo(() => resolveCodingAgent(props.item));
+  const attribution = () => {
+    const bot = processBotName(props.item);
+    const conversation = processConversationName(props.item);
+    if (bot === null && conversation === null) return null;
+    return { bot, conversation };
+  };
   // A row with nothing to show or do opens nothing: it is a plain line with no
   // disclosure, so the chevron never promises details that are not there.
   const hasDetails = () =>
@@ -86,7 +96,26 @@ function PeekRow(props: {
       <Show when={running()}>
         <span class="sr-only">{t("chat.processes.running")}</span>
       </Show>
-      <span class="process-peek__title">{processTitle(props.item)}</span>
+      <span class="process-peek__text">
+        <span class="process-peek__title">{processTitle(props.item)}</span>
+        <Show when={attribution()}>
+          {(known) => (
+            <span class="process-peek__attribution">
+              <Show when={known().bot}>
+                {(bot) => <span class="process-peek__bot">{bot()}</span>}
+              </Show>
+              <Show when={known().bot && known().conversation}>
+                <span class="process-peek__attribution-sep" aria-hidden="true">
+                  ·
+                </span>
+              </Show>
+              <Show when={known().conversation}>
+                {(conversation) => <span class="process-peek__conversation">{conversation()}</span>}
+              </Show>
+            </span>
+          )}
+        </Show>
+      </span>
       <span class={`process-peek__time${failed() ? " process-peek__time--danger" : ""}`}>
         {hint()}
       </span>
@@ -99,25 +128,42 @@ function PeekRow(props: {
       data-session={props.item.session_id}
     >
       <Show
-        when={hasDetails()}
-        fallback={<div class="process-peek__cell process-peek__cell--static">{cell()}</div>}
+        when={props.item.can_inspect}
+        fallback={
+          <div class="process-peek__cell process-peek__cell--static">
+            {cell()}
+            <Show when={props.item.can_stop && running()}>
+              <ProcessActions
+                item={props.item}
+                commands={props.commands}
+                onChanged={props.onChanged}
+                onHandle={props.onHandle}
+              />
+            </Show>
+          </div>
+        }
       >
-        <button
-          type="button"
-          class="process-peek__cell"
-          aria-expanded={props.expanded ? "true" : "false"}
-          aria-controls={props.expanded ? detailId : undefined}
-          onClick={props.onToggle}
+        <Show
+          when={hasDetails()}
+          fallback={<div class="process-peek__cell process-peek__cell--static">{cell()}</div>}
         >
-          {cell()}
-          <Icon
-            name={props.expanded ? "chevron-up" : "chevron-down"}
-            size="sm"
-            class="process-peek__chev"
-          />
-        </button>
+          <button
+            type="button"
+            class="process-peek__cell"
+            aria-expanded={props.expanded ? "true" : "false"}
+            aria-controls={props.expanded ? detailId : undefined}
+            onClick={props.onToggle}
+          >
+            {cell()}
+            <Icon
+              name={props.expanded ? "chevron-up" : "chevron-down"}
+              size="sm"
+              class="process-peek__chev"
+            />
+          </button>
+        </Show>
       </Show>
-      <Show when={hasDetails() && props.expanded}>
+      <Show when={props.item.can_inspect && hasDetails() && props.expanded}>
         <div class="process-peek__child" id={detailId}>
           <Show when={agent()}>
             {(known) => (
@@ -150,6 +196,10 @@ export function BackgroundProcessPeek(props: {
   computerName: string;
   stateLabel: string;
   online: boolean;
+  /** The Computer's current background-process limit, when its daemon reported one. */
+  limit?: number | null;
+  /** Opens Settings at this Computer's limit row; only an editable Local owner passes it. */
+  onAdjustLimit?: () => void;
 }) {
   const narrow = createNarrowViewport();
   // One row is open at a time, named by its session; a session that leaves the
@@ -255,14 +305,28 @@ export function BackgroundProcessPeek(props: {
     dialog.show();
   }
 
-  const summary = () =>
-    running().length > 0
+  const limit = () => (typeof props.limit === "number" ? props.limit : null);
+  const full = () => {
+    const current = limit();
+    return current !== null && running().length >= current;
+  };
+  const reading = () => {
+    const current = limit();
+    if (current !== null) {
+      return t("chat.processes.peek.runningOfLimit", {
+        running: running().length,
+        limit: current,
+      });
+    }
+    return running().length > 0
       ? t("chat.processes.peek.running", { count: running().length })
-      : t("chat.processes.peek.endedOnly");
+      : null;
+  };
+  const summary = () => reading() ?? t("chat.processes.peek.endedOnly");
   // Written as JSX props rather than a spread object so each row keeps reading
   // the open row and the clock reactively.
   const renderRow = (item: BackgroundProcessItem) => (
-    <PeekRow
+    <BackgroundProcessPeekRow
       item={item}
       commands={props.commands}
       now={now()}
@@ -280,89 +344,144 @@ export function BackgroundProcessPeek(props: {
   );
 
   return (
-    <Show when={rows().length > 0}>
-      <button
-        type="button"
-        class="process-peek"
-        ref={trigger}
-        aria-haspopup="dialog"
-        aria-expanded={open() ? "true" : "false"}
-        onClick={show}
-      >
-        <Icon name="terminal" size="sm" />
-        <span class="process-peek__label">{t("chat.processes.title")}</span>
-        <span class="process-peek__edge">{summary()}</span>
-        <Icon name="chevron-right" size="sm" />
-      </button>
-      <Show when={open()}>
-        <DialogShell
-          title={t("chat.processes.title")}
-          closeLabel={t("common.close")}
-          size="md"
-          class="process-peek__dialog"
-          inertSiblings
-          // Escape closes the card only once no Stop confirmation holds it.
-          onEscape={() => !holdForStop()}
-          onClose={() => dialog.close()}
-          restoreFocus={() => trigger}
+    <>
+      <Show when={rows().length > 0}>
+        <button
+          type="button"
+          class="process-peek"
+          ref={trigger}
+          aria-haspopup="dialog"
+          aria-expanded={open() ? "true" : "false"}
+          onClick={show}
         >
-          <div
-            class="process-peek__machine"
-            ref={(element) => {
-              panel = element;
-            }}
-            tabindex="-1"
+          <Icon name="terminal" size="sm" />
+          <span class="process-peek__label">{t("chat.processes.title")}</span>
+          <span class="process-peek__edge">{summary()}</span>
+          <Icon name="chevron-right" size="sm" />
+        </button>
+        <Show when={open()}>
+          <DialogShell
+            title={t("chat.processes.title")}
+            closeLabel={t("common.close")}
+            size="md"
+            class="process-peek__dialog"
+            inertSiblings
+            // Escape closes the card only once no Stop confirmation holds it.
+            onEscape={() => !holdForStop()}
+            onClose={() => dialog.close()}
+            restoreFocus={() => trigger}
           >
-            <span class="process-peek__machine-name">
-              <Icon name="monitor" size="sm" />
-              {props.computerName}
-            </span>
-            <span class="process-peek__machine-fact">
-              <span
-                class={`process-peek__dot${props.online ? " process-peek__dot--online" : ""}`}
-                aria-hidden="true"
-              />
-              {props.stateLabel}
-            </span>
-          </div>
-          <For each={running()}>{renderRow}</For>
-          <Show when={ended().length > 0}>
-            <button
-              type="button"
-              class="process-peek__fold"
-              aria-expanded={historyOpen() ? "true" : "false"}
-              onClick={() => setHistoryOpen((value) => !value)}
-            >
-              <Icon name={historyOpen() ? "chevron-up" : "chevron-down"} size="sm" />
-              {t("chat.processes.peek.ended", { count: ended().length })}
-            </button>
-            <Show when={historyOpen()}>
-              <For each={ended()}>{renderRow}</For>
-            </Show>
-          </Show>
-        </DialogShell>
-        <Show when={conversation()} keyed>
-          {(item) => (
-            <CodingConversationView
-              commands={props.commands}
-              computer={item.computer}
-              sessionId={item.session_id}
-              seed={item}
-              computerName={props.computerName}
-              hasParent
-              onChanged={props.onChanged}
-              onBack={() => setConversation(null)}
-              onClose={() => {
-                setConversation(null);
-                dialog.close();
+            <div
+              class="process-peek__machine"
+              ref={(element) => {
+                panel = element;
               }}
-              restoreFocus={() =>
-                opener?.isConnected ? opener : panel?.isConnected ? panel : trigger
-              }
-            />
-          )}
+              tabindex="-1"
+            >
+              <span class="process-peek__machine-name">
+                <Icon name="monitor" size="sm" />
+                {props.computerName}
+                <Show when={!full()}>
+                  <span class="process-peek__machine-fact">
+                    <span
+                      class={`process-peek__dot${props.online ? " process-peek__dot--online" : ""}`}
+                      aria-hidden="true"
+                    />
+                    {props.stateLabel}
+                  </span>
+                </Show>
+              </span>
+              <Show
+                when={full()}
+                fallback={
+                  <Show when={reading()}>
+                    {(value) => <span class="process-peek__machine-reading">{value()}</span>}
+                  </Show>
+                }
+              >
+                <span class="process-peek__machine-fact">
+                  <span
+                    class={`process-peek__dot${props.online ? " process-peek__dot--online" : ""}`}
+                    aria-hidden="true"
+                  />
+                  {props.stateLabel}
+                </span>
+              </Show>
+            </div>
+            <Show when={full()}>
+              <div class="process-peek__notice" role="status">
+                <Icon name="info" size="sm" />
+                <div class="process-peek__notice-body">
+                  <span>
+                    {t("chat.processes.fullNotice", {
+                      running: running().length,
+                      limit: limit() ?? 0,
+                    })}
+                  </span>
+                  <Show when={props.onAdjustLimit}>
+                    <button
+                      type="button"
+                      class="process-peek__adjust"
+                      onClick={() => {
+                        dialog.close();
+                        props.onAdjustLimit?.();
+                      }}
+                    >
+                      {t("chat.processes.adjustLimit")}
+                      <Icon name="chevron-right" size="sm" />
+                    </button>
+                  </Show>
+                </div>
+              </div>
+            </Show>
+            <For each={running()}>{renderRow}</For>
+            <Show when={ended().length > 0}>
+              <button
+                type="button"
+                class="process-peek__fold"
+                aria-expanded={historyOpen() ? "true" : "false"}
+                onClick={() => setHistoryOpen((value) => !value)}
+              >
+                <Icon name={historyOpen() ? "chevron-up" : "chevron-down"} size="sm" />
+                {t("chat.processes.peek.endedOnly")}
+              </button>
+              <Show when={historyOpen()}>
+                <For each={ended()}>{renderRow}</For>
+              </Show>
+            </Show>
+          </DialogShell>
+          <Show when={conversation()} keyed>
+            {(item) => (
+              <CodingConversationView
+                commands={props.commands}
+                computer={item.computer}
+                sessionId={item.session_id}
+                seed={item}
+                computerName={props.computerName}
+                hasParent
+                onChanged={props.onChanged}
+                onBack={() => setConversation(null)}
+                onClose={() => {
+                  setConversation(null);
+                  dialog.close();
+                }}
+                restoreFocus={() =>
+                  opener?.isConnected ? opener : panel?.isConnected ? panel : trigger
+                }
+              />
+            )}
+          </Show>
         </Show>
       </Show>
-    </Show>
+      {/* An idle Computer whose limit is known keeps one quiet reading line
+          without a button, arrow, or empty card; an old daemon stays quiet. */}
+      <Show when={rows().length === 0 && limit() !== null && props.online}>
+        <div class="process-peek process-peek--empty">
+          <Icon name="terminal" size="sm" />
+          <span class="process-peek__label">{t("chat.processes.title")}</span>
+          <span class="process-peek__edge">{reading()}</span>
+        </div>
+      </Show>
+    </>
   );
 }
