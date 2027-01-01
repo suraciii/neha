@@ -6,11 +6,12 @@ import ConsoleApp from "@/pages/console";
 import { hydrateDesktopPreferences } from "@/shared/desktop";
 import { useCatalogs } from "@/shared/i18n";
 import { installPreloadReload, installPromptCapture } from "@/shared/lib/browser";
-import { watchViewportHeight } from "@/shared/lib/interaction";
+import { installInputModality, watchViewportHeight } from "@/shared/lib/interaction";
 import FaultBoundary from "@/shared/ui/FaultBoundary";
 
 installPreloadReload();
 watchViewportHeight();
+installInputModality();
 // The Console opens the same Get the app dialog, so it holds the browser's
 // install offer too; without this the one-tap button never appears there.
 installPromptCapture();

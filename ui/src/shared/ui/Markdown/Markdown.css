@@ -72,14 +72,16 @@
     text-underline-offset: 3px;
   }
 
-  button.md-ref:focus-visible {
-    background-color: var(--ink-hover);
-    text-decoration: underline;
-    text-decoration-color: var(--control-line);
-    text-underline-offset: 3px;
-    outline: 2px solid var(--focus);
-    outline-offset: 1px;
-    box-shadow: none;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) button.md-ref:focus-visible {
+      background-color: var(--ink-hover);
+      text-decoration: underline;
+      text-decoration-color: var(--control-line);
+      text-underline-offset: 3px;
+      outline: 2px solid var(--focus);
+      outline-offset: 1px;
+      box-shadow: none;
+    }
   }
 
   button.md-ref:active {
@@ -402,11 +404,11 @@
   /* The block clips its corners, so the scrolling code's ring belongs to the
      frame; the copy button sits in the head where its own ring is visible. */
   @media (forced-colors: none) {
-    .md-code:has(pre:focus-visible) {
+    :where(html:not([data-input-modality="pointer"])) .md-code:has(pre:focus-visible) {
       box-shadow: var(--focus-ring);
     }
 
-    .md-code__copy:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .md-code__copy:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }
@@ -416,12 +418,14 @@
       box-shadow: none;
     }
 
-    .md-visual:has(.md-visual__stage:focus-visible),
-    .md-visual:has(.md-visual__source:focus-visible) {
+    :where(html:not([data-input-modality="pointer"]))
+      .md-visual:has(.md-visual__stage:focus-visible),
+    :where(html:not([data-input-modality="pointer"]))
+      .md-visual:has(.md-visual__source:focus-visible) {
       box-shadow: var(--focus-ring);
     }
 
-    .md-visual__toggle:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .md-visual__toggle:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }
@@ -631,7 +635,7 @@
 
   /* The table clips its corner too, but its own ring sits on the frame. */
   @media (forced-colors: none) {
-    .md-table:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .md-table:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }

@@ -678,7 +678,7 @@
   }
 
   @media (forced-colors: none) {
-    .run-details button:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .run-details button:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }

@@ -64,7 +64,9 @@
   }
 
   @media (forced-colors: none) {
-    .switch__input:focus-visible + .switch__track {
+    :where(html:not([data-input-modality="pointer"]))
+      .switch__input:focus-visible
+      + .switch__track {
       outline: none;
       box-shadow: var(--focus-ring);
     }

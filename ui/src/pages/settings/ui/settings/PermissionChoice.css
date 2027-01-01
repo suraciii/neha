@@ -118,12 +118,9 @@
     overflow-wrap: anywhere;
   }
 
-  .permission-choice__option:focus-visible {
-    box-shadow: var(--focus-ring);
-  }
-
   @media (forced-colors: none) {
-    .permission-choice__option:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .permission-choice__option:focus-visible {
+      box-shadow: var(--focus-ring);
       outline: none;
     }
   }

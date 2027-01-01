@@ -218,7 +218,7 @@ describe("Group Threads and Board follow-up styles", () => {
       ".board-lanes--group-reading .board-lanes__card--compact:hover:not(:active)",
     );
     expect(rules.flatMap((rule) => selectorsOf(rule))).toContain(
-      ".board-lanes--group-reading .board-lanes__card--decision:hover:focus-visible",
+      ':where(html:not([data-input-modality="pointer"])) .board-lanes--group-reading .board-lanes__card--decision:hover:focus-visible',
     );
 
     const compact = rules.filter((rule) =>

@@ -154,7 +154,9 @@
   }
 
   @media (forced-colors: none) {
-    .task-dialog__history > .disclosure__trigger:focus-visible {
+    :where(html:not([data-input-modality="pointer"]))
+      .task-dialog__history
+      > .disclosure__trigger:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }
@@ -588,7 +590,8 @@
   }
 
   @media (forced-colors: none) {
-    .task-dialog__type:has(.task-dialog__input:focus-visible) {
+    :where(html:not([data-input-modality="pointer"]))
+      .task-dialog__type:has(.task-dialog__input:focus-visible) {
       box-shadow: var(--focus-ring);
     }
   }

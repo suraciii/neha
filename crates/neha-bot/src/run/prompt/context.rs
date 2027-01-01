@@ -1153,6 +1153,27 @@ pub async fn load_prior_tool_traces(
     store: &dyn neha_record::store::RecordBackend,
     snapshot: &HistorySnapshot,
 ) -> Vec<PriorRunToolTrace> {
+    load_tool_traces(store, snapshot, false).await
+}
+
+/// Loads bounded tool traces of terminal Runs in the same Bot Conversation,
+/// including the snapshot's own Run when it is terminal.
+///
+/// A post-run background compaction uses this so its summary covers the same
+/// terminal Runs the next prompt would otherwise replay, rather than dropping
+/// the traces of Runs whose replies the summary replaces.
+pub async fn load_post_run_tool_traces(
+    store: &dyn neha_record::store::RecordBackend,
+    snapshot: &HistorySnapshot,
+) -> Vec<PriorRunToolTrace> {
+    load_tool_traces(store, snapshot, true).await
+}
+
+async fn load_tool_traces(
+    store: &dyn neha_record::store::RecordBackend,
+    snapshot: &HistorySnapshot,
+    include_current: bool,
+) -> Vec<PriorRunToolTrace> {
     let Some(current_run) = snapshot.run(snapshot.run) else {
         return Vec::new();
     };
@@ -1193,19 +1214,8 @@ pub async fn load_prior_tool_traces(
         .runs
         .into_iter()
         .filter(|item| {
-            // Anchor a Run with a reply on that reply Message: once a summary
-            // covers it, the Run belongs to the summarized span. A replyless
-            // Run falls back to when it finished.
-            let trace_anchor = item
-                .run
-                .reply
-                .and_then(|reply| snapshot.message(reply))
-                .map_or_else(
-                    || item.run.usage_seq.max(item.run.seq),
-                    |message| message.seq,
-                );
             item.run.subagent.is_none()
-                && item.run.id != current_run.id
+                && (include_current || item.run.id != current_run.id)
                 && item.run.thread_id == thread
                 && item.run.status.is_terminal()
                 && !item.run.quiet
@@ -1216,7 +1226,7 @@ pub async fn load_prior_tool_traces(
                         | RunOrigin::ProcessEvent
                         | RunOrigin::SubagentDelivery
                 )
-                && trace_anchor > compaction_cutoff
+                && trace_anchor_for_run(&item.run, snapshot) > compaction_cutoff
         })
         .collect();
     let mut traces = Vec::new();
@@ -1241,6 +1251,20 @@ pub async fn load_prior_tool_traces(
     }
     traces.sort_by_key(|trace| trace.run.seq);
     trim_prior_tool_traces(traces)
+}
+
+/// Returns the visible Chat cursor that anchors one terminal Run's tool
+/// trace for compaction: its reply Message when it has one, otherwise when
+/// it finished. A summary covers the Run exactly when this cursor is at or
+/// below the summary boundary.
+pub fn prior_trace_anchor_seq(trace: &PriorRunToolTrace, snapshot: &HistorySnapshot) -> Seq {
+    trace_anchor_for_run(&trace.run, snapshot)
+}
+
+fn trace_anchor_for_run(run: &RunView, snapshot: &HistorySnapshot) -> Seq {
+    run.reply
+        .and_then(|reply| snapshot.message(reply))
+        .map_or_else(|| run.usage_seq.max(run.seq), |message| message.seq)
 }
 
 /// Keeps the most recent bounded Actions across the selected prior Runs,
@@ -1353,6 +1377,31 @@ fn clip_prior_action_output(text: String) -> String {
     clipped
 }
 
+fn prior_trace_target_seq_in_index(
+    trace: &PriorRunToolTrace,
+    snapshot: &HistorySnapshot,
+    history_cursors: &[HistoryCursor],
+    cursor_index: &HashMap<Seq, usize>,
+) -> Option<Seq> {
+    if let Some(reply) = trace.run.reply
+        && let Some(message) = snapshot.message(reply)
+        && cursor_index.contains_key(&message.seq)
+    {
+        return Some(message.seq);
+    }
+    if let Some(cursor) = history_cursors
+        .iter()
+        .find(|cursor| cursor.seq > trace.run.usage_seq)
+    {
+        return Some(cursor.seq);
+    }
+    snapshot
+        .run(snapshot.run)
+        .and_then(|current| snapshot.message(current.message))
+        .map(|message| message.seq)
+        .filter(|seq| cursor_index.contains_key(seq))
+}
+
 /// Inserts prior Runs' tool traces into the visible Chat history before the
 /// final reply Message (or before the next visible Message when the Run had no
 /// reply). A replyless Run with no later visible Message still goes before the
@@ -1377,26 +1426,8 @@ pub fn insert_prior_tool_traces(
     }
     let mut insertions: BTreeMap<usize, Vec<(Seq, Seq, Vec<LoopMessage>)>> = BTreeMap::new();
     for trace in traces {
-        let mut target_seq = None;
-        if let Some(reply) = trace.run.reply
-            && let Some(message) = snapshot.message(reply)
-            && cursor_index.contains_key(&message.seq)
-        {
-            target_seq = Some(message.seq);
-        }
-        if target_seq.is_none() {
-            target_seq = history_cursors
-                .iter()
-                .find(|cursor| cursor.seq > trace.run.usage_seq)
-                .map(|cursor| cursor.seq);
-        }
-        if target_seq.is_none() {
-            target_seq = snapshot
-                .run(snapshot.run)
-                .and_then(|current| snapshot.message(current.message))
-                .map(|message| message.seq)
-                .filter(|seq| cursor_index.contains_key(seq));
-        }
+        let target_seq =
+            prior_trace_target_seq_in_index(trace, snapshot, history_cursors, &cursor_index);
         let target = match target_seq {
             Some(seq) => match cursor_index.get(&seq) {
                 Some(index) => summary_offset + index,

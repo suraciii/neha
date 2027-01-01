@@ -54,7 +54,7 @@
      shadow reset would also replace the shared keyboard ring; the card keeps
      the ring its own focus stop draws. */
   @media (forced-colors: none) {
-    .computer-files .file-card:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .computer-files .file-card:focus-visible {
       box-shadow: var(--focus-ring);
     }
   }

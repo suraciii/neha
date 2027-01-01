@@ -298,15 +298,15 @@
   .digest-card__task:focus-visible,
   .digest-card__more:focus-visible {
     border-radius: var(--r-sm);
-    box-shadow: var(--focus-ring);
   }
 
   @media (forced-colors: none) {
-    .digest-card__fold:focus-visible,
-    .digest-card__waiting:focus-visible,
-    .digest-card__status:focus-visible,
-    .digest-card__task:focus-visible,
-    .digest-card__more:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .digest-card__fold:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .digest-card__waiting:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .digest-card__status:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .digest-card__task:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .digest-card__more:focus-visible {
+      box-shadow: var(--focus-ring);
       outline: none;
     }
   }

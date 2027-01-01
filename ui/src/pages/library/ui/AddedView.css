@@ -181,12 +181,11 @@
     color: transparent;
   }
 
-  .added__row > .plugin-row__action:focus-visible {
-    box-shadow: var(--focus-ring);
-  }
-
   @media (forced-colors: none) {
-    .added__row > .plugin-row__action:focus-visible {
+    :where(html:not([data-input-modality="pointer"]))
+      .added__row
+      > .plugin-row__action:focus-visible {
+      box-shadow: var(--focus-ring);
       outline: none;
     }
   }
