@@ -2702,9 +2702,7 @@ describe("Group Board reading surface", () => {
     );
     if (!all) throw new Error("no All filter option");
     flush(() => fireEvent.click(all));
-    await waitFor(() =>
-      expect(screen.container.querySelector('[data-thread-id="p1"]')).toBeNull(),
-    );
+    await waitFor(() => expect(screen.container.querySelector('[data-thread-id="p1"]')).toBeNull());
     expect(screen.container.querySelector('[data-thread-id="p2"]')).toBeNull();
   });
 });

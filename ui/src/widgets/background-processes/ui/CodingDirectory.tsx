@@ -637,9 +637,7 @@ export default function CodingDirectory(props: CodingDirectoryProps): JSX.Elemen
                 aria-busy={props.loadingEarlier === true ? "true" : "false"}
                 onClick={() => props.onLoadEarlier?.()}
               >
-                {props.loadingEarlier === true
-                  ? t("common.working")
-                  : t("chat.coding.loadEarlier")}
+                {props.loadingEarlier === true ? t("common.working") : t("chat.coding.loadEarlier")}
               </button>
             </div>
           </Show>

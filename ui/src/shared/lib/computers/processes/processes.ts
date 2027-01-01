@@ -912,9 +912,7 @@ export function createProcessList(
               ? (snapshot as { computer_background_limit?: unknown }).computer_background_limit
               : undefined;
           setComputerBackgroundLimit(typeof limit === "number" ? limit : null);
-          setHasEarlier(
-            (snapshot as { has_more_ended?: unknown } | null)?.has_more_ended === true,
-          );
+          setHasEarlier((snapshot as { has_more_ended?: unknown } | null)?.has_more_ended === true);
           setLoadingEarlier(false);
           readingEarlier = false;
           setLoaded(true);
@@ -941,7 +939,7 @@ export function createProcessList(
           // A failed read is not an empty Space. Keep the last same-scope list
           // on screen; a first failure leaves it empty and unloaded, but a
           // transient one never erases a running process or its Stop control.
-      setFailure("offline");
+          setFailure("offline");
         });
     },
   );
@@ -968,9 +966,7 @@ export function createProcessList(
         if (answer !== generation) return;
         const older = sessionsOf(snapshot).filter((item) => item.status !== "running");
         setSessions(reconcile([...untrack(items), ...older], processRowKey));
-        setHasEarlier(
-          (snapshot as { has_more_ended?: unknown } | null)?.has_more_ended === true,
-        );
+        setHasEarlier((snapshot as { has_more_ended?: unknown } | null)?.has_more_ended === true);
         readingEarlier = false;
         setLoadingEarlier(false);
       })

@@ -1413,9 +1413,11 @@ export default function GroupThreads(props: GroupThreadsProps) {
                 else props.onLoadMore?.();
               }}
             >
-              {(filter() === "archived"
-                ? props.archivedLoadingMore === true
-                : props.loadingMore === true)
+              {(
+                filter() === "archived"
+                  ? props.archivedLoadingMore === true
+                  : props.loadingMore === true
+              )
                 ? t("common.working")
                 : t("group.directory.loadMore")}
             </Button>
