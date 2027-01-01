@@ -18,9 +18,9 @@ const IDLE_POLL_LIMIT = 120;
 const PENDING_UPDATE_FILE = "desktop-update-pending.json";
 const PENDING_UPDATE_TTL_MS = 5 * 60 * 1000;
 const PERMISSION_REQUIRED_MESSAGE =
-  "Installation directory requires administrator permission; click Restart and Update on this computer.";
+  "Installation directory requires administrator permission; click Restart to Update on this computer.";
 const IDLE_TIMEOUT_MESSAGE =
-  "This computer stayed busy for 10 minutes; the update is ready. Restart and Update when it is idle.";
+  "This computer stayed busy for 10 minutes; the update is ready. Restart to Update when it is idle.";
 const RELEASES_URL = "https://github.com/suraciii/neha/releases";
 const NIGHTLY_COMMITS_URL = "https://github.com/suraciii/neha/commits/main";
 // Unsigned Nightly builds carry no app-update.yml feed URL, so their fallback
@@ -558,6 +558,12 @@ function createUpdater(options) {
   /** Progress hooks for the Space-triggered check currently running, if any.
    * @type {UpdaterHooks | null} */
   let activeSpaceHooks = null;
+  /** Whether a Space-triggered update owns the update transaction across its
+   * check, idle wait, acknowledgement, and install. */
+  let spaceUpdateInFlight = false;
+  /** The last rounded download percentage forwarded to the Space.
+   * @type {number | null} */
+  let lastSpaceDownloadPct = null;
   /** Space proxy feed retained while a Beta update waits in AVAILABLE for the
    * User to click Download, so Download still fetches from the Space and runs
    * verifySpaceDownload() before READY. */
@@ -1109,6 +1115,7 @@ function createUpdater(options) {
         releaseUrl: releaseUrlForTrack(version),
       });
       readyArtifact = null;
+      lastSpaceDownloadPct = 0;
       emitProgress(activeSpaceHooks, {
         stage: "downloading",
         progress_pct: 0,
@@ -1182,14 +1189,23 @@ function createUpdater(options) {
   }
 
   /**
-   * @param {{ manual?: boolean }} [options]
+   * @param {{ manual?: boolean, internal?: boolean }} [options]
    * @returns {Promise<Record<string, any>>}
    */
-  function check({ manual = false } = {}) {
+  function check({ manual = false, internal = false } = {}) {
     if (!state.supported) {
       const message = unsupportedMessage(state.reason, state.currentVersion);
       update({ manual: true, error: null });
       return Promise.resolve({ ok: false, supported: false, reason: state.reason, message });
+    }
+    if (spaceUpdateInFlight && !internal) {
+      // A Space-triggered update owns the state across its check, idle wait,
+      // and restart; an external check must not change state or reuse its feed.
+      return Promise.resolve({
+        ok: false,
+        status: state.status,
+        message: "Another update operation is in progress.",
+      });
     }
     if (state.status === STATUS.DOWNLOADING) {
       // A manual Beta download owns the slot; it is not a check, and starting
@@ -1210,7 +1226,7 @@ function createUpdater(options) {
         // check the User just asked for instead of reusing the dead task.
         if (manual && !state.manual) update({ manual: true });
         const previous = activeTask;
-        return previous.promise.catch(() => {}).then(() => check({ manual }));
+        return previous.promise.catch(() => {}).then(() => check({ manual, internal }));
       }
       activeTask.manual ||= manual;
       if (manual && activeTask.keepReady) {
@@ -1491,7 +1507,13 @@ function createUpdater(options) {
     }
     try {
       const installerPath = autoUpdater?.installerPath;
-      return typeof installerPath === "string" && installerPath !== "" ? installerPath : null;
+      if (typeof installerPath === "string" && installerPath !== "") return installerPath;
+    } catch {}
+    try {
+      // macOS MacUpdater inherits AppUpdater directly and has no installerPath
+      // getter; the official background download is recorded on its helper.
+      const helperFile = autoUpdater?.downloadedUpdateHelper?.file;
+      return typeof helperFile === "string" && helperFile !== "" ? helperFile : null;
     } catch {
       return null;
     }
@@ -1513,7 +1535,8 @@ function createUpdater(options) {
    */
   async function runInstall(task) {
     // task.source names who asked for this install ("remote" here; the tray
-    // and footer omit it) so failure handling can tell them apart.
+    // and footer omit it); it stays unread until PR 2's failure circuit
+    // breaker distinguishes remote installs from local ones.
     supersedeActiveCheck();
     const quitState = getQuitState();
     const resumeChecks = firstTimer !== null ? "first" : intervalTimer !== null ? "interval" : null;
@@ -1901,6 +1924,7 @@ function createUpdater(options) {
       return fail({ ok: false, supported: false, reason: state.reason, message });
     }
     if (
+      spaceUpdateInFlight ||
       state.status === STATUS.DOWNLOADING ||
       state.status === STATUS.INSTALLING ||
       activeTask !== null ||
@@ -1915,54 +1939,54 @@ function createUpdater(options) {
     if (bound && typeof autoUpdater?.setFeedURL !== "function") {
       return fail({ ok: false, message: "The update service is unavailable." });
     }
+    spaceUpdateInFlight = true;
     spaceFeed = bound && url ? { url, ticket, sha256: expectedDigest } : null;
     activeSpaceHooks = hooks;
+    lastSpaceDownloadPct = null;
     try {
       const sameReady =
         autoInstall &&
         state.status === STATUS.READY &&
         versionsMatchForTrack(state.availableVersion, parsed.target_version);
       let verifiedReady = false;
-      if (sameReady) {
+      if (sameReady && expectedDigest !== null) {
         emitProgress(hooks, { stage: "verifying", progress_pct: null, message: null });
-        if (expectedDigest !== null) {
-          const stagedFile = stagedInstallerPath();
-          let digest = null;
-          if (stagedFile !== null && installerFileExists(stagedFile)) {
-            try {
-              digest = (await hashFile(stagedFile)).toLowerCase();
-            } catch {
-              digest = null;
-            }
+        const stagedFile = stagedInstallerPath();
+        let digest = null;
+        if (stagedFile !== null && installerFileExists(stagedFile)) {
+          try {
+            digest = (await hashFile(stagedFile)).toLowerCase();
+          } catch {
+            digest = null;
           }
-          if (digest !== null && digest === expectedDigest && stagedFile !== null) {
-            readyArtifact = { file: stagedFile, sha256: expectedDigest };
-            verifiedReady = true;
-          } else {
-            // The staged copy no longer matches the manifest. Clear it so the
-            // staged-version guard does not block a fresh Space-feed download.
-            readyArtifact = null;
-            pendingSpaceFeed = null;
-            update({
-              status: STATUS.IDLE,
-              availableVersion: null,
-              progress: 0,
-              error: null,
-              reason: null,
-              releaseUrl: defaultReleaseUrl(),
-            });
-            if (stagedFile !== null) {
-              try {
-                fs.unlinkSync(stagedFile);
-              } catch {}
-            }
+        }
+        if (digest !== null && digest === expectedDigest && stagedFile !== null) {
+          readyArtifact = { file: stagedFile, sha256: expectedDigest };
+          verifiedReady = true;
+        } else {
+          // The staged copy no longer matches the manifest. Clear it so the
+          // staged-version guard does not block a fresh Space-feed download.
+          readyArtifact = null;
+          pendingSpaceFeed = null;
+          update({
+            status: STATUS.IDLE,
+            availableVersion: null,
+            progress: 0,
+            error: null,
+            reason: null,
+            releaseUrl: defaultReleaseUrl(),
+          });
+          if (stagedFile !== null) {
+            try {
+              fs.unlinkSync(stagedFile);
+            } catch {}
           }
         }
       }
       if (!verifiedReady) {
         let result;
         try {
-          result = await check({ manual: true });
+          result = await check({ manual: true, internal: true });
         } catch (error) {
           const message = errorMessage(error);
           return fail({ ok: false, error: message, message });
@@ -1981,7 +2005,37 @@ function createUpdater(options) {
           emitProgress(hooks, { stage: "failed", progress_pct: null, message });
           return result;
         }
+        const targetVersion =
+          typeof parsed.target_version === "string" ? parsed.target_version : null;
+        const readyVersion = state.availableVersion;
+        if (
+          readyVersion === null ||
+          (!versionsMatchForTrack(readyVersion, targetVersion) &&
+            !versionIsNewerForTrack(readyVersion, targetVersion))
+        ) {
+          return fail({
+            ok: false,
+            status: state.status,
+            message: `The ready update is ${readyVersion ?? "unknown"}, not the requested ${targetVersion ?? "version"}.`,
+          });
+        }
+        if (expectedDigest !== null && readyArtifact?.sha256 !== expectedDigest) {
+          return fail({
+            ok: false,
+            status: state.status,
+            message: "The ready Desktop update is not the verified package the Space requested.",
+          });
+        }
       }
+      // The Space feed and its download hook belong to the check transaction
+      // only; release both before any directory probe or idle wait so a long
+      // wait never holds a ticket or forwards unrelated progress.
+      spaceFeed = null;
+      activeSpaceHooks = null;
+      lastSpaceDownloadPct = null;
+      restoreOfficialFeed(autoUpdater, officialFeed);
+      applyChannelConfig(state.receiveBeta);
+
       const writable = checkInstallDirWritable();
       if (!writable.writable) {
         log("the Desktop update install directory is not writable:", writable.reason ?? "");
@@ -2015,6 +2069,54 @@ function createUpdater(options) {
           });
         }
       }
+      // The idle wait may have outlived the staged package or its verification
+      // state; re-check before announcing a restart the installer cannot do.
+      if (state.status !== STATUS.READY || installerMissing()) {
+        const missing = installerMissing();
+        const message = missing
+          ? "The downloaded installer is missing. Check for updates again."
+          : "No update is ready to install.";
+        if (missing) {
+          update({
+            status: STATUS.ERROR,
+            availableVersion: null,
+            progress: 0,
+            error: message,
+            reason: "installer-missing",
+            releaseUrl: defaultReleaseUrl(),
+          });
+        }
+        return fail({
+          ok: false,
+          status: state.status,
+          error: message,
+          message,
+          reason: missing ? "installer-missing" : "not-ready",
+        });
+      }
+      if (readyArtifact) {
+        try {
+          await verifyReadyArtifact();
+        } catch (error) {
+          readyArtifact = null;
+          const message = errorMessage(error);
+          update({
+            status: STATUS.ERROR,
+            availableVersion: null,
+            progress: 0,
+            error: message,
+            reason: "verification-failed",
+            releaseUrl: defaultReleaseUrl(),
+          });
+          return fail({
+            ok: false,
+            status: STATUS.ERROR,
+            error: message,
+            message,
+            reason: "verification-failed",
+          });
+        }
+      }
       let visible = true;
       try {
         visible = Boolean(isMainWindowVisible());
@@ -2028,10 +2130,12 @@ function createUpdater(options) {
         source: "remote",
         ts: Date.now(),
       };
+      /** @type {string | null} */
+      let pendingFile = null;
       try {
         const directory = userDataDir();
         fs.mkdirSync(directory, { recursive: true });
-        const pendingFile = path.join(directory, PENDING_UPDATE_FILE);
+        pendingFile = path.join(directory, PENDING_UPDATE_FILE);
         fs.writeFileSync(pendingFile, JSON.stringify(pending, null, 2), { mode: 0o600 });
         try {
           fs.chmodSync(pendingFile, 0o600);
@@ -2056,12 +2160,19 @@ function createUpdater(options) {
       await ackPromise;
       const installed = await install({ confirmed: true, source: "remote" });
       if (!installed?.ok) {
+        if (pendingFile !== null) {
+          try {
+            fs.unlinkSync(pendingFile);
+          } catch {}
+        }
         return fail(installed ?? { ok: false, message: "The update could not be installed." });
       }
       return installed;
     } finally {
+      spaceUpdateInFlight = false;
       activeSpaceHooks = null;
       spaceFeed = null;
+      lastSpaceDownloadPct = null;
       restoreOfficialFeed(autoUpdater, officialFeed);
       applyChannelConfig(state.receiveBeta);
     }
@@ -2078,6 +2189,13 @@ function createUpdater(options) {
   function setReceiveBeta(enabled) {
     const next = enabled === true;
     if (state.receiveBeta === next) return { ok: true, receiveBeta: next };
+    if (spaceUpdateInFlight) {
+      return {
+        ok: false,
+        message: "The Beta setting cannot change while an update is in progress.",
+        receiveBeta: state.receiveBeta,
+      };
+    }
     if (
       state.status === STATUS.DOWNLOADING ||
       state.status === STATUS.INSTALLING ||
@@ -2153,9 +2271,12 @@ function createUpdater(options) {
     if (state.status !== STATUS.DOWNLOADING || !Number.isFinite(progress?.percent)) return;
     const percent = Math.max(0, Math.min(100, progress.percent));
     update({ progress: percent });
+    const rounded = Math.round(percent);
+    if (rounded === lastSpaceDownloadPct) return;
+    lastSpaceDownloadPct = rounded;
     emitProgress(activeSpaceHooks, {
       stage: "downloading",
-      progress_pct: Math.round(percent),
+      progress_pct: rounded,
       message: null,
     });
   });

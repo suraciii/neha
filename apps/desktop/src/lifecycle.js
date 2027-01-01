@@ -63,9 +63,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
           controller.status === "Controlled remotely",
       ),
       activeActions: controllers.some((controller) => controller.activeActions > 0),
-      voiceCallActive:
-        ctx.activeVoiceCallState?.()?.active === true ||
-        ctx.companion?.activeVoiceCallState?.()?.active === true,
+      voiceCallActive: ctx.activeVoiceCallState?.()?.active === true,
     };
   }
 
@@ -402,7 +400,10 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
               return restored;
             },
             shouldBackupDatabase: () => ctx.localSpaceRecovery?.spaceRefused !== true,
-            isMainWindowVisible: () => ctx.mainWindow?.isVisible?.() !== false,
+            isMainWindowVisible: () => {
+              if (ctx.mainWindow?.isDestroyed?.() === true) return false;
+              return ctx.mainWindow?.isVisible?.() !== false;
+            },
             localState: ctx.updaterLocalState,
             log: ctx.log,
             logger: ctx.desktopLog.scope("updater"),

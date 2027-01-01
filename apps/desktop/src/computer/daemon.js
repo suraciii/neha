@@ -52,12 +52,14 @@ function createComputerDaemon({ ctx, electron, lib, controllers, noteCredentialR
   /**
    * Waits for the daemon's `desktop_update_ack` for one request, or resolves
    * after the bounded timeout. The returned promise never rejects.
+   * @param {ComputerController} controller
    * @param {object} child
    * @param {string} requestId
    * @param {number} [timeoutMs]
    * @returns {Promise<boolean>}
    */
-  function waitForDesktopUpdateAck(child, requestId, timeoutMs = 1500) {
+  function waitForDesktopUpdateAck(controller, child, requestId, timeoutMs = 1500) {
+    if (!controller || controller.daemon !== child) return Promise.resolve(false);
     if (!child || typeof child !== "object") return Promise.resolve(false);
     if (typeof requestId !== "string" || requestId === "") return Promise.resolve(false);
     const delay = Number.isFinite(timeoutMs) && timeoutMs >= 0 ? timeoutMs : 1500;
@@ -93,6 +95,7 @@ function createComputerDaemon({ ctx, electron, lib, controllers, noteCredentialR
       };
       resolvers.add(finish);
       timer = setTimeout(() => finish(false), delay);
+      timer.unref?.();
     });
   }
 
@@ -104,6 +107,17 @@ function createComputerDaemon({ ctx, electron, lib, controllers, noteCredentialR
     for (const finish of [...resolvers]) finish(true);
   }
 
+  /** Resolves every pending acknowledgement waiter for a released child.
+   * @param {object} child
+   */
+  function cancelDesktopUpdateAcks(child) {
+    const waiters = ackWaiters.get(child);
+    if (!waiters) return;
+    for (const resolvers of [...waiters.values()]) {
+      for (const finish of [...resolvers]) finish(false);
+    }
+  }
+
   /**
    * Hands a Space-triggered update to the shell's updater and reports how it
    * ended. The request is logged by id only: its ticket is a download credential.
@@ -113,8 +127,18 @@ function createComputerDaemon({ ctx, electron, lib, controllers, noteCredentialR
    */
   function forwardDesktopUpdate(controller, child, request) {
     const updater = ctx.desktopUpdater;
+    const reportFailed = (/** @type {string} */ message) => {
+      if (request.auto_install !== true || controller.daemon !== child) return;
+      sendDesktopUpdateProgress(
+        child,
+        request.request_id,
+        { stage: "failed", progress_pct: null, message },
+        ctx.log,
+      );
+    };
     if (typeof updater?.applySpaceUpdate !== "function") {
       ctx.log("the Space asked for a Desktop update but the updater is unavailable");
+      reportFailed("The Desktop updater is unavailable.");
       return;
     }
     const surfaceFailure = (/** @type {string} */ detail) => {
@@ -133,6 +157,12 @@ function createComputerDaemon({ ctx, electron, lib, controllers, noteCredentialR
         dialog.showErrorBox(copy.updateFailedTitle, detail || copy.updateFailedMessage);
       }
     };
+    let hiddenAutoInstall = false;
+    try {
+      hiddenAutoInstall = request.auto_install === true && ctx.mainWindow?.isVisible?.() === false;
+    } catch {
+      hiddenAutoInstall = false;
+    }
     const hooks = {
       /** @param {{ stage: string, progress_pct: number | null, message: string | null }} update */
       progress: (update) => {
@@ -141,7 +171,7 @@ function createComputerDaemon({ ctx, electron, lib, controllers, noteCredentialR
       },
       /** @param {string} requestId @param {number} [timeoutMs] */
       waitForDesktopUpdateAck: (requestId, timeoutMs) =>
-        waitForDesktopUpdateAck(child, requestId, timeoutMs),
+        waitForDesktopUpdateAck(controller, child, requestId, timeoutMs),
     };
     ctx.log(`the Space asked the Desktop shell to install update ${request.request_id}`);
     Promise.resolve()
@@ -155,10 +185,14 @@ function createComputerDaemon({ ctx, electron, lib, controllers, noteCredentialR
           if (
             result?.status === "checking" ||
             result?.status === "downloading" ||
-            result?.status === "installing"
+            result?.status === "installing" ||
+            result?.status === "ready"
           ) {
             return;
           }
+          // A hidden auto-install reports through the Space pipe instead of
+          // stealing focus with a modal dialog on an unattended computer.
+          if (hiddenAutoInstall) return;
           const copy = desktopMessages(ctx.effectiveLocale?.(), ctx.appIdentity?.productName);
           const detail =
             result?.supported === false
@@ -168,7 +202,10 @@ function createComputerDaemon({ ctx, electron, lib, controllers, noteCredentialR
         }
       })
       .catch((/** @type {unknown} */ error) => {
-        ctx.log("the Space-triggered update failed:", errorMessage(error));
+        const message = errorMessage(error);
+        ctx.log("the Space-triggered update failed:", message);
+        reportFailed(message);
+        if (hiddenAutoInstall) return;
         const copy = desktopMessages(ctx.effectiveLocale?.(), ctx.appIdentity?.productName);
         surfaceFailure(copy.updateFailedMessage);
       });
@@ -370,6 +407,7 @@ function createComputerDaemon({ ctx, electron, lib, controllers, noteCredentialR
       ctx.desktopLog.scope("computer").error(safeLine);
     });
     const released = () => {
+      cancelDesktopUpdateAcks(child);
       if (controller.daemon !== child) return false;
       if (connectTimer !== null) {
         clearTimeout(connectTimer);

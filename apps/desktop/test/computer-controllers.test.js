@@ -1121,8 +1121,6 @@ test("updaterLocalState reports remote actions and a live voice call across cont
   assert.equal(main.ctx.updaterLocalState().voiceCallActive, true);
   main.ctx.activeVoiceCallState = realVoiceState;
   assert.equal(main.ctx.updaterLocalState().voiceCallActive, false);
-  main.ctx.companion = { activeVoiceCallState: () => ({ active: true }) };
-  assert.equal(main.ctx.updaterLocalState().voiceCallActive, true);
 });
 
 test("a remote Action names its Space in the read-only menu", async (t) => {
@@ -2710,4 +2708,204 @@ test("rekeyController and settleEntry move a Space's controller and resident ent
   assert.equal(main.ctx.spaces.get(nextKey), entry);
   assert.equal(entry.key, nextKey);
   assert.equal(entry.url, nextUrl);
+});
+
+test("a ready Space update and a hidden auto-install failure never pop a focus-stealing dialog", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  run(main, ACME);
+  await waitSpawned(spawned, 1, "the daemon started");
+  const child = spawned.children[0];
+  await publish(child, "connected");
+
+  const dialogs = [];
+  let shown = 0;
+  main.ctx.showMessageDialog = (options) => {
+    dialogs.push(options);
+    return Promise.resolve({ response: 0 });
+  };
+  main.ctx.showMainWindow = () => {
+    shown += 1;
+  };
+  main.ctx.mainWindow = { isDestroyed: () => false, isVisible: () => true };
+  const handoff = {
+    event: "desktop_update",
+    space_key: ACME,
+    computer_id: computerId("p-acme"),
+    space_url: ACME,
+    request_id: "u-ready",
+    target_version: "2027.1.1",
+    target_build_id: null,
+    manifest_path: "/api/computer/update/manifest",
+    expected_sha256: "ab".repeat(32),
+    desktop_feed_ticket: "ticket-ready",
+    auto_install: true,
+  };
+  main.ctx.desktopUpdater = {
+    getState: () => ({ status: "idle", currentVersion: "0.0.0", progress: 0 }),
+    subscribe: () => () => {},
+    applySpaceUpdate: async () => ({
+      ok: false,
+      status: "ready",
+      reason: "permission",
+      message:
+        "Installation directory requires administrator permission; click Restart to Update on this computer.",
+    }),
+  };
+  child.stdout.write(`${JSON.stringify(handoff)}\n`);
+  await until(
+    () => main.logLines.some((line) => line.includes("the Space-triggered update did not finish:")),
+    "the legitimate ready stop is logged",
+  );
+  await flush();
+  assert.equal(dialogs.length, 0, "a legitimate ready stop never shows an error dialog");
+  assert.equal(shown, 0, "a legitimate ready stop never raises the main window");
+
+  // A hidden auto-install reports its failure to the Space instead of stealing
+  // focus with a modal dialog on an unattended computer.
+  main.ctx.mainWindow = { isDestroyed: () => false, isVisible: () => false };
+  main.ctx.desktopUpdater = {
+    getState: () => ({ status: "idle", currentVersion: "0.0.0", progress: 0 }),
+    subscribe: () => () => {},
+    applySpaceUpdate: async () => ({ ok: false, reason: "download-failed", error: "network down" }),
+  };
+  const before = main.logLines.filter((line) => line.includes("did not finish:")).length;
+  child.stdout.write(`${JSON.stringify({ ...handoff, request_id: "u-hidden" })}\n`);
+  await until(
+    () => main.logLines.filter((line) => line.includes("did not finish:")).length > before,
+    "the hidden auto-install failure is logged",
+  );
+  await flush();
+  assert.equal(dialogs.length, 0);
+  assert.equal(shown, 0);
+});
+
+test("a missing or throwing updater reports failed progress to an auto-install daemon", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  run(main, ACME);
+  await waitSpawned(spawned, 1, "the daemon started");
+  const child = spawned.children[0];
+  const stdin = [];
+  child.stdin.on("data", (chunk) => stdin.push(String(chunk)));
+  await publish(child, "connected");
+
+  const handoff = {
+    event: "desktop_update",
+    space_key: ACME,
+    computer_id: computerId("p-acme"),
+    space_url: ACME,
+    request_id: "u-missing",
+    target_version: "2027.1.1",
+    target_build_id: null,
+    manifest_path: "/api/computer/update/manifest",
+    expected_sha256: "ab".repeat(32),
+    desktop_feed_ticket: "ticket-missing",
+    auto_install: true,
+  };
+  main.ctx.desktopUpdater = {
+    getState: () => ({ status: "idle", currentVersion: "0.0.0", progress: 0 }),
+    subscribe: () => () => {},
+  };
+  child.stdout.write(`${JSON.stringify(handoff)}\n`);
+  await until(
+    () => stdin.join("").includes('"request_id":"u-missing"'),
+    "the missing updater reports failure progress",
+  );
+  assert.deepEqual(
+    stdin
+      .join("")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line)),
+    [
+      {
+        event: "desktop_update_progress",
+        request_id: "u-missing",
+        stage: "failed",
+        progress_pct: null,
+        message: "The Desktop updater is unavailable.",
+      },
+    ],
+  );
+
+  main.ctx.desktopUpdater = {
+    getState: () => ({ status: "idle", currentVersion: "0.0.0", progress: 0 }),
+    subscribe: () => () => {},
+    applySpaceUpdate: async () => {
+      throw new Error("boom");
+    },
+  };
+  child.stdout.write(`${JSON.stringify({ ...handoff, request_id: "u-throw" })}\n`);
+  await until(
+    () => stdin.join("").includes('"request_id":"u-throw"'),
+    "a throwing updater reports failure progress",
+  );
+  assert.deepEqual(
+    stdin
+      .join("")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .at(-1),
+    {
+      event: "desktop_update_progress",
+      request_id: "u-throw",
+      stage: "failed",
+      progress_pct: null,
+      message: "boom",
+    },
+  );
+});
+
+test("a released daemon cancels pending update acknowledgements and rejects new waits", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  run(main, ACME);
+  await waitSpawned(spawned, 1, "the daemon started");
+  const child = spawned.children[0];
+  await publish(child, "connected");
+  let hooks;
+  main.ctx.desktopUpdater = {
+    getState: () => ({ status: "idle", currentVersion: "0.0.0", progress: 0 }),
+    subscribe: () => () => {},
+    applySpaceUpdate: async (_request, updateHooks) => {
+      hooks = updateHooks;
+      return { ok: true };
+    },
+  };
+  child.stdout.write(
+    `${JSON.stringify({
+      event: "desktop_update",
+      space_key: ACME,
+      computer_id: computerId("p-acme"),
+      space_url: ACME,
+      request_id: "u-ack",
+      target_version: "2027.1.1",
+      target_build_id: null,
+      manifest_path: "/api/computer/update/manifest",
+      expected_sha256: "ab".repeat(32),
+      desktop_feed_ticket: "ticket-ack",
+      auto_install: true,
+    })}\n`,
+  );
+  await until(() => hooks !== undefined, "the updater receives the request");
+  const pending = hooks.waitForDesktopUpdateAck("never-acked", 5000);
+  main.ctx.quitting = true;
+  child.emit("close", 0, null);
+  const started = Date.now();
+  assert.equal(await pending, false);
+  assert.ok(Date.now() - started < 1000, "a released daemon ends the wait immediately");
+  const secondStarted = Date.now();
+  assert.equal(await hooks.waitForDesktopUpdateAck("after-close", 5000), false);
+  assert.ok(Date.now() - secondStarted < 1000, "a replaced daemon short-circuits new waits");
 });

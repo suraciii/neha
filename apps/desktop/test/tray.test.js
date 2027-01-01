@@ -583,12 +583,12 @@ test("tray shows the ready-to-restart tooltip in both locales and suppresses a d
   const native = instances[0];
 
   tray.update({ updaterState: { status: "ready", availableVersion: "2027.1.1", progress: 100 } });
-  assert.equal(native.tooltip, "Neha — v2027.1.1 ready, right-click to restart and update");
+  assert.equal(native.tooltip, "Neha — v2027.1.1 ready, choose Restart to Update");
   tray.update({
     locale: "zh-CN",
     updaterState: { status: "ready", availableVersion: "2027.1.1", progress: 100 },
   });
-  assert.equal(native.tooltip, "Neha — v2027.1.1 已就绪，右键重启更新");
+  assert.equal(native.tooltip, "Neha — v2027.1.1 已就绪，选择「重启并更新」");
 
   const nightlyReady = {
     status: "ready",
@@ -598,9 +598,9 @@ test("tray shows the ready-to-restart tooltip in both locales and suppresses a d
     progress: 100,
   };
   tray.update({ locale: "en-US", updaterState: nightlyReady });
-  assert.equal(native.tooltip, "Neha — Nightly #71 ready, right-click to restart and update");
+  assert.equal(native.tooltip, "Neha — Nightly #71 ready, choose Restart to Update");
   tray.update({ locale: "zh-CN", updaterState: nightlyReady });
-  assert.equal(native.tooltip, "Neha — Nightly #71 已就绪，右键重启更新");
+  assert.equal(native.tooltip, "Neha — Nightly #71 已就绪，选择「重启并更新」");
 
   // The ready notice wins over the status tooltip while the version is live.
   tray.update({
@@ -608,7 +608,7 @@ test("tray shows the ready-to-restart tooltip in both locales and suppresses a d
     updaterState: { status: "ready", availableVersion: "2027.1.1", progress: 100 },
     voiceCall: { active: true, botName: "Neha" },
   });
-  assert.equal(native.tooltip, "Neha — v2027.1.1 ready, right-click to restart and update");
+  assert.equal(native.tooltip, "Neha — v2027.1.1 ready, choose Restart to Update");
 
   // A dismissed ready version keeps the existing voice/status tooltip.
   tray.update({

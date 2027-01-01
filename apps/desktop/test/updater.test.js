@@ -2532,6 +2532,7 @@ test("a same-version ready Space update with a mismatched digest clears the stal
   fake.api.downloadUpdate = async () => {
     fake.calls.push("download");
     fake.api.emit("download-progress", { percent: 42.4 });
+    fake.api.emit("download-progress", { percent: 42.49 });
     fake.api.emit("update-downloaded", { version: "0.2.1", downloadedFile: freshFile });
     return [freshFile];
   };
@@ -2849,4 +2850,269 @@ test("an auto-install Space update reports a failed check and returns the failur
     progress_pct: null,
     message: "network down",
   });
+});
+
+test("a Space-triggered update rejects reentry and blocks external checks during the idle wait", async (t) => {
+  const h = harness(t);
+  const installer = installerFixture(h, "verified desktop installer");
+  let busy = true;
+  /** @type {(() => void) | null} */
+  let releaseSleep = null;
+  const sleepGate = new Promise((resolve) => {
+    releaseSleep = resolve;
+  });
+  let sleepStarted = false;
+  const { updater, fake } = makeSpaceUpdater(h, {
+    installerFile: installer.file,
+    deps: {
+      platform: "win32",
+      execPath: path.join(h.root, "Neha.exe"),
+      localState: () => ({ activeActions: busy, spaceRunning: true, computerRunning: true }),
+      sleep: async () => {
+        sleepStarted = true;
+        await sleepGate;
+        busy = false;
+      },
+    },
+  });
+  const feeds = [];
+  fake.api.setFeedURL = (options) => feeds.push(options);
+  fake.api.requestHeaders = null;
+  await stageSpaceReady(updater, installer.digest);
+  fake.calls.length = 0;
+  feeds.length = 0;
+
+  const firstProgress = [];
+  const first = updater.applySpaceUpdate(autoInstallRequest(installer.digest), {
+    progress: (update) => firstProgress.push(update),
+  });
+  for (let attempt = 0; attempt < 1000 && !sleepStarted; attempt += 1) await flush();
+  assert.equal(sleepStarted, true, "the update reached the idle wait");
+  assert.equal(updater.getState().status, STATUS.READY);
+  assert.equal(
+    feeds.at(-1)?.provider,
+    "github",
+    "the official feed is restored before the idle wait holds a Space ticket",
+  );
+
+  // A second Space request cannot enter while the first waits for idle.
+  const secondProgress = [];
+  const second = await updater.applySpaceUpdate(autoInstallRequest(installer.digest), {
+    progress: (update) => secondProgress.push(update),
+  });
+  assert.equal(second.ok, false);
+  assert.match(second.message, /in progress/i);
+  assert.equal(
+    secondProgress.some((entry) => entry.stage === "restarting"),
+    false,
+  );
+
+  // A background or manual check cannot touch state or reuse the Space feed.
+  const external = await updater.check({ manual: true });
+  assert.equal(external.ok, false);
+  assert.match(external.message, /in progress/i);
+  assert.equal(updater.getState().status, STATUS.READY);
+  assert.equal(updater.getState().availableVersion, "0.2.1");
+  assert.deepEqual(fake.calls, [], "no external check or download started during the wait");
+
+  // The Beta switch is locked for the whole Space transaction.
+  const toggle = updater.setReceiveBeta(true);
+  assert.equal(toggle.ok, false);
+  assert.equal(toggle.receiveBeta, false);
+  assert.equal(updater.getState().receiveBeta, false);
+
+  releaseSleep();
+  const result = await first;
+  assert.equal(result.ok, true);
+  assert.equal(firstProgress.filter((entry) => entry.stage === "waiting_for_idle").length, 1);
+  assert.equal(firstProgress.at(-1).stage, "restarting");
+  const quits = fake.calls.filter((call) => Array.isArray(call) && call[0] === "quitAndInstall");
+  assert.deepEqual(quits, [["quitAndInstall", true, true]]);
+});
+
+test("an auto-install Space update fails before restarting when the staged installer disappears during the wait", async (t) => {
+  const h = harness(t);
+  const installer = installerFixture(h, "verified desktop installer");
+  let busy = true;
+  const { updater, fake } = makeSpaceUpdater(h, {
+    installerFile: installer.file,
+    deps: {
+      platform: "win32",
+      execPath: path.join(h.root, "Neha.exe"),
+      localState: () => ({ activeActions: busy }),
+      sleep: async () => {
+        busy = false;
+        fs.unlinkSync(installer.file);
+      },
+    },
+  });
+  await stageSpaceReady(updater, installer.digest);
+  fake.api.installerPath = installer.file;
+  fake.calls.length = 0;
+  const progress = [];
+  const result = await updater.applySpaceUpdate(autoInstallRequest(installer.digest), {
+    progress: (update) => progress.push(update),
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, "installer-missing");
+  assert.equal(
+    progress.some((entry) => entry.stage === "restarting"),
+    false,
+  );
+  assert.deepEqual(progress.at(-1), {
+    stage: "failed",
+    progress_pct: null,
+    message: "The downloaded installer is missing. Check for updates again.",
+  });
+  assert.equal(updater.getState().status, STATUS.ERROR);
+  assert.equal(fs.existsSync(path.join(h.userData, PENDING_UPDATE_FILE)), false);
+  assert.equal(
+    fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"),
+    false,
+  );
+});
+
+test("an auto-install Space update re-verifies the staged package after the idle wait", async (t) => {
+  const h = harness(t);
+  const installer = installerFixture(h, "verified desktop installer");
+  let busy = true;
+  const { updater, fake } = makeSpaceUpdater(h, {
+    installerFile: installer.file,
+    deps: {
+      platform: "win32",
+      execPath: path.join(h.root, "Neha.exe"),
+      localState: () => ({ activeActions: busy }),
+      sleep: async () => {
+        busy = false;
+        fs.writeFileSync(installer.file, "tampered during the idle wait");
+      },
+    },
+  });
+  await stageSpaceReady(updater, installer.digest);
+  fake.calls.length = 0;
+  const progress = [];
+  const result = await updater.applySpaceUpdate(autoInstallRequest(installer.digest), {
+    progress: (update) => progress.push(update),
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, "verification-failed");
+  assert.equal(
+    progress.some((entry) => entry.stage === "restarting"),
+    false,
+  );
+  assert.equal(progress.at(-1).stage, "failed");
+  assert.match(progress.at(-1).message, /no longer matches/i);
+  assert.equal(updater.getState().status, STATUS.ERROR);
+  assert.equal(updater.getState().availableVersion, null);
+  assert.equal(fs.existsSync(path.join(h.userData, PENDING_UPDATE_FILE)), false);
+  assert.equal(
+    fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"),
+    false,
+  );
+});
+
+test("a failed remote install removes the pending update marker it wrote", async (t) => {
+  const h = harness(t);
+  const installer = installerFixture(h, "verified desktop installer");
+  const { updater, fake } = makeSpaceUpdater(h, {
+    installerFile: installer.file,
+    deps: {
+      platform: "win32",
+      execPath: path.join(h.root, "Neha.exe"),
+      cleanup: async () => {
+        throw new Error("stop failed");
+      },
+    },
+  });
+  await stageSpaceReady(updater, installer.digest);
+  fake.calls.length = 0;
+  const progress = [];
+  const result = await updater.applySpaceUpdate(autoInstallRequest(installer.digest), {
+    progress: (update) => progress.push(update),
+  });
+  assert.equal(result.ok, false);
+  assert.equal(progress.at(-1).stage, "failed");
+  assert.equal(fs.existsSync(path.join(h.userData, PENDING_UPDATE_FILE)), false);
+  assert.equal(
+    fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"),
+    false,
+  );
+});
+
+test("a Space request for a newer target never installs an older ready version", async (t) => {
+  const h = harness(t);
+  const installer = installerFixture(h, "older ready installer");
+  const { updater, fake } = makeSpaceUpdater(h, {
+    installerFile: installer.file,
+    deps: {
+      platform: "win32",
+      execPath: path.join(h.root, "Neha.exe"),
+    },
+  });
+  await stageSpaceReady(updater, installer.digest, "0.2.1");
+  fake.calls.length = 0;
+  fake.api.checkForUpdates = async () => {
+    fake.calls.push("check");
+    fake.api.emit("checking-for-update");
+    return { isUpdateAvailable: false };
+  };
+  const progress = [];
+  const result = await updater.applySpaceUpdate(autoInstallRequest(installer.digest, "0.2.2"), {
+    progress: (update) => progress.push(update),
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /not the requested 0\.2\.2/i);
+  assert.equal(
+    progress.some((entry) => entry.stage === "restarting"),
+    false,
+  );
+  assert.equal(progress.at(-1).stage, "failed");
+  assert.equal(updater.getState().status, STATUS.READY);
+  assert.equal(updater.getState().availableVersion, "0.2.1");
+  assert.equal(
+    fake.calls.some((call) => Array.isArray(call) && call[0] === "quitAndInstall"),
+    false,
+  );
+});
+
+test("macOS official downloads reuse downloadedUpdateHelper.file for a Space digest check", async (t) => {
+  const h = harness(t);
+  const installer = installerFixture(h, "macOS official download");
+  const applications = path.join(h.root, "Applications");
+  fs.mkdirSync(applications, { recursive: true });
+  const fake = fakeUpdater("0.2.1", { downloadedFile: installer.file });
+  fake.api.setFeedURL = () => {};
+  fake.api.requestHeaders = null;
+  fake.api.downloadedUpdateHelper = { file: installer.file };
+  const { updater } = h.make("0.2.1", {
+    fake,
+    deps: {
+      platform: "darwin",
+      execPath: path.join(applications, "Neha.app", "Contents", "MacOS", "Neha"),
+    },
+  });
+  await updater.check({ manual: true });
+  assert.equal(updater.getState().status, STATUS.READY);
+  assert.equal(
+    fake.api.installerPath,
+    undefined,
+    "MacUpdater has no installerPath getter; only the helper records the file",
+  );
+  fake.calls.length = 0;
+  const progress = [];
+  const result = await updater.applySpaceUpdate(autoInstallRequest(installer.digest, "0.2.1"), {
+    progress: (update) => progress.push(update),
+  });
+  assert.equal(result.ok, true);
+  assert.equal(
+    fake.calls.some((call) => call === "check" || call === "download"),
+    false,
+    "the verified macOS download is reused instead of downloaded again",
+  );
+  assert.deepEqual(
+    progress.map((entry) => entry.stage),
+    ["verifying", "restarting"],
+  );
+  const quits = fake.calls.filter((call) => Array.isArray(call) && call[0] === "quitAndInstall");
+  assert.deepEqual(quits, [["quitAndInstall", true, true]]);
 });

@@ -275,9 +275,9 @@ function buildEnglishMessages(appName) {
     trayTooltipVoice: (/** @type {string} */ status, /** @type {string} */ callLabel) =>
       `${appName} — Local Computer: ${status} — ${callLabel}`,
     trayTooltipReady: (/** @type {string} */ version) =>
-      `${appName} — v${version} ready, right-click to restart and update`,
+      `${appName} — v${version} ready, choose Restart to Update`,
     trayTooltipReadyNightly: (/** @type {number | string} */ run) =>
-      `${appName} — Nightly #${run} ready, right-click to restart and update`,
+      `${appName} — Nightly #${run} ready, choose Restart to Update`,
     voiceCallActive: "Voice call active",
     voiceCallActiveWithBot: (/** @type {string} */ bot) => `Voice call with ${bot}`,
     voiceCallHangUp: "Hang up voice",
@@ -467,9 +467,9 @@ function buildChineseMessages(appName) {
     trayTooltipVoice: (/** @type {string} */ status, /** @type {string} */ callLabel) =>
       `${appName} — 本地电脑：${status} — ${callLabel}`,
     trayTooltipReady: (/** @type {string} */ version) =>
-      `${appName} — v${version} 已就绪，右键重启更新`,
+      `${appName} — v${version} 已就绪，选择「重启并更新」`,
     trayTooltipReadyNightly: (/** @type {number | string} */ run) =>
-      `${appName} — Nightly #${run} 已就绪，右键重启更新`,
+      `${appName} — Nightly #${run} 已就绪，选择「重启并更新」`,
     voiceCallActive: "语音对话进行中",
     voiceCallActiveWithBot: (/** @type {string} */ bot) => `与 ${bot} 语音对话中`,
     voiceCallHangUp: "挂断语音",
