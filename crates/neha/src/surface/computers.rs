@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use zeroize::Zeroize;
 
-use crate::coding_conversation::{CodingAgentKind, CodingLiveStatus, CodingTurnStatus};
+use crate::coding_conversation::{CodingAgentKind, CodingTurnStatus};
 use crate::id::Id;
 use crate::record::{ComputerSharing, ScreenGeometry};
 use crate::time::Timestamp;
@@ -486,10 +486,6 @@ pub struct BackgroundProcessStopResult {
     pub stopped: bool,
 }
 
-fn is_zero_u32(value: &u32) -> bool {
-    *value == 0
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
 pub struct BackgroundProcessConversationTurn {
@@ -525,31 +521,16 @@ pub struct BackgroundProcessConversationTurn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub label: Option<String>,
-    /// Whether this turn's command redirected the coding agent's output away
-    /// from the process output, when the Space can tell.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub output_redirected: Option<bool>,
     /// The agent's reply paragraphs, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<String>,
-    /// What the agent is doing now; present only while the turn runs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub live_status: Option<CodingLiveStatus>,
-    /// How many structured tool actions were observed in the retained stream;
-    /// present only while the turn runs.
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub activity_count: u32,
-    /// Whether the running turn has emitted non-empty stdout without
-    /// structured JSON events; present only while the turn runs.
+    /// When each reply was recorded, aligned with `replies`; empty means
+    /// every reply's time is unknown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reply_times: Vec<Option<Timestamp>>,
+    /// Whether the running turn objectively cannot show live replies yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub unstructured_output: bool,
-    /// When the running process last emitted output; present only while the
-    /// turn runs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub last_activity_at: Option<Timestamp>,
+    pub live_replies_unavailable: bool,
     /// The concise failure or refused-action reason, when it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

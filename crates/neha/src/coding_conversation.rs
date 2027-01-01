@@ -177,40 +177,14 @@ pub enum CodingTurnStatus {
     Stopped,
 }
 
-/// What a running coding agent is doing right now.
-///
-/// These are display words for one transient line; they are never stored, and
-/// a finished turn has none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "surface.ts")]
-#[serde(rename_all = "snake_case")]
-pub enum CodingLiveStatus {
-    /// Waiting for the agent's first reply.
-    Waiting,
-    /// Reading or searching the project.
-    Reading,
-    /// Editing or writing files.
-    Editing,
-    /// Running a command or test.
-    RunningCommand,
-    /// Searching the web or the codebase.
-    Searching,
-    /// Working without a more specific action.
-    Working,
-}
-
-fn is_zero(value: &u32) -> bool {
-    *value == 0
-}
-
 /// One turn of a coding conversation, as a Computer reduces it and the Space
 /// stores it.
 ///
 /// A turn is the natural language only: the prompt the Bot sent, the reply
 /// paragraphs the agent streamed, a failure reason when there is one, and the
-/// transient running word while the process is alive. Raw tool payloads never
-/// enter this shape, so the snapshot stays small even when the underlying
-/// stream is hundreds of kilobytes.
+/// real time each reply was recorded when the source carries one. Raw tool
+/// payloads never enter this shape, so the snapshot stays small even when the
+/// underlying stream is hundreds of kilobytes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodingConversationTurn {
     /// The agent's business session id, when the stream named a safe one.
@@ -226,21 +200,13 @@ pub struct CodingConversationTurn {
     /// The agent's reply paragraphs, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<String>,
-    /// What the agent is doing now; only present while it runs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub live_status: Option<CodingLiveStatus>,
-    /// How many structured tool actions the agent has started in the retained
-    /// stream; only populated while it runs.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub activity_count: u32,
-    /// Whether the running agent has emitted non-empty stdout that does not
-    /// follow a structured JSON event stream; only true while it runs.
+    /// When each reply was recorded, aligned with `replies`; empty means every
+    /// reply's time is unknown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reply_times: Vec<Option<crate::time::Timestamp>>,
+    /// Whether the running turn objectively cannot show live replies yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub unstructured_output: bool,
-    /// When the running process last emitted output, when known; only
-    /// populated while it runs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_activity_at: Option<crate::time::Timestamp>,
+    pub live_replies_unavailable: bool,
     /// How the turn ended, or that it still runs.
     #[serde(default)]
     pub status: CodingTurnStatus,
@@ -261,6 +227,19 @@ pub struct CodingConversationTurn {
     /// record from asking the Computer again on every later open.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub backfill_attempted: bool,
+    /// Whether the stream parse read at least one structured event.
+    ///
+    /// Internal merge input only: it never travels over the wire or into a
+    /// stored snapshot.
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub stream_structured: bool,
+    /// Whether the running stream carried unstructured bytes without events.
+    ///
+    /// Internal merge input only, like `stream_structured`.
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub stream_unstructured: bool,
 }
 
 /// Everything one stream parse needs to know about the session it read.
@@ -281,8 +260,6 @@ pub struct CodingConversationInput<'a> {
     pub running: bool,
     /// How many stdout bytes the ring dropped before the retained output.
     pub lost_bytes: u64,
-    /// When the running process last emitted output, when known.
-    pub last_activity_at: Option<crate::time::Timestamp>,
 }
 
 /// Whether a session id may be copied into a shell.
@@ -378,8 +355,7 @@ pub fn extract_prompt_from_command(
 /// The parse reads the whole retained stream, skips an incomplete first line
 /// after a ring eviction, drops every tool payload, merges streaming deltas
 /// into reply paragraphs, and judges the terminal state from the agent's own
-/// terminal event together with the exit status. `live_status` is present only
-/// while `running` is true.
+/// terminal event together with the exit status.
 #[must_use]
 pub fn parse_coding_conversation_turn(
     kind: CodingAgentKind,
@@ -432,27 +408,13 @@ pub fn parse_coding_conversation_turn(
 
     let mut replies_truncated = false;
     let replies = collect_replies(std::mem::take(&mut outcome.replies), &mut replies_truncated);
+    let reply_times = Vec::new();
     if replies_truncated {
         truncated = true;
     }
 
-    let unstructured_output =
+    let stream_unstructured =
         input.running && !saw_events && (!stdout.trim().is_empty() || input.lost_bytes > 0);
-    let live_status = if input.running {
-        if let Some(category) = outcome.active_tools.current() {
-            Some(category)
-        } else if outcome.saw_activity
-            || !replies.is_empty()
-            || input.lost_bytes > 0
-            || unstructured_output
-        {
-            Some(CodingLiveStatus::Working)
-        } else {
-            Some(CodingLiveStatus::Waiting)
-        }
-    } else {
-        None
-    };
 
     let signal = input.signal.filter(|code| *code != 0);
     // `opencode` has no terminal success event of its own: its last
@@ -519,23 +481,15 @@ pub fn parse_coding_conversation_turn(
         prompt,
         prompt_source,
         replies,
-        live_status,
-        activity_count: if input.running {
-            outcome.activity_count
-        } else {
-            0
-        },
-        unstructured_output,
-        last_activity_at: if input.running {
-            input.last_activity_at
-        } else {
-            None
-        },
+        reply_times,
+        live_replies_unavailable: false,
         status,
         error,
         truncated,
         no_turn_recorded: false,
         backfill_attempted: false,
+        stream_structured: saw_events,
+        stream_unstructured,
     }
 }
 
@@ -2406,18 +2360,6 @@ fn first_string_at<'a>(value: &'a Value, paths: &[&[&str]]) -> Option<&'a str> {
     None
 }
 
-fn tool_name_from_value(value: Option<&Value>) -> Option<String> {
-    let value = value?;
-    if let Some(text) = value.as_str() {
-        return (!text.trim().is_empty()).then(|| text.to_string());
-    }
-    first_string_at(
-        value,
-        &[&["name"], &["tool"], &["toolName"], &["tool_name"]],
-    )
-    .map(str::to_string)
-}
-
 pub(crate) fn block_text(block: &Value) -> Option<&str> {
     match block {
         Value::String(text) => Some(text.as_str()),
@@ -2496,42 +2438,6 @@ fn record_protocol_error(outcome: &mut ProtocolOutcome, message: &str) {
         return;
     }
     outcome.protocol_error = Some(message.to_string());
-}
-
-fn contains_any(haystack: &str, needles: &[&str]) -> bool {
-    needles.iter().any(|needle| haystack.contains(needle))
-}
-
-pub(crate) fn classify_tool(name: &str) -> CodingLiveStatus {
-    let lower = name.to_ascii_lowercase();
-    if contains_any(
-        &lower,
-        &["bash", "shell", "command", "exec", "terminal", "powershell"],
-    ) {
-        CodingLiveStatus::RunningCommand
-    } else if contains_any(
-        &lower,
-        &[
-            "read",
-            "view",
-            "cat",
-            "list",
-            "open",
-            "file_read",
-            "get_file",
-        ],
-    ) {
-        CodingLiveStatus::Reading
-    } else if contains_any(
-        &lower,
-        &["edit", "write", "patch", "apply", "create", "replace"],
-    ) {
-        CodingLiveStatus::Editing
-    } else if contains_any(&lower, &["search", "grep", "glob", "find", "web", "fetch"]) {
-        CodingLiveStatus::Searching
-    } else {
-        CodingLiveStatus::Working
-    }
 }
 
 fn is_benign_finish_reason(reason: &str) -> bool {
@@ -2688,40 +2594,10 @@ fn signal_name(signal: i32) -> String {
 }
 
 #[derive(Default)]
-struct ActiveTools {
-    entries: Vec<(Option<String>, CodingLiveStatus)>,
-}
-
-impl ActiveTools {
-    fn set(&mut self, key: Option<String>, category: CodingLiveStatus) {
-        if let Some(position) = self
-            .entries
-            .iter()
-            .position(|(existing, _)| *existing == key)
-        {
-            self.entries.remove(position);
-        }
-        self.entries.push((key, category));
-    }
-
-    fn clear(&mut self, key: Option<String>) {
-        match key {
-            Some(key) => self
-                .entries
-                .retain(|(existing, _)| existing.as_deref() != Some(key.as_str())),
-            None => self.entries.clear(),
-        }
-    }
-
-    fn current(&self) -> Option<CodingLiveStatus> {
-        self.entries.last().map(|(_, category)| *category)
-    }
-}
-
-#[derive(Default)]
 struct ReplySegment {
     text: String,
     key: Option<String>,
+    at: Option<crate::time::Timestamp>,
 }
 
 #[derive(Default)]
@@ -2739,6 +2615,7 @@ impl ReplyBuilder {
             self.segments.push(ReplySegment {
                 text: String::new(),
                 key: None,
+                at: None,
             });
             self.streaming = true;
         }
@@ -2761,6 +2638,7 @@ impl ReplyBuilder {
                 self.segments.push(ReplySegment {
                     text: text.to_string(),
                     key: None,
+                    at: None,
                 });
             }
         }
@@ -2768,6 +2646,10 @@ impl ReplyBuilder {
     }
 
     pub(crate) fn push_complete(&mut self, text: &str) {
+        self.push_complete_at(text, None);
+    }
+
+    pub(crate) fn push_complete_at(&mut self, text: &str, at: Option<crate::time::Timestamp>) {
         if text.is_empty() {
             return;
         }
@@ -2775,6 +2657,7 @@ impl ReplyBuilder {
         self.segments.push(ReplySegment {
             text: text.to_string(),
             key: None,
+            at,
         });
     }
 
@@ -2791,6 +2674,7 @@ impl ReplyBuilder {
         self.segments.push(ReplySegment {
             text: text.to_string(),
             key: Some(key.to_string()),
+            at: None,
         });
     }
 
@@ -2814,6 +2698,7 @@ impl ReplyBuilder {
         self.segments.push(ReplySegment {
             text: candidate,
             key: None,
+            at: None,
         });
     }
 
@@ -2831,38 +2716,51 @@ impl ReplyBuilder {
         self.segments.push(ReplySegment {
             text: candidate,
             key: None,
+            at: None,
         });
     }
 }
 
 pub(crate) fn collect_replies(builder: ReplyBuilder, truncated: &mut bool) -> Vec<String> {
-    let cleaned: Vec<String> = builder
+    collect_replies_with_times(builder, truncated).0
+}
+
+pub(crate) fn collect_replies_with_times(
+    builder: ReplyBuilder,
+    truncated: &mut bool,
+) -> (Vec<String>, Vec<Option<crate::time::Timestamp>>) {
+    let cleaned: Vec<(String, Option<crate::time::Timestamp>)> = builder
         .segments
         .into_iter()
-        .map(|segment| clean_text(&segment.text))
-        .filter(|text| !text.is_empty())
+        .map(|segment| (clean_text(&segment.text), segment.at))
+        .filter(|(text, _)| !text.is_empty())
         .collect();
-    let mut replies: Vec<String> = Vec::new();
-    for text in cleaned {
-        if replies.last().map(String::as_str) != Some(text.as_str()) {
-            replies.push(text);
+    let mut replies: Vec<(String, Option<crate::time::Timestamp>)> = Vec::new();
+    for (text, at) in cleaned {
+        if replies.last().map(|(last, _)| last.as_str()) != Some(text.as_str()) {
+            replies.push((text, at));
         }
     }
-    let mut total: usize = replies.iter().map(String::len).sum();
+    let mut total: usize = replies.iter().map(|(text, _)| text.len()).sum();
     while total > MAX_REPLIES_BYTES && replies.len() > 1 {
-        let removed = replies.remove(0);
+        let (removed, _) = replies.remove(0);
         total -= removed.len();
         *truncated = true;
     }
     if replies.len() == 1
         && total > MAX_REPLIES_BYTES
-        && let Some(last) = replies.pop()
+        && let Some((last, at)) = replies.pop()
     {
         let (cut, _) = truncate_bytes(&last, MAX_REPLIES_BYTES);
-        replies.push(cut);
+        replies.push((cut, at));
         *truncated = true;
     }
-    replies
+    let (replies, mut reply_times): (Vec<String>, Vec<Option<crate::time::Timestamp>>) =
+        replies.into_iter().unzip();
+    if !reply_times.iter().any(Option::is_some) {
+        reply_times.clear();
+    }
+    (replies, reply_times)
 }
 
 #[derive(Default)]
@@ -2871,9 +2769,6 @@ struct ProtocolOutcome {
     prompt: Option<String>,
     truncated: bool,
     replies: ReplyBuilder,
-    active_tools: ActiveTools,
-    saw_activity: bool,
-    activity_count: u32,
     protocol_error: Option<String>,
     denied_error: Option<String>,
     success: bool,
@@ -2909,40 +2804,13 @@ fn parse_dsh(events: &[Value]) -> ProtocolOutcome {
                     first_string_at(event, &[&["sessionId"], &["session", "sessionId"]]);
                 record_session_id(&mut outcome.session_id, session_id);
             }
-            "status" => {
-                outcome.saw_activity = true;
-                if value_string(event, "phase") == Some("turn_end") {
-                    outcome.active_tools.clear(None);
-                }
-            }
-            "thinking" => {
-                outcome.saw_activity = true;
-            }
             "text" => {
-                outcome.saw_activity = true;
                 if let Some(text) = event.get("text").and_then(Value::as_str)
                     && !clean_text(text).is_empty()
                 {
                     saw_text = true;
                     outcome.replies.push_complete(text);
                 }
-                outcome.active_tools.clear(None);
-            }
-            "tool_call" => {
-                outcome.saw_activity = true;
-                outcome.activity_count = outcome.activity_count.saturating_add(1);
-                let tool = tool_name_from_value(event.get("tool"));
-                let call_id = first_string_at(event, &[&["callId"], &["call_id"], &["id"]])
-                    .map(str::to_string);
-                outcome
-                    .active_tools
-                    .set(call_id, classify_tool(tool.as_deref().unwrap_or("")));
-            }
-            "tool_result" => {
-                outcome.saw_activity = true;
-                let call_id = first_string_at(event, &[&["callId"], &["call_id"], &["id"]])
-                    .map(str::to_string);
-                outcome.active_tools.clear(call_id);
             }
             "user" => {
                 if let Some(text) = event.get("text").and_then(Value::as_str) {
@@ -2984,7 +2852,6 @@ fn parse_dsh(events: &[Value]) -> ProtocolOutcome {
                 if !saw_text && let Some(text) = event.get("text").and_then(Value::as_str) {
                     outcome.replies.push_fallback_prefix(text);
                 }
-                outcome.active_tools.clear(None);
             }
             "error" => {
                 let error = first_string_at(
@@ -3000,7 +2867,6 @@ fn parse_dsh(events: &[Value]) -> ProtocolOutcome {
                     .map(str::to_string)
                     .unwrap_or_else(|| "The run reported an error".to_string());
                 record_protocol_error(&mut outcome, &message);
-                outcome.active_tools.clear(None);
             }
             _ => {}
         }
@@ -3042,7 +2908,6 @@ fn parse_pi(events: &[Value]) -> ProtocolOutcome {
                     .or_else(|| value_string(event, "role"));
                 match role {
                     Some("assistant") => {
-                        outcome.saw_activity = true;
                         outcome.replies.begin_message();
                     }
                     Some("user") => {
@@ -3056,7 +2921,6 @@ fn parse_pi(events: &[Value]) -> ProtocolOutcome {
                 }
             }
             "message_update" | "text_delta" => {
-                outcome.saw_activity = true;
                 if let Some(delta) = pi_text_delta(event) {
                     outcome.replies.append_delta(delta);
                 }
@@ -3101,30 +2965,7 @@ fn parse_pi(events: &[Value]) -> ProtocolOutcome {
                 }
             }
             "tool_execution_start" => {
-                outcome.saw_activity = true;
-                outcome.activity_count = outcome.activity_count.saturating_add(1);
                 outcome.replies.begin_message();
-                let tool = value_string(event, "toolName")
-                    .map(str::to_string)
-                    .or_else(|| value_string(event, "name").map(str::to_string))
-                    .or_else(|| tool_name_from_value(event.get("tool")));
-                let call_id = first_string_at(
-                    event,
-                    &[&["toolCallId"], &["callId"], &["call_id"], &["id"]],
-                )
-                .map(str::to_string);
-                outcome
-                    .active_tools
-                    .set(call_id, classify_tool(tool.as_deref().unwrap_or("")));
-            }
-            "tool_execution_end" => {
-                outcome.saw_activity = true;
-                let call_id = first_string_at(
-                    event,
-                    &[&["toolCallId"], &["callId"], &["call_id"], &["id"]],
-                )
-                .map(str::to_string);
-                outcome.active_tools.clear(call_id);
             }
             "agent_settled" => {
                 saw_settled = true;
@@ -3132,7 +2973,6 @@ fn parse_pi(events: &[Value]) -> ProtocolOutcome {
             // `pi` reports a provider or tool failure as its own event when it
             // never reaches a message end, so the turn still says why.
             "error" => {
-                outcome.active_tools.clear(None);
                 let error = first_string_at(
                     event,
                     &[
@@ -3163,27 +3003,6 @@ fn parse_pi(events: &[Value]) -> ProtocolOutcome {
     outcome
 }
 
-const CODEX_TOOL_ITEM_TYPES: [&str; 4] = [
-    "command_execution",
-    "file_change",
-    "web_search",
-    "mcp_tool_call",
-];
-
-fn codex_item_category(item: &Value, item_type: &str) -> CodingLiveStatus {
-    match item_type {
-        "file_change" => CodingLiveStatus::Editing,
-        "mcp_tool_call" => {
-            let name = value_string(item, "name")
-                .or_else(|| value_string(item, "tool"))
-                .or_else(|| value_string(item, "tool_name"))
-                .unwrap_or("mcp_tool_call");
-            classify_tool(name)
-        }
-        other => classify_tool(other),
-    }
-}
-
 fn parse_codex(events: &[Value]) -> ProtocolOutcome {
     let mut outcome = ProtocolOutcome::default();
     let mut saw_turn_completed = false;
@@ -3203,29 +3022,13 @@ fn parse_codex(events: &[Value]) -> ProtocolOutcome {
                     .unwrap_or_else(|| item_type.to_string());
                 match item_type {
                     "agent_message" => {
-                        outcome.saw_activity = true;
                         if let Some(text) = item.get("text").and_then(Value::as_str) {
                             outcome.replies.replace_keyed(&item_key, text);
                         }
                     }
-                    "reasoning" => {
-                        outcome.saw_activity = true;
-                    }
                     "user_message" => {
                         if let Some(text) = item.get("text").and_then(Value::as_str) {
                             consider_prompt(&mut outcome, text);
-                        }
-                    }
-                    other if CODEX_TOOL_ITEM_TYPES.contains(&other) => {
-                        outcome.saw_activity = true;
-                        if event_type == "item.started" {
-                            outcome.activity_count = outcome.activity_count.saturating_add(1);
-                        }
-                        if event_type == "item.completed" {
-                            outcome.active_tools.clear(Some(item_key));
-                        } else {
-                            let category = codex_item_category(item, other);
-                            outcome.active_tools.set(Some(item_key), category);
                         }
                     }
                     _ => {}
@@ -3233,7 +3036,6 @@ fn parse_codex(events: &[Value]) -> ProtocolOutcome {
             }
             "turn.completed" => {
                 saw_turn_completed = true;
-                outcome.active_tools.clear(None);
             }
             "turn.failed" => {
                 let error =
@@ -3242,7 +3044,6 @@ fn parse_codex(events: &[Value]) -> ProtocolOutcome {
                     .map(str::to_string)
                     .unwrap_or_else(|| "The agent reported an error".to_string());
                 record_protocol_error(&mut outcome, &message);
-                outcome.active_tools.clear(None);
             }
             "error" => {
                 let error =
@@ -3251,7 +3052,6 @@ fn parse_codex(events: &[Value]) -> ProtocolOutcome {
                     .map(str::to_string)
                     .unwrap_or_else(|| "The agent reported an error".to_string());
                 record_protocol_error(&mut outcome, &message);
-                outcome.active_tools.clear(None);
             }
             _ => {}
         }
@@ -3277,32 +3077,16 @@ fn parse_agy(events: &[Value]) -> ProtocolOutcome {
         match event_key {
             "step_update" => {
                 let step = event.get("step_update");
-                let tool_name = step
-                    .and_then(|step| value_string(step, "tool_name"))
-                    .map(str::to_string)
-                    .or_else(|| value_string(event, "tool_name").map(str::to_string))
-                    .or_else(|| step.and_then(|step| tool_name_from_value(step.get("tool_info"))))
-                    .or_else(|| tool_name_from_value(event.get("tool_info")));
                 // A field that is present but `null` names no tool: `agy`
                 // sends `"tool_name": null` on every plain text step, so
-                // `is_some()` alone would start a paragraph and report a tool
-                // on each delta.
-                let tool_present = tool_name.is_some()
-                    || step.is_some_and(|step| {
-                        value_present(step.get("tool_name")) || value_present(step.get("tool_info"))
-                    })
-                    || value_present(event.get("tool_name"))
+                // only a present non-empty value starts a new reply paragraph.
+                let tool_present = step.is_some_and(|step| {
+                    value_present(step.get("tool_name")) || value_present(step.get("tool_info"))
+                }) || value_present(event.get("tool_name"))
                     || value_present(event.get("tool_info"));
-                outcome.saw_activity = true;
                 if tool_present {
-                    outcome.activity_count = outcome.activity_count.saturating_add(1);
                     // A tool step ends the reply paragraph before it.
                     outcome.replies.begin_message();
-                    outcome
-                        .active_tools
-                        .set(None, classify_tool(tool_name.as_deref().unwrap_or("")));
-                } else {
-                    outcome.active_tools.clear(None);
                 }
                 if let Some(delta) = step
                     .and_then(|step| step.get("text_delta"))
@@ -3313,7 +3097,6 @@ fn parse_agy(events: &[Value]) -> ProtocolOutcome {
                 }
             }
             "result" => {
-                outcome.active_tools.clear(None);
                 let result = event.get("result").unwrap_or(event);
                 let status =
                     value_string(result, "status").or_else(|| value_string(event, "status"));
@@ -3360,7 +3143,6 @@ fn parse_agy(events: &[Value]) -> ProtocolOutcome {
                 }
             }
             "error" => {
-                outcome.active_tools.clear(None);
                 let error = first_string_at(
                     event,
                     &[
@@ -3395,7 +3177,6 @@ fn parse_opencode(events: &[Value]) -> ProtocolOutcome {
         let part = event.get("part");
         match event_type {
             "text" => {
-                outcome.saw_activity = true;
                 let text = part
                     .and_then(|part| part.get("text"))
                     .and_then(Value::as_str)
@@ -3406,31 +3187,8 @@ fn parse_opencode(events: &[Value]) -> ProtocolOutcome {
                     outcome.replies.push_complete(text);
                 }
             }
-            "tool_use" => {
-                outcome.saw_activity = true;
-                let state_status = part
-                    .and_then(|part| part.get("state"))
-                    .and_then(|state| value_string(state, "status"));
-                if state_status == Some("running") {
-                    outcome.activity_count = outcome.activity_count.saturating_add(1);
-                    let tool = part.and_then(|part| tool_name_from_value(part.get("tool")));
-                    outcome
-                        .active_tools
-                        .set(None, classify_tool(tool.as_deref().unwrap_or("")));
-                } else {
-                    if outcome.active_tools.current().is_none() {
-                        outcome.activity_count = outcome.activity_count.saturating_add(1);
-                    }
-                    outcome.active_tools.clear(None);
-                }
-            }
-            "step_start" | "reasoning" => {
-                outcome.saw_activity = true;
-            }
             "step_finish" => {
-                outcome.saw_activity = true;
                 saw_step_finish = true;
-                outcome.active_tools.clear(None);
             }
             "error" => {
                 let error = first_string_at(
@@ -3447,7 +3205,6 @@ fn parse_opencode(events: &[Value]) -> ProtocolOutcome {
                     .map(str::to_string)
                     .unwrap_or_else(|| "The agent reported an error".to_string());
                 record_protocol_error(&mut outcome, &message);
-                outcome.active_tools.clear(None);
             }
             _ => {}
         }
@@ -3459,7 +3216,6 @@ fn parse_opencode(events: &[Value]) -> ProtocolOutcome {
 fn parse_claude(events: &[Value]) -> ProtocolOutcome {
     let mut outcome = ProtocolOutcome::default();
     let mut saw_success = false;
-    let mut saw_stream_tool_start = false;
     for event in events {
         let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
         record_session_id(
@@ -3468,37 +3224,15 @@ fn parse_claude(events: &[Value]) -> ProtocolOutcome {
         );
         match event_type {
             "assistant" => {
-                outcome.saw_activity = true;
                 let content = event
                     .get("message")
                     .and_then(|message| message.get("content"));
-                let mut last_tool: Option<String> = None;
-                let mut tool_count: u32 = 0;
-                if let Some(blocks) = content.and_then(Value::as_array) {
-                    for block in blocks {
-                        if block.get("type").and_then(Value::as_str) == Some("tool_use") {
-                            tool_count = tool_count.saturating_add(1);
-                            if let Some(name) = value_string(block, "name") {
-                                last_tool = Some(name.to_string());
-                            }
-                        }
-                    }
-                }
-                if !saw_stream_tool_start {
-                    outcome.activity_count = outcome.activity_count.saturating_add(tool_count);
-                }
-                saw_stream_tool_start = false;
-                outcome.active_tools.clear(None);
-                if let Some(name) = last_tool {
-                    outcome.active_tools.set(None, classify_tool(&name));
-                }
                 match content.and_then(content_text) {
                     Some(text) => outcome.replies.finish_stream(Some(&text)),
                     None => outcome.replies.finish_stream(None),
                 }
             }
             "stream_event" => {
-                outcome.saw_activity = true;
                 let stream_event = event.get("event");
                 match stream_event
                     .and_then(|stream_event| stream_event.get("type"))
@@ -3520,20 +3254,13 @@ fn parse_claude(events: &[Value]) -> ProtocolOutcome {
                             stream_event.and_then(|stream_event| stream_event.get("content_block"))
                             && block.get("type").and_then(Value::as_str) == Some("tool_use")
                         {
-                            saw_stream_tool_start = true;
-                            outcome.activity_count = outcome.activity_count.saturating_add(1);
                             outcome.replies.begin_message();
-                            if let Some(name) = value_string(block, "name") {
-                                outcome.active_tools.clear(None);
-                                outcome.active_tools.set(None, classify_tool(name));
-                            }
                         }
                     }
                     _ => {}
                 }
             }
             "user" => {
-                outcome.active_tools.clear(None);
                 outcome.replies.begin_message();
                 let content = event
                     .get("message")
@@ -3543,7 +3270,6 @@ fn parse_claude(events: &[Value]) -> ProtocolOutcome {
                 }
             }
             "result" => {
-                outcome.active_tools.clear(None);
                 let subtype = event.get("subtype").and_then(Value::as_str);
                 let is_error = event
                     .get("is_error")
@@ -3612,7 +3338,6 @@ mod tests {
             signal: None,
             running,
             lost_bytes: 0,
-            last_activity_at: None,
         };
         parse_coding_conversation_turn(kind, &input)
     }
@@ -3640,7 +3365,6 @@ mod tests {
             signal,
             running,
             lost_bytes,
-            last_activity_at: None,
         };
         parse_coding_conversation_turn(kind, &input)
     }
@@ -3673,7 +3397,7 @@ mod tests {
             vec!["I'll inspect the config.", "Root cause fixed."]
         );
         assert_eq!(turn.status, CodingTurnStatus::Completed);
-        assert_eq!(turn.live_status, None);
+        assert!(turn.reply_times.is_empty());
         assert_eq!(turn.error, None);
         assert!(!turn.truncated);
     }
@@ -3722,7 +3446,7 @@ mod tests {
     }
 
     #[test]
-    fn dsh_running_turn_has_a_transient_live_status() {
+    fn dsh_running_turn_records_stream_observability_facts() {
         let waiting = parse_turn(
             CodingAgentKind::Dsh,
             "{\"type\":\"session\",\"sessionId\":\"session-run\"}",
@@ -3730,7 +3454,11 @@ mod tests {
             true,
         );
         assert_eq!(waiting.status, CodingTurnStatus::Running);
-        assert_eq!(waiting.live_status, Some(CodingLiveStatus::Waiting));
+        assert!(waiting.stream_structured);
+        assert!(!waiting.stream_unstructured);
+        assert!(!waiting.live_replies_unavailable);
+        assert!(waiting.replies.is_empty());
+        assert!(waiting.reply_times.is_empty());
 
         let working = parse_turn(
             CodingAgentKind::Dsh,
@@ -3738,20 +3466,24 @@ mod tests {
             None,
             true,
         );
-        assert_eq!(working.live_status, Some(CodingLiveStatus::Working));
+        assert_eq!(working.replies, vec!["Hi"]);
+        assert!(working.stream_structured);
+        assert!(working.reply_times.is_empty());
 
-        let reading = parse_turn(
+        let tooled = parse_turn(
             CodingAgentKind::Dsh,
             "{\"type\":\"session\",\"sessionId\":\"session-run\"}\n{\"type\":\"tool_call\",\"tool\":\"read_file\"}",
             None,
             true,
         );
-        assert_eq!(reading.live_status, Some(CodingLiveStatus::Reading));
-        assert_eq!(reading.status, CodingTurnStatus::Running);
-        assert_eq!(reading.error, None);
+        assert_eq!(tooled.status, CodingTurnStatus::Running);
+        assert_eq!(tooled.error, None);
+        assert!(tooled.stream_structured);
+        assert!(tooled.replies.is_empty());
+        assert!(tooled.reply_times.is_empty());
 
         let done = parse_turn(CodingAgentKind::Dsh, completed_dsh_events(), Some(0), false);
-        assert_eq!(done.live_status, None);
+        assert!(!done.live_replies_unavailable);
         assert_eq!(done.status, CodingTurnStatus::Completed);
     }
 
@@ -3824,7 +3556,7 @@ mod tests {
         assert_eq!(turn.prompt.as_deref(), Some("do the thing"));
         assert_eq!(turn.replies, vec!["Checking files.", "Fixed."]);
         assert_eq!(turn.status, CodingTurnStatus::Completed);
-        assert_eq!(turn.live_status, None);
+        assert!(turn.reply_times.is_empty());
         assert_eq!(turn.error, None);
 
         let live = concat!(
@@ -3836,7 +3568,9 @@ mod tests {
         );
         let turn = parse_turn(CodingAgentKind::Pi, live, None, true);
         assert_eq!(turn.status, CodingTurnStatus::Running);
-        assert_eq!(turn.live_status, Some(CodingLiveStatus::Reading));
+        assert_eq!(turn.replies, vec!["Working"]);
+        assert!(turn.stream_structured);
+        assert!(turn.reply_times.is_empty());
 
         let failed = concat!(
             "{\"type\":\"session\",\"id\":\"pi-session-3\"}\n",
@@ -3905,7 +3639,6 @@ mod tests {
             vec!["One paragraph."],
             "null tool fields must not split the reply"
         );
-        assert_eq!(turn.live_status, None);
         assert_eq!(turn.status, CodingTurnStatus::Completed);
 
         // A real tool still ends the paragraph before it and reports the work.
@@ -3917,7 +3650,7 @@ mod tests {
         );
         let turn = parse_turn(CodingAgentKind::Agy, tooled, None, true);
         assert_eq!(turn.replies, vec!["Before."]);
-        assert_eq!(turn.live_status, Some(CodingLiveStatus::Reading));
+        assert!(turn.stream_structured);
 
         // A plain text step after the tool ends that tool and names the next
         // paragraph, so the reader sees the two replies in order.
@@ -3930,11 +3663,11 @@ mod tests {
         );
         let turn = parse_turn(CodingAgentKind::Agy, after_tool, None, true);
         assert_eq!(turn.replies, vec!["Before.", "After."]);
-        assert_eq!(turn.live_status, Some(CodingLiveStatus::Working));
+        assert!(turn.reply_times.is_empty());
     }
 
     #[test]
-    fn codex_merges_agent_messages_by_item_id_and_tracks_tools() {
+    fn codex_merges_agent_messages_by_item_id_and_ignores_tool_items() {
         let stream = concat!(
             "{\"type\":\"thread.started\",\"thread_id\":\"thread-1\"}\n",
             "{\"type\":\"item.started\",\"item\":{\"id\":\"item-1\",\"type\":\"agent_message\"}}\n",
@@ -3962,7 +3695,7 @@ mod tests {
         assert_eq!(turn.prompt.as_deref(), Some("follow up"));
         assert_eq!(turn.replies, vec!["Let me check the file.", "Done."]);
         assert_eq!(turn.status, CodingTurnStatus::Completed);
-        assert_eq!(turn.live_status, None);
+        assert!(turn.reply_times.is_empty());
 
         let running = concat!(
             "{\"type\":\"thread.started\",\"thread_id\":\"thread-2\"}\n",
@@ -3970,14 +3703,16 @@ mod tests {
             "\"type\":\"command_execution\",\"command\":\"cargo test\"}}",
         );
         let turn = parse_turn(CodingAgentKind::Codex, running, None, true);
-        assert_eq!(turn.live_status, Some(CodingLiveStatus::RunningCommand));
+        assert!(turn.replies.is_empty());
+        assert!(turn.stream_structured);
 
         let editing = concat!(
             "{\"type\":\"thread.started\",\"thread_id\":\"thread-2\"}\n",
             "{\"type\":\"item.started\",\"item\":{\"id\":\"edit-1\",\"type\":\"file_change\"}}",
         );
         let turn = parse_turn(CodingAgentKind::Codex, editing, None, true);
-        assert_eq!(turn.live_status, Some(CodingLiveStatus::Editing));
+        assert!(turn.replies.is_empty());
+        assert!(turn.stream_structured);
 
         let failed = concat!(
             "{\"type\":\"thread.started\",\"thread_id\":\"thread-3\"}\n",
@@ -4028,7 +3763,6 @@ mod tests {
         assert_eq!(turn.replies, vec!["Checking now.", "Final answer."]);
         assert_eq!(turn.status, CodingTurnStatus::Completed);
         assert_eq!(turn.error, None);
-        assert_eq!(turn.live_status, None);
 
         let live = concat!(
             "{\"event\":\"init\",\"conversation_id\":\"conv-2\"}\n",
@@ -4036,7 +3770,8 @@ mod tests {
             "\"step_update\":{\"tool_info\":{\"name\":\"web_search\"}}}",
         );
         let turn = parse_turn(CodingAgentKind::Agy, live, None, true);
-        assert_eq!(turn.live_status, Some(CodingLiveStatus::Searching));
+        assert!(turn.stream_structured);
+        assert!(turn.replies.is_empty());
 
         let denied = concat!(
             "{\"event\":\"result\",\"conversation_id\":\"conv-3\",",
@@ -4117,7 +3852,7 @@ mod tests {
         assert_eq!(turn.prompt.as_deref(), Some("do it"));
         assert_eq!(turn.replies, vec!["Looking.", "Done."]);
         assert_eq!(turn.status, CodingTurnStatus::Completed);
-        assert_eq!(turn.live_status, None);
+        assert!(turn.reply_times.is_empty());
 
         let live = concat!(
             "{\"type\":\"step_start\",\"sessionID\":\"ses_two\"}\n",
@@ -4128,7 +3863,9 @@ mod tests {
             "\"state\":{\"status\":\"running\"}}}",
         );
         let turn = parse_turn(CodingAgentKind::Opencode, live, None, true);
-        assert_eq!(turn.live_status, Some(CodingLiveStatus::RunningCommand));
+        assert_eq!(turn.replies, vec!["Looking."]);
+        assert!(turn.stream_structured);
+        assert!(turn.reply_times.is_empty());
 
         let failed = concat!(
             "{\"type\":\"step_start\",\"sessionID\":\"ses_three\"}\n",
@@ -4193,7 +3930,7 @@ mod tests {
         assert_eq!(turn.prompt.as_deref(), Some("fix it"));
         assert_eq!(turn.replies, vec!["Let me look.", "Fixed the bug."]);
         assert_eq!(turn.status, CodingTurnStatus::Completed);
-        assert_eq!(turn.live_status, None);
+        assert!(turn.reply_times.is_empty());
         assert_eq!(turn.error, None);
 
         let live = concat!(
@@ -4202,7 +3939,8 @@ mod tests {
             "{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{}}]}}",
         );
         let turn = parse_turn(CodingAgentKind::Claude, live, None, true);
-        assert_eq!(turn.live_status, Some(CodingLiveStatus::Reading));
+        assert!(turn.stream_structured);
+        assert!(turn.replies.is_empty());
 
         let failed = concat!(
             "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude-3\"}\n",
@@ -4385,7 +4123,7 @@ mod tests {
         assert_eq!(turn.prompt.as_deref(), Some("fix it"));
         assert_eq!(turn.status, CodingTurnStatus::Completed);
         assert_eq!(turn.error, None);
-        assert_eq!(turn.live_status, None);
+        assert!(turn.reply_times.is_empty());
 
         let turn = parse_turn(CodingAgentKind::Dsh, plain, Some(3), false);
         assert_eq!(turn.status, CodingTurnStatus::Failed);
@@ -4417,9 +4155,10 @@ mod tests {
 
         let turn = parse_turn(CodingAgentKind::Dsh, plain, None, true);
         assert_eq!(turn.status, CodingTurnStatus::Running);
-        assert_eq!(turn.live_status, Some(CodingLiveStatus::Working));
-        assert!(turn.unstructured_output);
+        assert!(turn.stream_unstructured);
+        assert!(!turn.stream_structured);
         assert!(turn.replies.is_empty());
+        assert!(turn.reply_times.is_empty());
 
         let stderr_only = parse_full(
             CodingAgentKind::Dsh,
@@ -4432,8 +4171,8 @@ mod tests {
             true,
             0,
         );
-        assert_eq!(stderr_only.live_status, Some(CodingLiveStatus::Waiting));
-        assert!(!stderr_only.unstructured_output);
+        assert!(!stderr_only.stream_structured);
+        assert!(!stderr_only.stream_unstructured);
 
         let crashed = parse_full(
             CodingAgentKind::Dsh,
@@ -5525,11 +5264,10 @@ mod tests {
     }
 
     #[test]
-    fn dsh_tracks_concurrent_call_ids_status_thinking_and_activity_count() {
-        // Real `dsh --json` emits `session`, `status`, `thinking`, `tool_call`
-        // (with `callId`), and `tool_result` (with `callId`), often before any
-        // `text` reply arrives. Concurrent tools must clear by `callId`, and
-        // once activity has been observed, the turn must never revert to Waiting.
+    fn dsh_status_thinking_and_tool_events_never_become_replies_or_times() {
+        // Real `dsh --json` emits `session`, `status`, `thinking`, `tool_call`,
+        // and `tool_result` before any `text` reply arrives. Those events are
+        // structured stream evidence, but they carry no reply text or time.
         let concurrent = concat!(
             "{\"type\":\"session\",\"sessionId\":\"sess-42\"}\n",
             "{\"type\":\"status\",\"phase\":\"turn_start\",\"turn\":1}\n",
@@ -5540,36 +5278,39 @@ mod tests {
             "{\"type\":\"tool_result\",\"callId\":\"c1\",\"status\":\"ok\",\"result\":\"...\"}\n",
         );
         let mid = parse_turn(CodingAgentKind::Dsh, concurrent, None, true);
-        assert_eq!(mid.live_status, Some(CodingLiveStatus::Editing));
-        assert_eq!(mid.activity_count, 2);
-        assert!(!mid.unstructured_output);
+        assert!(mid.replies.is_empty());
+        assert!(mid.reply_times.is_empty());
+        assert!(mid.stream_structured);
+        assert!(!mid.stream_unstructured);
 
-        // Finishing the second tool still keeps the turn in Working (never Waiting).
+        // Finishing the second tool adds no reply or time, only structured evidence.
         let between_steps = format!(
             "{concurrent}{{\"type\":\"tool_result\",\"callId\":\"c2\",\"status\":\"ok\",\"result\":\"...\"}}\n{{\"type\":\"status\",\"phase\":\"step_end\",\"turn\":1,\"step\":1}}\n"
         );
         let idle_step = parse_turn(CodingAgentKind::Dsh, &between_steps, None, true);
-        assert_eq!(idle_step.live_status, Some(CodingLiveStatus::Working));
-        assert_eq!(idle_step.activity_count, 2);
+        assert!(idle_step.replies.is_empty());
+        assert!(idle_step.reply_times.is_empty());
+        assert!(idle_step.stream_structured);
 
-        // Pure thinking before any tool call also reports Working, not Waiting.
+        // Pure thinking before any tool call adds no reply or time either.
         let thinking_only = concat!(
             "{\"type\":\"session\",\"sessionId\":\"sess-42\"}\n",
             "{\"type\":\"thinking\",\"text\":\"Reviewing architecture\"}\n",
         );
         let thinking = parse_turn(CodingAgentKind::Dsh, thinking_only, None, true);
-        assert_eq!(thinking.live_status, Some(CodingLiveStatus::Working));
-        assert_eq!(thinking.activity_count, 0);
+        assert!(thinking.replies.is_empty());
+        assert!(thinking.reply_times.is_empty());
+        assert!(thinking.stream_structured);
 
-        // Once finished, transient live fields clear.
+        // The final fallback text becomes the one reply, still without a time.
         let finished = format!(
             "{between_steps}{{\"type\":\"final\",\"sessionId\":\"sess-42\",\"reason\":{{\"kind\":\"completed\"}},\"text\":\"Done.\"}}\n"
         );
         let done = parse_turn(CodingAgentKind::Dsh, &finished, Some(0), false);
         assert_eq!(done.status, CodingTurnStatus::Completed);
-        assert_eq!(done.live_status, None);
-        assert_eq!(done.activity_count, 0);
-        assert!(!done.unstructured_output);
+        assert_eq!(done.replies, vec!["Done."]);
+        assert!(done.reply_times.is_empty());
+        assert!(!done.live_replies_unavailable);
     }
 
     #[test]
@@ -5786,5 +5527,65 @@ mod tests {
         ] {
             assert!(!command_masks_exit_code(command), "{command}");
         }
+    }
+
+    #[test]
+    fn old_turn_json_with_removed_live_fields_decodes_with_defaults() {
+        let old = serde_json::json!({
+            "agent_session_id": "session-old",
+            "prompt": "fix it",
+            "replies": ["Done."],
+            "live_status": "editing",
+            "activity_count": 3,
+            "unstructured_output": true,
+            "last_activity_at": "2026-01-01T00:00:00Z",
+            "status": "completed",
+            "error": null,
+            "truncated": false,
+            "no_turn_recorded": false,
+            "backfill_attempted": false
+        });
+        let turn: CodingConversationTurn =
+            serde_json::from_value(old).expect("old snapshot JSON still decodes");
+        assert_eq!(turn.prompt.as_deref(), Some("fix it"));
+        assert_eq!(turn.replies, vec!["Done."]);
+        assert!(turn.reply_times.is_empty());
+        assert!(!turn.live_replies_unavailable);
+        assert!(!turn.stream_structured);
+        assert!(!turn.stream_unstructured);
+
+        let json = serde_json::to_value(&turn).expect("turn serializes");
+        for removed in [
+            "live_status",
+            "activity_count",
+            "unstructured_output",
+            "last_activity_at",
+        ] {
+            assert!(json.get(removed).is_none(), "{removed} must stay absent");
+        }
+        assert!(json.get("reply_times").is_none());
+        assert!(json.get("live_replies_unavailable").is_none());
+        assert!(json.get("stream_structured").is_none());
+        assert!(json.get("stream_unstructured").is_none());
+    }
+
+    #[test]
+    fn new_turn_json_carries_reply_times_and_live_replies_unavailable() {
+        let at: crate::time::Timestamp = "2026-01-01T00:00:00Z".parse().expect("valid timestamp");
+        let turn = CodingConversationTurn {
+            replies: vec!["First.".to_owned(), "Second.".to_owned()],
+            reply_times: vec![Some(at), None],
+            live_replies_unavailable: true,
+            status: CodingTurnStatus::Running,
+            ..CodingConversationTurn::default()
+        };
+        let json = serde_json::to_value(&turn).expect("turn serializes");
+        assert_eq!(json["reply_times"], serde_json::json!([at, null]));
+        assert_eq!(json["live_replies_unavailable"], true);
+        assert!(json.get("stream_structured").is_none());
+        assert!(json.get("stream_unstructured").is_none());
+        let decoded: CodingConversationTurn =
+            serde_json::from_value(json).expect("new turn JSON decodes");
+        assert_eq!(decoded, turn);
     }
 }

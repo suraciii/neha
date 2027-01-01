@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandResultMap, Commands } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { dateTimeLabel } from "@/shared/lib/format";
+import { dateTimeLabel, timeOfDay } from "@/shared/lib/format";
 import {
   closeShortcutLayer,
   forgetShortcutLayers,
@@ -82,7 +82,7 @@ function runningSnapshot(overrides: Partial<Snapshot> = {}): Snapshot {
     exit_code: undefined,
     conversation: conversation({
       status: "running",
-      turns: [turn({ status: "running", replies: ["Working."], live_status: "running_command" })],
+      turns: [turn({ status: "running", replies: ["Working."] })],
     }),
     ...overrides,
   });
@@ -181,6 +181,18 @@ function element<T extends Element>(root: ParentNode, selector: string): T {
   const found = root.querySelector<T>(selector);
   if (!found) throw new Error(`no ${selector} in the view`);
   return found;
+}
+
+function runningLineText(): string {
+  const status = within(document.body).getByText(/^(Running|运行中)$/);
+  return status.parentElement?.textContent ?? "";
+}
+
+function absenceMarker(): HTMLElement | null {
+  const text = within(document.body).queryByText(
+    /^(Live replies unavailable|No reply recorded|实时回复不可见|未记录到回复)$/,
+  );
+  return text?.closest("p") ?? null;
 }
 
 function inspectCalls(calls: Call[]) {
@@ -334,23 +346,44 @@ describe("CodingConversationView pure helpers", () => {
     expect(cleanPrompt("   ")).toBe("");
   });
 
-  it("keys turn content by each turn's label and output_redirected flag", () => {
+  it("keys turn content by each turn's label, reply times, and live-replies fact", () => {
     const base = conversationContentKey(
-      conversation({ turns: [turn({ label: "First", output_redirected: false })] }),
+      conversation({
+        turns: [turn({ label: "First", reply_times: [null], live_replies_unavailable: false })],
+      }),
     );
     expect(
       conversationContentKey(
-        conversation({ turns: [turn({ label: "First", output_redirected: false })] }),
+        conversation({
+          turns: [turn({ label: "First", reply_times: [null], live_replies_unavailable: false })],
+        }),
       ),
     ).toBe(base);
     expect(
       conversationContentKey(
-        conversation({ turns: [turn({ label: "Second", output_redirected: false })] }),
+        conversation({
+          turns: [turn({ label: "Second", reply_times: [null], live_replies_unavailable: false })],
+        }),
       ),
     ).not.toBe(base);
     expect(
       conversationContentKey(
-        conversation({ turns: [turn({ label: "First", output_redirected: true })] }),
+        conversation({
+          turns: [
+            turn({
+              label: "First",
+              reply_times: ["2026-05-01T09:03:00.000Z"],
+              live_replies_unavailable: false,
+            }),
+          ],
+        }),
+      ),
+    ).not.toBe(base);
+    expect(
+      conversationContentKey(
+        conversation({
+          turns: [turn({ label: "First", reply_times: [null], live_replies_unavailable: true })],
+        }),
       ),
     ).not.toBe(base);
   });
@@ -594,18 +627,15 @@ describe("CodingConversationView header", () => {
       snapshot({
         conversation: conversation({
           status: "running",
-          turns: [turn({ status: "running", replies: [], live_status: "reading" })],
+          turns: [turn({ status: "running", replies: [] })],
         }),
         status: "running",
         can_stop: true,
         exit_code: undefined,
       }),
     );
-    await waitFor(() =>
-      expect(element(h.view.baseElement, ".coding-conv__live-text").textContent).toContain(
-        "正在读取文件…",
-      ),
-    );
+    await waitFor(() => expect(runningLineText()).toContain("运行中"));
+    expect(runningLineText()).not.toContain("正在读取文件");
     expect(element(h.view.baseElement, ".coding-conv__subtitle").textContent).toContain("只读");
     expect(document.body.querySelector(".coding-conv__foot-text")).toBeNull();
     const info = await openInfo();
@@ -751,7 +781,7 @@ describe("CodingConversationView neutral ending", () => {
     expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended · 20 min");
   });
 
-  it("renders one activity line at the end while running, then a neutral ending line", async () => {
+  it("renders one running line with elapsed time while running, then a neutral ending line", async () => {
     vi.useFakeTimers({ now: new Date(AT) });
     let current = runningSnapshot({
       conversation: conversation({
@@ -766,7 +796,6 @@ describe("CodingConversationView neutral ending", () => {
             process_session_id: "session-2",
             status: "running",
             replies: [],
-            live_status: "editing",
           }),
         ],
       }),
@@ -787,13 +816,8 @@ describe("CodingConversationView neutral ending", () => {
     ));
     try {
       await vi.advanceTimersByTimeAsync(0);
-      expect(view.baseElement.querySelectorAll(".coding-conv__live")).toHaveLength(1);
-      expect(within(view.baseElement).getByText("Editing files…").getAttribute("role")).toBe(
-        "status",
-      );
-      expect(element(view.baseElement, ".coding-conv__live-text").textContent).toBe(
-        "Editing files… · 0s",
-      );
+      expect(within(view.baseElement).getByText("Running").getAttribute("role")).toBe("status");
+      expect(runningLineText()).toBe("Running · 0s");
       expect(document.body.querySelector(".coding-conv__ended")).toBeNull();
       expect(inspectCalls(calls)).toHaveLength(1);
 
@@ -804,7 +828,7 @@ describe("CodingConversationView neutral ending", () => {
         }),
       });
       await vi.advanceTimersByTimeAsync(2_500);
-      expect(document.body.querySelector(".coding-conv__live")).toBeNull();
+      expect(within(document.body).queryByText("Running")).toBeNull();
       expect(element(document.body, ".coding-conv__ended").textContent).toBe("Ended");
       expect(document.body.textContent).toContain("Done.");
 
@@ -887,12 +911,8 @@ describe("CodingConversationView neutral ending", () => {
         conversation: conversation({ status: "running", turns: [] }),
       }),
     );
-    await waitFor(() =>
-      expect(element(h.view.baseElement, ".coding-conv__live-text").textContent).toBe(
-        "Waiting for a reply…",
-      ),
-    );
-    expect(h.view.baseElement.querySelector(".coding-conv__quiet")).toBeNull();
+    await waitFor(() => expect(runningLineText()).toBe("Running"));
+    expect(within(h.view.baseElement).queryByText("No messages recorded")).toBeNull();
   });
 
   it("revalidates on a wake after the conversation ended, without a poll timer", async () => {
@@ -943,7 +963,7 @@ describe("CodingConversationView neutral ending", () => {
 });
 
 describe("CodingConversationView transcript states", () => {
-  it("shows the neutral no-text note only when there is no prompt, reply, or activity", async () => {
+  it("shows the neutral empty note only when there is no prompt or reply", async () => {
     const cases = [
       {
         name: "no text at all",
@@ -983,7 +1003,7 @@ describe("CodingConversationView transcript states", () => {
       await waitFor(() => expect(document.body.querySelector(".coding-conv__ended")).toBeTruthy());
       const note = document.body.querySelector(".coding-conv__quiet");
       if (sample.expectNote) {
-        expect(note?.textContent, sample.name).toBe("Nothing was recorded for this conversation.");
+        expect(note?.textContent, sample.name).toBe("No messages recorded");
       } else {
         expect(note, sample.name).toBeNull();
       }
@@ -1009,13 +1029,11 @@ describe("CodingConversationView transcript states", () => {
         }),
       }),
     );
-    await waitFor(() =>
-      expect(document.body.querySelector(".coding-conv__live-text")?.textContent).toBe(
-        "Waiting for a reply… · 15s",
-      ),
-    );
-    expect(document.body.querySelector(".coding-conv__quiet")).toBeNull();
-    expect(document.body.querySelector(".coding-conv__prompt")).not.toBeNull();
+    await waitFor(() => expect(runningLineText()).toBe("Running · 15s"));
+    expect(within(document.body).queryByText("No messages recorded")).toBeNull();
+    expect(
+      within(document.body).getByText("Fix the broken image preview after a paste."),
+    ).toBeTruthy();
   });
 
   it("says when earlier turns were trimmed", async () => {
@@ -1136,131 +1154,70 @@ describe("CodingConversationView honest states", () => {
     });
   }
 
-  it("renders the five running activity rungs with honest facts", async () => {
+  it("renders only Running and the real elapsed time in both languages", async () => {
     vi.useFakeTimers({ now: new Date(NOW) });
     try {
       const cases: { name: string; overrides: Partial<Turn>; expected: string }[] = [
         {
-          name: "tool actions with steps and recency",
-          overrides: {
-            live_status: "reading",
-            activity_count: 3,
-            started_at: atOffset(-300_000),
-            last_activity_at: atOffset(-20_000),
-          },
-          expected: "Reading files… · 3 steps · active just now",
+          name: "seconds",
+          overrides: { started_at: atOffset(-15_000) },
+          expected: "Running · 15s",
         },
         {
-          name: "one tool action",
-          overrides: {
-            live_status: "editing",
-            activity_count: 1,
-            started_at: atOffset(-300_000),
-            last_activity_at: atOffset(-5_000),
-          },
-          expected: "Editing files… · 1 step · active just now",
+          name: "one minute",
+          overrides: { started_at: atOffset(-60_000) },
+          expected: "Running · 1 min",
         },
         {
-          name: "tool action without steps keeps recency",
-          overrides: {
-            live_status: "running_command",
-            started_at: atOffset(-120_000),
-            last_activity_at: atOffset(-5_000),
-          },
-          expected: "Running a command… · active just now",
+          name: "two minutes",
+          overrides: { started_at: atOffset(-120_000) },
+          expected: "Running · 2 min",
         },
         {
-          name: "tool action without recency falls back to trusted elapsed",
-          overrides: {
-            live_status: "searching",
-            activity_count: 2,
-            started_at: atOffset(-120_000),
-          },
-          expected: "Searching… · 2 steps · 2 min",
-        },
-        {
-          name: "working",
-          overrides: {
-            live_status: "working",
-            started_at: atOffset(-120_000),
-            last_activity_at: atOffset(-5_000),
-          },
-          expected: "Working… · 2 min · active just now",
-        },
-        {
-          name: "redirected output",
-          overrides: {
-            live_status: "waiting",
-            output_redirected: true,
-            started_at: atOffset(-120_000),
-          },
-          expected: "Running · 2 min · Output goes elsewhere and can’t be shown live",
-        },
-        {
-          name: "unstructured output",
-          overrides: {
-            live_status: "working",
-            unstructured_output: true,
-            started_at: atOffset(-60_000),
-            last_activity_at: atOffset(-5_000),
-          },
-          expected: "Running · 1 min · active just now (live chat unavailable)",
-        },
-        {
-          name: "unstructured output without trusted recency",
-          overrides: {
-            live_status: "working",
-            unstructured_output: true,
-            started_at: atOffset(-60_000),
-            last_activity_at: undefined,
-          },
-          expected: "Running · 1 min · (live chat unavailable)",
-        },
-        {
-          name: "zero output under thirty seconds",
-          overrides: {
-            live_status: undefined,
-            started_at: atOffset(-15_000),
-          },
-          expected: "Waiting for a reply… · 15s",
-        },
-        {
-          name: "zero output after thirty seconds",
-          overrides: {
-            live_status: undefined,
-            started_at: atOffset(-60_000),
-          },
-          expected: "Running · 1 min · No live output yet",
+          name: "hours",
+          overrides: { started_at: atOffset(-7_200_000) },
+          expected: "Running · 2 hr",
         },
       ];
       for (const sample of cases) {
         setup(() => activeRunning(sample.overrides));
         await vi.advanceTimersByTimeAsync(0);
         const stream = within(document.body).getByRole("region", { name: "Coding chat" });
-        expect(stream.textContent, sample.name).toContain(sample.expected);
+        expect(runningLineText(), sample.name).toBe(sample.expected);
+        expect(stream.textContent, sample.name).not.toMatch(
+          /Reading files|Editing files|Running a command|Searching|Working…|Waiting for a reply|steps|active just now|live chat unavailable|No live output/,
+        );
         cleanup();
       }
+
+      setup(() => activeRunning({ started_at: undefined }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runningLineText()).toBe("Running");
+      cleanup();
+
+      setLocale("zh-CN");
+      setup(() => activeRunning({ started_at: atOffset(-120_000) }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runningLineText()).toBe("运行中 · 已运行 2 分钟");
+      setLocale("en-US");
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("keeps the working rung when unstructured output already has transcript progress", async () => {
+  it("keeps the running line independent of live-replies visibility and replies", async () => {
     vi.useFakeTimers({ now: new Date(NOW) });
     try {
       setup(() =>
         activeRunning({
-          live_status: "working",
-          unstructured_output: true,
           replies: ["Streamed reply."],
+          live_replies_unavailable: true,
           started_at: atOffset(-120_000),
-          last_activity_at: atOffset(-5_000),
         }),
       );
       await vi.advanceTimersByTimeAsync(0);
-      const stream = within(document.body).getByRole("region", { name: "Coding chat" });
-      expect(stream.textContent).toContain("Working… · 2 min · active just now");
-      expect(stream.textContent).not.toContain("live chat unavailable");
+      expect(runningLineText()).toBe("Running · 2 min");
+      expect(absenceMarker()).toBeNull();
       cleanup();
     } finally {
       vi.useRealTimers();
@@ -1274,70 +1231,66 @@ describe("CodingConversationView honest states", () => {
       setup(() =>
         activeRunning({
           prompt,
-          live_status: "working",
           started_at: atOffset(-59_000),
-          last_activity_at: atOffset(-59_000),
         }),
       );
       await vi.advanceTimersByTimeAsync(0);
       const stream = within(document.body).getByRole("region", { name: "Coding chat" });
-      expect(stream.textContent).toContain("Working… · 59s · active just now");
-      const status = within(document.body).getByText("Working…");
+      expect(stream.textContent).toContain("Running · 59s");
+      const status = within(document.body).getByText("Running");
       expect(status.getAttribute("role")).toBe("status");
       const fold = within(document.body).getByRole("button", { name: "Show full instruction" });
       fold.focus();
       expect(document.activeElement).toBe(fold);
 
       await vi.advanceTimersByTimeAsync(15_000);
-      expect(within(document.body).getByText("Working…")).toBe(status);
+      expect(within(document.body).getByText("Running")).toBe(status);
       expect(status.getAttribute("role")).toBe("status");
       expect(document.activeElement).toBe(fold);
-      expect(stream.textContent).toContain("Working… · 1 min · active 1m ago");
+      expect(stream.textContent).toContain("Running · 1 min");
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("switches rung five at 31 seconds and refreshes immediately on visibility and foreground", async () => {
+  it("refreshes the elapsed duration every 15 seconds and on visibility and foreground", async () => {
     vi.useFakeTimers({ now: new Date(NOW) });
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     try {
-      setup(() => activeRunning({ live_status: undefined, started_at: atOffset(0) }));
+      setup(() => activeRunning({ started_at: atOffset(0) }));
       await vi.advanceTimersByTimeAsync(0);
-      const stream = within(document.body).getByRole("region", { name: "Coding chat" });
-      expect(stream.textContent).toContain("Waiting for a reply… · 0s");
+      const live = () => runningLineText();
+      expect(live()).toBe("Running · 0s");
 
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(stream.textContent).toContain("Waiting for a reply… · 30s");
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(stream.textContent).toContain("Running · 31s · No live output yet");
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(live()).toBe("Running · 15s");
 
       visibility.mockReturnValue("hidden");
       document.dispatchEvent(new Event("visibilitychange"));
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(stream.textContent).toContain("Running · 31s · No live output yet");
+      expect(live()).toBe("Running · 15s");
 
       visibility.mockReturnValue("visible");
       document.dispatchEvent(new Event("visibilitychange"));
       await vi.advanceTimersByTimeAsync(0);
-      expect(stream.textContent).toContain("Running · 1 min · No live output yet");
+      expect(live()).toBe("Running · 1 min");
 
       visibility.mockReturnValue("hidden");
       document.dispatchEvent(new Event("visibilitychange"));
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(stream.textContent).toContain("Running · 1 min · No live output yet");
+      expect(live()).toBe("Running · 1 min");
 
       visibility.mockReturnValue("visible");
       window.dispatchEvent(new Event("focus"));
       await vi.advanceTimersByTimeAsync(0);
-      expect(stream.textContent).toContain("Running · 2 min · No live output yet");
+      expect(live()).toBe("Running · 2 min");
     } finally {
       vi.restoreAllMocks();
       vi.useRealTimers();
     }
   });
 
-  it("removes the activity line and timer when the process exited even if the turn still says running", async () => {
+  it("removes the running line and timer when the process exited even if the turn still says running", async () => {
     vi.useFakeTimers({ now: new Date(NOW) });
     try {
       const h = setup(() =>
@@ -1348,8 +1301,8 @@ describe("CodingConversationView honest states", () => {
             turns: [
               turn({
                 status: "running",
-                live_status: "reading",
                 replies: ["Partial."],
+                live_replies_unavailable: true,
                 started_at: atOffset(-15_000),
               }),
             ],
@@ -1358,8 +1311,9 @@ describe("CodingConversationView honest states", () => {
       );
       await vi.advanceTimersByTimeAsync(0);
       const stream = within(document.body).getByRole("region", { name: "Coding chat" });
-      expect(within(stream).queryByText("Reading files…")).toBeNull();
-      expect(stream.textContent).not.toContain("Reading files…");
+      expect(within(document.body).queryByText("Running")).toBeNull();
+      expect(stream.textContent).not.toContain("Running ·");
+      expect(absenceMarker()).toBeNull();
       expect(within(document.body).getByText("Ended").getAttribute("role")).toBe("status");
       expect(inspectCalls(h.calls)).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(10_000);
@@ -1369,7 +1323,41 @@ describe("CodingConversationView honest states", () => {
     }
   });
 
-  it("uses only the active turn's actions, time, and recency for the activity line", async () => {
+  it("shows No reply recorded when the process exited even if the turn still says running", async () => {
+    vi.useFakeTimers({ now: new Date(NOW) });
+    try {
+      setup(() =>
+        snapshot({
+          status: "exited",
+          conversation: conversation({
+            status: "running",
+            turns: [
+              turn({
+                status: "running",
+                replies: [],
+                live_replies_unavailable: true,
+                started_at: atOffset(-15_000),
+              }),
+            ],
+          }),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const stream = within(document.body).getByRole("region", { name: "Coding chat" });
+      expect(within(document.body).queryByText("Running")).toBeNull();
+      expect(stream.textContent).not.toContain("Running ·");
+      const absence = absenceMarker();
+      if (absence === null) throw new Error("no absence marker");
+      expect(absence.getAttribute("role")).toBe("status");
+      expect(absence.textContent).toBe("No reply recorded");
+      expect(absence.querySelector("use")).toBeNull();
+      expect(within(document.body).getByText("Ended").getAttribute("role")).toBe("status");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses only the active turn's start time for the running line", async () => {
     vi.useFakeTimers({ now: new Date(NOW) });
     try {
       setup(() =>
@@ -1385,9 +1373,6 @@ describe("CodingConversationView honest states", () => {
                 status: "completed",
                 prompt: "Earlier",
                 replies: ["Earlier reply."],
-                live_status: "reading",
-                activity_count: 5,
-                last_activity_at: atOffset(-1_000),
                 started_at: atOffset(-600_000),
               }),
               turn({
@@ -1395,7 +1380,6 @@ describe("CodingConversationView honest states", () => {
                 status: "running",
                 prompt: "Current",
                 replies: [],
-                live_status: undefined,
                 started_at: atOffset(-15_000),
               }),
             ],
@@ -1403,18 +1387,17 @@ describe("CodingConversationView honest states", () => {
         }),
       );
       await vi.advanceTimersByTimeAsync(0);
-      const status = within(document.body).getByText("Waiting for a reply…");
+      const status = within(document.body).getByText("Running");
       expect(status.getAttribute("role")).toBe("status");
-      expect(status.parentElement?.textContent).toBe("Waiting for a reply… · 15s");
-      expect(status.parentElement?.textContent).not.toContain("Reading files…");
-      expect(status.parentElement?.textContent).not.toContain("steps");
-      expect(status.parentElement?.textContent).not.toContain("active just now");
+      expect(status.parentElement?.textContent).toBe("Running · 15s");
+      expect(status.parentElement?.textContent).not.toContain("10 min");
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("shows the quiet reason, optional resume hint, and separate duration when the whole conversation is empty", async () => {
+  it("shows the quiet empty state with a copy hint only for a real resume command", async () => {
+    // dsh copies its session id; the empty state must not point at a resume command.
     setup(() =>
       snapshot({
         conversation: conversation({
@@ -1430,20 +1413,37 @@ describe("CodingConversationView honest states", () => {
       }),
     );
     await waitForEndedLine();
+    expect(within(document.body).getByText("No messages recorded")).toBeTruthy();
+    expect(within(document.body).queryByText("Copy the resume command from “…”")).toBeNull();
     expect(
-      within(document.body).getByText("Nothing was recorded for this conversation."),
-    ).toBeTruthy();
-    expect(
-      within(document.body).getByText(
-        "Open “…” at the top right for details or to copy the resume command.",
-      ),
-    ).toBeTruthy();
+      within(document.body)
+        .getByText("No messages recorded")
+        .classList.contains("coding-conv__quiet--empty"),
+    ).toBe(true);
     expect(within(document.body).getByText("Ended · 3 min").getAttribute("role")).toBe("status");
     expect(document.body.querySelectorAll("[data-turn]")).toHaveLength(0);
     expect(within(document.body).queryByRole("alert")).toBeNull();
     expect(within(document.body).queryByRole("button", { name: "Read again" })).toBeNull();
     const info = await openInfo();
     expect(within(info).getByRole("button", { name: "Copy session ID" })).toBeTruthy();
+    cleanup();
+
+    // A non-dsh resume command enables the hint.
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          tool: "pi",
+          agent_session_id: undefined,
+          resume_cmd: "pi --session session-pi",
+          turns: [turn({ prompt: undefined, replies: undefined })],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    expect(within(document.body).getByText("No messages recorded")).toBeTruthy();
+    expect(within(document.body).getByText("Copy the resume command from “…”")).toBeTruthy();
+    const piInfo = await openInfo();
+    expect(within(piInfo).getByRole("button", { name: "Copy resume command" })).toBeTruthy();
     cleanup();
 
     setup(() =>
@@ -1456,66 +1456,33 @@ describe("CodingConversationView honest states", () => {
       }),
     );
     await waitForEndedLine();
-    expect(
-      within(document.body).getByText("Nothing was recorded for this conversation."),
-    ).toBeTruthy();
-    expect(
-      within(document.body).queryByText(
-        "Open “…” at the top right for details or to copy the resume command.",
-      ),
-    ).toBeNull();
+    expect(within(document.body).getByText("No messages recorded")).toBeTruthy();
+    expect(within(document.body).queryByText("Copy the resume command from “…”")).toBeNull();
     const bareInfo = await openInfo();
     expect(within(bareInfo).queryByRole("button", { name: "Copy session ID" })).toBeNull();
     expect(within(bareInfo).queryByRole("button", { name: "Copy resume command" })).toBeNull();
-    cleanup();
-
-    setup(() =>
-      snapshot({
-        conversation: conversation({
-          agent_session_id: undefined,
-          resume_cmd: undefined,
-          turns: [turn({ prompt: undefined, replies: undefined, output_redirected: true })],
-        }),
-      }),
-    );
-    await waitForEndedLine();
-    expect(
-      within(document.body).getByText(
-        "The details didn’t reach this chat. The result may be in a file or summarized in chat.",
-      ),
-    ).toBeTruthy();
-    expect(
-      within(document.body).queryByText(
-        "Open “…” at the top right for details or to copy the resume command.",
-      ),
-    ).toBeNull();
   });
 
-  it("renders the redirected quiet reason as Chinese phrases with the resume hint", async () => {
+  it("renders the Chinese empty state and resume hint without phrase spans", async () => {
     setLocale("zh-CN");
     setup(() =>
       snapshot({
         conversation: conversation({
-          turns: [turn({ prompt: undefined, replies: undefined, output_redirected: true })],
+          tool: "pi",
+          agent_session_id: undefined,
+          resume_cmd: "pi --session session-pi",
+          turns: [turn({ prompt: undefined, replies: undefined })],
         }),
       }),
     );
     await waitForEndedLine();
     const stream = within(document.body).getByRole("region", { name: "编程对话" });
-    expect(stream.textContent).toContain(
-      "这段对话的详细过程未传回此处，结果可能已写入文件或在聊天中汇总。",
-    );
-    expect(stream.textContent).toContain("可在右上角「…」查看详情或复制续接命令。");
-    const phrases = [...stream.querySelectorAll("span")]
-      .filter((element) => element.classList.contains("coding-conv__phrase"))
-      .map((element) => element.textContent);
-    expect(phrases).toEqual([
-      "这段对话的详细过程未传回此处，",
-      "结果可能已写入文件或在聊天中汇总。",
-    ]);
+    expect(stream.textContent).toContain("无对话记录");
+    expect(stream.textContent).toContain("在「…」中复制恢复命令");
+    expect(stream.textContent).not.toContain("这段对话的详细过程");
   });
 
-  it("shows an inline no-reply note for an ended prompt without text replies", async () => {
+  it("shows a dash and No reply recorded for an ended turn without replies", async () => {
     setup(() =>
       snapshot({
         conversation: conversation({
@@ -1523,7 +1490,6 @@ describe("CodingConversationView honest states", () => {
             turn({
               prompt: "Do the thing",
               replies: [],
-              output_redirected: true,
               started_at: AT,
               ended_at: "2026-05-01T09:03:21.000Z",
             }),
@@ -1533,26 +1499,16 @@ describe("CodingConversationView honest states", () => {
     );
     await waitForEndedLine();
     expect(within(document.body).getByText("Do the thing")).toBeTruthy();
-    const note = within(document.body).getByText(
-      "Output went elsewhere, so no reply was recorded here.",
-    );
-    expect(note.getAttribute("role")).toBe("status");
+    const absence = absenceMarker();
+    if (absence === null) throw new Error("no absence marker");
+    expect(absence.getAttribute("role")).toBe("status");
+    expect(absence.textContent).toBe("No reply recorded");
+    const mark = element<HTMLElement>(absence, "[aria-hidden='true']");
+    expect(mark.textContent).toBe("");
+    expect(mark.querySelector("use")).toBeNull();
     const stream = within(document.body).getByRole("region", { name: "Coding chat" });
     expect(stream.textContent).not.toContain("dsh ·");
     expect(within(document.body).getByText("Ended · 3 min")).toBeTruthy();
-    cleanup();
-
-    setup(() =>
-      snapshot({
-        conversation: conversation({
-          turns: [turn({ prompt: "Do the thing", replies: [], output_redirected: false })],
-        }),
-      }),
-    );
-    await waitForEndedLine();
-    expect(
-      within(document.body).getByText("No text reply was recorded for this run."),
-    ).toBeTruthy();
     cleanup();
 
     vi.useFakeTimers({ now: new Date(NOW) });
@@ -1566,7 +1522,6 @@ describe("CodingConversationView honest states", () => {
                 status: "running",
                 prompt: "Do the thing",
                 replies: [],
-                live_status: "waiting",
                 started_at: atOffset(-15_000),
               }),
             ],
@@ -1574,17 +1529,227 @@ describe("CodingConversationView honest states", () => {
         }),
       );
       await vi.advanceTimersByTimeAsync(0);
-      expect(
-        within(document.body).queryByText("No text reply was recorded for this run."),
-      ).toBeNull();
-      expect(
-        within(document.body).queryByText("Output went elsewhere, so no reply was recorded here."),
-      ).toBeNull();
-      const status = within(document.body).getByText("Waiting for a reply…");
-      expect(status.parentElement?.textContent).toBe("Waiting for a reply… · 15s");
+      expect(absenceMarker()).toBeNull();
+      expect(runningLineText()).toBe("Running · 15s");
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("marks live replies unavailable only on the active running turn without replies", async () => {
+    vi.useFakeTimers({ now: new Date(NOW) });
+    try {
+      setup(() =>
+        activeRunning({
+          live_replies_unavailable: true,
+          replies: [],
+          started_at: atOffset(-120_000),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const marker = absenceMarker();
+      if (marker === null) throw new Error("no absence marker");
+      expect(marker.getAttribute("role")).toBe("status");
+      expect(marker.textContent).toBe("Live replies unavailable");
+      const mark = element<HTMLElement>(marker, "[aria-hidden='true']");
+      expect(mark.getAttribute("aria-hidden")).toBe("true");
+      expect(mark.querySelector("use")?.getAttribute("href")).toContain("i-eye-off");
+      expect(runningLineText()).toBe("Running · 2 min");
+      cleanup();
+
+      // A visible reply replaces the marker in place.
+      setup(() =>
+        activeRunning({
+          live_replies_unavailable: true,
+          replies: ["Now visible."],
+          started_at: atOffset(-120_000),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(absenceMarker()).toBeNull();
+      expect(within(document.body).getByText("Now visible.")).toBeTruthy();
+      cleanup();
+
+      // No evidence leaves the reply position blank.
+      setup(() =>
+        activeRunning({
+          live_replies_unavailable: false,
+          replies: [],
+          started_at: atOffset(-120_000),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(absenceMarker()).toBeNull();
+      cleanup();
+
+      // An ended turn never borrows the running-only eye mark.
+      setup(() =>
+        snapshot({
+          conversation: conversation({
+            turns: [
+              turn({
+                status: "completed",
+                replies: [],
+                live_replies_unavailable: true,
+              }),
+            ],
+          }),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const endedMarker = absenceMarker();
+      if (endedMarker === null) throw new Error("no absence marker");
+      expect(endedMarker.textContent).toBe("No reply recorded");
+      expect(endedMarker.querySelector("use")).toBeNull();
+      cleanup();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never lets an earlier running turn borrow the live-replies-unavailable mark", async () => {
+    vi.useFakeTimers({ now: new Date(NOW) });
+    try {
+      const earlier = turn({
+        process_session_id: "session-0",
+        status: "running",
+        prompt: "Earlier",
+        replies: [],
+        live_replies_unavailable: true,
+        started_at: atOffset(-120_000),
+      });
+      const current = (unavailable: boolean) =>
+        turn({
+          process_session_id: "session-1",
+          status: "running",
+          prompt: "Current",
+          replies: [],
+          live_replies_unavailable: unavailable,
+          started_at: atOffset(-15_000),
+        });
+      setup(() =>
+        runningSnapshot({
+          conversation: conversation({
+            status: "running",
+            turns: [earlier, current(false)],
+          }),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(absenceMarker()).toBeNull();
+      cleanup();
+
+      setup(() =>
+        runningSnapshot({
+          conversation: conversation({
+            status: "running",
+            turns: [earlier, current(true)],
+          }),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(within(document.body).getAllByText("Live replies unavailable")).toHaveLength(1);
+      const earlierTurn = document.body.querySelector('[data-turn="session-0"]');
+      const activeTurn = document.body.querySelector('[data-turn="session-1"]');
+      expect(earlierTurn?.textContent).not.toContain("Live replies unavailable");
+      expect(activeTurn?.textContent).toContain("Live replies unavailable");
+      cleanup();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stamps each reply with its own recorded time or only the tool name", async () => {
+    const firstAt = "2026-05-01T09:03:00.000Z";
+    const secondAt = "2026-05-01T09:04:00.000Z";
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [
+            turn({
+              replies: ["First.", "Second.", "Third."],
+              reply_times: [firstAt, null, secondAt],
+            }),
+          ],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    const stream = within(document.body).getByRole("region", { name: "Coding chat" });
+    const stamps = within(stream)
+      .getAllByText(/^dsh(?: · .+)?$/)
+      .map((node) => node.textContent);
+    expect(stamps).toEqual([`dsh · ${timeOfDay(firstAt)}`, "dsh", `dsh · ${timeOfDay(secondAt)}`]);
+    expect(document.body.textContent).toContain("First.");
+    expect(document.body.textContent).toContain("Second.");
+    expect(document.body.textContent).toContain("Third.");
+  });
+
+  it("never falls back to ended_at for reply stamps when reply_times are absent", async () => {
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [
+            turn({
+              replies: ["First.", "Second."],
+              started_at: AT,
+              ended_at: FIVE_MINUTES_LATER,
+            }),
+          ],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    const stream = within(document.body).getByRole("region", { name: "Coding chat" });
+    const stamps = within(stream)
+      .getAllByText(/^dsh(?: · .+)?$/)
+      .map((node) => node.textContent);
+    expect(stamps).toEqual(["dsh", "dsh"]);
+  });
+
+  it("aligns reply times by index after filtering blank replies and drops mismatched times", async () => {
+    const firstAt = "2026-05-01T09:03:00.000Z";
+    const secondAt = "2026-05-01T09:04:00.000Z";
+    const thirdAt = "2026-05-01T09:05:00.000Z";
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [
+            turn({
+              replies: ["", "  ", "Second."],
+              reply_times: [firstAt, secondAt, thirdAt],
+            }),
+          ],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    const stream = within(document.body).getByRole("region", { name: "Coding chat" });
+    const stamps = within(stream)
+      .getAllByText(/^dsh(?: · .+)?$/)
+      .map((node) => node.textContent);
+    expect(stamps).toEqual([`dsh · ${timeOfDay(thirdAt)}`]);
+    expect(stream.textContent).toContain("Second.");
+    cleanup();
+
+    setup(() =>
+      snapshot({
+        conversation: conversation({
+          turns: [
+            turn({
+              replies: ["First.", "Second."],
+              reply_times: [firstAt],
+            }),
+          ],
+        }),
+      }),
+    );
+    await waitForEndedLine();
+    const mismatched = within(document.body).getByRole("region", { name: "Coding chat" });
+    const mismatchedStamps = within(mismatched)
+      .getAllByText(/^dsh(?: · .+)?$/)
+      .map((node) => node.textContent);
+    expect(mismatchedStamps).toEqual(["dsh", "dsh"]);
   });
 
   it("shows an earlier turn's own label and no-reply note without downgrading the conversation", async () => {
@@ -1621,15 +1786,13 @@ describe("CodingConversationView honest states", () => {
     const stream = within(document.body).getByRole("region", { name: "Coding chat" });
     expect(stream.textContent).toContain("Early question");
     expect(stream.textContent).not.toContain("Opened target");
-    expect(within(stream).getByText("No reply recorded").getAttribute("role")).toBe("status");
+    const absence = absenceMarker();
+    if (absence === null) throw new Error("no absence marker");
+    expect(absence.getAttribute("role")).toBe("status");
+    expect(absence.textContent).toBe("No reply recorded");
     expect(stream.textContent).toContain("Second instruction");
     expect(stream.textContent).toContain("Second reply");
-    expect(within(stream).queryByText("Nothing was recorded for this conversation.")).toBeNull();
-    expect(
-      within(stream).queryByText(
-        "The details didn’t reach this chat. The result may be in a file or summarized in chat.",
-      ),
-    ).toBeNull();
+    expect(within(stream).queryByText("No messages recorded")).toBeNull();
   });
 
   it("keeps one neutral note on an earlier failed turn without a reply", async () => {
@@ -1658,10 +1821,8 @@ describe("CodingConversationView honest states", () => {
       }),
     );
     await waitForEndedLine();
-    expect(
-      within(document.body).getByText("No text reply was recorded for this run."),
-    ).toBeTruthy();
-    expect(within(document.body).queryByText("The process exited with code 2.")).toBeNull();
+    expect(within(document.body).getByText("The process exited with code 2.")).toBeTruthy();
+    expect(within(document.body).queryByText("No reply recorded")).toBeNull();
   });
 
   it("rejects a pure shell-expression prompt without hiding natural language that contains code", async () => {
@@ -1702,12 +1863,8 @@ describe("CodingConversationView honest states", () => {
     );
     await waitForEndedLine();
     expect(within(document.body).queryByText("`cat file`")).toBeNull();
-    expect(
-      within(document.body).getByText("Nothing was recorded for this conversation."),
-    ).toBeTruthy();
-    expect(
-      within(document.body).queryByText("No text reply was recorded for this run."),
-    ).toBeNull();
+    expect(within(document.body).getByText("No messages recorded")).toBeTruthy();
+    expect(within(document.body).queryByText("No reply recorded")).toBeNull();
     expect(document.body.querySelectorAll("[data-turn]")).toHaveLength(0);
   });
 
@@ -1748,9 +1905,7 @@ describe("CodingConversationView honest states", () => {
         activeRunning({
           prompt,
           label,
-          live_status: "working",
           started_at: atOffset(-15_000),
-          last_activity_at: atOffset(-1_000),
         }),
       );
       await vi.advanceTimersByTimeAsync(0);
@@ -3058,7 +3213,6 @@ describe("CodingConversationView reduced motion", () => {
               status: "running",
               prompt: "Retry after fix",
               replies: [],
-              live_status: "working",
             }),
           ],
         },
@@ -3071,12 +3225,12 @@ describe("CodingConversationView reduced motion", () => {
     expect(body.getByText("The process exited with code 2.")).toBeTruthy();
     expect(body.getByText("The agent's run failed.")).toBeTruthy();
     expect(body.queryByText(/secret-xyz/)).toBeNull();
-    expect(body.getByText("Working…")).toBeTruthy();
+    expect(body.getByText("Running")).toBeTruthy();
     h.view.unmount();
   });
 
-  it("shows live action count, recency, and input file source when prompt is omitted", async () => {
-    const recent = new Date(Date.now() - 2 * 60_000).toISOString();
+  it("shows the input file source and running line when prompt is omitted", async () => {
+    const startedAt = new Date(Date.now() - 125_000).toISOString();
     const h = setup(
       () =>
         runningSnapshot({
@@ -3088,9 +3242,7 @@ describe("CodingConversationView reduced motion", () => {
                 prompt: undefined,
                 prompt_source: "handoff.md",
                 replies: [],
-                live_status: "editing",
-                activity_count: 4,
-                last_activity_at: recent,
+                started_at: startedAt,
               }),
             ],
           }),
@@ -3101,15 +3253,15 @@ describe("CodingConversationView reduced motion", () => {
     await waitFor(() => {
       expect(h.view.baseElement.textContent).toContain("Instruction sent via file (handoff.md)");
     });
-    expect(body.getByText("Editing files…")).toBeTruthy();
-    expect(h.view.baseElement.textContent).toContain("Editing files… · 4 steps · active 2m ago");
+    expect(body.getByText("Running")).toBeTruthy();
+    expect(runningLineText()).toContain("Running · 2 min");
+    expect(h.view.baseElement.textContent).not.toMatch(/Editing files|steps|active/);
     h.view.unmount();
   });
 
-  it("shows calm degraded status for running unstructured output without protocol jargon", async () => {
+  it("shows the Chinese live-replies marker without protocol jargon", async () => {
     setLocale("zh-CN");
-    const justNow = new Date().toISOString();
-    const startedAt = new Date(Date.now() - 60_000).toISOString();
+    const startedAt = new Date(Date.now() - 65_000).toISOString();
     const h = setup(() =>
       runningSnapshot({
         conversation: conversation({
@@ -3121,9 +3273,7 @@ describe("CodingConversationView reduced motion", () => {
               prompt: undefined,
               prompt_source: "spec.md",
               replies: [],
-              live_status: "working",
-              unstructured_output: true,
-              last_activity_at: justNow,
+              live_replies_unavailable: true,
             }),
           ],
         }),
@@ -3133,16 +3283,20 @@ describe("CodingConversationView reduced motion", () => {
     await waitFor(() => {
       expect(h.view.baseElement.textContent).toContain("通过文件传入指令（spec.md）");
     });
-    expect(body.getByText("正在运行")).toBeTruthy();
-    expect(h.view.baseElement.textContent).toContain(
-      "正在运行 · 已运行 1 分钟 · 刚刚有进展（暂无法实时展示对话）",
-    );
+    expect(body.getByText("运行中")).toBeTruthy();
+    expect(runningLineText()).toBe("运行中 · 已运行 1 分钟");
+    const marker = absenceMarker();
+    if (marker === null) throw new Error("no absence marker");
+    expect(marker.textContent).toBe("实时回复不可见");
+    const mark = element<HTMLElement>(marker, "[aria-hidden='true']");
+    expect(element(mark, "use").getAttribute("href")).toContain("i-eye-off");
+    expect(h.view.baseElement.textContent).not.toContain("暂无法实时展示对话");
     h.view.unmount();
   });
 
-  it("drops the Chinese parentheses when unstructured output has no trusted recency", async () => {
+  it("leaves the reply position blank without visibility evidence", async () => {
     setLocale("zh-CN");
-    const startedAt = new Date(Date.now() - 60_000).toISOString();
+    const startedAt = new Date(Date.now() - 65_000).toISOString();
     const h = setup(() =>
       runningSnapshot({
         conversation: conversation({
@@ -3154,8 +3308,7 @@ describe("CodingConversationView reduced motion", () => {
               prompt: undefined,
               prompt_source: "spec.md",
               replies: [],
-              live_status: "working",
-              unstructured_output: true,
+              live_replies_unavailable: false,
             }),
           ],
         }),
@@ -3164,10 +3317,9 @@ describe("CodingConversationView reduced motion", () => {
     await waitFor(() => {
       expect(h.view.baseElement.textContent).toContain("通过文件传入指令（spec.md）");
     });
-    expect(h.view.baseElement.textContent).toContain(
-      "正在运行 · 已运行 1 分钟 · 暂无法实时展示对话",
-    );
-    expect(h.view.baseElement.textContent).not.toContain("· （暂无法实时展示对话）");
+    expect(absenceMarker()).toBeNull();
+    expect(runningLineText()).toBe("运行中 · 已运行 1 分钟");
+    expect(h.view.baseElement.textContent).not.toContain("实时回复不可见");
     h.view.unmount();
   });
 });
