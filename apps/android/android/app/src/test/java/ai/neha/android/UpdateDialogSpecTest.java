@@ -109,6 +109,36 @@ public class UpdateDialogSpecTest {
     }
 
     @Test
+    public void onlyCancellingDownloadAndInstallingDialogsCarryABodyMessage() {
+        assertEquals("", spec(UpdateState.DOWNLOADING, null).message);
+        assertFalse(
+            UpdateDialogSpec.forUpdate(
+                UpdateState.DOWNLOADING,
+                null,
+                "2026.12.1",
+                8812544,
+                42,
+                true,
+                true,
+                false
+            ).message.isEmpty()
+        );
+        assertEquals("", spec(UpdateState.VERIFYING, null).message);
+        assertEquals("", spec(UpdateState.PERMISSION_REQUIRED, null).message);
+        assertFalse(spec(UpdateState.INSTALLING, null).message.isEmpty());
+        for (UpdateFailure failure : new UpdateFailure[] {
+            UpdateFailure.DOWNLOAD,
+            UpdateFailure.VERIFY,
+            UpdateFailure.STORAGE,
+            UpdateFailure.CONFLICT,
+            UpdateFailure.PERMISSION,
+            UpdateFailure.INSTALL
+        }) {
+            assertEquals(failure.name(), "", spec(UpdateState.ERROR, failure).message);
+        }
+    }
+
+    @Test
     public void permissionRequiredOffersSettingsAndCancel() {
         UpdateDialogSpec permission = spec(UpdateState.PERMISSION_REQUIRED, null);
         assertEquals("Allow Neha to install updates", permission.title);

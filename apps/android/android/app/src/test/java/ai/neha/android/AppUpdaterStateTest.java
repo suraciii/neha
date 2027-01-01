@@ -78,7 +78,7 @@ public final class AppUpdaterStateTest {
     }
 
     @Test
-    public void silentCheckFailureKeepsExistingCandidateWhileManualFailureOpensErrorDialog() {
+    public void silentCheckFailureKeepsExistingCandidateWhileManualFailureReportsInline() {
         AppUpdaterState state = new AppUpdaterState();
         UpdateManifest v1 = manifest("2026.12.1", 2048);
 

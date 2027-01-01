@@ -1414,7 +1414,13 @@ final class AppUpdater {
                 titleView.setContentDescription(null);
             }
         }
-        dialogMessage.setText(spec.message);
+        boolean hasMessage = spec.message != null && !spec.message.isEmpty();
+        dialogMessage.setText(hasMessage ? spec.message : "");
+        dialogMessage.setVisibility(hasMessage ? View.VISIBLE : View.GONE);
+        LinearLayout.LayoutParams progressParams =
+            (LinearLayout.LayoutParams) dialogProgress.getLayoutParams();
+        progressParams.topMargin = hasMessage ? dp(dialog.getContext(), 16) : 0;
+        dialogProgress.setLayoutParams(progressParams);
         dialog.setCancelable(spec.cancelable);
         dialogProgress.setVisibility(spec.indeterminate || spec.horizontal ? View.VISIBLE : View.GONE);
         dialogProgress.setIndeterminate(spec.indeterminate);

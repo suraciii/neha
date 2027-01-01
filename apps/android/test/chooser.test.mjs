@@ -9,7 +9,7 @@
 // changed selector, a leaked pairing code, or a lost focus restoration fails
 // here.
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -2139,6 +2139,16 @@ test("the bundled pages keep their strict CSP, ids, and no device chrome", () =>
   // device shell, or demo data.
   assert.doesNotMatch(chooserHtml, /class="(?:os|gesture|device|scan-target)"/);
   assert.doesNotMatch(chooserHtml, /12:42|离线演示|demo/i);
+  // The Nightly pill owns the info icon: a sibling svg would render outside the capsule.
+  const versionBadge = chooserHtml.match(
+    /<button\b[^>]*\bid="version-badge"[\s\S]*?<\/button>/,
+  )?.[0];
+  assert.ok(versionBadge, "index.html declares the #version-badge button");
+  assert.match(
+    versionBadge,
+    /<span\b[^>]*\bclass="channel"[^>]*>\s*<span\b[^>]*\bid="version-badge-text"[^>]*>[\s\S]*?<\/span>\s*<svg\b[^>]*>[\s\S]*?<use\b[^>]*\bhref="#i-info"[\s\S]*?<\/svg>\s*<\/span>/,
+    "#version-badge keeps #version-badge-text and #i-info inside one .channel pill",
+  );
 
   // A fake DOM that fabricates an element for every id would miss broken bindings.
   for (const [, id] of source.matchAll(/(?:getElementById|writeText)\("([\w-]+)"/g)) {
@@ -2210,14 +2220,25 @@ test("the Android shell assets avoid technical leaks and retired Chinese terms",
 });
 
 test("the Android shell resources and updater never use the retired 每日构建 translation", () => {
+  const res = join(ANDROID, "android/app/src/main/res");
+  const java = join(ANDROID, "android/app/src/main/java/ai/neha/android");
   const files = [
-    join(ANDROID, "android/app/src/main/res/values/strings.xml"),
-    join(ANDROID, "android/app/src/main/res/values-zh/strings.xml"),
-    join(ANDROID, "android/app/src/main/java/ai/neha/android/UpdateDialogSpec.java"),
-    join(ANDROID, "android/app/src/main/java/ai/neha/android/UpdatePolicy.java"),
-    join(ANDROID, "android/app/src/main/java/ai/neha/android/AppUpdater.java"),
-    join(ANDROID, "android/app/src/main/java/ai/neha/android/AppUpdaterState.java"),
+    ...readdirSync(res, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.startsWith("values"))
+      .map((entry) => join(res, entry.name, "strings.xml"))
+      .filter((file) => existsSync(file)),
+    ...readdirSync(java, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".java"))
+      .map((entry) => join(java, entry.name)),
   ];
+  assert.ok(
+    files.some((file) => file.endsWith("strings.xml")),
+    "scans shell strings",
+  );
+  assert.ok(
+    files.some((file) => file.endsWith(".java")),
+    "scans shell Java sources",
+  );
   for (const file of files) {
     const text = readFileSync(file, "utf8");
     assert.equal(text.includes("每日构建"), false, `${file} contains 每日构建`);
