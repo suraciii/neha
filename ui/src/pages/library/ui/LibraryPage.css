@@ -394,6 +394,11 @@
     min-width: 0;
   }
 
+  .plugin-connections__oauth-guide {
+    display: grid;
+    gap: var(--sp-1);
+  }
+
   .plugin-connections__oauth-actions {
     display: flex;
     flex-wrap: wrap;
