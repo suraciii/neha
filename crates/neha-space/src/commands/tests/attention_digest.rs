@@ -3915,6 +3915,87 @@ async fn attention_summon_targets_cover_a_blocked_task_only_for_targeted_users()
 }
 
 #[tokio::test]
+async fn attention_dismissing_a_merged_summon_hides_its_blocked_task() {
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+    let (group, root, bot) = seed_attention_group(&space, &owner, Some(&other), "Dismiss").await;
+    let task = Id::new();
+    let summon = Id::new();
+    space
+        .record(
+            Id::new(),
+            "dismiss-merged-summon",
+            blocked_task_summon_drafts(owner.id, bot, group, root, task, summon, Vec::new(), None),
+            json!({}),
+        )
+        .await;
+
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    assert_eq!(list(&listed, "summons").len(), 1, "{listed}");
+    assert!(list(&listed, "task_requests").is_empty(), "{listed}");
+    assert_eq!(listed["waiting_requests"], json!(1), "{listed}");
+
+    let dismissed = command(&space, &owner, CommandCall::SummonDismiss { summon }).await;
+    assert_eq!(dismissed, json!({"dismissed": summon}));
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    assert!(list(&listed, "summons").is_empty(), "{listed}");
+    assert!(
+        list(&listed, "task_requests").is_empty(),
+        "dismissing the merged summon also hides its blocked Task: {listed}"
+    );
+    assert_eq!(
+        listed.get("waiting_requests"),
+        None,
+        "the dismissed request leaves the unmuted T1 count: {listed}"
+    );
+    let other_listed = command(&space, &other, CommandCall::AttentionList).await;
+    let other_requests = list(&other_listed, "task_requests");
+    assert_eq!(
+        other_requests.len(),
+        1,
+        "another Post member still sees the blocked Task request: {other_listed}"
+    );
+    assert_eq!(other_requests[0]["task"], json!(task));
+    assert_eq!(other_requests[0]["kind"], "blocked");
+
+    // Unblocking and blocking the Task again moves changed_seq past the
+    // dismissal, so the Task request returns without a new summon.
+    space
+        .record(
+            Id::new(),
+            "reblock-after-dismiss",
+            vec![
+                draft(
+                    EventKind::TaskStateChanged,
+                    Author::User(owner.id),
+                    json!({"task": task, "state": "ready", "by": owner.id, "source": "user"}),
+                ),
+                draft(
+                    EventKind::TaskStateChanged,
+                    Author::User(owner.id),
+                    json!({
+                        "task": task,
+                        "state": "blocked",
+                        "by": owner.id,
+                        "reason": "Needs input again",
+                        "source": "user",
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    assert!(list(&listed, "summons").is_empty(), "{listed}");
+    let requests = list(&listed, "task_requests");
+    assert_eq!(requests.len(), 1, "{listed}");
+    assert_eq!(requests[0]["task"], json!(task));
+    assert_eq!(listed["waiting_requests"], json!(1), "{listed}");
+}
+
+#[tokio::test]
 async fn attention_ages_a_failed_task_by_its_latest_failed_run() {
     let space = TestSpace::open().await;
     let owner = super::super::fixtures::account(true);
