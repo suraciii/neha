@@ -10,11 +10,9 @@ import {
   createSignal,
   createUniqueId,
   For,
-  Match,
   onCleanup,
   onSettled,
   Show,
-  Switch,
   untrack,
 } from "solid-js";
 import { createDiagramLightbox } from "@/entities/file";
@@ -53,7 +51,7 @@ import "./CodingConversationView.css";
 // The view polls gently only while the process runs; a wake from the Space
 // re-reads at any time while the surface is open, including after the end.
 const CONVERSATION_POLL_MS = 2_500;
-const RECENCY_TICK_MS = 15_000;
+const ELAPSED_TICK_MS = 15_000;
 const FOLLOW_THRESHOLD_PX = 48;
 const TURN_SEPARATOR_MINUTES = 5;
 const PROMPT_LINE_LIMIT = 12;
@@ -204,29 +202,6 @@ function failureFor(error: unknown): ConversationFailure {
   return "offline";
 }
 
-type ToolLiveStatus = "reading" | "editing" | "running_command" | "searching";
-
-function isToolLiveStatus(
-  live: BackgroundProcessConversationTurn["live_status"],
-): live is ToolLiveStatus {
-  return (
-    live === "reading" || live === "editing" || live === "running_command" || live === "searching"
-  );
-}
-
-function toolLiveStatusText(live: ToolLiveStatus): string {
-  switch (live) {
-    case "reading":
-      return t("chat.processes.conversation.live.reading");
-    case "editing":
-      return t("chat.processes.conversation.live.editing");
-    case "running_command":
-      return t("chat.processes.conversation.live.running_command");
-    case "searching":
-      return t("chat.processes.conversation.live.searching");
-  }
-}
-
 // A prompt that is only an unexpanded shell expression is a command line,
 // not something the Bot said: show no bubble for it. Natural language that
 // merely contains code is left intact.
@@ -306,21 +281,6 @@ export function localDuration(seconds: number): string {
   });
 }
 
-function activityRecencyText(lastActivityAt: string | undefined, now: number): string | null {
-  const at = parseTime(lastActivityAt);
-  if (at === null) return null;
-  const ageMs = Math.max(0, now - at);
-  if (ageMs < 60_000) {
-    return t("chat.processes.conversation.live.activeJustNow");
-  }
-  const minutes = Math.floor(ageMs / 60_000);
-  if (minutes < 60) {
-    return t("chat.processes.conversation.live.activeMinutesAgo", { minutes });
-  }
-  const hours = Math.floor(minutes / 60);
-  return t("chat.processes.conversation.live.activeHoursAgo", { hours });
-}
-
 function stampTime(value: string | undefined): string {
   if (value === undefined || value.trim() === "") return "";
   return timeOfDay(value);
@@ -374,60 +334,15 @@ export function conversationContentKey(current: BackgroundProcessConversation): 
         turn.started_at ?? "",
         turn.ended_at ?? "",
         turn.label ?? "",
-        turn.output_redirected === true ? "1" : "0",
         turn.prompt ?? "",
         turn.prompt_source ?? "",
         turn.error ?? "",
-        turn.live_status ?? "",
-        String(turn.activity_count ?? 0),
-        turn.unstructured_output === true ? "1" : "0",
-        turn.last_activity_at ?? "",
         (turn.replies ?? []).join("\u0001"),
+        (turn.reply_times ?? []).join("\u0001"),
+        turn.live_replies_unavailable === true ? "1" : "0",
       ].join("\u0002"),
     ),
   ].join("\u0003");
-}
-
-function phraseSegments(text: string): string[] {
-  return text.match(/[^，]+，?/g) ?? [text];
-}
-
-function PhraseText(props: { text: string }) {
-  const chinese = () => locale().startsWith("zh");
-  return (
-    <Show when={chinese()} fallback={props.text}>
-      <For each={phraseSegments(props.text)}>
-        {(phrase) => <span class="coding-conv__phrase">{phrase}</span>}
-      </For>
-    </Show>
-  );
-}
-
-function RedirectedPhrase() {
-  return <PhraseText text={t("chat.processes.conversation.live.redirected")} />;
-}
-
-function UnstructuredPhrase(props: { recency: string }) {
-  const text = () =>
-    t("chat.processes.conversation.live.unstructured", { recency: props.recency }).trim();
-  const parts = () => {
-    if (!locale().startsWith("zh")) return null;
-    if (props.recency.trim() === "") {
-      return { before: "", phrase: text().replace(/^（/, "").replace(/）$/, "") };
-    }
-    const match = /^(.*?)(（[^）]*）)$/.exec(text());
-    return match === null ? null : { before: match[1] ?? "", phrase: match[2] ?? "" };
-  };
-  return (
-    <Show when={parts()} fallback={text()}>
-      {(segments) => (
-        <>
-          {segments().before}
-          <span class="coding-conv__phrase">{segments().phrase}</span>
-        </>
-      )}
-    </Show>
-  );
 }
 
 function promptSourceParts(file: string): { before: string; filename: string; after: string } {
@@ -460,13 +375,11 @@ function PromptSource(props: { file: string }) {
   );
 }
 
-function QuietState(props: { text: string; class?: string; hint?: string; phrases?: boolean }) {
+function QuietState(props: { text: string; class?: string; hint?: string }) {
   return (
-    <div class={["coding-conv__notice", props.class ?? ""].filter(Boolean).join(" ")} role="status">
-      <p class="coding-conv__quiet">
-        <Show when={props.phrases === true} fallback={props.text}>
-          <PhraseText text={props.text} />
-        </Show>
+    <div class="coding-conv__notice" role="status">
+      <p class={["coding-conv__quiet", props.class ?? ""].filter(Boolean).join(" ")}>
+        {props.text}
       </p>
       <Show when={props.hint}>{(hint) => <p class="coding-conv__quiet">{hint()}</p>}</Show>
     </div>
@@ -493,26 +406,32 @@ interface CleanedTurn {
   turn: BackgroundProcessConversationTurn;
   prompt: string;
   replies: string[];
+  replyTimes: Array<string | null>;
   promptSource: string;
   label: string;
-}
-
-interface LiveDetail {
-  kind: "text" | "unit" | "unstructured" | "redirected";
-  text: string;
 }
 
 interface LiveLine {
   status: string;
   unit: string | null;
-  detail: LiveDetail | null;
 }
 
 function cleanTurn(turn: BackgroundProcessConversationTurn): CleanedTurn {
+  const rawReplies = turn.replies ?? [];
+  const rawTimes = turn.reply_times ?? [];
+  const timesAligned = rawTimes.length === rawReplies.length;
+  const replies: string[] = [];
+  const replyTimes: Array<string | null> = [];
+  rawReplies.forEach((reply, index) => {
+    if (reply.trim() === "") return;
+    replies.push(reply);
+    if (timesAligned) replyTimes.push(rawTimes[index] ?? null);
+  });
   return {
     turn,
     prompt: cleanPrompt(turn.prompt),
-    replies: (turn.replies ?? []).filter((reply) => reply.trim() !== ""),
+    replies,
+    replyTimes,
     promptSource: turn.prompt_source?.trim() ?? "",
     label: turn.label?.trim() ?? "",
   };
@@ -527,6 +446,7 @@ function ConversationTurn(props: {
   botName: string | null;
   toolLabel: string;
   isLast: boolean;
+  active: boolean;
   conversationRunning: boolean;
 }) {
   const promptId = createUniqueId();
@@ -551,7 +471,6 @@ function ConversationTurn(props: {
     return text.split(/\r?\n/).length > PROMPT_LINE_LIMIT;
   };
   const promptTime = () => stampTime(turn().started_at);
-  const replyTime = () => (turn().ended_at !== undefined ? stampTime(turn().ended_at) : "");
   const botName = () => {
     const known = props.botName?.trim() ?? "";
     return known !== "" ? known : t("chat.processes.conversation.bot");
@@ -570,31 +489,28 @@ function ConversationTurn(props: {
     return parts.join(" · ");
   };
   const replies = () => props.view.replies;
-  const replyStamp = () => {
-    const time = replyTime();
+  const replyStamp = (index: number) => {
+    const time = stampTime(props.view.replyTimes[index] ?? undefined);
     return time === "" ? props.toolLabel : `${props.toolLabel} · ${time}`;
   };
   const turnEnded = () => !props.conversationRunning || turn().status !== "running";
-  const noReplyNote = (): string | null => {
-    if (!turnEnded()) return null;
-    if (hasPrompt()) {
-      if (replies().length > 0) return null;
-      return turn().output_redirected === true
-        ? t("chat.processes.conversation.noReply.redirected")
-        : t("chat.processes.conversation.noReply.text");
-    }
-    if (replies().length > 0) return null;
-    return t("chat.processes.conversation.noReply.earlier");
-  };
   // Once the conversation has ended, the last turn's terminal reason belongs in
   // the info popover beside the neutral transcript footer; earlier turns (or
   // finished turns above a live follow-up) surface their interrupted/failed
   // note inline so failures mid-session are not hidden.
   const turnEndNote = () => {
     if (props.isLast && !props.conversationRunning) return null;
-    if (noReplyNote() !== null) return null;
     if (turn().status !== "failed" && turn().status !== "stopped") return null;
     return turnEndReason(turn()) ?? t("chat.processes.conversation.failure.unknown");
+  };
+  const absenceKind = (): "unavailable" | "noReply" | null => {
+    if (replies().length > 0) return null;
+    if (turnEnded()) {
+      if (turnEndNote() !== null) return null;
+      return turn().status !== "running" ? "noReply" : null;
+    }
+    if (props.active && turn().live_replies_unavailable === true) return "unavailable";
+    return null;
   };
 
   return (
@@ -644,19 +560,30 @@ function ConversationTurn(props: {
       <For each={replies()}>
         {(reply, index) => (
           <div class="coding-conv__reply">
-            <Show when={index() === 0}>
-              <p class="coding-conv__stamp">{replyStamp()}</p>
-            </Show>
+            <p class="coding-conv__stamp">{replyStamp(index())}</p>
             <div class="coding-conv__reply-markdown">
               <Markdown text={reply} headingBase={3} onExpandDiagram={diagramLightbox.open} />
             </div>
           </div>
         )}
       </For>
-      <Show when={noReplyNote()}>
-        {(note) => (
-          <p class="coding-conv__turn-note" role="status">
-            {note()}
+      <Show when={absenceKind()}>
+        {(kind) => (
+          <p class="coding-conv__absence" role="status">
+            <Show
+              when={kind() === "unavailable"}
+              fallback={
+                <>
+                  <span class="coding-conv__absence-mark" aria-hidden="true" />
+                  <span>{t("chat.processes.conversation.noReply.text")}</span>
+                </>
+              }
+            >
+              <span class="coding-conv__absence-mark" aria-hidden="true">
+                <Icon name="eye-off" />
+              </span>
+              <span>{t("chat.processes.conversation.live.replyUnavailable")}</span>
+            </Show>
           </p>
         )}
       </Show>
@@ -880,10 +807,9 @@ export default function CodingConversationView(props: CodingConversationViewProp
   const hasAnyText = () =>
     cleanedTurns().some((entry) => entry.prompt.trim() !== "" || entry.replies.length > 0);
   const emptyConversation = () => snapshot() !== null && !running() && !hasAnyText();
-  const conversationRedirected = () => turns().some((turn) => turn.output_redirected === true);
   const safeResumeAvailable = () => {
     const resume = conversation()?.resume_cmd?.trim() ?? "";
-    return resume !== "" && copyTarget() !== null;
+    return resume !== "" && copyTarget()?.kind === "resume";
   };
 
   const liveElapsedSeconds = (
@@ -898,75 +824,15 @@ export default function CodingConversationView(props: CodingConversationViewProp
 
   const activeLiveLine = (): LiveLine => {
     const turn = activeTurn();
-    const now = nowMs();
-    const status = turn?.live_status;
-    const elapsedSeconds = liveElapsedSeconds(turn, now);
-    const elapsed =
-      elapsedSeconds === null
-        ? null
-        : t("chat.processes.conversation.live.elapsed", {
-            duration: localDuration(elapsedSeconds),
-          });
-    const recency = activityRecencyText(turn?.last_activity_at, now);
-    if (isToolLiveStatus(status)) {
-      const line: LiveLine = {
-        status: toolLiveStatusText(status),
-        unit: null,
-        detail: null,
-      };
-      const count = turn?.activity_count ?? 0;
-      if (count > 0) {
-        line.unit = t(
-          count === 1
-            ? "chat.processes.conversation.live.actions.one"
-            : "chat.processes.conversation.live.actions.other",
-          { count },
-        );
-      }
-      if (recency !== null) {
-        line.detail = { kind: "text", text: recency };
-      } else if (elapsed !== null) {
-        if (line.unit === null) line.unit = elapsed;
-        else line.detail = { kind: "unit", text: elapsed };
-      }
-      return line;
-    }
-    const ownProgress =
-      turn !== undefined &&
-      ((turn.replies ?? []).some((reply) => reply.trim() !== "") || (turn.activity_count ?? 0) > 0);
-    if (turn?.unstructured_output === true && !ownProgress) {
-      const line: LiveLine = {
-        status: t("chat.processes.conversation.live.running"),
-        unit: elapsed,
-        detail: { kind: "unstructured", text: recency ?? "" },
-      };
-      return line;
-    }
-    if (status === "working" || ownProgress) {
-      return {
-        status: t("chat.processes.conversation.live.working"),
-        unit: elapsed,
-        detail: recency === null ? null : { kind: "text", text: recency },
-      };
-    }
-    if (turn?.output_redirected === true) {
-      return {
-        status: t("chat.processes.conversation.live.running"),
-        unit: elapsed,
-        detail: { kind: "redirected", text: "" },
-      };
-    }
-    if (elapsedSeconds !== null && elapsedSeconds > 30) {
-      return {
-        status: t("chat.processes.conversation.live.running"),
-        unit: elapsed,
-        detail: { kind: "text", text: t("chat.processes.conversation.live.noOutput") },
-      };
-    }
+    const elapsedSeconds = liveElapsedSeconds(turn, nowMs());
     return {
-      status: t("chat.processes.conversation.live.waiting"),
-      unit: elapsed,
-      detail: null,
+      status: t("chat.processes.conversation.live.running"),
+      unit:
+        elapsedSeconds === null
+          ? null
+          : t("chat.processes.conversation.live.elapsed", {
+              duration: localDuration(elapsedSeconds),
+            }),
     };
   };
 
@@ -1338,7 +1204,7 @@ export default function CodingConversationView(props: CodingConversationViewProp
       const tick = setInterval(() => {
         if (document.visibilityState === "hidden") return;
         setNowMs(Date.now());
-      }, RECENCY_TICK_MS);
+      }, ELAPSED_TICK_MS);
       const onVisibility = () => {
         if (document.visibilityState !== "hidden") setNowMs(Date.now());
       };
@@ -1352,34 +1218,6 @@ export default function CodingConversationView(props: CodingConversationViewProp
         document.removeEventListener("visibilitychange", onVisibility);
         window.removeEventListener("focus", onForeground);
       };
-    },
-  );
-
-  // Rung five changes from waiting to running just past thirty seconds; a
-  // dedicated timer lands on that boundary instead of waiting for the next
-  // fifteen-second or whole-minute beat.
-  createEffect(
-    () => [running(), activeTurn(), nowMs()] as const,
-    ([isRunning, turn, now]) => {
-      if (!isRunning || turn === undefined) return;
-      const status = turn.live_status;
-      if (isToolLiveStatus(status)) return;
-      const ownProgress =
-        (turn.replies ?? []).some((reply) => reply.trim() !== "") || (turn.activity_count ?? 0) > 0;
-      if (turn.unstructured_output === true && !ownProgress) return;
-      if (status === "working" || ownProgress) return;
-      if (turn.output_redirected === true) return;
-      const start = parseTime(turn.started_at);
-      if (start === null) return;
-      const elapsedMs = Math.max(0, now - start);
-      const seconds = Math.floor(elapsedMs / 1000);
-      if (seconds > 30) return;
-      const delay = Math.max(0, 31_000 - elapsedMs);
-      const timer = window.setTimeout(() => {
-        if (document.visibilityState === "hidden") return;
-        setNowMs(Date.now());
-      }, delay);
-      return () => window.clearTimeout(timer);
     },
   );
 
@@ -1741,12 +1579,8 @@ export default function CodingConversationView(props: CodingConversationViewProp
                   when={!emptyConversation()}
                   fallback={
                     <QuietState
-                      text={
-                        conversationRedirected()
-                          ? t("chat.coding.noDetails")
-                          : t("chat.coding.noText")
-                      }
-                      phrases={conversationRedirected()}
+                      class="coding-conv__quiet--empty"
+                      text={t("chat.coding.noText")}
                       hint={safeResumeAvailable() ? t("chat.coding.resumeHint") : undefined}
                     />
                   }
@@ -1767,6 +1601,9 @@ export default function CodingConversationView(props: CodingConversationViewProp
                           botName={viewerBotName()}
                           toolLabel={toolLabel() ?? ""}
                           isLast={index === cleanedTurns().length - 1}
+                          active={
+                            activeTurn()?.process_session_id === view().turn.process_session_id
+                          }
                           conversationRunning={running()}
                         />
                       </>
@@ -1783,25 +1620,6 @@ export default function CodingConversationView(props: CodingConversationViewProp
                           <>
                             {" · "}
                             <span class="coding-conv__live-unit">{unit()}</span>
-                          </>
-                        )}
-                      </Show>
-                      <Show when={activeLiveLine().detail}>
-                        {(detail) => (
-                          <>
-                            {" · "}
-                            <Switch>
-                              <Match when={detail().kind === "redirected"}>
-                                <RedirectedPhrase />
-                              </Match>
-                              <Match when={detail().kind === "unstructured"}>
-                                <UnstructuredPhrase recency={detail().text} />
-                              </Match>
-                              <Match when={detail().kind === "unit"}>
-                                <span class="coding-conv__live-unit">{detail().text}</span>
-                              </Match>
-                              <Match when={detail().kind === "text"}>{detail().text}</Match>
-                            </Switch>
                           </>
                         )}
                       </Show>
