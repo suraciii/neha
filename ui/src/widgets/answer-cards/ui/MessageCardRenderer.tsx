@@ -12,7 +12,7 @@ import { ACTION_CARD_KIND } from "./actionCardReference";
 import InlineWidgetCard, { type InlineWidgetCardProps } from "./InlineWidgetCard";
 import InvitationCard from "./InvitationCard";
 import { INVITATION_CARD_KIND } from "./invitationCardReference";
-import TaskDetailCard from "./TaskDetailCard";
+import TaskDetailCard, { type TaskDetailCardProps } from "./TaskDetailCard";
 import TaskListCard, { type TaskListCardProps } from "./TaskListCard";
 import TaskRefCard, { type TaskRefCardProps } from "./TaskRefCard";
 import { TASK_CARD_KIND, taskRefCardReference } from "./taskRefCardReference";
@@ -26,15 +26,25 @@ interface MessageCardProps extends InlineWidgetCardProps {
   groups?: Group[];
   boards?: BoardView[];
   taskStatus?: TaskStatusHydration | null;
+  messageAt?: string;
   currentChatBotId?: string | null;
   currentGroupId?: string | null;
+  currentThreadId?: string | null;
   onOpenTaskRef?: TaskRefCardProps["onOpen"];
   onOpenTaskList?: TaskListCardProps["onViewAll"];
+  onOpenTaskDetail?: TaskDetailCardProps["onOpen"];
+  canOpenWaitInPlace?: TaskListCardProps["canOpenWaitInPlace"];
   onOpenAction?: ActionBarCardProps["onOpen"];
 }
 
 // The surrounding conversation owns permissions, the reply target and the draft.
 export default function MessageCardRenderer(props: MessageCardProps) {
+  const detailInput = () => parseTaskDetailCardInput(props.card);
+  const detailInSameThread = () =>
+    props.currentGroupId != null &&
+    props.currentThreadId != null &&
+    detailInput()?.group === props.currentGroupId &&
+    detailInput()?.thread === props.currentThreadId;
   return (
     <Switch fallback={<CardPlaceholder kind={props.card.kind} />}>
       <Match when={props.card.kind === TASK_CARD_KIND}>
@@ -67,6 +77,8 @@ export default function MessageCardRenderer(props: MessageCardProps) {
         <TaskListCard
           card={props.card}
           hydration={props.taskStatus}
+          messageAt={props.messageAt}
+          canOpenWaitInPlace={props.canOpenWaitInPlace}
           onOpen={props.onOpenTaskRef}
           onViewAll={props.onOpenTaskList}
         />
@@ -74,10 +86,12 @@ export default function MessageCardRenderer(props: MessageCardProps) {
       <Match when={props.card.kind === TASK_DETAIL_CARD_KIND}>
         <TaskDetailCard
           card={props.card}
+          hidden={props.taskStatus?.hidden === true}
+          inSameThread={detailInSameThread()}
+          onOpen={props.onOpenTaskDetail}
           hydration={
             props.taskStatus?.items.find(
-              (entry) =>
-                entry.kind === "task" && entry.task === parseTaskDetailCardInput(props.card)?.task,
+              (entry) => entry.kind === "task" && entry.task === detailInput()?.task,
             ) ?? null
           }
         />

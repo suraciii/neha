@@ -1532,6 +1532,7 @@ async fn maybe_publish_plan_card(
         items,
         preserve_order: true,
         total_count: (count > neha::record::MAX_TASK_LIST_ITEMS).then_some(count as u32),
+        summary_bar: false,
     };
     let input_value = serde_json::to_value(&input).map_err(json_error)?;
     let card = neha::record::CardData {

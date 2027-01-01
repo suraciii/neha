@@ -17,6 +17,7 @@ import {
   TASK_STATES,
   taskStalledAge,
 } from "@/shared/lib/domain";
+import { dayLabel, effectiveTimeZone, timeOfDay, zonedDayNumber } from "@/shared/lib/format";
 
 export const TASK_REF_CARD_KIND = "task_ref";
 export const TASK_LIST_CARD_KIND = "task_list";
@@ -34,8 +35,12 @@ export const MAX_TASK_DETAIL_NEXT_STEPS = 2;
 export const TASK_STATUS_STALE_MS = 10 * 60 * 1000;
 export const TASK_LIST_ALL_VISIBLE = 6;
 export const TASK_LIST_FOLD_VISIBLE = 4;
-export const TASK_DETAIL_ALL_VISIBLE = 3;
+export const TASK_DETAIL_ALL_VISIBLE = 4;
 export const TASK_DETAIL_FOLD_VISIBLE = 3;
+export const TASK_SUMMARY_ALL_VISIBLE = 6;
+export const TASK_SUMMARY_FOLD_VISIBLE = 5;
+export const TASK_SUMMARY_URGENT_CAP = 8;
+export const TASK_SUMMARY_DONE_VISIBLE = 2;
 
 const MAX_TITLE_CHARS = 120;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -70,6 +75,7 @@ export interface TaskListCardInput {
   title: string;
   items: TaskListCardItem[];
   preserve_order: boolean;
+  summary_bar?: boolean;
   total_count?: number;
 }
 
@@ -277,7 +283,9 @@ export function parseTaskListCardInput(card: Card): TaskListCardInput | null {
   if (card.kind !== TASK_LIST_CARD_KIND || !isBareCard(card)) return null;
   const input = asObject(card.input);
   if (!input || hasNull(input)) return null;
-  if (!hasOnlyKeys(input, ["title", "items", "preserve_order", "total_count"])) return null;
+  if (!hasOnlyKeys(input, ["title", "items", "preserve_order", "total_count", "summary_bar"])) {
+    return null;
+  }
   const title = singleLine(input.title, MAX_TASK_LIST_TITLE_CHARS);
   if (title === null) return null;
   if (!Array.isArray(input.items)) return null;
@@ -371,7 +379,18 @@ export function parseTaskListCardInput(card: Card): TaskListCardInput | null {
     }
     total_count = input.total_count;
   }
-  return { title, items, preserve_order, ...(total_count !== undefined ? { total_count } : {}) };
+  let summary_bar = false;
+  if (input.summary_bar !== undefined) {
+    if (typeof input.summary_bar !== "boolean") return null;
+    summary_bar = input.summary_bar;
+  }
+  return {
+    title,
+    items,
+    preserve_order,
+    ...(summary_bar ? { summary_bar: true } : {}),
+    ...(total_count !== undefined ? { total_count } : {}),
+  };
 }
 
 /** Strictly parses a `task_detail` Card input. */
@@ -694,6 +713,219 @@ export function listVisibleCount(total: number, expanded: boolean): number {
 export function detailCompletedVisibleCount(total: number, expanded: boolean): number {
   if (expanded) return total;
   return total <= TASK_DETAIL_ALL_VISIBLE ? total : TASK_DETAIL_FOLD_VISIBLE;
+}
+
+export type TaskSummaryBucket = "needs_you" | "failed" | "in_progress" | "backlog" | "completed";
+
+export const TASK_SUMMARY_BUCKET_ORDER: readonly TaskSummaryBucket[] = [
+  "needs_you",
+  "failed",
+  "in_progress",
+  "backlog",
+  "completed",
+];
+
+/**
+ * Maps one hydrated row to its summary bucket using the derived v5 state key,
+ * never a translated word. Draft and canceled rows belong to no bucket.
+ */
+export function taskSummaryBucket(
+  entry: TaskStatusEntryHydration,
+  nowMs: number = Date.now(),
+): TaskSummaryBucket | null {
+  const derived = deriveTaskStatusPresentation(entry, "list", nowMs);
+  switch (derived.stateKey) {
+    case "taskStatus.state.needsYou":
+      return "needs_you";
+    case "taskStatus.state.failed":
+      return "failed";
+    case "taskStatus.state.working":
+    case "taskStatus.state.inProgress":
+    case "taskStatus.state.notRunningAt":
+    case "taskStatus.thread.noReplies":
+    case "taskStatus.thread.noRepliesAt":
+      return "in_progress";
+    case "taskStatus.state.waiting":
+    case "taskStatus.state.waitingOne":
+    case "taskStatus.state.waitingMany":
+    case "taskStatus.state.ready":
+      return "backlog";
+    case "taskStatus.state.completed":
+      return "completed";
+    case "taskStatus.state.draft":
+    case "taskStatus.state.canceled":
+      return null;
+    default:
+      return "in_progress";
+  }
+}
+
+/** Whether one hydrated row is a draft, which sits outside the five buckets. */
+export function isTaskSummaryDraft(
+  entry: TaskStatusEntryHydration,
+  nowMs: number = Date.now(),
+): boolean {
+  return deriveTaskStatusPresentation(entry, "list", nowMs).stateKey === "taskStatus.state.draft";
+}
+
+/**
+ * The summary sort rank: needs you, failed, working, in progress, not running,
+ * no replies, waiting, ready, draft, completed, canceled. Plain lists keep the
+ * PR #1834 ranks; only `summary_bar` uses these.
+ */
+export function taskSummarySortRank(
+  entry: TaskStatusEntryHydration,
+  nowMs: number = Date.now(),
+): number {
+  const derived = deriveTaskStatusPresentation(entry, "list", nowMs);
+  switch (derived.stateKey) {
+    case "taskStatus.state.needsYou":
+      return 0;
+    case "taskStatus.state.failed":
+      return 1;
+    case "taskStatus.state.working":
+      return 2;
+    case "taskStatus.state.inProgress":
+      return 3;
+    case "taskStatus.state.notRunningAt":
+      return 4;
+    case "taskStatus.thread.noReplies":
+    case "taskStatus.thread.noRepliesAt":
+      return 5;
+    case "taskStatus.state.waiting":
+    case "taskStatus.state.waitingOne":
+    case "taskStatus.state.waitingMany":
+      return 6;
+    case "taskStatus.state.ready":
+      return 7;
+    case "taskStatus.state.draft":
+      return 8;
+    case "taskStatus.state.completed":
+      return 9;
+    case "taskStatus.state.canceled":
+      return 10;
+    default:
+      return 3;
+  }
+}
+
+/** Stable summary ordering; ties keep the persisted item order. */
+export function sortTaskSummaryItems<T extends { entry: TaskStatusEntryHydration }>(
+  rows: readonly T[],
+  options: { nowMs?: number } = {},
+): T[] {
+  const nowMs = options.nowMs ?? Date.now();
+  return rows
+    .map((row, index) => ({
+      row,
+      index,
+      rank: taskSummarySortRank(row.entry, nowMs),
+    }))
+    .sort((left, right) => left.rank - right.rank || left.index - right.index)
+    .map((item) => item.row);
+}
+
+export function taskSummaryCounts(
+  rows: readonly { entry: TaskStatusEntryHydration }[],
+  nowMs: number = Date.now(),
+): Record<TaskSummaryBucket, number> {
+  const counts: Record<TaskSummaryBucket, number> = {
+    needs_you: 0,
+    failed: 0,
+    in_progress: 0,
+    backlog: 0,
+    completed: 0,
+  };
+  for (const row of rows) {
+    const bucket = taskSummaryBucket(row.entry, nowMs);
+    if (bucket !== null) counts[bucket] += 1;
+  }
+  return counts;
+}
+
+export interface TaskSummaryProjection<T> {
+  counts: Record<TaskSummaryBucket, number>;
+  urgent: number;
+  drafts: T[];
+  visible: T[];
+  visibleDrafts: T[];
+  size: number;
+  more: number;
+  showDrafts: boolean;
+  selected: TaskSummaryBucket | null;
+}
+
+/**
+ * Projects the summary overview or one selected bucket. `待开始` stays out of
+ * the overview while any of the first three buckets is non-zero; drafts are
+ * split out of the five buckets and appear after `待开始` (or in the overview
+ * when `待开始` is not hidden).
+ */
+export function projectTaskSummary<T extends { entry: TaskStatusEntryHydration }>(
+  rows: readonly T[],
+  options: { bucket: TaskSummaryBucket | null; expanded: boolean; nowMs?: number },
+): TaskSummaryProjection<T> {
+  const nowMs = options.nowMs ?? Date.now();
+  const sorted = sortTaskSummaryItems(rows, { nowMs });
+  const counts = taskSummaryCounts(sorted, nowMs);
+  const urgent = counts.needs_you + counts.failed;
+  const hideTodo = urgent + counts.in_progress > 0;
+  const drafts = sorted.filter((row) => isTaskSummaryDraft(row.entry, nowMs));
+  const requested = options.bucket;
+  const selected = requested !== null && counts[requested] > 0 ? requested : null;
+  const eligible = selected
+    ? sorted.filter((row) => taskSummaryBucket(row.entry, nowMs) === selected)
+    : sorted.filter((row) => {
+        const bucket = taskSummaryBucket(row.entry, nowMs);
+        return bucket !== null && (!hideTodo || bucket !== "backlog");
+      });
+  let visibleCount = eligible.length;
+  if (selected === null && visibleCount > TASK_SUMMARY_ALL_VISIBLE) {
+    visibleCount = Math.min(TASK_SUMMARY_URGENT_CAP, Math.max(TASK_SUMMARY_FOLD_VISIBLE, urgent));
+  }
+  if (selected === null) {
+    visibleCount = Math.min(
+      visibleCount,
+      eligible.length - counts.completed + TASK_SUMMARY_DONE_VISIBLE,
+    );
+  }
+  const showDrafts =
+    selected === "backlog" || (selected === null && (counts.backlog === 0 || !hideTodo));
+  return {
+    counts,
+    urgent,
+    drafts,
+    visible: options.expanded ? eligible : eligible.slice(0, visibleCount),
+    visibleDrafts: showDrafts ? drafts : [],
+    size: eligible.length,
+    more: eligible.length - visibleCount,
+    showDrafts,
+    selected,
+  };
+}
+
+/**
+ * Formats a completed Task's `last_activity` as a calendar day plus time
+ * ("Today 08:12", "Yesterday 21:40") using the shared calendar-day helpers;
+ * older days fall back to `dayLabel`.
+ */
+export function taskCompletedTimeLabel(
+  value: string | undefined,
+  now: Date = new Date(),
+  tz: string = effectiveTimeZone(),
+): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const time = timeOfDay(value, tz);
+  if (time === "") return "";
+  const day = zonedDayNumber(date, tz);
+  const today = zonedDayNumber(now, tz);
+  if (!Number.isFinite(day) || !Number.isFinite(today)) return "";
+  if (day === today) return `${t("format.today")} ${time}`;
+  if (day === today - 1) return `${t("chat.date.yesterday")} ${time}`;
+  const label = dayLabel(value, locale(), tz);
+  return label === "" ? "" : `${label} ${time}`;
 }
 
 export function shouldShowListFooter(totalCount: number | undefined, itemCount: number): boolean {

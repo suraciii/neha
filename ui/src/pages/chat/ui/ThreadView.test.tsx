@@ -4384,7 +4384,7 @@ describe("ThreadView detail task menu", () => {
 
     flush(() => view.setTasks([{ ...bound, state: "completed" }]));
     await waitFor(() =>
-      expect(within(card()).getByRole("heading", { level: 2 }).textContent).toBe("Completed"),
+      expect(within(card()).getByRole("heading", { level: 2 }).textContent).toContain("Completed"),
     );
     expect(card().textContent).not.toContain("Approve the release");
     expect(card().textContent).not.toContain("Next steps");

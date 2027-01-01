@@ -2054,8 +2054,11 @@ export default function TaskThread(props: TaskThreadProps) {
                                   taskStatus={
                                     taskStatusForMessage(message) ?? message.task_status ?? null
                                   }
+                                  messageAt={message.at}
                                   currentChatBotId={null}
                                   currentGroupId={props.task.group}
+                                  currentThreadId={props.task.thread}
+                                  onOpenTaskDetail={props.onOpenTaskRef}
                                   onOpenPage={props.onOpenPage}
                                   onOpenAction={props.onOpenAction}
                                   peopleEvents={props.peopleEvents}

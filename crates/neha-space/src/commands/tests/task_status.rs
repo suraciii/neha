@@ -65,14 +65,17 @@ struct StatusSpace {
     group2: Id,
     root1: Id,
     root2: Id,
+    root_failed: Id,
     task1: Id,
     task2: Id,
+    task_failed: Id,
     card_list: Id,
     card_list_total: Id,
     card_hidden: Id,
     card_ref: Id,
     card_ref_mention: Id,
     card_detail: Id,
+    card_detail_cross: Id,
 }
 
 impl StatusSpace {
@@ -92,9 +95,11 @@ impl StatusSpace {
         let group2 = Id::new();
         let root1 = Id::new();
         let root2 = Id::new();
+        let root_failed = Id::new();
         let root_mention = Id::new();
         let task1 = Id::new();
         let task2 = Id::new();
+        let task_failed = Id::new();
         let task_mention = Id::new();
         let card_list = Id::new();
         let card_list_total = Id::new();
@@ -102,6 +107,7 @@ impl StatusSpace {
         let card_ref = Id::new();
         let card_ref_mention = Id::new();
         let card_detail = Id::new();
+        let card_detail_cross = Id::new();
         let by = Author::User(owner.id);
         let mut drafts = vec![
             EventDraft::new(
@@ -174,6 +180,11 @@ impl StatusSpace {
         drafts.push(EventDraft::new(
             EventKind::MessageAdded,
             by,
+            json!({"message": root_failed, "chat": group2, "text": "Gamma thread"}),
+        ));
+        drafts.push(EventDraft::new(
+            EventKind::MessageAdded,
+            by,
             json!({"message": root_mention, "chat": group1, "text": "@dev"}),
         ));
         drafts.push(
@@ -205,10 +216,26 @@ impl StatusSpace {
             )
             .at_version(2),
         );
+        drafts.push(
+            EventDraft::new(
+                EventKind::TaskCreated,
+                by,
+                json!({"task": task_failed, "group": group2, "root_message": root_failed,
+                       "title": "Gamma", "owner": owner.id, "assignee": bot2,
+                       "tags": [], "needs": [], "state": "in_progress"}),
+            )
+            .at_version(2),
+        );
         drafts.push(EventDraft::new(
             EventKind::TaskStateChanged,
             by,
             json!({"task": task2, "state": "completed", "by": owner.id}),
+        ));
+        drafts.push(EventDraft::new(
+            EventKind::TaskStateChanged,
+            by,
+            json!({"task": task_failed, "state": "failed", "by": owner.id,
+                   "reason": "Live failure"}),
         ));
         let list_input = |title: &str, items: Value| json!({"title": title, "items": items, "preserve_order": false});
         let task_item = |task: Id, group: Id, thread: Id, title: &str, state: &str| {
@@ -283,6 +310,20 @@ impl StatusSpace {
                        "completed": [{"text": "Fact one"}, {"text": "Fact two"}],
                        "next_steps": [{"owner": "bot", "text": "Continue"}]}}}),
         ));
+        drafts.push(EventDraft::new(
+            EventKind::MessageAdded,
+            by,
+            json!({"message": card_detail_cross, "chat": group1, "text": "",
+            "card": {"kind": "task_detail", "input": {
+                "task": task_failed, "group": group2, "thread": root_failed,
+                "state": "failed",
+                "completed": [{"text": "Cross-group fact"}],
+                "next_steps": [{"owner": "user", "text": "Cross-group decision"}],
+                "failure": {
+                    "reason": "Cross-group failure",
+                    "link": {"label": "Logs", "url": "https://example.com/logs"}
+                }}}}),
+        ));
         space
             .record(Id::new(), "task-status:seed", drafts, json!({}))
             .await;
@@ -294,14 +335,17 @@ impl StatusSpace {
             group2,
             root1,
             root2,
+            root_failed,
             task1,
             task2,
+            task_failed,
             card_list,
             card_list_total,
             card_hidden,
             card_ref,
             card_ref_mention,
             card_detail,
+            card_detail_cross,
         }
     }
 
@@ -380,6 +424,44 @@ async fn chat_read_hydrates_and_prunes_task_status_cards_by_container_permission
         json!("ready")
     );
 
+    let owner_cross = StatusSpace::card_message(&owner_messages, fixture.card_detail_cross);
+    assert_ne!(owner_cross["task_status"]["hidden"], json!(true));
+    assert_eq!(
+        owner_cross["task_status"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        owner_cross["task_status"]["items"][0]["task"],
+        json!(fixture.task_failed)
+    );
+    assert_eq!(
+        owner_cross["task_status"]["items"][0]["title"],
+        json!("Gamma")
+    );
+    assert_eq!(
+        owner_cross["task_status"]["items"][0]["group_name"],
+        json!("Archive")
+    );
+    assert_eq!(
+        owner_cross["task_status"]["items"][0]["state"],
+        json!("failed")
+    );
+    assert_eq!(
+        owner_cross["card"]["input"]["completed"][0]["text"],
+        json!("Cross-group fact")
+    );
+    assert_eq!(
+        owner_cross["card"]["input"]["next_steps"][0]["text"],
+        json!("Cross-group decision")
+    );
+    assert_eq!(
+        owner_cross["card"]["input"]["failure"]["reason"],
+        json!("Cross-group failure")
+    );
+
     // The member reads only Launch. Archive entries are pruned from both the
     // persisted-looking Card input and the hydration; a list with no readable
     // item hides, and an unreadable task_ref never leaks a live title or state.
@@ -440,6 +522,53 @@ async fn chat_read_hydrates_and_prunes_task_status_cards_by_container_permission
     assert_eq!(member_ref["card"]["input"]["title"], json!("Beta snapshot"));
     assert_eq!(member_ref["card"]["input"]["state"], json!("ready"));
     assert_eq!(member_ref["task_status"], Value::Null);
+
+    let member_detail = StatusSpace::card_message(&member_messages, fixture.card_detail);
+    assert_ne!(member_detail["task_status"]["hidden"], json!(true));
+    assert_eq!(
+        member_detail["task_status"]["items"][0]["task"],
+        json!(fixture.task1)
+    );
+
+    let member_cross = StatusSpace::card_message(&member_messages, fixture.card_detail_cross);
+    assert_eq!(
+        member_cross["task_status"],
+        json!({"items": [], "hidden": true})
+    );
+    let member_cross_input = member_cross["card"]["input"].as_object().unwrap();
+    assert_eq!(
+        member_cross_input.get("task"),
+        Some(&json!(fixture.task_failed))
+    );
+    assert_eq!(
+        member_cross_input.get("group"),
+        Some(&json!(fixture.group2))
+    );
+    assert_eq!(
+        member_cross_input.get("thread"),
+        Some(&json!(fixture.root_failed))
+    );
+    assert_eq!(member_cross_input.get("state"), Some(&json!("failed")));
+    for key in ["completed", "next_steps", "failure"] {
+        assert!(
+            member_cross_input.get(key).is_none(),
+            "an unreadable task_detail must clear {key}: {member_cross}"
+        );
+    }
+    let serialized = member_cross.to_string();
+    for secret in [
+        "Cross-group fact",
+        "Cross-group decision",
+        "Cross-group failure",
+        "Live failure",
+        "Gamma",
+        "Archive",
+    ] {
+        assert!(
+            !serialized.contains(secret),
+            "an unreadable task_detail must not leak {secret}: {serialized}"
+        );
+    }
 
     assert_eq!(event_count(&fixture.space).await, before);
 }
