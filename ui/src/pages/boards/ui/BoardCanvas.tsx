@@ -1,4 +1,5 @@
 import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
+import { createDiagramLightbox } from "@/entities/file";
 import type { Account, BoardView, Bot, CanvasView, Commands, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { canPostBoard } from "@/shared/lib/domain";
@@ -46,6 +47,7 @@ export function clearBoardCanvasDrafts(): void {
 }
 
 export default function BoardCanvas(props: BoardCanvasProps) {
+  const diagramLightbox = createDiagramLightbox();
   const [confirmed, setConfirmed] = createSignal<CanvasView | null>(
     untrack(() => props.board.canvas ?? null),
   );
@@ -349,7 +351,10 @@ export default function BoardCanvas(props: BoardCanvasProps) {
               }
             >
               <div class="board-canvas__read">
-                <Markdown text={confirmed()?.content ?? ""} />
+                <Markdown
+                  text={confirmed()?.content ?? ""}
+                  onExpandDiagram={diagramLightbox.open}
+                />
               </div>
             </Show>
           }
@@ -403,6 +408,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
           </div>
         </Show>
       </Show>
+      {diagramLightbox.host()}
     </section>
   );
 }

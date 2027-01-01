@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { locateDocumentRow, revealDocumentFile } from "@/pages/chat/ui/chat/fileGroups";
@@ -111,17 +111,27 @@ describe("a Message's images", () => {
     }
   });
 
-  it("falls back to the download card when an image cannot paint", () => {
+  it("keeps a failed image in place with Retry and a download fallback", () => {
     const view = render(() => (
       <MessageFiles ids={["i1"]} files={records(image("i1", "broken.png"))} />
     ));
-    const preview = view.container.querySelector<HTMLImageElement>(".message-image__img");
+    const preview = view.container.querySelector<HTMLImageElement>("[data-image-thumb]");
     expect(preview).toBeTruthy();
     flush(() => fireEvent.error(preview!));
-    expect(view.container.querySelector(".message-image")).toBeNull();
-    const card = view.container.querySelector<HTMLAnchorElement>(".file-card");
-    expect(card?.getAttribute("href")).toBe("/api/files/i1");
-    expect(card?.download).toBe("broken.png");
+    expect(view.container.querySelector('[data-image-failed="true"]')).toBeTruthy();
+    expect(view.container.querySelector("[data-image-failure-text]")?.textContent).toBe(
+      "Image failed to load",
+    );
+    const retry = view.container.querySelector<HTMLButtonElement>("[data-image-retry]");
+    expect(retry?.textContent).toBe("Retry");
+    const download = view.container.querySelector<HTMLAnchorElement>("[data-image-download]");
+    expect(download?.getAttribute("href")).toBe("/api/files/i1");
+    expect(download?.download).toBe("broken.png");
+    flush(() => fireEvent.click(retry!));
+    expect(view.container.querySelector('[data-image-failed="true"]')).toBeNull();
+    expect(
+      view.container.querySelector<HTMLImageElement>("[data-image-thumb]")?.getAttribute("src"),
+    ).toBe("/api/files/i1?inline=1&thumb=md&retry=1");
   });
 });
 
@@ -454,7 +464,7 @@ describe("the single-Chat document list", () => {
 });
 
 describe("the single-Chat image group", () => {
-  it("folds two images behind a stack and expands only when asked", () => {
+  it("keeps two images in a square grid with no fold control", () => {
     const view = render(() => (
       <MessageFiles
         enhanced
@@ -464,35 +474,103 @@ describe("the single-Chat image group", () => {
         files={records(image("i1", "a.png"), image("i2", "b.png"))}
       />
     ));
-    const group = view.container.querySelector<HTMLElement>(".message-images");
-    expect(group?.dataset.enhanced).toBe("true");
+    const group = view.container.querySelector<HTMLElement>('[data-enhanced="true"]');
     expect(group?.dataset.layout).toBe("two");
-    expect(group?.dataset.open).toBe("false");
-    expect(group?.querySelectorAll(".message-images__stack-img")).toHaveLength(2);
-    expect(group?.querySelectorAll(".message-image")).toHaveLength(2);
-    const stack = group?.querySelector<HTMLButtonElement>(".message-images__stack");
-    expect(stack?.getAttribute("aria-label")).toBe("Compare the two images");
-    const toggle = group?.querySelector<HTMLButtonElement>(".message-images__toggle");
-    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
-    expect(toggle?.textContent).toContain("Compare side by side");
-    // The stacked previews are decorative; only the stack control represents
-    // them in the tab order while folded.
-    expect(
-      Array.from(group?.querySelectorAll(".message-images__stack-img") ?? []).every(
-        (preview) =>
-          preview.getAttribute("alt") === "" && preview.getAttribute("aria-hidden") === "true",
-      ),
-    ).toBe(true);
+    expect(group?.dataset.foldable).toBe("false");
+    expect(group?.querySelector("[data-image-stack]")).toBeNull();
+    expect(group?.querySelector("[data-image-toggle]")).toBeNull();
+    expect(group?.querySelectorAll("[data-image-grid] [data-file]")).toHaveLength(2);
+  });
 
-    flush(() => fireEvent.click(stack!, { detail: 1 }));
-    expect(group?.dataset.open).toBe("true");
-    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
-    expect(toggle?.textContent).toContain("Collapse");
-    expect(screen.queryByRole("dialog")).toBeNull();
+  it("folds three to ten images into the v4 micro-fan and expands in place", async () => {
+    const removeShortcut = useEscapeShortcuts();
+    try {
+      const ids = ["i1", "i2", "i3", "i4", "i5"];
+      const view = render(() => (
+        <MessageFiles
+          enhanced
+          messageId="m1"
+          chatId="c1"
+          ids={ids}
+          files={records(...ids.map((id) => image(id)))}
+        />
+      ));
+      const group = view.container.querySelector<HTMLElement>('[data-enhanced="true"]');
+      expect(group?.dataset.layout).toBe("three");
+      expect(group?.dataset.foldable).toBe("true");
+      expect(group?.dataset.foldTier).toBe("5");
+      expect(group?.dataset.open).toBe("false");
+      const stack = group?.querySelector<HTMLButtonElement>("[data-image-stack]");
+      expect(stack?.getAttribute("aria-label")).toBe("View image 1 of 5: i1.png");
+      const leaves = Array.from(group?.querySelectorAll<HTMLElement>("[data-image-leaf]") ?? []);
+      expect(leaves).toHaveLength(5);
+      const angles = leaves
+        .map((leaf) => Number.parseFloat(leaf.style.getPropertyValue("--fold-tilt")))
+        .sort((left, right) => left - right);
+      expect(angles).toEqual([-8, -4, 0, 4, 8]);
+      expect(leaves.at(-1)?.dataset.cover).toBe("true");
+      expect(leaves.at(-1)?.style.getPropertyValue("--fold-tilt")).toBe("0deg");
+      expect(group?.querySelector("[data-image-count]")?.textContent).toBe("5");
+      const toggle = group?.querySelector<HTMLButtonElement>("[data-image-toggle]");
+      expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+      expect(toggle?.getAttribute("aria-controls")).toBe(
+        group?.querySelector("[data-image-grid]")?.id,
+      );
+      expect(toggle?.textContent).toContain("Show all 5");
 
-    flush(() => fireEvent.click(toggle!, { detail: 1 }));
-    expect(group?.dataset.open).toBe("false");
-    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+      // Clicking the stack opens the first image directly, not the grid.
+      flush(() => fireEvent.click(stack!, { detail: 1 }));
+      const dialog = await waitFor(() => screen.getByRole("dialog"));
+      expect(within(dialog).getByText("1 of 5")).toBeTruthy();
+      expect(dialog.querySelector("img")?.getAttribute("src")).toBe("/api/files/i1?inline=1");
+      flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(stack));
+
+      flush(() => fireEvent.click(toggle!, { detail: 1 }));
+      expect(group?.dataset.open).toBe("true");
+      expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+      expect(toggle?.textContent).toContain("Collapse");
+      expect(document.activeElement).toBe(toggle);
+      expect(screen.queryByRole("dialog")).toBeNull();
+
+      flush(() => fireEvent.click(toggle!, { detail: 1 }));
+      expect(group?.dataset.open).toBe("false");
+      expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(toggle);
+    } finally {
+      removeShortcut();
+    }
+  });
+
+  it("uses the 3/4/5-leaf angle tiers for the micro-fan", () => {
+    const renderGroup = (count: number) => {
+      const ids = Array.from({ length: count }, (_, index) => `i${index + 1}`);
+      return render(() => (
+        <MessageFiles
+          enhanced
+          messageId="m1"
+          chatId="c1"
+          ids={ids}
+          files={records(...ids.map((id) => image(id)))}
+        />
+      ));
+    };
+    const expected = [
+      { count: 3, tier: "3", angles: [-6, 0, 6] },
+      { count: 4, tier: "4", angles: [-7, -3.5, 0, 7] },
+      { count: 10, tier: "5", angles: [-8, -4, 0, 4, 8] },
+    ];
+    for (const entry of expected) {
+      const view = renderGroup(entry.count);
+      const group = view.container.querySelector<HTMLElement>('[data-enhanced="true"]');
+      expect(group?.dataset.foldTier).toBe(entry.tier);
+      const angles = Array.from(group?.querySelectorAll<HTMLElement>("[data-image-leaf]") ?? [])
+        .map((leaf) => Number.parseFloat(leaf.style.getPropertyValue("--fold-tilt")))
+        .sort((left, right) => left - right);
+      expect(angles).toEqual(entry.angles);
+      view.unmount();
+    }
   });
 
   it("labels three to ten images with the total count and labels every expanded image with name and number", () => {
@@ -506,14 +584,16 @@ describe("the single-Chat image group", () => {
         files={records(...ids.map((id, index) => image(id, `湖${index + 1}.png`)))}
       />
     ));
-    const group = view.container.querySelector<HTMLElement>(".message-images");
+    const group = view.container.querySelector<HTMLElement>('[data-enhanced="true"]');
     expect(group?.dataset.layout).toBe("three");
-    expect(group?.querySelectorAll(".message-images__stack-img")).toHaveLength(3);
-    const toggle = group?.querySelector<HTMLButtonElement>(".message-images__toggle");
-    expect(toggle?.textContent).toContain("View all 6 images");
-    const stack = group?.querySelector<HTMLButtonElement>(".message-images__stack");
-    expect(stack?.getAttribute("aria-label")).toBe("Show 6 images");
-    const prints = Array.from(group?.querySelectorAll<HTMLButtonElement>(".message-image") ?? []);
+    expect(group?.querySelectorAll("[data-image-leaf]")).toHaveLength(5);
+    const toggle = group?.querySelector<HTMLButtonElement>("[data-image-toggle]");
+    expect(toggle?.textContent).toContain("Show all 6");
+    const stack = group?.querySelector<HTMLButtonElement>("[data-image-stack]");
+    expect(stack?.getAttribute("aria-label")).toBe("View image 1 of 6: 湖1.png");
+    const prints = Array.from(
+      group?.querySelectorAll<HTMLButtonElement>("[data-image-grid] [data-file]") ?? [],
+    );
     expect(prints.map((print) => print.getAttribute("aria-label"))).toEqual([
       "View image 1 of 6: 湖1.png",
       "View image 2 of 6: 湖2.png",
@@ -535,12 +615,85 @@ describe("the single-Chat image group", () => {
         files={records(image("i1", "solo.png"))}
       />
     ));
-    const group = view.container.querySelector<HTMLElement>(".message-images");
+    const group = view.container.querySelector<HTMLElement>('[data-enhanced="true"]');
     expect(group?.dataset.layout).toBe("single");
-    expect(group?.querySelector(".message-images__stack")).toBeNull();
-    expect(group?.querySelector(".message-images__toggle")).toBeNull();
-    const trigger = group?.querySelector<HTMLButtonElement>(".message-image");
+    expect(group?.querySelector("[data-image-stack]")).toBeNull();
+    expect(group?.querySelector("[data-image-toggle]")).toBeNull();
+    const trigger = group?.querySelector<HTMLButtonElement>('[data-file="i1"]');
     expect(trigger?.getAttribute("aria-label")).toBe("View image solo.png");
+    expect(group?.dataset.imageShape).toBe("unknown");
+    const img = group?.querySelector<HTMLImageElement>("[data-image-thumb]");
+    if (!img) throw new Error("missing single image");
+    Object.defineProperties(img, {
+      naturalWidth: { configurable: true, value: 400 },
+      naturalHeight: { configurable: true, value: 300 },
+    });
+    flush(() => fireEvent.load(img));
+    expect(group?.dataset.imageShape).toBe("normal");
+  });
+
+  it("marks tall and wide single images and shows the Long badge", () => {
+    const tall = render(() => (
+      <MessageFiles
+        enhanced
+        messageId="m1"
+        chatId="c1"
+        ids={["t1"]}
+        files={records(image("t1", "long.png"))}
+      />
+    ));
+    const tallGroup = tall.container.querySelector<HTMLElement>('[data-enhanced="true"]');
+    const tallImg = tall.container.querySelector<HTMLImageElement>("[data-image-thumb]");
+    if (!tallImg) throw new Error("missing tall image");
+    Object.defineProperties(tallImg, {
+      naturalWidth: { configurable: true, value: 100 },
+      naturalHeight: { configurable: true, value: 400 },
+    });
+    flush(() => fireEvent.load(tallImg));
+    expect(tallGroup?.dataset.imageShape).toBe("tall");
+    expect(tallGroup?.querySelector("[data-image-long-badge]")?.textContent).toBe("Long");
+    tall.unmount();
+
+    const wide = render(() => (
+      <MessageFiles
+        enhanced
+        messageId="m1"
+        chatId="c1"
+        ids={["w1"]}
+        files={records(image("w1", "wide.png"))}
+      />
+    ));
+    const wideGroup = wide.container.querySelector<HTMLElement>('[data-enhanced="true"]');
+    const wideImg = wide.container.querySelector<HTMLImageElement>("[data-image-thumb]");
+    if (!wideImg) throw new Error("missing wide image");
+    Object.defineProperties(wideImg, {
+      naturalWidth: { configurable: true, value: 900 },
+      naturalHeight: { configurable: true, value: 100 },
+    });
+    flush(() => fireEvent.load(wideImg));
+    expect(wideGroup?.dataset.imageShape).toBe("wide");
+    expect(wideGroup?.querySelector("[data-image-long-badge]")).toBeNull();
+  });
+
+  it("shows a Chinese stack count and Long badge when the locale is Chinese", () => {
+    flush(() => setLocale("zh-CN"));
+    try {
+      const view = render(() => (
+        <MessageFiles
+          enhanced
+          messageId="m1"
+          chatId="c1"
+          ids={["i1", "i2", "i3"]}
+          files={records(image("i1"), image("i2"), image("i3"))}
+        />
+      ));
+      expect(view.container.querySelector("[data-image-count]")?.textContent).toBe("3 张");
+      expect(view.container.querySelector("[data-image-toggle]")?.textContent).toContain(
+        "展开全部 3 张",
+      );
+    } finally {
+      flush(() => setLocale("en-US"));
+    }
   });
 
   it("steps across image segments within the same Message and returns to the trigger", async () => {
@@ -560,16 +713,16 @@ describe("the single-Chat image group", () => {
           )}
         />
       ));
-      const groups = view.container.querySelectorAll<HTMLElement>(".message-images");
+      const groups = view.container.querySelectorAll<HTMLElement>('[data-enhanced="true"]');
       expect(groups).toHaveLength(2);
-      const trigger = groups[0]!.querySelectorAll<HTMLButtonElement>(".message-image")[1]!;
+      const trigger = groups[0]!.querySelectorAll<HTMLButtonElement>("[data-file]")[1]!;
       flush(() => fireEvent.click(trigger, { detail: 1 }));
       const dialog = await waitFor(() => screen.getByRole("dialog"));
       expect(dialog.querySelector("img")?.getAttribute("src")).toBe("/api/files/i2?inline=1");
-      expect(dialog.querySelector(".file-lightbox__counter")?.textContent).toBe("2 of 3");
+      expect(within(dialog).getByText("2 of 3")).toBeTruthy();
       flush(() => fireEvent.keyDown(document, { key: "ArrowRight" }));
       expect(dialog.querySelector("img")?.getAttribute("src")).toBe("/api/files/i3?inline=1");
-      expect(dialog.querySelector(".file-lightbox__counter")?.textContent).toBe("3 of 3");
+      expect(within(dialog).getByText("3 of 3")).toBeTruthy();
       flush(() => fireEvent.keyDown(document, { key: "Escape" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await waitFor(() => expect(document.activeElement).toBe(trigger));
@@ -578,7 +731,7 @@ describe("the single-Chat image group", () => {
     }
   });
 
-  it("falls back to the same Message's visible operation when the trigger degrades while open", async () => {
+  it("keeps a failure in place while the viewer is open and returns focus to Retry", async () => {
     const removeShortcut = useEscapeShortcuts();
     try {
       const view = render(() => (
@@ -590,36 +743,38 @@ describe("the single-Chat image group", () => {
           files={records(image("i1", "一.png"), image("i2", "二.png"), image("i3", "三.png"))}
         />
       ));
-      const trigger = view.container.querySelector<HTMLButtonElement>(
-        '.message-image[data-file="i2"]',
-      );
+      const trigger = view.container.querySelector<HTMLButtonElement>('[data-file="i2"]');
       flush(() => fireEvent.click(trigger!, { detail: 1 }));
       await waitFor(() => screen.getByRole("dialog"));
 
-      // The image fails while its original is open: the thumbnail leaves the
-      // group and its fallback download card takes over that File's place.
+      // The image fails while its original is open: the cell becomes a calm
+      // failure box in place and the viewer still closes back to its Retry.
       const thumbnail = trigger!.querySelector("img")!;
       flush(() => fireEvent.error(thumbnail));
       await waitFor(() =>
-        expect(view.container.querySelector('[data-file="i2"] .file-card')).not.toBeNull(),
+        expect(
+          view.container.querySelector('[data-file="i2"] [data-image-failure]'),
+        ).not.toBeNull(),
       );
       expect(
-        view.container.querySelector('[data-file="i2"] a[download]')?.getAttribute("href"),
+        view.container
+          .querySelector('[data-file="i2"] [data-image-download]')
+          ?.getAttribute("href"),
       ).toBe("/api/files/i2");
 
       flush(() => fireEvent.keyDown(document, { key: "Escape" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      const fallback = view.container.querySelector<HTMLAnchorElement>(
-        '[data-file="i2"] a[download]',
+      const retry = view.container.querySelector<HTMLButtonElement>(
+        '[data-file="i2"] [data-image-retry]',
       );
-      await waitFor(() => expect(document.activeElement).toBe(fallback));
+      await waitFor(() => expect(document.activeElement).toBe(retry));
       expect(view.container.querySelector(".composer")).toBeNull();
     } finally {
       removeShortcut();
     }
   });
 
-  it("splits an image group around a failed image and keeps the fallback's own actions", () => {
+  it("keeps an image group together when one image fails and retries in place", () => {
     const view = render(() => (
       <MessageFiles
         enhanced
@@ -629,20 +784,123 @@ describe("the single-Chat image group", () => {
         files={records(image("i1", "一.png"), image("i2", "二.png"), image("i3", "三.png"))}
       />
     ));
-    expect(view.container.querySelectorAll(".message-images")).toHaveLength(1);
-    const broken = view.container.querySelector<HTMLImageElement>(
-      '.message-image[data-file="i2"] img',
-    );
+    expect(view.container.querySelectorAll('[data-enhanced="true"]')).toHaveLength(1);
+    const broken = view.container.querySelector<HTMLImageElement>('[data-file="i2"] img');
     flush(() => fireEvent.error(broken!));
-    expect(view.container.querySelectorAll(".message-images")).toHaveLength(2);
-    const fallback = view.container.querySelector<HTMLElement>('[data-file="i2"] .file-card');
-    expect(fallback?.getAttribute("href")).toBe("/api/files/i2");
-    expect(fallback?.getAttribute("download")).toBe("二.png");
+    expect(view.container.querySelectorAll('[data-enhanced="true"]')).toHaveLength(1);
+    const failure = view.container.querySelector<HTMLElement>(
+      '[data-file="i2"] [data-image-failure]',
+    );
+    expect(failure?.textContent).toContain("Image failed to load");
+    const download = view.container.querySelector<HTMLAnchorElement>(
+      '[data-file="i2"] [data-image-download]',
+    );
+    expect(download?.getAttribute("href")).toBe("/api/files/i2");
+    expect(download?.download).toBe("二.png");
+    const retry = view.container.querySelector<HTMLButtonElement>(
+      '[data-file="i2"] [data-image-retry]',
+    );
+    flush(() => fireEvent.click(retry!));
+    expect(view.container.querySelector('[data-file="i2"] [data-image-failure]')).toBeNull();
+    expect(
+      view.container.querySelector<HTMLImageElement>('[data-file="i2"] img')?.getAttribute("src"),
+    ).toBe("/api/files/i2?inline=1&thumb=md&retry=1");
+  });
+
+  it("shows nine grid cells with +1 on the ninth for ten images and opens the ninth", async () => {
+    const removeShortcut = useEscapeShortcuts();
+    try {
+      const ids = Array.from({ length: 10 }, (_, index) => `i${index + 1}`);
+      const view = render(() => (
+        <MessageFiles
+          enhanced
+          messageId="m1"
+          chatId="c1"
+          ids={ids}
+          files={records(...ids.map((id) => image(id)))}
+        />
+      ));
+      const cells = view.container.querySelectorAll<HTMLButtonElement>(
+        "[data-image-grid] [data-file]",
+      );
+      expect(cells).toHaveLength(9);
+      expect(cells[8]?.querySelector("[data-image-more]")?.textContent).toBe("+1");
+      flush(() => fireEvent.click(cells[8]!, { detail: 1 }));
+      const dialog = await waitFor(() => screen.getByRole("dialog"));
+      expect(within(dialog).getByText("9 of 10")).toBeTruthy();
+      flush(() => fireEvent.keyDown(document, { key: "ArrowRight" }));
+      expect(within(dialog).getByText("10 of 10")).toBeTruthy();
+      flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    } finally {
+      removeShortcut();
+    }
+  });
+
+  it("keeps the cover placeholder when the cover image fails in the fold", async () => {
+    const removeShortcut = useEscapeShortcuts();
+    try {
+      const ids = ["i1", "i2", "i3", "i4", "i5"];
+      const view = render(() => (
+        <MessageFiles
+          enhanced
+          messageId="m1"
+          chatId="c1"
+          ids={ids}
+          files={records(...ids.map((id) => image(id)))}
+        />
+      ));
+      const cover = view.container.querySelector<HTMLElement>(
+        '[data-image-leaf][data-cover="true"]',
+      );
+      const coverImg = cover?.querySelector<HTMLImageElement>("img");
+      flush(() => fireEvent.error(coverImg!));
+      expect(cover?.querySelector("[data-image-placeholder]")).toBeTruthy();
+      expect(cover?.querySelector("[data-image-count]")?.textContent).toBe("5");
+      const stack = view.container.querySelector<HTMLButtonElement>("[data-image-stack]");
+      flush(() => fireEvent.click(stack!, { detail: 1 }));
+      const dialog = await waitFor(() => screen.getByRole("dialog"));
+      expect(within(dialog).getByText("1 of 5")).toBeTruthy();
+      flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    } finally {
+      removeShortcut();
+    }
+  });
+
+  it("keeps the FoldController and imageGroupKey locate contract", async () => {
+    const controller = createFoldController();
+    const ids = ["i1", "i2", "i3", "i4", "i5"];
+    const view = render(() => (
+      <article data-message="m1">
+        <MessageFiles
+          enhanced
+          messageId="m1"
+          chatId="c1"
+          fold={controller}
+          ids={ids}
+          files={records(...ids.map((id) => image(id)))}
+        />
+      </article>
+    ));
+    const group = view.container.querySelector<HTMLElement>('[data-enhanced="true"]');
+    expect(group?.dataset.foldKey).toBe("img:c1:m1:i1");
+    const located = revealDocumentFile({
+      root: view.container,
+      messageId: "m1",
+      fileId: "i3",
+      controller,
+    });
+    expect(located.groupKey).toBe("img:c1:m1:i1");
+    expect(located.foldable).toBe(true);
+    await located.ready;
+    expect(group?.dataset.open).toBe("true");
+    expect(controller.isAutoExpanded("img:c1:m1:i1")).toBe(true);
   });
 });
 
 describe("the original File list outside a single Chat", () => {
-  it("keeps Group, Thread, and TaskThread Files in their original cards and grids", () => {
+  it("keeps documents as cards while images share the unified group rules", () => {
     const docs = ["p1", "p2", "p3", "p4"].map((id, index) =>
       fileOf(id, `doc${index + 1}.pdf`, "application/pdf"),
     );
@@ -660,12 +918,12 @@ describe("the original File list outside a single Chat", () => {
         files={records(image("i1", "a.png"), image("i2", "b.png"))}
       />
     ));
-    const group = images.container.querySelector<HTMLElement>(".message-images");
+    const group = images.container.querySelector<HTMLElement>('[data-enhanced="true"]');
     expect(group?.dataset.layout).toBe("two");
-    expect(group?.dataset.enhanced).toBeUndefined();
-    expect(group?.querySelector(".message-images__stack")).toBeNull();
-    expect(group?.querySelector(".message-images__toggle")).toBeNull();
-    expect(images.container.querySelectorAll(".message-image")).toHaveLength(2);
+    expect(group?.dataset.foldable).toBe("false");
+    expect(group?.querySelector("[data-image-stack]")).toBeNull();
+    expect(group?.querySelector("[data-image-toggle]")).toBeNull();
+    expect(images.container.querySelectorAll("[data-file]")).toHaveLength(2);
   });
 });
 

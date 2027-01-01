@@ -8,6 +8,8 @@ export interface VisualFrameProps {
   kind: "mermaid" | "vega-lite";
   title: string;
   code: string;
+  /** Opens the visual in the host's image viewer; omitted where no viewer exists. */
+  onExpand?: () => void;
   ref?: (el: HTMLDivElement) => void;
   children: JSX.Element;
 }
@@ -71,6 +73,15 @@ export default function VisualFrame(props: VisualFrameProps) {
             data-state={copyFeedback.state()}
             onClick={() => void copyFeedback.copy(props.code)}
           />
+          <Show when={props.onExpand}>
+            <IconButton
+              class="md-visual__expand"
+              size="xs"
+              icon="expand"
+              label={t("chat.markdown.expandDiagram")}
+              onClick={() => props.onExpand?.()}
+            />
+          </Show>
           <span class="sr-only" role="status" aria-live="polite">
             {copyFeedback.state() === "copied"
               ? t("chat.markdown.copied")
@@ -88,7 +99,16 @@ export default function VisualFrame(props: VisualFrameProps) {
         tabindex="0"
         hidden={showSource()}
       >
-        {props.children}
+        <Show when={props.onExpand} fallback={props.children}>
+          <button
+            type="button"
+            class="md-visual__open"
+            aria-label={t("chat.markdown.expandDiagram")}
+            onClick={() => props.onExpand?.()}
+          >
+            {props.children}
+          </button>
+        </Show>
       </figure>
 
       <Show when={showSource()}>

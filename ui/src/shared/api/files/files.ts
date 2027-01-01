@@ -1,4 +1,7 @@
+import { formatBytes } from "@/shared/lib/format";
 import type { FileSummary } from "../wire";
+
+export { formatBytes } from "@/shared/lib/format";
 
 // The largest File a Space accepts (100 MB, decimal SI); the Space refuses
 // anything larger.
@@ -54,19 +57,6 @@ export async function mediaTypeFor(file: File): Promise<string> {
   const byName = mediaTypeFromName(file.name);
   if (byName !== null) return byName;
   return file.type || "application/octet-stream";
-}
-
-// A human-readable decimal SI size: 20 B, 1.5 KB, 100 MB, 1.5 GB.
-export function formatBytes(size: number): string {
-  if (size < 1000) return `${size} B`;
-  const units = ["KB", "MB", "GB"];
-  let value = size / 1000;
-  let unit = 0;
-  while (value >= 1000 && unit < units.length - 1) {
-    value /= 1000;
-    unit += 1;
-  }
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
 }
 
 // Formats an oversized File's size for refusal copy so a borderline file like

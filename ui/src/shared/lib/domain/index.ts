@@ -47,6 +47,7 @@ export {
 } from "./botColour";
 export { compareBotIds, orderBots } from "./botOrder";
 export { activeChannelError, effectiveChannelStatus } from "./channelStatus";
+export { isAndroidWebView, isDesktopShell } from "./clientPlatform";
 export {
   CN_DIRECT_VENDOR_IDS,
   normalizeVendorTerm,
@@ -65,6 +66,7 @@ export {
   ZH_POPULAR_VENDOR_ORDER,
   ZH_VENDOR_DISPLAY_NAMES,
 } from "./cnProviders";
+export { documentPreviewEnabled, setDocumentPreviewEnabled } from "./documentPreview";
 export {
   BARE_ENTITY_LIMIT,
   type EntityLinkTarget,

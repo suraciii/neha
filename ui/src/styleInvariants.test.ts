@@ -617,6 +617,11 @@ const GRAPHIC_SHADOWS: readonly { path: string; selector: string; value: RegExp 
     selector: ".roster__solo-entry",
     value: /^0 0 0 1px var\(--solo-edge\), var\(--elev-composer\)$/,
   },
+  {
+    path: "widgets/message-files/ui/MessageFiles.css",
+    selector: ".message-images__stack-leaf--cover",
+    value: /^0 1px 3px color-mix\(in srgb, var\(--screen-ground\) 12%, transparent\)$/,
+  },
 ];
 
 // Elevation tokens the token table declares. A shadow may name one of these
@@ -4333,9 +4338,7 @@ describe("design-system convergence invariants", () => {
   });
 
   it("remaps internal hairline, sunken, and wash tokens on every --card-surface container", () => {
-    const LEAF_CARD_SURFACE = new Set([
-      "widgets/message-files/ui/MessageFiles.css :: .message-images__stack-img",
-    ]);
+    const LEAF_CARD_SURFACE = new Set<string>();
     const violations: string[] = [];
     for (const entry of flat) {
       if (entry.media.length > 0) continue;

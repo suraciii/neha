@@ -9,6 +9,14 @@ import VisualFrame from "./VisualFrame";
 export interface MermaidBlockProps {
   code: string;
   lang?: string | null;
+  onExpandDiagram?: (diagram: MarkdownDiagram) => void;
+}
+
+export interface MarkdownDiagram {
+  src: string;
+  width: number;
+  height: number;
+  title: string;
 }
 
 type MermaidRendererModule = typeof import("./mermaidRenderer");
@@ -82,6 +90,17 @@ export default function MermaidBlock(props: MermaidBlockProps) {
           kind="mermaid"
           title={t("chat.markdown.diagram")}
           code={props.code}
+          onExpand={
+            props.onExpandDiagram
+              ? () =>
+                  props.onExpandDiagram?.({
+                    src: diagram().dataUri,
+                    width: diagram().width,
+                    height: diagram().height,
+                    title: t("chat.markdown.diagram"),
+                  })
+              : undefined
+          }
           ref={bindScope}
         >
           <img

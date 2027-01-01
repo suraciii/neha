@@ -9,7 +9,7 @@ import {
   Switch,
   untrack,
 } from "solid-js";
-import { FileCard } from "@/entities/file";
+import { createDiagramLightbox, FileCard } from "@/entities/file";
 import type {
   Account,
   Approval,
@@ -233,6 +233,7 @@ export default function TaskThread(props: TaskThreadProps) {
   const initialCached = untrack(() =>
     props.threadCache?.getThread(props.containerId, props.task.thread),
   );
+  const diagramLightbox = createDiagramLightbox();
   const [messages, setMessages] = createSignal<Message[]>(initialCached?.messages ?? []);
   const [hasEarlier, setHasEarlier] = createSignal(initialCached?.hasEarlierMessages ?? false);
   const [olderCursor, setOlderCursor] = createSignal<string | null>(
@@ -1839,7 +1840,10 @@ export default function TaskThread(props: TaskThreadProps) {
                         >
                           <Show when={message.text.trim() !== ""}>
                             <div class="task-dialog__markdown">
-                              <Markdown text={shownMessageText(message)} />
+                              <Markdown
+                                text={shownMessageText(message)}
+                                onExpandDiagram={diagramLightbox.open}
+                              />
                             </div>
                           </Show>
                         </Show>
@@ -1908,6 +1912,7 @@ export default function TaskThread(props: TaskThreadProps) {
           </Show>
         </div>
       </Show>
+      {diagramLightbox.host()}
     </>
   );
 }

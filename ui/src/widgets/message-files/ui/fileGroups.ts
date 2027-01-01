@@ -16,8 +16,6 @@ export interface FileEntry {
   id: string;
   file: FileSummary | null;
   kind: MessageFileKind;
-  // An image that already failed to paint keeps its fallback card standalone.
-  failedImage: boolean;
 }
 
 export type FileSegment =
@@ -30,12 +28,9 @@ export function isOrdinaryDocument(file: FileSummary | null | undefined): boolea
   return file !== null && file !== undefined && isOrdinaryDocumentMediaType(file.media_type);
 }
 
-export function messageFileKind(
-  file: FileSummary | null | undefined,
-  failedImage = false,
-): MessageFileKind {
+export function messageFileKind(file: FileSummary | null | undefined): MessageFileKind {
   if (!file) return "other";
-  if (isSafeRasterImage(file.media_type)) return failedImage ? "other" : "image";
+  if (isSafeRasterImage(file.media_type)) return "image";
   if (isAudioMediaType(file.media_type)) return "audio";
   if (isOrdinaryDocument(file)) return "document";
   return "other";
@@ -52,19 +47,18 @@ export function imageGroupKey(chatId: string, messageId: string, firstFileId: st
 export function buildFileEntries(
   ids: readonly string[],
   files: Record<string, FileSummary>,
-  failedImages: Readonly<Record<string, boolean>> = {},
 ): FileEntry[] {
   return ids.map((id) => {
     const file = files[id] ?? null;
-    const failedImage = failedImages[id] === true;
-    return { id, file, kind: messageFileKind(file, failedImage), failedImage };
+    return { id, file, kind: messageFileKind(file) };
   });
 }
 
 // Consecutive previewable images share one grid; consecutive ordinary
 // documents share one list; audio and everything else stand alone. A failed
-// image, an unknown/risky File, or a File whose metadata has not arrived yet
-// is its own safe entry and breaks the run rather than joining a group.
+// image stays in its own place inside the group and retries in place; an
+// unknown/risky File or a File whose metadata has not arrived yet is its own
+// safe entry and breaks the run rather than joining a group.
 export function segmentEntries(entries: readonly FileEntry[]): FileSegment[] {
   const segments: FileSegment[] = [];
   for (const entry of entries) {
@@ -89,7 +83,6 @@ export function segmentEntries(entries: readonly FileEntry[]): FileSegment[] {
 export function segmentMessageFiles(
   ids: readonly string[],
   files: Record<string, FileSummary>,
-  failedImages: Readonly<Record<string, boolean>> = {},
 ): FileSegment[] {
-  return segmentEntries(buildFileEntries(ids, files, failedImages));
+  return segmentEntries(buildFileEntries(ids, files));
 }

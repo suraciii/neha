@@ -9,7 +9,12 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { FileLightbox, type FileLightboxImage, fileThumbUrl } from "@/entities/file";
+import {
+  createDiagramLightbox,
+  FileLightbox,
+  type FileLightboxImage,
+  fileThumbUrl,
+} from "@/entities/file";
 import type { Card, FileSummary, ViewCardAction, ViewCardNode, ViewCardTab } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { createCopyFeedback } from "@/shared/lib/interaction";
@@ -20,7 +25,7 @@ import { CardPlaceholder } from "@/shared/ui/CardPlaceholder";
 import DetailRow from "@/shared/ui/DetailRow";
 import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";
-import Markdown from "@/shared/ui/Markdown";
+import Markdown, { type MarkdownDiagram } from "@/shared/ui/Markdown";
 import Meter from "@/shared/ui/Meter";
 import TabBar, { Tab, TabPanel } from "@/shared/ui/TabBar";
 import { viewCardReference } from "./viewCardReference";
@@ -84,6 +89,7 @@ interface CardRenderContext {
   files: () => Record<string, FileSummary> | undefined;
   openImage: (node: ViewCardImageNode, trigger: HTMLButtonElement) => void;
   failImage: (fileId: string) => void;
+  expandDiagram: (diagram: MarkdownDiagram) => void;
 }
 
 // One declarative presentational Card rendered directly from Neha's closed
@@ -91,6 +97,7 @@ interface CardRenderContext {
 // images, or unsafe URL schemes.
 export default function ViewCard(props: ViewCardProps) {
   const titleId = createUniqueId();
+  const diagramLightbox = createDiagramLightbox();
   const parsed = createMemo(() => viewCardReference(props.card), {
     equals: sameJson,
   });
@@ -124,6 +131,7 @@ export default function ViewCard(props: ViewCardProps) {
     availableImages().map((node) => ({
       id: node.file_id,
       name: cardImageName(node, props.files),
+      caption: node.caption ?? undefined,
     })),
   );
 
@@ -159,6 +167,7 @@ export default function ViewCard(props: ViewCardProps) {
             files: () => props.files,
             openImage,
             failImage,
+            expandDiagram: diagramLightbox.open,
           };
           const visibleActions = () =>
             (view().actions ?? []).filter(
@@ -198,6 +207,7 @@ export default function ViewCard(props: ViewCardProps) {
           />
         )}
       </Show>
+      {diagramLightbox.host()}
     </>
   );
 }
@@ -232,7 +242,7 @@ function renderNode(
     case "text":
       return (
         <div class={node.muted ? "view-card__text view-card__text--muted" : "view-card__text"}>
-          <Markdown text={node.text} headingBase={4} />
+          <Markdown text={node.text} headingBase={4} onExpandDiagram={context.expandDiagram} />
         </div>
       );
     case "metric": {

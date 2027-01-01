@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -733,6 +733,36 @@ describe("the Bot Library's row menus", () => {
     expect(
       document.querySelector<HTMLImageElement>(".file-lightbox__image")?.getAttribute("src"),
     ).toBe("/api/files/img1?inline=1");
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Close image" })));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+  });
+
+  it("steps through the visible image rows in one lightbox", async () => {
+    const first = fileOf({
+      id: "img1",
+      name: "one.png",
+      media_type: "image/png",
+      at: "2026-01-01T00:02:00.000Z",
+    });
+    const second = fileOf({
+      id: "img2",
+      name: "two.png",
+      media_type: "image/png",
+      at: "2026-01-01T00:01:00.000Z",
+    });
+    const { view } = renderLibrary(bot, libraryCommands([first, second], []));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-library-file="img1"]')).toBeTruthy(),
+    );
+    const preview = view.container.querySelector<HTMLButtonElement>(
+      '[data-library-preview="file:img1"]',
+    );
+    flush(() => fireEvent.click(preview!, { detail: 1 }));
+    const dialog = await waitFor(() => screen.getByRole("dialog"));
+    expect(within(dialog).getByText("1 of 2")).toBeTruthy();
+    flush(() => fireEvent.keyDown(document, { key: "ArrowRight" }));
+    expect(dialog.querySelector("img")?.getAttribute("src")).toBe("/api/files/img2?inline=1");
+    expect(within(dialog).getByText("2 of 2")).toBeTruthy();
     flush(() => fireEvent.click(screen.getByRole("button", { name: "Close image" })));
     await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
   });

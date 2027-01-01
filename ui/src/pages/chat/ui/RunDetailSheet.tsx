@@ -13,6 +13,7 @@ import {
   onSettled,
   Show,
 } from "solid-js";
+import type { FileLightboxImage } from "@/entities/file";
 import { spaceEndpoints } from "@/generated/endpoints";
 import type {
   ActionDetail,
@@ -98,7 +99,7 @@ export interface RunDetailSheetProps {
   onClose: () => void;
   onOpenConversation: (target: ProcessConversationTarget, replaceHistory: boolean) => void;
   onOpenApproval: (approval: string) => void;
-  onImage: (src: string, name: string) => void;
+  onImage: (images: FileLightboxImage[], index: number) => void;
 }
 
 interface Chip {
@@ -135,6 +136,17 @@ function shareLabel(value: number, total: number): string {
 
 function percentLabel(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
+// The screenshot's caption in the viewer names the step it came from: the
+// same tool + summary line the Run list shows, with the raw summary as the
+// fallback when the localized headline is empty.
+function traceImageCaption(action: TraceAction): string {
+  const headline = actionHeadline(action);
+  const label = [headline.lead, headline.body]
+    .filter((part): part is string => part !== null && part !== "")
+    .join(" · ");
+  return label !== "" ? label : action.summary.trim() || action.tool;
 }
 
 function CodeLines(props: { lines: string[] }) {
@@ -307,6 +319,28 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
     const loaded = result();
     return loaded?.action?.action === actionTarget.action.action ? loaded.action : undefined;
   };
+  const imageGallery = createMemo<FileLightboxImage[]>(() => {
+    const list: FileLightboxImage[] = [];
+    const seen = new Set<string>();
+    const push = (action: TraceAction, hasImage: boolean) => {
+      if (!hasImage || seen.has(action.action)) return;
+      seen.add(action.action);
+      list.push({
+        id: "",
+        name: t("runDetails.image"),
+        src: spaceEndpoints.runsByRunActionsByActionImage(props.run, action.action),
+        caption: traceImageCaption(action),
+      });
+    };
+    for (const step of props.trace.steps) {
+      for (const action of step.actions) push(action, action.image !== undefined);
+    }
+    if (actionTarget) {
+      const current = actionTarget.action;
+      push(current, current.image !== undefined || actionDetail()?.image !== undefined);
+    }
+    return list;
+  });
   const reasoningDetail = (): StepReasoningDetail | undefined => {
     if (!reasoningTarget) return undefined;
     const loaded = result();
@@ -1468,7 +1502,12 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
                       props.run,
                       current.action,
                     );
-                    props.onImage(src, t("runDetails.image"));
+                    const images = imageGallery();
+                    const index = Math.max(
+                      0,
+                      images.findIndex((image) => image.src === src),
+                    );
+                    props.onImage(images, index);
                   }}
                 >
                   <img

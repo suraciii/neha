@@ -489,6 +489,17 @@
     margin: 0 auto;
   }
 
+  .md-visual__open {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: inherit;
+    background: transparent;
+    color: inherit;
+    cursor: zoom-in;
+  }
+
   .md-visual__chart-wrap {
     position: relative;
     width: 100%;

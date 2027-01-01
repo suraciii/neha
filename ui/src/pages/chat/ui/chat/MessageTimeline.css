@@ -1031,6 +1031,17 @@
     color: var(--bg);
   }
 
+  /* A bubble carrying a multi-image group keeps a definite inline width so
+     short text never shrinks the image container under the 400px fold
+     threshold on desktop; single-image bubbles stay fit-content. */
+  .chat__bubble:has(> .message-files > .message-images:not([data-layout="single"])),
+  .chat--single
+    .chat__bubble--bot:has(> .message-files > .message-images:not([data-layout="single"])),
+  .chat--single
+    .chat__bubble--user:has(> .message-files > .message-images:not([data-layout="single"])) {
+    inline-size: min(100%, 472px);
+  }
+
   /* The external channel that delivered a User Message: one quiet ink-3 glyph
      beside the bubble or the attachments, never a brand color or a badge. */
 
@@ -1073,18 +1084,6 @@
 
   .chat__files-row .message-files {
     min-width: 0;
-  }
-
-  .chat__files-row
-    .message-files:has(> .message-images:not([data-enhanced="true"])[data-layout="single"]) {
-    max-width: 420px;
-    width: auto;
-  }
-
-  .chat__files-row
-    .message-files:has(> .message-images:not([data-enhanced="true"]):not([data-layout="single"])) {
-    flex: 0 1 360px;
-    width: auto;
   }
 
   .chat__files-row
@@ -2337,98 +2336,6 @@
 
     .chat__stream--group .chat__files-row {
       justify-content: flex-start;
-    }
-
-    /* One portrait image is 148 × 152 cover/top; one landscape image keeps
-       its aspect ratio inside 220 × 152. The orientation marker comes from
-       the thumbnail's intrinsic dimensions (never a guessed one). */
-    .chat__stream--group .chat__bubble .message-files .message-images[data-layout="single"],
-    .chat__stream--group .chat__files-row .message-files .message-images[data-layout="single"] {
-      width: 148px;
-      height: 152px;
-      max-width: 100%;
-    }
-
-    .chat__stream--group
-      .chat__bubble
-      .message-files
-      .message-images[data-layout="single"][data-image-orientation="landscape"],
-    .chat__stream--group
-      .chat__files-row
-      .message-files
-      .message-images[data-layout="single"][data-image-orientation="landscape"] {
-      width: auto;
-      height: auto;
-      max-width: min(220px, 100%);
-      max-height: 152px;
-    }
-
-    .chat__stream--group
-      .chat__bubble
-      .message-files
-      .message-images[data-layout="single"]
-      .message-image,
-    .chat__stream--group
-      .chat__files-row
-      .message-files
-      .message-images[data-layout="single"]
-      .message-image {
-      width: 100%;
-      height: 100%;
-      max-width: 100%;
-      border: 1px solid var(--line);
-      border-radius: var(--r-lg);
-    }
-
-    .chat__stream--group
-      .chat__bubble
-      .message-files
-      .message-images[data-layout="single"]
-      .message-image__img,
-    .chat__stream--group
-      .chat__files-row
-      .message-files
-      .message-images[data-layout="single"]
-      .message-image__img {
-      width: 100%;
-      height: 100%;
-      max-height: none;
-      aspect-ratio: auto;
-      object-fit: cover;
-      object-position: top;
-    }
-
-    .chat__stream--group
-      .chat__bubble
-      .message-files
-      .message-images[data-layout="single"][data-image-orientation="landscape"]
-      .message-image,
-    .chat__stream--group
-      .chat__files-row
-      .message-files
-      .message-images[data-layout="single"][data-image-orientation="landscape"]
-      .message-image {
-      width: auto;
-      height: auto;
-      max-width: 100%;
-    }
-
-    .chat__stream--group
-      .chat__bubble
-      .message-files
-      .message-images[data-layout="single"][data-image-orientation="landscape"]
-      .message-image__img,
-    .chat__stream--group
-      .chat__files-row
-      .message-files
-      .message-images[data-layout="single"][data-image-orientation="landscape"]
-      .message-image__img {
-      width: auto;
-      height: auto;
-      max-width: min(220px, 100%);
-      max-height: 152px;
-      object-fit: contain;
-      object-position: center;
     }
   }
 

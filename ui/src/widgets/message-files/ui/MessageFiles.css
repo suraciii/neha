@@ -14,151 +14,298 @@
     margin-top: 0;
   }
 
-  /* An enhanced image group or document sheet measures the column the Chat
-     gives the Message, not its own content: the container query needs a
-     definite inline size, and a shrink-to-fit parent would hand an
-     inline-size-contained group zero width. */
-  .message-files:has(> .message-images[data-enhanced="true"]),
+  /* A multi-image group or document sheet measures the column the Chat gives
+     the Message, not its own content: the container query needs a definite
+     inline size, and a shrink-to-fit parent would hand an inline-size-
+     contained group zero width. A single image keeps its natural width. */
+  .message-files:has(> .message-images:not([data-layout="single"])),
   .message-files:has(> .message-docs) {
     width: 100%;
   }
 
+  /* One unified image group for 1:1, Group, Thread, and TaskThread. */
   .message-images {
-    display: grid;
-    gap: var(--gap-detail);
-    width: min(100%, 360px);
-    max-width: 100%;
-    min-width: 0;
-  }
-
-  .message-images[data-layout="single"] {
     display: block;
-    width: auto;
-    max-width: min(100%, 420px);
-  }
-
-  .message-images[data-layout="two"] {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .message-images[data-layout="three"] {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .message-image {
-    display: block;
-    width: 100%;
-    min-width: var(--h-ctl-sm);
-    min-height: var(--h-ctl-sm);
-    padding: 0;
-    overflow: hidden;
-    border: 0;
-    border-radius: var(--r-md);
-    background: var(--sidebar);
-    cursor: zoom-in;
-  }
-
-  .message-image[data-pointer-return]:focus-visible {
-    outline: none;
-  }
-
-  .message-images[data-layout="single"] .message-image {
-    width: fit-content;
-    max-width: 100%;
-  }
-
-  .message-image__img {
-    display: block;
-    width: 100%;
-    height: auto;
-    aspect-ratio: 1;
-    border-radius: inherit;
-    object-fit: cover;
-  }
-
-  .message-images[data-layout="single"] .message-image__img {
-    width: auto;
-    max-width: 100%;
-    max-height: min(420px, 60vh);
-    aspect-ratio: auto;
-    object-fit: contain;
-  }
-
-  /* The single Chat's enhanced image group: the group's own content width is
-     the container, so folding follows the column the Chat actually gives the
-     images rather than the window, a UA, or the image pixels. */
-  .message-images[data-enhanced="true"] {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 0;
     width: min(100%, 540px);
     max-width: 100%;
     min-width: 0;
   }
 
-  /* Only a multi-image group folds; a single image keeps its natural size and
-     must not carry inline-size containment, which would collapse a
-     fit-content width to zero. */
-  .message-images[data-enhanced="true"]:not([data-layout="single"]) {
-    container: images / inline-size;
+  .message-images[data-layout="single"] {
+    width: fit-content;
+    max-width: min(100%, 420px);
   }
 
-  .message-images[data-enhanced="true"] .message-images__prints {
+  /* Only a foldable group (3–10 images) measures its own container. Two
+     images never fold and never carry inline-size containment. */
+  .message-images[data-foldable="true"] {
+    container: images / inline-size;
+    --fold-leaf: 156px;
+    --fold-box-w: 186px;
+    --fold-box-h: 168px;
+    --fold-y0: 6px;
+    --fold-inset: 12px;
+    --fold-pivot: 153px;
+    --fold-rear-h: 112px;
+  }
+
+  .message-images[data-foldable="true"][data-fold-tier="4"] {
+    --fold-pivot: 138px;
+    --fold-rear-h: 106px;
+  }
+
+  .message-images[data-foldable="true"][data-fold-tier="5"] {
+    --fold-pivot: 125px;
+    --fold-rear-h: 99px;
+  }
+
+  .message-images__fold {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: min(100%, 420px);
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .message-images[data-layout="single"] .message-images__fold {
+    width: fit-content;
+    max-width: 100%;
+  }
+
+  .message-images[data-layout="single"][data-image-shape="unknown"] .message-images__fold,
+  .message-images[data-layout="single"][data-image-shape="tall"] .message-images__fold,
+  .message-images[data-layout="single"][data-image-shape="wide"] .message-images__fold {
+    width: 100%;
+  }
+
+  .message-images[data-layout="single"][data-image-shape="unknown"] .message-images__prints,
+  .message-images[data-layout="single"][data-image-shape="tall"] .message-images__prints,
+  .message-images[data-layout="single"][data-image-shape="wide"] .message-images__prints {
+    width: 100%;
+  }
+
+  .message-images__prints {
     display: grid;
-    gap: var(--gap-cluster);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--gap-detail);
     width: 100%;
     min-width: 0;
   }
 
-  .message-images[data-enhanced="true"][data-layout="two"] .message-images__prints {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .message-images[data-enhanced="true"][data-layout="three"] .message-images__prints {
+  .message-images[data-layout="three"] .message-images__prints {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  .message-images[data-enhanced="true"][data-layout="single"] {
+  .message-images[data-layout="single"] .message-images__prints {
     display: block;
-    width: fit-content;
-    max-width: min(100%, 440px);
+    width: auto;
   }
 
-  .message-images[data-enhanced="true"][data-layout="single"] .message-images__prints {
+  .message-image {
+    position: relative;
     display: block;
-  }
-
-  .message-images[data-enhanced="true"] .message-image {
     width: 100%;
-    height: auto;
-    aspect-ratio: 2 / 1;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--control-line);
+    border-radius: var(--r-md);
+    background: var(--sunken);
+    cursor: zoom-in;
   }
 
-  .message-images[data-enhanced="true"] .message-image__img {
+  .message-images__prints > .message-image {
+    aspect-ratio: 1;
+  }
+
+  .message-image[data-pointer-return]:focus-visible,
+  .message-images__stack[data-pointer-return]:focus-visible {
+    outline: none;
+  }
+
+  .message-image__img {
+    display: block;
     width: 100%;
     height: 100%;
-    aspect-ratio: auto;
-    object-fit: contain;
+    aspect-ratio: 1;
+    border-radius: inherit;
+    object-fit: cover;
+    object-position: center;
   }
 
-  .message-images[data-enhanced="true"][data-layout="single"] .message-image {
-    width: auto;
+  .message-images[data-layout="single"] .message-image {
+    width: fit-content;
     max-width: 100%;
+    min-inline-size: 64px;
+    min-block-size: 64px;
     aspect-ratio: auto;
+    border-radius: var(--r-lg);
   }
 
-  .message-images[data-enhanced="true"][data-layout="single"] .message-image__img {
+  .message-images[data-layout="single"] .message-image__img {
     width: auto;
     height: auto;
     max-width: 100%;
-    max-height: min(440px, 60vh);
+    max-height: 380px;
     aspect-ratio: auto;
     object-fit: contain;
   }
 
-  /* The folded stack and its toggle exist only under the narrow container
-     query; the wide layout always shows every print and no fold control. */
+  .message-images[data-layout="single"][data-image-shape="unknown"] {
+    width: 220px;
+    max-width: 100%;
+  }
+
+  .message-images[data-image-shape="unknown"] .message-image {
+    width: 100%;
+    block-size: 160px;
+  }
+
+  .message-images[data-image-shape="unknown"] .message-image__img {
+    opacity: 0;
+  }
+
+  .message-images[data-layout="single"][data-image-shape="tall"] {
+    width: 240px;
+    max-width: 100%;
+  }
+
+  .message-images[data-layout="single"][data-image-shape="tall"] .message-image {
+    width: 100%;
+    block-size: 340px;
+  }
+
+  .message-images[data-layout="single"][data-image-shape="tall"] .message-image__img {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    aspect-ratio: auto;
+    object-fit: cover;
+    object-position: top;
+  }
+
+  .message-images[data-layout="single"][data-image-shape="wide"] {
+    width: 420px;
+    max-width: 100%;
+  }
+
+  .message-images[data-layout="single"][data-image-shape="wide"] .message-image {
+    width: 100%;
+    min-block-size: 120px;
+    background: var(--sunken);
+  }
+
+  .message-images[data-layout="single"][data-image-shape="wide"] .message-image__img {
+    width: 100%;
+    height: auto;
+    max-width: none;
+    max-height: none;
+    min-block-size: 120px;
+    aspect-ratio: auto;
+    object-fit: contain;
+  }
+
+  .message-images__long-badge {
+    position: absolute;
+    right: var(--sp-2);
+    bottom: var(--sp-2);
+    padding: 2px var(--sp-2);
+    border-radius: var(--r-sm);
+    background: var(--screen-control);
+    color: var(--screen-ink);
+    font-size: var(--text-sm);
+    line-height: 18px;
+    pointer-events: none;
+  }
+
+  .message-images__more {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--screen-ground) 62%, transparent);
+    color: var(--screen-ink);
+    font-size: var(--text-title);
+    font-weight: 500;
+    pointer-events: none;
+  }
+
+  .message-image--failed {
+    aspect-ratio: auto;
+    cursor: default;
+  }
+
+  .message-images__prints > .message-image--failed {
+    aspect-ratio: auto;
+  }
+
+  .message-images__failure {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    inline-size: 100%;
+    block-size: 100%;
+    min-block-size: 112px;
+    padding: var(--sp-1);
+    background: var(--sunken);
+    color: var(--ink-2);
+    text-align: center;
+  }
+
+  .message-images[data-layout="single"] .message-images__failure {
+    inline-size: 220px;
+    block-size: 160px;
+    max-inline-size: 100%;
+    padding: var(--sp-2);
+  }
+
+  .message-images__failure-icon {
+    color: var(--ink-3);
+  }
+
+  .message-images__failure-text {
+    font-size: var(--text-sm);
+    line-height: 1.35;
+  }
+
+  .message-images__failure-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+  }
+
+  .message-images__retry {
+    display: inline-grid;
+    place-items: center;
+    min-inline-size: var(--h-ctl-lg);
+    min-height: var(--h-ctl-lg);
+    padding: 0 var(--sp-2);
+    border: 1px solid var(--control-line);
+    border-radius: var(--r-sm);
+    background: var(--raised);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+
+  .message-images__download {
+    display: inline-grid;
+    place-items: center;
+    min-inline-size: var(--h-ctl-lg);
+    min-height: var(--h-ctl-lg);
+    border: 1px solid var(--control-line);
+    border-radius: var(--r-sm);
+    background: var(--raised);
+    color: var(--ink);
+  }
+
+  /* The v4 micro-fan exists only under the narrow image container query; the
+     wide layout always shows the regular grid and no fold control. */
   .message-images__stack,
   .message-images__toggle {
     display: none;
@@ -166,109 +313,170 @@
 
   .message-images__stack {
     position: relative;
-    align-items: center;
-    justify-items: center;
-    width: 100%;
+    flex: none;
+    inline-size: var(--fold-box-w);
+    block-size: var(--fold-box-h);
+    max-inline-size: 100%;
     padding: 0;
     border: 0;
     border-radius: var(--r-lg);
     background: transparent;
-    cursor: pointer;
+    cursor: zoom-in;
+    isolation: isolate;
+  }
+
+  .message-images__stack-leaf {
+    position: absolute;
+    top: var(--fold-y0);
+    left: calc(50% - var(--fold-leaf) / 2);
+    inline-size: var(--fold-leaf);
+    block-size: var(--fold-leaf);
+    overflow: hidden;
+    padding: 0;
+    border: 1px solid var(--control-line);
+    border-radius: var(--r-lg);
+    background: var(--raised);
+    pointer-events: auto;
+    transform-origin: 50% var(--fold-pivot);
+    transform: rotate(var(--fold-tilt, 0deg));
+  }
+
+  .message-images__stack-leaf:not(.message-images__stack-leaf--cover) {
+    top: calc(var(--fold-y0) + var(--fold-inset));
+    block-size: var(--fold-rear-h);
+    padding: 1px;
+    transform-origin: 50% calc(var(--fold-pivot) - var(--fold-inset));
+  }
+
+  .message-images__stack-leaf--cover {
+    box-shadow: 0 1px 3px color-mix(in srgb, var(--screen-ground) 12%, transparent);
   }
 
   .message-images__stack-img {
-    grid-area: 1 / 1;
     display: block;
-    width: 62%;
-    height: auto;
-    border: 1px solid var(--card-line);
-    border-radius: var(--r-lg);
-    background: var(--card-surface);
-    object-fit: contain;
+    inline-size: 100%;
+    block-size: 100%;
+    background: var(--sunken);
+    object-fit: cover;
+    object-position: center;
   }
 
-  .message-images__stack[data-stack="two"] .message-images__stack-img {
-    width: 66%;
+  .message-images__stack-placeholder {
+    display: grid;
+    place-items: center;
+    inline-size: 100%;
+    block-size: 100%;
+    background: var(--sunken);
+    color: var(--ink-3);
   }
 
-  .message-images__stack[data-stack="two"] .message-images__stack-img:first-child {
-    z-index: 2;
-    transform: translate(-12%, 3%) rotate(-2deg);
+  .message-images__stack-count {
+    position: absolute;
+    right: 7px;
+    bottom: 7px;
+    display: grid;
+    place-items: center;
+    min-inline-size: 25px;
+    block-size: 24px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--r-sm);
+    background: color-mix(in srgb, var(--screen-ground) 70%, transparent);
+    color: var(--screen-ink);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 18px;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
   }
 
-  .message-images__stack[data-stack="two"] .message-images__stack-img:nth-child(2) {
-    z-index: 1;
-    transform: translate(12%, -3%) rotate(2.5deg);
-  }
-
-  .message-images__stack[data-stack="three"] .message-images__stack-img {
-    width: 56%;
-  }
-
-  .message-images__stack[data-stack="three"] .message-images__stack-img:first-child {
-    z-index: 2;
-    transform: translate(-14%, 4%) rotate(-3.5deg);
-  }
-
-  .message-images__stack[data-stack="three"] .message-images__stack-img:nth-child(2) {
-    z-index: 1;
-    transform: translate(1%, -2%) rotate(1deg);
-  }
-
-  .message-images__stack[data-stack="three"] .message-images__stack-img:nth-child(3) {
-    z-index: 0;
-    transform: translate(15%, -4%) rotate(4deg);
-  }
-
-  .message-images[data-enhanced="true"] .message-images__toggle {
+  .message-images__toggle {
     align-items: center;
     align-self: center;
     justify-content: center;
     gap: var(--gap-detail);
-    min-height: var(--h-ctl-sm);
+    block-size: 44px;
+    min-height: var(--h-ctl-lg);
     padding: 0 var(--sp-3);
     border: 0;
     border-radius: var(--r-md);
     background: transparent;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    line-height: 1.4;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: 20px;
+    white-space: nowrap;
     cursor: pointer;
   }
 
-  .message-images[data-enhanced="true"] .message-images__toggle:hover {
-    background: var(--ink-hover-soft);
+  .message-images__toggle:hover,
+  .message-images__toggle:focus-visible {
     color: var(--ink);
   }
 
-  @container images (width < 460px) {
-    .message-images[data-enhanced="true"]:not([data-layout="single"]) .message-images__stack {
-      display: grid;
+  @media (hover: hover) {
+    .message-image:hover,
+    .message-images__stack:hover .message-images__stack-leaf--cover {
+      border-color: var(--ink);
+    }
+  }
+
+  @media (max-width: 900px) {
+    .message-images[data-layout="single"] {
+      max-width: min(100%, 280px);
     }
 
-    .message-images[data-enhanced="true"]:not([data-layout="single"]) .message-images__toggle {
+    .message-images[data-layout="single"] .message-image__img {
+      max-height: 340px;
+    }
+
+    .message-images[data-layout="single"][data-image-shape="tall"] {
+      width: 210px;
+    }
+
+    .message-images[data-layout="single"][data-image-shape="wide"] {
+      width: 280px;
+    }
+
+    .message-images__fold {
+      width: min(100%, 280px);
+    }
+
+    .message-images[data-layout="single"] .message-images__fold {
+      width: fit-content;
+    }
+  }
+
+  @container images (width < 400px) {
+    .message-images[data-foldable="true"][data-open="false"] .message-images__fold {
+      width: min(100%, var(--fold-box-w));
+    }
+
+    .message-images[data-foldable="true"][data-open="false"] .message-images__prints {
+      display: none;
+    }
+
+    .message-images[data-foldable="true"][data-open="false"] .message-images__stack {
+      display: block;
+    }
+
+    .message-images[data-foldable="true"] .message-images__toggle {
       display: inline-flex;
     }
 
-    .message-images[data-enhanced="true"][data-open="false"]:not([data-layout="single"])
-      .message-images__prints {
+    .message-images[data-foldable="true"][data-open="true"] .message-images__stack {
       display: none;
     }
+  }
 
-    .message-images[data-enhanced="true"][data-open="false"]:not([data-layout="single"])
-      .message-images__stack {
-      display: grid;
+  @media (forced-colors: active) {
+    .message-images__stack,
+    .message-images__toggle,
+    .message-image {
+      border: 1px solid CanvasText;
     }
 
-    .message-images[data-enhanced="true"][data-open="true"]:not([data-layout="single"])
-      .message-images__stack {
-      display: none;
-    }
-
-    .message-images[data-enhanced="true"][data-open="true"]:not([data-layout="single"])
-      .message-images__prints {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+    .message-images__stack-leaf {
+      outline: 1px solid CanvasText;
     }
   }
 

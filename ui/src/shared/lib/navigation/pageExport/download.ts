@@ -1,5 +1,5 @@
 import { spaceEndpoints } from "@/generated/endpoints";
-import { isAndroidWebView, isDesktopShell } from "@/shared/lib/browser";
+import { isAndroidWebView, isDesktopShell } from "@/shared/lib/domain";
 import { saveBlob, saveLink } from "../download";
 import { pageContentUrl } from "../pageUrl";
 

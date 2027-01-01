@@ -12,7 +12,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { FileLightbox } from "@/entities/file";
+import { FileLightbox, type FileLightboxImage } from "@/entities/file";
 import type {
   ApprovalCard,
   Commands,
@@ -343,7 +343,10 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   const [paging, setPaging] = createSignal<"earlier" | "later" | null>(null);
   const [earlierActionCursor, setEarlierActionCursor] = createSignal<number | undefined>();
   const [laterActionCursor, setLaterActionCursor] = createSignal<number | undefined>();
-  const [lightbox, setLightbox] = createSignal<{ src: string; name: string } | null>(null);
+  const [lightbox, setLightbox] = createSignal<{
+    images: FileLightboxImage[];
+    index: number;
+  } | null>(null);
   const [stopping, setStopping] = createSignal(false);
   const [stopError, setStopError] = createSignal(false);
   const [conversation, setConversation] = createSignal<{
@@ -1008,8 +1011,8 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     focusWhenReady();
   }
 
-  function openImage(src: string, name: string) {
-    setLightbox({ src, name });
+  function openImage(images: FileLightboxImage[], index: number) {
+    setLightbox({ images, index });
   }
 
   const clearReusableSheetStep = () => {
@@ -1730,12 +1733,11 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
           </Show>
         )}
       </Show>
-      <Show when={lightbox()}>
-        {(image) => (
+      <Show when={lightbox()} keyed>
+        {(current) => (
           <FileLightbox
-            id={null}
-            src={image().src}
-            name={image().name}
+            images={current.images}
+            index={current.index}
             onClose={() => setLightbox(null)}
           />
         )}

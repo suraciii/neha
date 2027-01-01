@@ -1,4 +1,4 @@
-import { isAndroidWebView, isDesktopShell } from "@/shared/lib/browser";
+import { isAndroidWebView, isDesktopShell } from "@/shared/lib/domain";
 
 declare global {
   interface Window {

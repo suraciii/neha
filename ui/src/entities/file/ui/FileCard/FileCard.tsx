@@ -1,9 +1,9 @@
 import { createEffect, createSignal, Show } from "solid-js";
 import type { FileSummary } from "@/shared/api";
-import { formatBytes } from "@/shared/api";
 import { openSpaceFileInDesktop, saveSpaceFileAsInDesktop } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { documentTypeLabel } from "@/shared/lib/chat";
+import { formatBytes } from "@/shared/lib/format";
 import { isContextMenuKey, shouldYieldToNativeContextMenu } from "@/shared/lib/interaction";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -25,7 +25,7 @@ import {
   previewLabelKey,
   targetKeepsNativeImageMenu,
 } from "../../model/fileMenu";
-import FileLightbox from "../FileLightbox";
+import FileLightbox, { type FileLightboxImage } from "../FileLightbox";
 import FileMenu from "./FileMenu";
 import "./FileCard.css";
 import PdfPreview from "./PdfPreview";
@@ -63,6 +63,8 @@ interface FileCardProps {
   // The actions a hosting surface (the Board Library) adds to this File's
   // menu. The menu's own actions share the surface's visible controls.
   menu?: FileCardMenuExtras;
+  // The current visible image list for stepping across a Library's pictures.
+  images?: readonly FileLightboxImage[];
 }
 
 // A File a Message carries, or a row in a surface's File list. Safe raster
@@ -77,6 +79,20 @@ export default function FileCard(props: FileCardProps) {
     props.variant === "document-row" && props.shortName ? props.shortName : name();
   const downloadUrl = () => fileDownloadUrl(props.id);
   const previewUrl = () => fileThumbUrl(props.id, props.variant === "row" ? "sm" : "md");
+  const lightboxImages = (): FileLightboxImage[] => {
+    const images = props.images;
+    if (images && images.length > 0) {
+      const index = images.findIndex((image) => image.id === props.id);
+      if (index >= 0) return [...images];
+    }
+    return [{ id: props.id, name: name(), previewSrc: previewUrl() }];
+  };
+  const lightboxIndex = (): number => {
+    const images = props.images;
+    if (!images) return 0;
+    const index = images.findIndex((image) => image.id === props.id);
+    return index >= 0 ? index : 0;
+  };
   const [failedPreviewId, setFailedPreviewId] = createSignal<string | null>(null);
   const [lightboxOpen, setLightboxOpen] = createSignal(false);
   const [pdfOpen, setPdfOpen] = createSignal(false);
@@ -527,9 +543,8 @@ export default function FileCard(props: FileCardProps) {
       {actionNote()}
       <Show when={lightboxOpen()}>
         <FileLightbox
-          id={props.id}
-          name={name()}
-          previewSrc={previewUrl()}
+          images={lightboxImages()}
+          index={lightboxIndex()}
           onClose={() => setLightboxOpen(false)}
         />
       </Show>
@@ -690,9 +705,8 @@ export default function FileCard(props: FileCardProps) {
                   {actionNote()}
                   <Show when={lightboxOpen()}>
                     <FileLightbox
-                      id={props.id}
-                      name={name()}
-                      previewSrc={previewUrl()}
+                      images={lightboxImages()}
+                      index={lightboxIndex()}
                       onClose={() => setLightboxOpen(false)}
                     />
                   </Show>

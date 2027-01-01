@@ -19,6 +19,7 @@ import {
   desktopFiles,
   downloadFileInBrowser,
   FileLightbox,
+  type FileLightboxImage,
   type FileMenuAction,
   fileMenuActions,
   fileReaderKind,
@@ -179,7 +180,10 @@ export default function BotLibrary(props: BotLibraryProps) {
     anchor: HTMLElement;
     point: { x: number; y: number } | null;
   } | null>(null);
-  const [lightbox, setLightbox] = createSignal<{ id: string; name: string } | null>(null);
+  const [lightbox, setLightbox] = createSignal<{
+    images: FileLightboxImage[];
+    index: number;
+  } | null>(null);
   const [readerPreview, setReaderPreview] = createSignal<{
     id: string;
     name: string;
@@ -389,8 +393,22 @@ export default function BotLibrary(props: BotLibraryProps) {
   function openPreview(file: FileSummary, trigger?: HTMLElement) {
     trigger?.focus();
     const kind = previewKind(file);
-    if (kind === "image") setLightbox({ id: file.id, name: file.name });
-    else if (kind !== null) setReaderPreview({ id: file.id, name: file.name, kind });
+    if (kind === "image") {
+      const images: FileLightboxImage[] = [];
+      for (const group of groups()) {
+        for (const item of group.items) {
+          if (item.kind === "file" && isSafeRasterImage(item.file.media_type)) {
+            images.push({ id: item.file.id, name: item.file.name });
+          }
+        }
+      }
+      const list = images.length > 0 ? images : [{ id: file.id, name: file.name }];
+      const index = Math.max(
+        0,
+        list.findIndex((image) => image.id === file.id),
+      );
+      setLightbox({ images: list, index });
+    } else if (kind !== null) setReaderPreview({ id: file.id, name: file.name, kind });
   }
 
   function locateOf(item: LibraryItem): LibraryOrigin | null {
@@ -1006,12 +1024,11 @@ export default function BotLibrary(props: BotLibraryProps) {
           )}
         </For>
       </MenuPanel>
-      <Show when={lightbox()}>
+      <Show when={lightbox()} keyed>
         {(current) => (
           <FileLightbox
-            id={current().id}
-            name={current().name}
-            previewSrc={fileThumbUrl(current().id, "sm")}
+            images={current.images}
+            index={current.index}
             onClose={() => setLightbox(null)}
           />
         )}

@@ -1053,7 +1053,57 @@ describe("RunDetailSheet", () => {
     });
     const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Screenshot" }));
-    expect(h.onImage).toHaveBeenCalledWith("/api/runs/r1/actions/a1/image", "Screenshot");
+    expect(h.onImage).toHaveBeenCalledWith(
+      [
+        {
+          id: "",
+          name: "Screenshot",
+          src: "/api/runs/r1/actions/a1/image",
+          caption: "Shell command · cargo test -p neha",
+        },
+      ],
+      0,
+    );
+  });
+
+  it("passes every image-bearing step of the Run in order with step captions", async () => {
+    const trace = runTrace({
+      steps: [
+        {
+          step: 1,
+          omitted_actions: 0,
+          actions: [action({ action: "a1", image: "sha1", summary: "first step" })],
+        },
+        {
+          step: 2,
+          omitted_actions: 0,
+          actions: [
+            action({ action: "a2", tool: "browser", summary: "second step", image: "sha2" }),
+            action({ action: "a3", summary: "no picture" }),
+          ],
+        },
+      ],
+    });
+    const h = setup({ kind: "action", step: 1, action: trace.steps[0]!.actions[0]! }, { trace });
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Screenshot" }));
+    expect(h.onImage).toHaveBeenCalledWith(
+      [
+        {
+          id: "",
+          name: "Screenshot",
+          src: "/api/runs/r1/actions/a1/image",
+          caption: "Shell command · first step",
+        },
+        {
+          id: "",
+          name: "Screenshot",
+          src: "/api/runs/r1/actions/a2/image",
+          caption: "browser · second step",
+        },
+      ],
+      0,
+    );
   });
 
   it("restores focus to the opener when Close closes the sheet", async () => {
