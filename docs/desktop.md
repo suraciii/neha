@@ -78,9 +78,11 @@ See [Reach a Local Space from a phone or another computer](remote-access.md) for
 
 Packaged Release builds check the official release feed, published on [GitHub Releases](https://github.com/suraciii/neha/releases) and served through the official CDN at `https://dl.neha.bot/releases`, for updates automatically; packaged Nightly builds check the official Nightly feed at `https://dl.neha.bot/nightly/`. Release builds check shortly after launch and then every 12 hours; Nightly builds check shortly after launch and then every 6 hours. A newer version downloads differentially in the background, and the menu and the **Spaces** footer show progress and when it is ready.
 
-- Before installing an update, Neha stops your Local Space and Local Computer cleanly and backs up the local databases automatically.
-- If your Local Space is already paused for recovery, installing an update keeps the existing backup instead of replacing it.
-- Choose **Restart to Update** when you are ready; closing the window or quitting never installs an update automatically.
+- Before installing an update, Neha verifies the signed package, stops your Local Space and Local Computer cleanly, and backs up the local databases automatically.
+- When you trigger an update from a Space—using **Update** on the Computer's page or approving a Bot's update request—a newer version of Neha Desktop installs it and restarts safely on its own, then reconnects to the Space automatically. If Neha was hidden in the menu bar or tray before the restart, it returns hidden there instead of bringing the window forward.
+- Background checks and closing or quitting Neha never install an update automatically. If your Local Space is already paused for recovery, installing an update keeps the existing backup instead of replacing it.
+- Older Desktop versions only pre-download an update and wait for you to choose **Restart and Update** from the menu bar or tray; after that one-time upgrade, Space-triggered updates finish automatically.
+- If Neha's install folder requires administrator permission, or the app runs from a read-only volume on macOS, the update stays ready and asks you to choose **Restart and Update** on that computer.
 - Nightly builds update only to newer Nightly builds and never switch back to Release automatically. Unsigned macOS Nightly builds do not update automatically. To move from Nightly back to Release, see [Release channels](install.md#release-channels).
 
 ## If your Local Space will not open after an update

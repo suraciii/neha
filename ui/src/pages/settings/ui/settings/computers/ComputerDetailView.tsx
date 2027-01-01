@@ -8,6 +8,7 @@ import { localSpacePage } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import {
   canEditComputerUpdatePolicy,
+  computerUpdateHandedOff,
   createComputerUpdateFollow,
   followedComputerUpdateView,
   missingCapabilityExplanation,
@@ -609,13 +610,9 @@ export default function ComputerDetailView(props: {
   // page before any update waits; the update itself shows while one does.
   const policyEditable = () =>
     canEditComputerUpdatePolicy(shownComputer(), sectionProps.account.id);
-  // The Space clears a Desktop update's in-flight state after its reporting
-  // budget, but keeps the last Installing progress. The normal Computer state
-  // is authoritative again; this is a Desktop handoff, not a completed install.
-  const desktopHandedOff = () =>
-    shownComputer().update_capability?.kind === "desktop_app" &&
-    shownComputer().update_progress?.stage === "installing" &&
-    shownComputer().update_status !== "updating";
+  // A legacy Desktop shell stops at Installing; the Space settles it as
+  // handed off while restoring the Computer's normal state.
+  const desktopHandedOff = () => computerUpdateHandedOff(shownComputer());
   const updateSectionVisible = () => {
     const shown = shownComputer();
     const result = updateFollow.result();

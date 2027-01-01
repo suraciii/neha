@@ -289,7 +289,7 @@ describe("Computer update state details", () => {
     expect(detail.textContent).toContain("Needs update");
     expect(within(detail).getByRole("button", { name: "Update" })).toBeTruthy();
     expect(detail.textContent).toContain(
-      "This computer is managed by the Neha Desktop app. Check for updates from the Neha menu in your menu bar or system tray. Download and restart progress stays in the Desktop app.",
+      "This computer is managed by the Neha Desktop app. On a recent Desktop build, an update started here downloads, verifies, and installs automatically, and the app reconnects. On an older build or when the install folder needs administrator permission, choose Restart and Update on that computer.",
     );
   });
 
@@ -334,7 +334,7 @@ describe("Computer update state details", () => {
     });
     const detail = openDetail(view, "Studio");
     expect(detail.textContent).toContain(
-      "The update was handed to the Desktop app. Check the app for its outcome.",
+      "This computer runs an older Desktop app, so the update was only pre-downloaded. On that computer, right-click the tray icon and choose Restart and Update to finish this upgrade; future updates will then finish automatically.",
     );
     expect(detail.textContent).not.toContain("Neha on this computer is up to date.");
     expect(within(detail).queryByRole("button", { name: "Update" })).toBeNull();

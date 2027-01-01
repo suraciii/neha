@@ -1168,6 +1168,19 @@ describe("ComputerPanel one-click update", () => {
     expect(panel.container.textContent).not.toContain("An update is being applied");
   });
 
+  it("shows live progress and a meter for a Desktop update tracked by the Space", () => {
+    const panel = view({
+      ...available,
+      update_status: "updating",
+      update_capability: { kind: "desktop_app" },
+      update_progress: { stage: "downloading", progress_pct: 42 },
+    });
+    const row = machineRow(panel.container, "p1");
+    const meter = within(row).getByRole("progressbar", { name: "Updating" });
+    expect(meter.getAttribute("aria-valuenow")).toBe("42");
+    expect(meter.getAttribute("aria-valuetext")).toBe("Downloading the update. 42%");
+  });
+
   it("shows a Desktop handoff after the Space restores the Computer's normal status", () => {
     const panel = view({
       online: true,
@@ -1180,7 +1193,7 @@ describe("ComputerPanel one-click update", () => {
     });
     const row = machineRow(panel.container, "p1");
     expect(row.querySelector(".computer-update-controls__result")?.textContent).toBe(
-      "The update was handed to the Desktop app. Check the app for its outcome.",
+      "This computer runs an older Desktop app, so the update was only pre-downloaded. On that computer, right-click the tray icon and choose Restart and Update to finish this upgrade; future updates will then finish automatically.",
     );
     expect(row.textContent).not.toContain("Neha on this computer is up to date.");
     expect(within(row).queryByRole("button", { name: "Update" })).toBeNull();
