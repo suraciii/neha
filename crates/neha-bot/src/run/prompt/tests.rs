@@ -159,8 +159,8 @@ fn presentation_guidance_is_static_and_scoped_to_main_runs() {
         "presentation guidance anchors the single-fact counterexample and the 3+ label:value bullet replacement"
     );
     assert!(
-        hosted.contains("never write `[Card]` text or a Card-like list")
-            && hosted.contains("plain text never renders as a Card"),
+        hosted.contains("use `present_card` instead of prose bullets;")
+            && hosted.contains("never write `[Card]` text or a plain-text Card—it never renders"),
         "presentation guidance requires calling `present_card` and forbids literal [Card] prose: {hosted}"
     );
     assert!(
@@ -2771,6 +2771,7 @@ fn a_ready_computer_wake_adds_its_input_as_the_last_user_turn() {
         run.origin = neha::record::RunOrigin::User;
         run.message = anchor;
         run.session_time_zone = Some("Asia/Tokyo".to_owned());
+        run.queued_at = Some("2026-12-24T16:45:00Z".parse().unwrap());
         run.input = Some("[Hosted Computer ready] It is online now.".to_owned());
     }
     let request = HistoryRequest {
@@ -2799,8 +2800,8 @@ fn a_ready_computer_wake_adds_its_input_as_the_last_user_turn() {
         "a User-origin background wake reads as its own latest turn: {last_text}"
     );
     assert!(
-        last_text.contains("timezone: Asia/Tokyo"),
-        "the ready wake carries the yielded Run's session timezone: {last_text}"
+        last_text.contains("[Current date: 2026-12-25 (Friday) 01:45, timezone: Asia/Tokyo]"),
+        "the ready wake carries the yielded Run's enqueue time and session timezone: {last_text}"
     );
     let anchor_turn = history
         .iter()
@@ -5398,12 +5399,11 @@ fn trigger_turn_attaches_deterministic_date_and_timezone() {
         })
         .unwrap();
     let run_id = fixture.run;
-    fixture
-        .state
-        .runs
-        .get_mut(&run_id)
-        .unwrap()
-        .session_time_zone = Some("Asia/Tokyo".to_owned());
+    {
+        let run = fixture.state.runs.get_mut(&run_id).unwrap();
+        run.session_time_zone = Some("Asia/Tokyo".to_owned());
+        run.queued_at = Some(at);
+    }
 
     let snapshot = HistorySnapshot::from_state(
         HistoryRequest {
@@ -5432,6 +5432,21 @@ fn trigger_turn_attaches_deterministic_date_and_timezone() {
     assert_eq!(history.len(), 1);
     assert_eq!(
         history[0].content.as_deref(),
+        Some(
+            "What day is today?\n\n[Current date: 2026-12-23 (Wednesday) 00:30, timezone: Asia/Tokyo]"
+        )
+    );
+
+    // Without a recorded enqueue time, the cue falls back to the trigger Message.
+    fixture.state.runs.get_mut(&run_id).unwrap().queued_at = None;
+    let fallback_history = history_messages_from_snapshot(
+        &snapshot,
+        fixture.state.hot(),
+        Some(message_id),
+        &HashMap::new(),
+    );
+    assert_eq!(
+        fallback_history[0].content.as_deref(),
         Some(
             "What day is today?\n\n[Current date: 2026-12-23 (Wednesday) 00:30, timezone: Asia/Tokyo]"
         )
@@ -5497,6 +5512,53 @@ fn trigger_turn_attaches_deterministic_date_and_timezone() {
     assert_eq!(
         process_history[0].content.as_deref(),
         Some("What day is today?")
+    );
+
+    // A BoardTask Run reuses the Task's root Message but reports this Run's
+    // enqueue time, not the old anchor Message time.
+    {
+        let run = fixture.state.runs.get_mut(&run_id).unwrap();
+        run.origin = RunOrigin::BoardTask;
+        run.session_time_zone = Some("Asia/Tokyo".to_owned());
+        run.queued_at = Some("2026-12-24T16:45:00Z".parse().unwrap());
+    }
+    let board_history = history_messages_from_snapshot(
+        &snapshot,
+        fixture.state.hot(),
+        Some(message_id),
+        &HashMap::new(),
+    );
+    assert_eq!(
+        board_history[0].content.as_deref(),
+        Some(
+            "What day is today?\n\n[Current date: 2026-12-25 (Friday) 01:45, timezone: Asia/Tokyo]"
+        )
+    );
+
+    // A SubagentDelivery Run keeps the date-only cue on the reused anchor so
+    // each delivery never rewrites the cached history prefix with a new time.
+    let mut delivery_cue = |queued_at: &str| {
+        let run = fixture.state.runs.get_mut(&run_id).unwrap();
+        run.origin = RunOrigin::SubagentDelivery;
+        run.session_time_zone = Some("Asia/Tokyo".to_owned());
+        run.queued_at = Some(queued_at.parse().unwrap());
+        let history = history_messages_from_snapshot(
+            &snapshot,
+            fixture.state.hot(),
+            Some(message_id),
+            &HashMap::new(),
+        );
+        history[0].content.clone()
+    };
+    let first_delivery = delivery_cue("2026-12-24T16:45:00Z");
+    let second_delivery = delivery_cue("2026-12-25T18:05:00Z");
+    assert_eq!(
+        first_delivery.as_deref(),
+        Some("What day is today?\n\n[Current date: 2026-12-23 (Wednesday), timezone: Asia/Tokyo]")
+    );
+    assert_eq!(
+        first_delivery, second_delivery,
+        "the delivery cue must not change between deliveries"
     );
 
     // Placeholder UNIX_EPOCH timestamps emit no synthetic 1970 date.
@@ -6014,7 +6076,7 @@ fn reply_style_accuracy_channel_and_ui_priority_respect_scope_isolation() {
     assert!(hosted_browser.contains("reading that same public page in the browser"));
     assert!(
         hosted_browser.contains(
-            "Write a clock time or timestamp only from the [Current date: …] cue or a tool result; never guess the current time or infer it from older timestamps."
+            "Never guess the current time or infer it from older timestamps; write clock times only from this turn's date/time cue or a tool result."
         ),
         "accuracy guidance forbids guessing clock times or inferring them from older timestamps"
     );
@@ -7265,6 +7327,7 @@ fn message_view(
     seq: i64,
 ) -> neha_record::state::MessageView {
     neha_record::state::MessageView {
+        task_status: None,
         id,
         chat,
         author,

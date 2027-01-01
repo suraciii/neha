@@ -485,6 +485,7 @@ describe("Group workspace messaging, mentions, files, handoffs, and composer sli
     });
     expect(article.textContent).toContain("Scout to Quill");
     expect(article.textContent).toContain("Hop 1");
+    expect(article.textContent).not.toContain("Scout / Quill");
   });
 
   it("marks a deleted Bot in Group authors and handoff chains", async () => {

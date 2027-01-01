@@ -41,7 +41,7 @@ export function inlineCopyFailureRetry(messageId: string): HTMLButtonElement | n
 }
 
 const COPY_FAILURE_SOURCE_SELECTOR =
-  ".chat__message-trigger, .chat__bubble-sheet-trigger, .chat__message-menu, .chat__copy, .chat__turn-copy";
+  ".chat__message-trigger, .chat__bubble-sheet-trigger, .chat__message-menu, .chat__continued-menu, .chat__copy, .chat__turn-copy";
 
 function copyFailureArticle(messageId: string): HTMLElement | null {
   if (typeof document === "undefined") return null;

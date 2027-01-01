@@ -21,6 +21,7 @@ mod library;
 mod messaging;
 mod providers;
 mod runs;
+mod task_status;
 mod usage;
 
 pub use bots::{
@@ -76,6 +77,11 @@ pub use runs::{
     RunSummaryActionCount, RunTrace, RunTraceResult, RunUsageResult, RunWaitingKind,
     StepReasoningDetail, TraceAction, TraceDirection, TraceReasoning, TraceStep, TraceText,
     WindowPreviewState, WindowPreviewView,
+};
+pub use task_status::{
+    LiveActivity, MAX_TASK_STATUS_REFRESH_TARGETS, TaskStatusEntryHydration, TaskStatusHydration,
+    TaskStatusRefreshResult, TaskStatusTargetKind, TaskStatusThreadTarget, TaskStatusWaitPointer,
+    WaitingKind,
 };
 pub use usage::{
     AccountCreditSummary, BotUsageRow, DailyUsagePoint, MemberQuotaMode, MemberQuotaStatus,

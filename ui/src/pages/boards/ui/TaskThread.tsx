@@ -22,12 +22,15 @@ import type {
   EntityRefKind,
   FileSummary,
   Group,
+  LiveActivity,
   Message,
   OutgoingDraftValues,
   QuestionDecision,
   QuestionView,
   RunWait,
   SendOutcome,
+  TaskStatusEntryHydration,
+  TaskStatusHydration,
   TaskView,
   UnreadThreadSummary,
   User,
@@ -55,7 +58,12 @@ import {
   type QueueHintKind,
   queueHintKind,
 } from "@/shared/lib/computers";
-import { type TaskSourceKind, taskDisplayTitle, taskExecutor } from "@/shared/lib/domain";
+import {
+  assignableBots,
+  type TaskSourceKind,
+  taskDisplayTitle,
+  taskExecutor,
+} from "@/shared/lib/domain";
 import { isAccessLost, localizedFailureCopy, messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { createCopyFeedback, createNarrowViewport } from "@/shared/lib/interaction";
@@ -76,8 +84,13 @@ import {
   CredentialCard,
   GroupApprovalCard,
   MessageCardRenderer,
+  parseTaskDetailCardInput,
   QuestionCard,
   requestComputerPermissionGuide,
+  sanitizeTaskStatusText,
+  TASK_DETAIL_CARD_KIND,
+  type TaskListCardInput,
+  type TaskOpenWaitFocus,
   type TaskRefCardReference,
 } from "@/widgets/answer-cards";
 import MessageFiles from "@/widgets/message-files";
@@ -196,11 +209,19 @@ export interface TaskThreadProps {
   onOpenComputers?: () => void;
   onOpenApprovalsSettings?: () => void;
   onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
-  onOpenTaskRef?: (reference: TaskRefCardReference) => Promise<string | null> | string | null;
+  onOpenTaskRef?: (
+    reference: TaskRefCardReference,
+    waitFocus?: TaskOpenWaitFocus,
+  ) => Promise<string | null> | string | null;
   groups?: Group[];
   boards?: BoardView[];
   onOpenPage: (page: string, trigger?: HTMLElement) => void;
   onOpenTask: (task: TaskView) => void;
+  onOpenAllTasks?: () => void;
+  onOpenGroupBoard?: (group: string) => void;
+  focusWait?: TaskOpenWaitFocus;
+  // The Task's authoritative live execution state from the dialog, when read.
+  liveActivity?: LiveActivity;
   // A ViewCard's prompt action fills the Task's own reply draft.
   onUsePrompt?: (text: string) => void;
   onSend?: (text: string) => Promise<SendOutcome>;
@@ -248,6 +269,89 @@ export default function TaskThread(props: TaskThreadProps) {
   const [busyApproval, setBusyApproval] = createSignal<string | null>(null);
   const [bulkApproving, setBulkApproving] = createSignal(false);
   const [selectedWaitingId, setSelectedWaitingId] = createSignal<string | null>(null);
+  function openTaskList(input: TaskListCardInput): Promise<string | null> | string | null {
+    const groups = new Set(input.items.map((item) => item.group));
+    if (groups.size === 1) {
+      const group = [...groups][0];
+      if (group) {
+        if ((props.groups ?? []).some((known) => known.id === group)) {
+          if (props.onOpenGroupBoard) {
+            props.onOpenGroupBoard(group);
+            return null;
+          }
+          return (
+            props.onOpenAction?.({
+              kind: "group",
+              group_id: group,
+              open: "view",
+            }) ?? null
+          );
+        }
+        if ((props.boards ?? []).some((known) => known.board === group)) {
+          return (
+            props.onOpenAction?.({
+              kind: "board",
+              board_id: group,
+              open: "view",
+            }) ?? null
+          );
+        }
+      }
+    }
+    props.onOpenAllTasks?.();
+    return null;
+  }
+  let waitFocusToken = 0;
+  let waitFocusTimer: ReturnType<typeof setTimeout> | null = null;
+  let sectionsEl: HTMLDivElement | undefined;
+  onCleanup(() => {
+    waitFocusToken += 1;
+    if (waitFocusTimer !== null) {
+      clearTimeout(waitFocusTimer);
+      waitFocusTimer = null;
+    }
+  });
+  createEffect(
+    () => props.focusWait,
+    (request) => {
+      if (!request) {
+        waitFocusToken += 1;
+        if (waitFocusTimer !== null) {
+          clearTimeout(waitFocusTimer);
+          waitFocusTimer = null;
+        }
+        return;
+      }
+      const token = ++waitFocusToken;
+      if (waitFocusTimer !== null) {
+        clearTimeout(waitFocusTimer);
+        waitFocusTimer = null;
+      }
+      if (request.kind === "approval") setSelectedWaitingId(request.id);
+      const attempt = (remaining: number) => {
+        if (token !== waitFocusToken) return;
+        let found: HTMLElement | null = null;
+        for (const element of sectionsEl?.querySelectorAll<HTMLElement>("[data-wait-card]") ?? []) {
+          if (element.dataset.waitCard === request.id && element.isConnected) {
+            found = element;
+            break;
+          }
+        }
+        if (found) {
+          found.scrollIntoView?.({ block: "center", inline: "nearest" });
+          found.focus?.({ preventScroll: true });
+          return;
+        }
+        if (remaining > 0) {
+          waitFocusTimer = setTimeout(() => {
+            waitFocusTimer = null;
+            attempt(remaining - 1);
+          }, 25);
+        }
+      };
+      attempt(80);
+    },
+  );
   const [busyQuestion, setBusyQuestion] = createSignal<string | null>(null);
   const [busyCredential, setBusyCredential] = createSignal<string | null>(null);
   const [busyTakeover, setBusyControlRequest] = createSignal(false);
@@ -1001,6 +1105,54 @@ export default function TaskThread(props: TaskThreadProps) {
       ? t("boards.dialog.waitingApprovalOther")
       : t("boards.dialog.waitingReply");
   };
+  const liveTaskStatusEntry = createMemo<TaskStatusEntryHydration | null>(() => {
+    const task = props.task;
+    const group = props.groups?.find((known) => known.id === task.group);
+    const assigneeId = task.claimed_by ?? task.assignee ?? undefined;
+    const assigneeName = assigneeId
+      ? props.bots.find((bot) => bot.id === assigneeId)?.name
+      : undefined;
+    const threadRuns = (group?.active_runs ?? []).filter((run) => run.thread_id === task.thread);
+    const waiting =
+      waitingApprovals().length > 0 ||
+      waitingQuestions().length > 0 ||
+      waitingCredentials().length > 0 ||
+      takeover() !== null ||
+      threadRuns.some((run) => run.status === "waiting");
+    const running =
+      task.active_run !== null ||
+      threadRuns.some((run) => run.status === "running" || run.status === "queued");
+    const activity: LiveActivity = waiting
+      ? "waiting"
+      : (props.liveActivity ?? (running ? "running" : task.state === "failed" ? "failed" : "idle"));
+    const title = sanitizeTaskStatusText(
+      task.title?.trim() || props.titles[task.thread] || "",
+      120,
+    );
+    const stateReason = sanitizeTaskStatusText(task.state_reason ?? "");
+    return {
+      kind: "task",
+      task: task.task,
+      group: task.group,
+      thread: task.thread,
+      title,
+      group_name: group?.name ?? "",
+      group_bot_count: group ? assignableBots(group, props.bots).length : props.bots.length,
+      state: task.state,
+      activity,
+      ...(stateReason ? { state_reason: stateReason } : {}),
+      ...(assigneeId ? { assignee_id: assigneeId } : {}),
+      ...(assigneeName ? { assignee_name: assigneeName } : {}),
+    };
+  });
+  function taskStatusForMessage(message: Message): TaskStatusHydration | null | undefined {
+    const card = message.card;
+    if (!card || card.kind !== TASK_DETAIL_CARD_KIND) return undefined;
+    const input = parseTaskDetailCardInput(card);
+    const live = liveTaskStatusEntry();
+    if (!input || !live || input.task !== props.task.task) return undefined;
+    return { items: [live], hidden: false };
+  }
 
   async function decideApproval(
     approval: Approval | ApprovalAudienceView,
@@ -1449,7 +1601,12 @@ export default function TaskThread(props: TaskThreadProps) {
         </div>
       </Show>
       <Show when={!loading() && (error() === null || loaded())}>
-        <div class="task-dialog__sections">
+        <div
+          class="task-dialog__sections"
+          ref={(element) => {
+            sectionsEl = element;
+          }}
+        >
           <Show when={cardsError()}>
             {(said) => (
               <Banner
@@ -1624,6 +1781,7 @@ export default function TaskThread(props: TaskThreadProps) {
                       <ControlRequestCard
                         botName={botName(taskBot()?.id ?? runBot())}
                         botPicture={taskBot()?.picture}
+                        waitId={current().request || current().run}
                         text={current().text}
                         accepted={current().accepted}
                         pending={busyTakeover()}
@@ -1848,10 +2006,15 @@ export default function TaskThread(props: TaskThreadProps) {
                                   card={card()}
                                   messageId={message.id}
                                   files={props.files}
-                                  tasks={props.tasks}
                                   groups={props.groups}
                                   boards={props.boards}
                                   onOpenTaskRef={props.onOpenTaskRef}
+                                  onOpenTaskList={openTaskList}
+                                  taskStatus={
+                                    taskStatusForMessage(message) ?? message.task_status ?? null
+                                  }
+                                  currentChatBotId={null}
+                                  currentGroupId={props.task.group}
                                   onOpenPage={props.onOpenPage}
                                   onOpenAction={props.onOpenAction}
                                   peopleEvents={props.peopleEvents}

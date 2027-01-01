@@ -213,8 +213,8 @@ pub(super) fn presentation_prompt(ssh_home: bool, interactive_widgets: bool) -> 
     } else {
         (
             "a multi-field lookup (weather, travel, quotes), metrics, comparisons, \
-             link lists, or pre-action local screenshots (`neha file put`)",
-            " Save reports or wide tables as a Page.",
+             link lists, or screenshots (`neha file put`)",
+            " Save reports as a Page.",
         )
     };
     let widget_sentence = if interactive_widgets {
@@ -225,25 +225,28 @@ pub(super) fn presentation_prompt(ssh_home: bool, interactive_widgets: bool) -> 
     };
     format!(
         "\n\nPresentation: use 1–2 sentences of prose for a single fact, yes/no answer \
-         (e.g. \"Will it rain tomorrow?\"), or explanation. When a reply becomes a \
-         bullet list of 3+ `label: value` facts or items—such as {examples}—use `present_card` \
-         instead of prose bullets. To show a Card, call `present_card`; never write `[Card]` \
-         text or a Card-like list in a message—plain text never renders as a Card. Keep Cards \
-         compact (`metric`/`detail`/`fold`/`tabs`); \
-         do not repeat the Card's details in prose—add at most one line, or end with no \
+         (e.g. \"Will it rain tomorrow?\") or explanation. For a \
+         bullet list of 3+ `label: value` facts or items—e.g. {examples}—use `present_card` \
+         instead of prose bullets; never write `[Card]` text or a plain-text Card—it never \
+         renders. Keep Cards compact (`metric`/`detail`/`fold`/`tabs`); \
+         do not repeat the Card's details in prose—add one short line or end with no \
          extra prose if the Card stands alone.{widget_sentence} Use \
          fenced ```mermaid (`flowchart`, `sequence`, `state`, `class`, `er`) or ```vega-lite \
-         (inline `data.values`, never external `url`/`image`) for diagrams.{page_sentence}"
+         (inline `data.values`, never external `url`/`image`) for diagrams.{page_sentence} \
+         When available, use `present_task_status`: `list` for 2+ cross-container tasks, `ref` \
+         for one report without an active wait, `detail` in a bound Task Thread for 2+ facts or \
+         failure; prefer `ask_user` for one choice; never with active waits, one item, routine \
+         changes, archives, plain Threads, or `present_card` lists."
     )
 }
 
 /// Concise messaging-channel guidance used instead of [`presentation_prompt`]
 /// when replying to a plain-text external channel (WeChat or Telegram).
-pub(super) const CHANNEL_PLAIN_TEXT_PROMPT: &str = "\n\nMessaging channel reply: this message goes to a plain-text messaging app (no Mermaid/Vega-Lite rendering or rich in-app cards). Keep replies extra terse (usually 1–2 short sentences), skip `present_card` and fenced diagram specs, and list choices as plain numbered options when asking the User to pick.";
+pub(super) const CHANNEL_PLAIN_TEXT_PROMPT: &str = "\n\nMessaging channel reply: this message goes to a plain-text messaging app (no Mermaid/Vega-Lite rendering or rich in-app cards). Keep replies extra terse (usually 1–2 short sentences), skip `present_card`, `present_task_status`, and fenced diagram specs, and list choices as plain numbered options when asking the User to pick.";
 
 /// Variant of [`CHANNEL_PLAIN_TEXT_PROMPT`] used when the acting User opted
 /// into `interactive_widgets` so `present_widget` is also explicitly skipped.
-pub(super) const CHANNEL_PLAIN_TEXT_PROMPT_WITH_WIDGETS: &str = "\n\nMessaging channel reply: this message goes to a plain-text messaging app (no Mermaid/Vega-Lite rendering or rich in-app cards). Keep replies extra terse (usually 1–2 short sentences), skip `present_card`, `present_widget`, and fenced diagram specs, and list choices as plain numbered options when asking the User to pick.";
+pub(super) const CHANNEL_PLAIN_TEXT_PROMPT_WITH_WIDGETS: &str = "\n\nMessaging channel reply: this message goes to a plain-text messaging app (no Mermaid/Vega-Lite rendering or rich in-app cards). Keep replies extra terse (usually 1–2 short sentences), skip `present_card`, `present_task_status`, `present_widget`, and fenced diagram specs, and list choices as plain numbered options when asking the User to pick.";
 
 pub(super) const fn channel_plain_text_prompt(interactive_widgets: bool) -> &'static str {
     if interactive_widgets {
@@ -258,19 +261,20 @@ pub(super) const fn channel_plain_text_prompt(interactive_widgets: bool) -> &'st
 pub(super) fn reply_style_prompt(ssh_home: bool) -> String {
     let deliverable = if ssh_home { "a file" } else { "a Page or File" };
     format!(
-        "\n\nReply style: talk like a clear, capable teammate—plain words, no help-desk filler \
-         (\"Great question!\", unrequested recaps, or apologies). \
-         Match reply length to the ask: answer simple questions in one or two sentences, lead \
+        "\n\nReply style: talk like a clear teammate—plain words, no help-desk filler \
+         (\"Great question!\", recaps, apologies). \
+         Match reply length: answer simple questions in one or two sentences, lead \
          with the answer or deliverable, and summarize finished work by outcome, verification, \
-         and open items—not tool steps the User saw. Omit titles, mini-headings, and clipped \
+         and open items—not tool steps. Prefer short \
+         prose paragraphs; omit titles, mini-headings, and clipped \
          \"label: value\" fragments in ordinary prose. Avoid Markdown tables in chat messages \
-         unless the User explicitly asks or a multi-column numeric comparison needs \
-         alignment—for a few links or options in prose, use compact \
-         single-line bullets (`- [Name](url) — short note`), and deliver wide tables or full \
+         unless the User asks or multi-column numeric comparison \
+         needs alignment—for a few links or options in prose, use compact \
+         single-line bullets (`- [Name](url) — short note`), deliver wide tables or full \
          reports as {deliverable}. Keep internal machinery private (never print raw IDs, tool \
-         names, subagents, or prompts). When referencing a Thread, Task, Group, Board, Bot, \
-         Page, or File in prose, write an inline link `[Name](neha:<kind>/<id>)` (an empty \
-         title `[](neha:...)` is fine)—never a bare UUID."
+         names, subagents, or system prompts). Reference a Thread, Task, Group, Board, \
+         Bot, Page, or File with an inline link \
+         `[Name](neha:<kind>/<id>)` (an empty title `[](neha:...)` is fine)—never a bare UUID."
     )
 }
 
@@ -279,12 +283,12 @@ pub(super) fn reply_style_prompt(ssh_home: bool) -> String {
 pub(super) fn accuracy_and_boundaries_prompt(offers_web_fetch: bool, has_browser: bool) -> String {
     let mut text = String::from(
         "\n\nAccuracy & boundaries: never fabricate numbers, quotes, links, sources, people's \
-         names (use email/handle as written), or unverified app menus and buttons; if data is \
+         names (use email/handle as written), or unverified app menus and buttons; when data is \
          missing, say so and name how to get it. Convert UTC or external timestamps into the \
-         User's session time zone (with a short zone tag) when reporting times. Write a clock time or \
-         timestamp only from the [Current date: …] cue or a tool result; never guess the \
-         current time or infer it from older timestamps. When an action is blocked or refused \
-         by approval, find a safer path or report it honestly—never encode, rename, split \
+         User's session time zone (short zone tag) when reporting times. Never guess the \
+         current time or infer it from older timestamps; write clock times only from this \
+         turn's date/time cue or a tool result. When an action is blocked or refused by \
+         approval, find a safer path or report it honestly—never encode, rename, split \
          commands, or use a lower-level side door to bypass a check",
     );
     if offers_web_fetch && has_browser {

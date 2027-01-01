@@ -26,6 +26,7 @@ import type {
   Message,
   QuestionView,
   RunActivity,
+  TaskStatusHydration,
   TaskView,
   ThreadSummary,
 } from "@/shared/api";
@@ -150,8 +151,9 @@ export interface MessageTimelineView {
   // The composer's end control currently owns Stop, so the single Chat's
   // jobline keeps no second Stop control.
   composerStop?: boolean;
-  // One-to-one only: the page's shared picking, selection, and hint controller
-  // (the header renders the same state). A standalone timeline creates one.
+  // The page's shared picking, selection, and hint controller for the one-to-one
+  // Chat and the Group main stream (the header renders the same state). A
+  // standalone timeline creates one.
   messageInteraction?: DmInteractionController;
   // Whether the page has read the Space's Model list. Suggestions wait for
   // it: the empty Chat must not spend a Model call before it knows one exists.
@@ -190,8 +192,8 @@ export interface MessageTimelineView {
   // non-self Message newer than this cursor.
   unreadAfterSeq?: string | null;
   canTrackFromChat?: boolean;
-  // Optional live Task lookup so embedded `task_ref` Cards update live on Task events.
-  liveTaskOf?: (taskId: string) => TaskView | null | undefined;
+  // Optional live Task Status hydration override for embedded Task Status Cards.
+  taskStatusOf?: (message: Message) => TaskStatusHydration | null | undefined;
   /**
    * The verified coding-conversation action for one Message, when the host
    * found readable work related to it (its origin, or its Group topic).
@@ -284,7 +286,9 @@ export interface MessageRowStream {
   skillSaveCards: Accessor<Map<string, SkillSaveCardView>>;
   groupStream: Accessor<boolean>;
   groupPhone: Accessor<boolean>;
-  phoneBubbleSheet: () => boolean;
+  groupTouch: Accessor<boolean>;
+  groupNarrow: Accessor<boolean>;
+  threadTapSheet: () => boolean;
   compactActions: Accessor<boolean>;
   groupAvatar: (
     author: { kind: "user" | "bot"; id: string } | null | undefined,
@@ -315,12 +319,16 @@ export interface MessageRowStream {
     anchor: HTMLElement;
     point: { x: number; y: number } | null;
     sheet: boolean;
+    mode?: "context" | "byline" | "continued" | "sheet";
+    narrow?: boolean;
   } | null>;
   setBubbleMenu: Setter<{
     messageId: string;
     anchor: HTMLElement;
     point: { x: number; y: number } | null;
     sheet: boolean;
+    mode?: "context" | "byline" | "continued" | "sheet";
+    narrow?: boolean;
   } | null>;
   setOpenCredentialId: Setter<string | null>;
   setCredentialTrigger: (trigger: HTMLButtonElement | undefined) => void;
@@ -330,6 +338,8 @@ export interface MessageRowStream {
   singleChat: () => boolean;
   dm: DmInteractionController;
   dmNarrow: () => boolean;
+  windowStart: (messageId: string) => boolean;
+  preserveGroupAnchor: (messageId: string) => void;
   articleSheetOpeners: WeakMap<HTMLElement, (paragraph: Element | null) => boolean>;
 }
 
@@ -406,9 +416,43 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // A terminal Skill save Card that settles an earlier pending Card draws
   // nothing of its own: filtering the row keeps its empty Message row and time
   // marks out of the stream while the pending Card freezes in place.
+  // A `task_list` Card whose every entry was pruned draws nothing; drop its
+  // bare row too, unless the Message still carries other visible content.
+  const hiddenBareTaskList = (message: Message): boolean => {
+    if (message.card?.kind !== "task_list") return false;
+    const resolved = props.view.taskStatusOf?.(message) ?? message.task_status;
+    if (resolved?.hidden !== true) return false;
+    if (message.text.trim() !== "" || messageFiles(message).length > 0 || message.handoff) {
+      return false;
+    }
+    if (
+      message.author.kind === "bot" &&
+      chat.team.onCreatedBot &&
+      (message.run_summary?.created_bots ?? []).some(
+        (result) => props.identity.botOf(result.bot) !== undefined,
+      )
+    ) {
+      return false;
+    }
+    if ((props.view.threadSummaries ?? []).some((summary) => summary.thread.id === message.id)) {
+      return false;
+    }
+    const isRoot = !message.thread_id || message.thread_id === message.id;
+    if (
+      chat.team.group() &&
+      isRoot &&
+      (props.view.tasks ?? []).some((task) => task.root_message === message.id)
+    ) {
+      return false;
+    }
+    return true;
+  };
   const visibleRows = createMemo(() => {
     const views = skillSaveCards();
-    return props.timeline.rows().filter((row) => views.get(row.message.id)?.hidden !== true);
+    return props.timeline.rows().filter((row) => {
+      const message = row.message;
+      return views.get(message.id)?.hidden !== true && !hiddenBareTaskList(message);
+    });
   });
   // The original stream position of each row, since the visible list drops a
   // hidden Skill save row while approval Cards still place by the full stream.
@@ -721,12 +765,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // geometry; the wide desktop layout keeps its author line, outside portraits,
   // hover actions, and thread summary.
   const groupPhone = createMediaQuery("(max-width: 900px)");
-  // On a phone, a light tap opens the bottom action sheet: in a Thread, and on
-  // the Group main Stream where a fresh 0-reply topic has no other touch entry
-  // point. The native long press still belongs to text selection.
-  const phoneBubbleSheet = () =>
-    Boolean(chat.team.group()) &&
-    (props.view.thread !== undefined ? chat.chrome.mobile() === true : groupPhone());
+  // A Group main stream on a touch layout (phone, wide touch, or no-hover)
+  // reads the same Sheet as a long press; a Group Thread keeps its existing
+  // phone tap sheet untouched.
+  const groupTouch = () => groupStream() && compactActions();
+  const threadTapSheet = () =>
+    Boolean(chat.team.group()) && props.view.thread !== undefined && chat.chrome.mobile() === true;
   const replyLabel = (count: number) =>
     count > 0
       ? t(count === 1 ? "group.threads.reply.one" : "group.threads.reply.other", { count })
@@ -769,6 +813,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     anchor: HTMLElement;
     point: { x: number; y: number } | null;
     sheet: boolean;
+    mode?: "context" | "byline" | "continued" | "sheet";
+    narrow?: boolean;
   } | null>(null);
   // The one-to-one desktop toolbar switches to its narrow form when the
   // stream's own content box is under 640px, not when the viewport is.
@@ -777,6 +823,43 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     const width = flowWidth();
     return width !== null && width < 640;
   };
+  const groupNarrow = () => {
+    if (!groupStream() || groupPhone()) return false;
+    const width = flowWidth();
+    return width !== null && width < 470;
+  };
+  // A loaded earlier page puts a new first row ahead of what was the window's
+  // first row; that old first row stays a visible boundary so the two windows
+  // never read as one uninterrupted run.
+  const [windowStartIds, setWindowStartIds] = createSignal<ReadonlySet<string>>(new Set());
+  let previousFirstRowId: string | null = null;
+  createEffect(
+    () => chat.session.conversationId(),
+    () => {
+      previousFirstRowId = null;
+      setWindowStartIds((current) => (current.size === 0 ? current : new Set<string>()));
+    },
+  );
+  createEffect(
+    () => visibleRows().map((row) => row.message.id),
+    (ids) => {
+      const firstId = ids[0] ?? null;
+      if (previousFirstRowId !== null && firstId !== previousFirstRowId) {
+        const kept = ids.includes(previousFirstRowId);
+        if (kept) {
+          const previous = previousFirstRowId;
+          setWindowStartIds((current) => {
+            if (current.has(previous)) return current;
+            const next = new Set(current);
+            next.add(previous);
+            return next;
+          });
+        }
+      }
+      previousFirstRowId = firstId;
+    },
+  );
+  const windowStart = (messageId: string) => windowStartIds().has(messageId);
   createEffect(
     () => `${chat.session.conversationId()}|${chat.chrome.retiring() === true ? "1" : "0"}`,
     () => {
@@ -797,7 +880,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   );
   function messageMenuAnchor(bubble: HTMLElement): HTMLElement {
     const article = bubble.closest("article");
-    if (phoneBubbleSheet()) {
+    if (threadTapSheet()) {
       return article?.querySelector<HTMLElement>(".chat__bubble-sheet-trigger") ?? bubble;
     }
     if (!chat.team.group()) {
@@ -811,21 +894,25 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       return article?.querySelector<HTMLElement>(".chat__message-trigger") ?? bubble;
     }
     return (
+      article?.querySelector<HTMLElement>(".chat__message-trigger") ??
+      article?.querySelector<HTMLElement>(".chat__continued-menu") ??
       article?.querySelector<HTMLElement>(".chat__message-menu") ??
       article?.querySelector<HTMLElement>(".chat__turn-copy") ??
+      article?.querySelector<HTMLElement>(".chat__reply") ??
       bubble
     );
   }
   let streamEl: HTMLDivElement | undefined;
   const [streamElement, setStreamElement] = createSignal<HTMLDivElement | undefined>();
-  // One-to-one only: a per-row opener registered by each Message article, so
-  // the document-level long-press recognizer opens the same Sheet the row's
-  // own trigger opens.
+  // The long-press recognizer opens the same Sheet as the row's own trigger.
   const articleSheetOpeners = new WeakMap<HTMLElement, (paragraph: Element | null) => boolean>();
   createEffect(
-    () => ({ stream: streamElement(), group: chat.team.group() != null }),
-    ({ stream, group }) => {
-      if (!stream || group || typeof ResizeObserver !== "function") return;
+    () => ({
+      stream: streamElement(),
+      thread: props.view.thread !== undefined,
+    }),
+    ({ stream, thread }) => {
+      if (!stream || thread || typeof ResizeObserver !== "function") return;
       const measure = (width: number) => {
         if (Number.isFinite(width) && width > 0) setFlowWidth(width);
       };
@@ -849,12 +936,14 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     },
   );
 
-  // The shared touch recognizer serves the one-to-one stream. A finger acts on
-  // a bubble's ordinary body; links, quotes, files, code, tables, cards, and
-  // controls yield to their own behavior inside the recognizer.
+  // The shared touch recognizer serves the one-to-one stream and the Group
+  // main stream. A finger acts on a bubble's ordinary body; links, quotes,
+  // files, code, tables, cards, topic entries, and controls yield to their own
+  // behavior inside the recognizer. A Group Thread keeps its existing touch
+  // behavior.
   const longPress = attachLongPress({
     resolve: (event) => {
-      if (!privateChat()) return null;
+      if (!privateChat() && !groupStream()) return null;
       const target = event.target instanceof Element ? event.target : null;
       if (target === null) return null;
       const bubble = target.closest<HTMLElement>(".chat__bubble");
@@ -881,7 +970,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // existing delivery entry opens the same Sheet while picking; normal mode
   // never intercepts the File's own preview or drag.
   createEffect(
-    () => privateChat() && dm.picking(),
+    () => (privateChat() || groupStream()) && dm.picking(),
     (picking) => {
       if (!picking) return;
       const onClickCapture = (event: MouseEvent) => {
@@ -941,9 +1030,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       wheelIdleTimer = null;
     }
   };
+  // Opening a Thread leaves the main Group composer mounted but hidden.
+  const holdHintSurface = () => privateChat() || (groupStream() && props.view.activeThread == null);
   function maybeShowHoldHint() {
     if (
-      !privateChat() ||
+      !holdHintSurface() ||
       hintScrollStart === null ||
       streamEl === undefined ||
       wheelScrollIgnoring ||
@@ -977,7 +1068,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   }
 
   function onStreamPointerDown(event: PointerEvent) {
-    if (!privateChat()) return;
+    if (!holdHintSurface()) return;
     if (event.pointerType !== "touch") {
       clearTouchScroll();
       return;
@@ -989,7 +1080,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   }
   function onStreamPointerMove(event: PointerEvent) {
     if (
-      !privateChat() ||
+      !holdHintSurface() ||
       event.pointerType !== "touch" ||
       !touchScrollActive ||
       hintScrollStart === null
@@ -999,7 +1090,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     touchScrollMoved = true;
   }
   function onStreamPointerEnd(event: PointerEvent) {
-    if (!privateChat() || event.pointerType !== "touch") return;
+    if (!holdHintSurface() || event.pointerType !== "touch") return;
     touchScrollActive = false;
     if (touchScrollMoved) {
       touchScrollInertia = true;
@@ -1018,7 +1109,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     }
   }
   function onStreamWheel() {
-    if (!privateChat()) return;
+    if (!holdHintSurface()) return;
     clearTouchScroll();
     wheelScrollIgnoring = true;
     if (wheelIdleTimer !== null) clearTimeout(wheelIdleTimer);
@@ -1045,8 +1136,115 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // target after another 2–24px async growth arrives, we still finish catching
   // up to the new foot without snapping manual downward scrolls.
   let groupProgrammaticTarget: number | null = null;
+  // A late Thread summary can split a continuation or add a topic row in the
+  // middle of what the reader is looking at. Keep the affected visible Message
+  // bubble where it was (or the first visible one when the change is above the
+  // viewport) instead of letting the new byline and row margin push the reading
+  // position down.
+  const groupVisibleBubbleTops = new Map<string, { article: HTMLElement; top: number }>();
+  const changedGroupRows = new Set<string>();
+  let groupAnchorTarget: number | null = null;
+  let anchorFrame: number | undefined;
   let liveEl: HTMLDivElement | undefined;
   let credentialTrigger: HTMLButtonElement | undefined;
+
+  function anchorBubbleOf(article: HTMLElement): HTMLElement {
+    return article.querySelector<HTMLElement>(".chat__bubble") ?? article;
+  }
+
+  function captureGroupScrollAnchor(): void {
+    const stream = streamEl;
+    groupVisibleBubbleTops.clear();
+    if (!groupStream() || !stream?.isConnected) return;
+    const streamRect = stream.getBoundingClientRect();
+    if (streamRect.height <= 0) return;
+    for (const article of stream.querySelectorAll<HTMLElement>("article[data-message]")) {
+      const id = article.dataset.message;
+      if (id === undefined || id === "") continue;
+      const rect = anchorBubbleOf(article).getBoundingClientRect();
+      if (rect.bottom <= streamRect.top + 1 || rect.top >= streamRect.bottom - 1) continue;
+      groupVisibleBubbleTops.set(id, { article, top: rect.top - streamRect.top });
+    }
+  }
+
+  function restoreGroupScrollAnchor(): void {
+    const stream = streamEl;
+    if (!groupStream() || !stream?.isConnected || groupVisibleBubbleTops.size === 0) return;
+    const foot = stream.scrollHeight - stream.clientHeight;
+    if (foot - stream.scrollTop <= GROUP_FOOT_TOLERANCE) return;
+    // A split grows both above and below the bubble. While still following
+    // the previous foot, let the end mark track both changes; a partial
+    // byline-only scroll would turn following off before the observer runs.
+    if (
+      groupFootScrollTop !== null &&
+      groupFootScrollTop - stream.scrollTop < GROUP_FOOT_TOLERANCE
+    ) {
+      return;
+    }
+    let anchor: { article: HTMLElement; top: number } | undefined;
+    for (const [id, snapshot] of groupVisibleBubbleTops) {
+      if (!stream.contains(snapshot.article)) continue;
+      anchor ??= snapshot;
+      if (changedGroupRows.has(id)) {
+        anchor = snapshot;
+        break;
+      }
+    }
+    if (!anchor) return;
+    const top =
+      anchorBubbleOf(anchor.article).getBoundingClientRect().top -
+      stream.getBoundingClientRect().top;
+    const delta = top - anchor.top;
+    if (Math.abs(delta) <= 0.5) return;
+    const next = Math.min(Math.max(0, stream.scrollTop + delta), Math.max(0, foot));
+    if (Math.abs(next - stream.scrollTop) <= 0.5) return;
+    stream.scrollTop = next;
+    groupAnchorTarget = stream.scrollTop;
+  }
+
+  // Coalesce actual byline/topic transitions, not Thread list refreshes. Let
+  // the seam settle before storing the next snapshot (including any new rows).
+  function preserveGroupAnchor(id: string) {
+    if (groupVisibleBubbleTops.size === 0) return;
+    changedGroupRows.add(id);
+    if (anchorFrame !== undefined) return;
+    const finish = () => {
+      restoreGroupScrollAnchor();
+      anchorFrame = undefined;
+      changedGroupRows.clear();
+      captureGroupScrollAnchor();
+    };
+    if (typeof requestAnimationFrame !== "function") {
+      queueMicrotask(finish);
+      return;
+    }
+    anchorFrame = requestAnimationFrame(() => {
+      restoreGroupScrollAnchor();
+      anchorFrame = requestAnimationFrame(finish);
+    });
+  }
+
+  createEffect(
+    () => (groupStream() && streamElement() ? visibleRows() : null),
+    (rows) => {
+      if (!rows) return;
+      queueMicrotask(() => {
+        if (changedGroupRows.size === 0) captureGroupScrollAnchor();
+      });
+    },
+  );
+  createEffect(
+    () => chat.session.conversationId(),
+    () => {
+      return () => {
+        if (anchorFrame !== undefined) cancelAnimationFrame(anchorFrame);
+        anchorFrame = undefined;
+        groupVisibleBubbleTops.clear();
+        changedGroupRows.clear();
+        groupAnchorTarget = null;
+      };
+    },
+  );
 
   function followGroupFoot(stream: HTMLDivElement) {
     const before = stream.scrollTop;
@@ -1919,6 +2117,16 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       props.timeline.onScroll();
       return;
     }
+    const adjusting = groupAnchorTarget === stream.scrollTop;
+    groupAnchorTarget = null;
+    if (adjusting) {
+      groupLastScrollTop = stream.scrollTop;
+      groupProgrammaticTarget = null;
+      pinStreamEnd(stream.scrollHeight - stream.clientHeight - stream.scrollTop);
+      props.timeline.onScroll();
+      return;
+    }
+    captureGroupScrollAnchor();
     const foot = stream.scrollHeight - stream.clientHeight;
     const top = stream.scrollTop;
     const gap = foot - top;
@@ -1994,7 +2202,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     skillSaveCards,
     groupStream,
     groupPhone,
-    phoneBubbleSheet,
+    groupTouch,
+    groupNarrow,
+    threadTapSheet,
     compactActions,
     groupAvatar,
     groupMentionBots,
@@ -2020,6 +2230,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     singleChat,
     dm,
     dmNarrow,
+    windowStart,
+    preserveGroupAnchor,
     articleSheetOpeners,
   };
 

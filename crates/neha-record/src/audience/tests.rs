@@ -281,6 +281,7 @@ fn fixture() -> Fixture {
     .unwrap();
     state.boards.insert(board, board_view);
     let message_view = MessageView {
+        task_status: None,
         id: group_run_message,
         chat: group,
         author: Author::User(member),
@@ -4012,4 +4013,134 @@ fn public_post_containers_promote_active_writers_when_acting_user_is_removed() {
             "{label}: surviving writer is promoted to direct on QuestionRequested"
         );
     }
+}
+
+#[test]
+fn live_task_list_messages_prune_unreadable_cross_group_items_per_viewer() {
+    let fixture = fixture();
+    let message = Id::new();
+    let event = Event {
+        seq: Seq::from_i64(120).unwrap(),
+        kind: EventKind::MessageAdded,
+        version: 1,
+        at: Timestamp::now(),
+        author: Author::Bot(fixture.bot),
+        acting: Some(fixture.owner),
+        command: None,
+        data: json!({
+            "message": message,
+            "chat": fixture.public_group,
+            "text": "",
+            "card": {
+                "kind": "task_list",
+                "input": {
+                    "title": "Cross group",
+                    "items": [
+                        {"kind": "thread", "group": fixture.group, "thread": Id::new(), "title": "Private"},
+                        {"kind": "thread", "group": fixture.public_group, "thread": Id::new(), "title": "Public"},
+                    ],
+                    "preserve_order": false,
+                },
+            },
+        }),
+    };
+    let member_view = full_view(&fixture.state, fixture.member, &event);
+    let member = viewer_event(fixture.member, &event, &member_view).expect("member receives");
+    assert_eq!(
+        member.data["card"]["input"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let stranger_view = full_view(&fixture.state, fixture.stranger, &event);
+    let stranger =
+        viewer_event(fixture.stranger, &event, &stranger_view).expect("stranger receives");
+    let items = stranger.data["card"]["input"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["group"], json!(fixture.public_group));
+    assert_eq!(items[0]["title"], json!("Public"));
+}
+
+#[test]
+fn live_task_list_pruning_drops_total_count_and_empty_frames() {
+    let fixture = fixture();
+    let event = |items: Value, text: &str, file: Option<Id>| Event {
+        seq: Seq::from_i64(121).unwrap(),
+        kind: EventKind::MessageAdded,
+        version: 1,
+        at: Timestamp::now(),
+        author: Author::Bot(fixture.bot),
+        acting: Some(fixture.owner),
+        command: None,
+        data: {
+            let mut data = json!({
+                "message": Id::new(),
+                "chat": fixture.public_group,
+                "text": text,
+                "card": {
+                    "kind": "task_list",
+                    "input": {
+                        "title": "Cross group",
+                        "items": items,
+                        "preserve_order": false,
+                        "total_count": 5,
+                    },
+                },
+            });
+            if let Some(file) = file {
+                data["file"] = json!(file);
+            }
+            data
+        },
+    };
+    let public_item = json!({
+        "kind": "thread",
+        "group": fixture.public_group,
+        "thread": Id::new(),
+        "title": "Public",
+    });
+    let private_item = json!({
+        "kind": "thread",
+        "group": fixture.group,
+        "thread": Id::new(),
+        "title": "Private",
+    });
+
+    let mixed = event(json!([private_item, public_item.clone()]), "", None);
+    let mixed_view = full_view(&fixture.state, fixture.stranger, &mixed);
+    let projected = viewer_event(fixture.stranger, &mixed, &mixed_view).expect("partial list");
+    assert_eq!(
+        projected.data["card"]["input"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        projected.data["card"]["input"].get("total_count").is_none(),
+        "pruned live task_list must not keep the cross-group total"
+    );
+
+    // A bare list Card whose every item is pruned carries nothing readable
+    // and is dropped from the live frame.
+    let empty = event(json!([private_item.clone()]), "", None);
+    let empty_view = full_view(&fixture.state, fixture.stranger, &empty);
+    assert!(
+        viewer_event(fixture.stranger, &empty, &empty_view).is_none(),
+        "a pure empty task_list frame must be dropped"
+    );
+
+    // With readable prose or a File the Message survives, but its empty Card
+    // is removed so the client does not render a broken placeholder.
+    let with_text = event(json!([private_item]), "Here is the update", None);
+    let text_view = full_view(&fixture.state, fixture.stranger, &with_text);
+    let projected = viewer_event(fixture.stranger, &with_text, &text_view).expect("text survives");
+    assert_eq!(projected.data["text"], json!("Here is the update"));
+    assert!(projected.data.get("card").is_none());
+
+    let with_file = event(json!([private_item]), "", Some(Id::new()));
+    let file_view = full_view(&fixture.state, fixture.stranger, &with_file);
+    let projected = viewer_event(fixture.stranger, &with_file, &file_view).expect("file survives");
+    assert!(projected.data.get("card").is_none());
 }

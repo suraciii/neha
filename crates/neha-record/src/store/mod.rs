@@ -162,6 +162,13 @@ pub trait ProcessStore: Send + Sync {
         chat: Id,
     ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
 
+    /// Returns every background process in any of `chats` without loading
+    /// `conversation_snapshot` payloads, in one batched query.
+    fn background_processes_for_chats(
+        &self,
+        chats: &[Id],
+    ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>>;
+
     /// Returns every background process one acting User started without
     /// loading `conversation_snapshot` payloads.
     fn background_processes_for_acting_user(

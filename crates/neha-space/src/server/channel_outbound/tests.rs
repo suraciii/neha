@@ -804,6 +804,7 @@ fn run_card_scan_captures_unattached_app_card_and_intermediate_files() {
     let app_file = Id::new();
 
     let intermediate = MessageView {
+        task_status: None,
         id: Id::new(),
         chat,
         author: Author::Bot(bot),
@@ -829,6 +830,7 @@ fn run_card_scan_captures_unattached_app_card_and_intermediate_files() {
         source_channel: None,
     };
     let app_card_msg = MessageView {
+        task_status: None,
         id: Id::new(),
         chat,
         author: Author::Bot(bot),
@@ -2551,6 +2553,7 @@ fn a_page_link_and_fallback_line_name_the_title_and_version() {
 fn only_a_page_card_yields_a_page_reference() {
     let page = Id::new();
     let message = |kind: &str, input| MessageView {
+        task_status: None,
         id: Id::new(),
         chat: Id::new(),
         author: neha::record::Author::Bot(Id::new()),
@@ -2927,6 +2930,7 @@ fn finished_run_cards_collects_view_cards_in_order_for_plain_text_delivery() {
         question: None,
     };
     let msg = |seq: i64, run_id: Id, card: neha::record::CardData| MessageView {
+        task_status: None,
         id: Id::new(),
         chat,
         author: Author::Bot(bot),
@@ -4046,4 +4050,655 @@ fn typing_flights_are_single_flight_per_connection() {
         .expect("the connection is free after the first flight ends");
     drop(again);
     drop(other);
+}
+
+#[test]
+fn task_status_cards_degrade_to_plain_text_without_ids_or_entity_uris() {
+    use neha::record::{
+        TaskCardReference, TaskDetailCardInput, TaskDetailCompletedItem, TaskDetailFailure,
+        TaskDetailLink, TaskDetailNextStep, TaskDetailNextStepOwner, TaskListCardInput,
+        TaskListCardItem, TaskListCardItemKind, TaskState,
+    };
+    use neha::surface::{
+        LiveActivity, TaskStatusEntryHydration, TaskStatusHydration, TaskStatusTargetKind,
+    };
+
+    let task = Id::new();
+    let task2 = Id::new();
+    let task3 = Id::new();
+    let group = Id::new();
+    let thread = Id::new();
+    let page = Id::new();
+    let now = Timestamp::now();
+    let last = Timestamp::from_microseconds(now.as_microseconds() - 40 * 60_000_000).unwrap();
+    let link = |label: &str, url: String| TaskDetailLink {
+        label: label.to_owned(),
+        url,
+    };
+    let entry = |task: Option<Id>, title: &str| TaskStatusEntryHydration {
+        kind: if task.is_some() {
+            TaskStatusTargetKind::Task
+        } else {
+            TaskStatusTargetKind::Thread
+        },
+        task,
+        group,
+        thread,
+        title: title.to_owned(),
+        group_name: "Launch".to_owned(),
+        group_bot_count: 2,
+        state: Some(TaskState::InProgress),
+        activity: LiveActivity::Idle,
+        active_wait: None,
+        last_activity: None,
+        state_reason: None,
+        waiting_on_title: None,
+        waiting_on_count: None,
+        assignee_id: None,
+        assignee_name: None,
+        no_replies_yet: None,
+    };
+
+    let reference = TaskCardReference {
+        task,
+        group,
+        thread,
+        title: "Update image".to_owned(),
+        state: TaskState::Ready,
+    };
+    let ref_card = FinishedTaskStatusCard::Ref {
+        reference: reference.clone(),
+        hydration: Some(TaskStatusEntryHydration {
+            state: Some(TaskState::Blocked),
+            state_reason: Some("Tests passed".to_owned()),
+            ..entry(Some(task), "Update image")
+        }),
+    };
+    assert_eq!(
+        compose_finished_reply_text_with_widgets(
+            None,
+            &[],
+            std::slice::from_ref(&ref_card),
+            &[],
+            &[],
+            None,
+            ChannelLocale::Zh,
+        ),
+        "Update image（等你处理）\nTests passed"
+    );
+    assert_eq!(
+        compose_finished_reply_text_with_widgets(
+            None,
+            &[],
+            std::slice::from_ref(&ref_card),
+            &[],
+            &[],
+            None,
+            ChannelLocale::En,
+        ),
+        "Update image (Needs you)\nTests passed"
+    );
+
+    let items: Vec<TaskListCardItem> = (0..10)
+        .map(|index| {
+            let id = match index {
+                0 => task,
+                1 => task2,
+                2 => task3,
+                _ => Id::new(),
+            };
+            TaskListCardItem {
+                kind: TaskListCardItemKind::Task,
+                task: Some(id),
+                group,
+                thread,
+                title: format!("Task {index}"),
+                state: Some(TaskState::InProgress),
+                note: None,
+                note_state: None,
+            }
+        })
+        .collect();
+    let mut list_items = items.clone();
+    list_items[0].note = Some("Tests passed, waiting for your confirmation".to_owned());
+    list_items[0].note_state = Some(TaskState::Blocked);
+    list_items[1].note = Some("Still need to check offline delivery".to_owned());
+    list_items[1].note_state = Some(TaskState::InProgress);
+    let list_input = TaskListCardInput {
+        title: "Daily task summary".to_owned(),
+        items: list_items,
+        preserve_order: false,
+        total_count: Some(12),
+    };
+    let mut hydration_items = vec![
+        TaskStatusEntryHydration {
+            state: Some(TaskState::Blocked),
+            ..entry(Some(task), "Task 0")
+        },
+        TaskStatusEntryHydration {
+            last_activity: Some(last),
+            ..entry(Some(task2), "Task 1")
+        },
+        TaskStatusEntryHydration {
+            activity: LiveActivity::Running,
+            ..entry(Some(task3), "Task 2")
+        },
+    ];
+    for (index, item) in items.iter().enumerate().skip(3) {
+        hydration_items.push(entry(Some(item.task.unwrap()), &format!("Task {index}")));
+    }
+    let list_card = FinishedTaskStatusCard::List {
+        input: list_input.clone(),
+        hydration: Some(TaskStatusHydration {
+            items: hydration_items.clone(),
+            hidden: false,
+        }),
+    };
+    let zh = compose_finished_reply_text_with_widgets(
+        None,
+        &[],
+        std::slice::from_ref(&list_card),
+        &[],
+        &[],
+        None,
+        ChannelLocale::Zh,
+    );
+    assert!(
+        zh.starts_with(
+            "Daily task summary\n- Task 0（等你处理）：Tests passed, waiting for your confirmation"
+        ),
+        "{zh}"
+    );
+    assert!(
+        zh.contains("- Task 1（未运行 · 40分钟前）：Still need to check offline delivery"),
+        "{zh}"
+    );
+    assert!(zh.contains("- Task 2（正在处理）"), "{zh}");
+    assert!(zh.contains("其余 4 项请在 Neha 查看"), "{zh}");
+    assert_eq!(zh.lines().filter(|line| line.starts_with("- ")).count(), 8);
+    let en = compose_finished_reply_text_with_widgets(
+        None,
+        &[],
+        std::slice::from_ref(&list_card),
+        &[],
+        &[],
+        None,
+        ChannelLocale::En,
+    );
+    assert!(
+        en.starts_with(
+            "Daily task summary\n- Task 0 (Needs you): Tests passed, waiting for your confirmation"
+        ),
+        "{en}"
+    );
+    assert!(
+        en.contains("- Task 1 (Not running · 40m ago): Still need to check offline delivery"),
+        "{en}"
+    );
+    assert!(en.contains("- Task 2 (Working)"), "{en}");
+    assert!(en.contains("View 4 more in Neha"), "{en}");
+
+    let hidden = FinishedTaskStatusCard::List {
+        input: list_input.clone(),
+        hydration: Some(TaskStatusHydration {
+            items: Vec::new(),
+            hidden: true,
+        }),
+    };
+    assert_eq!(
+        compose_finished_reply_text_with_widgets(
+            Some("Done"),
+            &[],
+            &[hidden],
+            &[],
+            &[],
+            None,
+            ChannelLocale::En,
+        ),
+        "Done"
+    );
+
+    let detail_input = TaskDetailCardInput {
+        task,
+        group,
+        thread,
+        state: TaskState::Blocked,
+        completed: vec![
+            TaskDetailCompletedItem {
+                text: "Merged the action bar".to_owned(),
+                link: Some(link(
+                    "PR #1785",
+                    "https://github.com/example/repo/pull/1785".to_owned(),
+                )),
+            },
+            TaskDetailCompletedItem {
+                text: "Fixed the accidental tap".to_owned(),
+                link: Some(link("Acceptance page", format!("neha:page/{page}"))),
+            },
+        ],
+        next_steps: vec![
+            TaskDetailNextStep {
+                owner: TaskDetailNextStepOwner::User,
+                text: "Confirm the shortcut change".to_owned(),
+                link: Some(link(
+                    "PR #1792",
+                    "https://github.com/example/repo/pull/1792".to_owned(),
+                )),
+            },
+            TaskDetailNextStep {
+                owner: TaskDetailNextStepOwner::Bot,
+                text: "Watch CI".to_owned(),
+                link: None,
+            },
+        ],
+        failure: None,
+    };
+    let detail_card = FinishedTaskStatusCard::Detail {
+        input: detail_input,
+        hydration: Some(TaskStatusEntryHydration {
+            state: Some(TaskState::Blocked),
+            ..entry(Some(task), "Update image")
+        }),
+    };
+    let detail_zh = compose_finished_reply_text_with_widgets(
+        None,
+        &[],
+        &[detail_card],
+        &[],
+        &[],
+        None,
+        ChannelLocale::Zh,
+    );
+    assert!(detail_zh.starts_with("状态：等你处理\n已完成：\n- Merged the action bar（PR #1785: https://github.com/example/repo/pull/1785）"), "{detail_zh}");
+    assert!(
+        detail_zh.contains("- Fixed the accidental tap（Acceptance page）"),
+        "{detail_zh}"
+    );
+    assert!(detail_zh.contains("- 等你：Confirm the shortcut change（PR #1792: https://github.com/example/repo/pull/1792）"), "{detail_zh}");
+    assert!(
+        !detail_zh.contains("Watch CI"),
+        "blocked detail filters Bot next steps: {detail_zh}"
+    );
+
+    let failed_card = FinishedTaskStatusCard::Detail {
+        input: TaskDetailCardInput {
+            task,
+            group,
+            thread,
+            state: TaskState::Failed,
+            completed: vec![
+                TaskDetailCompletedItem {
+                    text: "One fact".to_owned(),
+                    link: None,
+                },
+                TaskDetailCompletedItem {
+                    text: "Two fact".to_owned(),
+                    link: None,
+                },
+            ],
+            next_steps: vec![],
+            failure: Some(TaskDetailFailure {
+                reason: "Tests failed".to_owned(),
+                link: Some(link("Logs", "https://example.com/logs".to_owned())),
+            }),
+        },
+        hydration: None,
+    };
+    let failed_en = compose_finished_reply_text_with_widgets(
+        None,
+        &[],
+        &[failed_card],
+        &[],
+        &[],
+        None,
+        ChannelLocale::En,
+    );
+    assert!(
+        failed_en
+            .starts_with("Status: Failed\nFailed: Tests failed (Logs: https://example.com/logs)"),
+        "{failed_en}"
+    );
+    assert!(!failed_en.contains("Next steps"), "{failed_en}");
+
+    let completed_card = FinishedTaskStatusCard::Detail {
+        input: TaskDetailCardInput {
+            task,
+            group,
+            thread,
+            state: TaskState::Completed,
+            completed: vec![
+                TaskDetailCompletedItem {
+                    text: "One fact".to_owned(),
+                    link: None,
+                },
+                TaskDetailCompletedItem {
+                    text: "Two fact".to_owned(),
+                    link: None,
+                },
+            ],
+            next_steps: vec![TaskDetailNextStep {
+                owner: TaskDetailNextStepOwner::User,
+                text: "Should hide".to_owned(),
+                link: None,
+            }],
+            failure: None,
+        },
+        hydration: None,
+    };
+    let completed_en = compose_finished_reply_text_with_widgets(
+        None,
+        &[],
+        &[completed_card],
+        &[],
+        &[],
+        None,
+        ChannelLocale::En,
+    );
+    assert!(
+        completed_en.starts_with("Status: Completed\nCompleted:"),
+        "{completed_en}"
+    );
+    assert!(!completed_en.contains("Should hide"), "{completed_en}");
+
+    let pruned_list = FinishedTaskStatusCard::List {
+        input: TaskListCardInput {
+            title: "Pruned list".to_owned(),
+            items: items[..3].to_vec(),
+            preserve_order: false,
+            total_count: Some(12),
+        },
+        hydration: Some(TaskStatusHydration {
+            items: hydration_items[..2].to_vec(),
+            hidden: false,
+        }),
+    };
+    let pruned_en = compose_finished_reply_text_with_widgets(
+        None,
+        &[],
+        &[pruned_list],
+        &[],
+        &[],
+        None,
+        ChannelLocale::En,
+    );
+    assert!(
+        pruned_en.starts_with("Pruned list\n- Task 0"),
+        "{pruned_en}"
+    );
+    assert!(!pruned_en.contains("View "), "{pruned_en}");
+    assert!(!pruned_en.contains("Task 2"), "{pruned_en}");
+
+    for text in [zh, en, detail_zh, failed_en, completed_en] {
+        assert!(!text.contains("neha:"), "internal URI leaked: {text}");
+        assert!(!text.contains(&task.to_string()), "task id leaked: {text}");
+        assert!(
+            !text.contains(&group.to_string()),
+            "group id leaked: {text}"
+        );
+        assert!(
+            !text.contains(&thread.to_string()),
+            "thread id leaked: {text}"
+        );
+        assert!(!text.contains(&page.to_string()), "page id leaked: {text}");
+    }
+}
+
+#[tokio::test]
+async fn finished_run_cards_hydrates_task_status_cards_for_plain_text_delivery() {
+    use neha::record::{Author, EventDraft, EventKind, TaskState};
+    use neha_record_sql::store::AppendRequest;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = crate::home::Home::open(directory.path()).unwrap();
+    let running = crate::space::start::start_with_clock(
+        home,
+        0,
+        std::sync::Arc::new(neha_record::clock::ManualClock::default()),
+    )
+    .await
+    .unwrap();
+    let server = crate::server::test_support::server_for_test(&running);
+    let owner = Id::new();
+    let other = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let hidden_group = Id::new();
+    let root = Id::new();
+    let hidden_root = Id::new();
+    let task = Id::new();
+    let hidden_task = Id::new();
+    let run = Id::new();
+    let card_message = Id::new();
+    let pruned_list_message = Id::new();
+    let hidden_list_message = Id::new();
+    let by = Author::User(owner);
+    let other_by = Author::User(other);
+    server
+        .plane
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "channel-task-status-hydration",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    by,
+                    serde_json::json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    other_by,
+                    serde_json::json!({"display_name": "Grace", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    by,
+                    serde_json::json!({
+                        "computer": computer, "owner": owner, "kind": "hosted",
+                        "workspace": "/tmp/ws",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    by,
+                    serde_json::json!({
+                        "bot": bot, "owner": owner, "name": "Scout",
+                        "computer": computer, "chat": Id::new(),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    by,
+                    serde_json::json!({"group": group, "owner": owner, "name": "Launch"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    by,
+                    serde_json::json!({
+                        "group": group, "principal": {"kind": "bot", "id": bot}, "role": "post",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    other_by,
+                    serde_json::json!({
+                        "group": hidden_group, "owner": other, "name": "Secret",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    by,
+                    serde_json::json!({"message": root, "chat": group, "text": "Ship login"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    other_by,
+                    serde_json::json!({
+                        "message": hidden_root, "chat": hidden_group, "text": "Secret thread",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::TaskCreated,
+                    by,
+                    serde_json::json!({
+                        "task": task, "group": group, "root_message": root,
+                        "title": "Ship login", "owner": owner, "assignee": bot,
+                        "tags": [], "needs": [], "state": "in_progress",
+                    }),
+                )
+                .at_version(2),
+                EventDraft::new(
+                    EventKind::TaskCreated,
+                    other_by,
+                    serde_json::json!({
+                        "task": hidden_task, "group": hidden_group, "root_message": hidden_root,
+                        "title": "Secret task", "owner": other, "assignee": bot,
+                        "tags": [], "needs": [], "state": "in_progress",
+                    }),
+                )
+                .at_version(2),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "run": run, "chat": group, "bot": bot, "command": run,
+                        "message": root, "settles_command": false, "origin": "board_task",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "run": run, "chat": group, "bot": bot, "command": run,
+                        "message": root,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "message": card_message, "chat": group, "text": "", "run": run,
+                        "card": {
+                            "kind": "task_ref",
+                            "input": {
+                                "task": task, "group": group, "thread": root,
+                                "title": "Snapshot title", "state": "ready",
+                            },
+                        },
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "message": pruned_list_message, "chat": group, "text": "", "run": run,
+                        "card": {
+                            "kind": "task_list",
+                            "input": {
+                                "title": "Launch plan",
+                                "items": [
+                                    {
+                                        "kind": "task", "task": task, "group": group,
+                                        "thread": root, "title": "Ship login",
+                                        "state": "in_progress",
+                                    },
+                                    {
+                                        "kind": "task", "task": hidden_task,
+                                        "group": hidden_group, "thread": hidden_root,
+                                        "title": "Secret task", "state": "in_progress",
+                                    },
+                                ],
+                                "preserve_order": true,
+                            },
+                        },
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "message": hidden_list_message, "chat": group, "text": "", "run": run,
+                        "card": {
+                            "kind": "task_list",
+                            "input": {
+                                "title": "Only secret",
+                                "items": [
+                                    {
+                                        "kind": "task", "task": hidden_task,
+                                        "group": hidden_group, "thread": hidden_root,
+                                        "title": "Secret task", "state": "in_progress",
+                                    },
+                                    {
+                                        "kind": "thread", "group": hidden_group,
+                                        "thread": hidden_root, "title": "Secret thread",
+                                    },
+                                ],
+                                "preserve_order": true,
+                            },
+                        },
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    serde_json::json!({"run": run, "status": "succeeded"}),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .expect("append the finished Run with a Task Status Card");
+    let run_view = server
+        .plane
+        .store
+        .reader()
+        .run_by_id(run)
+        .await
+        .unwrap()
+        .expect("the finished Run is projected");
+    let cards = finished_run_cards(server, &run_view, None).await;
+    assert_eq!(cards.task_status_cards.len(), 2);
+    let mut list_hydration = None;
+    for card in &cards.task_status_cards {
+        match card {
+            FinishedTaskStatusCard::Ref {
+                hydration: Some(hydration),
+                ..
+            } => {
+                assert_eq!(hydration.title, "Ship login");
+                assert_eq!(hydration.state, Some(TaskState::InProgress));
+            }
+            FinishedTaskStatusCard::List { input, hydration } => {
+                assert_eq!(input.title, "Launch plan");
+                assert_eq!(input.items.len(), 2);
+                let hydration = hydration.as_ref().expect("list hydration");
+                assert!(!hydration.hidden);
+                assert_eq!(hydration.items.len(), 1);
+                assert_eq!(hydration.items[0].title, "Ship login");
+                list_hydration = Some(hydration);
+            }
+            other => panic!("expected hydrated task_ref and pruned task_list, got {other:?}"),
+        }
+    }
+    assert!(list_hydration.is_some());
+    let rendered = compose_finished_reply_text_with_widgets(
+        None,
+        &[],
+        &cards.task_status_cards,
+        &[],
+        &[],
+        None,
+        ChannelLocale::En,
+    );
+    assert!(rendered.contains("Ship login"), "{rendered}");
+    assert!(!rendered.contains("Secret task"), "{rendered}");
+    assert!(!rendered.contains("Only secret"), "{rendered}");
+    assert!(!rendered.contains("View "), "{rendered}");
+    running.shutdown().await;
 }

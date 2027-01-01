@@ -289,6 +289,8 @@ export default function ChatPage(props: ChatPageProps) {
     onCreateBoard,
     onOpenBoardTask,
     onOpenTaskRef,
+    onOpenAllTasks,
+    onOpenGroupBoard,
     onOpenRun,
     onOpenPlan,
     onOpenPlugins,
@@ -1142,6 +1144,8 @@ export default function ChatPage(props: ChatPageProps) {
             actions: {
               onOpenAction,
               onOpenTaskRef,
+              onOpenAllTasks,
+              onOpenGroupBoard,
               onOpenRun,
               onOpenPlan: () => (!retiring() && currentPlan() ? openPlanPeek : undefined),
               onOpenPlugins,

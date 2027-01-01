@@ -1608,7 +1608,15 @@ archived?: ArchiveFilter, } } | { "name": "task_show", "args": {
 /**
  * The Task.
  */
-task: string, } } | { "name": "task_cancel", "args": {
+task: string, } } | { "name": "task_status_refresh", "args": {
+/**
+ * Task targets to hydrate.
+ */
+tasks?: Array<string>,
+/**
+ * Thread targets to hydrate.
+ */
+threads?: Array<TaskStatusThreadTarget>, } } | { "name": "task_cancel", "args": {
 /**
  * The Task.
  */
@@ -3000,6 +3008,11 @@ item_id: string, };
  * What kind of Library item a pin names.
  */
 export type LibraryPinKind = "file" | "page";
+
+/**
+ * Live execution state derived for a Thread at read time (never persisted).
+ */
+export type LiveActivity = "waiting" | "running" | "failed" | "idle";
 
 /**
  * The parameters of `mcp_add`.
@@ -5167,6 +5180,136 @@ base_url?: string,
 price_per_1k_micro_usd?: number, };
 
 /**
+ * The authoritative read-time projection of one Task Status Card entry.
+ */
+export type TaskStatusEntryHydration = {
+/**
+ * Target kind: `"task"` or `"thread"`.
+ */
+kind: TaskStatusTargetKind,
+/**
+ * The Task identifier when `kind == Task`.
+ */
+task?: string,
+/**
+ * The Group or Board identifier.
+ */
+group: string,
+/**
+ * The target Thread identifier.
+ */
+thread: string,
+/**
+ * The live authoritative title (Task title falling back to Thread preview).
+ */
+title: string,
+/**
+ * The readable Group or Board name for cross-container disambiguation.
+ */
+group_name: string,
+/**
+ * How many assignable Bots the Group or Board has.
+ */
+group_bot_count: number,
+/**
+ * The live Task state; absent for a plain Thread.
+ */
+state?: TaskState,
+/**
+ * The live execution state.
+ */
+activity: LiveActivity,
+/**
+ * The pending native wait summary when `activity == Waiting`.
+ */
+active_wait?: TaskStatusWaitPointer,
+/**
+ * The latest activity time in Unix microseconds.
+ */
+last_activity?: string,
+/**
+ * The authoritative Task state reason, sanitized to at most 80 chars.
+ */
+state_reason?: string,
+/**
+ * The first unfinished prerequisite title, only while `state == Waiting`.
+ */
+waiting_on_title?: string,
+/**
+ * The number of unfinished prerequisites, only while `state == Waiting`.
+ */
+waiting_on_count?: number,
+/**
+ * The current assignee Bot id (`claimed_by.or(assignee)`), absent on terminal states.
+ */
+assignee_id?: string,
+/**
+ * The assignee's readable name.
+ */
+assignee_name?: string,
+/**
+ * Whether a plain Thread has no Bot reply yet.
+ */
+no_replies_yet?: boolean, };
+
+/**
+ * The read-time hydration attached to one Message carrying a Task Status Card.
+ */
+export type TaskStatusHydration = {
+/**
+ * Live entries matching the readable Card entries.
+ */
+items: Array<TaskStatusEntryHydration>,
+/**
+ * True when every `task_list` entry was pruned for lack of permission.
+ */
+hidden?: boolean, };
+
+/**
+ * The answer of `task_status_refresh`.
+ */
+export type TaskStatusRefreshResult = {
+/**
+ * The readable hydrated entries, in request order.
+ */
+items: Array<TaskStatusEntryHydration>, };
+
+/**
+ * What kind of target a Task Status Card entry names.
+ */
+export type TaskStatusTargetKind = "task" | "thread";
+
+/**
+ * One Thread target of `task_status_refresh`.
+ */
+export type TaskStatusThreadTarget = {
+/**
+ * The Group or Board holding the Thread.
+ */
+group: string,
+/**
+ * The target Thread.
+ */
+thread: string, };
+
+/**
+ * An anchor to the highest-priority pending native wait Card in a Thread.
+ */
+export type TaskStatusWaitPointer = {
+/**
+ * The wait Card's identity for `ThreadView.focusWait`.
+ */
+id: string,
+/**
+ * The wait Card kind.
+ */
+kind: WaitingKind,
+/**
+ * A very short human summary (at most 80 chars).
+ */
+summary: string, };
+
+/**
  * The thinking levels a Model offers, each with the value it sends.
  *
  * A level that is absent from the list is one the Model does not accept. The
@@ -5694,6 +5837,11 @@ values?: Record<string, unknown> | null,
  * refused.
  */
 expected_bots?: VaultBots | null, };
+
+/**
+ * Which kind of human input a `Waiting` Thread is blocked on.
+ */
+export type WaitingKind = "approval" | "credential" | "question" | "control";
 
 /**
  * The web search configuration a client reads.

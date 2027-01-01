@@ -203,7 +203,7 @@ describe("the Android root-state contract", () => {
     await waitFor(() =>
       expect(view.container.querySelector('[data-task-ref="t-thread"]')).toBeTruthy(),
     );
-    flush(() => fireEvent.click(button(view, "Open Thread")));
+    flush(() => fireEvent.click(button(view, "Open Task: Linked thread")));
     await waitFor(() => expect(view.getByRole("button", { name: "Back to Scout" })).toBeTruthy());
     expect(history.state).toMatchObject({
       chat: "g1",

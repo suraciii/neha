@@ -703,6 +703,8 @@ pub(super) async fn read_push_notifications(
         .bind(neha::tool::PRESENT_CARD)
         .push(", ")
         .bind(neha::tool::PRESENT_WIDGET)
+        .push(", ")
+        .bind(neha::tool::PRESENT_TASK_STATUS)
         .push(
             ") AND a.status = 'succeeded') THEN 1 ELSE 0 END AS presented_view_card, \
              CASE WHEN EXISTS (SELECT 1 FROM background_processes bp WHERE bp.chat_id = r.chat_id \

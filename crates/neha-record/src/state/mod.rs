@@ -1819,6 +1819,7 @@ pub fn speaks_to_the_model(message: &MessageView) -> bool {
         || message.card.is_none()
         || chats::view_card_plain_text(message.card.as_ref()).is_some()
         || chats::widget_card_model_line(message.card.as_ref()).is_some()
+        || chats::task_status_card_model_line(message.card.as_ref()).is_some()
 }
 
 /// Escapes control characters and line separators so user- or Bot-written
@@ -2338,6 +2339,7 @@ mod cold_state_tests {
 
     fn message_view(index: i64) -> MessageView {
         MessageView {
+            task_status: None,
             id: Id::new(),
             chat: Id::new(),
             author: Author::User(Id::new()),

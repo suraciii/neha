@@ -148,6 +148,18 @@ pub use card::{
     TaskCardReference,
 };
 
+#[path = "record/data/task_status_card.rs"]
+mod task_status_card;
+pub use task_status_card::{
+    MAX_TASK_DETAIL_COMPLETED, MAX_TASK_DETAIL_FAILURE_REASON_CHARS, MAX_TASK_DETAIL_ITEM_CHARS,
+    MAX_TASK_DETAIL_LINK_LABEL_CHARS, MAX_TASK_DETAIL_LINK_URL_CHARS, MAX_TASK_DETAIL_NEXT_STEPS,
+    MAX_TASK_LIST_ITEMS, MAX_TASK_LIST_TITLE_CHARS, MAX_TASK_LIST_TOTAL_COUNT,
+    MAX_TASK_STATUS_NOTE_CHARS, MIN_TASK_LIST_ITEMS, TASK_DETAIL_CARD_KIND, TASK_LIST_CARD_KIND,
+    TaskDetailCardInput, TaskDetailCompletedItem, TaskDetailFailure, TaskDetailLink,
+    TaskDetailNextStep, TaskDetailNextStepOwner, TaskListCardInput, TaskListCardItem,
+    TaskListCardItemKind, check_strict_text, validate_task_status_link_url,
+};
+
 #[path = "record/data/bot_template.rs"]
 mod bot_template;
 pub use bot_template::{BotTemplateLinkError, BotTemplateLinkPublished, BotTemplateLinkRevoked};
@@ -3648,6 +3660,38 @@ impl CardData {
                 ));
             };
             TaskCardReference::from_json_value(input)?;
+        } else if self.kind == TASK_LIST_CARD_KIND {
+            if self.file.is_some()
+                || self.result.is_some()
+                || self.csp.is_some()
+                || self.question.is_some()
+            {
+                return Err(EventDataError::Data(
+                    "a task_list Card carries only its input".to_owned(),
+                ));
+            }
+            let Some(input) = &self.input else {
+                return Err(EventDataError::Data(
+                    "a task_list Card must carry its input".to_owned(),
+                ));
+            };
+            TaskListCardInput::from_json_value(input)?;
+        } else if self.kind == TASK_DETAIL_CARD_KIND {
+            if self.file.is_some()
+                || self.result.is_some()
+                || self.csp.is_some()
+                || self.question.is_some()
+            {
+                return Err(EventDataError::Data(
+                    "a task_detail Card carries only its input".to_owned(),
+                ));
+            }
+            let Some(input) = &self.input else {
+                return Err(EventDataError::Data(
+                    "a task_detail Card must carry its input".to_owned(),
+                ));
+            };
+            TaskDetailCardInput::from_json_value(input)?;
         } else if self.kind == PAGE_CARD_KIND {
             if self.file.is_some() || self.result.is_some() || self.csp.is_some() {
                 return Err(EventDataError::Data(

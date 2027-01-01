@@ -7,7 +7,9 @@ import {
 
 // One page-local memory for the long-press lesson. The value is only "shown or
 // opened a sheet before"; no Message content is ever stored. A browser that
-// refuses storage keeps the same fact in this module for the page lifetime.
+// refuses storage keeps the same fact in this module for the page lifetime;
+// reads combine it with storage because some browsers allow reads but refuse
+// writes.
 export const HOLD_LESSON_STORAGE_KEY = "neha.chat.hold-lesson";
 export const HOLD_HINT_MS = 5_000;
 export const HOLD_SCROLL_DISTANCE_PX = 48;
@@ -16,10 +18,11 @@ export const DM_RECEIPT_MS = 1600;
 let memoryLearned = false;
 
 function readLearned(): boolean {
+  if (memoryLearned) return true;
   try {
     return localStorage.getItem(HOLD_LESSON_STORAGE_KEY) === "1";
   } catch {
-    return memoryLearned;
+    return false;
   }
 }
 

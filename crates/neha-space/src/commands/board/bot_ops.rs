@@ -109,11 +109,14 @@ fn plan_item_error(
 ///
 /// Both `task_create` and `task_plan` go through this path so assignee,
 /// dependency, cycle, and provenance rules live in one place.
+#[allow(clippy::too_many_arguments)]
 async fn write_bot_tasks(
     write: BoardWrite<'_>,
     run: BoardRun,
     group: Id,
     mode: BotTaskWriteMode<'_>,
+    plan_title: Option<String>,
+    _action: Id,
     tasks: Vec<neha_loop::tools::PlannedTask>,
     start_run: bool,
 ) -> Result<(serde_json::Value, Vec<Id>), ApiError> {
@@ -181,7 +184,32 @@ async fn write_bot_tasks(
                     plane.effective_max_concurrent_runs_per_bot(),
                 )
                 .await?;
-                return Ok((record.result.unwrap_or_else(|| json!({})), queued));
+                let mut stored = record.result.unwrap_or_else(|| json!({}));
+                if let Some(entries) = plan_entries_from_result(&stored) {
+                    let first_text = store
+                        .reader()
+                        .message_by_id(entries[0].1)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|message| message.text)
+                        .unwrap_or_default();
+                    maybe_publish_plan_card(
+                        store,
+                        state,
+                        run,
+                        group,
+                        bot,
+                        acting,
+                        command,
+                        plan_title.as_deref(),
+                        &entries,
+                        &first_text,
+                        &mut stored,
+                    )
+                    .await?;
+                }
+                return Ok((stored, queued));
             }
             (command, fingerprint)
         }
@@ -525,7 +553,7 @@ async fn write_bot_tasks(
     )
     .await?;
     if appended.existing {
-        let stored = store
+        let mut stored = store
             .command(command)
             .await
             .map_err(store_error)?
@@ -541,6 +569,30 @@ async fn write_bot_tasks(
             plane.effective_max_concurrent_runs_per_bot(),
         )
         .await?;
+        if let Some(entries) = plan_entries_from_result(&stored) {
+            let first_text = store
+                .reader()
+                .message_by_id(entries[0].1)
+                .await
+                .ok()
+                .flatten()
+                .map(|message| message.text)
+                .unwrap_or_default();
+            maybe_publish_plan_card(
+                store,
+                state,
+                run,
+                group,
+                bot,
+                acting,
+                command,
+                plan_title.as_deref(),
+                &entries,
+                &first_text,
+                &mut stored,
+            )
+            .await?;
+        }
         return Ok((stored, queued));
     }
     drop(gate);
@@ -575,6 +627,28 @@ async fn write_bot_tasks(
         )
         .await?;
     }
+    if matches!(mode, BotTaskWriteMode::Plan { .. }) {
+        let entries: Vec<(Id, Id, TaskState)> = prepared
+            .iter()
+            .map(|item| (item.task, item.message, item.initial))
+            .collect();
+        let mut result = result;
+        maybe_publish_plan_card(
+            store,
+            state,
+            run,
+            group,
+            bot,
+            acting,
+            command,
+            plan_title.as_deref(),
+            &entries,
+            &prepared[0].text,
+            &mut result,
+        )
+        .await?;
+        return Ok((result, queued));
+    }
     Ok((result, queued))
 }
 
@@ -597,6 +671,8 @@ pub(crate) async fn create_from_bot(
         run,
         group,
         BotTaskWriteMode::Single,
+        None,
+        Id::new(),
         vec![neha_loop::tools::PlannedTask {
             key: None,
             title,
@@ -1320,6 +1396,8 @@ pub(crate) async fn plan_from_bot(
     run: BoardRun,
     group: Id,
     call: &str,
+    action: Id,
+    plan_title: Option<String>,
     tasks: Vec<neha_loop::tools::PlannedTask>,
 ) -> Result<(serde_json::Value, Vec<Id>), ApiError> {
     write_bot_tasks(
@@ -1327,6 +1405,8 @@ pub(crate) async fn plan_from_bot(
         run,
         group,
         BotTaskWriteMode::Plan { call },
+        plan_title,
+        action,
         tasks,
         false,
     )
@@ -1336,6 +1416,172 @@ pub(crate) async fn plan_from_bot(
 /// The longest pending-wake reason one Bot-facing Task row carries.
 const MAX_NEXT_WAKE_REASON_CHARS: usize = 120;
 
+fn plan_entries_from_result(result: &Value) -> Option<Vec<(Id, Id, TaskState)>> {
+    let tasks = result.get("tasks")?.as_array()?;
+    if tasks.len() < 2 {
+        return None;
+    }
+    let mut entries = Vec::with_capacity(tasks.len());
+    for entry in tasks {
+        let task: Id = serde_json::from_value(entry.get("task")?.clone()).ok()?;
+        let message: Id = serde_json::from_value(entry.get("message")?.clone()).ok()?;
+        let state: TaskState = serde_json::from_value(entry.get("state")?.clone()).ok()?;
+        entries.push((task, message, state));
+    }
+    Some(entries)
+}
+
+fn prefers_chinese(text: &str) -> bool {
+    text.chars()
+        .any(|character| matches!(character as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF))
+}
+
+/// Publishes the one idempotent `task_list` Card a >=2-item `task_plan`
+/// creates, and annotates the tool result so the Model does not repeat it.
+#[allow(clippy::too_many_arguments)]
+async fn maybe_publish_plan_card(
+    store: &neha_record_sql::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    run: Id,
+    group: Id,
+    bot: Id,
+    acting: Id,
+    command: Id,
+    plan_title: Option<&str>,
+    entries: &[(Id, Id, TaskState)],
+    first_text: &str,
+    result: &mut Value,
+) -> Result<(), ApiError> {
+    if entries.len() < neha::record::MIN_TASK_LIST_ITEMS {
+        return Ok(());
+    }
+    let run_chat = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let Some(view) = state.runs.get(&run) else {
+            return Ok(());
+        };
+        if view.subagent.is_some() {
+            return Ok(());
+        }
+        let chat = view.chat;
+        if chat != group && !state.chats.contains_key(&chat) {
+            return Ok(());
+        }
+        chat
+    };
+    let shown = &entries[..entries.len().min(neha::record::MAX_TASK_LIST_ITEMS)];
+    let task_ids: Vec<Id> = shown.iter().map(|entry| entry.0).collect();
+    let tasks = store
+        .reader()
+        .tasks_by_ids(&task_ids)
+        .await
+        .map_err(store_error)?;
+    let thread_ids: Vec<Id> = shown.iter().map(|entry| entry.1).collect();
+    let threads: HashMap<Id, neha_record::store::read::ThreadSnapshot> = store
+        .reader()
+        .threads_by_ids(&thread_ids)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .map(|snapshot| (snapshot.thread.id, snapshot))
+        .collect();
+    let mut items = Vec::with_capacity(shown.len());
+    for (task_id, message_id, state) in shown {
+        let Some(task) = tasks.get(task_id) else {
+            continue;
+        };
+        let preview = threads
+            .get(message_id)
+            .map(|snapshot| neha::entity_ref::sanitize_display_text(&snapshot.thread.preview, 120))
+            .unwrap_or_default();
+        let title = neha::record::fallback_task_card_title(
+            task.title
+                .as_deref()
+                .map(str::trim)
+                .filter(|title| !title.is_empty()),
+            &preview,
+        );
+        items.push(neha::record::TaskListCardItem {
+            kind: neha::record::TaskListCardItemKind::Task,
+            task: Some(*task_id),
+            group,
+            thread: *message_id,
+            title,
+            state: Some(*state),
+            note: None,
+            note_state: None,
+        });
+    }
+    if items.len() < neha::record::MIN_TASK_LIST_ITEMS {
+        return Ok(());
+    }
+    let count = entries.len();
+    let title = plan_title
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if prefers_chinese(first_text) {
+                format!("已创建 {count} 项任务")
+            } else {
+                format!("Created {count} Tasks")
+            }
+        });
+    let input = neha::record::TaskListCardInput {
+        title,
+        items,
+        preserve_order: true,
+        total_count: (count > neha::record::MAX_TASK_LIST_ITEMS).then_some(count as u32),
+    };
+    let input_value = serde_json::to_value(&input).map_err(json_error)?;
+    let card = neha::record::CardData {
+        kind: neha::record::TASK_LIST_CARD_KIND.to_owned(),
+        file: None,
+        input: Some(input_value.clone()),
+        result: None,
+        csp: None,
+        server: None,
+        permissions: None,
+        question: None,
+    };
+    card.validate()
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let card_cmd =
+        Id::from_deterministic(0, &[b"task-plan-list-card:", command.as_uuid().as_bytes()]);
+    let card_message = Id::new();
+    let card_draft = EventDraft::new(
+        EventKind::MessageAdded,
+        Author::Bot(bot),
+        json!({
+            "message": card_message,
+            "chat": run_chat,
+            "text": "",
+            "run": run,
+            "mentions": [],
+            "all_bots": false,
+            "card": {
+                "kind": neha::record::TASK_LIST_CARD_KIND,
+                "input": input_value,
+            },
+        }),
+    )
+    .acting(acting);
+    append(
+        store,
+        acting,
+        card_cmd,
+        format!("task-plan-list-card:{command}"),
+        vec![card_draft],
+        Some(json!({"message": card_message})),
+        None,
+    )
+    .await?;
+    result["card_presented"] = json!(true);
+    result["note"] = json!(
+        "A Task Status Card listing the created tasks is already shown; do not repeat the list in your reply."
+    );
+    Ok(())
+}
 /// Returns the Tasks a Group Bot may read.
 /// Live execution-state snapshot derived for one Task's bound Thread.
 #[derive(Clone, Debug)]

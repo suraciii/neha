@@ -21,6 +21,8 @@ export interface CopyButtonProps {
   class?: string;
   /** Element to focus and select when the clipboard is unavailable. */
   fallbackElement?: () => HTMLElement | null | undefined;
+  /** Prefer placing the tooltip above the button when it fits. */
+  preferAbove?: boolean;
   onResult?: (outcome: CopyResult) => void;
 }
 
@@ -67,6 +69,7 @@ export default function CopyButton(props: CopyButtonProps) {
         ariaBusy={state() === "working"}
         disabled={props.disabled}
         data-state={state()}
+        preferAbove={props.preferAbove}
         onClick={() => void feedback.copy(props.value)}
       />
       <span class="sr-only" role="status" aria-live="polite">

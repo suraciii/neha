@@ -1524,6 +1524,7 @@ impl State {
         view.actions.iter().any(|action| {
             action.server.is_none()
                 && (action.tool == neha::tool::PRESENT_CARD
+                    || action.tool == neha::tool::PRESENT_TASK_STATUS
                     || action.tool == neha::tool::PRESENT_WIDGET)
                 && action.status == ActionStatus::Succeeded
         })
@@ -1542,6 +1543,7 @@ impl State {
             .filter(|action| {
                 action.server.is_none()
                     && (action.tool == neha::tool::PRESENT_CARD
+                        || action.tool == neha::tool::PRESENT_TASK_STATUS
                         || action.tool == neha::tool::PRESENT_WIDGET)
                     && action.status == ActionStatus::Succeeded
             })

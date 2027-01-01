@@ -76,8 +76,9 @@ use self::delivery::{
 };
 use self::keepalive::{TypingState, keepalive_tick, typing_tick};
 use self::media::{
-    AppCardSummary, FinishedRunCards, action_delivery_text_for, deep_link_origin, deliver_file,
-    deliver_invitation, deliver_page, finished_run_cards, skip_reason, view_card_is_interactive,
+    AppCardSummary, FinishedRunCards, FinishedTaskStatusCard, action_delivery_text_for,
+    deep_link_origin, deliver_file, deliver_invitation, deliver_page, finished_run_cards,
+    skip_reason, view_card_is_interactive,
 };
 use self::outbound::{send_telegram_card_inner, send_text_inner};
 #[cfg(feature = "test-support")]

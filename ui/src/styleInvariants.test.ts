@@ -685,6 +685,11 @@ const INSET_SHADOWS: readonly { path: string; selector: string; value: RegExp }[
     selector: ".chat--single .chat__bubble--user[data-holding]",
     value: /^inset 0 0 0 9999px color-mix\(in srgb, var\(--bg\) 12%, transparent\)$/,
   },
+  {
+    path: "pages/chat/ui/chat/MessageTimeline.css",
+    selector: ".chat__stream--group .chat__bubble[data-holding]",
+    value: /^inset 0 0 0 9999px var\(--ink-hover\)$/,
+  },
 ];
 
 function shadowFindings(entries: FlatRule[]): string[] {
