@@ -127,6 +127,7 @@ pub use prompt::{
 pub use prompt::{
     HostedComputerAvailability, PromptCapabilities, WebSearchUnavailable, prompt_capabilities,
 };
+pub use prompt::{PriorRunToolTrace, insert_prior_tool_traces, load_prior_tool_traces};
 #[cfg(any(test, feature = "test-support"))]
 pub use prompt::{
     build_history, compaction_span, compaction_span_from_snapshot, history_messages,
@@ -142,9 +143,10 @@ pub use recovery::{
     RESTART_SKIPPED_CALL_TEXT, RESTART_UNKNOWN_TIER1_MARKER, RESTART_UNKNOWN_TIER2_MARKER,
     RecoveryInput, RestartStepClosure, a_write_can_be_verified, is_restart_recovered_unknown,
     plan_restart_step_closure, prepare_recovery_snapshot,
-    prepare_recovery_snapshot_with_memory_cutoff, prepare_resume as plan_resume,
-    prepare_resume_with as plan_resume_with, restart_recovered_counts,
-    restart_unknown_tier1_output, restart_unknown_tier2_output,
+    prepare_recovery_snapshot_with_memory_cutoff,
+    prepare_recovery_snapshot_with_memory_cutoff_and_trace, prepare_recovery_snapshot_with_trace,
+    prepare_resume as plan_resume, prepare_resume_with as plan_resume_with,
+    restart_recovered_counts, restart_unknown_tier1_output, restart_unknown_tier2_output,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use recovery::{

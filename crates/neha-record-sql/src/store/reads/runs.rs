@@ -184,6 +184,36 @@ async fn load_run_actions(
     Ok(())
 }
 
+/// Loads at most the newest `limit` actions of one Run, returned in their
+/// chronological order.
+async fn load_run_actions_limited(
+    exec: &mut DbExec<'_>,
+    run: Id,
+    limit: usize,
+) -> Result<Vec<neha_record::state::ActionView>, StoreError> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let mut q = exec.sql();
+    q.push("SELECT ")
+        .push(ACTION_COLUMNS)
+        .push(" FROM run_actions WHERE ")
+        .where_space()
+        .push("run_id = ")
+        .bind(run)
+        .push(" ORDER BY step DESC, seq DESC, action_id DESC LIMIT ")
+        .bind(limit);
+    let mut actions = exec
+        .fetch_all(q)
+        .await?
+        .iter()
+        .map(|row| ActionRow::from_db_row(row)?.into_view())
+        .collect::<Result<Vec<_>, _>>()?;
+    actions.reverse();
+    Ok(actions)
+}
+
 /// Appends an expression extracting one JSON string field from `column`.
 ///
 /// SQLite checks `json_valid` before touching JSON functions, and PostgreSQL
@@ -382,6 +412,23 @@ pub(super) async fn read_runs(
             if let Some(row) = exec.fetch_optional(q).await? {
                 snapshots.push(RunReadRow::from_db_row(&row)?.into_snapshot()?);
             }
+        }
+        RunReadRequest::Trace { run, action_limit } => {
+            let mut q = exec.sql();
+            push_run_read_select(&mut q, true);
+            q.push(" WHERE ")
+                .where_space_of("runs")
+                .push("run_id = ")
+                .bind(run);
+            if let Some(row) = exec.fetch_optional(q).await? {
+                let mut snapshot = RunReadRow::from_db_row(&row)?.into_snapshot()?;
+                snapshot.run.actions = load_run_actions_limited(exec, run, action_limit).await?;
+                snapshots.push(snapshot);
+            }
+            return Ok(RunSnapshotBatch {
+                runs: snapshots,
+                watermark,
+            });
         }
         RunReadRequest::Ids(ids) => {
             let ids = sorted_unique_ids(ids);

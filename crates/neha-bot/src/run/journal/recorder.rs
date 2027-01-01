@@ -3389,7 +3389,9 @@ impl Recorder for RunRecorder<'_, '_> {
         // run turn stays in the projection so a resume can rebuild it.
         let first = usize::from(prior.is_some());
         let Some((cut, summarized)) = mid_run_cut(messages, visible, first, retain_tokens)
-            .and_then(|(cut, summarized)| cap_mid_run_cut(cut, summarized, visible, user_cutoff))
+            .and_then(|(cut, summarized)| {
+                cap_mid_run_cut(cut, summarized, messages, visible, user_cutoff)
+            })
         else {
             return Ok(None);
         };
