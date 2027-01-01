@@ -3825,7 +3825,6 @@ mod tests {
             "closed",
         );
         prior_unknown.error = Some(RESTART_UNKNOWN_TIER2_MARKER.to_owned());
-        let mut run = run;
         run.actions = vec![prior_unknown, unfinished];
         let state = state_with(
             run.clone(),

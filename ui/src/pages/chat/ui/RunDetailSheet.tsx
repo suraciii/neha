@@ -34,10 +34,10 @@ import {
   hasReadableConversation,
   sessionsOf,
 } from "@/shared/lib/computers";
+import { isRestartRecoveredError } from "@/shared/lib/errors";
 import { byteSize, cacheHitPercent, compactTokens } from "@/shared/lib/format";
 import { createCopyFeedback, createNarrowViewport } from "@/shared/lib/interaction";
 import { createHistoryDialog } from "@/shared/lib/navigation";
-import { isRestartRecoveredError } from "@/shared/lib/errors";
 import {
   toolDisplayName,
   webActionSources,

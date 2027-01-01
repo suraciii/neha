@@ -34,8 +34,6 @@ import {
   failureLooksLikeWakeTimeout,
   isRestartRecoveredError,
   localizedFailureCopy,
-  quotaFailureKey,
-  quotaFailureOf,
 } from "@/shared/lib/errors";
 import {
   byteSize,
