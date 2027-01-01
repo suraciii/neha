@@ -133,6 +133,8 @@ impl DeploymentRuntime {
 
     pub(crate) async fn drain_cluster_node_marker(&self) {}
 
+    pub(crate) async fn leave_cluster_node(&self) {}
+
     pub(in crate::runtime) async fn cleanup_creating_space_artifacts(&self, space_id: Id) -> bool {
         self.cleanup_sqlite_creating_space_contents(space_id);
         self.remove_space_directory(space_id).await.is_ok()

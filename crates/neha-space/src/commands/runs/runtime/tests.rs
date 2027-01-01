@@ -3234,6 +3234,143 @@ async fn process_read_wait_releases_early_on_user_steer_without_killing_process(
     assert_eq!(stopped.status, neha_computer::ActionStatus::Succeeded);
 }
 
+/// A blocking foreground `process_read(wait_ms = 300_000, wait_for_exit =
+/// true)` releases early when the Pod begins draining, returning buffered
+/// output without waiting out the read or killing the process.
+#[tokio::test(flavor = "multi_thread")]
+async fn process_read_wait_releases_early_on_pod_drain_without_killing_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let message = Id::new();
+    {
+        let mut state = space.state.write().unwrap();
+        let mut bot_v = bot_view();
+        bot_v.id = bot;
+        bot_v.owner = owner;
+        bot_v.computer = computer;
+        state.bots.insert(bot, bot_v);
+        let mut comp = computer_view(computer, "local");
+        comp.owner = owner;
+        comp.working_dir = dir.path().display().to_string();
+        state.computers.insert(computer, comp);
+        state.chats.insert(
+            chat,
+            neha_record::state::ChatView {
+                id: chat,
+                owner,
+                bot,
+                status: neha_record::state::ChatStatus::Idle,
+                active_run: Some(run),
+                plan: None,
+                waiting: None,
+                background: None,
+                last_message_preview: None,
+            },
+        );
+        let mut rv = run_view(None);
+        rv.id = run;
+        rv.chat = chat;
+        rv.bot = bot;
+        rv.acting = owner;
+        rv.computer = Some(computer);
+        rv.message = message;
+        rv.status = RunStatus::Running;
+        state.runs.insert(run, rv);
+    }
+    let local = neha_computer::LocalRuntime::new(dir.path().to_path_buf())
+        .unwrap()
+        .with_process_manager(space.plane.local_process_manager(computer));
+    let inner = Arc::new(RunRuntime::Managed(local));
+    let groups = GroupLocks::default();
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+
+    let start_cmd = if cfg!(windows) {
+        "Write-Output 'started'; Start-Sleep -Seconds 20"
+    } else {
+        "echo started; sleep 20"
+    };
+    let started = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Start {
+                command: start_cmd.to_owned(),
+                cwd: None,
+                pty: false,
+                wait_ms: 0,
+                background: false,
+                label: None,
+                notify_on_exit: false,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        started.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{started:?}"
+    );
+    let started_reply: neha_computer::ProcessReply =
+        serde_json::from_str(&started.output.text).unwrap();
+    let session = started_reply.session.clone();
+
+    let runs = space.plane.runs.clone();
+    let drain_task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        runs.begin_drain();
+    });
+
+    let t0 = std::time::Instant::now();
+    let read = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Read {
+                session: session.clone(),
+                stdout_cursor: None,
+                stderr_cursor: None,
+                wait_ms: 300_000,
+                wait_for_exit: true,
+                view: neha_computer::ProcessReadView::Stream,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    let elapsed = t0.elapsed();
+    drain_task.await.unwrap();
+
+    assert_eq!(
+        read.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{read:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "pod drain should release the 300s read early, took {elapsed:?}"
+    );
+    let read_reply: neha_computer::ProcessReply = serde_json::from_str(&read.output.text).unwrap();
+    assert!(
+        !read_reply.exited,
+        "releasing the read on drain must not kill the process"
+    );
+    assert!(
+        read_reply.stdout.text.contains("started"),
+        "the buffered output is returned: {:?}",
+        read_reply.stdout.text
+    );
+
+    let stopped = rt
+        .run_process(None, neha_computer::ProcessCall::Stop { session })
+        .await;
+    assert_eq!(stopped.status, neha_computer::ActionStatus::Succeeded);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn background_process_read_enforces_async_wait_cap_and_allows_exited_drain() {
     let dir = tempfile::tempdir().unwrap();

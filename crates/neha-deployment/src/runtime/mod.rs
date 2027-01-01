@@ -1624,6 +1624,7 @@ impl RunningHosting {
         if let Some(task) = self.cluster_task.take() {
             self.hosting.finish_cluster_task(task).await;
         }
+        self.hosting.leave_cluster_node().await;
         if let Some(mut task) = self.push_relay_task.take()
             && !task.is_finished()
             && tokio::time::timeout(CHANNEL_TASK_GRACE, &mut task)

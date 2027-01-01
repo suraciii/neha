@@ -896,6 +896,25 @@ impl DeploymentRuntime {
         }
     }
 
+    /// Stops this Pod's heartbeat and removes its membership row after every
+    /// Space has unloaded.
+    pub(crate) async fn leave_cluster_node(&self) {
+        let Some(node) = self.placement.cluster_node() else {
+            return;
+        };
+        if node.is_fenced() {
+            return;
+        }
+        if let Err(error) = node.leave().await {
+            tracing::warn!(
+                target: "neha::cluster",
+                event = "cluster.leave_failed",
+                error = %error,
+                "the Pod could not remove its cluster membership row on shutdown"
+            );
+        }
+    }
+
     /// Removes every artifact of a `creating` Space whose import or bootstrap
     /// did not complete, choosing the PostgreSQL or SQLite shape.
     pub(in crate::runtime) async fn cleanup_creating_space_artifacts(&self, space_id: Id) -> bool {

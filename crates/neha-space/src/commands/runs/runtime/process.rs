@@ -8,6 +8,10 @@ use neha_bot::run::wall_clock_final_margin;
 /// Computer may keep on it, across all Conversations and Bots.
 pub(crate) const MAX_SHARED_USER_BACKGROUND_PER_COMPUTER: usize = 8;
 
+/// How long a drain's zero-wait read may wait for its Computer before the
+/// drain gives up so the Space can reach its safe point.
+const DRAIN_PROCESS_READ_GRACE: Duration = Duration::from_secs(2);
+
 /// The refusal when a member who does not own a shared Computer reaches
 /// [`MAX_SHARED_USER_BACKGROUND_PER_COMPUTER`].
 fn shared_user_background_refusal(stoppable_here: usize) -> String {
@@ -772,11 +776,12 @@ impl RedactingRuntime<'_> {
             neha_computer::ProcessCall::Read { wait_ms, view, .. }
                 if *wait_ms > 0 && view.is_stream()
         );
-        let already_steered = waiting_read && self.has_unconsumed_steer();
-        if already_steered {
+        let already_preempted =
+            waiting_read && (self.has_unconsumed_steer() || self.pod_draining());
+        if already_preempted {
             zero_process_read_wait(&mut call_for_dispatch);
         }
-        let result = if waiting_read && !already_steered {
+        let result = if waiting_read && !already_preempted {
             let mut immediate_call = call_for_dispatch.clone();
             zero_process_read_wait(&mut immediate_call);
             let dispatch = self.dispatch_process(
@@ -794,6 +799,7 @@ impl RedactingRuntime<'_> {
                 biased;
                 result = dispatch => Ok(result),
                 () = self.wait_for_steer() => Err(()),
+                () = self.wait_for_pod_drain() => Err(()),
             };
             match steered {
                 Ok(result) => result,
@@ -801,22 +807,30 @@ impl RedactingRuntime<'_> {
                     // Dropping the blocking read above cancelled only the
                     // wait (never the process). Collect whatever output has
                     // accumulated so far without waiting so the Model can
-                    // answer the user's steer immediately.
+                    // answer the user's steer or the Pod can drain at once.
                     if let Some(reason) = self.process_refusal(target) {
                         ActionResult::failed(reason)
                     } else {
-                        self.dispatch_process(
-                            &runtime,
-                            target,
-                            false,
-                            None,
-                            immediate_call,
-                            dispatch_owner.as_deref(),
-                            cursors,
-                            &environment,
-                            &selection,
+                        tokio::time::timeout(
+                            DRAIN_PROCESS_READ_GRACE,
+                            self.dispatch_process(
+                                &runtime,
+                                target,
+                                false,
+                                None,
+                                immediate_call,
+                                dispatch_owner.as_deref(),
+                                cursors,
+                                &environment,
+                                &selection,
+                            ),
                         )
                         .await
+                        .unwrap_or_else(|_| {
+                            ActionResult::failed(
+                                "the Computer did not answer the process read before the Space drained",
+                            )
+                        })
                     }
                 }
             }
@@ -915,6 +929,24 @@ impl RedactingRuntime<'_> {
         self.state
             .read()
             .is_ok_and(|state| !state.unconsumed_steers(self.run).is_empty())
+    }
+
+    /// Whether this Space's Pod began draining Runs at their next safe point.
+    fn pod_draining(&self) -> bool {
+        self.plane.is_some_and(|plane| plane.runs.draining())
+    }
+
+    /// Waits until this Space's Pod begins draining Runs.
+    async fn wait_for_pod_drain(&self) {
+        let Some(plane) = self.plane else {
+            std::future::pending::<()>().await;
+            return;
+        };
+        let mut rx = plane.runs.drain_changes();
+        if *rx.borrow() {
+            return;
+        }
+        let _ = rx.wait_for(|draining| *draining).await;
     }
 
     /// Waits until an unconsumed user steer arrives for this Run.
