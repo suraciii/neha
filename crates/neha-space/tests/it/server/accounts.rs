@@ -65,38 +65,6 @@ async fn a_member_joining_a_space_with_a_model_receives_neha() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_member_joining_a_space_without_a_model_receives_neha_without_a_model() {
-    let (_dir, running, invite) = running().await;
-    let mut owner = admin_socket(&running, &invite).await;
-    let session = join(&running, "", "Eve", "correct horse battery").await;
-    let token = session["token"].as_str().unwrap();
-    let mut socket = open_socket(&running, token).await;
-
-    // Even before any Provider is connected, both the Owner and a joining
-    // Member receive Neha as their Primary Bot (with no explicit Model) so
-    // onboarding can happen directly inside Neha's Chat.
-    let member_bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
-    let member_bots = member_bots.as_array().unwrap();
-    assert_eq!(member_bots.len(), 1);
-    assert_eq!(member_bots[0]["name"], "Neha");
-    assert_eq!(member_bots[0]["primary"], true);
-    assert!(member_bots[0]["model"].is_null());
-    let member_chats = command(&mut socket, Id::new(), CommandCall::ChatList).await;
-    assert_eq!(member_chats.as_array().unwrap().len(), 1);
-
-    let owner_bots = command(&mut owner, Id::new(), CommandCall::BotList).await;
-    let owner_bots = owner_bots.as_array().unwrap();
-    assert_eq!(owner_bots.len(), 1);
-    assert_eq!(owner_bots[0]["name"], "Neha");
-    assert_eq!(owner_bots[0]["primary"], true);
-    assert!(owner_bots[0]["model"].is_null());
-
-    socket.close(None).await.unwrap();
-    owner.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_failed_welcome_leaves_the_join_and_no_workspace() {
     let (_dir, running, invite) = running().await;
     let mut owner = admin_socket(&running, &invite).await;

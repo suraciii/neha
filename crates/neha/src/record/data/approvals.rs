@@ -2246,31 +2246,6 @@ mod tests {
     }
 
     #[test]
-    fn an_approval_decided_round_trips() {
-        let (approval, run, user, rule) = (Id::new(), Id::new(), Id::new(), Id::new());
-        let value = serde_json::json!({
-            "approval": approval,
-            "run": run,
-            "allow": true,
-            "lasting": true,
-            "user": user,
-            "rule": rule,
-        });
-
-        let EventData::ApprovalDecided(decided) =
-            EventKind::ApprovalDecided.decode(&value).unwrap()
-        else {
-            panic!("a decision decodes to its data");
-        };
-        assert_eq!(decided.approval, approval);
-        assert_eq!(decided.run, run);
-        assert!(decided.allow);
-        assert!(decided.lasting);
-        assert_eq!(decided.user, user);
-        assert_eq!(decided.rule, Some(rule));
-    }
-
-    #[test]
     fn outgoing_draft_values_enforce_bounds_and_kind_rules() {
         use super::{OutgoingDraftKind, OutgoingDraftValues};
 

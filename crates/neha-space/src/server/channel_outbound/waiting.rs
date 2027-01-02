@@ -8,6 +8,7 @@ use super::*;
 pub(super) struct WaitingPayload {
     pub(super) run: Id,
     pub(super) chat: Id,
+    pub(super) thread: Option<Id>,
     pub(super) bot: Id,
     pub(super) acting: Id,
     pub(super) source: String,
@@ -103,6 +104,7 @@ impl WaitingEntry {
 pub(super) struct ReadyWaiting {
     pub(super) run: Id,
     pub(super) chat: Id,
+    pub(super) thread: Option<Id>,
     pub(super) bot: Id,
     pub(super) user: Id,
     pub(super) container: ContainerKind,
@@ -667,7 +669,7 @@ async fn enqueue_waiting_payload(
         let route = waiting_route(
             started_here,
             server.presence.is_run_ui_interacted(payload.run),
-            server.presence.viewing(user, payload.chat),
+            waiting_presence_viewing(&server.presence, user, payload.chat, payload.thread),
             server.presence.has_active_lease(user),
         );
         let entry = WaitingEntry {
@@ -761,6 +763,26 @@ pub(super) fn waiting_route(
         return WaitingRoute::Escalating;
     }
     WaitingRoute::Immediate
+}
+
+/// Whether the User is viewing a waiting card's exact `(chat, thread)` target.
+pub(super) fn waiting_presence_viewing(
+    presence: &crate::presence::Presence,
+    user: Id,
+    chat: Id,
+    thread: Option<Id>,
+) -> bool {
+    presence.viewing_thread(user, chat, thread)
+}
+
+/// Whether a fresh desktop lease covers a waiting card's `(chat, thread)`.
+pub(super) fn waiting_presence_suppressed(
+    presence: &crate::presence::Presence,
+    user: Id,
+    chat: Id,
+    thread: Option<Id>,
+) -> bool {
+    presence.suppresses_thread(user, NoticeKind::Waiting, chat, thread)
 }
 
 /// Flushes every connection's four-second window that has elapsed.
@@ -904,10 +926,12 @@ async fn deliver_waiting_connection_mode(
             continue;
         }
         if origin == Some(connection.id) {
-            if server
-                .presence
-                .suppresses_channel_run(entry.run, entry.user, entry.chat)
-            {
+            if server.presence.suppresses_channel_run_thread(
+                entry.run,
+                entry.user,
+                entry.chat,
+                entry.thread,
+            ) {
                 tracing::debug!(
                     target: "neha::channel",
                     event = "channel.delivery_skipped",
@@ -931,9 +955,7 @@ async fn deliver_waiting_connection_mode(
             }
         } else {
             let suppressed =
-                server
-                    .presence
-                    .suppresses(entry.user, NoticeKind::Waiting, entry.chat);
+                waiting_presence_suppressed(&server.presence, entry.user, entry.chat, entry.thread);
             let window_open = connection.proactive_window_open(now);
             let decision = delivery_decision(DeliveryInput {
                 origin: false,
@@ -1067,9 +1089,7 @@ async fn deliver_waiting_task(
                     &facts,
                 ),
                 cross_bot,
-                server
-                    .presence
-                    .suppresses(entry.user, NoticeKind::Waiting, entry.chat),
+                waiting_presence_suppressed(&server.presence, entry.user, entry.chat, entry.thread),
                 muted,
             )
         };
@@ -1080,10 +1100,12 @@ async fn deliver_waiting_task(
         // opened; every rendered card uses the live cross-Bot answer.
         entry.cross_bot = cross_bot;
         if origin == Some(current.id) {
-            if server
-                .presence
-                .suppresses_channel_run(entry.run, entry.user, entry.chat)
-            {
+            if server.presence.suppresses_channel_run_thread(
+                entry.run,
+                entry.user,
+                entry.chat,
+                entry.thread,
+            ) {
                 tracing::debug!(
                     target: "neha::channel",
                     event = "channel.delivery_skipped",
@@ -1595,6 +1617,7 @@ pub(super) fn ready_waiting(
     Some(ReadyWaiting {
         run: payload.run,
         chat: payload.chat,
+        thread: payload.thread,
         bot: payload.bot,
         user,
         container,
@@ -2031,7 +2054,20 @@ async fn pending_approvals_in_chat(server: &SpaceServer, chat: Id) -> usize {
 /// A waiting card reads Hot state, where a pending Approval, Question, or
 /// Credential request still lives. The id the event names must still be
 /// pending, or an answer recorded before delivery makes the card stale.
-async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingPayload> {
+pub(super) async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingPayload> {
+    // Unlike push.rs, a Group root-anchored Run keeps its Thread id here: its
+    // QuestionCard renders in that Thread root, so the waiting card belongs to
+    // the Thread the User opens rather than the Group main stream. A legacy
+    // root-anchored Board Run without a stored thread_id stays on the main
+    // stream.
+    let run_thread = |run: Id| -> Option<Id> {
+        server.state.read().ok().and_then(|state| {
+            state
+                .runs
+                .get(&run)
+                .and_then(|view| state.run_thread_id(view))
+        })
+    };
     match event.kind {
         EventKind::ApprovalRequested => {
             let data = serde_json::from_value::<ApprovalRequested>(event.data.clone()).ok()?;
@@ -2049,6 +2085,7 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
             Some(WaitingPayload {
                 run: data.run,
                 chat: data.chat,
+                thread: run_thread(data.run),
                 bot: data.bot,
                 acting: data.acting,
                 source: String::new(),
@@ -2074,6 +2111,7 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
             Some(WaitingPayload {
                 run: data.run,
                 chat: data.chat,
+                thread: run_thread(data.run),
                 bot: data.bot,
                 acting: data.acting,
                 source: String::new(),
@@ -2098,6 +2136,7 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
             Some(WaitingPayload {
                 run: data.run,
                 chat: data.chat,
+                thread: run_thread(data.run),
                 bot: data.bot,
                 acting: data.acting,
                 source: String::new(),
@@ -2132,6 +2171,7 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
             Some(WaitingPayload {
                 run: data.run,
                 chat: run.chat,
+                thread: state.run_thread_id(run),
                 bot: run.bot,
                 acting: run.acting,
                 source: String::new(),
@@ -2185,6 +2225,8 @@ pub(super) fn skill_save_pending_event(event: &Event) -> Option<WaitingPayload> 
     Some(WaitingPayload {
         run,
         chat: data.chat,
+        // A Skill draft stays in a 1:1 Chat, which has no Thread.
+        thread: None,
         bot,
         acting,
         source: String::new(),

@@ -1071,7 +1071,7 @@ async fn release_unclaimed_control_request(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::fixtures::{TestSpace, account};
+    use crate::commands::fixtures::{TestSpace, account, refused};
     use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
     use crate::identity::Account;
     use neha::record::{Author, ControlAnswer, EventDraft, EventKind, RunWaitReason};
@@ -2385,5 +2385,81 @@ mod tests {
             refused.message().contains("read-only"),
             "unexpected error: {refused:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn control_release_refuses_a_screen_nobody_controls() {
+        let (space, owner, _computer, bot, _chat, _link, _incoming) = screen_space().await;
+        let context = space.context();
+        let before = events(&space).await.len();
+        let error = refused(
+            super::control_release(
+                &context.approvals_env(),
+                &owner,
+                Id::new(),
+                "release-unheld".to_owned(),
+                bot,
+                None,
+            )
+            .await,
+        );
+        assert_eq!(error.code(), neha::error::ErrorCode::Conflict);
+        assert_eq!(events(&space).await.len(), before);
+    }
+
+    #[tokio::test]
+    async fn control_release_refuses_a_bot_without_a_screen() {
+        let space = TestSpace::open().await;
+        let owner = account(true);
+        let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
+        space
+            .record(
+                Id::new(),
+                "no-screen-release-setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "computer": computer,
+                            "owner": owner.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                            "name": "Worker",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "bot": bot,
+                            "owner": owner.id,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let context = space.context();
+        let error = refused(
+            super::control_release(
+                &context.approvals_env(),
+                &owner,
+                Id::new(),
+                "release-no-screen".to_owned(),
+                bot,
+                None,
+            )
+            .await,
+        );
+        assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
     }
 }

@@ -817,6 +817,15 @@ fn bot_create_carries_an_engine_tagged_picture_and_rejects_unknown_engines() {
         bad_material.is_err(),
         "an unknown gummy material is refused"
     );
+    let gummy_materials: std::collections::BTreeSet<_> = GummyMaterial::ALL
+        .iter()
+        .map(|material| serde_json::to_string(material).unwrap())
+        .collect();
+    assert_eq!(
+        gummy_materials.len(),
+        GummyMaterial::ALL.len(),
+        "every gummy material is distinct"
+    );
 
     let vermilion = BotPicture::Vermilion;
     let vermilion_json = serde_json::to_string(&vermilion).unwrap();

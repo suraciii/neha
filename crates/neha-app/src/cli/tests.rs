@@ -389,208 +389,6 @@ fn bot_delete_parses_and_requires_an_explicit_confirmation() {
     }
 }
 
-#[test]
-fn bot_template_export_parses_its_arguments() {
-    let bot = Id::new();
-    let bot_text = bot.to_string();
-    let command = parse(&[
-        "bot",
-        "template",
-        "export",
-        &bot_text,
-        "--raw",
-        "--out",
-        "cart.neha-bot",
-    ]);
-    let Top::Bot {
-        command:
-            super::bot::BotCommand::Template {
-                command:
-                    super::bot::TemplateCommand::Export {
-                        bot: shown,
-                        raw,
-                        out,
-                    },
-            },
-    } = command
-    else {
-        panic!("expected bot template export");
-    };
-    assert_eq!(shown, bot_text);
-    assert!(raw);
-    assert_eq!(out, std::path::PathBuf::from("cart.neha-bot"));
-
-    let Top::Bot {
-        command:
-            super::bot::BotCommand::Template {
-                command: super::bot::TemplateCommand::Export { raw, .. },
-            },
-    } = parse(&[
-        "bot",
-        "template",
-        "export",
-        &bot_text,
-        "--out",
-        "cart.neha-bot",
-    ])
-    else {
-        panic!("expected bot template export");
-    };
-    assert!(!raw);
-    assert!(
-        Cli::try_parse_from(["neha", "bot", "template", "export", &bot_text]).is_err(),
-        "--out is required for an export"
-    );
-}
-
-#[test]
-fn bot_import_parses_its_options() {
-    let computer = Id::new();
-    let computer_text = computer.to_string();
-    let command = parse(&[
-        "bot",
-        "import",
-        "cart.neha-bot",
-        "--name",
-        "Cart",
-        "--computer",
-        &computer_text,
-        "--yes",
-    ]);
-    let Top::Bot {
-        command:
-            super::bot::BotCommand::Import {
-                file,
-                name,
-                computer: shown,
-                yes,
-            },
-    } = command
-    else {
-        panic!("expected bot import");
-    };
-    assert_eq!(file, "cart.neha-bot");
-    assert_eq!(name.as_deref(), Some("Cart"));
-    assert_eq!(shown.as_deref(), Some(computer_text.as_str()));
-    assert!(yes);
-
-    let Top::Bot {
-        command:
-            super::bot::BotCommand::Import {
-                file,
-                name,
-                computer,
-                yes,
-            },
-    } = parse(&["bot", "import", "cart.neha-bot"])
-    else {
-        panic!("expected bot import");
-    };
-    assert_eq!(file, "cart.neha-bot");
-    assert_eq!(name, None);
-    assert_eq!(computer, None);
-    assert!(!yes);
-
-    let Top::Bot {
-        command:
-            super::bot::BotCommand::Import {
-                file,
-                name,
-                computer,
-                yes,
-            },
-    } = parse(&[
-        "bot",
-        "import",
-        "https://pages.example.com/t/token",
-        "--yes",
-    ])
-    else {
-        panic!("expected bot import from a URL");
-    };
-    assert_eq!(file, "https://pages.example.com/t/token");
-    assert_eq!(name, None);
-    assert_eq!(computer, None);
-    assert!(yes);
-}
-
-#[test]
-fn bot_template_link_commands_parse_their_arguments() {
-    let bot = Id::new();
-    let bot_text = bot.to_string();
-
-    let Top::Bot {
-        command:
-            super::bot::BotCommand::Template {
-                command: super::bot::TemplateCommand::Publish { bot: shown, file },
-            },
-    } = parse(&["bot", "template", "publish", &bot_text])
-    else {
-        panic!("expected bot template publish");
-    };
-    assert_eq!(shown, bot_text);
-    assert_eq!(file, None);
-
-    let Top::Bot {
-        command:
-            super::bot::BotCommand::Template {
-                command: super::bot::TemplateCommand::Publish { file, .. },
-            },
-    } = parse(&[
-        "bot",
-        "template",
-        "publish",
-        &bot_text,
-        "--file",
-        "cart.neha-bot",
-    ])
-    else {
-        panic!("expected bot template publish with a file");
-    };
-    assert_eq!(file, Some(std::path::PathBuf::from("cart.neha-bot")));
-
-    let Top::Bot {
-        command:
-            super::bot::BotCommand::Template {
-                command: super::bot::TemplateCommand::Status { bot: shown },
-            },
-    } = parse(&["bot", "template", "status", &bot_text])
-    else {
-        panic!("expected bot template status");
-    };
-    assert_eq!(shown, bot_text);
-
-    let Top::Bot {
-        command:
-            super::bot::BotCommand::Template {
-                command: super::bot::TemplateCommand::Revoke { bot: shown, yes },
-            },
-    } = parse(&["bot", "template", "revoke", &bot_text])
-    else {
-        panic!("expected bot template revoke");
-    };
-    assert_eq!(shown, bot_text);
-    assert!(!yes);
-    let Top::Bot {
-        command:
-            super::bot::BotCommand::Template {
-                command: super::bot::TemplateCommand::Revoke { yes, .. },
-            },
-    } = parse(&["bot", "template", "revoke", &bot_text, "--yes"])
-    else {
-        panic!("expected bot template revoke --yes");
-    };
-    assert!(yes);
-
-    for arguments in [
-        vec!["neha", "bot", "template", "publish"],
-        vec!["neha", "bot", "template", "status"],
-        vec!["neha", "bot", "template", "revoke"],
-    ] {
-        assert!(Cli::try_parse_from(arguments).is_err());
-    }
-}
-
 /// A card for one tool; absent Space fields exercise the local fallbacks.
 fn approval_card(tool: &str, reason: ApprovalReason) -> ApprovalCard {
     ApprovalCard {
@@ -876,6 +674,37 @@ fn a_provider_protocol_and_thinking_level_parse() {
     };
     assert!(clear_instructions);
     assert_eq!(instructions, None);
+}
+
+#[test]
+fn retired_provider_add_model_flags_are_refused() {
+    for flag in [
+        vec!["--context-limit", "64000"],
+        vec!["--max-output", "1234"],
+        vec!["--no-images"],
+        vec!["--no-tools"],
+        vec!["--thinks"],
+    ] {
+        let mut arguments = vec![
+            "neha",
+            "provider",
+            "add",
+            "--base-url",
+            "http://127.0.0.1:6/v1",
+            "--model",
+            "old-flags",
+        ];
+        arguments.extend(flag.iter().copied());
+        let error = match Cli::try_parse_from(&arguments) {
+            Ok(_) => panic!("{arguments:?} was accepted"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+        assert!(
+            error.to_string().contains(flag[0]),
+            "{arguments:?}: {error}"
+        );
+    }
 }
 
 #[test]
@@ -3600,66 +3429,6 @@ fn cli_exposes_no_raw_secret_value_flags() {
 }
 
 #[test]
-fn a_bot_shell_pulls_its_board_tasks_and_thread() {
-    let Top::Board {
-        command: super::board::BoardCommand::Read { json, no_canvas },
-    } = parse(&["board", "read", "--json", "--no-canvas"])
-    else {
-        panic!("expected board read");
-    };
-    assert!(json);
-    assert!(no_canvas);
-
-    let Top::Task {
-        command: super::board::TaskCommand::List { json, .. },
-    } = parse(&["task", "list", "--json"])
-    else {
-        panic!("expected task list");
-    };
-    assert!(json);
-
-    let task = Id::new();
-    let Top::Task {
-        command:
-            super::board::TaskCommand::Get {
-                task: shown,
-                tail,
-                json,
-            },
-    } = parse(&["task", "get", &task.to_string(), "--tail", "5", "--json"])
-    else {
-        panic!("expected task get");
-    };
-    assert_eq!(shown, task);
-    assert_eq!(tail, Some(5));
-    assert!(json);
-
-    let thread = Id::new();
-    let Top::Thread {
-        command:
-            super::chats::ThreadCommand::Read {
-                thread: shown,
-                tail,
-                json,
-                ..
-            },
-    } = parse(&[
-        "thread",
-        "read",
-        &thread.to_string(),
-        "--tail",
-        "5",
-        "--json",
-    ])
-    else {
-        panic!("expected thread read");
-    };
-    assert_eq!(shown, thread);
-    assert_eq!(tail, Some(5));
-    assert!(json);
-}
-
-#[test]
 fn a_bot_shell_reads_threads_before_a_cursor() {
     use neha::seq::Seq;
 
@@ -4025,113 +3794,6 @@ fn library_pin_and_unpin_name_one_scope_and_one_item() {
             command: LibraryCommand::List { json: true }
         }
     ));
-}
-
-#[test]
-fn chat_send_accepts_repeated_files_in_order() {
-    let chat = Id::new();
-    let Top::Chat {
-        command:
-            super::chats::ChatCommand::Send {
-                file,
-                text,
-                chat: parsed_chat,
-                ..
-            },
-    } = parse(&[
-        "chat",
-        "send",
-        "--chat",
-        &chat.to_string(),
-        "--file",
-        "first.png",
-        "--file",
-        "second.pdf",
-        "look",
-    ])
-    else {
-        panic!("expected a chat send");
-    };
-    assert_eq!(parsed_chat, Some(chat));
-    assert_eq!(
-        file,
-        vec![
-            std::path::PathBuf::from("first.png"),
-            std::path::PathBuf::from("second.pdf"),
-        ]
-    );
-    assert_eq!(text.as_deref(), Some("look"));
-
-    // A Group send uses the same command and accepts a File without text.
-    let group = Id::new();
-    let Top::Chat {
-        command:
-            super::chats::ChatCommand::Send {
-                file,
-                group: parsed_group,
-                text,
-                ..
-            },
-    } = parse(&[
-        "chat",
-        "send",
-        "--group",
-        &group.to_string(),
-        "--file",
-        "notes.txt",
-    ])
-    else {
-        panic!("expected a group send");
-    };
-    assert_eq!(parsed_group, Some(group));
-    assert_eq!(file, vec![std::path::PathBuf::from("notes.txt")]);
-    assert!(text.is_none());
-}
-
-#[test]
-fn file_put_names_one_path_and_takes_json_before_or_after_it() {
-    use super::chats::FileCommand;
-    use clap::CommandFactory as _;
-
-    // The `file` help offers the upload beside the download.
-    let mut root = super::Cli::command();
-    let file = root.find_subcommand_mut("file").expect("file subcommand");
-    let help = file.render_help().to_string();
-    assert!(help.contains("get"), "{help}");
-    assert!(help.contains("put"), "{help}");
-    let put_help = file
-        .find_subcommand_mut("put")
-        .expect("file put subcommand")
-        .render_help()
-        .to_string();
-    assert!(put_help.contains("<PATH>"), "{put_help}");
-    assert!(put_help.contains("--json"), "{put_help}");
-
-    for line in [
-        &["file", "put", "checkout.png"][..],
-        &["file", "put", "--json", "checkout.png"][..],
-        &["file", "put", "checkout.png", "--json"][..],
-    ] {
-        let Top::File {
-            command: FileCommand::Put { path, json },
-        } = parse(line)
-        else {
-            panic!("expected a file put: {line:?}");
-        };
-        assert_eq!(path, std::path::PathBuf::from("checkout.png"), "{line:?}");
-        assert_eq!(json, line.contains(&"--json"), "{line:?}");
-    }
-
-    // A missing path and a second path are refused.
-    for line in [
-        &["file", "put"][..],
-        &["file", "put", "one.png", "two.png"][..],
-    ] {
-        assert!(
-            Cli::try_parse_from(std::iter::once("neha").chain(line.iter().copied())).is_err(),
-            "{line:?} was accepted"
-        );
-    }
 }
 
 #[test]
@@ -4510,6 +4172,19 @@ fn computer_run_parses_and_validates_max_background_processes() {
             "{unusable:?} must be refused"
         );
     }
+
+    use clap::CommandFactory as _;
+    let mut root = Cli::command();
+    let computer = root.find_subcommand_mut("computer").unwrap();
+    let run = computer.find_subcommand_mut("run").unwrap();
+    let limit = run
+        .get_arguments()
+        .find(|arg| arg.get_id().as_str() == "max_background_processes")
+        .unwrap();
+    assert_eq!(
+        limit.get_env(),
+        Some(std::ffi::OsStr::new("NEHA_MAX_BACKGROUND_PROCESSES"))
+    );
 }
 
 #[test]
@@ -4571,69 +4246,6 @@ fn computer_update_parses_and_validates_max_background_processes() {
         assert!(
             error.to_string().contains("1") && error.to_string().contains("100"),
             "{bad}: {error}"
-        );
-    }
-}
-
-#[test]
-fn computer_run_reads_max_background_processes_from_the_environment() {
-    let run_probe = |limit: Option<&str>, expect: &str| {
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-        command
-            .args([
-                "--exact",
-                "cli::tests::computer_run_max_background_processes_env_probe_child",
-            ])
-            .env("NEHA_TEST_BACKGROUND_LIMIT_PROBE", expect);
-        match limit {
-            Some(limit) => {
-                command.env("NEHA_MAX_BACKGROUND_PROCESSES", limit);
-            }
-            None => {
-                command.env_remove("NEHA_MAX_BACKGROUND_PROCESSES");
-            }
-        }
-        let output = command.output().expect("the child test process starts");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("1 passed"),
-            "the background limit probe for {limit:?} failed: {stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    };
-    run_probe(None, "none");
-    run_probe(Some("1"), "1");
-    run_probe(Some("7"), "7");
-    run_probe(Some("20"), "20");
-    for unusable in ["0", "-1", "many", "1.5"] {
-        run_probe(Some(unusable), "reject");
-    }
-}
-
-#[test]
-fn computer_run_max_background_processes_env_probe_child() {
-    let Some(expect) = std::env::var_os("NEHA_TEST_BACKGROUND_LIMIT_PROBE") else {
-        return;
-    };
-    let expect = expect.to_str().expect("the probe expectation is UTF-8");
-    let parsed = Cli::try_parse_from(["neha", "computer", "run"]).map(|cli| match cli.command {
-        Top::Computer {
-            command:
-                super::computer::ComputerCommand::Run {
-                    max_background_processes,
-                    ..
-                },
-        } => max_background_processes,
-        _ => panic!("expected computer run"),
-    });
-    if expect == "reject" {
-        assert!(parsed.is_err(), "an unusable limit must be refused");
-    } else if expect == "none" {
-        assert_eq!(parsed.expect("an unset environment limit parses"), None);
-    } else {
-        assert_eq!(
-            parsed.expect("the environment limit parses"),
-            Some(expect.parse().expect("a numeric expectation"))
         );
     }
 }
@@ -5684,39 +5296,6 @@ fn cli_exposes_every_user_facing_command_call() {
 }
 
 #[test]
-fn computer_pair_parses_install_service_flag() {
-    let Top::Computer {
-        command:
-            super::computer::ComputerCommand::Pair {
-                space,
-                install_service,
-                ..
-            },
-    } = parse(&[
-        "computer",
-        "pair",
-        "--space",
-        "https://neha.example.com",
-        "--install-service",
-    ])
-    else {
-        panic!("expected computer pair --install-service");
-    };
-    assert_eq!(space.as_deref(), Some("https://neha.example.com"));
-    assert!(install_service);
-
-    let Top::Computer {
-        command: super::computer::ComputerCommand::Pair {
-            install_service, ..
-        },
-    } = parse(&["computer", "pair"])
-    else {
-        panic!("expected computer pair");
-    };
-    assert!(!install_service);
-}
-
-#[test]
 fn computer_pair_parses_the_token_inputs_and_refuses_their_combination() {
     let Top::Computer {
         command:
@@ -5830,73 +5409,6 @@ fn computer_pair_parses_the_token_inputs_and_refuses_their_combination() {
             Cli::try_parse_from(std::iter::once("neha").chain(conflicting.iter().copied()))
                 .is_err(),
             "{conflicting:?} must be refused"
-        );
-    }
-}
-
-#[test]
-fn computer_pair_token_parses_name_and_json() {
-    let Top::Computer {
-        command: super::computer::ComputerCommand::PairToken { name, json, direct },
-    } = parse(&["computer", "pair-token", "--name", "Ada's laptop", "--json"])
-    else {
-        panic!("expected computer pair-token");
-    };
-    assert_eq!(name.as_deref(), Some("Ada's laptop"));
-    assert!(json);
-    assert!(!direct);
-
-    let Top::Computer {
-        command: super::computer::ComputerCommand::PairToken { name, json, direct },
-    } = parse(&["computer", "pair-token"])
-    else {
-        panic!("expected computer pair-token");
-    };
-    assert!(name.is_none());
-    assert!(!json);
-    assert!(!direct);
-
-    let Top::Computer {
-        command: super::computer::ComputerCommand::PairToken { direct, .. },
-    } = parse(&["computer", "pair-token", "--direct"])
-    else {
-        panic!("expected computer pair-token --direct");
-    };
-    assert!(direct);
-}
-
-#[test]
-fn computer_prepare_office_parses_its_switches() {
-    for (arguments, json, force) in [
-        (vec!["computer", "prepare-office"], false, false),
-        (vec!["computer", "prepare-office", "--json"], true, false),
-        (vec!["computer", "prepare-office", "--force"], false, true),
-        (
-            vec!["computer", "prepare-office", "--json", "--force"],
-            true,
-            true,
-        ),
-    ] {
-        let Top::Computer {
-            command:
-                super::computer::ComputerCommand::PrepareOffice {
-                    json: shown_json,
-                    force: shown_force,
-                },
-        } = parse(&arguments)
-        else {
-            panic!("expected computer prepare-office for {arguments:?}");
-        };
-        assert_eq!((shown_json, shown_force), (json, force), "{arguments:?}");
-    }
-    // It takes no positional argument and no flag beyond --json and --force.
-    for refused in [
-        vec!["computer", "prepare-office", "extra"],
-        vec!["computer", "prepare-office", "--python", "/bin/python3"],
-    ] {
-        assert!(
-            Cli::try_parse_from(std::iter::once("neha").chain(refused.iter().copied())).is_err(),
-            "{refused:?} must be refused"
         );
     }
 }

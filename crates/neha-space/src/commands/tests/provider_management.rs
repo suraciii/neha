@@ -15,6 +15,7 @@ use neha::surface::{
 use super::super::{
     effective_space_default_model_id, model_default, model_list, model_reset, model_set,
     model_set_enabled, provider_add, provider_edit, provider_list, provider_refresh,
+    provider_remove,
 };
 use super::test_support::*;
 use crate::identity::Account;
@@ -3989,4 +3990,163 @@ async fn realtime_models_are_voice_only_and_never_the_space_default() {
     );
     assert_eq!(refused.code(), ErrorCode::InvalidArgument);
     assert!(refused.message().contains("realtime"), "{refused:?}");
+}
+
+#[tokio::test]
+async fn a_model_that_cannot_call_tools_cannot_be_the_default() {
+    let space = TestSpace::open().await;
+    let (admin, _member) = seed_accounts(&space).await;
+    let outcome = provider_add(
+        &space.context().providers_env(),
+        &admin,
+        Id::new(),
+        "provider-add:no-tools".to_owned(),
+        ProviderAdd {
+            name: None,
+            declarations: vec![
+                ModelDeclaration {
+                    name: "fast".to_owned(),
+                    overrides: ModelOverrides::default(),
+                },
+                ModelDeclaration {
+                    name: "no-tools".to_owned(),
+                    overrides: ModelOverrides {
+                        tools: Some(false),
+                        ..ModelOverrides::default()
+                    },
+                },
+            ],
+            metadata_vendor: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: "http://127.0.0.1:9/v1".to_owned(),
+            api_key: "sk-test".to_owned(),
+            default_model: Some("fast".to_owned()),
+            thinking: None,
+            vendor: None,
+            discover: false,
+            selected_models: Vec::new(),
+            enabled_models: Vec::new(),
+            personal: false,
+        },
+    )
+    .await
+    .expect("the Provider records");
+    let fast: Id = serde_json::from_value(outcome.result["models"][0]["id"].clone()).unwrap();
+    let no_tools: Id = serde_json::from_value(outcome.result["models"][1]["id"].clone()).unwrap();
+    let before = space.plane.store.last_seq().await.unwrap();
+    let error = error_of(
+        model_default(
+            &space.context().providers_env(),
+            &admin,
+            Id::new(),
+            "model-default:no-tools".to_owned(),
+            no_tools,
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), before);
+    assert!(!model_of(&space, no_tools).is_default);
+    assert!(model_of(&space, fast).is_default);
+}
+
+#[tokio::test]
+async fn provider_key_edit_and_removal_are_admin_only_and_need_a_known_provider() {
+    let space = TestSpace::open().await;
+    let (admin, member) = seed_accounts(&space).await;
+    let (provider, _models) = add_provider(
+        &space,
+        &admin,
+        "provider-add:admin-only",
+        "http://127.0.0.1:9/v1",
+        &["fast"],
+    )
+    .await;
+    let before = space.plane.store.last_seq().await.unwrap();
+
+    let denied = error_of(
+        provider_edit(
+            &space.context().providers_env(),
+            &member,
+            Id::new(),
+            "provider-edit:member-key".to_owned(),
+            ProviderEdit {
+                api_key: Some("sk-stolen".to_owned()),
+                add_models: Vec::new(),
+                remove_models: Vec::new(),
+                provider,
+                name: None,
+                enabled: None,
+                base_url: None,
+                protocol: None,
+                metadata_vendor: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(denied.code(), ErrorCode::Forbidden);
+    let denied = error_of(
+        provider_remove(
+            &space.context().providers_env(),
+            &member,
+            Id::new(),
+            "provider-remove:member".to_owned(),
+            provider,
+        )
+        .await,
+    );
+    assert_eq!(denied.code(), ErrorCode::Forbidden);
+    assert_eq!(
+        space.plane.store.last_seq().await.unwrap(),
+        before,
+        "a refused command records nothing"
+    );
+    assert_eq!(
+        space.plane.secrets.provider_key(provider).await.unwrap(),
+        "sk-test",
+        "a refused command leaves the key alone"
+    );
+
+    let unknown = Id::new();
+    let missing_key = error_of(
+        provider_edit(
+            &space.context().providers_env(),
+            &admin,
+            Id::new(),
+            "provider-edit:unknown-key".to_owned(),
+            ProviderEdit {
+                api_key: Some("sk-new".to_owned()),
+                add_models: Vec::new(),
+                remove_models: Vec::new(),
+                provider: unknown,
+                name: None,
+                enabled: None,
+                base_url: None,
+                protocol: None,
+                metadata_vendor: None,
+            },
+        )
+        .await,
+    );
+    assert_eq!(missing_key.code(), ErrorCode::NotFound);
+    let missing_remove = error_of(
+        provider_remove(
+            &space.context().providers_env(),
+            &admin,
+            Id::new(),
+            "provider-remove:unknown".to_owned(),
+            unknown,
+        )
+        .await,
+    );
+    assert_eq!(missing_remove.code(), ErrorCode::NotFound);
+    assert_eq!(
+        space.plane.store.last_seq().await.unwrap(),
+        before,
+        "an unknown Provider records nothing"
+    );
+    assert!(
+        space.plane.secrets.provider_key(unknown).await.is_err(),
+        "an unknown Provider has no key"
+    );
 }
