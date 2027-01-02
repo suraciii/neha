@@ -27,6 +27,7 @@ function updaterNightlyRun(state) {
  *   status?: string,
  *   quitOnClose?: boolean,
  *   remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null, relayProbeStatus?: string | null },
+ *   desktopPower?: { keepAwake?: boolean, preventAutoLock?: boolean, onAc?: boolean, keepAwakeActive?: boolean, preventAutoLockActive?: boolean, batteryPaused?: boolean } | null,
  *   show?: () => void,
  *   openRemoteAccessSettings?: () => void,
  *   connectPhone?: () => void,
@@ -38,6 +39,8 @@ function updaterNightlyRun(state) {
  *   installUpdate?: () => void,
  *   onQuitOnClose?: (checked: boolean | undefined) => void,
  *   onToggleAutoInstall?: (checked: boolean) => void,
+ *   onToggleKeepAwake?: (checked: boolean) => void,
+ *   onTogglePreventAutoLock?: (checked: boolean) => void,
  *   companionEnabled?: boolean,
  *   companionOrbVisible?: boolean,
  *   onQuickAsk?: () => void,
@@ -64,6 +67,7 @@ function createTray({
     enabled: false,
     port: 7337,
   }),
+  desktopPower = null,
   show,
   openRemoteAccessSettings,
   connectPhone,
@@ -75,6 +79,8 @@ function createTray({
   installUpdate,
   onQuitOnClose,
   onToggleAutoInstall,
+  onToggleKeepAwake,
+  onTogglePreventAutoLock,
   companionEnabled,
   companionOrbVisible,
   onQuickAsk,
@@ -96,6 +102,7 @@ function createTray({
   let currentStatus = status;
   let currentQuitOnClose = quitOnClose === true;
   let currentRemoteAccess = remoteAccess;
+  let currentDesktopPower = desktopPower;
   let currentUpdaterState = updaterState;
   let currentCompanionEnabled =
     companionEnabled !== undefined
@@ -109,13 +116,14 @@ function createTray({
     tray.on("click", () => show?.());
   }
 
-  /** @param {{ locale?: unknown, status?: string, quitOnClose?: boolean, remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null }, updaterState?: { status?: string, availableVersion?: string | null, progress?: number, track?: string, nightlyRun?: number | null, dismissedVersion?: string | null, supported?: boolean, autoInstall?: boolean } | null, companionEnabled?: boolean, companionOrbVisible?: boolean, voiceCall?: { active?: boolean, botName?: string | null } | null }} [next] */
+  /** @param {{ locale?: unknown, status?: string, quitOnClose?: boolean, remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null }, desktopPower?: { keepAwake?: boolean, preventAutoLock?: boolean, onAc?: boolean, keepAwakeActive?: boolean, preventAutoLockActive?: boolean, batteryPaused?: boolean } | null, updaterState?: { status?: string, availableVersion?: string | null, progress?: number, track?: string, nightlyRun?: number | null, dismissedVersion?: string | null, supported?: boolean, autoInstall?: boolean } | null, companionEnabled?: boolean, companionOrbVisible?: boolean, voiceCall?: { active?: boolean, botName?: string | null } | null }} [next] */
   function update(next = {}) {
     if (destroyed) return;
     if (next.locale !== undefined) currentLocale = normalizeLocale(next.locale);
     if (next.status !== undefined) currentStatus = next.status;
     if (next.quitOnClose !== undefined) currentQuitOnClose = next.quitOnClose === true;
     if (next.remoteAccess !== undefined) currentRemoteAccess = next.remoteAccess;
+    if (next.desktopPower !== undefined) currentDesktopPower = next.desktopPower;
     if (next.updaterState !== undefined) currentUpdaterState = next.updaterState;
     if (next.companionEnabled !== undefined) {
       currentCompanionEnabled = next.companionEnabled === true;
@@ -146,14 +154,17 @@ function createTray({
       uState?.status === "ready" &&
       availableVersion !== "" &&
       uState?.dismissedVersion !== availableVersion;
+    const baseTooltip = readyNotice
+      ? nightly
+        ? copy.trayTooltipReadyNightly(nightlyRun)
+        : copy.trayTooltipReady(availableVersion)
+      : voiceActive
+        ? copy.trayTooltipVoice(displayStatus, voiceCallLabel)
+        : copy.trayTooltip(displayStatus);
     tray.setToolTip(
-      readyNotice
-        ? nightly
-          ? copy.trayTooltipReadyNightly(nightlyRun)
-          : copy.trayTooltipReady(availableVersion)
-        : voiceActive
-          ? copy.trayTooltipVoice(displayStatus, voiceCallLabel)
-          : copy.trayTooltip(displayStatus),
+      currentDesktopPower?.preventAutoLockActive === true
+        ? `${baseTooltip} — ${copy.preventingAutoLock}`
+        : baseTooltip,
     );
     // Mirror the desktop updater's dynamic states when an update is in flight,
     // waiting to download, or ready to restart; otherwise offer Check for
@@ -275,6 +286,27 @@ function createTray({
               : []),
           ]
         : [];
+    const desktopPowerItems = currentDesktopPower
+      ? [
+          { type: "separator" },
+          {
+            label: copy.keepComputerAwake,
+            type: "checkbox",
+            checked: currentDesktopPower.keepAwake === true,
+            click: (/** @type {{ checked?: boolean }} */ item) =>
+              onToggleKeepAwake?.(item.checked === true),
+          },
+          { label: copy.keepComputerAwakeNote, enabled: false },
+          {
+            label: copy.keepDesktopUnlocked,
+            type: "checkbox",
+            checked: currentDesktopPower.preventAutoLock === true,
+            click: (/** @type {{ checked?: boolean }} */ item) =>
+              onTogglePreventAutoLock?.(item.checked === true),
+          },
+          { label: copy.keepDesktopUnlockedNote, enabled: false },
+        ]
+      : [];
     const voiceItems = voiceActive
       ? [
           { label: voiceCallLabel, enabled: false },
@@ -286,6 +318,12 @@ function createTray({
 
     tray.setContextMenu(
       Menu.buildFromTemplate([
+        ...(currentDesktopPower?.preventAutoLockActive === true
+          ? [{ label: copy.preventingAutoLock, enabled: false }]
+          : []),
+        ...(currentDesktopPower?.batteryPaused === true
+          ? [{ label: copy.batteryPausedAutoLock, enabled: false }]
+          : []),
         { label: copy.openNeha, click: show },
         ...companionItems,
         ...voiceItems,
@@ -297,6 +335,7 @@ function createTray({
         ...autoInstallItems,
         ...openInBrowserItems,
         ...remoteAccessItems,
+        ...desktopPowerItems,
         // Windows closes to its status item by default, so the quit preference
         // that controls that behavior sits on the status item's own menu too.
         ...(platform === "win32"
@@ -693,6 +732,7 @@ function createTrayShell({ ctx, electron, lib }) {
       activeComputer: active,
       showComputerSummary: ctx.computerControllers.size > 1,
       remoteAccess: ctx.remoteAccessStatus(),
+      desktopPower: ctx.desktopPowerStatus?.() ?? null,
       updateItems: ctx.desktopUpdateMenuItems(),
       autoInstallItem,
       updateAvailableItems: ctx.desktopUpdateAvailableMenu(),
@@ -738,6 +778,8 @@ function createTrayShell({ ctx, electron, lib }) {
       onConnectPhone: () => void ctx.connectPhoneFromMenu(),
       onOpenInBrowser: () => void ctx.openLocalSpaceInBrowserFromMenu(),
       onTurnOffRemoteAccess: () => void ctx.turnOffRemoteAccess(),
+      onToggleKeepAwake: (checked) => setDesktopPower({ keepAwake: checked }),
+      onTogglePreventAutoLock: (checked) => setDesktopPower({ preventAutoLock: checked }),
       onRetryDriver: ctx.retryDriverInstallation,
       onQuitOnClose: setQuitOnClose,
       companionOrbVisible: ctx.companionSettingsView?.()?.orbVisible,
@@ -760,6 +802,7 @@ function createTrayShell({ ctx, electron, lib }) {
       status: computerStatus,
       quitOnClose: ctx.model.quitOnClose === true,
       remoteAccess: ctx.remoteAccessStatus(),
+      desktopPower: ctx.desktopPowerStatus?.() ?? null,
       updaterState,
       companionEnabled:
         ctx.companionSettingsView?.()?.supported === true &&
@@ -776,6 +819,12 @@ function createTrayShell({ ctx, electron, lib }) {
     // The launcher's warning about closing the window only holds while
     // this preference's effective behavior keeps the shell running.
     ctx.broadcastRemoteAccessChanged(ctx.remoteAccessView());
+  }
+
+  /** @param {{ keepAwake?: boolean, preventAutoLock?: boolean }} patch */
+  function setDesktopPower(patch) {
+    const result = ctx.setDesktopPower?.(patch);
+    if (result?.ok !== true) ctx.installMenu();
   }
 
   /** @param {boolean | undefined} checked */
@@ -828,6 +877,7 @@ function createTrayShell({ ctx, electron, lib }) {
       status: ctx.aggregateComputerStatus(),
       quitOnClose: ctx.model.quitOnClose === true,
       remoteAccess: ctx.remoteAccessStatus(),
+      desktopPower: ctx.desktopPowerStatus?.() ?? null,
       show: ctx.showMainWindow,
       openRemoteAccessSettings: () => {
         ctx.showMainWindow();
@@ -836,6 +886,8 @@ function createTrayShell({ ctx, electron, lib }) {
       connectPhone: () => void ctx.connectPhoneFromMenu(),
       openLocalSpaceInBrowser: () => void ctx.openLocalSpaceInBrowserFromMenu(),
       turnOffRemoteAccess: () => void ctx.turnOffRemoteAccess(),
+      onToggleKeepAwake: (checked) => setDesktopPower({ keepAwake: checked }),
+      onTogglePreventAutoLock: (checked) => setDesktopPower({ preventAutoLock: checked }),
       updaterState: ctx.desktopUpdater?.getState() ?? null,
       checkForUpdate: () => void ctx.checkForUpdateFromMenu(),
       downloadUpdate: () => void ctx.downloadUpdateFromMenu(),
@@ -899,6 +951,7 @@ function createTrayShell({ ctx, electron, lib }) {
     openReleaseNotesFromMenu,
     retryDriverInstallation,
     setAutoInstall,
+    setDesktopPower,
     setQuitOnClose,
     showMessageDialog,
     trayIconPath,

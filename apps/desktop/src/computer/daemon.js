@@ -287,6 +287,7 @@ function createComputerDaemon({ ctx, electron, lib, controllers, noteCredentialR
       fs.mkdirSync(workspace, { recursive: true });
       args.push("--working-dir", workspace);
     }
+    const powerEnv = ctx.desktopPowerEnv?.() ?? {};
     const invocation = cliInvocation(ctx.binaryPath(), args);
     const child = spawn(invocation.command, invocation.args, {
       env: {
@@ -297,6 +298,8 @@ function createComputerDaemon({ ctx, electron, lib, controllers, noteCredentialR
         NEHA_DESKTOP_STOP_ON_EOF: "1",
         NEHA_DESKTOP_AUTO_INSTALL:
           ctx.desktopUpdater?.getState?.()?.autoInstall === true ? "1" : "0",
+        NEHA_DESKTOP_KEEP_AWAKE: powerEnv.NEHA_DESKTOP_KEEP_AWAKE ?? "0",
+        NEHA_DESKTOP_PREVENT_AUTO_LOCK: powerEnv.NEHA_DESKTOP_PREVENT_AUTO_LOCK ?? "0",
         NEHA_LOG_FORMAT: "json",
         NEHA_LOG: process.env.NEHA_LOG ?? "info",
         ...invocation.env,
@@ -423,6 +426,7 @@ function createComputerDaemon({ ctx, electron, lib, controllers, noteCredentialR
       controller.daemon = undefined;
       controller.phase = "offline";
       controller.status = "Offline";
+      ctx.updateSleepPrevention?.();
       ctx.installMenu();
       ctx.refreshSpaceLists?.();
       return true;

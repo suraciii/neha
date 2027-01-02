@@ -2164,6 +2164,7 @@ async fn send_hello_with_report_workspace(
         max_background_processes: None,
         max_background_processes_pinned: None,
         desktop_auto_install: None,
+        desktop_power: None,
     };
     socket
         .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
@@ -3418,6 +3419,7 @@ async fn connect_worker_version(
             max_background_processes: None,
             max_background_processes_pinned: None,
             desktop_auto_install: None,
+            desktop_power: None,
         },
     )
     .await;

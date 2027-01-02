@@ -5576,6 +5576,8 @@ async fn http_browser_secret_fills_force_one_time_approval_and_denied_calls_stay
             omitted_bytes: 0,
             error: None,
             image: None,
+            refused_reason: None,
+            refused_computer: None,
         });
         state.runs.insert(run.id, run.clone());
         state.attended_runs.insert(run.id);

@@ -259,6 +259,8 @@ mod automation {
             error: None,
             image: None,
             computer: None,
+            refused_reason: None,
+            refused_computer: None,
         });
         run
     }
@@ -754,6 +756,7 @@ mod automation {
                     max_background_processes: None,
                     max_background_processes_pinned: None,
                     desktop_auto_install: None,
+                    desktop_power: None,
                 },
             );
             let (events, _) = tokio::sync::broadcast::channel(64);
@@ -2293,6 +2296,7 @@ mod process_events {
             max_background_processes: None,
             max_background_processes_pinned: None,
             desktop_auto_install: None,
+            desktop_power: None,
         }
     }
 

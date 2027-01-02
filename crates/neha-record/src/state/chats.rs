@@ -1450,6 +1450,8 @@ mod tests {
             omitted_bytes: 0,
             error: None,
             image: None,
+            refused_reason: None,
+            refused_computer: None,
         });
         assert!(
             state.view_may_end_silently(&detached_view),
@@ -1530,6 +1532,8 @@ mod tests {
             omitted_bytes: 0,
             error: None,
             image: None,
+            refused_reason: None,
+            refused_computer: None,
         });
         assert!(
             state.view_may_end_silently(&wake_view),

@@ -277,6 +277,7 @@ pub async fn serve_channel_with_timings(
         computer_home: None,
         desktop_managed: false,
         desktop_inbound: None,
+        desktop_power: super::DesktopPowerCell::default(),
     })
     .await
 }

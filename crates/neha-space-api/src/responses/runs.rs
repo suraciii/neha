@@ -77,6 +77,15 @@ pub struct RunShowAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub image: Option<String>,
+    /// Why the action was refused before it ran, when that refusal is a
+    /// structured fact a client may act on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub refused_reason: Option<neha::record::ActionRefusalReason>,
+    /// The Computer whose locked desktop caused the refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub refused_computer: Option<Id>,
 }
 
 /// The `run_show` answer: the projection's Run, bounded to one frame.

@@ -15,9 +15,9 @@
 //! not version-negotiated, and an older shell with a newer daemon (or the
 //! reverse) is not expected to work together.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use neha::computer::UpdateStage;
+use neha::computer::{DesktopPowerState, UpdateStage};
 use serde::{Deserialize, Serialize};
 
 /// The one writer every control event shares, so a record never interleaves
@@ -154,6 +154,78 @@ pub enum DesktopInboundEvent {
         #[serde(default)]
         message: Option<String>,
     },
+    /// The interactive desktop session was unlocked.
+    DesktopUnlocked,
+    /// The interactive desktop session locked.
+    DesktopLocked,
+    /// The Desktop shell reported its current device-local power tiers.
+    DesktopPower {
+        /// Whether the keep-awake tier is actively preventing app suspension.
+        keep_awake: bool,
+        /// Whether the prevent-auto-lock tier is keeping the display awake.
+        prevent_auto_lock: bool,
+    },
+}
+
+/// The newest device-local desktop power facts one daemon process knows.
+///
+/// Initialized from the launch environment and updated by the stdin control
+/// reader even while no channel is subscribed, so a later reconnect greets
+/// the Space with the live tiers instead of the spawn-time environment.
+#[derive(Clone, Debug, Default)]
+pub struct DesktopPowerCell {
+    state: Arc<Mutex<Option<DesktopPowerState>>>,
+}
+
+impl DesktopPowerCell {
+    /// Creates a cell holding `state`.
+    pub fn new(state: Option<DesktopPowerState>) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(state)),
+        }
+    }
+
+    /// Reads the newest state.
+    pub fn get(&self) -> Option<DesktopPowerState> {
+        *self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Replaces the stored state.
+    pub fn set(&self, state: Option<DesktopPowerState>) {
+        *self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = state;
+    }
+
+    /// Records the state carried by one inbound event, when it carries one.
+    pub fn observe(&self, event: &DesktopInboundEvent) {
+        if let DesktopInboundEvent::DesktopPower {
+            keep_awake,
+            prevent_auto_lock,
+        } = event
+        {
+            self.set(Some(DesktopPowerState {
+                keep_awake: *keep_awake,
+                prevent_auto_lock: *prevent_auto_lock,
+            }));
+        }
+    }
+
+    /// Reads the launch-time facts of a Desktop-managed daemon.
+    pub fn from_environment(desktop_managed: bool) -> Self {
+        let state = desktop_managed.then(|| DesktopPowerState {
+            keep_awake: std::env::var("NEHA_DESKTOP_KEEP_AWAKE").ok().as_deref() == Some("1"),
+            prevent_auto_lock: std::env::var("NEHA_DESKTOP_PREVENT_AUTO_LOCK")
+                .ok()
+                .as_deref()
+                == Some("1"),
+        });
+        Self::new(state)
+    }
 }
 
 /// Whether the `NEHA_DESKTOP_MANAGED` value names a Desktop-managed daemon.
@@ -434,6 +506,23 @@ mod tests {
             )
             .is_err(),
             "an unknown stage is refused"
+        );
+        let unlocked: DesktopInboundEvent =
+            serde_json::from_str(r#"{"event":"desktop_unlocked"}"#).unwrap();
+        assert_eq!(unlocked, DesktopInboundEvent::DesktopUnlocked);
+        let locked: DesktopInboundEvent =
+            serde_json::from_str(r#"{"event":"desktop_locked"}"#).unwrap();
+        assert_eq!(locked, DesktopInboundEvent::DesktopLocked);
+        let power: DesktopInboundEvent = serde_json::from_str(
+            r#"{"event":"desktop_power","keep_awake":true,"prevent_auto_lock":false}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            power,
+            DesktopInboundEvent::DesktopPower {
+                keep_awake: true,
+                prevent_auto_lock: false,
+            }
         );
         assert!(
             serde_json::from_str::<DesktopInboundEvent>(r#"{"event":"unknown"}"#).is_err(),

@@ -1342,6 +1342,8 @@ fn a_silent_automation_notifies_only_when_it_answers_or_fails() {
             omitted_bytes: 0,
             error: None,
             image: None,
+            refused_reason: None,
+            refused_computer: None,
         });
     let card_only = event(
         EventKind::RunFinished,
@@ -3605,6 +3607,8 @@ async fn a_silent_user_run_that_posts_nothing_does_not_push() {
             omitted_bytes: 0,
             error: None,
             image: None,
+            refused_reason: None,
+            refused_computer: None,
         });
     assert_eq!(
         push.notices(&silent, &state).len(),

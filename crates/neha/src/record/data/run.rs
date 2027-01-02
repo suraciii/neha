@@ -488,6 +488,16 @@ pub struct ShellOutput {
     pub stdout_complete: bool,
 }
 
+/// Why a tool call was refused before it ran, when the refusal is a fact a
+/// client can act on rather than free text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum ActionRefusalReason {
+    /// The target Windows Computer's interactive desktop is locked.
+    DesktopLocked,
+}
+
 /// The data of `neha.action.finished`.
 #[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -535,6 +545,13 @@ pub struct ActionFinished {
     /// field existed never owes one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub observation_required: bool,
+    /// Why the action was refused before it ran, when that refusal is a
+    /// structured fact a client may act on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_reason: Option<ActionRefusalReason>,
+    /// The Computer whose locked desktop caused the refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_computer: Option<Id>,
 }
 
 /// The data of `neha.run.context`.

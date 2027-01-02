@@ -364,6 +364,8 @@ fn screen_action_view(
         omitted_bytes: 0,
         error: None,
         image: image.map(str::to_owned),
+        refused_reason: None,
+        refused_computer: None,
     }
 }
 

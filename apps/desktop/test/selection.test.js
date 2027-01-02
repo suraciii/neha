@@ -5,6 +5,8 @@ const {
   LOCAL_KEY,
   REMOTE_ACCESS_DEFAULTS,
   addressOf,
+  desktopPowerConfig,
+  setDesktopPower,
   canonicalRootLogin,
   catalogRoots,
   classifySpaceInput,
@@ -2080,4 +2082,48 @@ test("mergeCatalog tracks custom-domain Spaces and refuses cross-deployment hija
   ]);
   assert.equal(savedRootFor(reverted, custom), null);
   assert.equal(savedRootFor(reverted, "https://default.neha.corp.example"), rootA);
+});
+
+test("desktop power settings default on for keep-awake, off for auto-lock, and migrate the old sleep switch", () => {
+  const model = emptyModel();
+  assert.deepEqual(desktopPowerConfig(model), { keepAwake: true, preventAutoLock: false });
+
+  // A file from before the block existed keeps tier 1 off only when the old
+  // Remote Access record explicitly turned sleep prevention off.
+  const migrated = readModel({
+    version: 3,
+    remoteAccess: { enabled: true, port: 7443, preventSleep: false },
+  });
+  assert.deepEqual(desktopPowerConfig(migrated), { keepAwake: false, preventAutoLock: false });
+  const defaulted = readModel({
+    version: 3,
+    remoteAccess: { enabled: true, port: 7443 },
+  });
+  assert.deepEqual(desktopPowerConfig(defaulted), { keepAwake: true, preventAutoLock: false });
+
+  // Saving tier 1 mirrors the legacy field so an older shell keeps honoring it.
+  const saved = setDesktopPower(model, { keepAwake: false, preventAutoLock: true });
+  assert.deepEqual(desktopPowerConfig(saved), { keepAwake: false, preventAutoLock: true });
+  assert.equal(saved.remoteAccess.preventSleep, false);
+  const body = serialize(saved);
+  assert.deepEqual(body.desktopPower, { keepAwake: false, preventAutoLock: true });
+  assert.deepEqual(readModel(body).desktopPower, { keepAwake: false, preventAutoLock: true });
+
+  // Defaults are not written into the file, keeping older shells untouched.
+  assert.equal(JSON.stringify(serialize(emptyModel())).includes("desktopPower"), false);
+  assert.equal(setDesktopPower(model, { keepAwake: true }).remoteAccess.preventSleep, true);
+});
+
+test("saving Remote Access without preventSleep keeps the current keep-awake tier", () => {
+  const configured = withRemoteAccess(emptyModel(), {
+    enabled: true,
+    mode: "proxy",
+    externalOrigin: "https://pc.example",
+  });
+  const saved = setDesktopPower(configured, { keepAwake: false });
+  const validated = validateRemoteAccess({ enabled: true }, remoteAccessConfig(saved));
+  assert.equal("message" in validated, false);
+  const merged = withRemoteAccess(saved, validated.config);
+  assert.deepEqual(desktopPowerConfig(merged), { keepAwake: false, preventAutoLock: false });
+  assert.equal(merged.remoteAccess.preventSleep, false);
 });

@@ -163,6 +163,7 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
             max_background_processes: None,
             max_background_processes_pinned: None,
             desktop_auto_install: None,
+            desktop_power: None,
         },
     );
     state.computer_order.push(id);
@@ -1833,6 +1834,8 @@ fn action(computer: Option<Id>, server: Option<Id>) -> neha_record::state::Actio
         omitted_bytes: 0,
         error: None,
         image: None,
+        refused_reason: None,
+        refused_computer: None,
     }
 }
 

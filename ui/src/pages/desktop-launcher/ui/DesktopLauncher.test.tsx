@@ -139,6 +139,53 @@ function remoteBridges(
   };
 }
 
+// A trusted page whose shell exposes the device-local power switches.
+function powerBridges() {
+  const shell = bridges([local]);
+  let state = {
+    keepAwake: true,
+    preventAutoLock: false,
+    onAc: true,
+    keepAwakeActive: false,
+    preventAutoLockActive: false,
+    batteryPaused: false,
+  };
+  const listeners = new Set<(next: typeof state) => void>();
+  const desktopPower = vi.fn(async () => state);
+  const setDesktopPower = vi.fn(async (patch: Partial<typeof state>) => {
+    state = {
+      ...state,
+      ...patch,
+      keepAwakeActive: patch.keepAwake ?? state.keepAwakeActive,
+      preventAutoLockActive: patch.preventAutoLock ?? state.preventAutoLockActive,
+    };
+    for (const listener of listeners) listener(state);
+    return { ok: true, view: state };
+  });
+  const onDesktopPowerChanged = vi.fn((callback: (next: typeof state) => void) => {
+    listeners.add(callback);
+    return vi.fn(() => {
+      listeners.delete(callback);
+    });
+  });
+  (window as Window).nehaDesktop = {
+    ...((window as Window).nehaDesktop ?? {}),
+    desktopPower,
+    setDesktopPower,
+    onDesktopPowerChanged,
+  } as LauncherBridge;
+  return {
+    ...shell,
+    desktopPower,
+    setDesktopPower,
+    onDesktopPowerChanged,
+    push(next: Partial<typeof state>) {
+      state = { ...state, ...next };
+      for (const listener of listeners) listener(state);
+    },
+  };
+}
+
 function field(view: ReturnType<typeof render>): HTMLInputElement {
   const found = view.container.querySelector<HTMLInputElement>('input[name="space_url"]');
   if (!found) throw new Error("no Space address field in the launcher");
@@ -601,14 +648,6 @@ describe("DesktopLauncher", () => {
     const token = remoteField(view, "remote_access_relay_token");
     expect(token.type).toBe("password");
     expect(token.value).toBe("");
-    expect(remoteField(view, "remote_access_prevent_sleep")).toBeTruthy();
-    expect(
-      (
-        view.getByRole("checkbox", {
-          name: "Keep this computer awake while Remote Access is on",
-        }) as HTMLInputElement
-      ).checked,
-    ).toBe(true);
     expect(button(view, "Save Remote Access")).toBeTruthy();
 
     // The explicit connection-method switch starts on the relay service, and
@@ -815,7 +854,6 @@ describe("DesktopLauncher", () => {
         relayUrl: "",
         externalOrigin: "",
         port: 7337,
-        preventSleep: true,
         trustedProxies: "127.0.0.1,::1",
       }),
     );
@@ -1345,7 +1383,6 @@ describe("DesktopLauncher", () => {
         relayUrl: "https://relay.example.com",
         externalOrigin: "https://proxy.example",
         port: 8123,
-        preventSleep: true,
         trustedProxies: "10.0.0.1",
         clearRelayToken: true,
       }),
@@ -1685,7 +1722,6 @@ describe("DesktopLauncher", () => {
         relayUrl: "https://relay.example.com",
         externalOrigin: "https://proxy.example",
         port: 8123,
-        preventSleep: true,
         trustedProxies: "10.0.0.1",
       }),
     );
@@ -1952,41 +1988,41 @@ describe("DesktopLauncher", () => {
     expect(view.queryByText(refusal)).toBeNull();
   });
 
-  it("saves the prevent-sleep choice and reports when the Local Space restarts", async () => {
-    const shell = remoteBridges({ running: true, enabled: false, mode: "proxy" });
-    shell.setRemoteAccess.mockImplementation(async (config: RemoteAccessConfig) => ({
-      ok: true,
-      view: { ...shell.current, ...config, running: false, localOrigin: null },
-    }));
+  it("saves the local power switches from the returning card", async () => {
+    const shell = powerBridges();
     const view = render(() => <DesktopLauncher />);
-    await openRemoteAccessView(view);
-
-    flush(() => fireEvent.click(view.getByRole("checkbox", { name: "Enable Remote Access" })));
-    flush(() =>
-      fireEvent.input(remoteField(view, "remote_access_origin"), {
-        target: { value: "https://pc.example" },
-      }),
-    );
-    const preventSleep = view.getByRole("checkbox", {
-      name: "Keep this computer awake while Remote Access is on",
-    }) as HTMLInputElement;
-    flush(() => fireEvent.click(preventSleep));
-    flush(() => fireEvent.click(button(view, "Save Remote Access")));
-
-    await waitFor(() => expect(view.getByText("Applied; the Local Space restarted.")).toBeTruthy());
-    expect(shell.setRemoteAccess).toHaveBeenCalledWith(
-      expect.objectContaining({
-        enabled: true,
-        externalOrigin: "https://pc.example",
-        preventSleep: false,
-      }),
-    );
-
-    // Returning to the Space list reflects the enabled host in the summary row.
-    flush(() => fireEvent.click(button(view, "Back")));
     await waitFor(() =>
-      expect(view.container.querySelector(".desktop__nav-status")?.textContent).toBe("pc.example"),
+      expect(view.getByRole("switch", { name: "Keep this computer awake" })).toBeTruthy(),
     );
+    const keepAwake = view.getByRole("switch", {
+      name: "Keep this computer awake",
+    }) as HTMLInputElement;
+    const preventAutoLock = view.getByRole("switch", {
+      name: "Keep desktop unlocked while plugged in",
+    }) as HTMLInputElement;
+    expect(keepAwake.checked).toBe(true);
+    expect(preventAutoLock.checked).toBe(false);
+
+    flush(() => fireEvent.click(preventAutoLock));
+    await waitFor(() =>
+      expect(shell.setDesktopPower).toHaveBeenCalledWith({ preventAutoLock: true }),
+    );
+    await waitFor(() => expect(preventAutoLock.checked).toBe(true));
+
+    // Battery pause is shown on the row while the owner's switch stays on.
+    flush(() =>
+      shell.push({
+        onAc: false,
+        preventAutoLockActive: false,
+        batteryPaused: true,
+      }),
+    );
+    await waitFor(() => expect(view.getByText("Paused on battery")).toBeTruthy());
+    expect(preventAutoLock.checked).toBe(true);
+
+    flush(() => fireEvent.click(keepAwake));
+    await waitFor(() => expect(shell.setDesktopPower).toHaveBeenCalledWith({ keepAwake: false }));
+    await waitFor(() => expect(keepAwake.checked).toBe(false));
   });
 
   it("keeps an explicitly empty trusted-proxy list after saving and reopening", async () => {
@@ -2022,17 +2058,10 @@ describe("DesktopLauncher", () => {
     const reopenedProxies = remoteField(reopened, "remote_access_proxies");
     expect(reopenedProxies.value).toBe("");
 
-    flush(() =>
-      fireEvent.click(
-        reopened.getByRole("checkbox", {
-          name: "Keep this computer awake while Remote Access is on",
-        }),
-      ),
-    );
     flush(() => fireEvent.click(button(reopened, "Save Remote Access")));
     await waitFor(() => expect(shell.setRemoteAccess).toHaveBeenCalledTimes(2));
     expect(shell.setRemoteAccess.mock.calls[1]?.[0]).toEqual(
-      expect.objectContaining({ preventSleep: false, trustedProxies: "" }),
+      expect.objectContaining({ trustedProxies: "" }),
     );
   });
 
@@ -2250,22 +2279,14 @@ describe("DesktopLauncher", () => {
     await waitFor(() => expect(view.getByText(warning)).toBeTruthy());
     expect(view.queryByText(rawWarning)).toBeNull();
     flush(() =>
-      fireEvent.click(
-        view.getByRole("checkbox", {
-          name: "Keep this computer awake while Remote Access is on",
-        }),
-      ),
+      fireEvent.input(remoteField(view, "remote_access_relay_url"), {
+        target: { value: "https://other.example.com" },
+      }),
     );
     flush(() => fireEvent.click(button(view, "Reset")));
     await waitFor(() => expect(view.queryByText(warning)).toBeNull());
     expect(view.queryByRole("button", { name: "Try again" })).toBeNull();
-    expect(
-      (
-        view.getByRole("checkbox", {
-          name: "Keep this computer awake while Remote Access is on",
-        }) as HTMLInputElement
-      ).checked,
-    ).toBe(true);
+    expect(remoteField(view, "remote_access_relay_url").value).toBe("https://relay.example.com");
   });
 
   it("opens the dedicated Remote Access view directly when launched with ?remote-access=1", async () => {
@@ -2624,11 +2645,12 @@ describe("DesktopLauncher", () => {
     await waitFor(() => expect(shell.remoteAccess).toHaveBeenCalledTimes(reads + 1));
   });
 
-  it("says Saved when only the sleep setting changes", async () => {
+  it("says Saved when nothing that restarts the Local Space changed", async () => {
     remoteBridges({
       enabled: true,
-      mode: "proxy",
-      externalOrigin: "https://pc.example",
+      mode: "relay",
+      relayUrl: "https://relay.example.com",
+      hasRelayToken: true,
       running: true,
     });
     const view = render(() => <DesktopLauncher />);
@@ -2639,13 +2661,6 @@ describe("DesktopLauncher", () => {
       ).toBe(true),
     );
 
-    flush(() =>
-      fireEvent.click(
-        view.getByRole("checkbox", {
-          name: "Keep this computer awake while Remote Access is on",
-        }),
-      ),
-    );
     flush(() => fireEvent.click(button(view, "Save Remote Access")));
 
     await waitFor(() => expect(view.getByText("Saved.")).toBeTruthy());

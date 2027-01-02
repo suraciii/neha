@@ -26,6 +26,7 @@ const SETTINGS_ICONS: Record<Extract<ActionTarget, { kind: "settings" }>["sectio
   account: "shield",
   general: "gear",
   members: "users",
+  labs: "sparkles",
 };
 
 function targetIcon(target: ActionTarget): IconName {

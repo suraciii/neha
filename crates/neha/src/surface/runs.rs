@@ -516,6 +516,15 @@ pub struct TraceAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub image: Option<String>,
+    /// Why the call was refused before it ran, when that refusal is a
+    /// structured fact a client may act on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub refused_reason: Option<crate::record::ActionRefusalReason>,
+    /// The Computer whose locked desktop caused the refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub refused_computer: Option<Id>,
 }
 
 /// One text field of a trace entry, inlined only when it fits the page.

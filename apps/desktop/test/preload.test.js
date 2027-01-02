@@ -51,16 +51,19 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "cancelRemoteLogin",
     "chooseLocal",
     "connectRemote",
+    "desktopPower",
     "errorOpenLauncher",
     "errorRetry",
     "getPreferences",
     "localRecoveryOpenLogs",
     "localRecoveryRestore",
     "localRecoveryState",
+    "onDesktopPowerChanged",
     "onPreferencesChanged",
     "onRemoteAccessChanged",
     "platform",
     "remoteAccess",
+    "setDesktopPower",
     "setLocale",
     "setRemoteAccess",
     "setTheme",
@@ -574,11 +577,15 @@ test("the trusted setRemoteAccess preload does not force an undefined proxy list
     enabled: true,
     externalOrigin: "https://my-pc.tailnet.ts.net",
     port: 7337,
-    preventSleep: true,
   });
   const implicit = page.calls.at(-1)[1];
   assert.equal(Object.hasOwn(implicit, "trustedProxies"), true);
   assert.equal(implicit.trustedProxies, undefined, "the saved list stays in place");
+  assert.equal(
+    Object.hasOwn(implicit, "preventSleep"),
+    false,
+    "an omitted sleep switch keeps the saved keep-awake tier",
+  );
 
   await page.exposed.nehaDesktop.setRemoteAccess({
     enabled: true,

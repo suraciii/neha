@@ -487,6 +487,7 @@ async fn a_locked_windows_desktop_refuses_without_a_permission_card() {
             kind: "accessibility".to_owned(),
             state: "granted".to_owned(),
         }],
+        None,
     );
     assert!(matches!(
         panel.plan("app_windows", json!({})).await,
