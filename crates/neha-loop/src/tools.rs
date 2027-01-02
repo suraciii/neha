@@ -727,7 +727,7 @@ pub(super) fn summary_schema() -> serde_json::Value {
         "type": "string",
         "minLength": 1,
         "maxLength": MAX_SUMMARY_CHARS,
-        "description": "Provide this first as a brief plain-language phrase in the user's current language describing why you are running this call (before command/actions/script). Shown live on the user's progress bar and approval cards; never include a raw command or secret."
+        "description": "Short intent phrase describing this call."
     })
 }
 
@@ -1242,9 +1242,9 @@ pub fn load_tools_spec() -> ToolSpec {
     ToolSpec {
         name: LOAD_TOOLS.to_owned(),
         description: "Load on-demand MCP and built-in (`neha`, `automation`, `document`, \
-                      `skill`, `template`) tool schemas before calling them. Pass exact names \
-                      in `tools`, a `group` to list one server/group, or `query` (with \
-                      optional `offset`) to search."
+                      `skill`, `template`, `containers`) tool schemas before calling them. \
+                      Pass exact names in `tools`, a `group` to list one server/group, or \
+                      `query` (with optional `offset`) to search."
             .to_owned(),
         parameters: json!({
             "type": "object",
@@ -1258,7 +1258,7 @@ pub fn load_tools_spec() -> ToolSpec {
                     },
                     "minItems": 1,
                     "maxItems": MAX_LOAD_TOOLS,
-                    "description": "Exact tool names from the catalog (e.g. 'linear/list_issues', a model-facing MCP name, or a tool in the `neha`/`automation`/`document`/`skill`/`template` groups) to add to your tool list. Batch all tools you expect to need in one call."
+                    "description": "Exact tool names from the catalog (e.g. 'linear/list_issues', a model-facing MCP name, or a tool in the `neha`/`automation`/`document`/`skill`/`template`/`containers` groups) to add to your tool list. Batch all tools you expect to need in one call."
                 },
                 "query": {
                     "type": "string",
