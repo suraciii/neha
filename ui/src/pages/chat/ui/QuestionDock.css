@@ -30,15 +30,17 @@
     justify-content: flex-start;
     width: 100%;
     min-height: var(--h-head-page);
-    padding: 10px 16px;
+    padding: var(--sp-3) var(--sp-4);
     border-radius: 0;
     color: var(--ink);
     text-align: start;
     white-space: normal;
   }
 
-  .question-dock__head:hover {
-    background: var(--ink-hover-soft);
+  @media (hover: hover) {
+    .question-dock__head:hover {
+      background: var(--ink-hover-soft);
+    }
   }
 
   .question-dock__heading {
@@ -69,7 +71,7 @@
   .question-dock__body {
     min-height: 0;
     overflow-y: auto;
-    padding: 0 16px 14px;
+    padding: 0 var(--sp-4) var(--sp-3);
     overscroll-behavior: contain;
   }
 
@@ -124,6 +126,12 @@
 
     .question-dock__heading {
       font-size: var(--text-md);
+    }
+  }
+
+  @media (max-width: 560px) {
+    .question-dock {
+      border-radius: var(--r-card-phone);
     }
   }
 

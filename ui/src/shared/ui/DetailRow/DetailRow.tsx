@@ -23,6 +23,8 @@ export default function DetailRow(props: {
 }) {
   const value = children(() => props.children);
   const hasValue = () => value.toArray().length > 0;
+  const note = children(() => props.note);
+  const hasNote = () => note.toArray().length > 0;
   const feedback = children(() => props.feedback);
   const hasFeedback = () => feedback.toArray().length > 0;
   const className = () =>
@@ -43,7 +45,9 @@ export default function DetailRow(props: {
         <span class="detail-row__label" id={props.labelId}>
           {props.label}
         </span>
-        {props.note ? <span class="detail-row__note">{props.note}</span> : null}
+        <Show when={hasNote()}>
+          <span class="detail-row__note">{note()}</span>
+        </Show>
       </div>
       <Show when={hasValue()}>
         <div class="detail-row__value">{value()}</div>

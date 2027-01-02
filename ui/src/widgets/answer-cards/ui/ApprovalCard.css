@@ -1021,7 +1021,7 @@
    the right. Clicking Open launches the focused secure form dialog. */
 
   .credential {
-    padding: 12px 14px;
+    padding: var(--sp-3);
   }
 
   .credential__row {
