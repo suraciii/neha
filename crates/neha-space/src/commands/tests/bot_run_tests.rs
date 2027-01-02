@@ -4326,6 +4326,7 @@ mod approval {
             },
         )
         .await;
+        // The edit carries an unmapped recipient that normalization clears.
         let outcome = crate::commands::approvals::approval_decide(
             &panel.space.context().approvals_env(),
             &owner,
@@ -4335,7 +4336,7 @@ mod approval {
             true,
             false,
             Some(neha::record::OutgoingDraftValues {
-                to: String::new(),
+                to: "ignored".to_owned(),
                 subject: None,
                 body: "Edited post".to_owned(),
             }),
@@ -4352,6 +4353,61 @@ mod approval {
             decision.data["outgoing_draft"]["body"],
             json!("Edited post")
         );
+
+        let mapped_panel = panel_with("local", false, None).await;
+        let mut mapped_owner = account(true);
+        mapped_owner.id = mapped_panel.acting;
+        let mapped_approval = Id::new();
+        record_outgoing_draft_card(
+            &mapped_panel,
+            mapped_approval,
+            "run_skill_script",
+            json!({
+                "skill": "x",
+                "script": "post.sh",
+                "arguments": ["--to", "general", "--text", "Original post"],
+            }),
+            neha::record::OutgoingDraft {
+                source: "x".to_owned(),
+                kind: neha::record::OutgoingDraftKind::Post,
+                values: neha::record::OutgoingDraftValues {
+                    to: "general".to_owned(),
+                    subject: None,
+                    body: "Original post".to_owned(),
+                },
+                binding: neha::record::OutgoingDraftBinding {
+                    flags: [
+                        ("to".to_owned(), "--to".to_owned()),
+                        ("body".to_owned(), "--text".to_owned()),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    keys: Default::default(),
+                },
+                reply_link: None,
+            },
+        )
+        .await;
+        let refused = match crate::commands::approvals::approval_decide(
+            &mapped_panel.space.context().approvals_env(),
+            &mapped_owner,
+            Id::new(),
+            "publish-mapped-post".into(),
+            mapped_approval,
+            true,
+            false,
+            Some(neha::record::OutgoingDraftValues {
+                to: String::new(),
+                subject: None,
+                body: "Edited post".to_owned(),
+            }),
+        )
+        .await
+        {
+            Ok(_) => panic!("a mapped post draft without a recipient is refused"),
+            Err(error) => error,
+        };
+        assert_eq!(refused.code(), neha::error::ErrorCode::InvalidArgument);
 
         let email_panel = panel_with("local", false, None).await;
         let mut email_owner = account(true);

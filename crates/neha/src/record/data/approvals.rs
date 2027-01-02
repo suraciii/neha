@@ -248,39 +248,15 @@ impl OutgoingDraftSpec {
         if let Some(link) = &self.reply_link {
             validate_draft_link(link)?;
         }
-        if !self.flags.is_empty() && !self.keys.is_empty() {
-            return Err("an outgoing draft binding uses flags or keys, not both".to_owned());
+        let binding = OutgoingDraftBinding {
+            flags: self.flags.clone(),
+            keys: self.keys.clone(),
+        };
+        if binding.flags.is_empty() && binding.keys.is_empty() {
+            return Err("an outgoing draft binding needs a flags or keys map".to_owned());
         }
-        if !self.flags.is_empty() {
-            validate_binding_map(&self.flags, true, self.kind != OutgoingDraftKind::Post)?;
-            let binding = OutgoingDraftBinding {
-                flags: self.flags.clone(),
-                keys: Default::default(),
-            };
-            self.check_binding_kind(&binding)?;
-            Ok(binding)
-        } else if !self.keys.is_empty() {
-            validate_binding_map(&self.keys, false, self.kind != OutgoingDraftKind::Post)?;
-            let binding = OutgoingDraftBinding {
-                flags: Default::default(),
-                keys: self.keys.clone(),
-            };
-            self.check_binding_kind(&binding)?;
-            Ok(binding)
-        } else {
-            Err("an outgoing draft binding needs a flags or keys map".to_owned())
-        }
-    }
-
-    /// Checks that a binding names the fields its kind must send.
-    fn check_binding_kind(&self, binding: &OutgoingDraftBinding) -> Result<(), String> {
-        if self.kind != OutgoingDraftKind::Email
-            && !binding.flags.contains_key("body")
-            && !binding.keys.contains_key("body")
-        {
-            return Err("a message or post outgoing draft maps the body field".to_owned());
-        }
-        Ok(())
+        binding.validate_for_kind(self.kind)?;
+        Ok(binding)
     }
 
     /// Validates a script's declaration: it maps canonical fields to flags.
@@ -567,19 +543,24 @@ impl OutgoingDraftBinding {
     /// one draft kind.
     ///
     /// A post draft may omit the recipient field; every other draft, and a
-    /// post that maps it, needs the recipient target.
+    /// post that maps `to`, needs the recipient target. A message or post
+    /// draft must map `body`.
     pub fn validate_for_kind(&self, kind: OutgoingDraftKind) -> Result<(), String> {
         let require_to = kind != OutgoingDraftKind::Post;
         if !self.flags.is_empty() && !self.keys.is_empty() {
             return Err("an outgoing draft binding uses flags or keys, not both".to_owned());
         }
         if !self.flags.is_empty() {
-            validate_binding_map(&self.flags, true, require_to)
+            validate_binding_map(&self.flags, true, require_to)?;
         } else if !self.keys.is_empty() {
-            validate_binding_map(&self.keys, false, require_to)
+            validate_binding_map(&self.keys, false, require_to)?;
         } else {
-            Err("an outgoing draft binding needs a flags or keys map".to_owned())
+            return Err("an outgoing draft binding needs a flags or keys map".to_owned());
         }
+        if kind != OutgoingDraftKind::Email && !self.maps("body") {
+            return Err("a message or post outgoing draft maps the body field".to_owned());
+        }
+        Ok(())
     }
 }
 
@@ -2441,6 +2422,18 @@ mod tests {
         };
         let effective = apply_outgoing_draft_override(&original, &draft, &with_to).unwrap();
         assert_eq!(effective, serde_json::json!({"text": "edited"}));
+        let illegal_to = OutgoingDraftValues {
+            to: "a\nb".to_owned(),
+            subject: None,
+            body: "edited".to_owned(),
+        };
+        let effective = apply_outgoing_draft_override(&original, &draft, &illegal_to).unwrap();
+        assert_eq!(effective, serde_json::json!({"text": "edited"}));
+        assert!(
+            mcp.draft_from_arguments(&serde_json::json!({"to": "general", "text": "hello"}))
+                .is_none(),
+            "an undeclared recipient falls back to an ordinary approval"
+        );
 
         let script = OutgoingDraftSpec {
             source: "x".to_owned(),
@@ -2463,6 +2456,14 @@ mod tests {
             effective["arguments"],
             serde_json::json!(["--text", "edited"])
         );
+        assert!(
+            script
+                .draft_from_arguments(&serde_json::json!({
+                    "arguments": ["--to", "general", "--text", "hello"],
+                }))
+                .is_none(),
+            "an undeclared recipient flag falls back to an ordinary approval"
+        );
 
         // The compact manifest shape also accepts a post without a recipient.
         let parsed = OutgoingDraftSpec::parse_manifest(
@@ -2471,6 +2472,25 @@ mod tests {
         )
         .expect("a compact post declaration parses");
         assert_eq!(parsed.binding().unwrap(), binding);
+
+        // A post may map its subject alongside the required body.
+        let with_subject = OutgoingDraftSpec {
+            keys: BTreeMap::from([
+                ("subject".to_owned(), "title".to_owned()),
+                ("body".to_owned(), "text".to_owned()),
+            ]),
+            ..mcp.clone()
+        };
+        assert!(with_subject.validate_mcp().is_ok());
+        let with_subject_binding = with_subject.binding().unwrap();
+        assert!(with_subject_binding.maps("subject"));
+        assert!(with_subject_binding.maps("body"));
+        assert!(!with_subject_binding.maps("to"));
+        assert!(
+            with_subject_binding
+                .validate_for_kind(OutgoingDraftKind::Post)
+                .is_ok()
+        );
 
         // A post that maps `to` still needs the recipient in the call and edit.
         let mapped = OutgoingDraftSpec {
@@ -2514,6 +2534,74 @@ mod tests {
             };
             assert!(spec.validate_mcp().is_err(), "{kind:?} needs a recipient");
         }
+    }
+
+    #[test]
+    fn message_and_post_bindings_must_map_the_body() {
+        use super::{
+            OutgoingDraft, OutgoingDraftBinding, OutgoingDraftKind, OutgoingDraftSpec,
+            OutgoingDraftValues,
+        };
+        use std::collections::BTreeMap;
+
+        let subject_only = OutgoingDraftBinding {
+            flags: BTreeMap::new(),
+            keys: BTreeMap::from([("subject".to_owned(), "title".to_owned())]),
+        };
+        let error = subject_only
+            .validate_for_kind(OutgoingDraftKind::Post)
+            .unwrap_err();
+        assert!(error.contains("maps the body field"), "{error}");
+        let no_body_message = OutgoingDraftBinding {
+            flags: BTreeMap::new(),
+            keys: BTreeMap::from([
+                ("to".to_owned(), "recipient".to_owned()),
+                ("subject".to_owned(), "title".to_owned()),
+            ]),
+        };
+        let error = no_body_message
+            .validate_for_kind(OutgoingDraftKind::Message)
+            .unwrap_err();
+        assert!(error.contains("maps the body field"), "{error}");
+
+        let post = OutgoingDraft {
+            source: "x".to_owned(),
+            kind: OutgoingDraftKind::Post,
+            values: OutgoingDraftValues {
+                to: String::new(),
+                subject: Some("T".to_owned()),
+                body: "Hello".to_owned(),
+            },
+            binding: subject_only.clone(),
+            reply_link: None,
+        };
+        assert!(post.validate().is_err());
+        let message = OutgoingDraft {
+            source: "chat".to_owned(),
+            kind: OutgoingDraftKind::Message,
+            values: OutgoingDraftValues {
+                to: "general".to_owned(),
+                subject: Some("T".to_owned()),
+                body: "Hello".to_owned(),
+            },
+            binding: no_body_message,
+            reply_link: None,
+        };
+        assert!(message.validate().is_err());
+
+        let subject_only_spec = OutgoingDraftSpec {
+            source: "x".to_owned(),
+            kind: OutgoingDraftKind::Post,
+            flags: BTreeMap::new(),
+            keys: BTreeMap::from([("subject".to_owned(), "title".to_owned())]),
+            reply_link: None,
+        };
+        assert!(subject_only_spec.validate_mcp().is_err());
+        let message_spec = OutgoingDraftSpec {
+            kind: OutgoingDraftKind::Message,
+            ..subject_only_spec
+        };
+        assert!(message_spec.validate_mcp().is_err());
     }
 
     #[test]
@@ -3170,6 +3258,29 @@ mod tests {
             requested.outgoing_draft.unwrap().kind,
             OutgoingDraftKind::Post
         );
+        // A message or post draft must map the body field at the wire seam.
+        value["outgoing_draft"] = serde_json::json!({
+            "source": "x",
+            "kind": "post",
+            "values": {"to": "", "subject": "T", "body": "Hello"},
+            "binding": {"keys": {"subject": "title"}},
+        });
+        assert!(EventKind::ApprovalRequested.decode(&value).is_err());
+        value["outgoing_draft"] = serde_json::json!({
+            "source": "chat",
+            "kind": "message",
+            "values": {"to": "general", "body": "Hello"},
+            "binding": {"flags": {"to": "--to", "subject": "--subject"}},
+        });
+        assert!(EventKind::ApprovalRequested.decode(&value).is_err());
+        // A post that maps `to` still needs a non-empty recipient.
+        value["outgoing_draft"] = serde_json::json!({
+            "source": "x",
+            "kind": "post",
+            "values": {"to": "", "body": "Hello"},
+            "binding": {"keys": {"to": "channel", "body": "text"}},
+        });
+        assert!(EventKind::ApprovalRequested.decode(&value).is_err());
 
         let decided = serde_json::json!({
             "approval": ids[0],

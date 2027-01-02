@@ -457,9 +457,9 @@ object whose fields are optional:
   User edits those fields before choosing **Send**; a script with
   `outgoingDraft` always asks. `kind` is `email`, `message`, or `post`. A
   `post` draft may omit the `to` mapping: its card then hides the recipient
-  field, edits the body, and offers **Publish**, and the call carries no
-  recipient. An `email` or `message` draft, and a `post` draft that maps `to`,
-  still requires a non-empty recipient.
+  field, edits the body and a mapped `subject`, and offers **Publish** without
+  a recipient. A `message` or `post` draft must map and fill a non-empty `body`;
+  an `email` or `message` draft, and a mapped-`to` `post`, still needs a recipient.
 - A declaration that is malformed, names an unknown field, or carries an
   unparseable `outgoingDraft` is reported in the install's skipped list and
   forces an ordinary Approval card instead of silently allowing the script. A

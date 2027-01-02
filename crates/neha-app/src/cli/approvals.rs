@@ -313,6 +313,17 @@ pub(super) fn decision_line(allow: bool, approval: Id, run: Option<&str>) -> Str
     }
 }
 
+/// Refuses a recipient override when the draft binding maps no recipient.
+pub(super) fn check_outgoing_draft_to_override(
+    draft: &neha::record::OutgoingDraft,
+    to: Option<&str>,
+) -> Result<()> {
+    if to.is_some() && !draft.binding.maps("to") {
+        bail!("this outgoing draft has no recipient field; omit --to");
+    }
+    Ok(())
+}
+
 /// Lists the approvals waiting for the caller.
 pub(super) async fn approval(command: ApprovalCommand) -> Result<()> {
     if let ApprovalCommand::Rule { command } = command {
@@ -371,6 +382,7 @@ pub(super) async fn approval(command: ApprovalCommand) -> Result<()> {
                     let (draft, decided) = pending_draft.with_context(|| {
                         format!("approval {approval} does not carry an editable outgoing draft")
                     })?;
+                    check_outgoing_draft_to_override(draft, to.as_deref())?;
                     let mut values = decided.unwrap_or(&draft.values).clone();
                     if let Some(to) = to {
                         values.to = to;

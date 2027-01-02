@@ -117,8 +117,8 @@ export function validateOutgoingDraft(
 
   const requireTo = options.requireTo ?? true;
   const toOptional = kind === "post" && !requireTo;
-  if (values.to.trim() === "") {
-    if (!toOptional) to = "to_required";
+  if (!toOptional && values.to.trim() === "") {
+    to = "to_required";
   } else if (utf8ByteLength(values.to) > OUTGOING_DRAFT_TO_BYTES) {
     to = "to_too_long";
   } else if (hasControlOrLineBreak(values.to)) {

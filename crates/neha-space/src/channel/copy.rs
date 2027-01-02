@@ -1313,6 +1313,33 @@ mod tests {
             outgoing_draft_text(ChannelLocale::En, &draft),
             "Outgoing draft (x)\nBody: 正文"
         );
+        let mapped = OutgoingDraft {
+            source: "community".to_owned(),
+            kind: neha::record::OutgoingDraftKind::Post,
+            values: neha::record::OutgoingDraftValues {
+                to: "general".to_owned(),
+                subject: None,
+                body: "正文".to_owned(),
+            },
+            binding: neha::record::OutgoingDraftBinding {
+                flags: Default::default(),
+                keys: [
+                    ("to".to_owned(), "channel".to_owned()),
+                    ("body".to_owned(), "text".to_owned()),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            reply_link: None,
+        };
+        assert_eq!(
+            outgoing_draft_text(ChannelLocale::Zh, &mapped),
+            "外发草稿（community）\n收件人：general\n正文：正文"
+        );
+        assert_eq!(
+            outgoing_draft_text(ChannelLocale::En, &mapped),
+            "Outgoing draft (community)\nTo: general\nBody: 正文"
+        );
     }
 
     #[test]
@@ -1784,7 +1811,11 @@ mod tests {
                 subject: Some("主题".to_owned()),
                 body: "正文".to_owned(),
             },
-            ..OutgoingDraft::default()
+            binding: neha::record::OutgoingDraftBinding {
+                flags: [("to".to_owned(), "--to".to_owned())].into_iter().collect(),
+                keys: Default::default(),
+            },
+            reply_link: None,
         };
         outputs.push(outgoing_draft_text(ChannelLocale::Zh, &draft));
         for output in &outputs {
