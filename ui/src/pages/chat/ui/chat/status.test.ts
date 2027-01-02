@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Account, Approval, Bot, Chat, QuestionView } from "@/shared/api";
+import type { Account, Approval, Bot, Chat, Group, QuestionView } from "@/shared/api";
 import { createChatIdentity } from "./identity";
 import { createChatStatus } from "./status";
 
@@ -23,6 +23,8 @@ function statusOf(
     questions?: Record<string, QuestionView>;
     runOriginOf?: (run: string) => string | undefined;
     isSubagentRun?: (run: string) => boolean;
+    group?: Group | null;
+    threaded?: boolean;
   } = {},
 ) {
   const props = {
@@ -31,7 +33,8 @@ function statusOf(
     bots: [bot],
     bot,
     chat,
-    group: null,
+    group: overrides.group ?? null,
+    threaded: overrides.threaded,
     groupApprovals: undefined,
     approvals,
     credentials: [],
@@ -122,5 +125,51 @@ describe("chat status direct Question answers", () => {
       }).myQuestionWaiting(),
     ).toBe(false);
     expect(statusOf([], { questions }).myQuestionWaiting()).toBe(false);
+  });
+
+  it("lets a BoardTask Question answer directly only inside a threaded container", () => {
+    const questions = { q1: question };
+    const group = { id: "g1", name: "Team" } as unknown as Group;
+    expect(
+      statusOf([], {
+        questions,
+        group,
+        threaded: true,
+        runOriginOf: () => "board_task",
+      }).myQuestionWaiting(),
+    ).toBe(true);
+    expect(
+      statusOf([], {
+        questions,
+        group,
+        threaded: true,
+        runOriginOf: () => "user",
+      }).myQuestionWaiting(),
+    ).toBe(true);
+    expect(
+      statusOf([], {
+        questions,
+        group,
+        threaded: true,
+        runOriginOf: () => "board_task",
+        isSubagentRun: () => true,
+      }).myQuestionWaiting(),
+    ).toBe(false);
+    // A Group main stream has no Thread to answer in; the Space only accepts
+    // a direct typed answer from a 1:1 Chat or a Thread.
+    expect(
+      statusOf([], {
+        questions,
+        group,
+        runOriginOf: () => "user",
+      }).myQuestionWaiting(),
+    ).toBe(false);
+    expect(
+      statusOf([], {
+        questions,
+        group,
+        runOriginOf: () => "board_task",
+      }).myQuestionWaiting(),
+    ).toBe(false);
   });
 });

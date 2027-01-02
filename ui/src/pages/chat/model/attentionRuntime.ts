@@ -15,6 +15,7 @@ import type {
 import { normalizeOutgoingDraftValues } from "@/shared/lib/chat";
 import { isOlderSeq } from "@/shared/lib/primitives";
 import { applyQuestionEvent, mergeQuestions, type QuestionEvent } from "./questions";
+import type { RunRegistry } from "./runRegistry";
 import type { RuntimeEpochs } from "./runtimeEpochs";
 import type { ChatState } from "./store";
 import { answerApproval, forgetAttention } from "./store";
@@ -37,6 +38,9 @@ export interface AttentionDeps {
   ): void;
   isFollowing(run: string): boolean;
   resumeRun(run: string): void;
+  // The page's Run identity table: a pending Question read from the record
+  // can name a Run whose origin no live event named.
+  runRegistry?: Pick<RunRegistry, "originOf" | "noteRunContext" | "markSubagent">;
 }
 
 export interface AttentionRuntime {
@@ -87,6 +91,7 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
       outgoingDraft?: OutgoingDraftValues;
     }
   >();
+  const pendingOriginReads = new Set<string>();
 
   function readQuestions(conversation: string): Promise<QuestionView[] | null> {
     return deps.commands.command("question_list", { conversation }).catch(() => null);
@@ -146,6 +151,34 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
       draft.questions = mergeQuestions(questions, draft.questions);
       for (const [id, event] of questionEvents) applyQuestionEvent(draft.questions, id, event);
     });
+    hydrateQuestionOrigins(questions);
+  }
+
+  // A pending Question read from the record can name a Run whose origin this
+  // page never heard in a live event (for example a reload with an older
+  // background wait and a newer foreground Question). Read each unknown Run
+  // once so the Chat knows whether an ordinary Message would answer it.
+  function hydrateQuestionOrigins(questions: QuestionView[]): void {
+    const registry = deps.runRegistry;
+    if (!registry) return;
+    for (const question of questions) {
+      if (question.decision || question.expired || question.closed) continue;
+      if (registry.originOf?.(question.run) !== undefined) continue;
+      if (pendingOriginReads.has(question.run)) continue;
+      pendingOriginReads.add(question.run);
+      const generation = deps.epochs.run();
+      void deps.commands
+        .command("run_show", { run: question.run }, 10_000)
+        .then((view) => {
+          if (generation !== deps.epochs.run()) return;
+          if (view.subagent) registry.markSubagent?.(question.run);
+          registry.noteRunContext?.(view.id, view.origin);
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          pendingOriginReads.delete(question.run);
+        });
+    }
   }
 
   function applyApprovalEvents(): void {

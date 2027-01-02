@@ -1025,6 +1025,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     answerGroupApproval: (approval, allowed) => answerGroupApproval(approval, allowed),
     isFollowing: (run) => isFollowing(run),
     resumeRun: (run) => resumeRun(run),
+    runRegistry: registry,
   });
   const {
     readQuestions,

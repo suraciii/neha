@@ -1165,8 +1165,8 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   }
   if (event.kind === "neha.run.queued") {
     if (run) {
-      // Older and ordinary User sends omit `origin`; the record's default is
-      // a User Run.
+      // Historical records and test fixtures may omit `origin`; the record's
+      // default is a User Run. A `subagent` without an origin names a Subagent.
       const origin =
         typeof event.data.origin === "string"
           ? event.data.origin

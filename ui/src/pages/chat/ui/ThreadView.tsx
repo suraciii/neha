@@ -1210,7 +1210,19 @@ export default function ThreadView(props: ThreadViewProps) {
     }
   };
   const groupPhone = createMediaQuery("(max-width: 900px)");
-  const questionWait = () => waitingQuestion() !== null || unknownQuestion();
+  // A foreground Question is one the Space would record as the answer to the
+  // next ordinary Message: a User Run, or a BoardTask Run in this threaded
+  // container, never a Subagent. A background Run's Question keeps its dock
+  // without locking the ordinary Thread reply.
+  const foregroundQuestion = (question: QuestionView) => {
+    if (view.session.isSubagentRun?.(question.run) === true) return false;
+    const origin = view.session.runOriginOf?.(question.run);
+    return origin === "user" || origin === "board_task";
+  };
+  // An unknown Question Card has no authoritative origin yet; keep ordinary
+  // replies blocked until the Space answers or the reader retries.
+  const foregroundQuestionWait = () =>
+    pendingQuestionList().some(foregroundQuestion) || unknownQuestion();
   const threadReady = () => loaded() && error() === null;
   const threadRootMessage = createMemo(
     () =>
@@ -1406,6 +1418,7 @@ export default function ThreadView(props: ThreadViewProps) {
       get group() {
         return props.group;
       },
+      threaded: true,
       get bot() {
         return null;
       },
@@ -1703,10 +1716,10 @@ export default function ThreadView(props: ThreadViewProps) {
     onSent?: (message: string) => void,
     options?: SendOptions,
   ) {
-    // The dock owns the answer while a Question waits, and a Thread whose body
-    // has never been read cannot promise that no Question is waiting. An App
-    // Card must not post an ordinary reply the Space would record as an answer.
-    if (busySubmitting() || !threadReady() || questionWait()) return "failed";
+    // A foreground Question owns the answer, and a Thread whose body has never
+    // been read cannot promise that no Question is waiting. An App Card must
+    // not post an ordinary reply the Space would record as an answer.
+    if (busySubmitting() || !threadReady() || foregroundQuestionWait()) return "failed";
     const thread = props.thread;
     const wasArchived = isArchived();
     setSending(true);
@@ -1784,13 +1797,15 @@ export default function ThreadView(props: ThreadViewProps) {
     identity,
     () => undefined,
     send,
-    () => !threadReady(),
+    () => !threadReady() || foregroundQuestionWait(),
     {
       current: props.threadComposerState,
       publish: props.onThreadComposerPublish,
       release: props.onThreadComposerRelease,
       signal: props.threadUploadSignal,
     },
+    undefined,
+    () => threadReady(),
   );
 
   const nextPrompt = createNextPromptController({
@@ -2117,7 +2132,7 @@ export default function ThreadView(props: ThreadViewProps) {
         labelKey: "chat.activity.continue" as const,
         tone: presentation.actionTone ?? "quiet",
         onClick: () => continueBoundTask(),
-        disabled: taskBusy() || busySubmitting() || !threadReady() || questionWait(),
+        disabled: taskBusy() || busySubmitting() || !threadReady() || foregroundQuestionWait(),
       };
     }
     if (presentation.shortcut === "retry") {
@@ -2276,7 +2291,7 @@ export default function ThreadView(props: ThreadViewProps) {
       queue: () => threadQueue(),
       queueBot: () => queueBot(),
       activeWork: () => queueActiveWork.data(),
-      submitting: () => busySubmitting() || !threadReady() || questionWait(),
+      submitting: () => busySubmitting() || !threadReady() || foregroundQuestionWait(),
       busy: () =>
         threadStatus() === "working" || threadStatus() === "waiting" || threadQueue() !== null,
       canStop: () => !connectionUncertain() && threadActiveMainRuns().length > 0,
@@ -2336,7 +2351,7 @@ export default function ThreadView(props: ThreadViewProps) {
     },
     get hideReply() {
       return (
-        questionWait() ||
+        foregroundQuestionWait() ||
         props.group.archived === true ||
         !canPostGroup(props.group, view.workspace.account())
       );
@@ -2353,7 +2368,6 @@ export default function ThreadView(props: ThreadViewProps) {
     get composerStop() {
       return (
         composerStop() &&
-        !questionWait() &&
         props.group.archived !== true &&
         canPostGroup(props.group, view.workspace.account())
       );
@@ -2375,7 +2389,9 @@ export default function ThreadView(props: ThreadViewProps) {
       return props.onOpenPage;
     },
     get onSuggest() {
-      return threadReady() && !questionWait() && canPostGroup(props.group, view.workspace.account())
+      return threadReady() &&
+        !foregroundQuestionWait() &&
+        canPostGroup(props.group, view.workspace.account())
         ? (text: string) => {
             composer.edit(text);
             composer.focus();
@@ -2383,7 +2399,9 @@ export default function ThreadView(props: ThreadViewProps) {
         : undefined;
     },
     get onPrompt() {
-      return threadReady() && !questionWait() && canPostGroup(props.group, view.workspace.account())
+      return threadReady() &&
+        !foregroundQuestionWait() &&
+        canPostGroup(props.group, view.workspace.account())
         ? composer.appendPrompt
         : undefined;
     },
@@ -3072,7 +3090,7 @@ export default function ThreadView(props: ThreadViewProps) {
                 identity={identity}
                 status={status}
                 composer={composer}
-                submitting={busySubmitting() || questionWait()}
+                submitting={busySubmitting()}
                 placeholder={t(
                   view.chrome.mobile() ? "group.threads.replyPlaceholder" : "group.threads.reply",
                 )}

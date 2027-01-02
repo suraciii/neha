@@ -101,7 +101,14 @@ export interface RunDeps {
   accountId(): string | null;
   registry: Pick<
     RunRegistry,
-    "chatOf" | "botOf" | "threadOf" | "isSeeded" | "unseed" | "isRootRun" | "noteRunContext"
+    | "chatOf"
+    | "botOf"
+    | "threadOf"
+    | "isSeeded"
+    | "unseed"
+    | "isRootRun"
+    | "noteRunContext"
+    | "markSubagent"
   >;
   isSubagentRun(run: string | null | undefined): boolean;
   forgetSubagentRun(run: string): void;
@@ -618,6 +625,7 @@ export function createRunRuntime(deps: RunDeps) {
   }
 
   function applyRunView(view: RunView, sent?: PlanRead, previewRevisionAtRequest?: number) {
+    if (view.subagent) deps.registry.markSubagent?.(view.id);
     deps.registry.noteRunContext?.(view.id, view.origin);
     if (deps.isBackgroundRun(view.id) || view.subagent) {
       if (expectedRun === view.id) expectRun(null);

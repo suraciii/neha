@@ -951,6 +951,214 @@ describe("the runtime's run_show restore", () => {
     expect(value.shownActivity()?.subagents?.[0]?.status).toBe("stopped");
   });
 
+  it("marks a restored Subagent Run even when the view's origin says user", async () => {
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "waiting",
+      active_run: "r1",
+      plan: null,
+    } as unknown as Chat;
+    const runShow = {
+      id: "r1",
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      command: "c1",
+      origin: "user",
+      subagent: "s1",
+      quiet: false,
+      message: "m1",
+      delivered: false,
+      seq: "1",
+      status: "waiting",
+      reply: null,
+      usage: null,
+      usage_seq: "0",
+      error: null,
+      approval: null,
+      vault_request: null,
+      question: null,
+      cwd: null,
+      once_grant: null,
+      steps: [],
+      actions: [],
+      plan: [],
+      waiting: null,
+    } as unknown as RunView;
+    const { value } = runtime({ state: { chats: [chat] }, runShow });
+    await value.selectChat(chat);
+    await vi.waitFor(() => expect(value.isSubagentRun("r1")).toBe(true));
+    expect(value.runOriginOf?.("r1")).toBe("user");
+  });
+
+  it("preserves an external-tainted approval context when run_show restores the origin", async () => {
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "waiting",
+      active_run: "r1",
+      plan: null,
+    } as unknown as Chat;
+    const runShow = {
+      id: "r1",
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      command: "c1",
+      origin: "automation",
+      quiet: false,
+      message: "m1",
+      delivered: false,
+      seq: "1",
+      status: "waiting",
+      reply: null,
+      usage: null,
+      usage_seq: "0",
+      error: null,
+      approval: "a1",
+      vault_request: null,
+      question: null,
+      cwd: null,
+      once_grant: null,
+      steps: [],
+      actions: [],
+      plan: [],
+      waiting: null,
+    } as unknown as RunView;
+    const { value, record, chatState } = runtime({ state: { chats: [chat] }, runShow });
+    record().handleRecordEvent(
+      event(
+        "neha.run.queued",
+        {
+          chat: "h1",
+          run: "r1",
+          bot: "b1",
+          message: "m1",
+          origin: "automation",
+          external_taint: true,
+        },
+        "1",
+      ),
+    );
+    await value.selectChat(chat);
+    await vi.waitFor(() => expect(value.runOriginOf?.("r1")).toBe("automation"));
+    record().handleRecordEvent(
+      event(
+        "neha.approval.requested",
+        {
+          approval: "a1",
+          run: "r1",
+          bot: "b1",
+          computer: "c1",
+          chat: "h1",
+          acting: "u1",
+          action: "act1",
+          index: 0,
+          step: 1,
+          call: "call1",
+          tool: "shell",
+          arguments: { command: "ls" },
+          summary: "ls",
+          reason: "review",
+          ambiguous: false,
+          rule: null,
+          lasting_scope: null,
+          lasting_scope_display: null,
+          cwd: null,
+          path_style: "posix",
+          cautions: [],
+          handoff: false,
+          expires_at: null,
+        },
+        "2",
+      ),
+    );
+    flush();
+    expect(chatState.approvals.find((approval) => approval.approval === "a1")?.review_context).toBe(
+      "automation_external",
+    );
+  });
+
+  it("reads the origin of a restored foreground Question beside an older background wait", async () => {
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "waiting",
+      active_run: "r-old",
+      plan: null,
+    } as unknown as Chat;
+    const question = (id: string, run: string, seq: string) => ({
+      question: id,
+      answer: null,
+      message: `m-${id}`,
+      run,
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      step: 1,
+      index: 0,
+      call: "ask",
+      input: { text: `Pick ${id}` },
+      decision: null,
+      expired: false,
+      expires_at: null,
+      closed: false,
+      seq,
+    });
+    const runView = (id: string, origin: string) =>
+      ({
+        id,
+        chat: "h1",
+        bot: "b1",
+        acting: "u1",
+        command: `c-${id}`,
+        origin,
+        quiet: false,
+        message: `m-${id}`,
+        delivered: false,
+        seq: "1",
+        status: "waiting",
+        reply: null,
+        usage: null,
+        usage_seq: "0",
+        error: null,
+        approval: null,
+        vault_request: null,
+        question: `q-${id}`,
+        cwd: null,
+        once_grant: null,
+        steps: [],
+        actions: [],
+        plan: [],
+        waiting: null,
+      }) as unknown as RunView;
+    const fixture = runtime({ state: { chats: [chat] } });
+    const fallback = fixture.command.getMockImplementation();
+    const shownRuns: string[] = [];
+    fixture.command.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === "question_list") {
+        return [question("q-old", "r-old", "1"), question("q-new", "r-new", "2")] as never;
+      }
+      if (name === "run_show") {
+        const run = String((args as { run?: string } | undefined)?.run ?? "");
+        shownRuns.push(run);
+        if (run === "r-old") return runView("r-old", "automation");
+        if (run === "r-new") return runView("r-new", "user");
+        throw new Error(`unexpected run ${run}`);
+      }
+      if (fallback) return fallback(name);
+      throw new Error(`unexpected command ${name}`);
+    });
+    await fixture.value.selectChat(chat);
+    await vi.waitFor(() => expect(fixture.value.runOriginOf?.("r-new")).toBe("user"));
+    expect(fixture.value.runOriginOf?.("r-old")).toBe("automation");
+    expect(shownRuns).toContain("r-new");
+  });
+
   it("a run_show snapshot requested after the live frame replaces previews", async () => {
     const chat = {
       id: "h1",

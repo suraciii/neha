@@ -224,6 +224,10 @@ function threadView(
     retireThreadStoppedForBot?: ChatFlatProps["retireThreadStoppedForBot"];
   } = {},
 ) {
+  let readMessages: Message[] = options.messages ?? [root];
+  const setMessages = (next: Message[]) => {
+    readMessages = next;
+  };
   const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
     // A list answer is a fresh wire object every time, never the fixture the
     // previous answer handed back.
@@ -233,7 +237,7 @@ function threadView(
     if (name === "conversation_read") {
       if (options.onRead) return await options.onRead(args);
       if (options.holdRead) await options.holdRead;
-      return { messages: options.messages ?? [root], has_more: false };
+      return { messages: readMessages, has_more: false };
     }
     if (name === "subagent_stop") {
       return { subagent: args?.subagent, status: "cancelled", runs: ["sub1"] };
@@ -450,6 +454,7 @@ function threadView(
     setGroup: setLiveGroup,
     setThreadBackground,
     setQuestions,
+    setMessages,
     setGroupMessageVersion,
     setTaskEvents,
     decideQuestion,
@@ -890,18 +895,33 @@ describe("ThreadView question dock and editor", () => {
   });
 
   it("keeps the draft and the editable composer when a Question appears mid-typing", async () => {
+    const onSend = vi.fn(async () => "sent" as const);
     const view = threadView({
-      messages: [root, questionMessage],
+      messages: [root],
       questions: {},
+      runOriginOf: (run) => (run === "r1" ? "user" : undefined),
+      onSend,
     });
     const input = await waitFor(() =>
       view.getByRole<HTMLTextAreaElement>("combobox", { name: t("group.threads.reply") }),
     );
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
     input.focus();
     flush(() => fireEvent.input(input, { target: { value: "half-written reply" } }));
     expect(input.value).toBe("half-written reply");
+    const initialForm = input.closest("form");
+    if (!initialForm) throw new Error("composer input is not inside a form");
+    expect(
+      within(initialForm).getByRole<HTMLButtonElement>("button", { name: t("chat.send") }).disabled,
+    ).toBe(false);
 
-    flush(() => view.setQuestions({ q1: question }));
+    flush(() => {
+      view.setMessages([root, questionMessage]);
+      view.setQuestions({ q1: question });
+      view.setGroupMessageVersion((version) => version + 1);
+    });
     await waitFor(() => expect(view.getByRole("region", { name: "Pick a time" })).toBeTruthy());
     const stillThere = view.getByRole<HTMLTextAreaElement>("combobox", {
       name: t("group.threads.reply"),
@@ -912,10 +932,46 @@ describe("ThreadView question dock and editor", () => {
     expect(stillThere.closest("[inert]")).toBeNull();
     expect(document.activeElement).toBe(stillThere);
 
+    const form = stillThere.closest("form");
+    if (!form) throw new Error("composer input is not inside a form");
+    const send = within(form).getByRole<HTMLButtonElement>("button", { name: t("chat.send") });
+    expect(send.disabled).toBe(true);
+    flush(() => fireEvent.submit(form));
+    flush(() => fireEvent.keyDown(stillThere, { key: "Enter" }));
+    await Promise.resolve();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(view.command).not.toHaveBeenCalledWith("message_send", expect.anything());
+
     flush(() =>
       fireEvent.input(stillThere, { target: { value: "half-written reply, continued" } }),
     );
     expect(stillThere.value).toBe("half-written reply, continued");
+  });
+
+  it("keeps the ordinary Thread composer enabled for a background Run's Question", async () => {
+    const onSend = vi.fn(async () => "sent" as const);
+    const view = threadView({
+      messages: [root, questionMessage],
+      questions: { q1: question },
+      runOriginOf: (run) => (run === "r1" ? "automation" : undefined),
+      onSend,
+    });
+    await waitFor(() => expect(view.getByRole("region", { name: "Pick a time" })).toBeTruthy());
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+    const input = view.getByRole<HTMLTextAreaElement>("combobox", {
+      name: t("group.threads.reply"),
+    });
+    flush(() => fireEvent.input(input, { target: { value: "a new instruction" } }));
+    const form = input.closest("form");
+    if (!form) throw new Error("composer input is not inside a form");
+    const send = within(form).getByRole<HTMLButtonElement>("button", { name: t("chat.send") });
+    expect(send.disabled).toBe(false);
+    flush(() => fireEvent.submit(form));
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+    const call = onSend.mock.calls[0] as unknown[] | undefined;
+    expect(call?.[0]).toBe("a new instruction");
   });
 
   it("keeps the dock draft when folded and requires confirmation before skipping", async () => {
@@ -1377,6 +1433,27 @@ it("keeps Stop for the reader's own running main Run on a phone Thread", async (
   );
   expect(stop.closest('[data-jobline="work"]')).toBeTruthy();
   expect(view.container.querySelectorAll('[data-jobline="work"]')).toHaveLength(1);
+});
+
+it("keeps one Stop control on a phone Thread while a Question waits", async () => {
+  const active = {
+    ...group,
+    active_runs: [{ run: "main-1", bot: "b1", thread_id: "t1", status: "waiting" as const }],
+  };
+  const view = threadView({
+    mobile: true,
+    group: active,
+    messages: [{ ...root, run: "main-1", runs: ["main-1"] }, questionMessage],
+    questions: { q1: question },
+    runOriginOf: (run) => (run === "r1" ? "user" : undefined),
+    background: [],
+    summaries: [{ ...summary("t1", []), status: "waiting" }, summary("t2", [])],
+  });
+  await waitFor(() => expect(view.getByRole("region", { name: "Pick a time" })).toBeTruthy());
+  const stops = within(view.container).getAllByRole<HTMLButtonElement>("button", {
+    name: "Stop your work in this thread",
+  });
+  expect(stops).toHaveLength(1);
 });
 
 it("keeps a stop retryable when the Thread background refresh cannot confirm", async () => {
@@ -3282,9 +3359,13 @@ describe("ThreadView phone layout", () => {
     });
     await waitFor(() => expect(view.getByRole("region", { name: "Pick a time" })).toBeTruthy());
     expect(view.queryByText(/This is the start of Team/)).toBeNull();
-    const form = element<HTMLFormElement>(view.container, "form");
-    expect(form.closest("[inert]")).toBeNull();
-    expect(view.getByRole("combobox", { name: t("group.threads.replyPlaceholder") })).toBeTruthy();
+    const input = view.getByRole<HTMLTextAreaElement>("combobox", {
+      name: t("group.threads.replyPlaceholder"),
+    });
+    const form = input.closest("form");
+    expect(form).not.toBeNull();
+    expect(form?.closest("[inert]")).toBeNull();
+    expect(input.closest("[inert]")).toBeNull();
   });
 
   it("opens the bubble action sheet on a light tap and keeps the native long press", async () => {

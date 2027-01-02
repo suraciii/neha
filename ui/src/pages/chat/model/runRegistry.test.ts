@@ -1,3 +1,4 @@
+import { createMemo, createRoot, flush } from "solid-js";
 import { describe, expect, it } from "vitest";
 
 import { createRunRegistry, MAX_THREAD_CACHE } from "./runRegistry";
@@ -114,5 +115,62 @@ describe("RunRegistry thread tracking and bounds", () => {
     registry.noteRun("r2", "c1", "b1");
     registry.forgetConversation("c1");
     expect(registry.actingOf("r2")).toBeUndefined();
+  });
+
+  it("never downgrades an external taint when a later context update omits it", () => {
+    const registry = createRunRegistry();
+    registry.noteRunContext?.("r-auto", "automation", true);
+    expect(registry.reviewContextOf?.("r-auto")).toBe("automation_external");
+    // applyRunView and other refreshes write the origin without repeating the
+    // taint; the approval context must keep the external warning.
+    registry.noteRunContext?.("r-auto", "automation");
+    expect(registry.reviewContextOf?.("r-auto")).toBe("automation_external");
+    registry.noteRunContext?.("r-auto", "automation", false);
+    expect(registry.reviewContextOf?.("r-auto")).toBe("automation_external");
+
+    registry.noteRunContext?.("r-wake", "process_event", true);
+    registry.noteRunContext?.("r-wake", "process_event");
+    expect(registry.reviewContextOf?.("r-wake")).toBe("process_wake_external");
+
+    registry.noteRunContext?.("r-user", "user", true);
+    registry.noteRunContext?.("r-user", "user");
+    expect(registry.reviewContextOf?.("r-user")).toBe("external_content");
+  });
+
+  it("makes subagent and origin lookups reactive and bumps on conversation clear", () => {
+    const registry = createRunRegistry();
+    registry.noteRun("r1", "c1", "b1");
+    registry.noteRunContext?.("r1", "user", false);
+    let subagent!: () => boolean;
+    let origin!: () => string | undefined;
+    const dispose = createRoot((end) => {
+      subagent = createMemo(() => registry.isSubagent("r1"));
+      origin = createMemo(() => registry.originOf?.("r1"));
+      return end;
+    });
+    expect(subagent()).toBe(false);
+    expect(origin()).toBe("user");
+    registry.markSubagent("r1");
+    flush();
+    expect(subagent()).toBe(true);
+    registry.forgetConversation("c1");
+    flush();
+    expect(origin()).toBeUndefined();
+    expect(subagent()).toBe(false);
+    dispose();
+
+    let secondOrigin!: () => string | undefined;
+    const disposeSecond = createRoot((end) => {
+      secondOrigin = createMemo(() => registry.originOf?.("r2"));
+      return end;
+    });
+    registry.noteRun("r2", "c2", "b1");
+    registry.noteRunContext?.("r2", "automation", false);
+    flush();
+    expect(secondOrigin()).toBe("automation");
+    registry.clear();
+    flush();
+    expect(secondOrigin()).toBeUndefined();
+    disposeSecond();
   });
 });

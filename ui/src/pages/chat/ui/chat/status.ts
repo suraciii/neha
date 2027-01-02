@@ -29,9 +29,12 @@ export interface ChatStatusProps {
   credentials: VaultRequest[];
   questions: Record<string, QuestionView>;
   // Looks up a Run's origin and whether it is a Subagent, so only a foreground
-  // User Run's Question turns the Chat's send into its direct answer.
+  // Run's Question turns the Chat's send into its direct answer. A Group or
+  // Board Thread may also directly answer a BoardTask Run's Question; the
+  // Group main stream cannot answer a Thread's Question.
   runOriginOf?: (run: string) => string | undefined;
   isSubagentRun?: (run: string) => boolean;
+  threaded?: boolean;
   status: ChatStatus;
   queue: RunProgress | null;
   waiting: RunWait | null;
@@ -72,8 +75,14 @@ export function createChatStatus(props: ChatStatusProps, _identity: ChatIdentity
     Object.values(props.questions).some(
       (question) => !question.decision && !question.expired && !question.closed,
     );
-  const foregroundQuestion = (question: QuestionView) =>
-    props.isSubagentRun?.(question.run) !== true && props.runOriginOf?.(question.run) === "user";
+  const foregroundQuestion = (question: QuestionView) => {
+    if (props.isSubagentRun?.(question.run) === true) return false;
+    const origin = props.runOriginOf?.(question.run);
+    if (props.threaded !== true) {
+      return props.group == null && origin === "user";
+    }
+    return origin === "user" || origin === "board_task";
+  };
   const myQuestionWaiting = () =>
     Object.values(props.questions).some(
       (question) =>
