@@ -74,8 +74,8 @@ pub(crate) use self::sentence::SentenceSplitter;
 use self::spoken_filter::SpokenStream;
 use self::state::{
     AudioEvent, DroppedSentence, EchoGuard, Head, LoopEvent, ReplyEvent, RunTrack, Speech,
-    Utterance, WaitEntry, WaitSet, Waiting, question_answerable_by_voice, read_chat_state,
-    speak_eligible, voice_decision, waiting_run, wav,
+    Utterance, WaitEntry, WaitSet, Waiting, read_chat_state, speak_eligible, voice_decision,
+    waiting_run, wav,
 };
 use self::stt::SttPlan;
 use self::tts::{
@@ -83,6 +83,7 @@ use self::tts::{
 };
 use self::tts_turn::{TtsTurn, TtsTurnConfig, spawn_tts_turn};
 use crate::commands::Outcome;
+use crate::commands::authority::question_answerable_by_voice;
 use crate::commands::plane::{VoiceRegistration, VoiceSink};
 use crate::identity::{Account, Session as Credential};
 

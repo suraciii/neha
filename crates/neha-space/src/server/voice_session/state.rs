@@ -5,7 +5,6 @@
 use super::*;
 
 use neha::record::QuestionAnswer;
-use neha_record::state::StateAccess;
 
 /// The share of the heard bigrams a spoken sentence must cover to count as
 /// its echo. A paraphrase or a fresh answer stays below it.
@@ -461,22 +460,6 @@ pub(super) fn speak_eligible(quiet: bool, subagent: Option<Id>, origin: RunOrigi
             origin,
             RunOrigin::Subagent | RunOrigin::SubagentDelivery | RunOrigin::ProcessEvent
         )
-}
-
-/// Whether the listener's next words may answer this Run's Question.
-///
-/// Mirrors the typed-send rule in `dispatch/send.rs`: only a foreground User
-/// Run (or a BoardTask Run in a threaded container) without a Subagent and not
-/// quiet is answered directly. A background Run's Question stays pending for
-/// its Card or QuestionDock and never becomes a voice `QuestionDecide`.
-pub(super) fn question_answerable_by_voice(
-    state: &neha_record::state::State,
-    run: &neha_record::state::RunView,
-) -> bool {
-    let threaded = state.is_threaded_container(run.chat);
-    (run.origin == RunOrigin::User || (threaded && run.origin == RunOrigin::BoardTask))
-        && run.subagent.is_none()
-        && !run.quiet
 }
 
 /// A wait the Bot asked the User for.
