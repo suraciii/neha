@@ -2688,6 +2688,7 @@ export default function App() {
                                 notificationMuteState={notificationMuteState}
                                 notificationMuteCurrent={notificationMuteCurrent}
                                 waitingRequests={chatRuntime.waitingRequests()}
+                                waitingRequestsAuthoritative={chatRuntime.waitingRequestsAuthoritative()}
                                 tasks={boards.tasks()}
                                 pageEvents={pageEvents()}
                                 soloLocal={soloLocal()}

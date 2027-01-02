@@ -291,7 +291,7 @@ function createFakeSpaceState(
     },
     // Holds the next evaluated answer of one command until the test releases
     // it, so the Space has already computed it from the older state.
-    holdCommandResult(name: string): () => void {
+    holdCommandResult(name: "attention_list" | "digest_snapshot"): () => void {
       let release = () => {};
       const gate = new Promise<void>((resolve) => {
         release = resolve;

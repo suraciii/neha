@@ -741,6 +741,13 @@ export function createChatSelectors({
     // the first-opening threshold or be reported as a total.
     return unmutedWaiting().trustedCount;
   });
+  // Whether waitingRequests is a current-generation explicit total from the
+  // Space rather than the older Space's local fallback. Consumers that report
+  // a suspended remainder use this to prefer the explicit number without
+  // discarding the fallback's trusted unknown members.
+  const waitingRequestsAuthoritative = createMemo(
+    () => typeof chatState.attentionWaitingRequests === "number",
+  );
   const digestWaitingMemberKeys = createMemo(() => unmutedWaiting().memberKeys);
 
   // The digest card uses the same unmuted count and the same filtered items
@@ -961,6 +968,7 @@ export function createChatSelectors({
     digestWaitingPreviews,
     waitingBots,
     waitingRequests,
+    waitingRequestsAuthoritative,
     waitingOf,
     waitingRunOf,
   };

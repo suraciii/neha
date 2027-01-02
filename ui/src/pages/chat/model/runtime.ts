@@ -2315,6 +2315,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     shownActivity,
     waitingBots,
     waitingRequests,
+    waitingRequestsAuthoritative,
     waitingOf,
     waitingRunOf,
   } = createChatSelectors({
@@ -2487,6 +2488,32 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     ...digestWaitingMemberKeys(),
     ...chatState.recentOutcomes.map((outcome) => `outcome:${outcome.task}:${outcome.seq}`),
   ];
+  // The projection key a background refresh describes. A second refresh with
+  // the same key is a duplicate of the read already in flight; a different
+  // key means the projection changed while that read was on the wire.
+  const digestBackgroundRefreshKey = (): string => {
+    const waiting = digestWaiting();
+    const unknown = digestWaitingUnknown();
+    const outcomes = chatState.recentOutcomes;
+    return [
+      `wait:${waiting}`,
+      `backlog:${waiting + outcomes.length}`,
+      `retry:${digestRetryable()}`,
+      `unknown:${unknown}`,
+      attentionEntries().map(attentionId).join(","),
+      outcomes.map((outcome) => `${outcome.task}:${outcome.seq}`).join(","),
+      chatState.attentionSummons.map((summon) => `summon:${summon.summon}`).join(","),
+      chatState.attentionTaskRequests.map((request) => `task:${request.task}`).join(","),
+      chatState.attentionItems
+        .map(
+          (item) =>
+            `${item.id}:${item.kind}:${item.conversation}:${item.created_at}:${
+              item.expires_at ?? ""
+            }:${item.summary}`,
+        )
+        .join(","),
+    ].join("|");
+  };
   digestRuntime = createDigestRuntime({
     commands,
     chat: chatState,
@@ -2496,6 +2523,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     retryableCount: () => digestRetryable(),
     unknownWaitingCount: () => digestWaitingUnknown(),
     batchMembers: digestBatchMembers,
+    backgroundRefreshKey: digestBackgroundRefreshKey,
     attentionGeneration: () => chatState.attentionGeneration,
     activeConversation,
     refreshAttention: () => scheduler.queueAttentionRefresh(),
@@ -3085,6 +3113,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     vendorsLoaded,
     waitingBots,
     waitingRequests,
+    waitingRequestsAuthoritative,
     waitingOf,
     waitingRunOf,
   };

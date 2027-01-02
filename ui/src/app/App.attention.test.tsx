@@ -4226,6 +4226,68 @@ describe("App triage coordination", () => {
     expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull();
   });
 
+  it("replaces a revoked queued progress ask with a later real away return", async () => {
+    space.boards = [boardFixture()];
+    space.questions = [
+      question("q1", "h1", "First question"),
+      question("q2", "h1", "Second question"),
+    ];
+    const releaseA = space.holdCommand("digest_snapshot");
+    away();
+    const view = await openChat();
+    await waitFor(() => expect(space.holds.digest_snapshot?.length ?? 0).toBe(0));
+    await drain();
+
+    space.questions = [
+      question("x1", "h1", "Replacement one"),
+      question("x2", "h1", "Replacement two"),
+    ];
+    emitSummonDismissed();
+    await waitFor(() =>
+      expect(space.asked.filter((name) => name === "attention_list").length).toBeGreaterThanOrEqual(
+        2,
+      ),
+    );
+    await drain();
+    await drain();
+
+    submitProgressAsk(view);
+    await drain();
+    space.questions = [question("y1", "h1", "Other one"), question("y2", "h1", "Other two")];
+    emitSummonDismissed();
+    await waitFor(() =>
+      expect(space.asked.filter((name) => name === "attention_list").length).toBeGreaterThanOrEqual(
+        3,
+      ),
+    );
+    await drain();
+    await drain();
+
+    const realNow = Date.now;
+    const spy = vi.spyOn(Date, "now").mockReturnValue(realNow());
+    try {
+      flush(() => window.dispatchEvent(new Event("blur")));
+      spy.mockReturnValue(realNow() + 16 * 60_000);
+      flush(() => window.dispatchEvent(new Event("focus")));
+    } finally {
+      spy.mockRestore();
+    }
+    await drain();
+    await drain();
+    expect(snapshotReads()).toBe(0);
+
+    releaseA();
+    await waitFor(() => expect(snapshotReads()).toBe(2));
+    await waitFor(() =>
+      expect(element(view, "[data-digest-card]").getAttribute("data-digest-fingerprint")).toBe(
+        "fake-2-",
+      ),
+    );
+    expect(element(view, "[data-digest-card]").textContent).toContain("While you were away");
+    expect(element(view, "[data-digest-waiting]").textContent).toContain("Other one");
+    expect(element(view, "[data-digest-waiting]").textContent).not.toContain("First question");
+  });
+
   for (const answerAfterTable of [false, true]) {
     it(`opens the replacement batch for a real progress ask while the old legacy card is hidden (${answerAfterTable ? "answer-after" : "answer-before"})`, async () => {
       space.legacyAttention = true;
@@ -4439,6 +4501,206 @@ describe("App triage coordination", () => {
         expect(element(view, "[data-digest-waiting]").textContent).not.toContain("First question");
         expect(snapshotReads()).toBe(2);
       }
+    });
+  }
+
+  it("reports the current explicit remainder when the new list drops from two to one while the table is held", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.boards = [boardFixture()];
+    space.groups = [groupOf("g1", "Launch")];
+    space.questions = [
+      question("g-live", "g1", "Group question"),
+      question("z-live", "h1", "Live question"),
+    ];
+    space.recentOutcomes = [outcome({ task: "t1", title: "Done one", seq: "10" })];
+    away();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-digest-waiting]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-digest-waiting]")));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="g-live"]')).toBeTruthy());
+    flush(() => fireEvent.keyDown(document.body, { key: "j" }));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z-live"]')).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-triage-full-top]")));
+    await waitFor(() => expect(returnBar(view)).toBeTruthy());
+    expect(returnBar(view)?.textContent).toContain("Back to triage (2 left)");
+
+    // The service muted the group; no live event arrives and the recovery page
+    // carries an explicit new total of one while the mute table is held.
+    space.storedNotificationMutes = [{ scope: { kind: "group", group: "g1" }, muted: true }];
+    const releaseMutes = space.holdCommand("notification_list");
+    space.handlers?.onSnapshot?.([], "32", true);
+    await waitFor(() => expect(space.holds.notification_list?.length ?? 0).toBe(0));
+    await drain();
+    await drain();
+    expect(returnBar(view)?.textContent).toContain("Back to triage (1 left)");
+    expect(returnBar(view)?.textContent).not.toContain("2 left");
+    expect(view.baseElement.querySelector("[data-attention-inbox]")?.textContent).toContain("1");
+
+    // A refused table and an unrelated calibration do not bring the older
+    // trusted count back.
+    space.refuse.notification_list = new Error("notification_list unavailable");
+    releaseMutes();
+    await waitFor(() =>
+      expect(space.asked.filter((name) => name === "notification_list").length).toBeGreaterThan(1),
+    );
+    await drain();
+    await drain();
+    expect(returnBar(view)?.textContent).toContain("Back to triage (1 left)");
+    emitSummonDismissed();
+    await drain();
+    await drain();
+    expect(returnBar(view)?.textContent).toContain("Back to triage (1 left)");
+    delete space.refuse.notification_list;
+    space.handlers?.onSnapshot?.([], "33", true);
+    await drain();
+    await drain();
+    expect(returnBar(view)?.textContent).toContain("Back to triage (1 left)");
+
+    flush(() => fireEvent.click(within(returnBar(view)!).getByRole("button")));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z-live"]')).toBeTruthy());
+    expect(deckDialog().textContent).toContain("1 / 1");
+    expect(document.body.textContent).not.toContain("0 / 0");
+    flush(() =>
+      fireEvent.click(
+        within(deckDialog()).getByRole("button", { name: /Queue 1 \/ 1|队列目录 1 \/ 1/ }),
+      ),
+    );
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-queue-item="z-live"]')).toBeTruthy(),
+    );
+    expect(document.querySelector('[data-triage-queue-item="g-live"]')).toBeNull();
+  });
+
+  it("keeps a queued progress ask when a shown card retires and opens the new batch once", async () => {
+    space.boards = [boardFixture()];
+    space.questions = [
+      question("q1", "h1", "First question"),
+      question("q2", "h1", "Second question"),
+    ];
+    away();
+    const view = await openChat();
+    await waitFor(() =>
+      expect(element(view, "[data-digest-waiting]").textContent).toContain("First question"),
+    );
+    expect(snapshotReads()).toBe(1);
+    expect(element(view, "[data-digest-card]").getAttribute("data-digest-fingerprint")).toBe(
+      "fake-2-",
+    );
+
+    // The full list grows to four; the normal background refresh computes its
+    // four-item snapshot and is held before delivery.
+    const releaseB = space.holdCommandResult("digest_snapshot");
+    space.questions = [
+      question("q1", "h1", "First question"),
+      question("q2", "h1", "Second question"),
+      question("x1", "h1", "Replacement one"),
+      question("x2", "h1", "Replacement two"),
+    ];
+    emitSummonDismissed();
+    await waitFor(() => expect(snapshotReads()).toBe(2));
+    await waitFor(() => expect(space.resultHolds.digest_snapshot?.length ?? 0).toBe(0));
+
+    // A real progress ask queues behind the held background read with its own
+    // four members; only the old pair leaves, retiring the shown card.
+    submitProgressAsk(view);
+    await drain();
+    await drain();
+    expect(snapshotReads()).toBe(2);
+    space.questions = [
+      question("x1", "h1", "Replacement one"),
+      question("x2", "h1", "Replacement two"),
+    ];
+    emitSummonDismissed();
+    await waitFor(() => expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull());
+    await drain();
+    await drain();
+    expect(snapshotReads()).toBe(2);
+
+    // Releasing the old background snapshot drops it; the queued ask reads
+    // once and opens the new batch with the explicit ask title.
+    releaseB();
+    await waitFor(() => expect(snapshotReads()).toBe(3));
+    await waitFor(() => expect(element(view, "[data-digest-waiting]")).toBeTruthy());
+    expect(element(view, "[data-digest-waiting]").textContent).toContain("Replacement one");
+    expect(element(view, "[data-digest-card]").textContent).toContain("Latest updates");
+    expect(element(view, "[data-digest-card]").getAttribute("data-digest-fingerprint")).toBe(
+      "fake-2-",
+    );
+    expect(element(view, "[data-digest-waiting]").textContent).not.toContain("First question");
+  });
+
+  for (const blockedFirst of [false, true]) {
+    it(`follows up once when two member changes and a blocking update land during a background refresh (${blockedFirst ? "blocked first" : "blocked last"})`, async () => {
+      space.boards = [boardFixture()];
+      space.questions = [
+        question("q1", "h1", "First question"),
+        question("q2", "h1", "Second question"),
+      ];
+      const notice = {
+        computer_id: "c1",
+        name: "Workstation",
+        status: "update_required",
+        target_version: "2099.12.99",
+        target_build_id: "build-1",
+        missing_capabilities: ["computer_mcp"],
+        update_capability: { kind: "manual_only", reason: "legacy_daemon" },
+      };
+      if (blockedFirst) space.computerUpdateNotices = [notice as never];
+      away();
+      const view = await openChat();
+      await waitFor(() =>
+        expect(element(view, "[data-digest-waiting]").textContent).toContain("First question"),
+      );
+      expect(snapshotReads()).toBe(1);
+      expect(Boolean(view.baseElement.querySelector('[data-digest-group="computers"]'))).toBe(
+        blockedFirst,
+      );
+
+      const releaseB = space.holdCommandResult("digest_snapshot");
+      space.questions = [
+        question("q1", "h1", "First question"),
+        question("q2", "h1", "Second question"),
+        question("x1", "h1", "Replacement one"),
+      ];
+      emitSummonDismissed();
+      await waitFor(() => expect(snapshotReads()).toBe(2));
+      await waitFor(() => expect(space.resultHolds.digest_snapshot?.length ?? 0).toBe(0));
+
+      const attentionBefore = space.asked.filter((name) => name === "attention_list").length;
+      space.questions = [
+        question("q1", "h1", "First question"),
+        question("q2", "h1", "Second question"),
+        question("x1", "h1", "Replacement one"),
+        question("x2", "h1", "Replacement two"),
+      ];
+      space.computerUpdateNotices = blockedFirst ? [] : [notice as never];
+      emitSummonDismissed();
+      await waitFor(() =>
+        expect(space.asked.filter((name) => name === "attention_list").length).toBeGreaterThan(
+          attentionBefore,
+        ),
+      );
+      await drain();
+      await drain();
+      expect(snapshotReads()).toBe(2);
+
+      releaseB();
+      await waitFor(() => expect(snapshotReads()).toBe(3));
+      await waitFor(() =>
+        expect(element(view, "[data-digest-card]").getAttribute("data-digest-fingerprint")).toBe(
+          "fake-4-",
+        ),
+      );
+      expect(element(view, "[data-digest-waiting]").textContent).toContain("First question");
+      expect(Boolean(view.baseElement.querySelector('[data-digest-group="computers"]'))).toBe(
+        !blockedFirst,
+      );
     });
   }
 });
