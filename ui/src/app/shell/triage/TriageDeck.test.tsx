@@ -2365,4 +2365,492 @@ describe("the triage deck", () => {
     await waitFor(() => expect(screen.getByText("Hydrated title")).toBeTruthy());
     expect(screen.queryByText("Snapshot title")).toBeNull();
   });
+  it("keeps a note draft and the reader's card when an explicit takeover precedes an unmute", async () => {
+    const [muted, setMuted] = createSignal(false);
+    const [suspended, setSuspended] = createSignal(false);
+    const [entries] = createSignal([
+      questionEntry("g-current", "g1"),
+      questionEntry("z-live", "h2"),
+      questionEntry("zz-live", "h2"),
+    ]);
+    const [waiting, setWaiting] = createSignal(3);
+    const world = makeCommands();
+    const full = vi.fn(() => setSuspended(true));
+    render(() => (
+      <BoardRequestsSheet
+        entries={entries()}
+        attentionItems={rawAttentionItems(entries(), { g1: "group", h2: "chat" })}
+        outcomes={[]}
+        boards={[]}
+        groups={[{ id: "g1", name: "Launch", members: [] } as never]}
+        chats={[{ id: "h2", bot: "b1" } as never]}
+        account={account}
+        commands={world.commands}
+        notificationMuteState={(scope) =>
+          scope.kind === "group" && scope.group === "g1"
+            ? muted()
+              ? "muted"
+              : "unmuted"
+            : "unmuted"
+        }
+        notificationMuteCurrent={() => true}
+        waitingRequests={waiting()}
+        suspended={suspended()}
+        onOpen={vi.fn()}
+        onOpenFullConversation={full}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="g-current"]')).toBeTruthy(),
+    );
+    flush(() => setMuted(true));
+    flush(() => setWaiting(2));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z-live"]')).toBeTruthy());
+
+    // Editing a note after the automatic landing cancels the old restore
+    // intent: unmuting keeps z-live, its textarea and the typed words.
+    const note = within(
+      document.querySelector<HTMLElement>('[data-triage-card="z-live"]')!,
+    ).getByRole<HTMLButtonElement>("button", { name: t("chat.question.addNote") });
+    flush(() => fireEvent.click(note));
+    const textarea = document.querySelector<HTMLTextAreaElement>(
+      '[data-triage-card="z-live"] textarea[name="question_answer"]',
+    )!;
+    flush(() => textarea.focus());
+    flush(() => fireEvent.input(textarea, { target: { value: "Keep this draft 42" } }));
+    expect(document.activeElement).toBe(textarea);
+    flush(() => setMuted(false));
+    flush(() => setWaiting(3));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z-live"]')).toBeTruthy());
+    expect(document.querySelector('[data-triage-card="g-current"]')).toBeNull();
+    const kept = document.querySelector<HTMLTextAreaElement>(
+      '[data-triage-card="z-live"] textarea[name="question_answer"]',
+    )!;
+    expect(kept.value).toBe("Keep this draft 42");
+    expect(document.activeElement).toBe(kept);
+
+    // Leaving and returning to the card through J/K keeps the unsubmitted
+    // draft too.
+    flush(() => fireEvent.keyDown(document.body, { key: "j" }));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="zz-live"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.keyDown(document.body, { key: "k" }));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z-live"]')).toBeTruthy());
+    expect(
+      document.querySelector<HTMLTextAreaElement>(
+        '[data-triage-card="z-live"] textarea[name="question_answer"]',
+      )?.value,
+    ).toBe("Keep this draft 42");
+
+    // An explicit same-key selection (directory/sidebar) also cancels restore.
+    const queueItem = (key: string) =>
+      document.querySelector<HTMLButtonElement>(`[data-triage-queue-item="${key}"]`)!;
+    flush(() => fireEvent.click(queueItem("g-current")));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="g-current"]')).toBeTruthy(),
+    );
+    flush(() => setMuted(true));
+    flush(() => setWaiting(2));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z-live"]')).toBeTruthy());
+    flush(() => fireEvent.click(queueItem("z-live")));
+    flush(() => setMuted(false));
+    flush(() => setWaiting(3));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z-live"]')).toBeTruthy());
+    expect(document.querySelector('[data-triage-card="g-current"]')).toBeNull();
+
+    // Opening the full conversation from the automatic landing cancels it as
+    // well, including when the deck is suspended and resumed.
+    flush(() => fireEvent.click(queueItem("g-current")));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="g-current"]')).toBeTruthy(),
+    );
+    flush(() => setMuted(true));
+    flush(() => setWaiting(2));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z-live"]')).toBeTruthy());
+    flush(() => fireEvent.keyDown(document.body, { key: "o" }));
+    expect(full).toHaveBeenCalledTimes(1);
+    flush(() => setMuted(false));
+    flush(() => setWaiting(3));
+    flush(() => setSuspended(false));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z-live"]')).toBeTruthy());
+    expect(document.querySelector('[data-triage-card="g-current"]')).toBeNull();
+
+    // J/K selection then editing keeps the chosen card on unmute.
+    flush(() => fireEvent.click(queueItem("g-current")));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="g-current"]')).toBeTruthy(),
+    );
+    flush(() => setMuted(true));
+    flush(() => setWaiting(2));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z-live"]')).toBeTruthy());
+    flush(() => fireEvent.keyDown(document.body, { key: "j" }));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="zz-live"]')).toBeTruthy(),
+    );
+    const zzNote = within(
+      document.querySelector<HTMLElement>('[data-triage-card="zz-live"]')!,
+    ).getByRole<HTMLButtonElement>("button", { name: t("chat.question.addNote") });
+    flush(() => fireEvent.click(zzNote));
+    const zzText = document.querySelector<HTMLTextAreaElement>(
+      '[data-triage-card="zz-live"] textarea[name="question_answer"]',
+    )!;
+    flush(() => fireEvent.input(zzText, { target: { value: "After J" } }));
+    flush(() => setMuted(false));
+    flush(() => setWaiting(3));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="zz-live"]')).toBeTruthy(),
+    );
+    expect(
+      document.querySelector<HTMLTextAreaElement>(
+        '[data-triage-card="zz-live"] textarea[name="question_answer"]',
+      )?.value,
+    ).toBe("After J");
+
+    // Positive control: with no takeover at all the unmute still restores the
+    // original card in place.
+    flush(() => fireEvent.click(queueItem("g-current")));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="g-current"]')).toBeTruthy(),
+    );
+    flush(() => setMuted(true));
+    flush(() => setWaiting(2));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z-live"]')).toBeTruthy());
+    flush(() => setMuted(false));
+    flush(() => setWaiting(3));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="g-current"]')).toBeTruthy(),
+    );
+  });
+
+  it("advances from the answered card to its visible neighbour instead of the queue head", async () => {
+    const world = makeCommands();
+    renderDeck({
+      entries: [questionEntry("a", "h1"), questionEntry("z", "h1"), questionEntry("zz", "h1")],
+      commands: world.commands,
+    });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="a"]')).toBeTruthy());
+    flush(() => fireEvent.keyDown(document.body, { key: "j" }));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z"]')).toBeTruthy());
+    expect(deckDialog().textContent).toContain("2 / 3");
+    flush(() =>
+      fireEvent.click(
+        within(document.querySelector<HTMLElement>('[data-triage-card="z"]')!).getByRole("button", {
+          name: /Staging/,
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(world.calls.filter((call) => call.name === "question_decide")).toEqual([
+        expect.objectContaining({
+          args: expect.objectContaining({
+            question: "z",
+            decision: { kind: "answered", text: "Staging", option: 0 },
+          }),
+        }),
+      ]),
+    );
+    await waitFor(() => expect(document.querySelector('[data-triage-card="zz"]')).toBeTruthy(), {
+      timeout: 2000,
+    });
+    expect(deckDialog().textContent).toContain("3 / 3");
+    expect(document.body.textContent).not.toContain(t("triage.status.elsewhere"));
+    cleanup();
+    document.body.replaceChildren();
+    forgetShortcutLayers();
+
+    // The last card advances to its previous neighbour, not the queue head.
+    const lastWorld = makeCommands();
+    renderDeck({
+      entries: [questionEntry("a", "h1"), questionEntry("z", "h1"), questionEntry("zz", "h1")],
+      commands: lastWorld.commands,
+    });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="a"]')).toBeTruthy());
+    flush(() => fireEvent.keyDown(document.body, { key: "j" }));
+    flush(() => fireEvent.keyDown(document.body, { key: "j" }));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="zz"]')).toBeTruthy());
+    expect(deckDialog().textContent).toContain("3 / 3");
+    flush(() =>
+      fireEvent.click(
+        within(document.querySelector<HTMLElement>('[data-triage-card="zz"]')!).getByRole(
+          "button",
+          { name: /Staging/ },
+        ),
+      ),
+    );
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z"]')).toBeTruthy(), {
+      timeout: 2000,
+    });
+    expect(document.body.textContent).not.toContain(t("triage.status.elsewhere"));
+    cleanup();
+    document.body.replaceChildren();
+    forgetShortcutLayers();
+
+    // A hidden first card is skipped and a removed next card is skipped too.
+    const [entries, setEntries] = createSignal([
+      questionEntry("a-hidden", "g1"),
+      questionEntry("z", "h2"),
+      questionEntry("zz", "h2"),
+      questionEntry("zzz", "h2"),
+    ]);
+    const [waiting, setWaiting] = createSignal(3);
+    const hiddenWorld = makeCommands();
+    render(() => (
+      <BoardRequestsSheet
+        entries={entries()}
+        attentionItems={rawAttentionItems(entries(), { g1: "group", h2: "chat" })}
+        outcomes={[]}
+        boards={[]}
+        groups={[{ id: "g1", name: "Launch", members: [] } as never]}
+        chats={[{ id: "h2", bot: "b1" } as never]}
+        account={account}
+        commands={hiddenWorld.commands}
+        notificationMuteState={(scope) =>
+          scope.kind === "group" && scope.group === "g1" ? "muted" : "unmuted"
+        }
+        notificationMuteCurrent={() => true}
+        waitingRequests={waiting()}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z"]')).toBeTruthy());
+    flush(() => fireEvent.keyDown(document.body, { key: "j" }));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="zz"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        within(document.querySelector<HTMLElement>('[data-triage-card="zz"]')!).getByRole(
+          "button",
+          { name: /Staging/ },
+        ),
+      ),
+    );
+    // Remove the next neighbour while the receipt is animating: the advance
+    // must pick the next remaining visible card, zzz.
+    flush(() => {
+      setEntries((current) =>
+        current.filter(
+          (entry) => (entry as { question?: { question?: string } }).question?.question !== "zzz",
+        ),
+      );
+      setWaiting(2);
+    });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z"]')).toBeTruthy(), {
+      timeout: 2000,
+    });
+    expect(document.body.textContent).not.toContain(t("triage.status.elsewhere"));
+  });
+
+  it("keeps the remaining count trusted across an unconfirmed generation and true removal", async () => {
+    const [entries, setEntries] = createSignal([
+      questionEntry("g-muted", "g1"),
+      questionEntry("z-live", "h2"),
+    ]);
+    const [muteState, setMuteState] = createSignal<"muted" | "unknown">("muted");
+    const [waiting, setWaiting] = createSignal(1);
+    const [suspended, setSuspended] = createSignal(false);
+    const reports: Array<{ remaining: number; currentHandled: boolean }> = [];
+    const world = makeCommands();
+    render(() => (
+      <BoardRequestsSheet
+        entries={entries()}
+        attentionItems={rawAttentionItems(entries(), { g1: "group", h2: "chat" })}
+        outcomes={[outcome({ task: "t1", title: "Done one", seq: "10" })]}
+        boards={[]}
+        groups={[{ id: "g1", name: "Launch", members: [] } as never]}
+        chats={[{ id: "h2", bot: "b1" } as never]}
+        account={account}
+        commands={world.commands}
+        notificationMuteState={(scope) =>
+          scope.kind === "group" && scope.group === "g1" ? muteState() : "unmuted"
+        }
+        notificationMuteCurrent={() => muteState() === "muted"}
+        waitingRequests={waiting()}
+        suspended={suspended()}
+        onTriageState={(state) => reports.push(state)}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z-live"]')).toBeTruthy());
+    flush(() => setSuspended(true));
+    await waitFor(() =>
+      expect(reports[reports.length - 1]).toEqual({ remaining: 1, currentHandled: false }),
+    );
+    // The new generation turns the old confirmed mute unknown; the pre-muted
+    // group question must not be counted back into the return bar.
+    flush(() => setMuteState("unknown"));
+    await waitFor(() =>
+      expect(reports[reports.length - 1]).toEqual({ remaining: 1, currentHandled: false }),
+    );
+    // A real removal still deducts.
+    flush(() => {
+      setEntries([questionEntry("g-muted", "g1")]);
+      setWaiting(0);
+    });
+    await waitFor(() =>
+      expect(reports[reports.length - 1]).toEqual({ remaining: 0, currentHandled: true }),
+    );
+    flush(() => setSuspended(false));
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    expect(deckDialog().textContent).not.toContain("0 / 0");
+    cleanup();
+    document.body.replaceChildren();
+    forgetShortcutLayers();
+
+    // Two unmuted cards turning unknown keep their trusted count of two; the
+    // service truly unmuting them with an explicit count of two also reports
+    // two.
+    const [two, setTwo] = createSignal([questionEntry("q1", "h2"), questionEntry("q2", "h2")]);
+    const [twoState, setTwoState] = createSignal<"unmuted" | "unknown">("unmuted");
+    const [twoWaiting, setTwoWaiting] = createSignal(2);
+    const [twoSuspended, setTwoSuspended] = createSignal(true);
+    const twoReports: Array<{ remaining: number; currentHandled: boolean }> = [];
+    render(() => (
+      <BoardRequestsSheet
+        entries={two()}
+        attentionItems={rawAttentionItems(two(), { h2: "chat" })}
+        outcomes={[]}
+        boards={[]}
+        groups={[]}
+        chats={[{ id: "h2", bot: "b1" } as never]}
+        account={account}
+        commands={world.commands}
+        notificationMuteState={() => twoState()}
+        notificationMuteCurrent={() => true}
+        waitingRequests={twoWaiting()}
+        suspended={twoSuspended()}
+        onTriageState={(state) => twoReports.push(state)}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() =>
+      expect(twoReports[twoReports.length - 1]).toEqual({ remaining: 2, currentHandled: false }),
+    );
+    flush(() => setTwoState("unknown"));
+    await waitFor(() =>
+      expect(twoReports[twoReports.length - 1]).toEqual({ remaining: 2, currentHandled: false }),
+    );
+    // Service truly unmutes while the table is still unconfirmed: the
+    // explicit count of two wins.
+    flush(() => {
+      setTwo([questionEntry("g1", "g1"), questionEntry("g2", "g1")]);
+      setTwoWaiting(2);
+      setTwoState("unknown");
+    });
+    await waitFor(() =>
+      expect(twoReports[twoReports.length - 1]).toEqual({ remaining: 2, currentHandled: false }),
+    );
+  });
+
+  it("restores focus to the surviving card when a deck dialog closes after its opener was replaced", async () => {
+    const [muted, setMuted] = createSignal(false);
+    const [suspended, setSuspended] = createSignal(false);
+    const [entries] = createSignal([questionEntry("q1", "g1"), questionEntry("q2", "h2")]);
+    const [waiting, setWaiting] = createSignal(2);
+    const world = makeCommands();
+    render(() => (
+      <BoardRequestsSheet
+        entries={entries()}
+        attentionItems={rawAttentionItems(entries(), { g1: "group", h2: "chat" })}
+        outcomes={[]}
+        boards={[]}
+        groups={[{ id: "g1", name: "Launch", members: [] } as never]}
+        chats={[{ id: "h2", bot: "b1" } as never]}
+        account={account}
+        commands={world.commands}
+        notificationMuteState={(scope) =>
+          scope.kind === "group" && scope.group === "g1"
+            ? muted()
+              ? "muted"
+              : "unmuted"
+            : "unmuted"
+        }
+        notificationMuteCurrent={() => true}
+        waitingRequests={waiting()}
+        suspended={suspended()}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    const q1 = document.querySelector<HTMLElement>('[data-triage-card="q1"]')!;
+    q1.setAttribute("tabindex", "-1");
+    flush(() => q1.focus());
+    expect(document.activeElement).toBe(q1);
+    flush(() => fireEvent.keyDown(q1, { key: "?" }));
+    await waitFor(() =>
+      expect(screen.getByRole("dialog", { name: t("triage.keys.title") })).toBeTruthy(),
+    );
+    // The muted card is replaced while the help dialog covers the deck.
+    flush(() => setMuted(true));
+    flush(() => setWaiting(1));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q2"]')).toBeTruthy());
+    expect(document.querySelector('[data-triage-card="q1"]')).toBeNull();
+    flush(() => closeShortcutLayer());
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: t("triage.keys.title") })).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-triage-card")).toBe("q2"),
+    );
+    expect(document.activeElement).not.toBe(document.body);
+
+    // While the deck is suspended, closing the help dialog must not steal
+    // focus back into the hidden deck.
+    const q2 = document.querySelector<HTMLElement>('[data-triage-card="q2"]')!;
+    q2.setAttribute("tabindex", "-1");
+    flush(() => q2.focus());
+    flush(() => fireEvent.keyDown(q2, { key: "?" }));
+    await waitFor(() =>
+      expect(screen.getByRole("dialog", { name: t("triage.keys.title") })).toBeTruthy(),
+    );
+    flush(() => setSuspended(true));
+    flush(() => closeShortcutLayer());
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: t("triage.keys.title") })).toBeNull(),
+    );
+    expect(document.activeElement).not.toBe(q2);
+    expect(document.activeElement?.closest("[data-triage-deck]")).toBeNull();
+  });
+
+  it("skips a hidden neighbour when moving the current card to the end", async () => {
+    const entries = [
+      questionEntry("z-live", "h2"),
+      questionEntry("g-hidden", "g1"),
+      questionEntry("zz-live", "h2"),
+    ];
+    renderDeck({
+      entries,
+      attentionItems: rawAttentionItems(entries, { g1: "group", h2: "chat" }),
+      notificationMuteState: (scope) =>
+        scope.kind === "group" && scope.group === "g1" ? "muted" : "unmuted",
+      notificationMuteCurrent: () => true,
+      waitingRequests: 2,
+    });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z-live"]')).toBeTruthy());
+    flush(() => fireEvent.keyDown(document.body, { key: "s" }));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-moved="z-live"]')).toBeTruthy(),
+    );
+    expect(document.querySelector('[data-triage-card="zz-live"]')).toBeTruthy();
+    expect(document.querySelector("[data-triage-finish]")).toBeNull();
+    // Undo restores the original card and clears the receipt.
+    const undo = screen.getByRole<HTMLButtonElement>("button", { name: t("triage.undo") });
+    flush(() => fireEvent.click(undo));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z-live"]')).toBeTruthy());
+    expect(document.querySelector("[data-triage-moved]")).toBeNull();
+  });
 });

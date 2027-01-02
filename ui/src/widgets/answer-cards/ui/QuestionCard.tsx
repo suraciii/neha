@@ -70,6 +70,9 @@ interface QuestionCardProps {
   inactive?: boolean;
   // The connection is offline: controls stay visible but cannot commit.
   offline?: boolean;
+  // An explicit choice, note edit, or answer is the reader taking over this
+  // card; a host with an automatic return-restore cancels that intent.
+  onTakeOver?: () => void;
 }
 
 const optionLetter = (index: number) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[index] ?? String(index + 1);
@@ -121,6 +124,7 @@ export default function QuestionCard(props: QuestionCardProps) {
   let textField: HTMLTextAreaElement | undefined;
   let cardEl: HTMLElement | undefined;
   const token = Symbol("question-card");
+  const takeOver = () => props.onTakeOver?.();
 
   const releaseCommit = (clearOption = true) => {
     committingSync = false;
@@ -191,6 +195,7 @@ export default function QuestionCard(props: QuestionCardProps) {
   };
   const toggleDraft = () => {
     if (busy()) return;
+    takeOver();
     const open = !draftOpen();
     setDraftOpen(open);
     if (open) queueMicrotask(() => textField?.focus());
@@ -213,6 +218,7 @@ export default function QuestionCard(props: QuestionCardProps) {
   };
   const answer = (decision: QuestionDecisionView) => {
     if (!mine() || !waiting() || busy()) return;
+    takeOver();
     setPendingOption(null);
     props.onDecide(props.question, decision);
   };
@@ -225,6 +231,7 @@ export default function QuestionCard(props: QuestionCardProps) {
     if (!mine() || !waiting() || busy()) return;
     const label = options()[index];
     if (label === undefined) return;
+    takeOver();
     holdCommit(index);
     props.onDecide(props.question, { kind: "answered", text: label, option: index });
   };
@@ -233,6 +240,7 @@ export default function QuestionCard(props: QuestionCardProps) {
   // choice never sends it.
   const chooseRow = (index: number) => {
     if (busy()) return;
+    takeOver();
     if (directArm() && option() !== index) submitChoice(index);
     else setOption(option() === index ? null : index);
   };
@@ -249,6 +257,7 @@ export default function QuestionCard(props: QuestionCardProps) {
   const togglePicked = (index: number, checked?: boolean) => {
     const count = options().length;
     if (!Number.isInteger(index) || index < 0 || index >= count) return;
+    takeOver();
     setPicked((current) => {
       const selected = current.includes(index);
       const next =
@@ -261,6 +270,7 @@ export default function QuestionCard(props: QuestionCardProps) {
 
   const setChoice = (field: Extract<QuestionFieldView, { kind: "choice" }>, index: number) => {
     if (!Number.isInteger(index) || index < 0 || index >= field.options.length) return;
+    takeOver();
     updateAnswer(field.id, { option: index });
   };
 
@@ -270,6 +280,7 @@ export default function QuestionCard(props: QuestionCardProps) {
     checked: boolean,
   ) => {
     if (!Number.isInteger(index) || index < 0 || index >= field.options.length) return;
+    takeOver();
     setAnswers((current) => {
       const selected = normalizeIndices(current[field.id]?.options, field.options.length);
       const next = normalizeIndices(
@@ -284,10 +295,12 @@ export default function QuestionCard(props: QuestionCardProps) {
   };
 
   const setFieldText = (fieldId: string, value: string) => {
+    takeOver();
     updateAnswer(fieldId, value === "" ? null : { text: value });
   };
 
   const setBoolean = (fieldId: string, value: boolean) => {
+    takeOver();
     updateAnswer(fieldId, { boolean: value });
   };
 
@@ -669,7 +682,10 @@ export default function QuestionCard(props: QuestionCardProps) {
                 rows={2}
                 disabled={busy()}
                 value={text()}
-                onInput={(event) => setText(event.currentTarget.value)}
+                onInput={(event) => {
+                  takeOver();
+                  setText(event.currentTarget.value);
+                }}
               />
             </Field>
           </Show>
@@ -683,7 +699,10 @@ export default function QuestionCard(props: QuestionCardProps) {
                 rows={2}
                 disabled={busy()}
                 value={text()}
-                onInput={(event) => setText(event.currentTarget.value)}
+                onInput={(event) => {
+                  takeOver();
+                  setText(event.currentTarget.value);
+                }}
               />
             </label>
           </Show>

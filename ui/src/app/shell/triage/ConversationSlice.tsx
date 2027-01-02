@@ -57,6 +57,7 @@ import {
   GroupApprovalCard,
   MessageCardRenderer,
   QuestionCard,
+  type QuestionDraft,
   requestComputerPermissionGuide,
   type TaskRefCardReference,
 } from "@/widgets/answer-cards";
@@ -139,6 +140,11 @@ export interface ConversationSliceProps {
   focusReplyToken?: number;
   onReplyBusyChange?: (busy: boolean) => void;
   onReplyFocusChange?: (focused: boolean) => void;
+  // Unsubmitted note/form drafts kept per Question so an automatic card switch
+  // never discards the reader's words; returning to the card restores them.
+  questionDraft?: (questionId: string) => Partial<QuestionDraft> | undefined;
+  onQuestionDraftChange?: (questionId: string, draft: QuestionDraft) => void;
+  onTakeOver?: () => void;
   actions: TriageConversationActions;
 }
 
@@ -192,6 +198,10 @@ function kindLabel(item: TriageItem): string {
     case "summon":
       return t("triage.kind.summon");
   }
+}
+
+function questionIdOf(item: TriageItem): string | null {
+  return item.entry?.kind === "question" ? item.entry.question.question : null;
 }
 
 function needsReply(kind: TriageItem["kind"]): boolean {
@@ -936,6 +946,15 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                   t("group.member")
                 }
                 pending={props.pending === true}
+                initialDraft={(() => {
+                  const questionId = untrack(() => questionIdOf(props.item));
+                  return questionId === null ? undefined : props.questionDraft?.(questionId);
+                })()}
+                onDraftChange={(draft) => {
+                  const questionId = untrack(() => questionIdOf(props.item));
+                  if (questionId !== null) props.onQuestionDraftChange?.(questionId, draft);
+                }}
+                onTakeOver={props.onTakeOver}
                 onDecide={(card, decision) => {
                   const source = props.item.entry;
                   if (source?.kind === "question") {

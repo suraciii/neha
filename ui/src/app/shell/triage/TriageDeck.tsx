@@ -87,7 +87,7 @@ import DialogShell from "@/shared/ui/DialogShell";
 import type { IconName } from "@/shared/ui/Icon";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
-import type { TaskRefCardReference } from "@/widgets/answer-cards";
+import type { QuestionDraft, TaskRefCardReference } from "@/widgets/answer-cards";
 import PageViewer from "@/widgets/page-viewer";
 import ConversationSlice, { type TriageConversationActions } from "./ConversationSlice";
 import {
@@ -348,6 +348,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   const [loadedComputers, setLoadedComputers] = createSignal<Computer[] | undefined>(undefined);
   const [otherSpacesWaiting, setOtherSpacesWaiting] = createSignal(0);
   const [suspendedHandled, setSuspendedHandled] = createSignal(false);
+  const questionDrafts = new Map<string, QuestionDraft>();
   const [drag, setDrag] = createSignal<{ dx: number; dy: number } | null>(null);
 
   createEffect(
@@ -483,12 +484,28 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     return { outgoing: state.outgoing, incoming: state.incoming };
   });
   const progress = createMemo(() => triageProgress(visibleOrder(), currentKey(), handledCount()));
-  // The User's remaining work: confirmed mutes no longer count, while a scope
-  // that is only temporarily unconfirmed keeps its trusted place (it may still
-  // return), so a suspended return bar never drops two real waits to zero.
+  // The User's remaining work: the effective authoritative count the card and
+  // inbox read, never below the operable cards or a temporarily unconfirmed
+  // card the reader last saw unmuted. A confirmed mute that turns unknown with
+  // a new generation is not counted back; a real removal still deducts.
+  const trustedUnmuted = new Set<string>();
   const remainingCount = createMemo(() => {
+    const orderKeys = order();
+    const known = new Set(orderKeys);
+    const visibleKeys = visibleOrder();
     const muted = mutedKeys();
-    return order().filter((key) => !muted.has(key)).length;
+    const hidden = hiddenKeys();
+    for (const key of [...trustedUnmuted]) {
+      if (!known.has(key) || muted.has(key)) trustedUnmuted.delete(key);
+    }
+    for (const key of visibleKeys) trustedUnmuted.add(key);
+    let retainedUnknown = 0;
+    for (const key of orderKeys) {
+      if (hidden.has(key) && !muted.has(key) && trustedUnmuted.has(key)) retainedUnknown += 1;
+    }
+    const authoritative = props.waitingRequests;
+    if (authoritative === undefined) return Math.max(0, orderKeys.length - muted.size);
+    return Math.max(visibleKeys.length, Math.min(authoritative, orderKeys.length), retainedUnknown);
   });
   const showFinish = () => visibleOrder().length === 0 || finishPreview() || currentItem() === null;
   const canMoveEnd = () => {
@@ -574,6 +591,23 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     }
   }
 
+  // An explicit selection, full-conversation opening, answer, or note edit is
+  // the reader taking over: the old automatic restore intent is cancelled so
+  // unmuting a previous card never pulls them away from what they are doing.
+  function takeOver(): void {
+    setRestoreKeys([]);
+  }
+
+  function rememberQuestionDraft(questionId: string, draft: QuestionDraft): void {
+    questionDrafts.set(questionId, draft);
+  }
+
+  function clearQuestionDraft(key: string): void {
+    const item = itemSnapshots().get(key);
+    const questionId = item?.entry?.kind === "question" ? item.entry.question.question : null;
+    if (questionId !== null) questionDrafts.delete(questionId);
+  }
+
   function flashNotice(message: string | null) {
     setRemovedNotice(message === null ? null : { text: message });
     if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
@@ -614,8 +648,11 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         untrack(hiddenKeys).has(active)
       ) {
         const visible = new Set(untrack(visibleOrder).filter((candidate) => candidate !== key));
-        nextKey = nearestVisibleKey(nextOrder, key, visible);
+        // Anchor at the answered card in the pre-answer order so the next
+        // visible neighbour wins instead of falling back to the queue head.
+        nextKey = nearestVisibleKey(currentOrder, key, visible);
       }
+      clearQuestionDraft(key);
       setHandledKeys((known) => {
         const next = new Set(known);
         next.add(key);
@@ -1030,6 +1067,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     outgoingDraft?: OutgoingDraftValues,
   ): Promise<void> {
     const key = attentionId(entry);
+    takeOver();
     if (!guardWrite(key)) return;
     setBusyKey(key);
     setError(null);
@@ -1070,6 +1108,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     decision: QuestionDecision,
   ): Promise<void> {
     const key = attentionId(entry);
+    takeOver();
     if (!guardWrite(key)) return;
     setBusyKey(key);
     setError(null);
@@ -1094,6 +1133,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     label: string = t("triage.submitted"),
   ): Promise<string | null> {
     const key = attentionId(entry);
+    takeOver();
     if (offline()) return t("triage.offline");
     if (busyKey() === key || settling()?.key === key) return null;
     setBusyKey(key);
@@ -1117,6 +1157,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   ): Promise<void> {
     if (entry.kind !== "control_request") return;
     const key = attentionId(entry);
+    takeOver();
     if (!guardWrite(key)) return;
     const wait = entry.wait;
     const request = wait.request ?? null;
@@ -1162,6 +1203,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
 
   async function ackSummon(item: TriageItem): Promise<void> {
     if (item.summon === undefined) return;
+    takeOver();
     if (!guardWrite(item.key)) return;
     setBusyKey(item.key);
     setError(null);
@@ -1180,6 +1222,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (item.summon === undefined) return;
     const tasks = item.summon.tasks ?? [];
     if (tasks.length === 0) return;
+    takeOver();
     if (!guardWrite(item.key)) return;
     setBusyKey(item.key);
     setError(null);
@@ -1198,6 +1241,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
 
   async function dismissTask(item: TriageItem): Promise<void> {
     if (item.taskRequest === undefined) return;
+    takeOver();
     if (!guardWrite(item.key)) return;
     setBusyKey(item.key);
     setError(null);
@@ -1214,6 +1258,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
 
   async function continueTask(item: TriageItem): Promise<void> {
     if (item.taskRequest === undefined) return;
+    takeOver();
     if (!guardWrite(item.key)) return;
     setBusyKey(item.key);
     setError(null);
@@ -1239,6 +1284,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   }
 
   async function sendReply(item: TriageItem, text: string): Promise<void> {
+    takeOver();
     if (offline()) throw new Error(t("triage.offline"));
     if (busyKey() !== null || settling() !== null || moving()) {
       throw new Error(t("triage.reply.failed"));
@@ -1264,6 +1310,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
 
   function openFullConversationFor(item: TriageItem | null): void {
     if (item === null) return;
+    takeOver();
     if (props.onOpenFullConversation) {
       props.onOpenFullConversation({
         conversationId: item.conversationId,
@@ -1321,12 +1368,13 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   };
 
   function selectKey(key: string | null): void {
-    if (key === null || key === currentKey()) return;
+    if (key === null) return;
     if (hiddenKeys().has(key)) return;
     if (busyKey() !== null || settling() !== null || moving()) return;
-    setCurrentKey(key);
-    // An explicit choice outranks a card that was withheld earlier: when it
-    // comes back it joins the queue without pulling the reader away.
+    if (key !== currentKey()) setCurrentKey(key);
+    // An explicit choice (even selecting the same card again) outranks a card
+    // that was withheld earlier: when it comes back it joins the queue without
+    // pulling the reader away.
     setRestoreKeys([]);
     setError(null);
     setFinishPreview(false);
@@ -1445,7 +1493,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (mod || event.altKey) return;
     if (event.key === "?") {
       event.preventDefault();
-      setHelpOpen(true);
+      openHelp();
       return;
     }
     if (key === "j" || event.key === "ArrowDown") {
@@ -1714,8 +1762,48 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     setDirectoryOpen(false);
   }
 
+  let dialogOpener: HTMLElement | null = null;
+  function currentDialogOpener(): HTMLElement | null {
+    const active = document.activeElement;
+    return active instanceof HTMLElement && active !== document.body ? active : null;
+  }
   function openQueueDirectory(): void {
+    dialogOpener = currentDialogOpener();
     setDirectoryOpen(true);
+  }
+  function openHelp(): void {
+    dialogOpener = currentDialogOpener();
+    setHelpOpen(true);
+  }
+  // A deck-owned dialog (help or directory) hands focus back to its opener
+  // while it still exists, otherwise to the surviving card, finish heading, or
+  // panel. It never steals focus while the deck is suspended or covered.
+  function restoreDeckDialogFocus(): HTMLElement | undefined {
+    if (props.suspended === true || disposed || !panel?.isConnected) return undefined;
+    if (!isTopShortcutLayer("triage")) return undefined;
+    const opener = dialogOpener;
+    dialogOpener = null;
+    if (opener !== null && opener !== document.body && opener.isConnected) return opener;
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active.isConnected &&
+      !panel?.contains(active) &&
+      active.closest(".dialog-layer") === null
+    ) {
+      return undefined;
+    }
+    const focusable = (element: HTMLElement): HTMLElement => {
+      if (!element.hasAttribute("tabindex")) element.setAttribute("tabindex", "-1");
+      return element;
+    };
+    if (showFinish()) {
+      return focusable(
+        finishTitle ?? panel?.querySelector<HTMLElement>("[data-triage-finish]") ?? panel,
+      );
+    }
+    return focusable(panel?.querySelector<HTMLElement>("[data-triage-card]") ?? panel);
   }
 
   function queueTime(item: TriageItem): string | null {
@@ -2204,6 +2292,11 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
               settledLabel={options.active !== false ? settledLabel() : null}
               error={options.active !== false ? currentError() : null}
               focusReplyToken={options.active !== false ? replyFocusToken() : 0}
+              questionDraft={(questionId) => questionDrafts.get(questionId)}
+              onQuestionDraftChange={(questionId, draft) =>
+                rememberQuestionDraft(questionId, draft)
+              }
+              onTakeOver={options.active !== false ? takeOver : undefined}
               onReplyBusyChange={(busy) => {
                 if (options.active !== false) setReplyBusy(busy);
               }}
@@ -2265,7 +2358,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
                     type="button"
                     class="triage__help"
                     aria-label={t("triage.keys.title")}
-                    onClick={() => setHelpOpen(true)}
+                    onClick={openHelp}
                   >
                     <span>{t("triage.keys.title")}</span>
                     <kbd>?</kbd>
@@ -2464,6 +2557,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
               title={t("triage.title")}
               closeLabel={t("common.close")}
               size="md"
+              restoreFocus={() => restoreDeckDialogFocus()}
               onClose={() => setDirectoryOpen(false)}
             >
               <div class="triage__directory">{queuePanel(true)}</div>
@@ -2475,6 +2569,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
               title={t("triage.keys.title")}
               closeLabel={t("common.close")}
               size="sm"
+              restoreFocus={() => restoreDeckDialogFocus()}
               onClose={() => setHelpOpen(false)}
             >
               <dl class="triage__keys">
