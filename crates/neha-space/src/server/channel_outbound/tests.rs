@@ -4159,7 +4159,6 @@ fn a_waiting_card_follows_the_users_attention() {
 #[test]
 fn a_waiting_card_in_a_thread_is_suppressed_only_while_that_thread_is_viewed() {
     let fixture = permission_fixture();
-    let group = fixture.group;
     let thread2 = Id::new();
     let mut payload = question_payload(
         fixture.question_run,
@@ -4178,19 +4177,42 @@ fn a_waiting_card_in_a_thread_is_suppressed_only_while_that_thread_is_viewed() {
         &card_facts_from_state(&fixture.state, &payload.card),
     )
     .expect("the owner may answer the Board Question");
+    let chat = ready.chat;
+    let resolved_thread = ready.thread.expect("the waiting entry keeps its Thread");
     assert_eq!(
-        ready.thread,
-        Some(thread2),
+        resolved_thread, thread2,
         "the resolved waiting entry keeps its Thread"
     );
 
     let presence = crate::presence::Presence::default();
     let connection = Id::new();
     presence.connect(fixture.owner, Id::new(), connection, None);
+    // Viewing Thread 1 neither covers Thread 2 nor its waiting card.
+    let thread1 = Id::new();
+    presence.report_thread(fixture.owner, connection, true, Some(chat), Some(thread1));
+    assert!(waiting_presence_viewing(
+        &presence,
+        fixture.owner,
+        chat,
+        Some(thread1)
+    ));
+    assert!(!waiting_presence_viewing(
+        &presence,
+        fixture.owner,
+        chat,
+        Some(resolved_thread)
+    ));
+    assert!(!waiting_presence_suppressed(
+        &presence,
+        fixture.owner,
+        chat,
+        Some(resolved_thread)
+    ));
     // Viewing the Group main stream does not count as viewing Thread 2.
-    presence.report_thread(fixture.owner, connection, true, Some(group), None);
-    let viewing = waiting_presence_viewing(&presence, fixture.owner, group, Some(thread2));
-    let suppressed = waiting_presence_suppressed(&presence, fixture.owner, group, Some(thread2));
+    presence.report_thread(fixture.owner, connection, true, Some(chat), None);
+    let viewing = waiting_presence_viewing(&presence, fixture.owner, chat, Some(resolved_thread));
+    let suppressed =
+        waiting_presence_suppressed(&presence, fixture.owner, chat, Some(resolved_thread));
     assert!(!viewing);
     assert!(!suppressed);
     assert_eq!(
@@ -4218,9 +4240,16 @@ fn a_waiting_card_in_a_thread_is_suppressed_only_while_that_thread_is_viewed() {
     );
 
     // Viewing Thread 2 itself suppresses its waiting card.
-    presence.report_thread(fixture.owner, connection, true, Some(group), Some(thread2));
-    let viewing = waiting_presence_viewing(&presence, fixture.owner, group, Some(thread2));
-    let suppressed = waiting_presence_suppressed(&presence, fixture.owner, group, Some(thread2));
+    presence.report_thread(
+        fixture.owner,
+        connection,
+        true,
+        Some(chat),
+        Some(resolved_thread),
+    );
+    let viewing = waiting_presence_viewing(&presence, fixture.owner, chat, Some(resolved_thread));
+    let suppressed =
+        waiting_presence_suppressed(&presence, fixture.owner, chat, Some(resolved_thread));
     assert!(viewing);
     assert!(suppressed);
     assert_eq!(

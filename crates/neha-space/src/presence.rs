@@ -708,8 +708,9 @@ mod tests {
         assert!(presence.suppresses_thread(user, NoticeKind::Address, group, Some(thread_a)));
         assert!(!presence.suppresses_thread(user, NoticeKind::Address, group, Some(thread_b)));
 
-        // Waiting cards follow the same Thread scope, and viewing a Thread is
-        // not the same as viewing the Group's main stream.
+        // Waiting cards follow the same Thread scope: a lease on a Thread
+        // covers its Conversation's main stream too, while a lease on the
+        // main stream does not cover any Thread.
         assert!(presence.viewing_thread(user, group, Some(thread_a)));
         assert!(!presence.viewing_thread(user, group, Some(thread_b)));
         presence.report_thread(user, conn, true, Some(group), None);

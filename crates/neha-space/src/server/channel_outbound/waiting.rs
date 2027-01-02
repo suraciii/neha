@@ -1871,6 +1871,11 @@ async fn pending_approvals_in_chat(server: &SpaceServer, chat: Id) -> usize {
 /// Credential request still lives. The id the event names must still be
 /// pending, or an answer recorded before delivery makes the card stale.
 pub(super) async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingPayload> {
+    // Unlike push.rs, a Group root-anchored Run keeps its Thread id here: its
+    // QuestionCard renders in that Thread root, so the waiting card belongs to
+    // the Thread the User opens rather than the Group main stream. A legacy
+    // root-anchored Board Run without a stored thread_id stays on the main
+    // stream.
     let run_thread = |run: Id| -> Option<Id> {
         server.state.read().ok().and_then(|state| {
             state

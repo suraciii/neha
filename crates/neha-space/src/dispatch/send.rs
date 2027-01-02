@@ -2275,11 +2275,14 @@ async fn pending_question_candidates(
         let Some(run) = state.runs.get(&question.run) else {
             continue;
         };
-        // Only a foreground User Run's Question is answered by the User's next
-        // ordinary Message. A background Run's Question stays pending for its
-        // Card/QuestionDock so a new instruction is never recorded as its
+        // Only a foreground Run's Question is answered by the User's next
+        // ordinary Message: a User Run anywhere, or a BoardTask Run in its
+        // threaded container. A background Run's Question stays pending for
+        // its Card/QuestionDock so a new instruction is never recorded as its
         // answer.
-        if run.origin != RunOrigin::User || run.subagent.is_some() || run.quiet {
+        let allowed_origin =
+            run.origin == RunOrigin::User || (group && run.origin == RunOrigin::BoardTask);
+        if !allowed_origin || run.subagent.is_some() || run.quiet {
             continue;
         }
         if group && state.run_thread_id(run) != thread {
@@ -4176,6 +4179,7 @@ mod tests {
         chat: Id,
         origin: neha::record::RunOrigin,
         subagent: Option<Id>,
+        quiet: bool,
     ) -> (Id, Id) {
         let run = Id::new();
         let message = Id::new();
@@ -4198,6 +4202,9 @@ mod tests {
         if let Some(subagent) = subagent {
             queued["subagent"] = json!(subagent);
             started["subagent"] = json!(subagent);
+        }
+        if quiet {
+            queued["quiet"] = json!(true);
         }
         space
             .record(
@@ -4226,6 +4233,7 @@ mod tests {
         chat: Id,
         origin: neha::record::RunOrigin,
         subagent: Option<Id>,
+        quiet: bool,
     ) -> (Id, Id) {
         let run = Id::new();
         let trigger = Id::new();
@@ -4250,6 +4258,9 @@ mod tests {
         if let Some(subagent) = subagent {
             queued["subagent"] = json!(subagent);
             started["subagent"] = json!(subagent);
+        }
+        if quiet {
+            queued["quiet"] = json!(true);
         }
         space
             .record(
@@ -4307,13 +4318,18 @@ mod tests {
     /// queues a new User Run instead and leaves the background Run untouched.
     #[tokio::test]
     async fn background_runs_are_never_steered_in_a_one_to_one_chat() {
-        for origin in [
-            neha::record::RunOrigin::Automation,
-            neha::record::RunOrigin::ProcessEvent,
-            neha::record::RunOrigin::SubagentDelivery,
-        ] {
+        let cases = [
+            (neha::record::RunOrigin::Automation, None, false),
+            (neha::record::RunOrigin::ProcessEvent, None, false),
+            (neha::record::RunOrigin::SubagentDelivery, None, false),
+            (neha::record::RunOrigin::Subagent, Some(Id::new()), false),
+            (neha::record::RunOrigin::User, Some(Id::new()), false),
+            (neha::record::RunOrigin::User, None, true),
+        ];
+        for (index, (origin, subagent, quiet)) in cases.into_iter().enumerate() {
             let (space, owner, bot, chat) = primary_live_fixture().await;
-            let (run, message) = seed_started_run(&space, owner, bot, chat, origin, None).await;
+            let (run, message) =
+                seed_started_run(&space, owner, bot, chat, origin, subagent, quiet).await;
             let pause = neha_bot::run::pause_work_for_test(bot);
             space.plane.runs.set_active_run(bot, chat, None, run, None);
             space.plane.runs.wake_main(space.deps(), bot, chat, None);
@@ -4322,7 +4338,7 @@ mod tests {
             let outcome = send(
                 &space,
                 &account,
-                &format!("background-steer-{origin:?}"),
+                &format!("background-steer-{index}-{origin:?}"),
                 send_arguments(chat, Vec::new(), "new foreground instruction"),
             )
             .await;
@@ -4331,14 +4347,18 @@ mod tests {
                     .events
                     .iter()
                     .any(|event| event.kind == EventKind::RunSteered),
-                "{origin:?} Run must not receive a foreground steer"
+                "{origin:?} subagent={subagent:?} quiet={quiet} Run must not receive a foreground steer"
             );
             let queued: Vec<_> = outcome
                 .events
                 .iter()
                 .filter(|event| event.kind == EventKind::RunQueued)
                 .collect();
-            assert_eq!(queued.len(), 1, "{origin:?} queues one new User Run");
+            assert_eq!(
+                queued.len(),
+                1,
+                "{origin:?} subagent={subagent:?} quiet={quiet} queues one new User Run"
+            );
             assert_ne!(queued[0].data["run"], json!(run));
             assert_eq!(outcome.result["targets"][0]["kind"], json!("queued"));
             let new_run: Id =
@@ -4349,6 +4369,7 @@ mod tests {
                 assert_eq!(background.status, neha_record::state::RunStatus::Running);
                 assert_eq!(background.message, message);
                 assert_eq!(background.origin, origin);
+                assert_eq!(background.quiet, quiet);
                 let foreground = &state.runs[&new_run];
                 assert_eq!(foreground.origin, neha::record::RunOrigin::User);
                 assert_eq!(foreground.status, neha_record::state::RunStatus::Queued);
@@ -4369,6 +4390,7 @@ mod tests {
             chat,
             neha::record::RunOrigin::User,
             None,
+            false,
         )
         .await;
         let pause = neha_bot::run::pause_work_for_test(bot);
@@ -4414,16 +4436,18 @@ mod tests {
     #[tokio::test]
     async fn background_questions_do_not_swallow_a_new_message_and_stay_answerable() {
         let cases = [
-            (neha::record::RunOrigin::Automation, None),
-            (neha::record::RunOrigin::ProcessEvent, None),
-            (neha::record::RunOrigin::SubagentDelivery, None),
-            (neha::record::RunOrigin::Subagent, Some(Id::new())),
-            (neha::record::RunOrigin::User, Some(Id::new())),
+            (neha::record::RunOrigin::Automation, None, false),
+            (neha::record::RunOrigin::ProcessEvent, None, false),
+            (neha::record::RunOrigin::SubagentDelivery, None, false),
+            (neha::record::RunOrigin::Subagent, Some(Id::new()), false),
+            (neha::record::RunOrigin::User, Some(Id::new()), false),
+            (neha::record::RunOrigin::User, None, true),
+            (neha::record::RunOrigin::BoardTask, None, false),
         ];
-        for (index, (origin, subagent)) in cases.into_iter().enumerate() {
+        for (index, (origin, subagent, quiet)) in cases.into_iter().enumerate() {
             let (space, owner, bot, chat) = primary_fixture().await;
             let (run, question) =
-                seed_question_run(&space, owner, bot, chat, origin, subagent).await;
+                seed_question_run(&space, owner, bot, chat, origin, subagent, quiet).await;
             let account = account(owner);
             let outcome = send(
                 &space,
@@ -4437,7 +4461,7 @@ mod tests {
                     .events
                     .iter()
                     .any(|event| event.kind == EventKind::QuestionDecided),
-                "{origin:?} Question must not swallow the new Message"
+                "{origin:?} subagent={subagent:?} quiet={quiet} Question must not swallow the new Message"
             );
             let queued: Vec<_> = outcome
                 .events
@@ -4451,7 +4475,7 @@ mod tests {
                 let state = space.plane.state.read().unwrap();
                 assert!(
                     state.questions[&question].pending(),
-                    "{origin:?} Question stays pending"
+                    "{origin:?} subagent={subagent:?} quiet={quiet} Question stays pending"
                 );
                 assert_eq!(
                     state.runs[&run].status,
@@ -4498,6 +4522,7 @@ mod tests {
             chat,
             neha::record::RunOrigin::User,
             None,
+            false,
         )
         .await;
         let account = account(owner);
@@ -4523,6 +4548,213 @@ mod tests {
         assert_eq!(decided[0].data["question"], json!(question));
         assert_eq!(decided[0].data["decision"]["kind"], json!("answered"));
         assert_eq!(decided[0].data["decision"]["text"], json!("Use PDF"));
+        assert_eq!(outcome.result["targets"][0]["kind"], json!("answered"));
+        let state = space.plane.state.read().unwrap();
+        assert!(!state.questions[&question].pending());
+    }
+
+    /// A foreground Question beside a background Question answers only the
+    /// foreground one; the background Question stays pending for its Card.
+    #[tokio::test]
+    async fn mixed_foreground_and_background_questions_answer_only_the_foreground() {
+        let (space, owner, bot, chat) = primary_fixture().await;
+        let (_background_run, background_question) = seed_question_run(
+            &space,
+            owner,
+            bot,
+            chat,
+            neha::record::RunOrigin::Automation,
+            None,
+            false,
+        )
+        .await;
+        let (_foreground_run, foreground_question) = seed_question_run(
+            &space,
+            owner,
+            bot,
+            chat,
+            neha::record::RunOrigin::User,
+            None,
+            false,
+        )
+        .await;
+        let account = account(owner);
+        let outcome = send(
+            &space,
+            &account,
+            "mixed-questions",
+            send_arguments(chat, Vec::new(), "Use PDF"),
+        )
+        .await;
+        let decided: Vec<_> = outcome
+            .events
+            .iter()
+            .filter(|event| event.kind == EventKind::QuestionDecided)
+            .collect();
+        assert_eq!(decided.len(), 1);
+        assert_eq!(decided[0].data["question"], json!(foreground_question));
+        assert!(
+            !outcome
+                .events
+                .iter()
+                .any(|event| event.kind == EventKind::RunQueued)
+        );
+        let state = space.plane.state.read().unwrap();
+        assert!(!state.questions[&foreground_question].pending());
+        assert!(state.questions[&background_question].pending());
+    }
+
+    /// A BoardTask Run's Question in its Group Thread still answers directly
+    /// from a Message posted in that Thread.
+    #[tokio::test]
+    async fn a_board_task_question_in_a_thread_is_answered_by_a_thread_message() {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let group = Id::new();
+        let root = Id::new();
+        let card = Id::new();
+        let question = Id::new();
+        let run = Id::new();
+        space
+            .record(
+                Id::new(),
+                "board-task-thread-question",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Neha",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "Ops"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupGrantSet,
+                        Author::User(owner),
+                        json!({
+                            "group": group,
+                            "principal": {"kind": "bot", "id": bot},
+                            "role": "post",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": root, "chat": group, "text": "deploy build"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": group,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": root,
+                            "settles_command": false,
+                            "origin": "board_task",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": group,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": root,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "message": card,
+                            "chat": group,
+                            "text": "Pick an environment",
+                            "run": run,
+                            "reply_to": root,
+                            "card": {
+                                "kind": "question",
+                                "question": question,
+                                "input": {"text": "Pick an environment"},
+                            },
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::QuestionRequested,
+                        Author::Bot(bot),
+                        json!({
+                            "question": question,
+                            "message": card,
+                            "run": run,
+                            "chat": group,
+                            "bot": bot,
+                            "acting": owner,
+                            "step": 1,
+                            "index": 0,
+                            "call": "ask",
+                            "input": {"text": "Pick an environment"},
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        let account = account(owner);
+        let mut arguments = send_arguments(group, Vec::new(), "Use Staging");
+        arguments.reply_to = Some(root);
+        let outcome = send(&space, &account, "board-task-thread-answer", arguments).await;
+        let decided: Vec<_> = outcome
+            .events
+            .iter()
+            .filter(|event| event.kind == EventKind::QuestionDecided)
+            .collect();
+        assert_eq!(decided.len(), 1);
+        assert_eq!(decided[0].data["question"], json!(question));
+        assert_eq!(decided[0].data["decision"]["text"], json!("Use Staging"));
+        assert!(
+            !outcome
+                .events
+                .iter()
+                .any(|event| event.kind == EventKind::RunQueued)
+        );
         assert_eq!(outcome.result["targets"][0]["kind"], json!("answered"));
         let state = space.plane.state.read().unwrap();
         assert!(!state.questions[&question].pending());
