@@ -292,6 +292,10 @@ export interface ChatFlatProps {
   activity: RunActivity | null;
   // The last Run this Chat stopped, if any: one quiet row that shows the end.
   stopped: RunActivity | null;
+  // The Thread's latest User-stopped Run, for a Group or Board Thread.
+  threadStopped?: ChatSessionPort["threadStopped"];
+  // Retires a Thread stop row when the User sends that Bot another Message.
+  retireThreadStoppedForBot?: ChatSessionPort["retireThreadStoppedForBot"];
   // The card the User asked to see, an approval or a credential request, so the
   // Chat scrolls to it.
   focus: string | null;
@@ -610,6 +614,9 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       stopping: read("stopping"),
       activity: read("activity"),
       stopped: read("stopped"),
+      threadStopped: flat.threadStopped as ChatSessionPort["threadStopped"],
+      retireThreadStoppedForBot:
+        flat.retireThreadStoppedForBot as ChatSessionPort["retireThreadStoppedForBot"],
       focus: read("focus"),
       focusMessage: read("focusMessage"),
       locate: read("locate"),

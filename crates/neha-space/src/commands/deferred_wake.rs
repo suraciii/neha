@@ -331,6 +331,7 @@ fn task_allows_deferred_wake(
             }
         }
         TaskState::Blocked
+        | TaskState::Paused
         | TaskState::Ready
         | TaskState::Waiting
         | TaskState::Completed

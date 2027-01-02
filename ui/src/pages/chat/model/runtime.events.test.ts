@@ -1253,6 +1253,101 @@ describe("the runtime's stopped row across sessions and Chats", () => {
   });
 });
 
+describe("the runtime's stopped Thread row for Group Runs", () => {
+  const group: Group = {
+    id: "g1",
+    owner: "u1",
+    name: "Team",
+    created: "2026-01-01T00:00:00.000Z",
+    members: [],
+    status: "idle",
+    active_runs: [],
+  };
+  function groupRuntime() {
+    return runtime({
+      state: { groups: [group], activeGroup: group },
+      groups: [group],
+    });
+  }
+  function started(run: string, thread: string, seq: string, bot = "b1") {
+    return event(
+      "neha.run.started",
+      { run, chat: "g1", thread_id: thread, bot, origin: "user" },
+      seq,
+    );
+  }
+  function finished(run: string, status: string, seq: string, stopCause?: string) {
+    return event(
+      "neha.run.finished",
+      {
+        run,
+        status,
+        error: null,
+        ...(stopCause === undefined ? {} : { stop_cause: stopCause }),
+      },
+      seq,
+    );
+  }
+
+  it("keeps a User-stopped Group Run as its Thread's quiet row", () => {
+    const { value, record } = groupRuntime();
+    record().handleRecordEvent(started("r-stop", "t1", "2"));
+    record().handleRecordEvent(finished("r-stop", "cancelled", "3", "user_stop"));
+    flush();
+    expect(value.threadStopped("g1", "t1")?.run).toBe("r-stop");
+    expect(value.threadStopped("g1", "t2")).toBeNull();
+  });
+
+  it("keeps a cancelled Run that no User stopped out of the Thread's row", () => {
+    const { value, record } = groupRuntime();
+    record().handleRecordEvent(started("r-yield", "t1", "2"));
+    record().handleRecordEvent(finished("r-yield", "cancelled", "3"));
+    flush();
+    expect(value.threadStopped("g1", "t1")).toBeNull();
+  });
+
+  it("keeps the row through a new Run and retires it when the same Bot completes", () => {
+    const { value, record } = groupRuntime();
+    record().handleRecordEvent(started("r-stop", "t1", "2"));
+    record().handleRecordEvent(finished("r-stop", "cancelled", "3", "user_stop"));
+    record().handleRecordEvent(started("r-next", "t1", "4"));
+    flush();
+    expect(value.threadStopped("g1", "t1")?.run).toBe("r-stop");
+    record().handleRecordEvent(finished("r-next", "succeeded", "5"));
+    flush();
+    expect(value.threadStopped("g1", "t1")).toBeNull();
+  });
+
+  it("keeps the row when a sibling Bot's Run completes in the same Thread", () => {
+    const { value, record } = groupRuntime();
+    record().handleRecordEvent(started("r-stop", "t1", "2", "b1"));
+    record().handleRecordEvent(finished("r-stop", "cancelled", "3", "user_stop"));
+    record().handleRecordEvent(started("r-other", "t1", "4", "b2"));
+    record().handleRecordEvent(finished("r-other", "succeeded", "5"));
+    flush();
+    expect(value.threadStopped("g1", "t1")?.run).toBe("r-stop");
+    expect(value.threadStopped("g1", "t1")?.bot).toBe("b1");
+  });
+
+  it("records a User-stopped Run the page did not follow", () => {
+    const { value, record } = groupRuntime();
+    record().handleRecordEvent(started("r-first", "t1", "2", "b1"));
+    record().handleRecordEvent(started("r-second", "t1", "3", "b2"));
+    record().handleRecordEvent(finished("r-second", "cancelled", "4", "user_stop"));
+    flush();
+    expect(value.threadStopped("g1", "t1")?.run).toBe("r-second");
+  });
+
+  it("records the row from the Stop action before its RunFinished event lands", async () => {
+    const { value, record } = groupRuntime();
+    record().handleRecordEvent(started("r-stop", "t1", "2"));
+    flush();
+    await value.stopRun();
+    flush();
+    expect(value.threadStopped("g1", "t1")?.run).toBe("r-stop");
+  });
+});
+
 describe("taking over a 1:1 Chat's remaining main Run", () => {
   const liveChat = {
     id: "h1",

@@ -136,6 +136,17 @@ pub(crate) async fn stop_end_events(
     context: &Core<'_>,
     run: &neha_record::state::RunView,
 ) -> Result<Vec<EventDraft>, ApiError> {
+    stop_end_events_with_cause(context, run, None).await
+}
+
+/// The same stopped-end drafts, naming why the Run was stopped when a User
+/// stopped it. Only the User's own Stop passes `Some(UserStop)`; every
+/// cascade or deletion passes `None`.
+pub(crate) async fn stop_end_events_with_cause(
+    context: &Core<'_>,
+    run: &neha_record::state::RunView,
+    stop_cause: Option<neha::record::RunStopCause>,
+) -> Result<Vec<EventDraft>, ApiError> {
     let pending_approval = neha_bot::run::drafts::load_pending_approvals_for_runs(
         &context.store.reader(),
         context.state,
@@ -149,7 +160,12 @@ pub(crate) async fn stop_end_events(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        neha_bot::run::drafts::stop_run_drafts_with(&state, run, pending_approval.as_ref())
+        neha_bot::run::drafts::stop_run_drafts_with_cause(
+            &state,
+            run,
+            pending_approval.as_ref(),
+            stop_cause,
+        )
     };
 
     Ok(drafts)

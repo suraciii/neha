@@ -277,8 +277,12 @@ pub(crate) async fn run_stop(
             )
             .await
             .map_err(store_error)?;
-            let mut drafts =
-                crate::commands::cleanup::stop_end_events(context.core, active).await?;
+            let mut drafts = crate::commands::cleanup::stop_end_events_with_cause(
+                context.core,
+                active,
+                Some(neha::record::RunStopCause::UserStop),
+            )
+            .await?;
             {
                 let state = context
                     .core
@@ -429,9 +433,9 @@ async fn refuse_unreadable_claim(context: &RunsEnv<'_>, run: Id) -> Result<(), A
 /// Ends a Board Task whose binding Run already finished.
 ///
 /// The Run keeps its recorded end: a second `RunFinished` would rewrite the
-/// work it did. The Task settles to `ready` instead, and every live child or
-/// queued delivery of its claim ends in the same transaction, because a Task
-/// that returns to the Board owns no lane any more.
+/// work it did. The User stopped the Task's remaining work, so the Task
+/// settles to `paused`, and every live child or queued delivery of its claim
+/// ends in the same transaction, because a paused Task owns no lane any more.
 async fn settle_bound_task(
     context: &RunsEnv<'_>,
     account: &Account,
@@ -467,7 +471,7 @@ async fn settle_bound_task(
         Author::User(account.id),
         serde_json::to_value(neha::record::TaskStateChanged {
             task: view.task,
-            state: neha::record::TaskState::Ready,
+            state: neha::record::TaskState::Paused,
             run: None,
             bot: None,
             by: view.owner,
