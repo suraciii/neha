@@ -901,6 +901,7 @@ pub(crate) const V84_SCHEMA: &[&str] = &[
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS archived_at BIGINT",
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS state_changed_at BIGINT",
 ];
+
 /// The additive schema 86 per-member MCP OAuth client override column, also
 /// used by `--expand` and convergence.
 ///
@@ -909,6 +910,16 @@ pub(crate) const V84_SCHEMA: &[&str] = &[
 /// untouched. Writers fill it only once `min_reader_version` reaches 86.
 pub(crate) const V86_SCHEMA: &[&str] =
     &["ALTER TABLE mcps ADD COLUMN IF NOT EXISTS user_oauth_clients_json TEXT"];
+
+/// The additive schema 87 work progress columns on Threads and 1:1 Chats,
+/// also used by `--expand` and convergence.
+pub(crate) const V87_SCHEMA: &[&str] = &[
+    "ALTER TABLE threads ADD COLUMN IF NOT EXISTS plan_json TEXT",
+    "ALTER TABLE threads ADD COLUMN IF NOT EXISTS plan_updated_at BIGINT",
+    "ALTER TABLE threads ADD COLUMN IF NOT EXISTS plan_updated_by TEXT",
+    "ALTER TABLE chats ADD COLUMN IF NOT EXISTS work_plan_json TEXT",
+    "ALTER TABLE chats ADD COLUMN IF NOT EXISTS work_plan_updated_at BIGINT",
+];
 /// The table locks the schema 69 `Contract` backfill takes before rewriting
 /// each totals table, in the same order as the live writer.
 ///
@@ -1143,6 +1154,9 @@ pub(crate) static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for statement in V86_SCHEMA {
+        push(statement);
+    }
+    for statement in V87_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {

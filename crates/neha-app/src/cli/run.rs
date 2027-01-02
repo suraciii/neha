@@ -1666,14 +1666,17 @@ mod tests {
             neha::record::PlanEntry {
                 title: "Read the receipts".to_owned(),
                 state: PlanState::Done,
+                note: None,
             },
             neha::record::PlanEntry {
                 title: "Buy the pass".to_owned(),
                 state: PlanState::Doing,
+                note: None,
             },
             neha::record::PlanEntry {
                 title: "Email finance".to_owned(),
                 state: PlanState::Pending,
+                note: None,
             },
         ];
         let view = run_show(run, plan);
@@ -1702,6 +1705,7 @@ mod tests {
             vec![neha::record::PlanEntry {
                 title: "a\nforged \u{1b}[31mred".to_owned(),
                 state: PlanState::Doing,
+                note: None,
             }],
         );
         let mut shown = Vec::new();

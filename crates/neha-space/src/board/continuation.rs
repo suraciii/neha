@@ -909,6 +909,7 @@ mod tests {
             state_history: None,
             archived_at: None,
             state_changed_at: None,
+            work_plan_summary: None,
         }
     }
 
@@ -1410,6 +1411,7 @@ mod proptests {
                 state_history: None,
                 archived_at: None,
                 state_changed_at: None,
+                work_plan_summary: None,
             };
             let delivery = has_delivery.then(Id::new);
             let process_wake = has_process_wake.then(Id::new);

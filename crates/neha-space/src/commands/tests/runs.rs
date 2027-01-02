@@ -958,6 +958,38 @@ fn a_resume_after_a_plan_call_replays_its_recorded_list() {
 }
 
 #[test]
+fn a_resume_after_a_refused_plan_call_replays_its_recorded_answer() {
+    // The surface refused the plan call without writing a plan. The refusal
+    // is recorded as the call's answer, so a wait-resume replays it instead
+    // of failing on a missing plan.
+    let (mut state, run, approved_action) = waiting_state(
+        json!([
+            {"call": "call-0", "tool": "plan", "arguments": {"entries": []}, "refused": null},
+            {"call": "call-1", "tool": "shell", "arguments": {"command": "b"}, "refused": null},
+        ]),
+        1,
+        "shell",
+        json!({"command": "b"}),
+        &[],
+    );
+    let refusal = "The plan was not changed: this Task is assigned to another Bot.";
+    answer(&mut state, &run, 1, "call-0", refusal, 100);
+    let (messages, _history_cursors, resume, _usage) = prepare_resume_replay(
+        &state,
+        &run,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the record resumes");
+
+    assert_eq!(resume.from, 1);
+    assert_eq!(resume.calls.len(), 2);
+    assert_eq!(resume.approved_action, Some(approved_action));
+    assert_eq!(messages.len(), 1, "the refusal ends the history");
+    assert_eq!(messages[0].content.as_deref(), Some(refusal));
+}
+
+#[test]
 fn a_restart_reads_the_skips_a_wait_recorded() {
     // A reply after a handoff asked for a click and then a takeover
     // request: the click is skipped and the request waits. A restart
@@ -7405,6 +7437,8 @@ mod read_details {
                         waiting: None,
                         background: None,
                         last_message_preview: None,
+                        work_plan: None,
+                        work_plan_summary: None,
                     },
                 );
                 state.runs.insert(run.id, run.clone());
@@ -11590,38 +11624,44 @@ async fn a_run_freezes_its_instruction_until_a_compaction_refreshes_it() {
         "a normal step keeps the frozen instruction"
     );
 
-    // A plan write while the Run works must not rewrite the step's prefix.
-    space
-        .plane
-        .state
-        .write()
-        .unwrap()
-        .runs
-        .get_mut(&run)
-        .unwrap()
-        .plan = vec![PlanEntry {
-        title: "Buy the pass".to_owned(),
-        state: PlanState::Doing,
-    }];
+    // A work-plan write while the Run works must not rewrite the step's prefix.
+    {
+        let mut state = space.plane.state.write().unwrap();
+        let plan = neha_record::state::WorkPlan {
+            entries: vec![PlanEntry {
+                title: "Buy the pass".to_owned(),
+                state: PlanState::Doing,
+                note: None,
+            }],
+            updated_at: neha::time::Timestamp::UNIX_EPOCH,
+            updated_by: Some(bot),
+        };
+        let chat_view = state.chats.get_mut(&chat).unwrap();
+        chat_view.work_plan_summary = Some(neha_record::state::WorkPlanSummary::from(&plan));
+        chat_view.work_plan = Some(plan);
+    }
     assert_eq!(
         recorder.start_instruction().await,
         frozen,
-        "the frozen instruction is byte-identical after a plan write"
+        "the frozen instruction is byte-identical after a work-plan write"
     );
     assert_eq!(
         recorder.instruction().await.unwrap(),
         None,
-        "a plan write alone does not refresh the instruction"
+        "a work-plan write alone does not refresh the instruction"
     );
 
-    // A compaction cuts the history the prompt described, so the next
-    // request reads the record's newest memory and plan.
+    // A compaction rebuilds the static instruction, which never carries the
+    // work plan: progress travels on the trailing User-turn anchor instead.
     let refreshed = recorder.refresh_instruction().await;
-    assert!(
-        refreshed.contains("- doing: Buy the pass"),
-        "the refreshed instruction names the current plan: {refreshed}"
+    assert_eq!(
+        refreshed, frozen,
+        "the static instruction stays byte-identical across a work-plan write"
     );
-    assert_ne!(refreshed, frozen);
+    assert!(
+        !refreshed.contains("Buy the pass"),
+        "the static instruction never names the work plan: {refreshed}"
+    );
     assert_eq!(recorder.instruction().await.unwrap(), Some(refreshed));
     assert_eq!(
         recorder.instruction().await.unwrap(),
@@ -11630,80 +11670,76 @@ async fn a_run_freezes_its_instruction_until_a_compaction_refreshes_it() {
     );
 }
 
+struct FixedSummaryModel;
+
+impl neha_bot::ports::BotModelPort for FixedSummaryModel {
+    fn complete<'a>(
+        &'a self,
+        _call: &'a neha_bot::ports::PrivateModelCall<'a>,
+        _request: neha_loop::ModelRequest,
+    ) -> futures_util::future::BoxFuture<'a, Result<neha_loop::ModelReply, neha_loop::ModelFailure>>
+    {
+        Box::pin(async {
+            Ok(neha_loop::ModelReply {
+                content: Some("Model handoff summary.".to_owned()),
+                tool_calls: Vec::new(),
+                usage: Default::default(),
+                reasoning: None,
+                continuation: None,
+                web_activities: Vec::new(),
+            })
+        })
+    }
+
+    fn resolve_review<'a>(
+        &'a self,
+        _acting: Id,
+    ) -> futures_util::future::BoxFuture<'a, neha_bot::run::auto_review::ReviewResolution> {
+        Box::pin(async {
+            neha_bot::run::auto_review::ReviewResolution {
+                configured: None,
+                effective: None,
+                target: None,
+            }
+        })
+    }
+
+    fn review_chat<'a>(
+        &'a self,
+        _target: &'a neha_bot::run::auto_review::ReviewTarget,
+        _run: Id,
+        _system: &'a str,
+        _user: &'a str,
+        _max_output: u32,
+        _budget: &'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a),
+        _meter: Option<&'a dyn neha::billing::UsageMeter>,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<String, neha_bot::run::auto_review::ReviewFailureKind>,
+    > {
+        Box::pin(async { Err(neha_bot::run::auto_review::ReviewFailureKind::ProviderError) })
+    }
+
+    fn resolve_run_model<'a>(
+        &'a self,
+        _store: Option<&'a dyn neha_record::store::RecordBackend>,
+        _state: neha_record::state::StateRef<'a>,
+        _bot: &'a neha_record::state::BotView,
+        _chat: Id,
+        _acting: Id,
+        _thinking: Option<neha::surface::ThinkingLevel>,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<neha_bot::ports::ResolvedRunModel, neha_bot::error::BotError>,
+    > {
+        Box::pin(async { Err(neha_bot::error::BotError::internal("unused in test")) })
+    }
+}
+
 #[tokio::test]
 async fn compaction_anchors_preserve_single_background_block_record_refs_and_recovery_prefix() {
-    use neha::record::{PlanEntry, PlanState};
     use neha_loop::Recorder as _;
     use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
-
-    struct FixedSummaryModel;
-
-    impl neha_bot::ports::BotModelPort for FixedSummaryModel {
-        fn complete<'a>(
-            &'a self,
-            _call: &'a neha_bot::ports::PrivateModelCall<'a>,
-            _request: neha_loop::ModelRequest,
-        ) -> futures_util::future::BoxFuture<
-            'a,
-            Result<neha_loop::ModelReply, neha_loop::ModelFailure>,
-        > {
-            Box::pin(async {
-                Ok(neha_loop::ModelReply {
-                    content: Some("Model handoff summary.".to_owned()),
-                    tool_calls: Vec::new(),
-                    usage: Default::default(),
-                    reasoning: None,
-                    continuation: None,
-                    web_activities: Vec::new(),
-                })
-            })
-        }
-
-        fn resolve_review<'a>(
-            &'a self,
-            _acting: Id,
-        ) -> futures_util::future::BoxFuture<'a, neha_bot::run::auto_review::ReviewResolution>
-        {
-            Box::pin(async {
-                neha_bot::run::auto_review::ReviewResolution {
-                    configured: None,
-                    effective: None,
-                    target: None,
-                }
-            })
-        }
-
-        fn review_chat<'a>(
-            &'a self,
-            _target: &'a neha_bot::run::auto_review::ReviewTarget,
-            _run: Id,
-            _system: &'a str,
-            _user: &'a str,
-            _max_output: u32,
-            _budget: &'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a),
-            _meter: Option<&'a dyn neha::billing::UsageMeter>,
-        ) -> futures_util::future::BoxFuture<
-            'a,
-            Result<String, neha_bot::run::auto_review::ReviewFailureKind>,
-        > {
-            Box::pin(async { Err(neha_bot::run::auto_review::ReviewFailureKind::ProviderError) })
-        }
-
-        fn resolve_run_model<'a>(
-            &'a self,
-            _store: Option<&'a dyn neha_record::store::RecordBackend>,
-            _state: neha_record::state::StateRef<'a>,
-            _bot: &'a neha_record::state::BotView,
-            _chat: Id,
-            _acting: Id,
-            _thinking: Option<neha::surface::ThinkingLevel>,
-        ) -> futures_util::future::BoxFuture<
-            'a,
-            Result<neha_bot::ports::ResolvedRunModel, neha_bot::error::BotError>,
-        > {
-            Box::pin(async { Err(neha_bot::error::BotError::internal("unused in test")) })
-        }
-    }
 
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
     let computer = space.plane.state.read().unwrap().bots[&bot].computer;
@@ -11775,20 +11811,7 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
     assert!(!frozen.contains("Active background processes in this conversation:"));
     assert!(!frozen.contains("[Background processes & coding sessions in this conversation]"));
 
-    space
-        .plane
-        .state
-        .write()
-        .unwrap()
-        .runs
-        .get_mut(&run)
-        .unwrap()
-        .plan = vec![PlanEntry {
-        title: "Wait for CI".to_owned(),
-        state: PlanState::Doing,
-    }];
     let refreshed = recorder.refresh_instruction().await;
-    assert!(refreshed.contains("- doing: Wait for CI"));
     assert!(!refreshed.contains("Active background processes in this conversation:"));
     assert!(!refreshed.contains("[Background processes & coding sessions in this conversation]"));
 
@@ -12337,6 +12360,144 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
 }
 
 #[tokio::test]
+async fn mid_run_compaction_refreshes_current_progress_and_strips_stale_anchors() {
+    use neha_loop::Recorder as _;
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let model = FixedSummaryModel;
+    let first_message = Id::new();
+    let second_message = Id::new();
+    let entries = json!([
+        {"title": "Fresh step", "state": "doing", "note": "now"},
+        {"title": "Later step", "state": "pending"},
+    ]);
+    space
+        .record(
+            Id::new(),
+            "progress-compaction",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": first_message,
+                        "chat": chat,
+                        "text": "first question",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": second_message,
+                        "chat": chat,
+                        "text": "second question",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "content": null,
+                        "calls": [{
+                            "call": "plan-call",
+                            "tool": neha::tool::PLAN,
+                            "arguments": {"entries": entries.clone()},
+                        }],
+                        "usage": null,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::PlanUpdated,
+                    Author::Bot(bot),
+                    json!({
+                        "chat": chat,
+                        "run": run,
+                        "step": 1,
+                        "call": "plan-call",
+                        "entries": entries,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let first = space
+        .plane
+        .store
+        .reader()
+        .message_by_id(first_message)
+        .await
+        .unwrap()
+        .expect("the first message");
+    let second = space
+        .plane
+        .store
+        .reader()
+        .message_by_id(second_message)
+        .await
+        .unwrap()
+        .expect("the second message");
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+    recorder.tainted = true;
+    recorder.log.history_cursors = vec![
+        neha_bot::run::HistoryCursor {
+            seq: first.seq,
+            at: first.at,
+        },
+        neha_bot::run::HistoryCursor {
+            seq: second.seq,
+            at: second.at,
+        },
+    ];
+    let messages = vec![
+        neha_loop::model::Message::system("sys"),
+        neha_loop::model::Message::user(format!(
+            "first question\n\n[Current progress]\n- [doing] Old summarized step\n{}",
+            "the earlier work kept every detail".repeat(20)
+        )),
+        neha_loop::model::Message::user(
+            "second question\n\n[Current progress]\n- [doing] Stale retained step",
+        ),
+    ];
+    let compacted = recorder
+        .compact(1, &messages, &[], neha_loop::CompactionMode::Overflow, 1)
+        .await
+        .expect("compact succeeds")
+        .expect("compaction produced projection");
+    let summary = compacted.messages[0].content.as_deref().unwrap_or_default();
+    assert!(summary.contains("[Current progress]"), "{summary}");
+    assert!(
+        summary.contains("- [doing] Fresh step — now"),
+        "the summary carries the surface's latest progress: {summary}"
+    );
+    assert!(!summary.contains("Stale retained step"), "{summary}");
+    assert_eq!(compacted.messages.len(), 2);
+    assert_eq!(
+        compacted.messages[1].content.as_deref(),
+        Some("second question"),
+        "the retained tail loses its stale progress anchor"
+    );
+    let combined: String = compacted
+        .messages
+        .iter()
+        .filter_map(|message| message.content.as_deref())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        combined.matches("[Current progress]").count(),
+        1,
+        "{combined}"
+    );
+    assert!(!combined.contains("Stale retained step"));
+    assert!(!combined.contains("Old summarized step"));
+}
+
+#[tokio::test]
 async fn group_compaction_references_enforce_container_page_acl() {
     let (space, owner, bot, _chat, _run) = vault_recorder_space().await;
     let member = Id::new();
@@ -12735,7 +12896,7 @@ async fn web_search_unavailable_note_survives_flush_and_mid_run_compaction_refre
     );
 
     // Mid-run compaction rebuilds the system prompt via refresh_instruction; the
-    // web search note must remain intact and precede the dynamic plan section.
+    // web search note must remain intact, while the retired per-Run plan stays out.
     space
         .plane
         .state
@@ -12747,17 +12908,18 @@ async fn web_search_unavailable_note_survives_flush_and_mid_run_compaction_refre
         .plan = vec![PlanEntry {
         title: "Verify latest docs".to_owned(),
         state: PlanState::Doing,
+        note: None,
     }];
     let refreshed = recorder.refresh_instruction().await;
-    let ws_pos = refreshed
-        .find("Web search: the configured Tavily web search backend has no usable API key.")
-        .expect("refresh_instruction must preserve the web search note after mid-run compaction");
-    let plan_pos = refreshed
-        .find("- doing: Verify latest docs")
-        .expect("refresh_instruction includes the updated plan");
     assert!(
-        ws_pos < plan_pos,
-        "static web search note stays before dynamic plan after compaction refresh"
+        refreshed.contains(
+            "Web search: the configured Tavily web search backend has no usable API key."
+        ),
+        "refresh_instruction must preserve the web search note after mid-run compaction"
+    );
+    assert!(
+        !refreshed.contains("- doing: Verify latest docs"),
+        "a per-Run plan never enters the static instruction: {refreshed}"
     );
 
     // Channel plain-text Runs likewise keep their plain-text reply contract

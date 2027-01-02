@@ -568,6 +568,15 @@ pub enum CommandCall {
         /// True to archive, false to restore.
         archived: bool,
     },
+    /// Clears stale work progress on a 1:1 Chat or a plain Group/Board Thread.
+    WorkPlanClear {
+        /// The 1:1 Chat or the Group or standalone Board.
+        chat: Id,
+        /// The Group or Board Thread; absent for a 1:1 Chat.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        thread: Option<Id>,
+    },
     /// Adds a User or Bot to a Group.
     GroupMemberAdd {
         /// The Group.

@@ -1,3 +1,4 @@
+import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Bot, RecordEvent } from "@/shared/api";
 import { createAttentionRuntime } from "./attentionRuntime";
@@ -2321,5 +2322,205 @@ describe("Summon attention refreshes", () => {
       data: { entry: "e1" },
     } as unknown as RecordEvent);
     expect(world.queueAttentionRefresh).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("work progress events", () => {
+  it("updates the active Run's plan and clears the surface's plan", () => {
+    const activity = createRunActivity({
+      activeId: () => "h1",
+      runChatOf: (run) => (run === "r1" ? "h1" : "h2"),
+      runThreadOf: () => undefined,
+      botOf: () => "b1",
+      usageOf: () => null,
+    });
+    activity.setActivity({
+      run: "r1",
+      bot: "b1",
+      step: 0,
+      actions: [],
+      plan: [],
+      files: [],
+      error: null,
+      usage: null,
+    });
+    const setRunEvents = vi.fn();
+    const stub = {
+      notifications: { applyEvent: () => false },
+      desktop: { notify: vi.fn() },
+      accountId: () => "u1",
+      activeId: () => "h1",
+      registry: {
+        isSubagent: () => false,
+        chatOf: (run: string) => (run === "r1" ? "h1" : "h2"),
+        noteActing: vi.fn(),
+      },
+      run: {
+        keepsRun: (run: string) => run === "r1",
+        isQuiet: () => false,
+        settleRacedWait: vi.fn(),
+      },
+      activity,
+      setRunEvents,
+    } as unknown as RecordHost;
+    const workPlan = (data: Record<string, unknown>): RecordEvent =>
+      ({
+        seq: "10",
+        kind: "neha.work_plan.updated",
+        version: 1,
+        at: "2026-01-02T10:00:00.000Z",
+        author: { kind: "bot", id: "b1" },
+        acting: "u1",
+        data: { chat: "h1", ...data },
+      }) as unknown as RecordEvent;
+
+    handleRecordEvent(
+      stub,
+      workPlan({
+        run: "r1",
+        step: 1,
+        call: "call-1",
+        entries: [{ title: "Ship the fix", state: "doing", note: "tests green" }],
+      }),
+    );
+    flush();
+    expect(activity.planOf("r1")).toEqual([
+      { title: "Ship the fix", state: "doing", note: "tests green" },
+    ]);
+    expect(activity.activity()?.plan).toEqual([
+      { title: "Ship the fix", state: "doing", note: "tests green" },
+    ]);
+    expect(setRunEvents).toHaveBeenCalled();
+
+    // Another Chat's Run is not the active Run of the open Chat.
+    handleRecordEvent(
+      stub,
+      workPlan({
+        chat: "h2",
+        run: "r2",
+        step: 1,
+        call: "call-2",
+        entries: [{ title: "Other work", state: "pending" }],
+      }),
+    );
+    flush();
+    expect(activity.planOf("r2")).toEqual([]);
+
+    // A surface clear names no Run and drops the open Chat's plan.
+    handleRecordEvent(stub, {
+      ...workPlan({ entries: [] }),
+      author: { kind: "user", id: "u1" },
+      acting: null,
+    } as unknown as RecordEvent);
+    flush();
+    expect(activity.planOf("r1")).toEqual([]);
+    expect(activity.activity()?.plan).toEqual([]);
+  });
+
+  it("clears one Group Thread, clears a Bot's plan, and skips Subagents and quiet Runs", () => {
+    const activity = createRunActivity({
+      activeId: () => "g1",
+      runChatOf: (run) =>
+        run === "r1" || run === "r2" || run === "r-sub" || run === "r-quiet" ? "g1" : "g2",
+      runThreadOf: (run) => (run === "r1" ? "tA" : run === "r2" ? "tB" : undefined),
+      botOf: () => "b1",
+      usageOf: () => null,
+    });
+    const settleRacedWait = vi.fn();
+    const stub = {
+      notifications: { applyEvent: () => false },
+      desktop: { notify: vi.fn() },
+      accountId: () => "u1",
+      activeId: () => "g1",
+      registry: {
+        isSubagent: (run: string) => run === "r-sub",
+        chatOf: (run: string) =>
+          run === "r1" || run === "r2" || run === "r-sub" || run === "r-quiet" ? "g1" : "g2",
+        noteActing: vi.fn(),
+      },
+      run: {
+        keepsRun: () => true,
+        isQuiet: (run: string) => run === "r-quiet",
+        settleRacedWait,
+      },
+      activity,
+      setRunEvents: vi.fn(),
+    } as unknown as RecordHost;
+    const workPlan = (
+      data: Record<string, unknown>,
+      author: { kind: "bot" | "user"; id: string } = { kind: "bot", id: "b1" },
+    ): RecordEvent =>
+      ({
+        seq: "10",
+        kind: "neha.work_plan.updated",
+        version: 1,
+        at: "2026-01-02T10:00:00.000Z",
+        author,
+        acting: author.kind === "bot" ? "u1" : null,
+        data: { chat: "g1", ...data },
+      }) as unknown as RecordEvent;
+
+    handleRecordEvent(
+      stub,
+      workPlan({
+        run: "r1",
+        thread: "tA",
+        step: 1,
+        call: "call-1",
+        entries: [{ title: "Thread A", state: "doing" }],
+      }),
+    );
+    handleRecordEvent(
+      stub,
+      workPlan({
+        run: "r2",
+        thread: "tB",
+        step: 1,
+        call: "call-2",
+        entries: [{ title: "Thread B", state: "doing" }],
+      }),
+    );
+    flush();
+    expect(activity.planOf("r1")).toEqual([{ title: "Thread A", state: "doing" }]);
+    expect(activity.planOf("r2")).toEqual([{ title: "Thread B", state: "doing" }]);
+    expect(settleRacedWait).toHaveBeenCalledWith("r1");
+    expect(settleRacedWait).toHaveBeenCalledWith("r2");
+
+    // A human clear of Thread A drops only Thread A's plan.
+    handleRecordEvent(stub, workPlan({ thread: "tA", entries: [] }, { kind: "user", id: "u1" }));
+    flush();
+    expect(activity.planOf("r1")).toEqual([]);
+    expect(activity.planOf("r2")).toEqual([{ title: "Thread B", state: "doing" }]);
+
+    // A Bot mid-run empty list clears its own Run's plan.
+    handleRecordEvent(
+      stub,
+      workPlan({ run: "r2", thread: "tB", step: 2, call: "call-3", entries: [] }),
+    );
+    flush();
+    expect(activity.planOf("r2")).toEqual([]);
+
+    // Subagent and quiet Runs never feed the open surface's plan.
+    handleRecordEvent(
+      stub,
+      workPlan({
+        run: "r-sub",
+        step: 1,
+        call: "call-4",
+        entries: [{ title: "Subagent work", state: "doing" }],
+      }),
+    );
+    handleRecordEvent(
+      stub,
+      workPlan({
+        run: "r-quiet",
+        step: 1,
+        call: "call-5",
+        entries: [{ title: "Quiet work", state: "doing" }],
+      }),
+    );
+    flush();
+    expect(activity.planOf("r-sub")).toEqual([]);
+    expect(activity.planOf("r-quiet")).toEqual([]);
   });
 });

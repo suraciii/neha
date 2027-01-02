@@ -6,7 +6,7 @@ use neha::schema::{
     MCP_USER_OAUTH_CLIENTS_SCHEMA_VERSION, MEMORY_TOMBSTONES_SCHEMA_VERSION,
     MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION,
     SPACE_LIMITS_SCHEMA_VERSION, TASK_STATUS_HONESTY_SCHEMA_VERSION, THREAD_ARCHIVE_SCHEMA_VERSION,
-    UNIFIED_GROUP_TASK_SCHEMA_VERSION, WEB_SEARCH_SCHEMA_VERSION,
+    UNIFIED_GROUP_TASK_SCHEMA_VERSION, WEB_SEARCH_SCHEMA_VERSION, WORK_PLAN_SCHEMA_VERSION,
     WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION,
 };
 use neha_deployment::test_support::postgres::{
@@ -285,6 +285,17 @@ impl Rollout {
             sqlx::query("ALTER TABLE mcps DROP COLUMN IF EXISTS user_oauth_clients_json")
                 .execute(&admin)
                 .await?;
+        }
+        if space_version < WORK_PLAN_SCHEMA_VERSION {
+            for statement in [
+                "ALTER TABLE threads DROP COLUMN IF EXISTS plan_json",
+                "ALTER TABLE threads DROP COLUMN IF EXISTS plan_updated_at",
+                "ALTER TABLE threads DROP COLUMN IF EXISTS plan_updated_by",
+                "ALTER TABLE chats DROP COLUMN IF EXISTS work_plan_json",
+                "ALTER TABLE chats DROP COLUMN IF EXISTS work_plan_updated_at",
+            ] {
+                sqlx::query(statement).execute(&admin).await?;
+            }
         }
         if space_version < BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION {
             sqlx::query("ALTER TABLE background_processes DROP COLUMN IF EXISTS origin_run_id")
@@ -720,6 +731,11 @@ impl Rollout {
         Ok(neha_record_sql::postgres::v86_schema_present(&mut connection).await?)
     }
 
+    async fn v87_objects_present(&self) -> Result<bool> {
+        let mut connection = self.admin.acquire().await?;
+        Ok(neha_record_sql::postgres::v87_schema_present(&mut connection).await?)
+    }
+
     async fn host_v20_objects_present(&self) -> Result<bool> {
         let tables: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pg_catalog.pg_class c \
@@ -934,6 +950,14 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         rollout.v84_objects_present().await?,
         "the N-1 binary carries the schema 84 thread/task archive columns"
     );
+    assert!(
+        rollout.v86_objects_present().await?,
+        "the N-1 schema 86 fixture carries the schema 86 per-member MCP OAuth client column"
+    );
+    assert!(
+        !rollout.v87_objects_present().await?,
+        "the N-1 schema 86 fixture predates the schema 87 work progress columns"
+    );
     let old_host = rollout.old_host;
     assert_eq!(
         rollout.host_v20_objects_present().await?,
@@ -1082,6 +1106,10 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "expand must install the schema 86 per-member MCP OAuth client column"
     );
     assert!(
+        rollout.v87_objects_present().await?,
+        "expand must install the schema 87 work progress columns"
+    );
+    assert!(
         rollout.host_v20_objects_present().await?,
         "expand must install the Host 20 Account-credit objects"
     );
@@ -1131,6 +1159,14 @@ async fn expand_while_the_real_old_writer_is_live_keeps_it_serving() -> Result<(
 
     // The expand Job runs while the real N-1 writer still owns the Space.
     cli_stdout(&rollout.migrate("--expand").await?)?;
+    assert!(
+        rollout.v86_objects_present().await?,
+        "expand must install the schema 86 per-member MCP OAuth client column while the N-1 writer is live"
+    );
+    assert!(
+        rollout.v87_objects_present().await?,
+        "expand must install the schema 87 work progress columns while the N-1 writer is live"
+    );
     assert!(old.is_running()?, "expand stopped the live N-1 writer");
     for table in RETIRED_V39_TABLES {
         let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
@@ -1209,15 +1245,16 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     // columns/run_steers table, the schema 78 command actor column, the schema
     // 79 Workspace archive multipart upload column, the schema 80 space limits
     // column, the schema 81 Task state columns, the schema 82 application
-    // policy columns, and the schema 83 deferred wakes table, but predates the
-    // schema 84 archive columns.
+    // policy columns, the schema 83 deferred wakes table, and the schema 84
+    // archive columns, but predates the schema 86 MCP OAuth client column and
+    // schema 87 work progress columns.
     assert!(
         rollout.baseline_objects_present().await?,
         "the oldest supported baseline must keep every baseline object"
     );
     assert!(
         rollout.old_clean_indexes_present().await?,
-        "the oldest supported schema 83 fixture carries every lookup index before expand"
+        "the oldest supported schema 85 fixture carries every lookup index before expand"
     );
     assert!(
         rollout.v63_objects_present().await?,
@@ -1307,24 +1344,32 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         !rollout.v86_objects_present().await?,
         "the oldest supported fixture predates the schema 86 per-member MCP OAuth client column"
     );
-    // The pinned N-1 binary is schema 85, which adds no SQL objects, so it
-    // still starts on the unexpanded schema 84 fixture. The schema 86 binary
-    // requires the schema 86 column and refuses the unexpanded baseline.
-    let mut old_before = rollout
-        .start_space(&rollout.old_binary, "old-before-baseline-expand")
-        .await?;
     assert!(
-        old_before.is_running()?,
-        "the N-1 binary must start on an unexpanded schema 84 baseline"
+        !rollout.v87_objects_present().await?,
+        "the oldest supported fixture predates the schema 87 work progress columns"
     );
-    old_before.stop()?;
+    // The oldest supported fixture is schema 85, which predates both the
+    // schema 86 MCP OAuth client column and the schema 87 work progress
+    // columns. The N-1 schema 86 binary and the schema 87 binary both refuse
+    // the unexpanded baseline until expand installs their objects.
+    let old_before = rollout
+        .start_space(&rollout.old_binary, "old-before-baseline-expand")
+        .await;
+    let old_refusal = match old_before {
+        Ok(mut running) => {
+            running.stop()?;
+            panic!("the N-1 schema 86 binary must not start on an unexpanded schema 85 baseline")
+        }
+        Err(error) => format!("{error:#}"),
+    };
+    assert!(old_refusal.contains("schema 63/64"), "{old_refusal}");
     let new_before = rollout
         .start_space(Path::new(BINARY), "new-before-baseline-expand")
         .await;
     let refusal = match new_before {
         Ok(mut running) => {
             running.stop()?;
-            panic!("the schema 86 binary must not start on an unexpanded schema 84 baseline")
+            panic!("the schema 87 binary must not start on an unexpanded schema 85 baseline")
         }
         Err(error) => format!("{error:#}"),
     };
@@ -1429,6 +1474,10 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     assert!(
         rollout.v86_objects_present().await?,
         "expand must install the schema 86 per-member MCP OAuth client column on the oldest supported baseline"
+    );
+    assert!(
+        rollout.v87_objects_present().await?,
+        "expand must install the schema 87 work progress columns on the oldest supported baseline"
     );
     assert_eq!(
         rollout.versions().await?,
@@ -1641,6 +1690,10 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
         "contract must keep the schema 86 per-member MCP OAuth client column"
     );
     assert!(
+        rollout.v87_objects_present().await?,
+        "contract must keep the schema 87 work progress columns"
+    );
+    assert!(
         rollout.host_v20_objects_present().await?,
         "contract must keep the Host 20 Account-credit objects"
     );
@@ -1728,11 +1781,11 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
 async fn contract_without_expand_refuses() -> Result<()> {
-    // The oldest supported release carries schema 84 and lacks the schema 86
-    // per-member MCP OAuth client column, so contract must refuse until
-    // expand. The N-1 schema 85 fixture is already contract-ready because
-    // schema 85 adds no SQL objects; the live N-1 Pod gate still protects
-    // that release.
+    // The oldest supported release carries schema 85 and lacks the schema 86
+    // per-member MCP OAuth client column and schema 87 work progress columns,
+    // so contract must refuse until expand. The N-1 schema 86 fixture is not
+    // contract-ready either because schema 87 adds work progress objects; the
+    // live N-1 Pod gate still protects that release.
     let rollout = Rollout::start_with_space_version(OLDEST_SUPPORTED_SPACE_VERSION).await?;
     let refused = rollout.migrate("--contract").await?;
     assert!(

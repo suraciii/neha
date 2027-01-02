@@ -1933,9 +1933,35 @@ async fn a_run_plan_prints_what_the_bot_planned() {
     let again = run(&home, &credential, &["run", "plan", &run_id]);
     assert_eq!(again, plan, "the command changes nothing");
 
-    // A Run that kept no plan says so.
+    // The Chat's work plan persists across Runs until the surface clears it.
+    script.say("Still here.");
+    let follow_up = run(&home, &credential, &["chat", "send", "follow up"]);
+    assert!(follow_up.contains("Still here."), "{follow_up}");
+    let follow_up_id = field(&follow_up, "run ")
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned();
+    let plan = run(&home, &credential, &["run", "plan", &follow_up_id]);
+    assert!(
+        plan.starts_with(&format!("Plan for run {follow_up_id}: 2 of 3 done\n")),
+        "{plan}"
+    );
+    assert!(plan.contains("  [done] Buy the pass"), "{plan}");
+
+    // A Chat that kept no plan says so.
+    let created = run(&home, &credential, &["bot", "create", "Plain"]);
+    let plain_bot = field(&created, "Created Bot ")
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned();
     script.say("No plan needed.");
-    let plain = run(&home, &credential, &["chat", "send", "just answer"]);
+    let plain = run(
+        &home,
+        &credential,
+        &["chat", "send", "--bot", &plain_bot, "just answer"],
+    );
     let plain_id = field(&plain, "run ")
         .split_whitespace()
         .next()

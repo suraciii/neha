@@ -1141,6 +1141,8 @@ fn only_a_private_chat_reaches_the_channel() {
             waiting: None,
             background: None,
             last_message_preview: None,
+            work_plan: None,
+            work_plan_summary: None,
         },
     );
     state.groups.insert(
@@ -1953,6 +1955,8 @@ fn a_chat_card_reaches_only_its_acting_user() {
             waiting: None,
             background: None,
             last_message_preview: None,
+            work_plan: None,
+            work_plan_summary: None,
         },
     );
     let mut view = run_view(None);
@@ -2474,6 +2478,7 @@ fn viewed_boards_and_muted_boards_drop_from_a_terminal_batch() {
 
                 archived_at: None,
                 state_changed_at: None,
+                work_plan_summary: None,
             },
         );
     }
@@ -2549,6 +2554,7 @@ fn a_completed_task_keeps_its_notice_after_a_non_state_edit_and_uses_the_latest_
 
             archived_at: None,
             state_changed_at: None,
+            work_plan_summary: None,
         },
     );
     let presence = crate::presence::Presence::default();
@@ -4026,6 +4032,8 @@ fn a_pending_skill_draft_reaches_only_its_chat_owner_and_never_a_shared_containe
             waiting: None,
             background: None,
             last_message_preview: None,
+            work_plan: None,
+            work_plan_summary: None,
         },
     );
     let mut run_view = run_view(None);

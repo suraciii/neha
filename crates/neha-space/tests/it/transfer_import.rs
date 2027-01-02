@@ -28,6 +28,14 @@ type ComputerRow = (String, String, String, Option<String>, String, String, i64)
 type RunReferenceRow = (Option<String>, Option<String>, Option<String>, String);
 type ActionReferenceRow = (Option<String>, Option<String>, Option<String>);
 type RuleRow = (String, Option<String>, Option<String>, Option<String>);
+type ChatWorkPlanRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+);
 type RunActionRow = (
     i64,
     String,
@@ -284,6 +292,9 @@ async fn fixture() -> Fixture {
             "last_activity": 2_000_000_i64,
             "last_activity_seq": 8,
             "last_run_status": "working",
+            "plan_json": r#"[{"title":"Ship","state":"doing","note":"waiting"}]"#,
+            "plan_updated_at": 1234_i64,
+            "plan_updated_by": ids.bot_owner.to_string(),
         }),
     );
     fixture.push_row(
@@ -527,6 +538,8 @@ async fn fixture() -> Fixture {
             "status": "working",
             "active_run_id": ids.active_run.to_string(),
             "plan_json": "[]",
+            "work_plan_json": r#"[{"title":"Ship","state":"doing","note":"waiting"}]"#,
+            "work_plan_updated_at": 1234_i64,
         }),
     );
     fixture.push_row(
@@ -536,6 +549,8 @@ async fn fixture() -> Fixture {
             "owner_id": ids.member.to_string(),
             "bot_id": ids.bot_member.to_string(),
             "status": "idle",
+            "work_plan_json": r#"[{"title":"Keep","state":"done","note":"ok"}]"#,
+            "work_plan_updated_at": 5678_i64,
         }),
     );
     fixture.push_row(
@@ -1444,8 +1459,9 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
         .await
         .unwrap();
     assert_eq!(run_status, "cancelled");
-    let chat: (String, Option<String>, Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT status, active_run_id, plan_json, waiting_json FROM chats WHERE chat_id = ?",
+    let chat: ChatWorkPlanRow = sqlx::query_as(
+        "SELECT status, active_run_id, plan_json, waiting_json, work_plan_json, \
+         work_plan_updated_at FROM chats WHERE chat_id = ?",
     )
     .bind(fixture.ids.chat_owner.to_string())
     .fetch_one(&mut conn)
@@ -1455,6 +1471,23 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
     assert_eq!(chat.1, None);
     assert_eq!(chat.2, None);
     assert_eq!(chat.3, None);
+    assert_eq!(chat.4, None);
+    assert_eq!(chat.5, None);
+    let idle_chat: (String, Option<String>, Option<String>, Option<i64>) = sqlx::query_as(
+        "SELECT status, active_run_id, work_plan_json, work_plan_updated_at \
+         FROM chats WHERE chat_id = ?",
+    )
+    .bind(fixture.ids.chat_member.to_string())
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(idle_chat.0, "idle");
+    assert_eq!(idle_chat.1, None);
+    assert_eq!(
+        idle_chat.2.as_deref(),
+        Some(r#"[{"title":"Keep","state":"done","note":"ok"}]"#)
+    );
+    assert_eq!(idle_chat.3, Some(5678));
     let question: (i64, i64) = sqlx::query_as("SELECT expired, closed FROM questions")
         .fetch_one(&mut conn)
         .await
@@ -1488,11 +1521,13 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
             .await
             .unwrap();
     assert_eq!(task, ("ready".to_owned(), None, None));
-    let thread_status: String = sqlx::query_scalar("SELECT last_run_status FROM threads")
-        .fetch_one(&mut conn)
-        .await
-        .unwrap();
-    assert_eq!(thread_status, "idle");
+    let thread: (String, Option<String>, Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT last_run_status, plan_json, plan_updated_at, plan_updated_by FROM threads",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(thread, ("idle".to_owned(), None, None, None));
     let vault_rows: Vec<(String, Option<String>)> =
         sqlx::query_as("SELECT entry_id, sealed_id FROM vault_entries ORDER BY entry_id")
             .fetch_all(&mut conn)
@@ -2844,8 +2879,9 @@ mod postgres {
             .await
             .unwrap();
         assert_eq!(run_status, "cancelled");
-        let chat: (String, Option<String>, Option<String>, Option<String>) = sqlx::query_as(
-            "SELECT status, active_run_id, plan_json, waiting_json FROM chats WHERE chat_id = $1",
+        let chat: ChatWorkPlanRow = sqlx::query_as(
+            "SELECT status, active_run_id, plan_json, waiting_json, work_plan_json, \
+             work_plan_updated_at FROM chats WHERE chat_id = $1",
         )
         .bind(fixture.ids.chat_owner.to_string())
         .fetch_one(&mut *tx)
@@ -2855,6 +2891,8 @@ mod postgres {
         assert_eq!(chat.1, None);
         assert_eq!(chat.2, None);
         assert_eq!(chat.3, None);
+        assert_eq!(chat.4, None);
+        assert_eq!(chat.5, None);
         let question: (i64, i64) =
             sqlx::query_as("SELECT expired::bigint, closed::bigint FROM questions")
                 .fetch_one(&mut *tx)
@@ -2889,11 +2927,13 @@ mod postgres {
                 .await
                 .unwrap();
         assert_eq!(task, ("ready".to_owned(), None, None));
-        let thread_status: String = sqlx::query_scalar("SELECT last_run_status FROM threads")
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap();
-        assert_eq!(thread_status, "idle");
+        let thread: (String, Option<String>, Option<i64>, Option<String>) = sqlx::query_as(
+            "SELECT last_run_status, plan_json, plan_updated_at, plan_updated_by FROM threads",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(thread, ("idle".to_owned(), None, None, None));
         let vault_rows: Vec<(String, Option<String>)> =
             sqlx::query_as("SELECT entry_id, sealed_id FROM vault_entries ORDER BY entry_id")
                 .fetch_all(&mut *tx)

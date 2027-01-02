@@ -158,6 +158,7 @@ fn main() {
         neha::record::PageSaved,
         neha::record::PlanEntry,
         neha::record::PlanState,
+        neha::record::PlanUpdated,
         neha::record::ProviderAdded,
         neha::record::ProviderKeyReplaced,
         neha::record::ProviderUpdated,
@@ -562,6 +563,8 @@ fn main() {
         neha_space_api::state::ThreadSummary,
         neha_space_api::state::ThreadView,
         neha_space_api::state::UserView,
+        neha_space_api::state::WorkPlan,
+        neha_space_api::state::WorkPlanSummary,
         // The external chat channel's management DTOs.
         neha_space_api::channel::ChannelAuthPoll,
         neha_space_api::channel::ChannelAuthStarted,

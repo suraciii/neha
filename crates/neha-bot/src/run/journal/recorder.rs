@@ -11,8 +11,8 @@ use neha::id::Id;
 use neha::model::WebActivityRecord;
 use neha::record::{
     ActionRefusalReason, ActionStatus as RecordedActionStatus, ApprovalMode, ApprovalReason,
-    ApprovalScope, Author, CardData, Caution, EventDraft, EventKind, QUESTION_CARD_KIND,
-    QuestionRequested, RunPlanned,
+    ApprovalScope, Author, CardData, Caution, EventDraft, EventKind, PlanUpdated,
+    QUESTION_CARD_KIND, QuestionRequested,
 };
 use neha::surface::ThinkingLevel;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
@@ -22,7 +22,7 @@ use neha_loop::{
     RecordedCall as LoopCall, Recorder, VaultAnswer,
 };
 use neha_record::conversation::drafts::MessageDraft;
-use neha_record::state::{RunView, State};
+use neha_record::state::{RunView, State, StateAccess as _};
 use neha_record::store::read::{BotReplyQuery, PendingDeliveryQuery};
 use serde_json::{Value, json};
 
@@ -824,6 +824,24 @@ impl RunRecorder<'_, '_> {
         let refusal = neha::computer::windows_desktop_locked_refusal(&computer.name);
         (error == Some(refusal.as_str()) || output == refusal)
             .then_some((ActionRefusalReason::DesktopLocked, target))
+    }
+
+    /// Records the answer to a plan call the surface refuses.
+    ///
+    /// The refusal changes no work progress, but the call still needs a
+    /// recorded result so recovery and wait-resume replay the exact text
+    /// instead of treating the call as unfinished. The caller already holds
+    /// the approval write lock.
+    async fn plan_refused(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        answer: &str,
+    ) -> Result<ToolOutput, LoopError> {
+        let draft = self.memory_answered(step, call, answer)?;
+        self.log.append(vec![draft]).await?;
+
+        Ok(ToolOutput::full(answer.to_owned()))
     }
 }
 
@@ -2998,16 +3016,70 @@ impl Recorder for RunRecorder<'_, '_> {
         if let Some(recorded) = self.recorded_plan(step, call)? {
             return Ok(ToolOutput::full(recorded));
         }
-        let data = RunPlanned {
-            run: self.log.run,
-            step,
-            call: call.call.clone(),
+        let target = {
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let run = state
+                .runs
+                .get(&self.log.run)
+                .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
+            if run.subagent.is_some() {
+                None
+            } else {
+                let chat = run.chat;
+                let thread = state
+                    .is_threaded_container(chat)
+                    .then(|| state.run_thread(run));
+                Some((chat, thread))
+            }
+        };
+        let Some((chat, thread)) = target else {
+            return self
+                .plan_refused(
+                    step,
+                    call,
+                    "The plan was not changed: a Subagent does not set work progress.",
+                )
+                .await;
+        };
+        if let Some(thread) = thread {
+            let task = self
+                .log
+                .store()
+                .reader()
+                .task_for_thread(chat, thread)
+                .await
+                .map_err(|error| LoopError::Record(error.to_string()))?;
+            if let Some(task) = task
+                && task.archived_at.is_none()
+                && let Some(owner) = task.assignee.or(task.claimed_by)
+                && owner != self.log.bot
+                && task.active_run != Some(self.log.run)
+            {
+                return self
+                    .plan_refused(
+                        step,
+                        call,
+                        "The plan was not changed: this Task is assigned to another Bot.",
+                    )
+                    .await;
+            }
+        }
+        let data = PlanUpdated {
+            chat,
+            thread,
+            run: Some(self.log.run),
+            step: Some(step),
+            call: Some(call.call.clone()),
             entries: request.entries.clone(),
         };
         let data =
             serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;
         self.log
-            .append(vec![self.log.bot_draft(EventKind::RunPlanned, data)])
+            .append(vec![self.log.bot_draft(EventKind::PlanUpdated, data)])
             .await?;
 
         Ok(ToolOutput::full(neha_loop::tools::plan_output(
@@ -3389,7 +3461,17 @@ impl Recorder for RunRecorder<'_, '_> {
         if attempted {
             return Ok(None);
         }
-        let (chat, bot, thread, cutoff, group, user_cutoff, origin, origin_attended) = {
+        let (
+            chat,
+            bot,
+            thread,
+            progress_thread,
+            cutoff,
+            group,
+            user_cutoff,
+            origin,
+            origin_attended,
+        ) = {
             let state = self
                 .log
                 .state()
@@ -3403,12 +3485,14 @@ impl Recorder for RunRecorder<'_, '_> {
             // Board compaction must stay within the same Thread.
             let group = neha_record::state::StateAccess::is_threaded_container(&*state, run.chat);
             let thread = state.run_thread_id(run);
+            let progress_thread = group.then(|| state.run_thread(run));
             let user_cutoff =
                 neha_record::store::read::user_message_cutoff_for_run(run.origin, run.seq);
             (
                 run.chat,
                 run.bot,
                 thread,
+                progress_thread,
                 cutoff,
                 group,
                 user_cutoff,
@@ -3636,9 +3720,36 @@ impl Recorder for RunRecorder<'_, '_> {
                 &background_processes,
             );
         }
+        // Refresh the work-surface progress anchor on the summary turn and
+        // strip any older copy from the retained tail, so the Model reads the
+        // current list once instead of a stale Run-start snapshot.
+        let current_progress = Box::pin(crate::run::prompt::load_current_progress_for_surface(
+            self.log.store().backend(),
+            self.log.state(),
+            chat,
+            group,
+            progress_thread,
+        ))
+        .await;
+        if let Some(current_progress) = current_progress.as_deref() {
+            crate::run::prompt::append_current_progress_to_message(
+                &mut summary_turn,
+                current_progress,
+            );
+        }
         let mut projection = Vec::with_capacity(messages.len() - cut + 1);
         projection.push(summary_turn);
-        projection.extend_from_slice(&messages[cut..]);
+        for mut retained in messages[cut..].iter().cloned() {
+            let stripped = crate::run::prompt::strip_current_progress_from_message(&mut retained);
+            if stripped
+                && retained.role == LoopRole::User
+                && retained.pictures.is_empty()
+                && retained.content.as_deref().is_none_or(str::is_empty)
+            {
+                continue;
+            }
+            projection.push(retained);
+        }
         self.task_reminder.note_compacted();
 
         Ok(Some(neha_loop::Compaction {
