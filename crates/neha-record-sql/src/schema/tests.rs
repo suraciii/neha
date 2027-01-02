@@ -556,7 +556,7 @@ async fn drop_schema_86_objects(connection: &mut SqliteConnection) {
 }
 
 /// Removes the additive schema 82 application policy columns (and the newer
-/// schema 83/84 rollout objects) so a fresh database simulates a schema 81
+/// schema 83/84/86 rollout objects) so a fresh database simulates a schema 81
 /// source before a migration test.
 async fn drop_schema_82_columns(connection: &mut SqliteConnection) {
     drop_schema_86_objects(connection).await;

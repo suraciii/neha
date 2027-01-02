@@ -2130,7 +2130,9 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::McpServerRemoved(data) => mcp::apply_removed(state, data)?,
             EventData::McpServerAuthRequired(data) => mcp::apply_auth_required(state, data)?,
             EventData::McpOAuthClientSet(data) => mcp::apply_oauth_client_set(state, event, data)?,
-            EventData::McpOAuthClientCleared(data) => mcp::apply_oauth_client_cleared(state, data)?,
+            EventData::McpOAuthClientCleared(data) => {
+                mcp::apply_oauth_client_cleared(state, event, data)?
+            }
             EventData::BotMcpEnabled(data) => mcp::apply_bot_enabled(state, data)?,
             EventData::BotMcpDisabled(data) => mcp::apply_bot_disabled(state, data)?,
             EventData::PluginInstalled(data) => plugins::apply_installed(state, event, data)?,

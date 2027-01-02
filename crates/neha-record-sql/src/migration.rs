@@ -1451,8 +1451,10 @@ pub async fn verify_target_space_version(
 /// conversation columns, schema 72/73/74 objects, schema 76 memory
 /// tombstones, schema 77 event-fact columns and run-steers table, and the
 /// schema 78 command actor column, the schema 79 Workspace archive multipart
-/// upload column, the schema 80 space limits column, and the schema 81
-/// application policy columns present.
+/// upload column, the schema 80 space limits column, the schema 81 task
+/// state columns, the schema 82 application policy columns, the schema 83
+/// deferred wakes table, the schema 84 thread/task archive columns, and the
+/// schema 86 per-member MCP OAuth client column present.
 pub async fn verify_target_space_objects(
     connection: &mut PgConnection,
     space_version: i64,

@@ -146,7 +146,7 @@ pub(crate) async fn append_in_tx(
                 draft.kind,
                 neha::record::EventKind::McpOAuthClientSet
                     | neha::record::EventKind::McpOAuthClientCleared
-            ) && draft.data.get("user").is_some_and(|value| !value.is_null())
+            ) && draft.data.get("user").is_some()
             {
                 return Err(StoreError::UpgradeRequired {
                     kind: draft.kind.as_str().to_owned(),

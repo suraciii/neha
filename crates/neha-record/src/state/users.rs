@@ -310,6 +310,12 @@ where
         },
     );
     state.remove_user(&user);
+    state.mcps_update_where(
+        |server| server.user_oauth_clients.contains_key(&user),
+        |server| {
+            server.user_oauth_clients.remove(&user);
+        },
+    );
     state.retain_user_order(|known| *known != user);
     state.retain_notification_mutes(|(owner, _), _| *owner != user);
     state.retain_approval_exceptions(|(owner, _), _| *owner != user);

@@ -148,8 +148,9 @@ pub(super) fn apply_removed<S: StateAccess>(
     Ok(())
 }
 
-/// Records the public half of the OAuth client an Admin preconfigured for a
-/// server.
+/// Records the public half of an OAuth client configured for a server: a
+/// Space server's shared client, a personal server's owner client, or one
+/// member's personal override on a Space server.
 ///
 /// The secret stays in the Vault; the projection keeps only what every member
 /// may read. A configuration that names a server the projection does not hold
@@ -204,8 +205,15 @@ pub(super) fn apply_oauth_client_set<S: StateAccess>(
 /// one the projection no longer holds, changes nothing.
 pub(super) fn apply_oauth_client_cleared<S: StateAccess>(
     state: &mut S,
+    event: &Event,
     data: McpOAuthClientCleared,
 ) -> Result<(), String> {
+    let Author::User(by) = event.author else {
+        return Err("an OAuth client is cleared by a User".to_owned());
+    };
+    if by != data.by {
+        return Err("an OAuth client is cleared by its account".to_owned());
+    }
     if let Some(server) = state.mcp_mut(&data.server) {
         if data.user.is_some() && server.scope != McpScope::Space {
             return Err("a personal OAuth client belongs to a Space server".to_owned());

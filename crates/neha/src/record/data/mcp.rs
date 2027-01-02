@@ -1628,6 +1628,7 @@ mod tests {
             "user": bob,
         });
         assert!(EventKind::McpOAuthClientCleared.decode(&wrong_by).is_err());
+        wrong_by["user"] = serde_json::json!(alice);
         wrong_by["scope"] = serde_json::json!("space");
         assert!(EventKind::McpOAuthClientCleared.decode(&wrong_by).is_err());
     }
