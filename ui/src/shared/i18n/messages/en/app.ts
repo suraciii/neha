@@ -2014,8 +2014,12 @@ const app = {
   "chat.question.options": "Choices",
   "chat.question.partialHint": "You can answer just some of these.",
   "chat.question.remaining": "Expires in {minutes} min",
-  "chat.question.restoreHint":
-    "Choose or focus this card to confirm the restored draft before sending.",
+  "chat.question.restoreHint.choice":
+    "Choose an option again or focus the answer field to edit it, then send your answer.",
+  "chat.question.restoreHint.form": "Focus a field you want to edit, then send your answer.",
+  "chat.question.restoreHint.multi":
+    "Select the options again or focus the answer field to edit it, then send your answer.",
+  "chat.question.restoreHint.text": "Focus the answer field to edit it, then send your answer.",
   "chat.question.send": "Send",
   "chat.question.skip": "Skip",
   "chat.question.skipped": "Skipped",

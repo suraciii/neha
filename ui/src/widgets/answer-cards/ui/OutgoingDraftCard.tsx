@@ -39,6 +39,10 @@ export interface OutgoingDraftCardProps {
   // Whether the fields may be edited. False keeps them read-only but still
   // lets the reader send the original draft or discard it.
   editable?: boolean;
+  // Reports whether the Space still accepts edited values at call time, even
+  // when no reactive update announced a capability change. Absent keeps the
+  // `editable` prop as the only gate.
+  editingAllowed?: () => boolean;
   // An older Space cannot accept edited values; say so plainly.
   showOldServerHint?: boolean;
   // Whether the reader may answer this card at all.
@@ -123,7 +127,9 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
   const frozen = () => props.expired === true || props.decided === true || props.decided === false;
   const waiting = () => !frozen();
   const canAnswerNow = () => props.canAnswer !== false && !props.unavailable;
-  const editableNow = () => waiting() && canAnswerNow() && props.editable !== false;
+  const editingAllowedNow = () => props.editingAllowed?.() ?? true;
+  const editableNow = () =>
+    waiting() && canAnswerNow() && props.editable !== false && editingAllowedNow();
   const shownNotice = (): ApprovalNoticeKind | null => {
     if (!waiting() || props.waitingName === undefined || props.unavailable) return null;
     if (props.noticeKind !== undefined) {
@@ -172,7 +178,36 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
   const shownTo = () => displayedValues().to;
   const shownSubject = () => displayedValues().subject ?? "";
   const shownBody = () => displayedValues().body;
+  const hasLocalEdits = () => {
+    const original = originalValues();
+    return (
+      (mapped("to") ? to() : original.to) !== original.to ||
+      (mapped("subject") ? subject() : (original.subject ?? "")) !== (original.subject ?? "") ||
+      (mapped("body") ? body() : original.body) !== original.body
+    );
+  };
+  // Whether the last render showed the reader's local edits. A reactive
+  // capability change redraws the original draft and clears this; a capability
+  // change without a notification leaves it set until send() reconciles.
+  let shownLocalEdits = false;
+  createEffect(
+    () => !frozen() && editableNow() && hasLocalEdits(),
+    (shown) => {
+      shownLocalEdits = shown;
+    },
+  );
+  const resetToOriginal = () => {
+    const original = originalValues();
+    localTo = original.to;
+    localSubject = original.subject ?? "";
+    localBody = original.body;
+    setTo(localTo);
+    setSubject(localSubject);
+    setBody(localBody);
+    shownLocalEdits = false;
+  };
   const commitEdit = (change: Partial<Pick<OutgoingDraftValues, "to" | "subject" | "body">>) => {
+    props.onTakeOver?.();
     if (change.to !== undefined) {
       localTo = change.to;
       setTo(change.to);
@@ -186,7 +221,6 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
       setBody(change.body);
     }
     const next = latestLocalValues();
-    props.onTakeOver?.();
     props.onDraftChange?.(next);
   };
   const validation = () => validateOutgoingDraft(displayedValues(), props.draft.kind);
@@ -232,15 +266,14 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
 
   const offline = () => props.offline === true;
   const send = () => {
-    const values = latestDisplayedValues();
-    if (
-      frozen() ||
-      !canAnswerNow() ||
-      props.pending ||
-      offline() ||
-      !validateOutgoingDraft(values, props.draft.kind).valid
-    )
+    if (frozen() || !canAnswerNow() || props.pending || offline()) return;
+    const allowedNow = untrack(() => editingAllowedNow());
+    if (!allowedNow && shownLocalEdits) {
+      resetToOriginal();
       return;
+    }
+    const values = latestDisplayedValues();
+    if (!validateOutgoingDraft(values, props.draft.kind).valid) return;
     props.onSend?.(normalizeOutgoingDraftValues(values));
   };
   const decline = () => {

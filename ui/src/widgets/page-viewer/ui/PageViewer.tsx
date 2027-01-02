@@ -293,7 +293,15 @@ export default function PageViewer(props: PageViewerProps) {
   useModalLayer(() => props.docked !== true || presenting());
   onSettled(() => {
     back()?.focus();
-    return openShortcutLayer({ id: "page-viewer", close: closeTop });
+    return openShortcutLayer({
+      id: "page-viewer",
+      close: closeTop,
+      // A docked pane stands beside the Chat and keeps it usable; only a
+      // covering viewer (phone, presentation, or a non-docked overlay) takes
+      // the keyboard away from the Chat's cards.
+      covers: () => props.docked !== true || presenting(),
+      owner: () => root ?? null,
+    });
   });
   // Only a viewer that covers the Chat makes what it covers inert. A docked
   // pane leaves the Chat usable until presentation turns it into a full-screen

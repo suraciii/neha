@@ -257,6 +257,10 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   let projectionStale = false;
   let staleGeneration: number | null = null;
   let awaitingGeneration: number | null = null;
+  // Increments whenever the connection drops. A background refresh that was
+  // on the wire across a disconnect is stale even if a fresh same-member
+  // projection cleared `projectionStale` before its answer landed.
+  let connectionEpoch = 0;
   // The qualification of the first-open read currently on the wire: its
   // trigger, original projection members, and generation. A complete
   // calibration that replaces every original member revokes it before commit.
@@ -364,14 +368,17 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   // ask still renames the trigger to `asked` while keeping the old summary
   // and fingerprint.
   function keepCard(trigger: DigestTrigger | "refresh"): void {
-    const { current, replaced } = untrack(() => {
+    const snapshot = untrack(() => {
       const card = deps.chat.digest;
+      if (card === null) return null;
+      const plain = { ...card };
       return {
-        current: card,
-        replaced: card !== null && digestBatchReplaced(card.members, deps.batchMembers()),
+        current: plain,
+        replaced: digestBatchReplaced(plain.members, deps.batchMembers()),
       };
     });
-    if (current === null) return;
+    if (snapshot === null) return;
+    const { current, replaced } = snapshot;
     if (replaced) {
       pendingCardTrigger = null;
       return;
@@ -383,14 +390,16 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   }
 
   function confirmKeepLast(): void {
-    const { current, replaced } = untrack(() => {
+    const snapshot = untrack(() => {
       const card = deps.chat.digest;
+      if (card === null) return null;
+      const plain = { ...card };
       return {
-        current: card,
-        replaced: card !== null && digestBatchReplaced(card.members, deps.batchMembers()),
+        current: plain,
+        replaced: digestBatchReplaced(plain.members, deps.batchMembers()),
       };
     });
-    if (current === null || replaced) {
+    if (snapshot === null || snapshot.replaced) {
       pendingCardTrigger = null;
       return;
     }
@@ -405,6 +414,9 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
         `unknown:${deps.unknownWaitingCount()}`,
         deps.batchMembers().join(","),
         deps.chat.recentOutcomes.map((outcome) => `${outcome.task}:${outcome.seq}`).join(","),
+        (deps.chat.computerUpdates ?? [])
+          .map((notice) => `${notice.computer_id}:${notice.status}`)
+          .join(","),
       ].join("|");
     });
   }
@@ -415,6 +427,9 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       return [
         deps.batchMembers().join(","),
         deps.chat.recentOutcomes.map((outcome) => `${outcome.task}:${outcome.seq}`).join(","),
+        (deps.chat.computerUpdates ?? [])
+          .map((notice) => `${notice.computer_id}:${notice.status}`)
+          .join(","),
       ].join("|");
     });
   }
@@ -456,7 +471,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       return;
     }
     const requestEpoch = epoch;
-    const requestGeneration = deps.attentionGeneration();
+    const requestConnectionEpoch = connectionEpoch;
     const requestBatch = trigger === "refresh" ? (deps.chat.digest?.fingerprint ?? null) : null;
     if (trigger === "refresh" && requestBatch === null) return;
     const requestRefreshKey = trigger === "refresh" ? refreshKey() : null;
@@ -516,8 +531,8 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     }
     const staleRefresh =
       trigger === "refresh" &&
-      ((requestRefreshKey !== null && refreshKey() !== requestRefreshKey) ||
-        deps.attentionGeneration() !== requestGeneration);
+      (connectionEpoch !== requestConnectionEpoch ||
+        (requestRefreshKey !== null && refreshKey() !== requestRefreshKey));
     if (qualification !== null) {
       // Revalidate the original qualification before committing: a complete
       // calibration that replaced every member of the projection this read
@@ -550,9 +565,20 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       if (qualification.contentKey !== undefined && contentKey() !== qualification.contentKey) {
         // The trigger's qualification still holds (the batch intersects and
         // the threshold still passes), but the projection content it described
-        // is no longer current. Drop the stale snapshot and read once against
-        // the current projection instead of painting old content or a new
-        // fingerprint for it.
+        // is no longer current. A shown card whose last actionable item
+        // remains takes the newer explicit title in place without re-reading
+        // or changing its fingerprint; otherwise drop the stale snapshot and
+        // read once against the current projection.
+        const card = untrack(() => deps.chat.digest);
+        if (
+          localBacklog() < 2 &&
+          card !== null &&
+          keepLast(card) &&
+          !digestBatchReplaced(card.members, deps.batchMembers())
+        ) {
+          keepCard(qualification.trigger);
+          return;
+        }
         const stillEligible = localBacklog() >= 2 || keepLast(deps.chat.digest);
         if (stillEligible) {
           if (nextTrigger === null || nextTrigger.trigger === "refresh") {
@@ -945,6 +971,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
 
   function connectionChanged(connected: boolean): void {
     if (!connected) {
+      connectionEpoch += 1;
       if (untrack(() => deps.chat.attentionLoaded)) {
         projectionStale = true;
         staleGeneration = untrack(() => deps.attentionGeneration());
@@ -1048,16 +1075,12 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     // While the held projection predates a disconnect, a parked trigger must
     // wait for the fresh projection instead of re-reading the stale batch.
     if (projectionStale) return;
-    if (pendingBackgroundRefresh) {
-      pendingBackgroundRefresh = false;
-      const current = deps.chat.digest;
-      if (current !== null && !digestBatchReplaced(current.members, deps.batchMembers())) {
-        void refresh("refresh");
-      }
-    }
     if (pendingFirstTrigger !== null && deps.chat.attentionLoaded) {
       const trigger = pendingFirstTrigger;
       pendingFirstTrigger = null;
+      // An explicit trigger reads the fresh snapshot once and also covers the
+      // background follow-up waiting for the same projection.
+      pendingBackgroundRefresh = false;
       void refresh(trigger);
       return;
     }
@@ -1088,6 +1111,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
           awaitingGeneration = null;
           pendingAwayRefresh = false;
           pendingAwayQualification = null;
+          pendingBackgroundRefresh = false;
           void refresh("away");
           return;
         }
@@ -1098,8 +1122,16 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       ) {
         awaitingGeneration = null;
         pendingAwayRefresh = false;
+        pendingBackgroundRefresh = false;
         void refresh("away");
         return;
+      }
+    }
+    if (pendingBackgroundRefresh) {
+      pendingBackgroundRefresh = false;
+      const current = untrack(() => deps.chat.digest);
+      if (current !== null && !digestBatchReplaced(current.members, deps.batchMembers())) {
+        void refresh("refresh");
       }
     }
     // Each trigger keeps its own members and revocation: a full replacement
@@ -1124,7 +1156,22 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     const pending = pendingQualification;
     pendingQualification = null;
     if (pending.revoked || pending.epoch !== epoch || qualificationReplaced(pending)) return;
-    if (localBacklog() >= 2) void refresh(pending.trigger);
+    if (localBacklog() >= 2) {
+      void refresh(pending.trigger);
+      return;
+    }
+    // The same batch is still shown with its last actionable item: apply the
+    // newer explicit title in place and clean both intent channels without a
+    // new read or a new fingerprint. A first open or replaced batch is never
+    // widened here.
+    const card = untrack(() => deps.chat.digest);
+    if (
+      card !== null &&
+      keepLast(card) &&
+      !digestBatchReplaced(card.members, deps.batchMembers())
+    ) {
+      keepCard(pending.trigger);
+    }
   }
 
   function isUncertain(): boolean {

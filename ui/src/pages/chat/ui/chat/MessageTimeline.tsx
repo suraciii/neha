@@ -1457,6 +1457,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             pending={chat.session.deciding() === approval().approval}
             readOnly={unavailable()}
             draftEditable={draftEditable()}
+            draftEditableCheck={draftEditable}
             onOpenApprovalsSettings={chat.actions.onOpenApprovalsSettings}
             onPermissionGuide={(approval, permission) =>
               requestComputerPermissionGuide(chat.workspace.commands, approval, permission)
@@ -1504,6 +1505,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             }
             pending={chat.session.deciding() === card().approval}
             draftEditable={draftEditable()}
+            draftEditableCheck={draftEditable}
             computer={chat.session.computer()}
             computers={chat.session.computers()}
             onPermissionGuide={(approval, permission) =>

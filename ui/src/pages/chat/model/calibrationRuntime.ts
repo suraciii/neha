@@ -22,6 +22,7 @@ import {
   isWaitingApproval,
   mergeGroupApprovals,
 } from "@/shared/lib/chat";
+import { attentionMemberIdentities, migrateLocalHandled } from "@/shared/lib/domain";
 import { isRequestAnswered } from "./credentials";
 import { mergeQuestions } from "./questions";
 import type { RuntimeEpochs } from "./runtimeEpochs";
@@ -448,23 +449,23 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         draft.attentionProjectionRevision = projectionRevision;
         const previousGeneration = draft.attentionGeneration;
         const nextGeneration = previousGeneration + 1;
-        // Reconcile local successes by the new list's original members: a
-        // request still named by the new projection is still contained in its
-        // explicit total and stays deducted; one the new projection dropped
-        // lets the explicit total take over without a second deduction.
-        const memberKeys = new Set<string>([
-          ...items.map((item) => item.id),
-          ...(attention.summons ?? []).map((summon) => `summon:${summon.summon}`),
-          ...(attention.task_requests ?? []).map((request) => `task:${request.task}`),
-        ]);
-        const nextHandled: Record<string, number> = {};
-        for (const [key, generation] of Object.entries(draft.attentionLocalHandled ?? {})) {
-          if (generation === previousGeneration && memberKeys.has(key)) {
-            nextHandled[key] = nextGeneration;
-          }
-        }
+        // Reconcile local successes by the new list's request identities: a
+        // request still named with the same identity is still contained in
+        // the new explicit total and stays deducted once; one the new list
+        // dropped, or a new round of the same Task, lets the explicit total
+        // take over without a second deduction.
+        const identities = attentionMemberIdentities({
+          entries: [],
+          summons: attention.summons ?? [],
+          taskRequests: attention.task_requests ?? [],
+          attentionItems: items,
+        });
         draft.attentionGeneration = nextGeneration;
-        draft.attentionLocalHandled = nextHandled;
+        draft.attentionLocalHandled = migrateLocalHandled(
+          draft.attentionLocalHandled,
+          nextGeneration,
+          identities,
+        );
         // The Local Computers the Space says need attention, if any. An older
         // Space omits the field and the page treats it as none.
         draft.computerUpdates = attention.computer_updates ?? [];

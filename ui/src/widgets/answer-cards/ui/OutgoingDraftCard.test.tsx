@@ -553,6 +553,195 @@ describe("ApprovalCard outgoing draft integration", () => {
     });
   });
 
+  it("reverts displayed values and sends the original when a reactive editingAllowed accessor turns read-only", () => {
+    const [allowed, setAllowed] = createSignal(true);
+    const onSent = vi.fn<(values: OutgoingDraftValues) => void>();
+    const view = render(() => (
+      <OutgoingDraftCard
+        draft={draft()}
+        editingAllowed={() => allowed()}
+        onSend={onSent}
+        onDecline={() => undefined}
+      />
+    ));
+    solidFlush(() => {
+      fireEvent.input(field(view.container, "outgoing_draft_to"), {
+        target: { value: "new@example.com" },
+      });
+      fireEvent.input(field(view.container, "outgoing_draft_subject"), {
+        target: { value: "New subject" },
+      });
+    });
+    expect(field(view.container, "outgoing_draft_to").value).toBe("new@example.com");
+
+    solidFlush(() => setAllowed(false));
+    expect(field(view.container, "outgoing_draft_to").value).toBe("ada@example.com");
+    expect(field(view.container, "outgoing_draft_subject").value).toBe("Weekly update");
+    expect(field(view.container, "outgoing_draft_to").readOnly).toBe(true);
+    solidFlush(() => fireEvent.click(button(view.container, "Send")));
+    expect(onSent).toHaveBeenCalledWith({
+      to: "ada@example.com",
+      subject: "Weekly update",
+      body: "Hello from Neha.",
+    });
+  });
+
+  it("stops a send and redraws the original draft when editingAllowed drops without a reactive update", () => {
+    let allowed = true;
+    const onSent = vi.fn<(values: OutgoingDraftValues) => void>();
+    const onTakeOver = vi.fn();
+    const changes: OutgoingDraftValues[] = [];
+    const order: string[] = [];
+    const view = render(() => (
+      <OutgoingDraftCard
+        draft={draft()}
+        editingAllowed={() => allowed}
+        onTakeOver={() => {
+          order.push("takeover");
+          onTakeOver();
+        }}
+        onDraftChange={(values) => {
+          order.push("change");
+          changes.push(values);
+        }}
+        onSend={onSent}
+        onDecline={() => undefined}
+      />
+    ));
+    solidFlush(() => {
+      fireEvent.input(field(view.container, "outgoing_draft_to"), {
+        target: { value: "new@example.com" },
+      });
+      fireEvent.input(field(view.container, "outgoing_draft_subject"), {
+        target: { value: "New subject" },
+      });
+      fireEvent.input(field(view.container, "outgoing_draft_body"), {
+        target: { value: "New body" },
+      });
+    });
+    expect(onTakeOver).toHaveBeenCalledTimes(3);
+    expect(order.slice(0, 2)).toEqual(["takeover", "change"]);
+    expect(changes.at(-1)).toEqual({
+      to: "new@example.com",
+      subject: "New subject",
+      body: "New body",
+    });
+    expect(field(view.container, "outgoing_draft_body").value).toBe("New body");
+
+    // The capability changes with no reactive notification; the card still
+    // shows the local edits until Send reconciles the difference.
+    allowed = false;
+    solidFlush(() => fireEvent.click(button(view.container, "Send")));
+    expect(onSent).not.toHaveBeenCalled();
+    expect(field(view.container, "outgoing_draft_to").value).toBe("ada@example.com");
+    expect(field(view.container, "outgoing_draft_subject").value).toBe("Weekly update");
+    expect(field(view.container, "outgoing_draft_body").value).toBe("Hello from Neha.");
+    expect(field(view.container, "outgoing_draft_to").readOnly).toBe(true);
+
+    // The reader confirms the redrawn original draft.
+    solidFlush(() => fireEvent.click(button(view.container, "Send")));
+    expect(onSent).toHaveBeenCalledTimes(1);
+    expect(onSent).toHaveBeenCalledWith({
+      to: "ada@example.com",
+      subject: "Weekly update",
+      body: "Hello from Neha.",
+    });
+  });
+
+  it("caches pasted and IME-composed input synchronously without losing the final character", () => {
+    const changes: OutgoingDraftValues[] = [];
+    const onTakeOver = vi.fn();
+    const onSent = vi.fn<(values: OutgoingDraftValues) => void>();
+    const view = render(() => (
+      <OutgoingDraftCard
+        draft={draft()}
+        onTakeOver={onTakeOver}
+        onDraftChange={(values) => changes.push(values)}
+        onSend={onSent}
+        onDecline={() => undefined}
+      />
+    ));
+    const subject = field(view.container, "outgoing_draft_subject");
+    const body = field(view.container, "outgoing_draft_body");
+
+    // A paste replaces the subject and arrives as input with insertFromPaste.
+    fireEvent.paste(subject);
+    subject.dispatchEvent(
+      new InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertFromPaste",
+        data: "Weekly update 日本",
+      }),
+    );
+    fireEvent.input(subject, {
+      target: { value: "Weekly update 日本" },
+      inputType: "insertFromPaste",
+      data: "Weekly update 日本",
+    });
+    expect(changes.at(-1)).toEqual({
+      to: "ada@example.com",
+      subject: "Weekly update 日本",
+      body: "Hello from Neha.",
+    });
+    solidFlush();
+    expect(field(view.container, "outgoing_draft_subject").value).toBe("Weekly update 日本");
+
+    // IME composition updates and the final commit each arrive before flush.
+    fireEvent.compositionStart(body, { data: "" });
+    body.dispatchEvent(
+      new InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertCompositionText",
+        data: "に",
+        isComposing: true,
+      }),
+    );
+    fireEvent.input(body, {
+      target: { value: "Hello に" },
+      inputType: "insertCompositionText",
+      data: "に",
+      isComposing: true,
+    });
+    expect(changes.at(-1)?.body).toBe("Hello に");
+    solidFlush();
+    fireEvent.compositionUpdate(body, { data: "にほん" });
+    fireEvent.input(body, {
+      target: { value: "Hello にほん" },
+      inputType: "insertCompositionText",
+      data: "にほん",
+      isComposing: true,
+    });
+    expect(changes.at(-1)?.body).toBe("Hello にほん");
+    solidFlush();
+    fireEvent.compositionEnd(body, { data: "にほん" });
+    body.dispatchEvent(
+      new InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertFromComposition",
+        data: "!",
+      }),
+    );
+    fireEvent.input(body, {
+      target: { value: "Hello にほん!" },
+      inputType: "insertFromComposition",
+      data: "!",
+    });
+    expect(changes.at(-1)?.body).toBe("Hello にほん!");
+    expect(onTakeOver).toHaveBeenCalledTimes(4);
+    solidFlush();
+    expect(field(view.container, "outgoing_draft_body").value).toBe("Hello にほん!");
+
+    solidFlush(() => fireEvent.click(button(view.container, "Send")));
+    expect(onSent).toHaveBeenCalledWith({
+      to: "ada@example.com",
+      subject: "Weekly update 日本",
+      body: "Hello にほん!",
+    });
+  });
+
   it("drops an initial value the current binding does not map", () => {
     const onSent = vi.fn<(values: OutgoingDraftValues) => void>();
     const view = render(() => (

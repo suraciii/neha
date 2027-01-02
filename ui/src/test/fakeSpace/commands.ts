@@ -600,8 +600,17 @@ export class FakeCommands {
       case "page_public_link_enable":
       case "page_public_link_revoke":
         return pagesCommand(ctx, name, args);
-      case "question_decide":
-        return messagesCommand(ctx, name, args);
+      case "question_decide": {
+        const result = messagesCommand(ctx, name, args);
+        const resultGate = space.resultHolds.question_decide?.shift();
+        if (resultGate) {
+          return Promise.resolve(result).then(async (value) => {
+            await resultGate;
+            return value;
+          });
+        }
+        return result;
+      }
       case "summon_dismiss": {
         const asked = args as { summon: string };
         const item = space.attentionSummons.find((known) => known.summon === asked.summon);
@@ -1610,8 +1619,17 @@ export class FakeCommands {
       case "vault_replace":
       case "vault_submit":
       case "vault_submit_scoped":
-      case "vault_decline":
-        return vault.command(name, args);
+      case "vault_decline": {
+        const result = vault.command(name, args);
+        const resultGate = space.resultHolds[name]?.shift();
+        if (resultGate) {
+          return Promise.resolve(result).then(async (value) => {
+            await resultGate;
+            return value;
+          });
+        }
+        return result;
+      }
       case "catalog_list":
       case "catalog_status":
       case "catalog_refresh":

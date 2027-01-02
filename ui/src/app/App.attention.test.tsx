@@ -15,6 +15,7 @@ import type {
   QuestionView,
   RecordEvent,
   TaskView,
+  VaultRequest,
 } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { CURSOR_KEY } from "@/shared/lib/browser";
@@ -458,6 +459,53 @@ function credentialWait(): void {
       label: "Bastion SSH key",
     }),
   );
+}
+
+function siteLoginWait(): void {
+  space.messages.push({
+    id: "m-login",
+    chat: "h1",
+    author: { kind: "user", id: "u1" },
+    acting: null,
+    text: "sign in to the site",
+    at: "2026-01-01T00:00:00.000Z",
+    seq: "1",
+    run: "r1",
+    file: null,
+  } as never);
+  space.statuses.h1 = "waiting";
+  space.activeRuns.h1 = "r1";
+  space.runs.r1 = { status: "waiting" };
+  const request: VaultRequest = {
+    request: "v1",
+    run: "r1",
+    chat: "h1",
+    bot: "b1",
+    kind: "secret",
+    name: "site-api-key",
+    label: "Site login",
+    purpose: "Sign in to the site.",
+    saved: false,
+    declined: false,
+  };
+  space.vaultRequests.push(request);
+}
+
+function openSiteLoginFromDeck(view: View): Promise<HTMLElement> {
+  return (async () => {
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="v1"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        within(deckDialog()).getByRole("button", {
+          name: t("chat.credential.openFor", { label: "Site login" }),
+        }),
+      ),
+    );
+    return await waitFor(() => screen.getByRole("dialog", { name: "Site login" }));
+  })();
 }
 
 function openCredentialForm(view: View): HTMLElement {
@@ -1339,8 +1387,7 @@ describe("App triage coordination", () => {
     away();
     const view = await openChat();
     view.container.id = "root";
-    flush(() => fireEvent.keyDown(document, { key: "n", metaKey: true, altKey: true }));
-    await waitFor(() => expect(screen.getByRole("dialog", { name: "New Bot" })).toBeTruthy());
+    await openNewBotFromMenu(view);
     flush(() => releaseSnapshot());
     await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
@@ -3375,6 +3422,238 @@ describe("App triage coordination", () => {
     expect(waiting().textContent).toContain("First question");
   });
 
+  for (const entry of ["click-row", "skip", "note-send", "option-key", "note-enter"] as const) {
+    it(`AD2 docked Page keeps main-chat question interactions (${entry})`, async () => {
+      desktop();
+      seedPageCard();
+      pushMainQuestion("z", "h1", "Live question");
+      away();
+      const view = await openChat();
+      await openPageViewer(view);
+      await waitFor(() =>
+        expect(element(view, "[data-page-viewer]").classList.contains("page-viewer--docked")).toBe(
+          true,
+        ),
+      );
+      expect(modalStackDepth()).toBe(0);
+      const card = () => view.container.querySelector<HTMLElement>('[data-question="z"]')!;
+      await waitFor(() => expect(card()).toBeTruthy());
+      const withinCard = () => within(card());
+      if (entry === "click-row") {
+        flush(() => fireEvent.click(withinCard().getByRole("button", { name: /Staging/ })));
+      } else if (entry === "skip") {
+        flush(() => fireEvent.click(withinCard().getByRole("button", { name: "Skip" })));
+      } else if (entry === "note-send") {
+        flush(() =>
+          fireEvent.click(withinCard().getByRole("button", { name: /Add a note|Write answer/ })),
+        );
+        const note = card().querySelector<HTMLTextAreaElement>('textarea[name="question_answer"]')!;
+        flush(() => fireEvent.input(note, { target: { value: "Note from the docked page" } }));
+        flush(() => fireEvent.click(withinCard().getByRole("button", { name: "Send" })));
+      } else if (entry === "option-key") {
+        const production = withinCard().getByRole<HTMLButtonElement>("button", {
+          name: /Production/,
+        });
+        flush(() => production.focus());
+        flush(() => fireEvent.keyDown(production, { key: "b" }));
+        flush(() => fireEvent.keyDown(production, { key: "Enter", ctrlKey: true }));
+      } else {
+        flush(() =>
+          fireEvent.click(withinCard().getByRole("button", { name: /Add a note|Write answer/ })),
+        );
+        const note = card().querySelector<HTMLTextAreaElement>('textarea[name="question_answer"]')!;
+        flush(() => note.focus());
+        flush(() => fireEvent.input(note, { target: { value: "Note submitted by keyboard" } }));
+        flush(() => fireEvent.keyDown(note, { key: "Enter", ctrlKey: true }));
+      }
+      await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+      const decision = space.questionDecisions[0]!.decision as unknown as Record<string, unknown>;
+      if (entry === "click-row") {
+        expect(decision).toMatchObject({ kind: "answered", text: "Staging", option: 0 });
+      } else if (entry === "skip") {
+        expect(decision).toMatchObject({ kind: "skipped" });
+      } else if (entry === "note-send") {
+        expect(decision).toMatchObject({ kind: "answered", text: "Note from the docked page" });
+      } else if (entry === "option-key") {
+        expect(decision).toMatchObject({ kind: "answered", text: "Production", option: 1 });
+      } else {
+        expect(decision).toMatchObject({ kind: "answered", text: "Note submitted by keyboard" });
+      }
+      expect(element(view, "[data-page-viewer]").classList.contains("page-viewer--docked")).toBe(
+        true,
+      );
+    });
+  }
+
+  it("AD2 a covering Page blocks every main-chat question interaction until it closes", async () => {
+    mobile();
+    seedPageCard();
+    pushMainQuestion("z", "h1", "Live question");
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(view.container.querySelector("form")).toBeTruthy());
+    await waitFor(() => expect(view.container.querySelector('[data-question="z"]')).toBeTruthy());
+    await openPageViewer(view);
+    await waitFor(() =>
+      expect(element(view, "[data-page-viewer]").classList.contains("page-viewer--docked")).toBe(
+        false,
+      ),
+    );
+    const card = () => view.container.querySelector<HTMLElement>('[data-question="z"]')!;
+    await waitFor(() => expect(card()).toBeTruthy());
+    const withinCard = () => within(card());
+    flush(() => fireEvent.click(withinCard().getByRole("button", { name: /Staging/ })));
+    flush(() => fireEvent.click(withinCard().getByRole("button", { name: "Skip" })));
+    const production = withinCard().getByRole<HTMLButtonElement>("button", {
+      name: /Production/,
+    });
+    flush(() => production.focus());
+    flush(() => fireEvent.keyDown(production, { key: "b" }));
+    flush(() => fireEvent.keyDown(production, { key: "Enter", ctrlKey: true }));
+    flush(() => fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true }));
+    await drain();
+    expect(space.questionDecisions).toHaveLength(0);
+    expect(framesNamed("question_decide")).toHaveLength(0);
+
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(view.baseElement.querySelector("[data-page-viewer]")).toBeNull());
+    flush(() => fireEvent.click(withinCard().getByRole("button", { name: /Staging/ })));
+    await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+  });
+
+  it("AD2 a modal dialog over a docked Page still blocks the chat card", async () => {
+    desktop();
+    seedPageCard();
+    seedImageMessage();
+    pushMainQuestion("z", "h1", "Live question");
+    const view = await openChat();
+    await openPageViewer(view);
+    await waitFor(() =>
+      expect(element(view, "[data-page-viewer]").classList.contains("page-viewer--docked")).toBe(
+        true,
+      ),
+    );
+    const card = () => view.container.querySelector<HTMLElement>('[data-question="z"]')!;
+    await waitFor(() => expect(card()).toBeTruthy());
+    await openImageLightbox(view);
+    flush(() => fireEvent.click(within(card()).getByRole("button", { name: /Staging/ })));
+    flush(() => fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true }));
+    await drain();
+    expect(space.questionDecisions).toHaveLength(0);
+
+    await closeImageLightbox();
+    flush(() => fireEvent.click(within(card()).getByRole("button", { name: /Staging/ })));
+    await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+  });
+
+  it("AD1 a suspended deck return bar and body never submit the main-chat draft", async () => {
+    mobile();
+    space.groups = [groupOf("g1", "Launch")];
+    space.questions = [question("a", "g1", "Group question")];
+    pushMainQuestion("z", "h1", "Live question");
+    away();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(view.container.querySelector("form")).toBeTruthy());
+    await waitFor(() => expect(view.container.querySelector('[data-question="z"]')).toBeTruthy());
+    const mainCard = () => view.container.querySelector<HTMLElement>('[data-question="z"]')!;
+    flush(() =>
+      fireEvent.click(
+        within(mainCard()).getByRole("button", {
+          name: new RegExp(`${t("chat.question.addNote")}|${t("chat.question.writeAnswer")}`),
+        }),
+      ),
+    );
+    const mainNote = () =>
+      mainCard().querySelector<HTMLTextAreaElement>('textarea[name="question_answer"]')!;
+    flush(() => fireEvent.input(mainNote(), { target: { value: "Private text not sent" } }));
+    await waitFor(() => expect(element(view, "[data-digest-waiting]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-digest-waiting]")));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="a"]')).toBeTruthy());
+    // Select Production on the deck's own instance of z, then open the full
+    // conversation (O) so the deck suspends behind the return bar.
+    flush(() => fireEvent.keyDown(document.body, { key: "j" }));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z"]')).toBeTruthy());
+    flush(() => fireEvent.keyDown(document.body, { key: "b" }));
+    await waitFor(() =>
+      expect(
+        within(document.querySelector<HTMLElement>('[data-triage-card="z"]')!)
+          .getByRole("button", { name: /Production/ })
+          .getAttribute("aria-pressed"),
+      ).toBe("true"),
+    );
+    flush(() => fireEvent.keyDown(document.body, { key: "o" }));
+    await waitFor(() => expect(returnBar(view)).toBeTruthy());
+    const returnButton = within(returnBar(view)!).getByRole<HTMLButtonElement>("button");
+    flush(() => returnButton.focus());
+    expect(document.activeElement).toBe(returnButton);
+    flush(() => fireEvent.keyDown(returnButton, { key: "Enter", ctrlKey: true }));
+    flush(() => fireEvent.keyDown(returnButton, { key: "b" }));
+    flush(() => fireEvent.keyDown(returnButton, { key: "Enter", ctrlKey: true }));
+    flush(() => fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true }));
+    flush(() => fireEvent.keyDown(document.body, { key: "b" }));
+    flush(() => fireEvent.keyDown(document.body, { key: "Enter", metaKey: true }));
+    await drain();
+    expect(space.questionDecisions).toHaveLength(0);
+    expect(framesNamed("question_decide")).toHaveLength(0);
+    expect(mainNote().value).toBe("Private text not sent");
+
+    // Explicitly re-entering the main-chat question (focus/click/typing) is a
+    // takeover; only that instance writes, with its own draft.
+    flush(() => mainNote().focus());
+    flush(() => fireEvent.keyDown(mainNote(), { key: "Enter", ctrlKey: true }));
+    await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+    expect(space.questionDecisions[0]).toEqual({
+      question: "z",
+      decision: { kind: "answered", text: "Private text not sent" },
+    });
+  });
+
+  it("AD1 a preset main-chat choice is not submitted after a suspended deck handoff", async () => {
+    mobile();
+    space.groups = [groupOf("g1", "Launch")];
+    space.questions = [question("a", "g1", "Group question")];
+    pushMainQuestion("z", "h1", "Live question");
+    away();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(view.container.querySelector("form")).toBeTruthy());
+    await waitFor(() => expect(view.container.querySelector('[data-question="z"]')).toBeTruthy());
+    const mainCard = () => view.container.querySelector<HTMLElement>('[data-question="z"]')!;
+    flush(() => mainCard().focus());
+    flush(() => fireEvent.keyDown(mainCard(), { key: "a" }));
+    expect(
+      within(mainCard())
+        .getByRole("button", { name: /Staging/ })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    await waitFor(() => expect(element(view, "[data-digest-waiting]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-digest-waiting]")));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="a"]')).toBeTruthy());
+    flush(() => fireEvent.keyDown(document.body, { key: "j" }));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z"]')).toBeTruthy());
+    flush(() => fireEvent.keyDown(document.body, { key: "o" }));
+    await waitFor(() => expect(returnBar(view)).toBeTruthy());
+    flush(() => fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true }));
+    flush(() => fireEvent.keyDown(document.body, { key: "Enter", metaKey: true }));
+    await drain();
+    expect(space.questionDecisions).toHaveLength(0);
+    expect(framesNamed("question_decide")).toHaveLength(0);
+    // Explicit takeover then submits the preset from the main instance once.
+    flush(() => mainCard().focus());
+    flush(() => fireEvent.keyDown(mainCard(), { key: "Enter", ctrlKey: true }));
+    await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+    expect(space.questionDecisions[0]).toEqual({
+      question: "z",
+      decision: { kind: "answered", text: "Staging", option: 0 },
+    });
+  });
+
   it("does not qualify a digest batch behind a fullscreen AppCard and clears it when it falls to one", async () => {
     desktop();
     serveFiles();
@@ -4598,6 +4877,292 @@ describe("App triage coordination", () => {
     expect(document.querySelector('[data-triage-queue-item="g-live"]')).toBeNull();
   });
 
+  for (const scenario of [
+    {
+      name: "same-member drop",
+      initial: ["a", "z"],
+      before: 4,
+      after: ["z"],
+      afterTotal: 3,
+      expected: "3",
+    },
+    {
+      name: "same total with swapped members",
+      initial: ["a", "z"],
+      before: 4,
+      after: ["z"],
+      afterTotal: 4,
+      expected: "4",
+    },
+    {
+      name: "unhydrated total with no local members",
+      initial: ["a"],
+      before: 4,
+      after: [],
+      afterTotal: 3,
+      expected: "3",
+    },
+    {
+      name: "explicit one with no local members keeps the finish neutral",
+      initial: ["a"],
+      before: 2,
+      after: [],
+      afterTotal: 1,
+      expected: "1",
+    },
+    {
+      name: "trusted floor for a surviving member",
+      initial: ["a", "z"],
+      before: 2,
+      after: ["z"],
+      afterTotal: 1,
+      expected: "1",
+    },
+  ]) {
+    it(`AD3 a new list landing before the question receipt never double-deducts (${scenario.name})`, async () => {
+      history.replaceState(null, "");
+      mobile();
+      space.questions = scenario.initial.map((id) => question(id, "h1", `${id} question`));
+      space.waitingRequestsOverride = scenario.before;
+      away();
+      const view = renderApp();
+      await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+      flush(() => fireEvent.click(rosterRow(view, "Scout")));
+      await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+      await waitFor(() =>
+        expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe(
+          String(scenario.before),
+        ),
+      );
+      flush(() => fireEvent.click(inbox(view)));
+      await waitFor(() => expect(deckDialog()).toBeTruthy());
+      await waitFor(() => expect(document.querySelector('[data-triage-card="a"]')).toBeTruthy());
+      const releaseWrite = space.holdCommandResult("question_decide");
+      flush(() =>
+        fireEvent.click(
+          within(document.querySelector<HTMLElement>('[data-triage-card="a"]')!).getByRole(
+            "button",
+            { name: /Staging/ },
+          ),
+        ),
+      );
+      await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+      // The Space has already computed the answer and emitted its event, but
+      // its receipt is still on the wire. A newer attention list lands first.
+      space.questions = scenario.after.map((id) => question(id, "h1", `${id} question`));
+      space.waitingRequestsOverride = scenario.afterTotal;
+      space.handlers?.onSnapshot?.([], "32", true);
+      await waitFor(() =>
+        expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe(
+          scenario.expected,
+        ),
+      );
+      releaseWrite();
+      await new Promise((resolve) => setTimeout(resolve, 620));
+      await drain();
+      await drain();
+      expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe(
+        scenario.expected,
+      );
+      if (scenario.after.length === 0) {
+        const finish = document.querySelector<HTMLElement>("[data-triage-finish]");
+        expect(finish?.getAttribute("data-triage-finish-state")).toBe("preview");
+        expect(document.querySelector("[data-triage-finish-mark]")).toBeNull();
+        expect(deckDialog().textContent).not.toContain("All done");
+      } else {
+        flush(() => fireEvent.click(element(view, "[data-triage-full-top]")));
+        await waitFor(() => expect(returnBar(view)).toBeTruthy());
+        expect(returnBar(view)?.textContent).toContain(
+          `Back to triage (${scenario.expected} left)`,
+        );
+      }
+    });
+  }
+
+  it("AD3 a receipt landing before the new list deducts once and lets the newer total take over", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.questions = [question("a", "h1", "a question"), question("z", "h1", "z question")];
+    space.waitingRequestsOverride = 4;
+    away();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    await waitFor(() =>
+      expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("4"),
+    );
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="a"]')).toBeTruthy());
+    const releaseWrite = space.holdCommandResult("question_decide");
+    flush(() =>
+      fireEvent.click(
+        within(document.querySelector<HTMLElement>('[data-triage-card="a"]')!).getByRole("button", {
+          name: /Staging/,
+        }),
+      ),
+    );
+    await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+    releaseWrite();
+    await waitFor(() =>
+      expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("3"),
+    );
+    // The new list drops the answered request; its explicit total already
+    // excludes it, so the migrated local success must not deduct a second time.
+    space.questions = [question("z", "h1", "z question")];
+    space.waitingRequestsOverride = 3;
+    space.handlers?.onSnapshot?.([], "32", true);
+    await drain();
+    await drain();
+    await new Promise((resolve) => setTimeout(resolve, 620));
+    await drain();
+    expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("3");
+  });
+
+  for (const answerFirst of [true, false]) {
+    it(`AD5 a legacy same-batch ask whose q2 disappears in flight keeps the newer title with two reads (${answerFirst ? "answer-first" : "table-first"})`, async () => {
+      desktop();
+      space.legacyAttention = true;
+      space.questions = [
+        question("q1", "h1", "First question"),
+        question("q2", "h1", "Second question"),
+      ];
+      away();
+      const view = await openChat();
+      await waitFor(() =>
+        expect(element(view, "[data-digest-waiting]").textContent).toContain("First question"),
+      );
+      expect(snapshotReads()).toBe(1);
+      const fingerprint = () =>
+        element<HTMLElement>(view, "[data-digest-card]").getAttribute("data-digest-fingerprint");
+      expect(fingerprint()).toBe("fake-2-");
+
+      const releaseMutes = space.holdCommand("notification_list");
+      space.handlers?.onSnapshot?.([], "32", true);
+      await waitFor(() => expect(space.holds.notification_list?.length ?? 0).toBe(0));
+      await drain();
+      const releaseAsk = space.holdCommandResult("digest_snapshot");
+      submitProgressAsk(view);
+      await waitFor(() => expect(snapshotReads()).toBe(2));
+      await waitFor(() => expect(space.resultHolds.digest_snapshot?.length ?? 0).toBe(0));
+
+      // The ask is on the wire when q2 disappears; the fresh projection names
+      // only the remaining q1.
+      space.questions = [question("q1", "h1", "First question")];
+      const attentionBefore = space.asked.filter((name) => name === "attention_list").length;
+      space.handlers?.onSnapshot?.([], "33", true);
+      await waitFor(() =>
+        expect(space.asked.filter((name) => name === "attention_list").length).toBeGreaterThan(
+          attentionBefore,
+        ),
+      );
+      await drain();
+      if (answerFirst) {
+        releaseAsk();
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        releaseMutes();
+      } else {
+        releaseMutes();
+        await drain();
+        await drain();
+        releaseAsk();
+      }
+      await waitFor(() =>
+        expect(element(view, "[data-digest-card]").textContent).toContain("Latest updates"),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 620));
+      await drain();
+      await drain();
+      expect(snapshotReads()).toBe(2);
+      expect(fingerprint()).toBe("fake-2-");
+      expect(element(view, "[data-digest-waiting]").textContent).toContain("First question");
+      expect(element(view, "[data-digest-card]").textContent).not.toContain("While you were away");
+    });
+  }
+
+  it("AD7 an identical unrelated calibration during a background refresh does not add a third read", async () => {
+    desktop();
+    space.questions = [
+      question("q1", "h1", "First question"),
+      question("q2", "h1", "Second question"),
+    ];
+    away();
+    const view = await openChat();
+    await waitFor(() =>
+      expect(element(view, "[data-digest-waiting]").textContent).toContain("First question"),
+    );
+    expect(snapshotReads()).toBe(1);
+    const releaseB = space.holdCommandResult("digest_snapshot");
+    space.questions = [
+      question("q1", "h1", "First question"),
+      question("q2", "h1", "Second question"),
+      question("x1", "h1", "Replacement one"),
+    ];
+    emitSummonDismissed();
+    await waitFor(() => expect(snapshotReads()).toBe(2));
+    await waitFor(() => expect(space.resultHolds.digest_snapshot?.length ?? 0).toBe(0));
+    // A complete calibration lands for the exact same three-item projection
+    // while B is in flight: a generation bump with no content change.
+    const attentionBefore = space.asked.filter((name) => name === "attention_list").length;
+    space.handlers?.onSnapshot?.([], "32", true);
+    await waitFor(() =>
+      expect(space.asked.filter((name) => name === "attention_list").length).toBeGreaterThan(
+        attentionBefore,
+      ),
+    );
+    await drain();
+    await drain();
+    releaseB();
+    await waitFor(() =>
+      expect(element(view, "[data-digest-card]").getAttribute("data-digest-fingerprint")).toBe(
+        "fake-3-",
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 620));
+    await drain();
+    await drain();
+    expect(snapshotReads()).toBe(2);
+    expect(element(view, "[data-digest-waiting]").textContent).toContain("3 waiting for you");
+  });
+
+  it("AD7/N6 a device-only Computer update change refreshes the shown digest", async () => {
+    desktop();
+    space.questions = [
+      question("q1", "h1", "First question"),
+      question("q2", "h1", "Second question"),
+    ];
+    away();
+    const view = await openChat();
+    await waitFor(() =>
+      expect(element(view, "[data-digest-waiting]").textContent).toContain("First question"),
+    );
+    expect(snapshotReads()).toBe(1);
+    expect(view.baseElement.querySelector('[data-digest-group="computers"]')).toBeNull();
+    space.computerUpdateNotices = [
+      {
+        computer_id: "c1",
+        name: "Workstation",
+        status: "update_required",
+        target_version: "2099.12.99",
+        target_build_id: "build-n6",
+        missing_capabilities: ["computer_mcp"],
+        update_capability: { kind: "manual_only", reason: "legacy_daemon" },
+      },
+    ];
+    const attentionBefore = space.asked.filter((name) => name === "attention_list").length;
+    space.handlers?.onSnapshot?.([], "32", true);
+    await waitFor(() =>
+      expect(space.asked.filter((name) => name === "attention_list").length).toBeGreaterThan(
+        attentionBefore,
+      ),
+    );
+    await waitFor(() => expect(snapshotReads()).toBe(2));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-digest-group="computers"]')).toBeTruthy(),
+    );
+  });
+
   it("keeps a queued progress ask when a shown card retires and opens the new batch once", async () => {
     space.boards = [boardFixture()];
     space.questions = [
@@ -4885,6 +5450,127 @@ describe("App triage coordination", () => {
     await drain();
     expect(returnBar(view)?.textContent).toContain("Back to triage (1 left)");
     expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("1");
+  });
+
+  it("AD9 an App credential save that succeeds shows Submitted and never an invalidation notice", async () => {
+    desktop();
+    space.waitingRequestsOverride = 1;
+    siteLoginWait();
+    const view = await openChat();
+    const dialog = await openSiteLoginFromDeck(view);
+    const secret = dialog.querySelector<HTMLInputElement>('input[name="vault_value"]')!;
+    flush(() => fireEvent.input(secret, { target: { value: "fixture-pass-1" } }));
+    const release = space.holdCommandResult("vault_submit");
+    flush(() =>
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: t("chat.credential.saveAndProvide") }),
+      ),
+    );
+    await waitFor(() => expect(space.vaultSubmits).toHaveLength(1));
+    // The record event lands before the command's answer: the dialog closes
+    // and scrubs without an invalidation notice; the answer then shows once.
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Site login" })).toBeNull());
+    expect(secret.value).toBe("");
+    expect(document.body.textContent).not.toContain(t("chat.credential.invalidated"));
+    release();
+    await waitFor(() => expect(document.body.textContent).toContain(t("triage.submitted")));
+    expect(document.body.textContent).not.toContain(t("chat.credential.invalidated"));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-attention-inbox]")).toBeNull(),
+    );
+    expect(document.body.textContent).not.toContain("fixture-pass-1");
+  });
+
+  it("AD9 an App credential decline that succeeds shows Denied and never an invalidation notice", async () => {
+    desktop();
+    space.waitingRequestsOverride = 1;
+    siteLoginWait();
+    const view = await openChat();
+    const dialog = await openSiteLoginFromDeck(view);
+    const secret = dialog.querySelector<HTMLInputElement>('input[name="vault_value"]')!;
+    flush(() => fireEvent.input(secret, { target: { value: "fixture-pass-2" } }));
+    flush(() =>
+      fireEvent.click(within(dialog).getByRole("button", { name: t("chat.credential.decline") })),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Site login" })).toBeNull());
+    await waitFor(() => expect(document.body.textContent).toContain(t("triage.denied")));
+    expect(document.body.textContent).not.toContain(t("triage.submitted"));
+    expect(document.body.textContent).not.toContain(t("chat.credential.invalidated"));
+    expect(secret.value).toBe("");
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-attention-inbox]")).toBeNull(),
+    );
+  });
+
+  for (const kind of ["save", "decline"] as const) {
+    it(`AD9 an expired App credential ${kind} reports invalidation, clears the old input, and keeps the count`, async () => {
+      desktop();
+      space.waitingRequestsOverride = 1;
+      space.expiredCommands.push(kind === "save" ? "vault_submit" : "vault_decline");
+      siteLoginWait();
+      const view = await openChat();
+      const dialog = await openSiteLoginFromDeck(view);
+      const secret = dialog.querySelector<HTMLInputElement>('input[name="vault_value"]')!;
+      flush(() => fireEvent.input(secret, { target: { value: "fixture-pass-3" } }));
+      flush(() =>
+        fireEvent.click(
+          within(dialog).getByRole("button", {
+            name:
+              kind === "save" ? t("chat.credential.saveAndProvide") : t("chat.credential.decline"),
+          }),
+        ),
+      );
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Site login" })).toBeNull());
+      await waitFor(() =>
+        expect(document.body.textContent).toContain(t("chat.credential.invalidated")),
+      );
+      expect(document.body.textContent).not.toContain(t("triage.submitted"));
+      expect(document.body.textContent).not.toContain(t("triage.denied"));
+      expect(document.body.textContent).not.toContain("fixture-pass-3");
+      expect(secret.value).toBe("");
+      expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("1");
+      const finish = document.querySelector<HTMLElement>("[data-triage-finish]");
+      expect(finish?.getAttribute("data-triage-finish-state")).toBe("preview");
+      expect(document.querySelector("[data-triage-finish-mark]")).toBeNull();
+    });
+  }
+
+  it("AD9 an expired App credential grant reports invalidation without counting the request", async () => {
+    desktop();
+    space.waitingRequestsOverride = 1;
+    space.expiredCommands.push("vault_submit_scoped");
+    siteLoginWait();
+    space.vaultEntries.push({
+      entry: "e1",
+      kind: "secret",
+      name: "site-api-key",
+      label: "Saved login",
+      hint: "",
+      bots: "all",
+      readable: true,
+      last_used: null,
+      owner: "u1",
+      template: null,
+      schema: null,
+      values: {},
+      variables: [],
+    } as never);
+    const view = await openChat();
+    const dialog = await openSiteLoginFromDeck(view);
+    flush(() =>
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: t("chat.credential.grant.once.action") }),
+      ),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Site login" })).toBeNull());
+    await waitFor(() =>
+      expect(document.body.textContent).toContain(t("chat.credential.invalidated")),
+    );
+    expect(document.body.textContent).not.toContain(t("triage.submitted"));
+    expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("1");
+    const finish = document.querySelector<HTMLElement>("[data-triage-finish]");
+    expect(finish?.getAttribute("data-triage-finish-state")).toBe("preview");
+    expect(document.querySelector("[data-triage-finish-mark]")).toBeNull();
   });
 
   it("keeps an unhydrated explicit remainder after a local answer instead of reporting zero", async () => {

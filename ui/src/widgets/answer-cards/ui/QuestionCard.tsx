@@ -33,7 +33,12 @@ import {
   summarizeFormAnswer,
   summarizeMultiAnswer,
 } from "../model/questionCard";
-import { isQuestionForeground, registerQuestionShortcut } from "./questionShortcuts";
+import {
+  isQuestionForeground,
+  type QuestionShortcutContext,
+  questionShortcutHandoffActive,
+  registerQuestionShortcut,
+} from "./questionShortcuts";
 import "./ApprovalCard.css";
 
 interface QuestionCardProps {
@@ -113,6 +118,7 @@ export default function QuestionCard(props: QuestionCardProps) {
   // A draft restored by the host is not a submission the reader confirmed in
   // this card instance. Any explicit choice or edit takes the card over first.
   const [owned, setOwned] = createSignal(false, { ownedWrite: true });
+  const [engaged, setEngaged] = createSignal(false, { ownedWrite: true });
   const [mounted, setMounted] = createSignal(false, { ownedWrite: true });
   let commitFallback: ReturnType<typeof setTimeout> | undefined;
   let textField: HTMLTextAreaElement | undefined;
@@ -120,9 +126,27 @@ export default function QuestionCard(props: QuestionCardProps) {
   const token = Symbol("question-card");
   const ownershipRequired = () => props.onTakeOver !== undefined;
   const takeOver = () => {
+    setEngaged(true);
     setOwned(true);
     props.onTakeOver?.();
   };
+
+  // A handoff (a suspended triage deck) revokes any earlier engagement: the
+  // reader must click, focus, or type in this card again before an outer key
+  // may answer it. A different Question reusing this instance invalidates the
+  // old engagement too.
+  createEffect(
+    () => questionShortcutHandoffActive(),
+    () => {
+      setEngaged(false);
+    },
+  );
+  createEffect(
+    () => props.question.question,
+    () => {
+      setEngaged(false);
+    },
+  );
 
   const releaseCommit = (clearOption = true) => {
     committingSync = false;
@@ -367,8 +391,11 @@ export default function QuestionCard(props: QuestionCardProps) {
     submitAnswer();
   };
 
-  function onShortcut(event: KeyboardEvent, inside: boolean) {
+  function onShortcut(event: KeyboardEvent, context: QuestionShortcutContext) {
     if (!dispatchable()) return;
+    if (context.token !== token) return;
+    if (context.question !== props.question.question) return;
+    if (!context.inside && questionShortcutHandoffActive() && !engaged()) return;
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat)
       return;
     const target = event.target;
@@ -381,7 +408,7 @@ export default function QuestionCard(props: QuestionCardProps) {
           ) !== null);
     const mod = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
     if (mod && event.key === "Enter") {
-      if (typing && !inside) return;
+      if (typing && !context.inside) return;
       if (!hasAnswer()) return;
       if (!dispatchable()) return;
       event.preventDefault();
@@ -498,6 +525,15 @@ export default function QuestionCard(props: QuestionCardProps) {
     return Math.max(0, minutes);
   };
   const needsTakeover = () => ownershipRequired() && !owned() && hasAnswer() && waiting() && mine();
+  // The restored draft needs an explicit action in this card instance; name
+  // the action the current Question shape actually accepts instead of saying
+  // "tap this card" (the card body does not take over by itself).
+  const restoreHintKey = () => {
+    if (isForm()) return "chat.question.restoreHint.form";
+    if (mode() === "multi") return "chat.question.restoreHint.multi";
+    if (hasOptions()) return "chat.question.restoreHint.choice";
+    return "chat.question.restoreHint.text";
+  };
 
   createEffect(
     () => ({
@@ -532,8 +568,10 @@ export default function QuestionCard(props: QuestionCardProps) {
 
   const unregisterShortcut = registerQuestionShortcut({
     token,
+    question: () => props.question.question,
     element: () => cardEl,
     active: dispatchable,
+    engaged: () => engaged(),
     handle: onShortcut,
   });
   onCleanup(() => {
@@ -553,6 +591,7 @@ export default function QuestionCard(props: QuestionCardProps) {
       data-question={props.question.question}
       data-wait-card={props.question.question}
       tabindex={-1}
+      onPointerDown={() => setEngaged(true)}
     >
       <Show when={!props.embedded}>
         <header class="approval__head">
@@ -625,7 +664,7 @@ export default function QuestionCard(props: QuestionCardProps) {
       <Show when={waiting() && mine()}>
         <Show when={needsTakeover()}>
           <p class="question__restore-hint" role="status">
-            {t("chat.question.restoreHint")}
+            {t(restoreHintKey())}
           </p>
         </Show>
         <form class="question__form" onSubmit={send}>

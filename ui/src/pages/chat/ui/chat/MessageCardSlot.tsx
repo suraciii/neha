@@ -61,6 +61,7 @@ export default function MessageCardSlot(props: {
             pending={false}
             readOnly={unavailable()}
             draftEditable={draftEditable()}
+            draftEditableCheck={draftEditable}
             threadSource={props.threadSourceFor?.(approval)}
             onOpenApprovalsSettings={chat.actions.onOpenApprovalsSettings}
             onPermissionGuide={(approval, permission) =>
@@ -78,6 +79,7 @@ export default function MessageCardSlot(props: {
             viewer={chat.workspace.account().id}
             waitingName={props.identity.userNameOf(card().waiting_on)}
             draftEditable={draftEditable()}
+            draftEditableCheck={draftEditable}
             threadSource={props.threadSourceFor?.(approval)}
             computer={chat.session.computer()}
             computers={chat.session.computers()}

@@ -1011,6 +1011,7 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                         pending={props.pending === true}
                         offline={props.offline === true}
                         draftEditable={draftEditable()}
+                        draftEditableCheck={draftEditable}
                         initialDraft={props.outgoingDraft?.(props.item.key)}
                         onDraftChange={(values) =>
                           props.onOutgoingDraftChange?.(props.item.key, values)
@@ -1044,6 +1045,7 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                     pending={props.pending === true}
                     offline={props.offline === true}
                     draftEditable={draftEditable()}
+                    draftEditableCheck={draftEditable}
                     initialDraft={props.outgoingDraft?.(props.item.key)}
                     onDraftChange={(values) =>
                       props.onOutgoingDraftChange?.(props.item.key, values)

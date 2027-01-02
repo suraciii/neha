@@ -32,9 +32,11 @@ import {
   type AttentionMuteState,
   attentionEntryBotId,
   attentionEntryConversationId,
+  attentionMemberIdentities,
   attentionScopeMuteFact,
   attentionScopeMuteState,
   type GroupWaiting,
+  localHandledCounts,
   resolveAttentionScope,
   summonKindLabel,
   groupWaitingForMe as waitingForGroup,
@@ -720,16 +722,34 @@ export function createChatSelectors({
     };
   });
 
-  // Keys answered locally in the current attention generation. They are still
-  // in the projection the explicit total describes until the next applied
-  // list, so the effective remainder deducts them once without losing an
-  // unhydrated count or re-adding them after the explicit total takes over.
+  // The request identity of each unmuted member in the current projection.
+  // Local successes compare against this so a cross-generation receipt only
+  // deducts while the newer total still names the same valid request.
+  const unmutedIdentities = createMemo(() => {
+    const waiting = unmutedWaiting();
+    return attentionMemberIdentities({
+      entries: waiting.entries,
+      summons: waiting.summons,
+      taskRequests: waiting.taskRequests,
+      attentionItems: chatState.attentionItems,
+    });
+  });
+
+  // Keys answered locally whose request is still represented by the current
+  // projection. Previews skip them so an answered item never reappears while
+  // the held total still counts it.
   const localHandledWaitingKeys = createMemo(() => {
     const handled = chatState.attentionLocalHandled ?? {};
     const generation = chatState.attentionGeneration;
+    const identities = unmutedIdentities();
     const keys = new Set<string>();
-    for (const [key, handledGeneration] of Object.entries(handled)) {
-      if (handledGeneration === generation) keys.add(key);
+    for (const [key, entry] of Object.entries(handled)) {
+      const current = identities.get(key);
+      if (entry.generation === generation) {
+        if (current === undefined || current === entry.identity) keys.add(key);
+      } else if (current !== undefined && current === entry.identity) {
+        keys.add(key);
+      }
     }
     return keys;
   });
@@ -746,19 +766,18 @@ export function createChatSelectors({
     // requests the page may not have hydrated yet. Older Spaces omit the field
     // and fall back to the local projection above.
     const authoritative = chatState.attentionWaitingRequests;
-    const localHandled = localHandledWaitingKeys();
-    const handledCount = (keys: readonly string[]) =>
-      keys.reduce((count, key) => count + (localHandled.has(key) ? 1 : 0), 0);
-    const handledActive = [...localHandled].filter(
-      (key) => !unmutedWaiting().postProjectionMutedKeys.includes(key),
-    ).length;
+    const items = unmutedWaiting();
+    const handled = localHandledCounts(chatState.attentionLocalHandled, {
+      generation: chatState.attentionGeneration,
+      identities: unmutedIdentities(),
+      mutedKeys: new Set(items.postProjectionMutedKeys),
+      trustedKeys: new Set(items.trustedMemberKeys),
+    });
     if (typeof authoritative === "number") {
       // A current-generation Space mute is the newest fact and still hides a
       // stale explicit count; an old-generation carry cannot deny a fresh
       // authoritative answer.
       if (spaceCurrent) return 0;
-      const items = unmutedWaiting();
-      const handledTrusted = handledCount(items.trustedMemberKeys);
       // A confirmed mute that truly postdates this projection removes its
       // local waiting members from the stale explicit total. Facts the Space
       // had already excluded are not subtracted again, and confirmed unmuted
@@ -766,8 +785,8 @@ export function createChatSelectors({
       // digest card, the roster inbox, and the triage deck.
       return Math.max(
         0,
-        authoritative - items.postProjectionMutedCount - handledActive,
-        items.trustedCount - handledTrusted,
+        authoritative - items.postProjectionMutedCount - handled.active,
+        items.trustedCount - handled.trusted,
       );
     }
     if (spaceCurrent) return 0;
@@ -775,8 +794,7 @@ export function createChatSelectors({
     // zero answer before its field support is known) only locally confirmed
     // unmuted requests are a definite wait. An unconfirmed scope cannot fill
     // the first-opening threshold or be reported as a total.
-    const items = unmutedWaiting();
-    return Math.max(0, items.trustedCount - handledCount(items.trustedMemberKeys));
+    return Math.max(0, items.trustedCount - handled.trusted);
   });
   // Whether waitingRequests is a current-generation explicit total from the
   // Space rather than the older Space's local fallback. Consumers that report

@@ -17,6 +17,7 @@ import type {
   QuestionView,
   SummonAttentionItem,
   TaskRequestAttentionItem,
+  VaultEntry,
   VaultRequest,
 } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
@@ -30,6 +31,7 @@ import {
   registerModalLayer,
 } from "@/shared/lib/interaction";
 import { stubMatchMedia } from "@/test/browserEnv";
+import { VAULT_LOGIN_SCHEMA } from "@/test/fakeSpace/vault";
 import { QuestionCard } from "@/widgets/answer-cards";
 import BoardRequestsSheet from "../BoardRequestsSheet";
 
@@ -309,6 +311,7 @@ function renderDeck(
     waitingRequestsAuthoritative?: boolean;
     waitingRequestsGeneration?: number;
     waitingRequestsReconciled?: boolean;
+    vaultEntries?: VaultEntry[];
     onWaitingHandled?: (key: string) => void;
     suspended?: boolean;
     onTriageState?: (state: { remaining: number; currentHandled: boolean }) => void;
@@ -400,6 +403,7 @@ function renderDeck(
         waitingRequestsGeneration={props.waitingRequestsGeneration}
         waitingRequestsReconciled={props.waitingRequestsReconciled}
         onWaitingHandled={props.onWaitingHandled}
+        vaultEntries={props.vaultEntries}
         suspended={props.suspended}
         onTriageState={props.onTriageState}
         account={account}
@@ -2011,6 +2015,7 @@ describe("the triage deck", () => {
 
   it("keeps a credential draft and retries after a protocol error", async () => {
     let attempts = 0;
+    const handled: string[] = [];
     const world = makeCommands({
       vault_submit: () => {
         attempts += 1;
@@ -2018,7 +2023,11 @@ describe("the triage deck", () => {
         return { request: "v1", run: "r1", user: "u1", status: "saved" };
       },
     });
-    renderDeck({ entries: [credentialEntry()], commands: world.commands });
+    renderDeck({
+      entries: [credentialEntry()],
+      commands: world.commands,
+      onWaitingHandled: (key) => handled.push(key),
+    });
     await waitFor(() => expect(document.querySelector('[data-triage-card="v1"]')).toBeTruthy());
     flush(() =>
       fireEvent.click(
@@ -2037,6 +2046,8 @@ describe("the triage deck", () => {
     );
     await waitFor(() => expect(within(dialog).getByRole("alert")).toBeTruthy());
     expect(secret.value).toBe("s3cret");
+    expect(handled).toEqual([]);
+    expect(document.body.textContent).not.toContain(t("chat.credential.invalidated"));
     flush(() =>
       fireEvent.click(
         within(dialog).getByRole("button", { name: t("chat.credential.saveAndProvide") }),
@@ -2048,6 +2059,9 @@ describe("the triage deck", () => {
     await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy(), {
       timeout: 2_000,
     });
+    expect(secret.value).toBe("");
+    expect(handled).toEqual(["v1"]);
+    expect(document.body.textContent).not.toContain(t("chat.credential.invalidated"));
   });
   it("keeps #root inert while a PageViewer opens and closes inside the deck", async () => {
     const root = document.createElement("div");
@@ -3158,7 +3172,7 @@ describe("the triage deck", () => {
     expect(restored.value).toBe("Old group note");
     expect(
       within(document.querySelector<HTMLElement>('[data-triage-card="g-current"]')!).getByText(
-        t("chat.question.restoreHint"),
+        t("chat.question.restoreHint.choice"),
       ),
     ).toBeTruthy();
     flush(() => fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true }));
@@ -3166,7 +3180,7 @@ describe("the triage deck", () => {
     flush(() => restored.focus());
     expect(
       within(document.querySelector<HTMLElement>('[data-triage-card="g-current"]')!).queryByText(
-        t("chat.question.restoreHint"),
+        t("chat.question.restoreHint.choice"),
       ),
     ).toBeNull();
     flush(() => fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true }));
@@ -4053,6 +4067,7 @@ describe("the triage deck", () => {
     // unhydrated three; clearing the local list with an explicit two keeps two.
     const [oneEntries, setOneEntries] = createSignal([questionEntry("z", "h2")]);
     const [oneWaiting, setOneWaiting] = createSignal(4);
+    const [oneGeneration, setOneGeneration] = createSignal(1);
     const oneReports: Array<{ remaining: number; currentHandled: boolean }> = [];
     render(() => (
       <BoardRequestsSheet
@@ -4067,7 +4082,7 @@ describe("the triage deck", () => {
         notificationMuteCurrent={() => true}
         waitingRequests={oneWaiting()}
         waitingRequestsAuthoritative={true}
-        waitingRequestsGeneration={1}
+        waitingRequestsGeneration={oneGeneration()}
         onTriageState={(state) => oneReports.push(state)}
         onOpen={vi.fn()}
         onOpenOutcome={vi.fn()}
@@ -4096,6 +4111,7 @@ describe("the triage deck", () => {
     flush(() => {
       setOneEntries([]);
       setOneWaiting(2);
+      setOneGeneration(2);
     });
     await waitFor(() =>
       expect(oneReports[oneReports.length - 1]).toEqual({
@@ -4106,7 +4122,7 @@ describe("the triage deck", () => {
   });
 
   it("keeps an open credential dialog, focus, and typed draft across a temporary unknown hide, then scrubs on confirmed loss", async () => {
-    const [entries, setEntries] = createSignal([credentialEntry()]);
+    const [entries] = createSignal([credentialEntry()]);
     const [muteState, setMuteState] = createSignal<"unmuted" | "unknown" | "muted">("unmuted");
     const world = makeCommands();
     render(() => (
@@ -4168,7 +4184,401 @@ describe("the triage deck", () => {
     expect(document.body.textContent).not.toContain("123456789");
     expect(document.body.textContent).toContain(t("chat.credential.invalidated"));
     expect(world.calls.filter((call) => call.name === "vault_submit")).toHaveLength(0);
-    void setEntries;
+  });
+
+  it("AD4 scrubs live credential inputs and structured values on confirmed loss and reopens empty", async () => {
+    const request = credentialEntry({
+      template: "login",
+      schema: VAULT_LOGIN_SCHEMA,
+      defaults: { url: "https://example.test", username: "ada" },
+    });
+    const [entries, setEntries] = createSignal([request]);
+    const [muteState, setMuteState] = createSignal<"unmuted" | "unknown" | "muted">("unmuted");
+    const world = makeCommands();
+    const handled: string[] = [];
+    render(() => (
+      <BoardRequestsSheet
+        entries={entries()}
+        outcomes={[]}
+        boards={[]}
+        chats={[{ id: "h1", bot: "b1" } as never]}
+        account={account}
+        commands={world.commands}
+        notificationMuteState={() => muteState()}
+        notificationMuteCurrent={() => true}
+        onWaitingHandled={(key) => handled.push(key)}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="v1"]')).toBeTruthy());
+    const open = () =>
+      flush(() =>
+        fireEvent.click(
+          within(deckDialog()).getByRole("button", {
+            name: t("chat.credential.openFor", { label: "Site login" }),
+          }),
+        ),
+      );
+    open();
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Site login" }));
+    const controls = [...dialog.querySelectorAll<HTMLInputElement>("input")];
+    const password = dialog.querySelector<HTMLInputElement>('input[type="password"]')!;
+    const url = dialog.querySelector<HTMLInputElement>('input[name="credential-v1-url"]')!;
+    flush(() => fireEvent.input(url, { target: { value: "https://secret.example" } }));
+    flush(() => fireEvent.input(password, { target: { value: "S3cret-pass" } }));
+    expect(password.value).toBe("S3cret-pass");
+
+    flush(() => setMuteState("muted"));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Site login" })).toBeNull());
+    for (const control of controls) {
+      if (control.type === "checkbox" || control.type === "radio")
+        expect(control.checked).toBe(false);
+      else expect(control.value).toBe("");
+    }
+    expect(document.body.textContent).not.toContain("S3cret-pass");
+    expect(document.body.textContent).not.toContain("secret.example");
+    expect(document.body.textContent).toContain(t("chat.credential.invalidated"));
+    expect(handled).toEqual([]);
+    expect(world.calls.filter((call) => call.name === "vault_submit")).toHaveLength(0);
+
+    flush(() => setMuteState("unmuted"));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="v1"]')).toBeTruthy());
+    open();
+    const reopened = await waitFor(() => screen.getByRole("dialog", { name: "Site login" }));
+    expect(reopened.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe("");
+    expect(document.body.textContent).not.toContain("S3cret-pass");
+    flush(() => setEntries([request]));
+  });
+
+  it("AD9 event-first credential success shows one receipt and never an invalidation notice", async () => {
+    let resolveSave!: (value: unknown) => void;
+    const world = makeCommands({
+      vault_submit: () =>
+        new Promise((resolve) => {
+          resolveSave = resolve;
+        }),
+    });
+    const [entries, setEntries] = createSignal([credentialEntry()]);
+    const handled: string[] = [];
+    const onChanged = vi.fn();
+    render(() => (
+      <BoardRequestsSheet
+        entries={entries()}
+        outcomes={[]}
+        boards={[]}
+        chats={[{ id: "h1", bot: "b1" } as never]}
+        account={account}
+        commands={world.commands}
+        waitingRequests={1}
+        waitingRequestsAuthoritative={true}
+        waitingRequestsGeneration={1}
+        onWaitingHandled={(key) => handled.push(key)}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={onChanged}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="v1"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        within(deckDialog()).getByRole("button", {
+          name: t("chat.credential.openFor", { label: "Site login" }),
+        }),
+      ),
+    );
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Site login" }));
+    const secret = dialog.querySelector<HTMLInputElement>('input[name="vault_value"]')!;
+    flush(() => fireEvent.input(secret, { target: { value: "s3cret" } }));
+    flush(() =>
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: t("chat.credential.saveAndProvide") }),
+      ),
+    );
+    await waitFor(() =>
+      expect(world.calls.filter((call) => call.name === "vault_submit")).toHaveLength(1),
+    );
+    // The record event lands before the command's answer: the dialog closes
+    // and scrubs immediately, without claiming the request was invalidated.
+    flush(() => setEntries([]));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Site login" })).toBeNull());
+    expect(secret.value).toBe("");
+    expect(document.body.textContent).not.toContain(t("chat.credential.invalidated"));
+    expect(document.body.textContent).not.toContain("s3cret");
+    resolveSave({ request: "v1", entry: "e1", run: "r1", user: "u1" });
+    await waitFor(() => expect(document.body.textContent).toContain(t("triage.submitted")));
+    expect(document.body.textContent).not.toContain(t("chat.credential.invalidated"));
+    expect(handled).toEqual(["v1"]);
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it("AD9 result-first credential save and decline show their own receipt without invalidation", async () => {
+    for (const kind of ["saved", "declined"] as const) {
+      const world = makeCommands(
+        kind === "saved"
+          ? {
+              vault_submit: () => ({
+                request: "v1",
+                entry: "e1",
+                run: "r1",
+                user: "u1",
+              }),
+            }
+          : {
+              vault_decline: () => ({ request: "v1", run: "r1", user: "u1" }),
+            },
+      );
+      const handled: string[] = [];
+      const view = render(() => (
+        <BoardRequestsSheet
+          entries={[credentialEntry()]}
+          outcomes={[]}
+          boards={[]}
+          chats={[{ id: "h1", bot: "b1" } as never]}
+          account={account}
+          commands={world.commands}
+          onWaitingHandled={(key) => handled.push(key)}
+          onOpen={vi.fn()}
+          onOpenOutcome={vi.fn()}
+          onChanged={vi.fn()}
+          onClose={vi.fn()}
+        />
+      ));
+      await waitFor(() => expect(document.querySelector('[data-triage-card="v1"]')).toBeTruthy());
+      flush(() =>
+        fireEvent.click(
+          within(deckDialog()).getByRole("button", {
+            name: t("chat.credential.openFor", { label: "Site login" }),
+          }),
+        ),
+      );
+      const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Site login" }));
+      const secret = dialog.querySelector<HTMLInputElement>('input[name="vault_value"]')!;
+      flush(() => fireEvent.input(secret, { target: { value: "s3cret" } }));
+      flush(() =>
+        fireEvent.click(
+          within(dialog).getByRole("button", {
+            name:
+              kind === "saved" ? t("chat.credential.saveAndProvide") : t("chat.credential.decline"),
+          }),
+        ),
+      );
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Site login" })).toBeNull());
+      const label = kind === "saved" ? t("triage.submitted") : t("triage.denied");
+      await waitFor(() => expect(document.body.textContent).toContain(label));
+      expect(document.body.textContent).not.toContain(t("chat.credential.invalidated"));
+      expect(document.body.textContent).not.toContain("s3cret");
+      expect(secret.value).toBe("");
+      expect(handled).toEqual(["v1"]);
+      view.unmount();
+      document.body.replaceChildren();
+      forgetShortcutLayers();
+    }
+  });
+
+  it("AD9 granted credential success shows Submitted without invalidation", async () => {
+    const world = makeCommands({
+      vault_submit_scoped: (args) => ({
+        request: args.request,
+        entry: args.grant?.entry ?? "e1",
+        run: "r1",
+        user: "u1",
+        granted: true,
+      }),
+    });
+    const savedEntry = {
+      entry: "e1",
+      kind: "secret",
+      name: "site-api-key",
+      label: "Saved login",
+      hint: "",
+      bots: "all",
+      readable: true,
+      last_used: null,
+      owner: "u1",
+      template: null,
+      schema: null,
+      values: {},
+      variables: [],
+    } as unknown as VaultEntry;
+    const handled: string[] = [];
+    renderDeck({
+      entries: [credentialEntry({ name: "site-api-key" })],
+      vaultEntries: [savedEntry],
+      commands: world.commands,
+      onWaitingHandled: (key) => handled.push(key),
+    });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="v1"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        within(deckDialog()).getByRole("button", {
+          name: t("chat.credential.openFor", { label: "Site login" }),
+        }),
+      ),
+    );
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Site login" }));
+    flush(() =>
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: t("chat.credential.grant.once.action") }),
+      ),
+    );
+    await waitFor(() =>
+      expect(world.calls.filter((call) => call.name === "vault_submit_scoped")).toHaveLength(1),
+    );
+    expect(world.calls.find((call) => call.name === "vault_submit_scoped")?.args).toEqual({
+      request: "v1",
+      grant: { entry: "e1", persistent: false },
+      ephemeral: false,
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Site login" })).toBeNull());
+    await waitFor(() => expect(document.body.textContent).toContain(t("triage.submitted")));
+    expect(document.body.textContent).not.toContain(t("chat.credential.invalidated"));
+    expect(handled).toEqual(["v1"]);
+  });
+
+  it("AD9 an expired credential command clears safely, reports invalidation, and never counts as handled", async () => {
+    for (const kind of ["save", "decline", "grant"] as const) {
+      const world = makeCommands(
+        kind === "save"
+          ? {
+              vault_submit: () => ({
+                request: "v1",
+                run: "r1",
+                user: "u1",
+                status: "expired",
+              }),
+            }
+          : kind === "decline"
+            ? {
+                vault_decline: () => ({
+                  request: "v1",
+                  run: "r1",
+                  user: "u1",
+                  status: "expired",
+                }),
+              }
+            : {
+                vault_submit_scoped: () => ({
+                  request: "v1",
+                  run: "r1",
+                  user: "u1",
+                  status: "expired",
+                }),
+              },
+      );
+      const savedEntry = {
+        entry: "e1",
+        kind: "secret",
+        name: "site-api-key",
+        label: "Saved login",
+        hint: "",
+        bots: "all",
+        readable: true,
+        last_used: null,
+        owner: "u1",
+        template: null,
+        schema: null,
+        values: {},
+        variables: [],
+      } as unknown as VaultEntry;
+      const handled: string[] = [];
+      const onChanged = vi.fn();
+      const view = render(() => (
+        <BoardRequestsSheet
+          entries={[credentialEntry({ name: "site-api-key" })]}
+          outcomes={[]}
+          boards={[]}
+          chats={[{ id: "h1", bot: "b1" } as never]}
+          account={account}
+          commands={world.commands}
+          vaultEntries={kind === "grant" ? [savedEntry] : undefined}
+          waitingRequests={1}
+          waitingRequestsAuthoritative={true}
+          waitingRequestsGeneration={1}
+          onWaitingHandled={(key) => handled.push(key)}
+          onOpen={vi.fn()}
+          onOpenOutcome={vi.fn()}
+          onChanged={onChanged}
+          onClose={vi.fn()}
+        />
+      ));
+      await waitFor(() => expect(document.querySelector('[data-triage-card="v1"]')).toBeTruthy());
+      flush(() =>
+        fireEvent.click(
+          within(deckDialog()).getByRole("button", {
+            name: t("chat.credential.openFor", { label: "Site login" }),
+          }),
+        ),
+      );
+      const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Site login" }));
+      const secret = dialog.querySelector<HTMLInputElement>('input[name="vault_value"]');
+      if (secret) flush(() => fireEvent.input(secret, { target: { value: "s3cret" } }));
+      const action =
+        kind === "save"
+          ? within(dialog).getByRole("button", { name: t("chat.credential.saveAndProvide") })
+          : kind === "decline"
+            ? within(dialog).getByRole("button", { name: t("chat.credential.decline") })
+            : within(dialog).getByRole("button", { name: t("chat.credential.grant.once.action") });
+      flush(() => fireEvent.click(action));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Site login" })).toBeNull());
+      await waitFor(() =>
+        expect(document.body.textContent).toContain(t("chat.credential.invalidated")),
+      );
+      expect(document.body.textContent).not.toContain(t("triage.submitted"));
+      expect(document.body.textContent).not.toContain(t("triage.denied"));
+      expect(document.body.textContent).not.toContain("s3cret");
+      if (secret) expect(secret.value).toBe("");
+      expect(handled).toEqual([]);
+      expect(onChanged).toHaveBeenCalled();
+      const finish = document.querySelector<HTMLElement>("[data-triage-finish]");
+      expect(finish?.getAttribute("data-triage-finish-state")).toBe("preview");
+      expect(document.querySelector("[data-triage-finish-mark]")).toBeNull();
+      view.unmount();
+      document.body.replaceChildren();
+      forgetShortcutLayers();
+    }
+  });
+
+  it("AD9 a latest authorization projection change closes and scrubs the credential dialog", async () => {
+    const [entries, setEntries] = createSignal([credentialEntry()]);
+    const world = makeCommands();
+    const handled: string[] = [];
+    render(() => (
+      <BoardRequestsSheet
+        entries={entries()}
+        outcomes={[]}
+        boards={[]}
+        chats={[{ id: "h1", bot: "b1" } as never]}
+        account={account}
+        commands={world.commands}
+        onWaitingHandled={(key) => handled.push(key)}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="v1"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        within(deckDialog()).getByRole("button", {
+          name: t("chat.credential.openFor", { label: "Site login" }),
+        }),
+      ),
+    );
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Site login" }));
+    const secret = dialog.querySelector<HTMLInputElement>('input[name="vault_value"]')!;
+    flush(() => fireEvent.input(secret, { target: { value: "s3cret" } }));
+    flush(() => setEntries([{ ...credentialEntry(), waitingOn: "u2" }]));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Site login" })).toBeNull());
+    expect(secret.value).toBe("");
+    expect(document.body.textContent).toContain(t("chat.credential.invalidated"));
+    expect(document.body.textContent).not.toContain("s3cret");
+    expect(handled).toEqual([]);
+    expect(world.calls.filter((call) => call.name === "vault_submit")).toHaveLength(0);
   });
 
   it("keeps the phone directory open when the settling card itself is chosen during the receipt", async () => {
@@ -4263,6 +4673,68 @@ describe("the triage deck", () => {
       expect(document.querySelector('[data-triage-card="g-current"]')).toBeTruthy(),
     );
     expect(deckDialog().textContent).toContain("1 / 2");
+  });
+
+  it("drops a real Task-key draft when a Task request leaves the queue and returns", async () => {
+    const [requests, setRequests] = createSignal([
+      taskItem({
+        task: "t-draft",
+        thread: "th-draft",
+        kind: "blocked",
+        state: "blocked",
+        reason: "First",
+        seq: "1",
+      }),
+    ]);
+    const world = makeCommands();
+    render(() => (
+      <BoardRequestsSheet
+        entries={[]}
+        summons={[]}
+        taskRequests={requests()}
+        outcomes={[]}
+        boards={[]}
+        groups={[]}
+        chats={[]}
+        account={account}
+        commands={world.commands}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="task:t-draft"]')).toBeTruthy(),
+    );
+    const reply = document.querySelector<HTMLTextAreaElement>(
+      '[data-triage-card="task:t-draft"] textarea[name="triage_reply"]',
+    )!;
+    flush(() => fireEvent.input(reply, { target: { value: "Old task reply" } }));
+    flush(() => setRequests([]));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="task:t-draft"]')).toBeNull(),
+    );
+    flush(() =>
+      setRequests([
+        taskItem({
+          task: "t-draft",
+          thread: "th-draft",
+          kind: "blocked",
+          state: "blocked",
+          reason: "Second",
+          seq: "2",
+        }),
+      ]),
+    );
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="task:t-draft"]')).toBeTruthy(),
+    );
+    expect(
+      document.querySelector<HTMLTextAreaElement>(
+        '[data-triage-card="task:t-draft"] textarea[name="triage_reply"]',
+      )?.value,
+    ).toBe("");
   });
 
   it("drops a task-key draft when the task leaves the queue and returns", async () => {

@@ -1483,6 +1483,14 @@
     flex-wrap: nowrap;
     margin: var(--sp-2) var(--inset-dialog-inline);
   }
+  .credential-dialog .credential__paused {
+    flex: none;
+    margin: 0 var(--inset-dialog-inline) var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--r-sm);
+    background: var(--attention-soft);
+    color: var(--attention);
+  }
   .credential__submit-error .banner__text {
     flex: 1;
     text-wrap: balance;

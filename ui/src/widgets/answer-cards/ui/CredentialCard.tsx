@@ -170,6 +170,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
     untrack(() =>
       vaultDefaults(schema(), props.request.defaults, replacing() ? replacedEntry()?.values : null),
     ),
+    { ownedWrite: true },
   );
   const [secrets, setSecrets] = createSignal<Record<string, string>>({}, { ownedWrite: true });
   const [errors, setErrors] = createSignal<Record<string, string>>({}, { ownedWrite: true });
@@ -238,7 +239,29 @@ export function CredentialDialog(props: CredentialDialogProps) {
     props.request.template !== "card" &&
     props.request.template !== "contact";
 
+  // Scrub the actual form controls before they detach: clearing only the
+  // signals can leave the old value on a detached input node that a reference
+  // still holds.
+  function scrubDomControls(): void {
+    if (dialogPanel === undefined) return;
+    for (const control of dialogPanel.querySelectorAll<
+      HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+    >("input, textarea, select")) {
+      if (
+        control instanceof HTMLInputElement &&
+        (control.type === "checkbox" || control.type === "radio")
+      ) {
+        control.checked = false;
+      } else {
+        control.value = "";
+        if (control instanceof HTMLInputElement) control.removeAttribute("value");
+      }
+    }
+  }
+
   function clearDraftSecrets(): void {
+    scrubDomControls();
+    setValues({});
     setSecrets({});
     setValue("");
     setErrors({});
@@ -264,7 +287,12 @@ export function CredentialDialog(props: CredentialDialogProps) {
   );
   onCleanup(() => {
     disposed = true;
-    clearDraftSecrets();
+    scrubDomControls();
+    setValues({});
+    setSecrets({});
+    setValue("");
+    setErrors({});
+    setSubmitError(null);
   });
 
   function findInitialFocus(): HTMLElement | undefined {

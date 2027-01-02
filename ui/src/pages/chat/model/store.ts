@@ -34,6 +34,7 @@ import type {
 } from "@/shared/api";
 import { indexFiles } from "@/shared/api";
 import { byApproval, isAudienceApproval } from "@/shared/lib/chat";
+import type { AttentionLocalHandled } from "@/shared/lib/domain";
 import { compareSeq, sameJson } from "@/shared/lib/primitives";
 import type { QuestionDraft } from "@/widgets/answer-cards";
 import { type AutomationState, emptyAutomations } from "./automation";
@@ -302,11 +303,11 @@ export interface ChatState {
   // returned across a reconnect waits for this to move before judging the new
   // projection, so pre-disconnect cache never consumes the return.
   attentionGeneration: number;
-  // Request keys this client answered locally in the current attention
-  // generation, keyed by the generation that still includes them in its
-  // explicit total. A newer applied projection clears this so its explicit
-  // count takes over without a second deduction.
-  attentionLocalHandled: Record<string, number>;
+  // Request keys this client answered locally, each with the projection
+  // generation, request identity, and member set captured when the command
+  // left. A cross-generation receipt deducts only while the newer total still
+  // names the same valid request.
+  attentionLocalHandled: Record<string, AttentionLocalHandled>;
   // Whether this Space answers the new attention fields. New Spaces omit a zero
   // waiting_requests, so this tells that zero apart from an older Space.
   attentionWaitingRequestsSupported: boolean;

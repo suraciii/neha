@@ -40,7 +40,9 @@ import {
 } from "@/shared/lib/browser";
 import { approvalConversation } from "@/shared/lib/chat";
 import {
+  type AttentionLocalHandled,
   attentionId,
+  attentionMemberIdentities,
   compareBotIds,
   isSoloOwnerContainer,
   orderBots,
@@ -2514,6 +2516,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
             }:${item.summary}`,
         )
         .join(","),
+      chatState.computerUpdates.map((notice) => `${notice.computer_id}:${notice.status}`).join(","),
     ].join("|");
   };
   const digestContentKey = (): string => {
@@ -2616,6 +2619,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
                   item.expires_at ?? ""
                 }:${item.summary}`,
             )
+            .join(","),
+          chatState.computerUpdates
+            .map((notice) => `${notice.computer_id}:${notice.status}`)
             .join(","),
         ].join("|"),
       };
@@ -2761,11 +2767,26 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setVendorsLoaded(false);
   }
 
-  function markWaitingHandled(key: string): void {
+  function markWaitingHandled(key: string, context?: AttentionLocalHandled): void {
+    const entry =
+      context ??
+      (() => {
+        const identities = attentionMemberIdentities({
+          entries: attentionEntries(),
+          summons: chatState.attentionSummons,
+          taskRequests: chatState.attentionTaskRequests,
+          attentionItems: chatState.attentionItems,
+        });
+        return {
+          generation: chatState.attentionGeneration,
+          identity: identities.get(key) ?? key,
+          members: [...identities.keys()],
+        };
+      })();
     setChatState((draft) => {
       draft.attentionLocalHandled = {
         ...draft.attentionLocalHandled,
-        [key]: draft.attentionGeneration,
+        [key]: entry,
       };
     });
   }

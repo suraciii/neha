@@ -2691,13 +2691,8 @@ export default function App() {
                                 waitingRequestsAuthoritative={chatRuntime.waitingRequestsAuthoritative()}
                                 waitingRequestsGeneration={chatState.attentionGeneration}
                                 waitingRequestsReconciled={true}
-                                onWaitingHandled={(key) => {
-                                  setChatState((draft) => {
-                                    draft.attentionLocalHandled = {
-                                      ...draft.attentionLocalHandled,
-                                      [key]: draft.attentionGeneration,
-                                    };
-                                  });
+                                onWaitingHandled={(key, context) => {
+                                  chatRuntime.markWaitingHandled(key, context);
                                 }}
                                 tasks={boards.tasks()}
                                 pageEvents={pageEvents()}

@@ -1977,8 +1977,77 @@ describe("keeping the last actionable item", () => {
     expect(chat.digest?.computerUpdates).toEqual([]);
   });
 
-  it("drops a background answer whose projection generation changed even without a disconnect", async () => {
+  it("merges a pending background refresh with a real away return after a same-member reconnect", async () => {
     let generation = 0;
+    let attempts = 0;
+    let releaseB!: (value: DigestSnapshotResult) => void;
+    const members = ["q1", "q2"];
+    const chat = state({ attentionLoaded: true });
+    const { runtime, setConnected } = setup({
+      chat,
+      waitingCount: () => 2,
+      batchMembers: () => members,
+      attentionGeneration: () => generation,
+      backgroundRefreshKey: () => "same-members",
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        if (attempts === 2) {
+          return new Promise<DigestSnapshotResult>((resolve) => {
+            releaseB = resolve;
+          });
+        }
+        return snapshot({
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          fingerprint: `fp-${attempts}`,
+          computer_updates: [],
+        });
+      },
+    });
+    await runtime.refresh("away");
+    await settle();
+    expect(attempts).toBe(1);
+    expect(chat.digest?.fingerprint).toBe("fp-1");
+
+    const background = runtime.refresh("refresh");
+    await Promise.resolve();
+    expect(attempts).toBe(2);
+    setConnected(false);
+    runtime.connectionChanged(false);
+    setConnected(true);
+    runtime.connectionChanged(true);
+    // A real 16-minute return arrives while the reconnect projection has not
+    // landed yet: it waits for the fresh projection instead of reading.
+    await runtime.refresh("away");
+    expect(attempts).toBe(2);
+    releaseB(
+      snapshot({
+        waiting: 2,
+        unread_outcomes: 0,
+        backlog: 2,
+        fingerprint: "fp-stale",
+        computer_updates: [],
+      }),
+    );
+    await background;
+    await settle();
+    expect(attempts).toBe(2);
+    expect(chat.digest?.fingerprint).toBe("fp-1");
+
+    // The fresh same-member projection arrives: the real return and the
+    // background follow-up merge into one read.
+    generation = 1;
+    runtime.recheckQualification();
+    await settle();
+    expect(attempts).toBe(3);
+    expect(chat.digest?.fingerprint).toBe("fp-3");
+  });
+
+  it("drops a background answer whose projection content changed even without a disconnect", async () => {
+    let generation = 0;
+    let key = "same";
     let attempts = 0;
     let release!: (value: DigestSnapshotResult) => void;
     const members = ["q1", "q2"];
@@ -1991,6 +2060,7 @@ describe("keeping the last actionable item", () => {
       waitingCount: () => 2,
       batchMembers: () => members,
       attentionGeneration: () => generation,
+      backgroundRefreshKey: () => key,
       reply: (name) => {
         if (name !== "digest_snapshot") return undefined;
         attempts += 1;
@@ -2011,6 +2081,7 @@ describe("keeping the last actionable item", () => {
     const refresh = runtime.refresh("refresh");
     await Promise.resolve();
     generation = 1;
+    key = "changed";
     release(
       snapshot({
         waiting: 2,
@@ -2025,6 +2096,59 @@ describe("keeping the last actionable item", () => {
     expect(attempts).toBe(2);
     expect(chat.digest?.fingerprint).toBe("fp-fresh");
     expect(chat.digest?.computerUpdates).toEqual([]);
+  });
+
+  it("accepts a background answer across an identical unrelated calibration without a third read", async () => {
+    let generation = 0;
+    let attempts = 0;
+    let release!: (value: DigestSnapshotResult) => void;
+    const members = ["q1", "q2", "x1"];
+    const chat = state({
+      digest: openDigest({ waiting: 3, backlog: 3, members }),
+      attentionLoaded: true,
+    });
+    const { runtime } = setup({
+      chat,
+      waitingCount: () => 3,
+      batchMembers: () => members,
+      attentionGeneration: () => generation,
+      backgroundRefreshKey: () => "same-three",
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        if (attempts === 1) {
+          return new Promise<DigestSnapshotResult>((resolve) => {
+            release = resolve;
+          });
+        }
+        return snapshot({
+          waiting: 3,
+          unread_outcomes: 0,
+          backlog: 3,
+          fingerprint: "fp-later",
+          computer_updates: [],
+        });
+      },
+    });
+    const refresh = runtime.refresh("refresh");
+    await Promise.resolve();
+    // A complete calibration for the same three-item projection bumps the
+    // generation but changes no content signature.
+    generation = 1;
+    runtime.recheckQualification();
+    release(
+      snapshot({
+        waiting: 3,
+        unread_outcomes: 0,
+        backlog: 3,
+        fingerprint: "fp-same",
+        computer_updates: [],
+      }),
+    );
+    await refresh;
+    await settle();
+    expect(attempts).toBe(1);
+    expect(chat.digest?.fingerprint).toBe("fp-same");
   });
 
   for (const blockedFirst of [false, true]) {

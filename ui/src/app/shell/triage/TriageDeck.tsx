@@ -66,9 +66,12 @@ import {
 } from "@/shared/lib/computers";
 import {
   type AttentionGroups,
+  type AttentionLocalHandled,
   type AttentionMuteLookup,
   type AttentionSheetTarget,
   attentionId,
+  attentionMemberIdentities,
+  localHandledCounts,
   outcomeDeliverables,
   projectAttentionGroups,
 } from "@/shared/lib/domain";
@@ -93,6 +96,7 @@ import IconButton from "@/shared/ui/IconButton";
 import {
   CredentialDialog,
   type QuestionDraft,
+  setQuestionShortcutHandoff,
   type TaskRefCardReference,
 } from "@/widgets/answer-cards";
 import PageViewer from "@/widgets/page-viewer";
@@ -158,9 +162,10 @@ export interface BoardRequestsSheetProps {
   // can omit the generation; it then reconciles its own successes by member.
   waitingRequestsGeneration?: number;
   waitingRequestsReconciled?: boolean;
-  // Reports a locally answered request key so the host's shared effective
-  // remainder can deduct it before the next attention projection lands.
-  onWaitingHandled?: (key: string) => void;
+  // Reports a locally answered request key and the send-time projection
+  // context so the host's shared effective remainder can deduct it once
+  // before the next attention projection lands.
+  onWaitingHandled?: (key: string, context?: AttentionLocalHandled) => void;
   tasks?: TaskView[];
   pageEvents?: number;
   soloLocal?: boolean;
@@ -270,7 +275,12 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       now: now(),
     }),
   );
-  const items = createMemo(() => queueProjection().items);
+  const [expiredKeys, setExpiredKeys] = createSignal<Set<string>>(new Set(), {
+    ownedWrite: true,
+  });
+  const items = createMemo(() =>
+    queueProjection().items.filter((item) => !expiredKeys().has(item.key)),
+  );
   const withheld = createMemo(() => queueProjection().withheld);
   const mutedKeys = createMemo(() => new Set(queueProjection().mutedKeys));
   const unconfirmed = createMemo(() =>
@@ -380,7 +390,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   const replyDrafts = new Map<string, string>();
   const outgoingDrafts = new Map<string, OutgoingDraftValues>();
   const [localHandledGeneration, setLocalHandledGeneration] = createSignal(
-    new Map<string, number>(),
+    new Map<string, AttentionLocalHandled>(),
   );
   const [credentialEdit, setCredentialEdit] = createSignal<{
     key: string;
@@ -390,6 +400,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   } | null>(null);
   let credentialTrigger: HTMLButtonElement | undefined;
   let credentialReturnKey: string | null = null;
+  let credentialCommandKey: string | null = null;
   const [drag, setDrag] = createSignal<{ dx: number; dy: number } | null>(null);
 
   createEffect(
@@ -560,17 +571,36 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     }
     return Math.max(visibleKeys.length, Math.min(authoritative, orderKeys.length), retainedUnknown);
   });
+  function localHandledContext(key: string): AttentionLocalHandled {
+    const identities = attentionMemberIdentities({
+      entries: props.entries,
+      summons: props.summons,
+      taskRequests: props.taskRequests,
+      attentionItems: props.attentionItems,
+    });
+    return {
+      generation: props.waitingRequestsGeneration ?? 0,
+      identity: identities.get(key) ?? key,
+      members: [...identities.keys()],
+    };
+  }
   function effectiveAuthoritative(): number {
     const authoritative = props.waitingRequests ?? 0;
     if (props.waitingRequestsAuthoritative !== true) return authoritative;
     if (props.waitingRequestsReconciled === true) return authoritative;
     const generation = props.waitingRequestsGeneration ?? 0;
-    const known = new Set(knownKeys());
-    let handled = 0;
-    for (const [key, handledGeneration] of localHandledGeneration()) {
-      if (handledGeneration === generation && known.has(key)) handled += 1;
-    }
-    return Math.max(0, authoritative - handled);
+    const identities = attentionMemberIdentities({
+      entries: props.entries,
+      summons: props.summons,
+      taskRequests: props.taskRequests,
+      attentionItems: props.attentionItems,
+    });
+    const handled = localHandledCounts(Object.fromEntries(localHandledGeneration()), {
+      generation,
+      identities,
+      mutedKeys: mutedKeys(),
+    });
+    return Math.max(0, authoritative - handled.active);
   }
   const showFinish = () => visibleOrder().length === 0 || finishPreview() || currentItem() === null;
   const canMoveEnd = () => {
@@ -722,7 +752,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   const credentialDialog = createMemo(() => {
     const session = credentialEdit();
     if (session === null) return null;
-    const item = itemSnapshots().get(session.key) ?? itemsByKey().get(session.key) ?? null;
+    const item = itemsByKey().get(session.key) ?? itemSnapshots().get(session.key) ?? null;
     const entry = item?.entry?.kind === "credential" ? item.entry : null;
     return {
       session,
@@ -740,12 +770,20 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     () => {
       const session = credentialEdit();
       if (session === null) return null;
+      const live = itemsByKey().get(session.key) ?? null;
+      const item = live ?? itemSnapshots().get(session.key) ?? null;
+      const entry = item?.entry?.kind === "credential" ? item.entry : null;
+      const authorized =
+        entry !== null &&
+        entry.waitingOn === props.account.id &&
+        credentialRequestWaiting(entry.request);
       return {
         session,
         suspended: props.suspended === true,
         known: knownKeys().includes(session.key),
         muted: mutedKeys().has(session.key),
-        item: itemSnapshots().get(session.key) ?? itemsByKey().get(session.key) ?? null,
+        authorized,
+        ownCommand: credentialCommandKey === session.key,
       };
     },
     (value) => {
@@ -754,18 +792,52 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         setCredentialEdit(null);
         return;
       }
-      const entry = value.item?.entry?.kind === "credential" ? value.item.entry : null;
-      if (!value.known || value.muted || entry === null) {
+      if (value.known && !value.muted && value.authorized) return;
+      if (value.ownCommand) {
+        // Our own command is completing: close and scrub the form now, but let
+        // the command result choose the one notice (success vs expired).
         setCredentialEdit(null);
-        flashNotice(untrack(() => t("chat.credential.invalidated")));
         return;
       }
-      if (!credentialRequestWaiting(entry.request)) {
-        setCredentialEdit(null);
-        flashNotice(untrack(() => t("chat.credential.invalidated")));
-      }
+      setCredentialEdit(null);
+      flashNotice(untrack(() => t("chat.credential.invalidated")));
     },
   );
+
+  // Forget a local expiry once the Space's projection no longer names the key,
+  // so a later round that reuses the same Task key can appear normally.
+  createEffect(
+    () => [
+      ...props.entries.map(attentionId),
+      ...(props.summons ?? []).map((summon) => `summon:${summon.summon}`),
+      ...(props.taskRequests ?? []).map((request) => `task:${request.task}`),
+    ],
+    (keys) => {
+      const present = new Set(keys);
+      setExpiredKeys((current) => {
+        let changed = false;
+        const next = new Set(current);
+        for (const key of current) {
+          if (!present.has(key)) {
+            next.delete(key);
+            changed = true;
+          }
+        }
+        return changed ? next : current;
+      });
+    },
+  );
+
+  function markExpired(key: string): void {
+    setExpiredKeys((current) => {
+      const next = new Set(current);
+      next.add(key);
+      return next;
+    });
+    clearQuestionDraft(key);
+    clearReplyDraft(key);
+    clearOutgoingDraft(key);
+  }
 
   const noticeText = createMemo(() => {
     const current = removedNotice();
@@ -779,14 +851,18 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     setCurrentKey(key);
   }
 
-  function settleSuccess(key: string, label: string) {
+  function settleSuccess(
+    key: string,
+    label: string,
+    context: AttentionLocalHandled = localHandledContext(key),
+  ) {
     clearAdvanceTimer();
     setLocalHandledGeneration((current) => {
       const next = new Map(current);
-      next.set(key, props.waitingRequestsGeneration ?? 0);
+      next.set(key, context);
       return next;
     });
-    props.onWaitingHandled?.(key);
+    props.onWaitingHandled?.(key, context);
     setSettling({ key, label });
     setError(null);
     setMoved(null);
@@ -849,8 +925,9 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       withheldMap: withheldByKey(),
       hidden: hiddenKeys(),
       busy: busyKey(),
+      expired: [...expiredKeys()],
     }),
-    ({ keys, map, withheldMap, hidden, busy }) => {
+    ({ keys, map, withheldMap, hidden, busy, expired }) => {
       setItemSnapshots((current) => {
         const next = new Map(current);
         for (const [key, item] of withheldMap) next.set(key, item);
@@ -943,7 +1020,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
           setPlusFlash(0);
         }, FLASH_MS);
       }
-      if (result.currentRemoved && previousCurrent !== null) {
+      if (result.currentRemoved && previousCurrent !== null && !expired.includes(previousCurrent)) {
         let showedFailureNotice = false;
         const failedError = untrack(error);
         if (failedError?.key === previousCurrent) {
@@ -1030,6 +1107,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   createEffect(
     () => props.suspended === true,
     (suspended) => {
+      setQuestionShortcutHandoff(suspended);
       if (suspended) {
         if (suspendedKey === null) {
           suspendedKey = untrack(currentKey);
@@ -1262,6 +1340,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (currentKey() !== key || !deckForeground()) return;
     takeOver();
     if (!guardWrite(key)) return;
+    const handled = localHandledContext(key);
     setBusyKey(key);
     setError(null);
     try {
@@ -1286,8 +1365,13 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         lasting: sentLasting,
         ...(values !== undefined ? { outgoing_draft: values } : {}),
       });
-      if (decision.status === "expired") flashNotice(t("triage.status.expired"));
-      settleSuccess(key, allow ? t("triage.allowed") : t("triage.denied"));
+      if (decision.status === "expired") {
+        markExpired(key);
+        flashNotice(t("triage.status.expired"));
+        props.onChanged();
+        return;
+      }
+      settleSuccess(key, allow ? t("triage.allowed") : t("triage.denied"), handled);
       props.onChanged();
     } catch (reason) {
       fail(key, reason);
@@ -1306,6 +1390,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (currentKey() !== key || !deckForeground()) return;
     takeOver();
     if (!guardWrite(key)) return;
+    const handled = localHandledContext(key);
     setBusyKey(key);
     setError(null);
     try {
@@ -1313,8 +1398,13 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         question: question.question,
         decision,
       });
-      if (result.status === "expired") flashNotice(t("triage.status.expired"));
-      settleSuccess(key, t("triage.answered"));
+      if (result.status === "expired") {
+        markExpired(key);
+        flashNotice(t("triage.status.expired"));
+        props.onChanged();
+        return;
+      }
+      settleSuccess(key, t("triage.answered"), handled);
       props.onChanged();
     } catch (reason) {
       fail(key, reason);
@@ -1325,24 +1415,34 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
 
   async function answerCredential(
     entry: AttentionEntry,
-    run: () => Promise<void>,
+    run: () => Promise<{ status?: string } | void>,
     label: string = t("triage.submitted"),
   ): Promise<string | null> {
     const key = attentionId(entry);
     takeOver();
     if (offline()) return t("triage.offline");
     if (busyKey() === key || settling()?.key === key) return null;
+    const handled = localHandledContext(key);
+    credentialCommandKey = key;
     setBusyKey(key);
     setError(null);
     try {
-      await run();
+      const result = await run();
+      if (result?.status === "expired") {
+        setCredentialEdit((current) => (current?.key === key ? null : current));
+        markExpired(key);
+        flashNotice(untrack(() => t("chat.credential.invalidated")));
+        props.onChanged();
+        return null;
+      }
       setCredentialEdit((current) => (current?.key === key ? null : current));
-      settleSuccess(key, label);
+      settleSuccess(key, label, handled);
       props.onChanged();
       return null;
     } catch (reason) {
       return messageFor(reason);
     } finally {
+      if (credentialCommandKey === key) credentialCommandKey = null;
       setBusyKey(null);
     }
   }
@@ -1368,6 +1468,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       props.onChanged();
       return;
     }
+    const handled = localHandledContext(key);
     setBusyKey(key);
     setError(null);
     try {
@@ -1385,10 +1486,10 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         if (!props.onControlRequest) throw new Error(t("chat.controlRequest.unavailable"));
         await props.onControlRequest(botId, entry.run, request, decision);
         props.onChanged();
-        settleSuccess(key, t("triage.done"));
+        settleSuccess(key, t("triage.done"), handled);
         return;
       }
-      settleSuccess(key, takeControl ? t("triage.handled") : t("triage.denied"));
+      settleSuccess(key, takeControl ? t("triage.handled") : t("triage.denied"), handled);
       props.onChanged();
     } catch (reason) {
       fail(key, reason);
@@ -1402,11 +1503,12 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (item.summon === undefined) return;
     takeOver();
     if (!guardWrite(item.key)) return;
+    const handled = localHandledContext(item.key);
     setBusyKey(item.key);
     setError(null);
     try {
       await props.commands.command("summon_dismiss", { summon: item.summon.summon });
-      settleSuccess(item.key, t("triage.done"));
+      settleSuccess(item.key, t("triage.done"), handled);
       props.onChanged();
     } catch (reason) {
       fail(item.key, reason);
@@ -1421,13 +1523,14 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (tasks.length === 0) return;
     takeOver();
     if (!guardWrite(item.key)) return;
+    const handled = localHandledContext(item.key);
     setBusyKey(item.key);
     setError(null);
     try {
       for (const task of tasks) {
         await props.commands.command("task_complete", { task });
       }
-      settleSuccess(item.key, t("triage.accepted"));
+      settleSuccess(item.key, t("triage.accepted"), handled);
       props.onChanged();
     } catch (reason) {
       fail(item.key, reason);
@@ -1440,11 +1543,12 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (item.taskRequest === undefined) return;
     takeOver();
     if (!guardWrite(item.key)) return;
+    const handled = localHandledContext(item.key);
     setBusyKey(item.key);
     setError(null);
     try {
       await props.commands.command("summon_dismiss", { summon: item.taskRequest.task });
-      settleSuccess(item.key, t("triage.done"));
+      settleSuccess(item.key, t("triage.done"), handled);
       props.onChanged();
     } catch (reason) {
       fail(item.key, reason);
@@ -1457,6 +1561,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (item.taskRequest === undefined) return;
     takeOver();
     if (!guardWrite(item.key)) return;
+    const handled = localHandledContext(item.key);
     setBusyKey(item.key);
     setError(null);
     try {
@@ -1471,7 +1576,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       } else {
         await props.commands.command("task_reopen", { task: item.taskRequest.task });
       }
-      settleSuccess(item.key, t("triage.handled"));
+      settleSuccess(item.key, t("triage.handled"), handled);
       props.onChanged();
     } catch (reason) {
       fail(item.key, reason);
@@ -1486,6 +1591,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (busyKey() !== null || settling() !== null || moving()) {
       throw new Error(t("triage.reply.failed"));
     }
+    const handled = localHandledContext(item.key);
     setBusyKey(item.key);
     setError(null);
     try {
@@ -1495,7 +1601,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         ...(item.threadId ? { reply_to: item.threadId } : {}),
         locale: locale(),
       });
-      settleSuccess(item.key, t("triage.sent"));
+      settleSuccess(item.key, t("triage.sent"), handled);
       props.onChanged();
     } catch (reason) {
       fail(item.key, reason);
@@ -1535,19 +1641,17 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     saveCredential: (entry, request, submission: CredentialSubmission) =>
       answerCredential(entry, () => submitCredentialAnswer(props.commands, request, submission)),
     grantCredential: (entry, request, entryId, persistent) =>
-      answerCredential(entry, async () => {
-        await props.commands.command("vault_submit_scoped", {
+      answerCredential(entry, () =>
+        props.commands.command("vault_submit_scoped", {
           request: request.request,
           grant: { entry: entryId, persistent },
           ephemeral: false,
-        });
-      }),
+        }),
+      ),
     declineCredential: (entry, request) =>
       answerCredential(
         entry,
-        async () => {
-          await props.commands.command("vault_decline", { request: request.request });
-        },
+        () => props.commands.command("vault_decline", { request: request.request }),
         t("triage.denied"),
       ),
     decideControl: (entry, takeControl, localAssistance) =>
@@ -1828,6 +1932,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     },
   );
   onCleanup(() => {
+    setQuestionShortcutHandoff(false);
     if (opener?.isConnected) opener.focus({ preventScroll: true });
   });
 

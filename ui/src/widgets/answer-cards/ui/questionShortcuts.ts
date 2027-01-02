@@ -1,20 +1,63 @@
-import { isModalOpen, isTopShortcutLayer, shortcutLayerCount } from "@/shared/lib/interaction";
+import { createSignal } from "solid-js";
+import {
+  coveringShortcutLayerCount,
+  isModalOpen,
+  isTopCoveringShortcutLayer,
+  topCoveringShortcutLayer,
+} from "@/shared/lib/interaction";
 
 // One document-level dispatcher for QuestionCard shortcuts. Every mounted card
 // registers one instance; the dispatcher picks the single foreground receiver
 // from the instances that are actually interactive in the top layer. A card
 // behind an overlay, inert root, hidden ancestor, suspended host, or another
 // card in the same layer never receives the global fallback.
+//
+// Three interaction scopes are kept apart:
+// - direct: the key came from inside the card (focus is in the card, or a
+//   shortcut is delivered to the card that contains the target);
+// - same-layer: one unique foreground card in the same layer receives an
+//   outer key (for example the ARTICLE or the Chat body);
+// - handoff: the triage deck was suspended into the main conversation, so the
+//   main Chat is visible again but the reader has not re-entered its card.
+//   Handoff revokes the outer fallback until the reader explicitly engages
+//   the card (click, focus, or typing in it), so a stale draft cannot be
+//   submitted from the return bar or the page body.
+
+export interface QuestionShortcutContext {
+  inside: boolean;
+  token: symbol;
+  question: string;
+  scope: "direct" | "same-layer" | "handoff";
+}
 
 export interface QuestionShortcutRegistration {
   token: symbol;
+  // The Question this instance currently renders. Re-checked when a key is
+  // delivered so a reused instance whose Question changed never answers an
+  // old question from an old token.
+  question: () => string;
   element: () => HTMLElement | undefined;
   active: () => boolean;
-  handle: (event: KeyboardEvent, inside: boolean) => void;
+  // Whether the reader has explicitly re-entered this card since the latest
+  // handoff began (click, focus, or typing inside it).
+  engaged?: () => boolean;
+  handle: (event: KeyboardEvent, context: QuestionShortcutContext) => void;
 }
 
 const registrations = new Map<symbol, QuestionShortcutRegistration>();
 let listening = false;
+
+const [handoffActive, setHandoffActive] = createSignal(false, { ownedWrite: true });
+
+/** Whether a suspended triage deck has handed the stage back to the Chat. */
+export function questionShortcutHandoffActive(): boolean {
+  return handoffActive();
+}
+
+/** Called when the triage deck suspends or resumes. */
+export function setQuestionShortcutHandoff(active: boolean): void {
+  setHandoffActive(active);
+}
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
@@ -27,7 +70,8 @@ function isTypingTarget(target: EventTarget | null): boolean {
 
 // Whether the element sits in the topmost interactive surface. The check reads
 // the shared modal/shortcut signals so a card registration re-evaluates when a
-// covering layer opens or closes.
+// covering layer opens or closes. A non-covering layer (a docked Page pane)
+// does not veto a card beside it; a covering modal or full-screen layer does.
 export function isQuestionForeground(element: HTMLElement): boolean {
   if (typeof document === "undefined" || !element.isConnected) return false;
   if (element.closest("[inert]") !== null) return false;
@@ -37,40 +81,65 @@ export function isQuestionForeground(element: HTMLElement): boolean {
   }
   const triage = element.closest(".triage-panel");
   if (triage !== null) {
-    return !isModalOpen() && shortcutLayerCount() > 0 && isTopShortcutLayer("triage");
+    return !isModalOpen() && isTopCoveringShortcutLayer("triage");
   }
   const dialog = element.closest(".dialog-layer");
   if (dialog !== null) {
     if (!isModalOpen()) return false;
+    const top = topCoveringShortcutLayer();
+    if (top !== null) {
+      const owner = top.owner?.() ?? null;
+      if (owner !== null) return owner === dialog || owner.contains(dialog);
+      // A covering layer without an owner covers any dialog behind it.
+      return false;
+    }
+    // A modal without a shortcut layer (escapeLayer={false}) has no owner to
+    // compare; the last dialog in DOM order is the top one.
     const dialogs = document.querySelectorAll(".dialog-layer");
-    const top = dialogs.length > 0 ? dialogs[dialogs.length - 1] : null;
-    return top === dialog;
+    const last = dialogs.length > 0 ? dialogs[dialogs.length - 1] : null;
+    return last === dialog;
   }
-  return !isModalOpen() && shortcutLayerCount() === 0;
+  return !isModalOpen() && coveringShortcutLayerCount() === 0;
 }
 
 function onDocumentKeyDown(event: KeyboardEvent): void {
   if (event.defaultPrevented) return;
   const target = event.target;
-  const candidates: QuestionShortcutRegistration[] = [];
+  const handoff = handoffActive();
+  const candidates: Array<{ registration: QuestionShortcutRegistration; inside: boolean }> = [];
   for (const registration of registrations.values()) {
     if (!registration.active()) continue;
     const element = registration.element();
     if (element === undefined || !isQuestionForeground(element)) continue;
-    candidates.push(registration);
+    const inside = target instanceof Node && element.contains(target);
+    // A handoff revokes the outer fallback for every card the reader has not
+    // explicitly re-entered; direct keys inside the card still belong to it.
+    if (!inside && handoff && registration.engaged?.() !== true) continue;
+    candidates.push({ registration, inside });
   }
   if (candidates.length === 0) return;
-  const inside = candidates.filter((registration) => {
-    const element = registration.element();
-    return element !== undefined && target instanceof Node && element.contains(target);
-  });
+  const inside = candidates.filter((candidate) => candidate.inside);
   if (inside.length > 0) {
-    inside[0]?.handle(event, true);
+    const chosen = inside[0];
+    if (chosen === undefined) return;
+    chosen.registration.handle(event, {
+      inside: true,
+      token: chosen.registration.token,
+      question: chosen.registration.question(),
+      scope: "direct",
+    });
     return;
   }
   if (isTypingTarget(target)) return;
   if (candidates.length !== 1) return;
-  candidates[0]?.handle(event, false);
+  const chosen = candidates[0];
+  if (chosen === undefined) return;
+  chosen.registration.handle(event, {
+    inside: false,
+    token: chosen.registration.token,
+    question: chosen.registration.question(),
+    scope: handoff ? "handoff" : "same-layer",
+  });
 }
 
 export function registerQuestionShortcut(registration: QuestionShortcutRegistration): () => void {

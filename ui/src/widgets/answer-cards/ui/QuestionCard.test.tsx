@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { QuestionDecision, QuestionView } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import type { QuestionDraft } from "@/widgets/answer-cards";
 import QuestionCard from "./QuestionCard";
 
@@ -848,6 +848,37 @@ describe("QuestionCard keyboard", () => {
     expect(noteScreen.decide).toHaveBeenCalledTimes(1);
     expect(noteScreen.decide.mock.calls[0]?.[0].question).toBe("q1");
     expect(decisionOf(noteScreen)).toEqual({ kind: "answered", text: "Old note" });
+  });
+
+  it("names the actual takeover action in the restore hint for each Question shape", () => {
+    const choice = view({}, { initialDraft: { option: 0 }, onTakeOver: () => {} });
+    expect(choice.container.textContent).toContain(t("chat.question.restoreHint.choice"));
+    cleanup();
+
+    const multi = view(
+      { input: multiInput },
+      { text: "Which regions?", initialDraft: { options: [0] }, onTakeOver: () => {} },
+    );
+    expect(multi.container.textContent).toContain(t("chat.question.restoreHint.multi"));
+    cleanup();
+
+    const form = view(
+      { input: formInput },
+      {
+        text: "Plan the release",
+        initialDraft: { answers: { name: { text: "Spring" } } },
+        onTakeOver: () => {},
+      },
+    );
+    expect(form.container.textContent).toContain(t("chat.question.restoreHint.form"));
+    cleanup();
+
+    const textOnly = view(
+      { input: { text: "What happened?" } },
+      { text: "What happened?", initialDraft: { text: "Old words" }, onTakeOver: () => {} },
+    );
+    expect(textOnly.container.textContent).toContain(t("chat.question.restoreHint.text"));
+    expect(textOnly.container.textContent).not.toContain("restore this card");
   });
 
   it("toggles multi-select checkboxes with A–F and skips typing targets", () => {

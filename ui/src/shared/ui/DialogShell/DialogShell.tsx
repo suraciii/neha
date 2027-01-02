@@ -192,6 +192,7 @@ export default function DialogShell(props: DialogShellProps) {
       let releaseLayer = () => {};
       const shortcutLayer = {
         id: "dialog",
+        owner: () => layer ?? null,
         close: () => {
           if (busy) {
             // The shortcut layer pops before it asks, so a refusal has to put

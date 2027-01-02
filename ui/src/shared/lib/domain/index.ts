@@ -24,6 +24,14 @@ export {
   resolveAttentionScope,
 } from "./attentionGroups";
 export {
+  type AttentionHandledScope,
+  type AttentionIdentityInput,
+  type AttentionLocalHandled,
+  attentionMemberIdentities,
+  localHandledCounts,
+  migrateLocalHandled,
+} from "./attentionRemainder";
+export {
   attentionId,
   boardRequestBoard,
   boardRequestSummary,
