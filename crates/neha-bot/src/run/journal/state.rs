@@ -62,6 +62,7 @@ impl TrustedMcp {
 #[derive(Default)]
 pub struct InstructionState {
     frozen: Option<String>,
+    static_bytes: Option<usize>,
     refresh: bool,
 }
 
@@ -70,8 +71,9 @@ impl InstructionState {
         self.frozen.is_some()
     }
 
-    pub(super) fn set(&mut self, instruction: String) -> String {
+    pub(super) fn set(&mut self, instruction: String, static_bytes: Option<usize>) -> String {
         self.frozen = Some(instruction.clone());
+        self.static_bytes = static_bytes;
         instruction
     }
 
@@ -79,10 +81,15 @@ impl InstructionState {
         self.frozen.clone().unwrap_or_default()
     }
 
-    pub(super) fn replace(&mut self, instruction: String) -> String {
+    pub(super) fn replace(&mut self, instruction: String, static_bytes: Option<usize>) -> String {
         self.frozen = Some(instruction.clone());
+        self.static_bytes = static_bytes;
         self.refresh = true;
         instruction
+    }
+
+    pub(super) fn static_bytes(&self) -> Option<usize> {
+        self.static_bytes
     }
 
     pub(super) fn take_refreshed(&mut self) -> Option<String> {
@@ -194,11 +201,13 @@ mod instruction_state_tests {
     fn a_replacement_is_delivered_once() {
         let mut state = InstructionState::default();
         assert!(!state.is_set());
-        assert_eq!(state.set("first".to_owned()), "first");
+        assert_eq!(state.set("first".to_owned(), Some(5)), "first");
         assert_eq!(state.current(), "first");
+        assert_eq!(state.static_bytes(), Some(5));
         assert_eq!(state.take_refreshed(), None);
 
-        assert_eq!(state.replace("second".to_owned()), "second");
+        assert_eq!(state.replace("second".to_owned(), Some(6)), "second");
+        assert_eq!(state.static_bytes(), Some(6));
         assert_eq!(state.take_refreshed(), Some("second".to_owned()));
         assert_eq!(state.take_refreshed(), None);
     }

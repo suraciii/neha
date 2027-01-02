@@ -26,13 +26,10 @@ pub(crate) fn pinned_workspace(
     if kind != "local" {
         return None;
     }
-    links
-        .link(computer)
-        .and_then(|link| link.reported_workspace())
-        .or_else(|| {
-            let directory = recorded.trim();
-            (!directory.is_empty()).then(|| recorded.to_owned())
-        })
+    links.reported_workspace(computer).or_else(|| {
+        let directory = recorded.trim();
+        (!directory.is_empty()).then(|| recorded.to_owned())
+    })
 }
 
 /// Returns the Local Computer working directory one Run works under and keeps

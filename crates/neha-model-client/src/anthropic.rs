@@ -97,6 +97,16 @@ pub(super) async fn anthropic_messages(
 
 /// The system instruction one request sends, joined the way the body sends it.
 fn system_text(request: &ChatRequest<'_>) -> String {
+    system_text_and_single(request).0
+}
+
+/// The system instruction one request sends and whether it came from exactly
+/// one non-empty System Message.
+///
+/// Only a single System Message can be split by `static_system_bytes`: joining
+/// several Messages with `\n\n` would make an offset into one Message
+/// ambiguous.
+fn system_text_and_single(request: &ChatRequest<'_>) -> (String, bool) {
     let mut texts = Vec::new();
     for message in &request.messages {
         if message.role == ChatRole::System
@@ -107,7 +117,8 @@ fn system_text(request: &ChatRequest<'_>) -> String {
         }
     }
 
-    texts.join("\n\n")
+    let single = texts.len() == 1;
+    (texts.join("\n\n"), single)
 }
 
 /// Whether a 400 says the Anthropic `system` field itself is unacceptable.
@@ -254,16 +265,18 @@ struct AnthropicBody<'a> {
 
 /// The system instruction, with or without its cache breakpoint.
 ///
-/// The cached form is one text block carrying `cache_control`; the fallback
-/// form is the plain string a proxy that refuses the marker reads. Anthropic's
-/// prefix order is `tools → system → messages`, so the system breakpoint
-/// caches the whole tool table with it.
+/// The cached form is one text block carrying `cache_control`, or two blocks
+/// when the caller split the static prefix from the trailing dynamic sections
+/// (only the first block carries the breakpoint). The fallback form is the
+/// plain string a proxy that refuses the marker reads. Anthropic's prefix
+/// order is `tools → system → messages`, so the system breakpoint caches the
+/// whole tool table with it.
 #[derive(Serialize)]
 #[serde(untagged)]
 enum AnthropicSystem {
     /// The plain form a fallback request sends.
     Text(String),
-    /// The cached form: one text block with its breakpoint.
+    /// The cached form: one block, or a static block plus a dynamic tail.
     Blocks(Vec<AnthropicSystemBlock>),
 }
 
@@ -755,7 +768,7 @@ fn anthropic_body<'a>(
         );
     }
 
-    let system = system_text(request);
+    let (system, single_system) = system_text_and_single(request);
     // A private call that an endpoint refused keeps its tools off: without
     // `tool_choice: none` the Model could call one. Anthropic refuses a
     // `tool_use` block or a `tool_result` beside an empty tool table, so the
@@ -779,10 +792,14 @@ fn anthropic_body<'a>(
         tools.extend(web::native_tools(request));
     }
     let tools = if drop_tools { Vec::new() } else { tools };
-    // The message breakpoint goes on the last message whose content can carry
-    // one, so the whole conversation before it is cached. Together with the
-    // system breakpoint the request stays at Anthropic's two-breakpoint bound.
+    // The message breakpoints stay within Anthropic's four-slot bound: a stable
+    // history boundary before the current turn (BP2) and the last cacheable
+    // message (BP3). BP1 is the static system prefix when it can be split.
     if cache {
+        let bp3 = last_cacheable_message_index(&messages);
+        if let Some(boundary) = stable_history_boundary(&messages, bp3) {
+            attach_cache_control_to_message(&mut messages[boundary]);
+        }
         attach_message_cache_control(&mut messages);
     }
     let tool_choice = (tools_off && disable_tools).then_some(AnthropicToolChoice { kind: "none" });
@@ -791,21 +808,48 @@ fn anthropic_body<'a>(
         budget_tokens,
     });
 
+    let static_split = single_system
+        .then_some(request.static_system_bytes)
+        .flatten()
+        .filter(|&bytes| {
+            bytes > 0
+                && bytes < system.len()
+                && system.is_char_boundary(bytes)
+                && !system[..bytes].trim().is_empty()
+                && !system[bytes..].trim().is_empty()
+        });
+    let system_field = if system.is_empty() {
+        None
+    } else if cache {
+        let blocks = match static_split {
+            Some(bytes) => vec![
+                AnthropicSystemBlock {
+                    kind: "text",
+                    text: system[..bytes].to_owned(),
+                    cache_control: Some(EPHEMERAL),
+                },
+                AnthropicSystemBlock {
+                    kind: "text",
+                    text: system[bytes..].to_owned(),
+                    cache_control: None,
+                },
+            ],
+            None => vec![AnthropicSystemBlock {
+                kind: "text",
+                text: system,
+                cache_control: Some(EPHEMERAL),
+            }],
+        };
+        Some(AnthropicSystem::Blocks(blocks))
+    } else {
+        Some(AnthropicSystem::Text(system))
+    };
+
     (
         AnthropicBody {
             model: request.model,
             max_tokens,
-            system: if system.is_empty() {
-                None
-            } else if cache {
-                Some(AnthropicSystem::Blocks(vec![AnthropicSystemBlock {
-                    kind: "text",
-                    text: system,
-                    cache_control: Some(EPHEMERAL),
-                }]))
-            } else {
-                Some(AnthropicSystem::Text(system))
-            },
+            system: system_field,
             messages,
             tools,
             tool_choice,
@@ -816,6 +860,123 @@ fn anthropic_body<'a>(
     )
 }
 
+/// Whether one Anthropic content block can carry a cache breakpoint.
+fn is_cacheable_block(block: &Value) -> bool {
+    match block.get("type").and_then(Value::as_str) {
+        Some("text") => block
+            .get("text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty()),
+        Some("tool_result" | "image") => true,
+        _ => false,
+    }
+}
+
+/// Whether one Anthropic message has at least one cacheable content block.
+fn message_has_cacheable_block(message: &Value) -> bool {
+    match message.get("content") {
+        Some(Value::String(text)) => !text.trim().is_empty(),
+        Some(Value::Array(blocks)) => blocks.iter().any(is_cacheable_block),
+        _ => false,
+    }
+}
+
+/// Attaches a cache breakpoint to the last cacheable block of one message.
+///
+/// A string content becomes a one-block array, which is the only form that can
+/// carry the marker. Returns whether the message received a breakpoint.
+fn attach_cache_control_to_message(message: &mut Value) -> bool {
+    let Some(content) = message.get_mut("content") else {
+        return false;
+    };
+    match content {
+        Value::String(text) if !text.trim().is_empty() => {
+            let text = std::mem::take(text);
+            *content = serde_json::json!([
+                {
+                    "type": "text",
+                    "text": text,
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ]);
+            true
+        }
+        Value::Array(blocks) => {
+            if let Some(block) = blocks
+                .iter_mut()
+                .rev()
+                .find(|block| is_cacheable_block(block))
+            {
+                block["cache_control"] = serde_json::json!({"type": "ephemeral"});
+                true
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Returns the index of the last Anthropic message that can carry a
+/// breakpoint.
+fn last_cacheable_message_index(messages: &[Value]) -> Option<usize> {
+    messages.iter().rposition(message_has_cacheable_block)
+}
+
+/// Whether one Anthropic message is an assistant turn carrying tool calls.
+fn is_assistant_tool_use_message(message: &Value) -> bool {
+    message["role"] == "assistant"
+        && message["content"]
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_use"))
+}
+
+/// Whether one Anthropic user message carries tool results (a converted Tool
+/// message, optionally merged with a trailing User hint).
+fn is_tool_result_user_message(message: &Value) -> bool {
+    message["role"] == "user"
+        && message["content"]
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_result"))
+}
+
+/// Whether one Anthropic message is a plain user turn.
+fn is_plain_user_message(message: &Value) -> bool {
+    message["role"] == "user" && !is_tool_result_user_message(message)
+}
+
+/// Finds the stable history boundary before the current Run's trigger User
+/// turn (BP2).
+///
+/// Trailing tool results, assistant tool-call turns, and the current trigger
+/// User turn belong to the active turn; the last cacheable message before them
+/// stays at the same position across every step of a multi-step tool loop.
+/// A boundary that would coincide with the last-message breakpoint (BP3) is
+/// omitted rather than duplicated.
+fn stable_history_boundary(messages: &[Value], bp3: Option<usize>) -> Option<usize> {
+    let mut end = messages.len();
+    while end > 0 {
+        let message = &messages[end - 1];
+        if is_assistant_tool_use_message(message) || is_tool_result_user_message(message) {
+            end -= 1;
+        } else {
+            break;
+        }
+    }
+    if end == 0 {
+        return None;
+    }
+    let candidate_end = if is_plain_user_message(&messages[end - 1]) {
+        end - 1
+    } else {
+        end
+    };
+    let index = messages[..candidate_end]
+        .iter()
+        .rposition(message_has_cacheable_block)?;
+    (Some(index) != bp3).then_some(index)
+}
+
 /// Attaches the message breakpoint to the last content block that can carry it.
 ///
 /// A message whose blocks are all empty text or thinking state would make
@@ -824,35 +985,7 @@ fn anthropic_body<'a>(
 /// can carry the marker.
 fn attach_message_cache_control(messages: &mut [Value]) {
     for message in messages.iter_mut().rev() {
-        let Some(content) = message.get_mut("content") else {
-            continue;
-        };
-        let block = match content {
-            Value::String(text) if !text.trim().is_empty() => {
-                let text = std::mem::take(text);
-                *content = serde_json::json!([
-                    {
-                        "type": "text",
-                        "text": text,
-                        "cache_control": {"type": "ephemeral"},
-                    }
-                ]);
-                return;
-            }
-            Value::Array(blocks) => blocks.iter_mut().rev().find(|block| {
-                match block.get("type").and_then(Value::as_str) {
-                    Some("text") => block
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .is_some_and(|text| !text.trim().is_empty()),
-                    Some("tool_result" | "image") => true,
-                    _ => false,
-                }
-            }),
-            _ => None,
-        };
-        if let Some(block) = block {
-            block["cache_control"] = serde_json::json!({"type": "ephemeral"});
+        if attach_cache_control_to_message(message) {
             return;
         }
     }

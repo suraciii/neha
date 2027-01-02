@@ -708,6 +708,27 @@ pub(crate) async fn fire_due(plane: &Arc<CommandPlane>, deps: &RunDeps) -> Resul
             .await
             .ok()
             .flatten();
+        let session_time_zone = {
+            let from_run = plane.state.read().ok().and_then(|state| {
+                state
+                    .runs
+                    .get(&claimed.origin_run_id)
+                    .and_then(|run| run.session_time_zone.clone())
+                    .or_else(|| {
+                        state
+                            .runs
+                            .values()
+                            .filter(|run| {
+                                run.chat == claimed.chat_id
+                                    && run.acting == claimed.acting_user_id
+                                    && run.session_time_zone.is_some()
+                            })
+                            .max_by_key(|run| run.seq)
+                            .and_then(|run| run.session_time_zone.clone())
+                    })
+            });
+            from_run.or_else(|| plane.presence.latest_time_zone(claimed.acting_user_id))
+        };
         let run_id = Id::new();
         let queued = RunQueued {
             run: run_id,
@@ -727,7 +748,7 @@ pub(crate) async fn fire_due(plane: &Arc<CommandPlane>, deps: &RunDeps) -> Resul
             automation_scheduled_at: None,
             automation_manual: false,
             automation_instruction: None,
-            session_time_zone: None,
+            session_time_zone,
             locale,
             subagent: None,
             subagent_title: None,
@@ -2285,6 +2306,78 @@ mod tests {
             "the old assignee must not be woken after reassignment"
         );
         assert_eq!(pending_wakes_for_thread(&fixture).await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_fired_deferred_wake_keeps_the_users_latest_session_time_zone() {
+        let (space, owner, bot, chat, run, _message) = setup_chat_run().await;
+        space
+            .plane
+            .presence
+            .connect(owner, Id::new(), Id::new(), Some("Asia/Tokyo"));
+        let log = test_log(&space, bot, owner, chat, run);
+        tool(
+            &space.plane,
+            &log,
+            ScheduleWakeCall::Schedule {
+                delay_seconds: 60,
+                reason: "Check CI".to_owned(),
+            },
+        )
+        .await
+        .expect("schedule_wake succeeds");
+        space
+            .record(
+                Id::new(),
+                "finish-deferred-origin",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": run, "status": "succeeded"}),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        let mut row = space
+            .plane
+            .store
+            .deferred_wakes()
+            .deferred_wake(bot, chat, None)
+            .await
+            .unwrap()
+            .expect("a pending wake row");
+        row.due_at = Some(Timestamp::UNIX_EPOCH);
+        space
+            .plane
+            .store
+            .deferred_wakes()
+            .upsert_deferred_wake(row)
+            .await
+            .unwrap();
+        assert_eq!(
+            fire_due(&space.plane, space.deps()).await.unwrap(),
+            vec![bot]
+        );
+        let state = space.state.read().unwrap();
+        let wake = state
+            .runs
+            .values()
+            .find(|run| {
+                run.origin == RunOrigin::ProcessEvent
+                    && run
+                        .input
+                        .as_deref()
+                        .is_some_and(|input| input.contains("[neha-wake] deferred"))
+            })
+            .expect("the fired deferred wake Run");
+        assert_eq!(
+            wake.session_time_zone.as_deref(),
+            Some("Asia/Tokyo"),
+            "the deferred wake keeps the User's latest session time zone"
+        );
     }
 
     #[tokio::test]

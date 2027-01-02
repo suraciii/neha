@@ -74,6 +74,7 @@ pub(crate) struct TestSpaceBuilder {
     ceilings: SpaceLimitCeilings,
     live_runs: bool,
     security: Option<SecurityPolicy>,
+    worker_runtime: Option<Arc<crate::workers::WorkerRuntime>>,
 }
 
 impl Default for TestSpaceBuilder {
@@ -89,6 +90,7 @@ impl Default for TestSpaceBuilder {
             ceilings: SpaceLimitCeilings::default(),
             live_runs: false,
             security: None,
+            worker_runtime: None,
         }
     }
 }
@@ -153,6 +155,12 @@ impl TestSpaceBuilder {
         self
     }
 
+    /// Installs one Supervisor-backed Worker runtime on the Space's plane.
+    pub(crate) fn worker_runtime(mut self, worker: Arc<crate::workers::WorkerRuntime>) -> Self {
+        self.worker_runtime = Some(worker);
+        self
+    }
+
     /// Leaves `plane.runs` unstopped so background Run pumps execute queued
     /// Runs. Only tests that wire a scripted/live model provider should opt in;
     /// providerless tests keep `plane.runs` stopped by default so queued Runs
@@ -191,6 +199,7 @@ impl TestSpaceBuilder {
             ceilings,
             live_runs,
             security,
+            worker_runtime,
         } = self;
         let home_lock = Arc::new(HomeLock::acquire(&home).unwrap());
         let record = Store::open_fast_for_test(&home).await.unwrap();
@@ -282,7 +291,7 @@ impl TestSpaceBuilder {
             pairings: tokio::sync::Mutex::new(PairingAttempts::default()),
             locks: Arc::new(Locks::default()),
             deployment,
-            worker_runtime: None,
+            worker_runtime,
             compute_meter: None,
             mcp_tools: McpToolsCache::default(),
             runs: Arc::new(

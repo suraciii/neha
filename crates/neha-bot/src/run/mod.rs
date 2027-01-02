@@ -119,20 +119,20 @@ pub use prompt::task_status_visible_for_run;
 pub use prompt::{
     HistoryCursor, HistoryMemoryWindow, INTERRUPTED_HANDOFF_PREFIX, InterruptedRunContext,
     MAX_REFERENCED_THREADS, STOPPED_RUN_MESSAGE_NOTE, append_background_processes,
-    append_current_progress, append_interrupted_handoff, append_referenced_threads_note,
-    append_task_context, apply_interrupted_context, attach_recalled_history_hints,
-    attach_window_memories, build_history_from_snapshot, format_current_progress,
-    format_task_context, history_cursors_from_snapshot, history_memory_window,
-    history_messages_from_snapshot, load_background_processes, load_current_progress,
-    load_history_snapshot, load_interrupted_context, load_referenced_threads_note,
-    load_task_context, subagent_history_from_snapshot,
+    append_current_progress, append_hosted_computer_availability, append_interrupted_handoff,
+    append_referenced_threads_note, append_task_context, apply_interrupted_context,
+    attach_recalled_history_hints, attach_window_memories, build_history_from_snapshot,
+    format_current_progress, format_task_context, history_cursors_from_snapshot,
+    history_memory_window, history_messages_from_snapshot, load_background_processes,
+    load_current_progress, load_history_snapshot, load_interrupted_context,
+    load_referenced_threads_note, load_task_context, subagent_history_from_snapshot,
 };
 pub use prompt::{
     HostedComputerAvailability, PromptCapabilities, WebSearchUnavailable, prompt_capabilities,
 };
 pub use prompt::{
-    MAX_PRIOR_TRACE_TOKEN_UPPER_BOUND, PRIOR_REDACTED_ACTION_NOTE, PRIOR_UNKNOWN_ACTION_NOTE,
-    PriorRunToolTrace, attach_span_prior_traces, inherit_run_taint, insert_prior_tool_traces,
+    PRIOR_REDACTED_ACTION_NOTE, PRIOR_UNKNOWN_ACTION_NOTE, PriorRunToolTrace,
+    attach_span_prior_traces, inherit_run_taint, insert_prior_tool_traces,
     load_post_run_tool_traces, load_prior_tool_traces, prior_trace_anchor_seq, prior_trace_taint,
 };
 pub use prompt::{

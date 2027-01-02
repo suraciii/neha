@@ -50,6 +50,21 @@ use request::{
 };
 use resume::{PreparedStep, prepare_resume};
 
+/// Rebuilds the Messages one resumed step sends without running it.
+///
+/// A resumed Run expects the trailing `resume.from` Messages to be exactly
+/// the results of the calls before `from`: this projection replaces them with
+/// the Assistant turn that requested every call and puts those results back
+/// after it. Hosts can use it to verify a rebuilt history respects that
+/// contract before sending it to a Provider.
+pub fn prepare_resumed_messages(
+    resume: Resume,
+    offered: &[ToolSpec],
+    messages: &mut Vec<Message>,
+) -> Result<(), LoopError> {
+    prepare_resume(resume, offered, messages).map(|_| ())
+}
+
 /// What the Model reads for a call the run did not execute because a User
 /// held the screen when it was about to run.
 ///
@@ -83,6 +98,9 @@ pub enum LongRunCheckpoint {
 pub struct RunRequest {
     /// The system instruction.
     pub system: String,
+    /// Where the static prefix of the system instruction ends, in bytes, when
+    /// the caller knows it.
+    pub static_system_bytes: Option<usize>,
     /// The history ends with the results of the calls [`Resume::from`] covers.
     pub history: Vec<Message>,
     /// The largest Model reply in tokens, also used as the internal output
@@ -146,6 +164,7 @@ impl RunRequest {
     pub fn new(system: impl Into<String>, history: Vec<Message>, max_output: u32) -> Self {
         Self {
             system: system.into(),
+            static_system_bytes: None,
             history,
             max_output,
             max_output_stated: true,
@@ -169,6 +188,13 @@ impl RunRequest {
     #[must_use]
     pub fn with_max_output_stated(mut self, stated: bool) -> Self {
         self.max_output_stated = stated;
+        self
+    }
+
+    /// Sets where the static prefix of the system instruction ends, in bytes.
+    #[must_use]
+    pub fn with_static_system_bytes(mut self, static_system_bytes: Option<usize>) -> Self {
+        self.static_system_bytes = static_system_bytes;
         self
     }
 
@@ -869,6 +895,12 @@ pub trait Recorder {
         std::future::ready(Ok(None))
     }
 
+    /// Returns where the static prefix of the current instruction ends, in
+    /// bytes, after [`Self::instruction`] replaced it.
+    fn instruction_static_bytes(&mut self) -> impl Future<Output = Option<usize>> + Send {
+        std::future::ready(None)
+    }
+
     /// Returns the one-shot sentence a resumed request reads, if it has one.
     ///
     /// The loop appends it to the projection it sends and to no other copy:
@@ -994,6 +1026,8 @@ pub enum CompactionMode {
 pub struct Compaction {
     /// The system Message the next request reads, when the Space rebuilt it.
     pub system: Option<String>,
+    /// Where the static prefix of the rebuilt system Message ends, in bytes.
+    pub static_system_bytes: Option<usize>,
     /// The Messages after the system Message.
     pub messages: Vec<Message>,
 }
@@ -1736,6 +1770,7 @@ where
 {
     let RunRequest {
         system,
+        mut static_system_bytes,
         history,
         max_output,
         max_output_stated,
@@ -1905,6 +1940,7 @@ where
                 };
                 let state = RequestState {
                     messages: &mut messages,
+                    static_system_bytes: &mut static_system_bytes,
                     usage: &mut usage,
                     anchor: &mut anchor,
                     compacted: &mut compacted,

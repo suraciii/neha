@@ -93,9 +93,10 @@ async fn a_long_chat_compacts_before_the_run() {
         "turn 1 receives the window-delta rule inside Chat history: {}",
         requests[2]
     );
-    assert_eq!(
-        summary_messages[1]["content"], sent[0],
-        "the summary replays the Messages before the cut as the Run's prefix"
+    let summary_user = summary_messages[1]["content"].as_str().unwrap();
+    assert!(
+        summary_user.starts_with(&format!("{}\n\n[", sent[0])),
+        "the summary replays the Messages before the cut as the Run's prefix: {summary_user}"
     );
     assert_eq!(summary_messages[2]["role"], "assistant");
     assert_eq!(summary_messages[2]["content"], long_reply);
@@ -136,7 +137,7 @@ async fn a_long_chat_compacts_before_the_run() {
     assert_eq!(history[0]["role"], "system");
     let last_text = history.last().unwrap()["content"].as_str().unwrap();
     assert!(
-        last_text == sent[2] || last_text.starts_with(&format!("{}\n\n[Current date: ", sent[2])),
+        last_text.starts_with(&format!("{}\n\n[", sent[2])),
         "last message carries the new Message: {last_text}"
     );
     let mut summaries = Vec::new();
@@ -163,7 +164,8 @@ async fn a_long_chat_compacts_before_the_run() {
     // the shifted script produced; never the oldest note.
     for text in &after_cut {
         assert!(
-            sent.iter().any(|sent| sent == text)
+            sent.iter()
+                .any(|sent| text == sent || text.starts_with(&format!("{sent}\n\n[")))
                 || text == summary
                 || text.as_str() == long_reply.as_str()
                 || text == "done",
@@ -457,9 +459,9 @@ async fn a_provider_that_says_the_input_is_too_long_compacts_and_retries() {
             .unwrap()
             .iter()
             .any(|message| {
-                message["content"].as_str().is_some_and(|text| {
-                    text == "third" || text.starts_with("third\n\n[Current date: ")
-                })
+                message["content"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("third\n\n[") && text.ends_with(']'))
             }),
         "the first request held the whole Chat"
     );

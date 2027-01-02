@@ -87,6 +87,10 @@ pub struct ReadStateChange {
 struct Sessions {
     connections: HashSet<(Id, Id, Id)>,
     time_zones: HashMap<(Id, Id), Option<String>>,
+    /// The last valid IANA time zone any live or recent session of one User
+    /// reported, kept after that session disconnects so background wakes can
+    /// render the same history time notes as the User's own Run.
+    latest_time_zones: HashMap<Id, String>,
 }
 
 /// The most Runs one process remembers as taken over in a Neha client.
@@ -169,6 +173,7 @@ impl Presence {
             sessions
                 .time_zones
                 .insert((user, session), Some(name.to_owned()));
+            sessions.latest_time_zones.insert(user, name.to_owned());
         }
     }
 
@@ -436,6 +441,19 @@ impl Presence {
             .flatten()
     }
 
+    /// Returns the most recently reported IANA time zone of `user`, even
+    /// after that session disconnected, for background wakes that have no
+    /// live Run to inherit it from.
+    #[must_use]
+    pub fn latest_time_zone(&self, user: Id) -> Option<String> {
+        self.sessions
+            .lock()
+            .expect("presence sessions")
+            .latest_time_zones
+            .get(&user)
+            .cloned()
+    }
+
     /// Drops every live lease and session entry when a Space closes.
     pub fn clear(&self) {
         self.leases.lock().expect("presence leases").clear();
@@ -446,6 +464,7 @@ impl Presence {
         let mut sessions = self.sessions.lock().expect("presence sessions");
         sessions.connections.clear();
         sessions.time_zones.clear();
+        sessions.latest_time_zones.clear();
         // The digest baseline belongs to this process's start, not to a
         // connection or a User's watermark: keeping it means a close and the
         // next read cannot revive the history the baseline already covers.

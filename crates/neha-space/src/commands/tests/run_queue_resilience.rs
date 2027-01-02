@@ -100,6 +100,64 @@ async fn note_flushing_provider(
     (format!("http://{addr}/v1"), requests, task)
 }
 
+/// Starts one local Provider that answers like the note-flushing provider and
+/// records every request body so a test can inspect the history it replayed.
+async fn body_capturing_provider() -> (
+    String,
+    Arc<AtomicUsize>,
+    Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use axum::body::Body;
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::Response;
+    use axum::routing::post;
+    use axum::{Json, Router};
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&requests);
+    let captured = Arc::clone(&bodies);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<serde_json::Value>| {
+            let seen = Arc::clone(&seen);
+            let captured = Arc::clone(&captured);
+            async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                let last = body["messages"]
+                    .as_array()
+                    .and_then(|messages| messages.last())
+                    .and_then(|message| message["content"].as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                captured.lock().unwrap().push(body);
+                let answer = if last.starts_with("Write down the important facts") {
+                    "[]"
+                } else if last.starts_with("You are performing a context checkpoint compaction") {
+                    "Earlier the owner asked to keep the deploy notes current."
+                } else {
+                    "the answer"
+                };
+                let body = format!(
+                    "data: {}\n\ndata: [DONE]\n\n",
+                    json!({"choices": [{"delta": {"content": answer}}]})
+                );
+                Response::builder()
+                    .header(CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from(body))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}/v1"), requests, bodies, task)
+}
+
 /// Registers a commit observer that signals when a `ChatCompacted` commits.
 fn watch_for_chat_compaction(
     store: &neha_record::store::ProjectedStore,
@@ -210,6 +268,12 @@ impl RunSpace {
         let (base_url, provider_requests, provider_task) =
             scripted_text_provider("the answer").await;
         Self::open_with_provider(base_url, provider_requests, provider_task).await
+    }
+
+    async fn open_with_body_capture() -> (Self, Arc<std::sync::Mutex<Vec<serde_json::Value>>>) {
+        let (base_url, provider_requests, bodies, provider_task) = body_capturing_provider().await;
+        let fixture = Self::open_with_provider(base_url, provider_requests, provider_task).await;
+        (fixture, bodies)
     }
 
     async fn open_with_note_flush() -> Self {
@@ -406,6 +470,17 @@ impl RunSpace {
             .await
     }
 
+    /// Sends one User Message as a Client session reporting an IANA time zone.
+    async fn send_with_time_zone(&self, text: &str, time_zone: &str) -> Id {
+        let session = test_session();
+        self.space
+            .plane
+            .presence
+            .connect(self.owner, session.id, Id::new(), Some(time_zone));
+        self.send_with_session(text, Some(InFlightMode::Queue), None, &session)
+            .await
+    }
+
     /// Sends one User Message with an explicit in-flight mode and wakes the
     /// Bot's queue as the socket does.
     async fn send_with_mode(&self, text: &str, in_flight_mode: Option<InFlightMode>) -> Id {
@@ -419,13 +494,25 @@ impl RunSpace {
         in_flight_mode: Option<InFlightMode>,
         locale: Option<&str>,
     ) -> Id {
+        let session = test_session();
+        self.send_with_session(text, in_flight_mode, locale, &session)
+            .await
+    }
+
+    async fn send_with_session(
+        &self,
+        text: &str,
+        in_flight_mode: Option<InFlightMode>,
+        locale: Option<&str>,
+        session: &crate::identity::Session,
+    ) -> Id {
         let mut sender = account(true);
         sender.id = self.owner;
         let deps = self.space.deps().clone();
         let outcome = crate::commands::execute(
             &self.space.context(),
             &sender,
-            &test_session(),
+            session,
             Id::new(),
             CommandCall::MessageSend(MessageSend {
                 chat: self.chat,
@@ -1567,6 +1654,86 @@ async fn a_successful_run_triggers_a_background_pre_compaction_that_commits_a_su
         "the background summary is the Model's answer: {}",
         compaction.summary
     );
+    fixture.shutdown().await;
+}
+
+/// A non-UTC User's background pre-compaction keeps the session time zone in
+/// the history it replays, so its time notes match the User's own Run.
+#[tokio::test(flavor = "multi_thread")]
+async fn background_pre_compaction_keeps_the_runs_session_time_zone() {
+    let (fixture, bodies) = RunSpace::open_with_body_capture().await;
+    // A Local Computer keeps this textual Run independent of bubblewrap so the
+    // test runs on hosts that cannot create a nested user namespace.
+    {
+        let mut state = fixture.space.plane.state.write().unwrap();
+        let computer = state.bots[&fixture.bot].computer;
+        state.computers.get_mut(&computer).unwrap().kind = "local".to_owned();
+    }
+    fixture.set_model_window(32_000, 2_048);
+    let filler = "context ".repeat(3_750);
+    let first = fixture
+        .send_with_time_zone(&format!("first turn {filler}"), "Asia/Tokyo")
+        .await;
+    wait_run_terminal(&fixture.space, first).await;
+    fixture
+        .space
+        .plane
+        .runs
+        .wait_background_compactions_for_bot_for_test(fixture.bot)
+        .await;
+    let compacted = watch_for_chat_compaction(&fixture.space.plane.store);
+    let second = fixture
+        .send_with_time_zone(&format!("second turn {filler}"), "Asia/Tokyo")
+        .await;
+    wait_run_terminal(&fixture.space, second).await;
+    let compaction =
+        wait_for_chat_compaction(&fixture.space, fixture.bot, fixture.chat, &compacted).await;
+    assert!(
+        compaction
+            .summary
+            .contains("Earlier the owner asked to keep the deploy notes current.")
+    );
+
+    {
+        let bodies = bodies.lock().unwrap();
+        let compaction_requests: Vec<&serde_json::Value> = bodies
+            .iter()
+            .filter(|body| {
+                body["messages"]
+                    .as_array()
+                    .and_then(|messages| messages.last())
+                    .and_then(|message| message["content"].as_str())
+                    .is_some_and(|content| {
+                        content.starts_with("Write down the important facts")
+                            || content
+                                .starts_with("You are performing a context checkpoint compaction")
+                    })
+            })
+            .collect();
+        assert!(
+            compaction_requests.len() >= 2,
+            "the background compaction ran a flush and a summary: {bodies:?}"
+        );
+        for body in compaction_requests {
+            let user_messages: Vec<&str> = body["messages"]
+                .as_array()
+                .expect("messages array")
+                .iter()
+                .filter(|message| message["role"] == "user")
+                .filter_map(|message| message["content"].as_str())
+                .collect();
+            assert!(
+                user_messages
+                    .iter()
+                    .any(|text| text.contains("first turn") && text.contains("Asia/Tokyo]")),
+                "the background compaction history keeps the first turn's Asia/Tokyo note: {user_messages:?}"
+            );
+            assert!(
+                user_messages.iter().all(|text| !text.contains(", UTC]")),
+                "no replayed User turn falls back to UTC: {user_messages:?}"
+            );
+        }
+    }
     fixture.shutdown().await;
 }
 

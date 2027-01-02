@@ -49,6 +49,7 @@ fn request() -> ModelRequest {
         disable_tools: false,
 
         native_web_search: None,
+        static_system_bytes: None,
     }
 }
 

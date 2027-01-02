@@ -3864,6 +3864,11 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
             &commands::McpCatalog::default(),
             &std::collections::HashMap::new(),
             &allowed_origins,
+            commands::runs::hosted_computer_availability_for_run(
+                plane.worker_runtime.as_deref(),
+                state,
+                &run,
+            ),
         )
         .await;
         #[cfg(not(test))]
@@ -3874,6 +3879,11 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
             &commands::McpCatalog::default(),
             &std::collections::HashMap::new(),
             &allowed_origins,
+            commands::runs::hosted_computer_availability_for_run(
+                plane.worker_runtime.as_deref(),
+                state,
+                &run,
+            ),
         )
         .await;
         match plan {

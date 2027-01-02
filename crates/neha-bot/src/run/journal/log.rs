@@ -818,12 +818,20 @@ impl<'a> RunLog<'a> {
         conversation: &[LoopMessage],
         tools: &[neha_loop::model::ToolSpec],
         mcp_catalog: &str,
+        static_system_bytes: Option<usize>,
     ) {
-        let messages = self.flushed_conversation(conversation, mcp_catalog).await;
+        let (messages, rebuilt_static_bytes) = self
+            .flushed_conversation_with_static_bytes(conversation, mcp_catalog)
+            .await;
         let tombstones = self.removed_memory_tombstones().await;
         self.write_flushed_notes_with_tombstones(
             compactor
-                .flush_with_tombstones(&messages, tools, &tombstones)
+                .flush_with_tombstones(
+                    &messages,
+                    tools,
+                    &tombstones,
+                    rebuilt_static_bytes.or(static_system_bytes),
+                )
                 .await,
             &tombstones,
         )
@@ -905,7 +913,23 @@ impl<'a> RunLog<'a> {
         conversation: &[LoopMessage],
         mcp_catalog: &str,
     ) -> Vec<LoopMessage> {
+        self.flushed_conversation_with_static_bytes(conversation, mcp_catalog)
+            .await
+            .0
+    }
+
+    /// Returns the conversation a silent note turn reads together with the
+    /// static-prefix boundary of a system prompt this call rebuilt.
+    ///
+    /// A caller that already passed a system Message keeps its own boundary
+    /// and receives `None` here.
+    pub async fn flushed_conversation_with_static_bytes(
+        &self,
+        conversation: &[LoopMessage],
+        mcp_catalog: &str,
+    ) -> (Vec<LoopMessage>, Option<usize>) {
         let mut messages = conversation.to_vec();
+        let mut static_system_bytes = None;
         if !messages
             .first()
             .is_some_and(|message| message.role == LoopRole::System)
@@ -916,27 +940,25 @@ impl<'a> RunLog<'a> {
                 .bot_memories(self.parts.bot, true)
                 .await
                 .unwrap_or_default();
-            messages.insert(
-                0,
-                LoopMessage::system(
-                    crate::run::prompt::prompt_for_with_previews_and_memories_and_capabilities(
-                        self.state(),
-                        &self.parts.bot_name,
-                        self.parts.bot,
-                        self.parts.chat,
-                        self.parts.run,
-                        self.parts.acting,
-                        &self.parts.skills,
-                        mcp_catalog,
-                        &self.parts.unavailable_mcps,
-                        Some(self.links()),
-                        &bot_memories,
-                        self.parts.capabilities,
-                    ),
-                ),
-            );
+            let built =
+                crate::run::prompt::prompt_parts_for_with_previews_and_memories_and_capabilities(
+                    self.state(),
+                    &self.parts.bot_name,
+                    self.parts.bot,
+                    self.parts.chat,
+                    self.parts.run,
+                    self.parts.acting,
+                    &self.parts.skills,
+                    mcp_catalog,
+                    &self.parts.unavailable_mcps,
+                    Some(self.links()),
+                    &bot_memories,
+                    self.parts.capabilities,
+                );
+            static_system_bytes = built.static_bytes;
+            messages.insert(0, LoopMessage::system(built.text));
         }
-        messages
+        (messages, static_system_bytes)
     }
 
     /// Records the summary that replaces a span of the Chat's Messages and
