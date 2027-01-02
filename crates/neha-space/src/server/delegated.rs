@@ -820,6 +820,14 @@ impl crate::push::PushHost for SpaceServer {
         self.presence
             .suppresses_thread(account, kind, conversation, thread)
     }
+
+    fn begin_push_flush(&self) {
+        SpaceServer::begin_push_flush(self);
+    }
+
+    fn mark_push_flushed(&self) {
+        SpaceServer::mark_push_flushed(self);
+    }
 }
 
 #[cfg(test)]

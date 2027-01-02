@@ -469,6 +469,158 @@ pub(super) async fn enqueue_waiting(
     let Some(payload) = waiting_payload(server, event).await else {
         return;
     };
+    enqueue_waiting_payload(server, payload, batch, escalating, None).await;
+}
+
+/// Re-enqueues every still-pending blocking card after a restart so a card
+/// that was held in memory (for example in the escalation window while the
+/// User looked at Neha) is not lost when the process stopped.
+///
+/// Cards already recorded as delivered for a connection are skipped, so a
+/// restart never re-sends a card the phone already holds.
+pub(super) async fn enqueue_pending_cards(
+    server: &Arc<SpaceServer>,
+    batch: &mut WaitingBatch<WaitingEntry>,
+    escalating: &mut WaitingBatch<WaitingEntry>,
+) {
+    if server.channels.ensure_loaded().await.is_err() {
+        return;
+    }
+    let connections = server.channels.connections();
+    if connections.is_empty() {
+        return;
+    }
+    let mut delivered: HashMap<Id, Vec<DeliveredCard>> = HashMap::new();
+    for connection in &connections {
+        delivered.insert(
+            connection.id,
+            server
+                .channels
+                .delivered_cards_persisted(connection.id)
+                .await,
+        );
+    }
+    let mut payloads: Vec<WaitingPayload> = Vec::new();
+    if let Ok(approvals) = server.store.reader().pending_approvals(None, false).await {
+        for view in approvals {
+            let lasting_scope = if view.outgoing_draft.is_none() {
+                lasting_scope_display_for_view(&view)
+            } else {
+                None
+            };
+            payloads.push(WaitingPayload {
+                run: view.run,
+                chat: view.chat,
+                bot: view.bot,
+                acting: view.acting,
+                source: String::new(),
+                card: PendingCard::Approval {
+                    approval: view.approval,
+                    tool: view.tool,
+                    summary: view.summary,
+                    cwd: view.cwd,
+                    cautions: view.cautions,
+                    lasting_scope,
+                    outgoing_draft: view.outgoing_draft.map(Box::new),
+                },
+            });
+        }
+    }
+    if let Ok(requests) = server
+        .store
+        .reader()
+        .pending_vault_requests(None, None, false)
+        .await
+    {
+        for view in requests {
+            payloads.push(WaitingPayload {
+                run: view.run,
+                chat: view.chat,
+                bot: view.bot,
+                acting: view.acting,
+                source: String::new(),
+                card: PendingCard::Credential {
+                    request: view.request,
+                    label: view.label,
+                    purpose: view.purpose,
+                },
+            });
+        }
+    }
+    let (questions, takeovers) = {
+        let Ok(state) = server.state.read() else {
+            return;
+        };
+        let questions: Vec<_> = state
+            .questions
+            .values()
+            .filter(|view| {
+                view.pending()
+                    && state.runs.get(&view.run).is_some_and(|run| {
+                        run.status == RunStatus::Waiting && run.question == Some(view.question)
+                    })
+            })
+            .cloned()
+            .collect();
+        let takeovers: Vec<_> = state
+            .runs
+            .values()
+            .filter_map(|run| {
+                if run.status != RunStatus::Waiting || run.quiet || run.subagent.is_some() {
+                    return None;
+                }
+                let wait = run.waiting.as_ref()?;
+                if !control_request_wait_pending(wait) {
+                    return None;
+                }
+                Some((
+                    run.clone(),
+                    wait.request?,
+                    wait.text.clone().unwrap_or_default(),
+                ))
+            })
+            .collect();
+        (questions, takeovers)
+    };
+    for view in questions {
+        payloads.push(WaitingPayload {
+            run: view.run,
+            chat: view.chat,
+            bot: view.bot,
+            acting: view.acting,
+            source: String::new(),
+            card: PendingCard::Question {
+                question: view.question,
+                text: view.input.text,
+                options: view.input.options.unwrap_or_default(),
+                multi: view.input.multi.unwrap_or(false),
+                fields: view.input.fields.unwrap_or_default(),
+                detail: view.input.detail,
+            },
+        });
+    }
+    for (run, request, text) in takeovers {
+        payloads.push(WaitingPayload {
+            run: run.id,
+            chat: run.chat,
+            bot: run.bot,
+            acting: run.acting,
+            source: String::new(),
+            card: PendingCard::ControlRequest { request, text },
+        });
+    }
+    for payload in payloads {
+        enqueue_waiting_payload(server, payload, batch, escalating, Some(&delivered)).await;
+    }
+}
+
+async fn enqueue_waiting_payload(
+    server: &Arc<SpaceServer>,
+    mut payload: WaitingPayload,
+    batch: &mut WaitingBatch<WaitingEntry>,
+    escalating: &mut WaitingBatch<WaitingEntry>,
+    delivered: Option<&HashMap<Id, Vec<DeliveredCard>>>,
+) {
     let facts = load_card_facts(server, payload.chat, &payload.card).await;
     let recipients = {
         let Ok(state) = server.state.read() else {
@@ -480,8 +632,9 @@ pub(super) async fn enqueue_waiting(
         return;
     }
     let source = container_source(server, payload.chat, payload.run, payload.bot).await;
-    let payload = WaitingPayload { source, ..payload };
+    payload.source = source;
     let key = payload.key();
+    let delivered_card = delivered_card_for_payload(&payload);
     let now = now_micros();
     let origin = if server
         .state
@@ -500,6 +653,13 @@ pub(super) async fn enqueue_waiting(
     };
     for connection in server.channels.connections() {
         if !recipients.contains(&connection.user_id) {
+            continue;
+        }
+        if let (Some(delivered), Some(card)) = (delivered, delivered_card.as_ref())
+            && delivered
+                .get(&connection.id)
+                .is_some_and(|cards| cards.contains(card))
+        {
             continue;
         }
         let user = connection.user_id;
@@ -532,6 +692,30 @@ pub(super) async fn enqueue_waiting(
             }
         }
     }
+}
+
+/// Maps one pending payload to the delivered-card registry key, or `None` when
+/// the card has no registry row (a Skill draft).
+fn delivered_card_for_payload(payload: &WaitingPayload) -> Option<DeliveredCard> {
+    Some(match &payload.card {
+        PendingCard::Approval { approval, .. } => DeliveredCard {
+            kind: DeliveredCardKind::Approval,
+            id: *approval,
+        },
+        PendingCard::Question { question, .. } => DeliveredCard {
+            kind: DeliveredCardKind::Question,
+            id: *question,
+        },
+        PendingCard::Credential { request, .. } => DeliveredCard {
+            kind: DeliveredCardKind::Vault,
+            id: *request,
+        },
+        PendingCard::ControlRequest { request, .. } => DeliveredCard {
+            kind: DeliveredCardKind::ControlRequest,
+            id: *request,
+        },
+        PendingCard::SkillSave { .. } => return None,
+    })
 }
 
 /// Where one waiting card goes for one connection.

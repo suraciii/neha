@@ -1,3 +1,4 @@
+use neha::clock::Clock as _;
 use neha::record::{Author, Event, EventKind, RunStatus};
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -2670,8 +2671,10 @@ async fn postgres_catch_up_delivers_a_batch_of_finished_runs() {
             state: server.state.clone(),
             events: server.events.clone(),
             host: Arc::clone(&server) as Arc<dyn PushHost>,
+            clock: server.clock().clone(),
         },
         cursor,
+        server.subscribe_stopping(),
     );
     tokio::time::timeout(std::time::Duration::from_secs(5), device)
         .await
@@ -4302,4 +4305,666 @@ fn shape_notices_suppresses_same_run_finished_and_keeps_newest_t1_tag() {
     let shaped = shape_notices(vec![older, newer]);
     assert_eq!(shaped.len(), 1);
     assert_eq!(shaped[0].url, "/newer");
+}
+
+struct LiveTestPushHost {
+    session: Id,
+}
+
+impl PushHost for LiveTestPushHost {
+    fn live_session_ids(&self, _account: Id) -> BoxFuture<'_, HashSet<Id>> {
+        let session = self.session;
+        Box::pin(async move { HashSet::from([session]) })
+    }
+
+    fn session_exists(&self, _account: Id, session: Id) -> BoxFuture<'_, bool> {
+        let expected = self.session;
+        Box::pin(async move { session == expected })
+    }
+
+    fn suppresses(
+        &self,
+        _account: Id,
+        _kind: NoticeKind,
+        _conversation: Id,
+        _thread: Option<Id>,
+    ) -> bool {
+        false
+    }
+}
+
+struct CountingPushService {
+    requests: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    notify: Arc<tokio::sync::Notify>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl CountingPushService {
+    async fn start() -> (Self, String) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let task_requests = Arc::clone(&requests);
+        let task_notify = Arc::clone(&notify);
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let requests = Arc::clone(&task_requests);
+                let notify = Arc::clone(&task_notify);
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    loop {
+                        let mut chunk = [0_u8; 4096];
+                        let read = tokio::io::AsyncReadExt::read(&mut socket, &mut chunk)
+                            .await
+                            .unwrap_or(0);
+                        if read == 0 {
+                            break;
+                        }
+                        request.extend_from_slice(&chunk[..read]);
+                        if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    requests.lock().unwrap().push(request);
+                    notify.notify_waiters();
+                    let _ = tokio::io::AsyncWriteExt::write_all(
+                        &mut socket,
+                        b"HTTP/1.1 201 Created\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                    )
+                    .await;
+                });
+            }
+        });
+        (
+            Self {
+                requests,
+                notify,
+                task,
+            },
+            format!("http://{address}/push"),
+        )
+    }
+
+    fn count(&self) -> usize {
+        self.requests.lock().unwrap().len()
+    }
+
+    async fn wait_for_count(&self, count: usize, timeout: Duration) {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if self.count() >= count {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {count} push requests, saw {}",
+                self.count()
+            );
+            let _ = tokio::time::timeout(Duration::from_millis(50), self.notify.notified()).await;
+        }
+    }
+}
+
+impl Drop for CountingPushService {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+fn push_state_drafts(
+    owner: Id,
+    computer: Id,
+    bot: Id,
+    chat: Id,
+    runs: &[(Id, Id)],
+) -> Vec<neha::record::EventDraft> {
+    let mut drafts = vec![
+        neha::record::EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        neha::record::EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/ws",
+            }),
+        ),
+        neha::record::EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+        ),
+        neha::record::EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+    ];
+    for (message, run) in runs {
+        let command = Id::new();
+        drafts.push(neha::record::EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "message": message,
+                "chat": chat,
+                "text": "hello",
+                "run": run,
+                "runs": [run],
+            }),
+        ));
+        drafts.push(
+            neha::record::EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                serde_json::json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": command,
+                    "message": message,
+                    "settles_command": false,
+                }),
+            )
+            .acting(owner),
+        );
+        drafts.push(
+            neha::record::EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                serde_json::json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": command,
+                    "message": message,
+                }),
+            )
+            .acting(owner),
+        );
+    }
+    drafts
+}
+
+fn push_approval_draft(
+    owner: Id,
+    computer: Id,
+    bot: Id,
+    chat: Id,
+    run: Id,
+    approval: Id,
+    summary: &str,
+) -> neha::record::EventDraft {
+    neha::record::EventDraft::new(
+        EventKind::ApprovalRequested,
+        Author::Bot(bot),
+        serde_json::json!({
+            "approval": approval,
+            "run": run,
+            "bot": bot,
+            "computer": computer,
+            "chat": chat,
+            "acting": owner,
+            "action": Id::new(),
+            "index": 0,
+            "step": 1,
+            "call": "call",
+            "tool": "shell",
+            "arguments": {"command": "true"},
+            "summary": summary,
+            "reason": "rule",
+            "ambiguous": false,
+            "rule": null,
+            "lasting_scope": null,
+            "grant_folder": null,
+            "cautions": ["not_undoable"],
+            "handoff": false,
+        }),
+    )
+    .acting(owner)
+}
+
+async fn bare_push_server(
+    home: crate::home::Home,
+    clock: Arc<neha::clock::ManualClock>,
+) -> Arc<crate::server::SpaceServer> {
+    let mut options = crate::server::SpaceOptions::from_env(home).unwrap();
+    options.clock = clock;
+    options.fast_sqlite_for_test = true;
+    options.workers = crate::config::WorkerPlan::LocalOnly;
+    let server = Arc::new(
+        crate::server::SpaceServer::open_with(options)
+            .await
+            .unwrap(),
+    );
+    server
+        .push
+        .set_address_policy_for_test(AddressPolicy::with_loopback());
+    server
+}
+
+#[tokio::test]
+async fn stopping_flushes_folded_t1_storm_notices() {
+    use neha_record_sql::store::AppendRequest;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let clock = Arc::new(neha::clock::ManualClock::default());
+    let server = bare_push_server(home, clock.clone()).await;
+    let (service, endpoint) = CountingPushService::start().await;
+    let owner = Id::new();
+    let session = Id::new();
+    server
+        .push
+        .subscribe(
+            owner,
+            session,
+            endpoint,
+            P256DH.to_owned(),
+            AUTH.to_owned(),
+            None,
+        )
+        .await
+        .unwrap();
+    server
+        .push
+        .set_t1_storm_window_for_test(Duration::from_secs(60));
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run_one = Id::new();
+    let run_two = Id::new();
+    let message_one = Id::new();
+    let message_two = Id::new();
+    let baseline = server
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "storm-baseline",
+                push_state_drafts(
+                    owner,
+                    computer,
+                    bot,
+                    chat,
+                    &[(message_one, run_one), (message_two, run_two)],
+                ),
+            )
+            .with_at(clock.now()),
+        )
+        .await
+        .unwrap();
+    let context = PushContext {
+        push: Arc::clone(&server.push),
+        store: Arc::clone(&server.store),
+        state: server.state.clone(),
+        events: server.events.clone(),
+        host: Arc::new(LiveTestPushHost { session }),
+        clock: server.clock().clone(),
+    };
+    let (stopping, stopping_rx) = tokio::sync::broadcast::channel(4);
+    let task = spawn(context, baseline.last_seq, stopping_rx);
+    let approval_one = Id::new();
+    let approval_two = Id::new();
+    let first = server
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "storm-first",
+                vec![push_approval_draft(
+                    owner,
+                    computer,
+                    bot,
+                    chat,
+                    run_one,
+                    approval_one,
+                    "First wait",
+                )],
+            )
+            .with_at(clock.now()),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while server.push.processed.load(Ordering::SeqCst) < first.last_seq.as_i64() as u64 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the follower processed the first T1");
+    assert_eq!(service.count(), 1, "the first T1 was delivered immediately");
+    let second = server
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "storm-second",
+                vec![push_approval_draft(
+                    owner,
+                    computer,
+                    bot,
+                    chat,
+                    run_two,
+                    approval_two,
+                    "Second wait",
+                )],
+            )
+            .with_at(clock.now()),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while server.push.processed.load(Ordering::SeqCst) < second.last_seq.as_i64() as u64 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the follower folded the second T1");
+    assert_eq!(
+        service.count(),
+        1,
+        "the second T1 waits in the storm window"
+    );
+
+    let _ = stopping.send(());
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("the stopping signal ends the push follower")
+        .unwrap();
+    service.wait_for_count(2, Duration::from_secs(2)).await;
+    assert_eq!(
+        service.count(),
+        2,
+        "stopping flushes the folded T1 aggregate instead of aborting it"
+    );
+    server.close();
+    server.store.checkpoint().await.unwrap();
+}
+
+#[tokio::test]
+async fn restart_replay_resends_only_recent_still_pending_t1_waits() {
+    use neha_record_sql::store::AppendRequest;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let clock = Arc::new(neha::clock::ManualClock::default());
+    let server = bare_push_server(home, clock.clone()).await;
+    let (service, endpoint) = CountingPushService::start().await;
+    let owner = Id::new();
+    let session = Id::new();
+    server
+        .push
+        .subscribe(
+            owner,
+            session,
+            endpoint,
+            P256DH.to_owned(),
+            AUTH.to_owned(),
+            None,
+        )
+        .await
+        .unwrap();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run_pending = Id::new();
+    let run_decided = Id::new();
+    let run_finished = Id::new();
+    let message_pending = Id::new();
+    let message_decided = Id::new();
+    let message_finished = Id::new();
+    let reply_finished = Id::new();
+    let approval_pending = Id::new();
+    let approval_decided = Id::new();
+    let baseline = server
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "push-restart-baseline",
+                push_state_drafts(
+                    owner,
+                    computer,
+                    bot,
+                    chat,
+                    &[
+                        (message_pending, run_pending),
+                        (message_decided, run_decided),
+                        (message_finished, run_finished),
+                    ],
+                ),
+            )
+            .with_at(clock.now()),
+        )
+        .await
+        .unwrap();
+    let backlog = server
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "push-restart-backlog",
+                vec![
+                    push_approval_draft(
+                        owner,
+                        computer,
+                        bot,
+                        chat,
+                        run_pending,
+                        approval_pending,
+                        "Pending card",
+                    ),
+                    push_approval_draft(
+                        owner,
+                        computer,
+                        bot,
+                        chat,
+                        run_decided,
+                        approval_decided,
+                        "Decided card",
+                    ),
+                    neha::record::EventDraft::new(
+                        EventKind::ApprovalDecided,
+                        Author::User(owner),
+                        serde_json::json!({
+                            "approval": approval_decided,
+                            "run": run_decided,
+                            "allow": true,
+                            "lasting": false,
+                            "user": owner,
+                        }),
+                    )
+                    .acting(owner),
+                    neha::record::EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(bot),
+                        serde_json::json!({
+                            "message": reply_finished,
+                            "chat": chat,
+                            "text": "finished reply",
+                            "run": run_finished,
+                            "reply_to": message_finished,
+                        }),
+                    )
+                    .acting(owner),
+                    neha::record::EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        serde_json::json!({
+                            "run": run_finished,
+                            "status": "succeeded",
+                            "reply": reply_finished,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(clock.now()),
+        )
+        .await
+        .unwrap();
+    let start = crate::record_follower::FollowerStart {
+        cursor: baseline.last_seq,
+        resumed: true,
+    };
+    let mut follower = RecordFollower::new(
+        Arc::clone(&server.store),
+        &server.events,
+        &start,
+        baseline.last_seq,
+        super::FOLLOWER_NAME,
+        "push.cursor_expired",
+    );
+    let context = PushContext {
+        push: Arc::clone(&server.push),
+        store: Arc::clone(&server.store),
+        state: server.state.clone(),
+        events: server.events.clone(),
+        host: Arc::new(LiveTestPushHost { session }),
+        clock: server.clock().clone(),
+    };
+    let mut storm = Storm::default();
+    let mut sink = PushSink {
+        context: &context,
+        storm: &mut storm,
+    };
+    follower.catch_up_on_restart(&mut sink, clock.now()).await;
+    assert_eq!(
+        service.count(),
+        1,
+        "only the still-pending recent T1 wait is re-sent; decided cards and finished Runs stay silent"
+    );
+    assert_eq!(follower.cursor(), backlog.last_seq);
+    server.close();
+    server.store.checkpoint().await.unwrap();
+}
+
+#[tokio::test]
+async fn restart_skips_an_old_notification_backlog() {
+    use neha_record_sql::store::AppendRequest;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let clock = Arc::new(neha::clock::ManualClock::default());
+    let server = bare_push_server(home, clock.clone()).await;
+    let (service, endpoint) = CountingPushService::start().await;
+    let owner = Id::new();
+    let session = Id::new();
+    server
+        .push
+        .subscribe(
+            owner,
+            session,
+            endpoint,
+            P256DH.to_owned(),
+            AUTH.to_owned(),
+            None,
+        )
+        .await
+        .unwrap();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let message = Id::new();
+    let reply = Id::new();
+    let baseline = server
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "push-old-baseline",
+                push_state_drafts(owner, computer, bot, chat, &[(message, run)]),
+            )
+            .with_at(clock.now()),
+        )
+        .await
+        .unwrap();
+    let old_at =
+        Timestamp::from_microseconds(clock.now().as_microseconds() - 10 * 60 * 1_000_000).unwrap();
+    let old = server
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "push-old-backlog",
+                vec![
+                    neha::record::EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(bot),
+                        serde_json::json!({
+                            "message": reply,
+                            "chat": chat,
+                            "text": "old reply",
+                            "run": run,
+                            "reply_to": message,
+                        }),
+                    )
+                    .acting(owner),
+                    neha::record::EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        serde_json::json!({
+                            "run": run,
+                            "status": "succeeded",
+                            "reply": reply,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(old_at),
+        )
+        .await
+        .unwrap();
+    let start = crate::record_follower::FollowerStart {
+        cursor: baseline.last_seq,
+        resumed: true,
+    };
+    let mut follower = RecordFollower::new(
+        Arc::clone(&server.store),
+        &server.events,
+        &start,
+        old.last_seq,
+        super::FOLLOWER_NAME,
+        "push.cursor_expired",
+    );
+    let context = PushContext {
+        push: Arc::clone(&server.push),
+        store: Arc::clone(&server.store),
+        state: server.state.clone(),
+        events: server.events.clone(),
+        host: Arc::new(LiveTestPushHost { session }),
+        clock: server.clock().clone(),
+    };
+    let mut storm = Storm::default();
+    let mut sink = PushSink {
+        context: &context,
+        storm: &mut storm,
+    };
+    follower.catch_up_on_restart(&mut sink, clock.now()).await;
+    assert_eq!(
+        service.count(),
+        0,
+        "a backlog older than the replay window must not replay notifications"
+    );
+    assert_eq!(follower.cursor(), old.last_seq);
+    server.close();
+    server.store.checkpoint().await.unwrap();
 }
