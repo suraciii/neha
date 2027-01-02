@@ -50,9 +50,9 @@ pub use entity_ref::{
     MAX_ENTITY_RESOLVE_ITEMS, ResolvedEntity,
 };
 pub use extensions::{
-    McpAdd, McpAppCall, McpAppResource, McpOAuthClientSource, McpOAuthClientView, McpSignInStart,
-    SkillAdd, SkillAddScript, SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow, SkillSaveUndo,
-    SkillUpdate, VaultGrant, VaultSecret, VaultSet, VaultSubmission, VaultUpdate,
+    McpAdd, McpAppCall, McpAppResource, McpDisconnect, McpOAuthClientSource, McpOAuthClientView,
+    McpSignInStart, SkillAdd, SkillAddScript, SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow,
+    SkillSaveUndo, SkillUpdate, VaultGrant, VaultSecret, VaultSet, VaultSubmission, VaultUpdate,
 };
 pub use library::{
     FileSummary, LibraryPageCursor, LibraryPinKey, LibraryPinKind, PageLibraryView,

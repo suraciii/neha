@@ -399,10 +399,10 @@ pub(crate) struct AppliedCapabilities {
 /// Returns whether one MCP server already has what it needs to be reached.
 ///
 /// A server that needs no sign-in is connected; one that declares a sign-in or
-/// has a configured OAuth client is connected once the Space or the acting
-/// User holds a credential for it. When the Deployment snapshot could not be
-/// read, an unproven server is reported unconnected unless a credential is
-/// stored, so a failed read never claims a sign-in server is ready.
+/// has a configured OAuth client is connected once the acting User holds a
+/// personal credential for it. When the Deployment snapshot could not be read,
+/// an unproven server is reported unconnected unless a credential is stored,
+/// so a failed read never claims a sign-in server is ready.
 pub(crate) async fn mcp_connected(
     secrets: &crate::secrets::Secrets,
     server: &McpServerView,
@@ -418,9 +418,5 @@ pub(crate) async fn mcp_connected(
         .has_mcp_credential(server.server, Some(acting))
         .await
         .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
-    let space = secrets
-        .has_mcp_credential(server.server, None)
-        .await
-        .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
-    Ok(personal || space)
+    Ok(personal)
 }

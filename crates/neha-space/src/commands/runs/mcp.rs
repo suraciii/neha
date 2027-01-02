@@ -329,10 +329,7 @@ impl RedactingRuntime<'_> {
             .await
         {
             Ok(Some(stored)) => Some(stored),
-            Ok(None) => secrets
-                .stored_mcp_credential(server, None)
-                .await
-                .map_err(stored_credential_error)?,
+            Ok(None) => None,
             Err(error) => return Err(stored_credential_error(error)),
         };
         Ok(ResolvedMcpCredential::static_token(

@@ -311,6 +311,20 @@ pub struct McpSignInStart {
     pub redirect_uri: Option<String>,
 }
 
+/// The parameters of `mcp_disconnect`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct McpDisconnect {
+    /// The server to disconnect.
+    pub server: Id,
+    /// Clear the retired Space-shared credential slot instead of the caller's
+    /// personal credential. Only an Admin may clear a Space server's legacy
+    /// shared credential.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_legacy_space: bool,
+}
+
 /// The parameters of `skill_add`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]

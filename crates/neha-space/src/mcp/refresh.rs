@@ -40,7 +40,7 @@ pub(crate) struct ResolvedMcpCredential {
     redactions: Vec<String>,
     /// Whether the token came from an OAuth sign-in rather than a pasted one.
     oauth: bool,
-    /// The slot the token was selected from: the User, or the Space (None).
+    /// The slot the token was selected from: the acting User.
     owner: Option<Id>,
     /// The sign-in an OAuth credential descends from, when it is OAuth.
     authorization: Option<Id>,
@@ -63,7 +63,7 @@ impl ResolvedMcpCredential {
         self.oauth
     }
 
-    /// The slot the credential was selected from: the User, or the Space.
+    /// The slot the credential was selected from: the acting User.
     pub(crate) fn owner(&self) -> Option<Id> {
         self.owner
     }
@@ -146,11 +146,12 @@ impl McpCredentialError {
 
 /// Resolves the bearer one MCP call by `acting` carries for `server`.
 ///
-/// The acting User's own slot wins over the Space's. A static token is sent
-/// unchanged, a live OAuth token is sent as it is, and one inside its refresh
-/// window is renewed first. `deployment` supplies a preconfigured client's
-/// secret for a refresh when the Vault holds none, and `security` is the
-/// transport rule the stored token endpoint is checked against.
+/// Only the acting User's own slot is read; a retired Space-shared slot never
+/// answers. A static token is sent unchanged, a live OAuth token is sent as it
+/// is, and one inside its refresh window is renewed first. `deployment`
+/// supplies a preconfigured client's secret for a refresh when the Vault holds
+/// none, and `security` is the transport rule the stored token endpoint is
+/// checked against.
 ///
 /// # Errors
 ///
@@ -312,8 +313,8 @@ pub(crate) async fn refresh_after_rejection(
     with_connection_redactions(secrets, server, acting, resolved, deployment).await
 }
 
-/// Reads the credential slot a call by `acting` selects: the User's own first,
-/// then the Space's.
+/// Reads the credential slot a call by `acting` selects: only the acting
+/// User's own slot. A retired Space-shared credential slot is never read.
 async fn read_slot(
     secrets: &Secrets,
     server: Id,
@@ -323,12 +324,7 @@ async fn read_slot(
         .stored_mcp_credential_slot(server, Some(acting))
         .await
     {
-        Ok(Some((stored, sealed))) => return Ok((Some(acting), Some(stored), Some(sealed))),
-        Ok(None) => {}
-        Err(error) => return Err(slot_error(error)),
-    }
-    match secrets.stored_mcp_credential_slot(server, None).await {
-        Ok(Some((stored, sealed))) => Ok((None, Some(stored), Some(sealed))),
+        Ok(Some((stored, sealed))) => Ok((Some(acting), Some(stored), Some(sealed))),
         Ok(None) => Ok((None, None, None)),
         Err(error) => Err(slot_error(error)),
     }
@@ -844,6 +840,11 @@ mod tests {
         neha_net::auth_state::unix_micros_now() / 1_000_000
     }
 
+    /// The acting User the test helpers resolve credentials for.
+    fn acting() -> Id {
+        Id::from_deterministic(0, &[b"mcp-refresh-acting"])
+    }
+
     /// One stored OAuth credential.
     fn credential(token_endpoint: &str, expires_at: Option<i64>) -> OAuthCredential {
         OAuthCredential {
@@ -863,22 +864,22 @@ mod tests {
         }
     }
 
-    /// Stores one credential in a server's Space slot.
+    /// Stores one credential in a server's acting User slot.
     async fn store(secrets: &Secrets, server: Id, credential: &OAuthCredential) {
         secrets
             .store_stored_mcp_credential(
                 server,
-                None,
+                Some(acting()),
                 &StoredMcpCredential::OAuth(credential.clone()),
             )
             .await
             .unwrap();
     }
 
-    /// Returns the OAuth envelope a server's Space slot holds.
+    /// Returns the OAuth envelope a server's acting User slot holds.
     async fn stored(secrets: &Secrets, server: Id) -> OAuthCredential {
         secrets
-            .stored_mcp_credential(server, None)
+            .stored_mcp_credential(server, Some(acting()))
             .await
             .unwrap()
             .expect("the slot holds a credential")
@@ -897,7 +898,7 @@ mod tests {
             secrets,
             &OAuthClient::new(),
             server,
-            Id::new(),
+            acting(),
             SecurityPolicy::default(),
             &[],
         )
@@ -909,7 +910,7 @@ mod tests {
         let (_directory, secrets) = space().await;
         let server = Id::new();
         secrets
-            .store_mcp_credential(server, None, "static-token")
+            .store_mcp_credential(server, Some(acting()), "static-token")
             .await
             .unwrap();
         let token_server = FakeTokenServer::start(Vec::new()).await;
@@ -1111,7 +1112,7 @@ mod tests {
                     &secrets,
                     &oauth,
                     server,
-                    Id::new(),
+                    acting(),
                     SecurityPolicy::default(),
                     &[],
                 )
@@ -1251,7 +1252,7 @@ mod tests {
             &secrets,
             &OAuthClient::new(),
             server,
-            Id::new(),
+            acting(),
             SecurityPolicy::default(),
             &[],
         )
@@ -1264,7 +1265,7 @@ mod tests {
             &secrets,
             &OAuthClient::new(),
             server,
-            Id::new(),
+            acting(),
             SecurityPolicy::default(),
             &[],
             &resolved,
@@ -1289,7 +1290,7 @@ mod tests {
             &secrets,
             &OAuthClient::new(),
             server,
-            Id::new(),
+            acting(),
             SecurityPolicy::default(),
             &[],
         )
@@ -1300,7 +1301,7 @@ mod tests {
                 &secrets,
                 &OAuthClient::new(),
                 server,
-                Id::new(),
+                acting(),
                 SecurityPolicy::default(),
                 &[],
                 &resolved,
@@ -1317,7 +1318,7 @@ mod tests {
         let server = Id::new();
         let token_server = FakeTokenServer::start(Vec::new()).await;
         secrets
-            .store_mcp_credential(server, None, "{\"v\":2,\"access_token\":\"a\"}")
+            .store_mcp_credential(server, Some(acting()), "{\"v\":2,\"access_token\":\"a\"}")
             .await
             .unwrap();
 
@@ -1333,10 +1334,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_user_slot_wins_over_the_space_slot_and_is_the_one_renewed() {
+    async fn a_retired_space_slot_is_never_read_and_the_users_own_slot_is_renewed() {
         let (_directory, secrets) = space().await;
         let server = Id::new();
-        let acting = Id::new();
+        let acting = acting();
         let token_server = FakeTokenServer::start(vec![Answer::Bearer {
             access_token: "access-2",
             refresh_token: None,
@@ -1360,6 +1361,21 @@ mod tests {
             )
             .await
             .unwrap();
+        // With only the retired Space slot stored, a call resolves no
+        // credential and never contacts the token endpoint.
+        let anonymous = resolve_mcp_bearer(
+            &secrets,
+            &OAuthClient::new(),
+            server,
+            acting,
+            SecurityPolicy::default(),
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(anonymous.token(), None);
+        assert!(token_server.requests().is_empty());
+
         secrets
             .store_stored_mcp_credential(
                 server,
@@ -1394,7 +1410,14 @@ mod tests {
             "the acting User's own slot is renewed"
         );
         assert_eq!(
-            stored(&secrets, server).await.access_token,
+            secrets
+                .stored_mcp_credential(server, None)
+                .await
+                .unwrap()
+                .unwrap()
+                .oauth()
+                .unwrap()
+                .access_token,
             "access-1",
             "the Space's slot stays untouched"
         );
@@ -1454,7 +1477,7 @@ mod tests {
             &secrets,
             &OAuthClient::new(),
             server,
-            Id::new(),
+            acting(),
             security,
             &[],
         )
@@ -1480,13 +1503,13 @@ mod tests {
         let credential = credential(&format!("{}/token", token_server.base), None);
         store(&secrets, server, &credential).await;
         let resolved = resolve(&secrets, server).await.unwrap();
-        secrets.discard_mcp_credential(server, None).await;
+        secrets.discard_mcp_credential(server, Some(acting())).await;
 
         let error = refresh_after_rejection(
             &secrets,
             &OAuthClient::new(),
             server,
-            Id::new(),
+            acting(),
             SecurityPolicy::default(),
             &[],
             &resolved,
@@ -1497,7 +1520,7 @@ mod tests {
         assert_eq!(error, McpCredentialError::AuthRequired);
         assert!(
             secrets
-                .stored_mcp_credential(server, None)
+                .stored_mcp_credential(server, Some(acting()))
                 .await
                 .unwrap()
                 .is_none(),
@@ -1529,7 +1552,7 @@ mod tests {
             &secrets,
             &OAuthClient::new(),
             server,
-            Id::new(),
+            acting(),
             SecurityPolicy::default(),
             &[],
             &rejected,
@@ -1572,7 +1595,7 @@ mod tests {
             &secrets,
             &OAuthClient::new(),
             server,
-            Id::new(),
+            acting(),
             SecurityPolicy::default(),
             &[],
             &rejected,
@@ -1614,7 +1637,7 @@ mod tests {
             &secrets,
             &OAuthClient::new(),
             server,
-            Id::new(),
+            acting(),
             SecurityPolicy::default(),
             &deployment,
         )
@@ -1651,7 +1674,7 @@ mod tests {
                 &secrets,
                 &OAuthClient::new(),
                 server,
-                Id::new(),
+                acting(),
                 SecurityPolicy::default(),
                 &[],
                 &rejected,
@@ -1662,7 +1685,7 @@ mod tests {
 
         // A pasted token is a different credential kind too.
         secrets
-            .store_mcp_credential(server, None, "pasted")
+            .store_mcp_credential(server, Some(acting()), "pasted")
             .await
             .unwrap();
         assert_eq!(
@@ -1670,7 +1693,7 @@ mod tests {
                 &secrets,
                 &OAuthClient::new(),
                 server,
-                Id::new(),
+                acting(),
                 SecurityPolicy::default(),
                 &[],
                 &rejected,
@@ -1693,7 +1716,7 @@ mod tests {
             &secrets,
             &OAuthClient::new(),
             server,
-            Id::new(),
+            acting(),
             SecurityPolicy::default(),
             &[],
         )
@@ -1737,7 +1760,7 @@ mod tests {
             &secrets,
             &OAuthClient::new(),
             server,
-            Id::new(),
+            acting(),
             SecurityPolicy::default(),
             &[],
             &stale,
@@ -1795,7 +1818,7 @@ mod tests {
             &secrets,
             &OAuthClient::new(),
             server,
-            Id::new(),
+            acting(),
             SecurityPolicy::default(),
             &deployment,
         )
@@ -1806,7 +1829,7 @@ mod tests {
             &secrets,
             &OAuthClient::new(),
             server,
-            Id::new(),
+            acting(),
             SecurityPolicy::default(),
             &deployment,
             &stale,

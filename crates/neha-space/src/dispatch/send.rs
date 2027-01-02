@@ -1302,12 +1302,11 @@ async fn scrub_app_context(
             }
         }
 
-        let mut secret_names = Vec::with_capacity(mcp_servers.len() * 6 + state.providers.len());
+        let mut secret_names = Vec::with_capacity(mcp_servers.len() * 4 + state.providers.len());
         for server in &mcp_servers {
-            for slot in [Some(account), None] {
-                secret_names.push(crate::secrets::mcp_name(*server, slot));
-                secret_names.push(crate::secrets::mcp_oauth_token_name(*server, slot));
-            }
+            let slot = Some(account);
+            secret_names.push(crate::secrets::mcp_name(*server, slot));
+            secret_names.push(crate::secrets::mcp_oauth_token_name(*server, slot));
             for slot in [None, Some(account)] {
                 secret_names.push(crate::secrets::mcp_oauth_client_name(*server, slot));
             }
@@ -1360,35 +1359,34 @@ async fn scrub_app_context(
     let mut builder = crate::vault::SecretSet::builder();
     let mut unreadable_servers = HashSet::new();
     for server in &mcp_servers {
-        for slot in [Some(account), None] {
-            for (key, oauth_row) in [
-                (crate::secrets::mcp_name(*server, slot), false),
-                (crate::secrets::mcp_oauth_token_name(*server, slot), true),
-            ] {
-                match opened_secrets.get(&key) {
-                    // A slot holds one static token or one OAuth envelope. The
-                    // envelope's own JSON is not a secret the matcher can use:
-                    // add its access and refresh tokens separately, or drop
-                    // the entry when the envelope does not decode. The OAuth
-                    // row takes only an envelope; plaintext there is corrupt.
-                    Some(Ok(value)) => match crate::secrets::StoredMcpCredential::decode(value) {
-                        Ok(crate::secrets::StoredMcpCredential::OAuth(credential)) => {
-                            for secret in credential.secret_values() {
-                                builder.add_secret(&secret);
-                            }
+        let slot = Some(account);
+        for (key, oauth_row) in [
+            (crate::secrets::mcp_name(*server, slot), false),
+            (crate::secrets::mcp_oauth_token_name(*server, slot), true),
+        ] {
+            match opened_secrets.get(&key) {
+                // A slot holds one static token or one OAuth envelope. The
+                // envelope's own JSON is not a secret the matcher can use:
+                // add its access and refresh tokens separately, or drop
+                // the entry when the envelope does not decode. The OAuth
+                // row takes only an envelope; plaintext there is corrupt.
+                Some(Ok(value)) => match crate::secrets::StoredMcpCredential::decode(value) {
+                    Ok(crate::secrets::StoredMcpCredential::OAuth(credential)) => {
+                        for secret in credential.secret_values() {
+                            builder.add_secret(&secret);
                         }
-                        Ok(crate::secrets::StoredMcpCredential::Static(token)) if !oauth_row => {
-                            builder.add_secret(&token);
-                        }
-                        Ok(_) | Err(_) => {
-                            unreadable_servers.insert(*server);
-                        }
-                    },
-                    Some(Err(_)) => {
+                    }
+                    Ok(crate::secrets::StoredMcpCredential::Static(token)) if !oauth_row => {
+                        builder.add_secret(&token);
+                    }
+                    Ok(_) | Err(_) => {
                         unreadable_servers.insert(*server);
                     }
-                    None => {}
+                },
+                Some(Err(_)) => {
+                    unreadable_servers.insert(*server);
                 }
+                None => {}
             }
         }
         // A preconfigured client secret, Space-wide or the acting member's

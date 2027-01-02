@@ -831,6 +831,10 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("mcp_connect").expect("the map answers mcp_connect");
                 "mcp_connect"
             }
+            CommandCall::McpDisconnect(..) => {
+                result_type("mcp_disconnect").expect("the map answers mcp_disconnect");
+                "mcp_disconnect"
+            }
             CommandCall::McpSignInStart(..) => {
                 result_type("mcp_sign_in_start").expect("the map answers mcp_sign_in_start");
                 "mcp_sign_in_start"
@@ -1478,7 +1482,7 @@ fn a_vault_submit_answer_keeps_the_recorded_persistence() {
 fn result_map_pins_the_command_variant_count() {
     assert_eq!(
         commands().len(),
-        241,
+        242,
         "the result map and the CommandCall variants disagree; update this pin with the next variant"
     );
 }

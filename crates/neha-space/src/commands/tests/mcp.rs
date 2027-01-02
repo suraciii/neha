@@ -219,13 +219,7 @@ async fn a_credential_that_cannot_be_read_is_not_an_absent_one() {
     assert_eq!(absent.token(), None);
 
     // A personal credential the Vault cannot open is a failure, never a
-    // fallback to the Space's.
-    space
-        .plane
-        .secrets
-        .store_mcp_credential(server, None, "space-token")
-        .await
-        .unwrap();
+    // fallback to the retired Space slot.
     space
         .plane
         .secrets
@@ -238,28 +232,38 @@ async fn a_credential_that_cannot_be_read_is_not_an_absent_one() {
         Err(crate::mcp::McpCredentialError::Corrupt)
     );
 
-    // A Space credential the Vault cannot open is a failure too: only a
-    // successfully read `None` means no credential.
+    // The retired Space slot is never read: even a readable or corrupt legacy
+    // row leaves the call without a credential.
     space
         .plane
         .secrets
         .discard_mcp_credential(server, Some(user))
         .await;
-    space.corrupt_secret(&format!("mcp:{server}:space")).await;
-    assert_eq!(
-        selected_credential(&space, server, user).await,
-        Err(crate::mcp::McpCredentialError::Corrupt)
-    );
-
-    // A readable credential is the one a call takes.
     space
         .plane
         .secrets
         .store_mcp_credential(server, None, "space-token")
         .await
         .unwrap();
+    let legacy = selected_credential(&space, server, user).await.unwrap();
+    assert_eq!(
+        legacy.token(),
+        None,
+        "a retired Space credential never answers a personal call"
+    );
+    space.corrupt_secret(&format!("mcp:{server}:space")).await;
+    let ignored = selected_credential(&space, server, user).await.unwrap();
+    assert_eq!(ignored.token(), None);
+
+    // A readable credential is the one a call takes.
+    space
+        .plane
+        .secrets
+        .store_mcp_credential(server, Some(user), "personal-token")
+        .await
+        .unwrap();
     let resolved = selected_credential(&space, server, user).await.unwrap();
-    assert_eq!(resolved.token(), Some("space-token"));
+    assert_eq!(resolved.token(), Some("personal-token"));
 }
 
 /// Runs a local MCP endpoint that answers every request with one status.
@@ -270,6 +274,62 @@ async fn mcp_status_server(
     use axum::routing::post;
 
     let app = Router::new().route("/", post(move || async move { status }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    (format!("http://{address}"), task)
+}
+
+/// A local MCP server that answers only requests carrying the bearer
+/// `admin-token`, so another account without a credential sees `auth_required`.
+pub(super) async fn bearer_required_mcp_server() -> (String, tokio::task::JoinHandle<()>) {
+    use axum::Router;
+    use axum::body::{Body, Bytes};
+    use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
+    use axum::response::Response;
+    use axum::routing::post;
+
+    let app = Router::new().route(
+        "/",
+        post(|headers: HeaderMap, body: Bytes| async move {
+            let authorization = headers
+                .get(AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default();
+            if authorization != "Bearer admin-token" {
+                return Response::builder()
+                    .status(StatusCode::UNAUTHORIZED)
+                    .body(Body::empty())
+                    .unwrap();
+            }
+            let message: serde_json::Value =
+                serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+            let result = if message["method"] == "tools/list" {
+                json!({
+                    "tools": [{
+                        "name": "lookup",
+                        "description": "Look up.",
+                        "inputSchema": {"type": "object"},
+                    }],
+                })
+            } else {
+                json!({
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "docs", "version": "1"},
+                })
+            };
+            Response::builder()
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"jsonrpc": "2.0", "id": message["id"], "result": result}).to_string(),
+                ))
+                .unwrap()
+        }),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let task = tokio::spawn(async move {
@@ -845,7 +905,7 @@ async fn a_stale_bearer_is_rejected_by_the_tool_list_on_the_listing() {
     space
         .plane
         .secrets
-        .store_mcp_credential(server, None, "stale-token")
+        .store_mcp_credential(server, Some(admin.id), "stale-token")
         .await
         .unwrap();
 
@@ -906,7 +966,7 @@ async fn an_http_row_reports_auth_required_for_401_and_403() {
         space
             .plane
             .secrets
-            .store_mcp_credential(server, None, "secret-token")
+            .store_mcp_credential(server, Some(admin.id), "secret-token")
             .await
             .unwrap();
         let row = super::super::mcp_view(&context, view, admin.id)
@@ -1019,7 +1079,7 @@ async fn a_listing_refreshes_a_revoked_bearer_through_the_tool_list() {
         .secrets
         .store_stored_mcp_credential(
             server,
-            None,
+            Some(admin.id),
             &crate::secrets::StoredMcpCredential::OAuth(crate::secrets::OAuthCredential {
                 v: 1,
                 authorization: Id::new(),
@@ -1114,7 +1174,7 @@ async fn a_credentialed_resources_only_server_stays_connected() {
     space
         .plane
         .secrets
-        .store_mcp_credential(server, None, "token")
+        .store_mcp_credential(server, Some(admin.id), "token")
         .await
         .unwrap();
 
@@ -1173,7 +1233,7 @@ async fn an_http_row_reduces_network_and_protocol_failures_to_fixed_reasons() {
 }
 
 #[tokio::test]
-async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
+async fn the_admin_attaches_a_personal_credential_to_an_existing_space_server() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let user = account(false);
@@ -1251,7 +1311,8 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
     );
     assert_eq!(refused_attach.code(), ErrorCode::Forbidden);
 
-    // The Admin attaches the Space's credential to the same server.
+    // The Admin attaches a credential to the same server; it lands in the
+    // Admin's personal slot, never the retired Space slot.
     let command = Id::new();
     let attach = || neha::surface::McpAdd {
         name: "docs".to_owned(),
@@ -1277,19 +1338,29 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
     );
     assert_eq!(
         attached.result["user"],
-        Value::Null,
-        "a Space credential belongs to no User; the receipt names the actor"
+        json!(admin.id),
+        "the answer names the User whose personal credential it holds"
     );
     assert_eq!(attached.result["scope"], json!("space"));
     assert_eq!(
         space
             .plane
             .secrets
-            .mcp_credential(server, None)
+            .mcp_credential(server, Some(admin.id))
             .await
             .unwrap()
             .as_deref(),
         Some("space-token")
+    );
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, None)
+            .await
+            .unwrap(),
+        None,
+        "the retired Space credential slot stays empty"
     );
 
     // One server stays, and each attach is one update event on it.
@@ -1343,8 +1414,8 @@ async fn the_admin_attaches_a_space_credential_to_an_existing_server() {
     assert_eq!(updates[1]["credential"], json!(true));
     assert_eq!(
         updates[1]["scope"],
-        json!("space"),
-        "a Space credential's change is the Space's"
+        json!("user"),
+        "every attached credential's change is personal"
     );
     assert_eq!(
         updates[1]["url"],
@@ -1397,7 +1468,7 @@ async fn a_failed_credential_rotation_keeps_the_working_token() {
     space
         .plane
         .secrets
-        .store_mcp_credential(server, None, "old-token")
+        .store_mcp_credential(server, Some(admin.id), "old-token")
         .await
         .unwrap();
     let context = space.context();
@@ -1414,7 +1485,7 @@ async fn a_failed_credential_rotation_keeps_the_working_token() {
             space
                 .plane
                 .secrets
-                .mcp_credential(server, None)
+                .mcp_credential(server, Some(admin.id))
                 .await
                 .unwrap()
                 .as_deref(),
@@ -1465,7 +1536,7 @@ async fn a_failed_credential_rotation_keeps_the_working_token() {
         space
             .plane
             .secrets
-            .mcp_credential(server, None)
+            .mcp_credential(server, Some(admin.id))
             .await
             .unwrap()
             .as_deref(),
@@ -1669,6 +1740,487 @@ async fn mcp_remove_commits_and_rolls_back_event_and_credentials_atomically() {
 }
 
 #[tokio::test]
+async fn an_admins_space_server_credential_stays_personal_and_other_members_cannot_borrow_it() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let member = account(false);
+    let (url, server_task) = bearer_required_mcp_server().await;
+    let context = space.context();
+    let context = context.mcp_env();
+
+    let added = super::super::mcp_add(
+        &context,
+        &admin,
+        Id::new(),
+        "space-add".to_owned(),
+        neha::surface::McpAdd {
+            name: "docs".to_owned(),
+            url,
+            scope: neha::record::McpScope::Space,
+            credential: Some("admin-token".to_owned()),
+            probe_only: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(added.result["connected"], json!(true), "{}", added.result);
+    let server: Id = serde_json::from_value(added.result["server"].clone()).unwrap();
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, Some(admin.id))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("admin-token")
+    );
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, None)
+            .await
+            .unwrap(),
+        None,
+        "an Admin's Space server credential never enters the retired Space slot"
+    );
+
+    let listed = super::super::mcp_list(&context, &admin).await.unwrap();
+    let row = listed
+        .result
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["server"] == json!(server))
+        .expect("the Admin sees the server");
+    assert_eq!(row["connected"], json!(true), "{row}");
+    assert_eq!(row["credential"], json!("user"), "{row}");
+    assert!(row.get("legacy_space_credential").is_none(), "{row}");
+
+    let member_list = super::super::mcp_list(&context, &member).await.unwrap();
+    let member_row = member_list
+        .result
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["server"] == json!(server))
+        .expect("the Member sees the Space server");
+    assert_eq!(member_row["connected"], json!(false), "{member_row}");
+    assert_eq!(member_row["credential"], json!("none"), "{member_row}");
+    assert_eq!(member_row["reason"], json!("auth_required"), "{member_row}");
+    assert!(member_row.get("legacy_space_credential").is_none());
+    assert_eq!(
+        selected_credential(&space, server, member.id)
+            .await
+            .unwrap()
+            .token(),
+        None,
+        "a Run by another member cannot borrow the Admin's credential"
+    );
+    assert_eq!(
+        selected_credential(&space, server, admin.id)
+            .await
+            .unwrap()
+            .token(),
+        Some("admin-token")
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_legacy_space_credential_is_reported_only_to_an_admin_and_cleared_atomically() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let member = account(false);
+    let (url, server_task) = bearer_required_mcp_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    let static_name = crate::secrets::mcp_name(server, None);
+    let oauth_name = crate::secrets::mcp_oauth_token_name(server, None);
+    space
+        .plane
+        .secrets
+        .put_named_secret(&static_name, b"legacy-static")
+        .await
+        .unwrap();
+    let legacy_oauth =
+        crate::secrets::StoredMcpCredential::OAuth(crate::secrets::OAuthCredential {
+            v: 1,
+            authorization: Id::new(),
+            client_source: crate::secrets::OAuthClientSource::Dynamic,
+            access_token: "legacy-oauth".to_owned(),
+            refresh_token: Some("legacy-refresh".to_owned()),
+            expires_at: None,
+            token_endpoint: "https://auth.example/token".to_owned(),
+            client_id: "client".to_owned(),
+            resource: url.clone(),
+            send_resource: true,
+            scope: None,
+            auth_method: neha::record::OAuthTokenAuthMethod::None,
+            refresh_failed: false,
+        });
+    space
+        .plane
+        .secrets
+        .put_named_secret(&oauth_name, legacy_oauth.encode().as_bytes())
+        .await
+        .unwrap();
+    assert!(
+        space
+            .plane
+            .secrets
+            .has_mcp_credential(server, None)
+            .await
+            .unwrap()
+    );
+    let context = space.context();
+    let context = context.mcp_env();
+
+    let admin_list = super::super::mcp_list(&context, &admin).await.unwrap();
+    let admin_row = admin_list
+        .result
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["server"] == json!(server))
+        .unwrap();
+    assert_eq!(admin_row["connected"], json!(false), "{admin_row}");
+    assert_eq!(admin_row["credential"], json!("none"), "{admin_row}");
+    assert_eq!(admin_row["legacy_space_credential"], json!(true));
+
+    let member_list = super::super::mcp_list(&context, &member).await.unwrap();
+    let member_row = member_list
+        .result
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["server"] == json!(server))
+        .unwrap();
+    assert!(
+        member_row.get("legacy_space_credential").is_none(),
+        "a Member never sees the retired Space credential flag"
+    );
+
+    let refused_member = refused(
+        super::super::mcp_disconnect(
+            &context,
+            &member,
+            Id::new(),
+            "legacy-member".to_owned(),
+            server,
+            true,
+        )
+        .await,
+    );
+    assert_eq!(refused_member.code(), ErrorCode::Forbidden);
+    assert!(
+        space
+            .plane
+            .secrets
+            .has_mcp_credential(server, None)
+            .await
+            .unwrap(),
+        "a refused clear keeps both legacy rows"
+    );
+
+    let cleared = super::super::mcp_disconnect(
+        &context,
+        &admin,
+        Id::new(),
+        "legacy-admin".to_owned(),
+        server,
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cleared.result, json!({"server": server, "user": admin.id}));
+    assert!(
+        !space
+            .plane
+            .secrets
+            .has_mcp_credential(server, None)
+            .await
+            .unwrap()
+    );
+    assert!(
+        space
+            .plane
+            .secrets
+            .get_named_secret(&static_name)
+            .await
+            .unwrap()
+            .is_none(),
+        "the legacy static key is deleted"
+    );
+    assert!(
+        space
+            .plane
+            .secrets
+            .get_named_secret(&oauth_name)
+            .await
+            .unwrap()
+            .is_none(),
+        "the legacy OAuth key is deleted"
+    );
+    let admin_list = super::super::mcp_list(&context, &admin).await.unwrap();
+    let admin_row = admin_list
+        .result
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["server"] == json!(server))
+        .unwrap();
+    assert!(admin_row.get("legacy_space_credential").is_none());
+    let events = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events;
+    let updated = events
+        .iter()
+        .rev()
+        .find(|event| event.kind == EventKind::McpServerUpdated)
+        .expect("clearing the legacy slot records one update");
+    assert_eq!(updated.data["server"], json!(server));
+    assert_eq!(updated.data["url"], json!(null));
+    assert_eq!(updated.data["credential"], json!(false));
+    assert_eq!(updated.data["scope"], json!("space"));
+
+    // Clearing again is idempotent.
+    super::super::mcp_disconnect(
+        &context,
+        &admin,
+        Id::new(),
+        "legacy-admin-again".to_owned(),
+        server,
+        true,
+    )
+    .await
+    .unwrap();
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn mcp_disconnect_clears_personal_slots_and_keeps_other_state() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let member = account(false);
+    let server = space
+        .connect_server(admin.id, "docs", "https://docs.example/mcp")
+        .await;
+    let context = space.context();
+    let mcp = context.mcp_env();
+    super::super::oauth_client::mcp_oauth_client_set(
+        CommandEnvelope {
+            context: &mcp,
+            account: &admin,
+            command_id: Id::new(),
+            fingerprint: "space-client".to_owned(),
+        },
+        server,
+        Some(neha::record::McpScope::Space),
+        "space-client".to_owned(),
+        Some(neha::surface::VaultSecret::from("space-secret".to_owned())),
+        Some("read".to_owned()),
+        Some(neha::record::OAuthTokenAuthMethod::ClientSecretBasic),
+        None,
+    )
+    .await
+    .unwrap();
+    super::super::oauth_client::mcp_oauth_client_set(
+        CommandEnvelope {
+            context: &mcp,
+            account: &member,
+            command_id: Id::new(),
+            fingerprint: "member-client".to_owned(),
+        },
+        server,
+        Some(neha::record::McpScope::User),
+        "member-client".to_owned(),
+        Some(neha::surface::VaultSecret::from("member-secret".to_owned())),
+        Some("read".to_owned()),
+        Some(neha::record::OAuthTokenAuthMethod::ClientSecretBasic),
+        None,
+    )
+    .await
+    .unwrap();
+
+    space
+        .plane
+        .secrets
+        .store_mcp_credential(server, Some(admin.id), "admin-static")
+        .await
+        .unwrap();
+    space
+        .plane
+        .secrets
+        .store_mcp_credential(server, Some(member.id), "member-static")
+        .await
+        .unwrap();
+    let generation = context.mcp_tools().generation();
+    let cleared = super::super::mcp_disconnect(
+        &mcp,
+        &admin,
+        Id::new(),
+        "disconnect-static".to_owned(),
+        server,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cleared.result, json!({"server": server, "user": admin.id}));
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, Some(admin.id))
+            .await
+            .unwrap(),
+        None,
+        "the caller's personal static token is deleted"
+    );
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, Some(member.id))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("member-static"),
+        "another member's personal slot is untouched"
+    );
+    assert!(
+        context.mcp_tools().generation() > generation,
+        "the tool cache is invalidated"
+    );
+    let events = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events;
+    let updated = events
+        .iter()
+        .rev()
+        .find(|event| event.kind == EventKind::McpServerUpdated)
+        .expect("disconnect records one update");
+    assert_eq!(updated.data["url"], json!(null));
+    assert_eq!(updated.data["credential"], json!(false));
+    assert_eq!(updated.data["by"], json!(admin.id));
+    assert_eq!(updated.data["scope"], json!("user"));
+
+    let oauth = crate::secrets::StoredMcpCredential::OAuth(crate::secrets::OAuthCredential {
+        v: 1,
+        authorization: Id::new(),
+        client_source: crate::secrets::OAuthClientSource::User,
+        access_token: "admin-oauth".to_owned(),
+        refresh_token: Some("admin-refresh".to_owned()),
+        expires_at: None,
+        token_endpoint: "https://auth.example/token".to_owned(),
+        client_id: "admin-client".to_owned(),
+        resource: "https://docs.example/mcp".to_owned(),
+        send_resource: true,
+        scope: None,
+        auth_method: neha::record::OAuthTokenAuthMethod::None,
+        refresh_failed: false,
+    });
+    space
+        .plane
+        .secrets
+        .store_stored_mcp_credential(server, Some(admin.id), &oauth)
+        .await
+        .unwrap();
+    let generation = context.mcp_tools().generation();
+    super::super::mcp_disconnect(
+        &mcp,
+        &admin,
+        Id::new(),
+        "disconnect-oauth".to_owned(),
+        server,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(
+        space
+            .plane
+            .secrets
+            .stored_mcp_credential(server, Some(admin.id))
+            .await
+            .unwrap()
+            .is_none(),
+        "the caller's personal OAuth token is deleted"
+    );
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, Some(member.id))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("member-static")
+    );
+    assert!(context.mcp_tools().generation() > generation);
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_oauth_client_secret(server, None)
+            .await
+            .unwrap()
+            .map(|client| client.secret),
+        Some("space-secret".to_owned()),
+        "the Space OAuth client config is untouched"
+    );
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_oauth_client_secret(server, Some(member.id))
+            .await
+            .unwrap()
+            .map(|client| client.secret),
+        Some("member-secret".to_owned()),
+        "the member's personal OAuth client config is untouched"
+    );
+    {
+        let state = space.plane.state.read().unwrap();
+        let view = state.mcp(server).unwrap();
+        assert_eq!(
+            view.oauth_client
+                .as_ref()
+                .map(|client| client.client_id.as_str()),
+            Some("space-client")
+        );
+        assert_eq!(
+            view.user_oauth_clients
+                .get(&member.id)
+                .map(|client| client.client_id.as_str()),
+            Some("member-client")
+        );
+    }
+
+    // Disconnecting an already-empty slot is idempotent.
+    super::super::mcp_disconnect(
+        &mcp,
+        &admin,
+        Id::new(),
+        "disconnect-again".to_owned(),
+        server,
+        false,
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn mcp_add_existing_replay_during_probe_preserves_stored_credential() {
     let space = TestSpace::open().await;
     let admin = account(true);
@@ -1678,7 +2230,7 @@ async fn mcp_add_existing_replay_during_probe_preserves_stored_credential() {
     space
         .plane
         .secrets
-        .store_mcp_credential(server, None, "recorded-token")
+        .store_mcp_credential(server, Some(admin.id), "recorded-token")
         .await
         .unwrap();
     let context = space.context();
@@ -1739,7 +2291,7 @@ async fn mcp_add_existing_replay_during_probe_preserves_stored_credential() {
         space
             .plane
             .secrets
-            .mcp_credential(server, None)
+            .mcp_credential(server, Some(admin.id))
             .await
             .unwrap()
             .as_deref(),
@@ -2314,8 +2866,8 @@ async fn a_replayed_space_registration_answers_and_appends_nothing() {
         .unwrap();
     assert_eq!(
         added.result["user"],
-        Value::Null,
-        "a Space server holds no User's credential"
+        json!(admin.id),
+        "a Space server holds the Admin's personal credential"
     );
     assert_eq!(added.result["scope"], json!("space"));
     assert_eq!(
@@ -4580,8 +5132,8 @@ async fn an_app_call_uses_the_callers_credential_never_the_senders() {
         "the caller's own credential answers the call"
     );
 
-    // Without a personal credential the call takes the Space's, never the
-    // sender's personal one.
+    // Without a personal credential the call sends none: neither the sender's
+    // personal one nor a retired Space-shared credential is borrowed.
     space
         .plane
         .secrets
@@ -4605,8 +5157,8 @@ async fn an_app_call_uses_the_callers_credential_never_the_senders() {
     assert_eq!(calls.len(), 2);
     assert_eq!(
         header(&calls[1].headers, "authorization"),
-        Some("Bearer space-token"),
-        "a caller with no personal credential takes the Space's"
+        None,
+        "a caller with no personal credential borrows no retired Space credential"
     );
     let sent = log.lock().unwrap();
     assert!(
@@ -5616,7 +6168,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     space
         .plane
         .secrets
-        .store_mcp_credential(server_corrupt, None, "valid-before-tamper")
+        .store_mcp_credential(server_corrupt, Some(owner.id), "valid-before-tamper")
         .await
         .unwrap();
     // A dedicated OAuth row that holds plaintext is corrupt, even though the
@@ -5624,7 +6176,11 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     space
         .plane
         .secrets
-        .store_raw_mcp_oauth_credential(server_oauth_corrupt, None, "plain-token-not-an-envelope")
+        .store_raw_mcp_oauth_credential(
+            server_oauth_corrupt,
+            Some(owner.id),
+            "plain-token-not-an-envelope",
+        )
         .await
         .unwrap();
     space
@@ -5632,7 +6188,7 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
         .store
         .record()
         .put_secret(
-            crate::secrets::mcp_name(server_corrupt, None),
+            crate::secrets::mcp_name(server_corrupt, Some(owner.id)),
             vec![0_u8; 40],
         )
         .await
@@ -6318,7 +6874,7 @@ async fn an_app_retry_scrubs_the_refreshed_access_token() {
         .secrets
         .store_stored_mcp_credential(
             server,
-            None,
+            Some(admin.id),
             &crate::secrets::StoredMcpCredential::OAuth(crate::secrets::OAuthCredential {
                 v: 1,
                 authorization: Id::new(),
@@ -6362,7 +6918,7 @@ async fn an_app_retry_scrubs_the_refreshed_access_token() {
     let mut stale = space
         .plane
         .secrets
-        .stored_mcp_credential(server, None)
+        .stored_mcp_credential(server, Some(admin.id))
         .await
         .unwrap()
         .unwrap()
@@ -6376,7 +6932,7 @@ async fn an_app_retry_scrubs_the_refreshed_access_token() {
         .secrets
         .store_stored_mcp_credential(
             server,
-            None,
+            Some(admin.id),
             &crate::secrets::StoredMcpCredential::OAuth(stale),
         )
         .await
@@ -6756,11 +7312,21 @@ async fn a_deployment_that_forbids_custom_mcp_urls_still_attaches_existing_serve
         space
             .plane
             .secrets
-            .mcp_credential(server, None)
+            .mcp_credential(server, Some(admin.id))
             .await
             .unwrap()
             .as_deref(),
         Some("space-token")
+    );
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, None)
+            .await
+            .unwrap(),
+        None,
+        "the retired Space credential slot stays empty"
     );
 
     // A Member attaches a personal credential to the same existing server.

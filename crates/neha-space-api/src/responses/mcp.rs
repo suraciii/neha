@@ -69,6 +69,10 @@ pub struct McpServer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub space_oauth_client: Option<McpOAuthClientView>,
+    /// Whether this server still holds a retired Space-shared credential in the
+    /// Vault. Only an Admin sees it, and only when the legacy slot is present.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_space_credential: bool,
 }
 
 /// What a call by one reader would find for an MCP credential.
@@ -374,6 +378,16 @@ pub struct McpRemoveResult {
     pub server: Id,
     /// Its name.
     pub name: String,
+    /// The User whose command it was.
+    pub user: Id,
+}
+
+/// The server an `mcp_disconnect` disconnected.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct McpDisconnectResult {
+    /// The server.
+    pub server: Id,
     /// The User whose command it was.
     pub user: Id,
 }

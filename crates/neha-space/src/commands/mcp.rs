@@ -14,7 +14,9 @@ use crate::mcp::{McpCredentialError, ResolvedMcpCredential, refresh_after_reject
 use crate::secrets::Secrets;
 use neha_record::state::{McpOAuthClientSource, McpOAuthClientView, McpServerView};
 
-use neha_space_api::responses::{BotMcpResult, McpAddResult, McpConnectResult, McpRemoveResult};
+use neha_space_api::responses::{
+    BotMcpResult, McpAddResult, McpConnectResult, McpDisconnectResult, McpRemoveResult,
+};
 
 use super::mcp_discovery::selected_mcp_credential;
 use super::remote_mcp_url::{
@@ -580,8 +582,9 @@ pub(super) async fn mcp_add(
         check_mcp_allowed_domain(&deployment.allowed_mcp_domains, &url)?;
     }
     // A User who adds an existing Space server with their own credential
-    // connects it for themselves; the Admin adding it for the Space attaches
-    // the Space's. It is one server, not a second one, either way.
+    // connects it for themselves; an Admin doing the same still attaches it to
+    // their own personal slot. The Space-shared credential slot is retired. It
+    // is one server, not a second one, either way.
     if let Some(existing) = existing {
         if existing.scope != neha::record::McpScope::Space {
             return Err(ApiError::invalid_argument(
@@ -598,22 +601,18 @@ pub(super) async fn mcp_add(
                 "connecting an existing server keeps the address the Space connected",
             ));
         }
-        // Where the credential touches the record: the Admin adds the Space's,
-        // every account adds its own.
-        let user = match arguments.scope {
-            neha::record::McpScope::User => Some(account.id),
-            neha::record::McpScope::Space if account.is_admin => None,
-            neha::record::McpScope::Space => {
-                return Err(ApiError::forbidden(
-                    "only the Admin connects an MCP server for the Space",
-                ));
-            }
-        };
+        // A Space-scoped attach remains an Admin-only request, but the
+        // credential itself is always the caller's personal one.
+        if arguments.scope == neha::record::McpScope::Space && !account.is_admin {
+            return Err(ApiError::forbidden(
+                "only the Admin connects an MCP server for the Space",
+            ));
+        }
+        let user = Some(account.id);
         let Some(credential) = arguments.credential else {
-            return Err(ApiError::invalid_argument(match user {
-                Some(_) => "connecting a server with your own credential needs one",
-                None => "connecting a server for the Space needs its credential",
-            }));
+            return Err(ApiError::invalid_argument(
+                "connecting a server with your own credential needs one",
+            ));
         };
         if !neha::record::McpServerAdded::valid_credential(&credential) {
             return Err(ApiError::invalid_argument(
@@ -635,14 +634,9 @@ pub(super) async fn mcp_add(
                 "credential": true,
                 "by": account.id,
                 // The event's scope describes the credential change, never the
-                // server: a User's own credential stays between the User and
-                // the Space, even on a Space server. A Space credential's
-                // change is the Space's and carries the server's scope.
-                "scope": if user.is_some() {
-                    neha::record::McpScope::User
-                } else {
-                    existing.scope
-                },
+                // server: a personal credential stays between the User and the
+                // Space, even on a Space server.
+                "scope": neha::record::McpScope::User,
             }),
         );
         let result = serde_json::to_value(McpAddResult::Server {
@@ -653,7 +647,7 @@ pub(super) async fn mcp_add(
             scope: neha::record::McpScope::Space,
             // The User whose credential it now holds; the receipt's actor, not
             // this field, decides whose command replays the answer.
-            user,
+            user: Some(account.id),
             by: existing.by,
             connected,
             reason: None,
@@ -701,15 +695,18 @@ pub(super) async fn mcp_add(
         }
     }
     let server = Id::new();
-    let user = match arguments.scope {
+    // The record's `user` owns a personal server; a Space server belongs to no
+    // User. The credential slot is always the caller's personal one.
+    let record_user = match arguments.scope {
         neha::record::McpScope::Space => None,
         neha::record::McpScope::User => Some(account.id),
     };
+    let credential_slot = Some(account.id);
     let secret_writes = match &arguments.credential {
         Some(credential) => context
             .secrets
             .provider_keys
-            .seal_static_mcp_credential_writes(server, user, credential)
+            .seal_static_mcp_credential_writes(server, credential_slot, credential)
             .map_err(|_| ApiError::internal("cannot store the MCP credential"))?,
         None => Vec::new(),
     };
@@ -731,20 +728,26 @@ pub(super) async fn mcp_add(
             "name": name,
             "url": url,
             "scope": arguments.scope,
-            "user": user,
+            "user": record_user,
             "by": account.id,
         }),
     );
+    let result_user =
+        if arguments.scope == neha::record::McpScope::User || arguments.credential.is_some() {
+            Some(account.id)
+        } else {
+            None
+        };
     let result = serde_json::to_value(McpAddResult::Server {
         server,
         name,
         url: Some(url),
         // Whose server it is, by scope: a Space server belongs to no User.
         scope: arguments.scope,
-        // The User whose credential it holds: the account for a personal
-        // server, nobody for a Space server. The receipt's actor, not this
-        // field, decides whose command replays the answer.
-        user,
+        // The User whose credential it holds: the account whenever a credential
+        // was attached, and always for a personal server. The receipt's actor,
+        // not this field, decides whose command replays the answer.
+        user: result_user,
         by: account.id,
         connected,
         reason,
@@ -774,11 +777,11 @@ pub(super) async fn mcp_add(
     })
 }
 
-/// Which credential slots a call by `reader` would find for one server.
+/// Which credential slot a call by `reader` would find for one server.
 ///
-/// The personal slot wins over the Space's, the order a call takes. The kind
-/// names both slots whatever the server's scope: a list row shows what the
-/// Vault holds, not what the scope promises.
+/// Only the reader's personal slot is read; the retired Space-shared slot is
+/// never reported. The kind names what the Vault holds, not what the scope
+/// promises.
 async fn mcp_reader_credential_kind(
     secrets: &Secrets,
     server: Id,
@@ -788,18 +791,7 @@ async fn mcp_reader_credential_kind(
         .has_mcp_credential(server, Some(reader))
         .await
         .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
-    let space = secrets
-        .has_mcp_credential(server, None)
-        .await
-        .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
-    let kind = match (personal, space) {
-        (true, true) => "space-and-user",
-        (true, false) => "user",
-        (false, true) => "space",
-        (false, false) => "none",
-    };
-
-    Ok(kind)
+    Ok(if personal { "user" } else { "none" })
 }
 
 /// The fixed reason one credential failure shows in a row.
@@ -966,7 +958,15 @@ pub(super) async fn mcp_view(
     reader: Id,
 ) -> Result<Value, ApiError> {
     let deployment = context.plugins.snapshot(context.core.config).await?;
-    mcp_view_with(context, server, reader, &deployment.oauth_clients).await
+    let is_admin = context
+        .core
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?
+        .users
+        .get(&reader)
+        .is_some_and(neha_record::state::UserView::is_admin);
+    mcp_view_with(context, server, reader, is_admin, &deployment.oauth_clients).await
 }
 
 /// [`mcp_view`] against one Deployment snapshot.
@@ -974,6 +974,7 @@ async fn mcp_view_with(
     context: &McpEnv<'_>,
     server: McpServerView,
     reader: Id,
+    is_admin: bool,
     deployment: &[crate::config::OAuthClientConfig],
 ) -> Result<Value, ApiError> {
     let (_found, kind, connected, reason) =
@@ -1020,6 +1021,17 @@ async fn mcp_view_with(
     // carries nothing new.
     if let Some(reason) = reason {
         row["reason"] = json!(reason);
+    }
+    if is_admin {
+        let legacy = context
+            .secrets
+            .provider_keys
+            .has_mcp_credential(server.server, None)
+            .await
+            .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
+        if legacy {
+            row["legacy_space_credential"] = json!(true);
+        }
     }
 
     Ok(row)
@@ -1195,6 +1207,105 @@ pub(super) async fn mcp_connect(
     })
 }
 
+/// Removes one MCP server credential slot: the caller's personal slot, or the
+/// retired Space-shared slot when an Admin clears it.
+///
+/// The server and its Bot enablement stay. The credential removal and the
+/// update event commit atomically, and a call with no stored credential still
+/// succeeds so disconnecting is idempotent.
+pub(super) async fn mcp_disconnect(
+    context: &McpEnv<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    server: Id,
+    clear_legacy_space: bool,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let existing = {
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state.mcp(server).cloned()
+    };
+    let Some(existing) = existing else {
+        return Err(ApiError::not_found("no such MCP server"));
+    };
+    let visible = match existing.scope {
+        neha::record::McpScope::Space => true,
+        neha::record::McpScope::User => existing.user == Some(account.id),
+    };
+    if !clear_legacy_space && !visible {
+        return Err(ApiError::forbidden(
+            "only the User who connected an MCP server disconnects it",
+        ));
+    }
+    if clear_legacy_space && (!account.is_admin || existing.scope != neha::record::McpScope::Space)
+    {
+        return Err(ApiError::forbidden(
+            "only the Admin clears a Space server's legacy shared credential",
+        ));
+    }
+    let (slot, event_scope) = if clear_legacy_space {
+        (None, neha::record::McpScope::Space)
+    } else {
+        (Some(account.id), neha::record::McpScope::User)
+    };
+    let secret_writes = context
+        .secrets
+        .provider_keys
+        .delete_mcp_credential_writes(server, slot)
+        .map_err(|_| ApiError::internal("cannot remove the MCP credential"))?;
+    let draft = EventDraft::new(
+        EventKind::McpServerUpdated,
+        Author::User(account.id),
+        json!({
+            "server": server,
+            "url": null,
+            "credential": false,
+            "by": account.id,
+            "scope": event_scope,
+        }),
+    );
+    let result = serde_json::to_value(McpDisconnectResult {
+        server,
+        user: account.id,
+    })
+    .map_err(json_error)?;
+    let appended = append_with_secrets(
+        context.core.store,
+        account.id,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        secret_writes,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.core.store, command_id).await;
+    }
+    context.plugins.mcp_tools.invalidate();
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
 /// Lists the MCP servers one account can see, with the reachability a call
 /// would find.
 pub(super) async fn mcp_list(context: &McpEnv<'_>, account: &Account) -> Result<Outcome, ApiError> {
@@ -1215,11 +1326,15 @@ pub(super) async fn mcp_list(context: &McpEnv<'_>, account: &Account) -> Result<
             .collect()
     };
     let deployment = context.plugins.snapshot(context.core.config).await?;
-    let views = futures_util::future::join_all(
-        servers
-            .into_iter()
-            .map(|server| mcp_view_with(context, server, account.id, &deployment.oauth_clients)),
-    )
+    let views = futures_util::future::join_all(servers.into_iter().map(|server| {
+        mcp_view_with(
+            context,
+            server,
+            account.id,
+            account.is_admin,
+            &deployment.oauth_clients,
+        )
+    }))
     .await;
     let servers = views.into_iter().collect::<Result<Vec<_>, ApiError>>()?;
     Ok(Outcome {

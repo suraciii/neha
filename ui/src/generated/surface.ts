@@ -2133,7 +2133,7 @@ server: string,
 /**
  * The credential to attach for the caller.
  */
-credential: string | null, } } | { "name": "mcp_sign_in_start", "args": McpSignInStart } | { "name": "mcp_sign_in_status", "args": {
+credential: string | null, } } | { "name": "mcp_disconnect", "args": McpDisconnect } | { "name": "mcp_sign_in_start", "args": McpSignInStart } | { "name": "mcp_sign_in_status", "args": {
 /**
  * The sign-in the start answered with.
  */
@@ -3118,6 +3118,21 @@ message: string,
  * The `ui://` resource the app reads.
  */
 uri: string, };
+
+/**
+ * The parameters of `mcp_disconnect`.
+ */
+export type McpDisconnect = {
+/**
+ * The server to disconnect.
+ */
+server: string,
+/**
+ * Clear the retired Space-shared credential slot instead of the caller's
+ * personal credential. Only an Admin may clear a Space server's legacy
+ * shared credential.
+ */
+clear_legacy_space?: boolean, };
 
 /**
  * Where one MCP server's OAuth client configuration came from.
