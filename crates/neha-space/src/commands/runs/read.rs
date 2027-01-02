@@ -2093,6 +2093,8 @@ fn trace_action(
         truncated: action.truncated,
         omitted_bytes: action.omitted_bytes,
         image: action.image.clone(),
+        refused_reason: action.refused_reason,
+        refused_computer: action.refused_computer,
     }
 }
 
@@ -2436,6 +2438,8 @@ mod tests {
             error: None,
             image: None,
             computer: None,
+            refused_reason: None,
+            refused_computer: None,
         }
     }
 

@@ -154,6 +154,8 @@ async fn a_recovered_write_is_checked_from_its_effect() {
         error: None,
         image: None,
         computer: None,
+        refused_reason: None,
+        refused_computer: None,
     };
     assert!(
         verify_recovered_action(&runtime, &action).await.is_ok(),

@@ -411,6 +411,8 @@ mod approval {
                 omitted_bytes: 0,
                 error: None,
                 image: None,
+                refused_reason: None,
+                refused_computer: None,
             });
     }
 
@@ -1548,6 +1550,8 @@ mod approval {
                 omitted_bytes: 0,
                 error: None,
                 image: None,
+                refused_reason: None,
+                refused_computer: None,
             });
             state.runs.insert(parent_id, parent);
             let child = state.runs.get_mut(&panel.run.id).unwrap();
@@ -3595,6 +3599,8 @@ mod approval {
                     omitted_bytes: 0,
                     error: None,
                     image: None,
+                    refused_reason: None,
+                    refused_computer: None,
                 });
         }
         let write = || {
@@ -5243,6 +5249,7 @@ mod approval {
                 kind: "accessibility".to_owned(),
                 state: "granted".to_owned(),
             }],
+            None,
         );
         approval
     }
@@ -5640,6 +5647,7 @@ mod approval {
                 kind: "accessibility".to_owned(),
                 state: "granted".to_owned(),
             }],
+            None,
         );
         match recorder
             .authorized_action(action, &call)
@@ -5682,6 +5690,8 @@ mod approval {
                 omitted_bytes: 0,
                 error: None,
                 image: None,
+                refused_reason: None,
+                refused_computer: None,
             });
     }
 
@@ -9115,5 +9125,174 @@ mod queue_metrics {
             None,
             "a waiting run is not finished"
         );
+    }
+}
+
+#[cfg(test)]
+mod desktop_refusal_tests {
+    //! A Windows desktop-locked refusal records the structured fact the Chat's
+    //! unlock hint reads, and run_show carries it to the client.
+
+    use neha::computer::{ActionStatus, ToolOutput};
+    use neha::id::Id;
+    use neha::record::{ActionRefusalReason, ComputerSharing};
+    use neha_computer::channel::{CHANNEL_VERSION, PlatformOs, PlatformPermission};
+    use neha_loop::{Dispatched, Recorder as _};
+    use neha_record::state::{LabsOverrideRecord, RunStatus, StateCollections as _};
+    use serde_json::json;
+
+    use crate::commands::fixtures::{TestSpace, account, bot_view, private_chat, run_view};
+    use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
+
+    #[tokio::test]
+    async fn a_windows_locked_refusal_records_the_structured_reason_and_computer() {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let mut bot = bot_view();
+        bot.owner = owner;
+        bot.computer = computer;
+        bot.chat = Id::new();
+        let mut run = run_view(None);
+        run.bot = bot.id;
+        run.chat = bot.chat;
+        run.acting = owner;
+        run.computer = Some(computer);
+        run.status = RunStatus::Running;
+        let view = neha_record::entities::recorded_computer(
+            computer,
+            owner,
+            "local".to_owned(),
+            "/home/ada".to_owned(),
+            "Build Box".to_owned(),
+            ComputerSharing::Shared,
+            false,
+            None,
+            None,
+            None,
+        )
+        .expect("a Local Computer view");
+        {
+            let mut state = space.plane.state.write().expect("the Space state");
+            state.computers.insert(computer, view);
+            state.computer_order.push(computer);
+            state.chats.insert(bot.chat, private_chat(&bot));
+            state.bots.insert(bot.id, bot.clone());
+            state.runs.insert(run.id, run.clone());
+            state.insert_attended_run(run.id);
+            state.insert_first_use_allowed((bot.id, owner, computer));
+            state.insert_labs_override(
+                (
+                    neha::flags::LabsScope::User,
+                    Some(owner),
+                    "local_app_control".to_owned(),
+                ),
+                LabsOverrideRecord {
+                    enabled: true,
+                    updated_seq: 1,
+                },
+            );
+        }
+        let (frames, _incoming) = tokio::sync::mpsc::channel(4);
+        let _link = space.plane.links.connect_with_version(
+            computer,
+            frames,
+            AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            ScreenDeclaration {
+                available: Some(true),
+                local_viewing: true,
+                local_control: true,
+                apps: true,
+                has_app_driver: true,
+                os: Some(PlatformOs::Windows),
+                permissions: vec![PlatformPermission {
+                    kind: "accessibility".to_owned(),
+                    state: "denied".to_owned(),
+                }],
+                ..Default::default()
+            },
+            CHANNEL_VERSION,
+            None,
+        );
+        let call = neha_loop::RecordedCall {
+            call: "c1".to_owned(),
+            tool: neha_loop::tools::APP_WINDOWS.to_owned(),
+            server: None,
+            tool_name: None,
+            arguments: json!({}),
+            refused: None,
+        };
+        let model = crate::commands::bot_ports::BareModelClient(
+            neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        );
+        let mut recorder = super::super::test_support::vault_recorder(
+            &space,
+            &model,
+            (owner, bot.id, bot.chat, run.id),
+            vec![call.clone()],
+        );
+        let action = Id::new();
+        let authorization = recorder
+            .approve(1, &call, action, &[], false)
+            .await
+            .expect("the plan resolves");
+        let refusal = neha::computer::windows_desktop_locked_refusal("Build Box");
+        match authorization {
+            neha_loop::Authorization::Refuse(reason) => assert_eq!(reason, refusal),
+            other => panic!("a locked Windows desktop must refuse, got {other:?}"),
+        }
+        recorder
+            .action_started(
+                1,
+                action,
+                call.tool.clone(),
+                json!({}),
+                &Dispatched::default(),
+                &[],
+            )
+            .await
+            .expect("the refused action starts");
+        recorder
+            .action_finished(
+                1,
+                action,
+                call.tool.clone(),
+                ActionStatus::Failed,
+                ToolOutput::full(refusal.clone()),
+                Some(refusal),
+                None,
+                &[],
+            )
+            .await
+            .expect("the refused action finishes");
+
+        {
+            let state = space.plane.state.read().expect("the Space state");
+            let recorded = state.runs[&run.id]
+                .actions
+                .iter()
+                .find(|entry| entry.id == action)
+                .expect("the action was recorded");
+            assert_eq!(
+                recorded.refused_reason,
+                Some(ActionRefusalReason::DesktopLocked)
+            );
+            assert_eq!(recorded.refused_computer, Some(computer));
+        }
+        let mut owner_account = account(true);
+        owner_account.id = owner;
+        let shown =
+            crate::commands::runs::run_show(&space.context().runs_env(), &owner_account, run.id)
+                .await
+                .expect("the Run shows");
+        let actions = shown.result["actions"].as_array().expect("actions");
+        let action_value = actions
+            .iter()
+            .find(|entry| entry["id"] == json!(action))
+            .expect("the refused action is in run_show");
+        assert_eq!(action_value["refused_reason"], json!("desktop_locked"));
+        assert_eq!(action_value["refused_computer"], json!(computer));
     }
 }

@@ -779,7 +779,14 @@ fn compact_action(action: &Value) -> Value {
     });
     // Keep the omitted-field rule: a null target, server, or optional display
     // field is absent, not an explicit null.
-    for key in ["computer", "server", "summary", "result_hint"] {
+    for key in [
+        "computer",
+        "server",
+        "summary",
+        "result_hint",
+        "refused_reason",
+        "refused_computer",
+    ] {
         if !action[key].is_null() {
             compact[key] = action[key].clone();
         }
@@ -1159,6 +1166,8 @@ mod tests {
             error: None,
             image: None,
             computer: None,
+            refused_reason: None,
+            refused_computer: None,
         });
         run.steps.push(StepView {
             index: 1,
@@ -1434,6 +1443,8 @@ mod tests {
             error: None,
             image: None,
             computer: None,
+            refused_reason: None,
+            refused_computer: None,
         });
         run.steps = (0..20_000)
             .map(|index| StepView {
@@ -1498,6 +1509,8 @@ mod tests {
             omitted_bytes: 0,
             error: None,
             image: None,
+            refused_reason: None,
+            refused_computer: None,
         });
         let charms = vec![summary::Charms {
             summary: Some("run check".to_owned()),

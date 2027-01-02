@@ -300,6 +300,8 @@ test("cold start keeps every paired Space online and switching stops none", asyn
   assert.equal(bySpace.get(ACME).options.env.NEHA_COMPUTER_HOME, path.join(main.home, "computer"));
   assert.equal(bySpace.get(ACME).options.env.NEHA_DESKTOP_MANAGED, "1");
   assert.equal(bySpace.get(ACME).options.env.NEHA_DESKTOP_AUTO_INSTALL, "0");
+  assert.equal(bySpace.get(ACME).options.env.NEHA_DESKTOP_KEEP_AWAKE, "0");
+  assert.equal(bySpace.get(ACME).options.env.NEHA_DESKTOP_PREVENT_AUTO_LOCK, "0");
   assert.equal(bySpace.get(ACME).options.env.NEHA_DESKTOP_SPACE_URL, ACME);
   assert.equal(bySpace.get(STUDIO).options.env.NEHA_DESKTOP_SPACE_URL, STUDIO);
   assert.equal(
@@ -2826,6 +2828,13 @@ test("a missing or throwing updater reports failed progress to an auto-install d
       .split("\n")
       .map((line) => JSON.parse(line)),
     [
+      // Connecting a paired Space turns the keep-awake tier active, so the
+      // shell tells the live daemon its current power facts first.
+      {
+        event: "desktop_power",
+        keep_awake: true,
+        prevent_auto_lock: false,
+      },
       {
         event: "desktop_update_progress",
         request_id: "u-missing",
@@ -2909,6 +2918,29 @@ test("a released daemon cancels pending update acknowledgements and rejects new 
   const secondStarted = Date.now();
   assert.equal(await hooks.waitForDesktopUpdateAck("after-close", 5000), false);
   assert.ok(Date.now() - secondStarted < 1000, "a replaced daemon short-circuits new waits");
+});
+
+test("managed daemons receive the active desktop power tiers in their launch environment", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = createControllerShell(t, { childProcess: { spawn: spawned.spawn } });
+  seedSpace(main, ACME);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  main.ctx.model = selection.setDesktopPower(
+    selection.withRemoteAccess(selection.emptyModel(), {
+      enabled: true,
+      port: 7443,
+      preventSleep: true,
+    }),
+    { preventAutoLock: true },
+  );
+  main.ctx.server = {};
+  main.ctx.updateDesktopPower();
+  run(main, ACME);
+  await waitSpawned(spawned, 1, "the daemon starts with both power tiers active");
+  const env = spawned.calls[0].options.env;
+  assert.equal(env.NEHA_DESKTOP_KEEP_AWAKE, "1");
+  assert.equal(env.NEHA_DESKTOP_PREVENT_AUTO_LOCK, "1");
 });
 
 test("managed daemons receive the automatic-update preference from the updater", async (t) => {

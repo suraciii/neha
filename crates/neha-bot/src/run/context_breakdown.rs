@@ -789,6 +789,8 @@ mod tests {
             omitted_bytes: 0,
             error: None,
             image: None,
+            refused_reason: None,
+            refused_computer: None,
         }
     }
 

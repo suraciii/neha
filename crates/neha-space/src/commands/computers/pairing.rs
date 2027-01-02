@@ -207,6 +207,7 @@ pub(crate) async fn computer_add(
         max_background_processes: None,
         max_background_processes_pinned: None,
         desktop_auto_install: None,
+        desktop_power: None,
     };
     let result = serde_json::to_value(viewed_computer(
         &added,

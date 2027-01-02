@@ -2250,6 +2250,7 @@ pub(crate) async fn update_permissions<S: ScreenHost + ?Sized>(
     server: &Arc<S>,
     link: &Arc<crate::computer_link::ComputerLink>,
     permissions: Vec<neha_computer::channel::PlatformPermission>,
+    desktop_power: Option<neha::computer::DesktopPowerState>,
 ) -> Result<(), StoreError> {
     let computer = link.computer;
     let _guard = server
@@ -2264,7 +2265,9 @@ pub(crate) async fn update_permissions<S: ScreenHost + ?Sized>(
     {
         return Ok(());
     }
-    server.links().update_permissions(link, permissions);
+    server
+        .links()
+        .update_permissions(link, permissions, desktop_power);
     if link.supports_local_control() {
         return Ok(());
     }

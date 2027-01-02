@@ -10,6 +10,7 @@ const helpers = require("./ipc/helpers");
 const { createIpcRuntime } = require("./ipc/runtime");
 const { registerSpacesIpc } = require("./ipc/spaces");
 const { registerRemoteAccessIpc } = require("./ipc/remote-access");
+const { registerDesktopPowerIpc } = require("./ipc/desktop-power");
 const { registerWorkspaceFilesIpc } = require("./ipc/workspace-files");
 const { registerComputerIpc } = require("./ipc/computer");
 const { registerCompanionUpdaterIpc } = require("./ipc/companion-updater");
@@ -23,6 +24,7 @@ function createIpc({ ctx, electron, lib }) {
   function registerIpc() {
     registerSpacesIpc(runtime);
     registerRemoteAccessIpc(runtime);
+    registerDesktopPowerIpc(runtime);
     registerWorkspaceFilesIpc(runtime);
     registerComputerIpc(runtime);
     registerCompanionUpdaterIpc(runtime);

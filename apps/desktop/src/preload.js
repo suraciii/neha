@@ -29,6 +29,9 @@ const CHANNELS = Object.freeze({
   remoteAccessTest: "desktop:remote-access-test",
   remoteAccessShowPairing: "desktop:remote-access-show-pairing",
   remoteAccessChanged: "desktop:remote-access-changed",
+  desktopPower: "desktop:desktop-power",
+  desktopPowerSet: "desktop:desktop-power-set",
+  desktopPowerChanged: "desktop:desktop-power-changed",
   spacesRoot: "desktop:spaces-root",
   spacesOpenRoot: "desktop:spaces-open-root",
   spacesList: "desktop:spaces-list",
@@ -104,6 +107,7 @@ const CHANNELS = Object.freeze({
  *   directCaSha256?: unknown,
  * }} RemoteAccessInput
  *
+ * @typedef {{ keepAwake?: unknown, preventAutoLock?: unknown }} DesktopPowerInput
  * @typedef {{ initial?: unknown }} LocaleOptions
  * @typedef {{ title?: unknown, body?: unknown, chat?: unknown, message?: unknown, thread?: unknown }} NotifyPayload
  * @typedef {{ hostRestore?: unknown, backupTimeIso?: unknown, backupFromVersion?: unknown }} LocalRecoveryConfirmationInput
@@ -124,6 +128,9 @@ const CHANNELS = Object.freeze({
  *   testRemoteAccess: (origin?: unknown) => Promise<unknown>,
  *   showPhonePairing: () => Promise<unknown>,
  *   onRemoteAccessChanged: (callback: (view: unknown) => void) => () => void,
+ *   desktopPower: () => Promise<unknown>,
+ *   setDesktopPower: (patch: DesktopPowerInput) => Promise<unknown>,
+ *   onDesktopPowerChanged: (callback: (view: unknown) => void) => () => void,
  *   getPreferences: () => Promise<unknown>,
  *   setLocale: (locale: unknown, options?: LocaleOptions) => Promise<unknown>,
  *   setTimeZone: (timeZone: unknown) => Promise<unknown>,
@@ -295,7 +302,6 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
         enabled: config?.enabled === true,
         externalOrigin: typeof config?.externalOrigin === "string" ? config.externalOrigin : "",
         port: config?.port,
-        preventSleep: config?.preventSleep !== false,
         // Undefined leaves the saved list in place; the main process falls
         // back to the previous value instead of forcing an empty list.
         trustedProxies:
@@ -307,6 +313,10 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
       // legacy proxy payload. A new invite token is write-only and only
       // crosses when the page passes a string; clearing the saved token is a
       // write-only boolean request that only crosses when explicitly true.
+      // Omitting preventSleep keeps the saved local keep-awake tier.
+      if (config?.preventSleep !== undefined) {
+        payload.preventSleep = config.preventSleep !== false;
+      }
       if (typeof config?.mode === "string") payload.mode = config.mode;
       if (typeof config?.relayUrl === "string") payload.relayUrl = config.relayUrl;
       if (typeof config?.relayToken === "string") payload.relayToken = config.relayToken;
@@ -339,6 +349,23 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
       const listener = channelListener(callback);
       ipcRenderer.on(CHANNELS.remoteAccessChanged, listener);
       return () => ipcRenderer.removeListener(CHANNELS.remoteAccessChanged, listener);
+    },
+    // Device-local power switches: only the trusted launcher reads or changes
+    // them, and the native tray/menu share the same saved choice.
+    desktopPower: () => ipcRenderer.invoke(CHANNELS.desktopPower),
+    setDesktopPower: (patch) => {
+      /** @type {Record<string, unknown>} */
+      const payload = {};
+      if (typeof patch?.keepAwake === "boolean") payload.keepAwake = patch.keepAwake;
+      if (typeof patch?.preventAutoLock === "boolean") {
+        payload.preventAutoLock = patch.preventAutoLock;
+      }
+      return ipcRenderer.invoke(CHANNELS.desktopPowerSet, payload);
+    },
+    onDesktopPowerChanged: (callback) => {
+      const listener = channelListener(callback);
+      ipcRenderer.on(CHANNELS.desktopPowerChanged, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.desktopPowerChanged, listener);
     },
     // The saved interface language and time zone. `null` means "follow this
     // computer", so it must reach the main process as null, not undefined.

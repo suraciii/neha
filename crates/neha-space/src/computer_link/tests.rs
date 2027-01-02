@@ -1757,6 +1757,7 @@ fn computer_view(id: Id, owner: Id, kind: &str) -> neha_record::state::ComputerV
         max_background_processes: None,
         max_background_processes_pinned: None,
         desktop_auto_install: None,
+        desktop_power: None,
     }
 }
 
@@ -2244,6 +2245,7 @@ fn metadata(
         max_background_processes: None,
         max_background_processes_pinned: None,
         desktop_auto_install: None,
+        desktop_power: None,
     }
 }
 
@@ -2323,6 +2325,57 @@ fn desktop_auto_install_follows_greetings_and_clears_with_the_computer() {
 
     links.clear_metadata(computer);
     assert_eq!(links.desktop_auto_install(computer), None);
+}
+
+#[test]
+fn desktop_power_follows_greetings_and_permission_updates_and_clears_with_the_computer() {
+    let links = ComputerLinks::new();
+    let computer = Id::new();
+    let mut greeting = metadata(None, None, Some(ComputerUpdateCapability::DesktopApp));
+    greeting.desktop_power = Some(neha::computer::DesktopPowerState {
+        keep_awake: true,
+        prevent_auto_lock: false,
+    });
+    let (link, _outgoing) = connect_full(&links, computer, CHANNEL_VERSION, greeting);
+    assert_eq!(
+        links.desktop_power(computer),
+        Some(neha::computer::DesktopPowerState {
+            keep_awake: true,
+            prevent_auto_lock: false,
+        })
+    );
+
+    // A later permission frame carries the refreshed live tiers.
+    links.update_permissions(
+        &link,
+        Vec::new(),
+        Some(neha::computer::DesktopPowerState {
+            keep_awake: true,
+            prevent_auto_lock: true,
+        }),
+    );
+    assert_eq!(
+        links.desktop_power(computer),
+        Some(neha::computer::DesktopPowerState {
+            keep_awake: true,
+            prevent_auto_lock: true,
+        })
+    );
+
+    // An older daemon that omits the field clears the stored observation.
+    links.update_permissions(&link, Vec::new(), None);
+    assert_eq!(links.desktop_power(computer), None);
+    links.disconnect(&link);
+
+    // A new greeting without the field also clears it.
+    let (_link, _outgoing) = connect_full(
+        &links,
+        computer,
+        CHANNEL_VERSION,
+        metadata(None, None, Some(ComputerUpdateCapability::DesktopApp)),
+    );
+    assert_eq!(links.desktop_power(computer), None);
+    links.clear_metadata(computer);
 }
 
 #[test]
@@ -2410,6 +2463,7 @@ fn a_current_link_is_up_to_date_and_a_different_app_version_is_available() {
             max_background_processes: None,
             max_background_processes_pinned: None,
             desktop_auto_install: None,
+            desktop_power: None,
         },
     );
     assert!(newer_link.has_capability(neha::computer::CODING_CONVERSATION_CAPABILITY));

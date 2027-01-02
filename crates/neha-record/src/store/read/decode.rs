@@ -554,6 +554,8 @@ impl ActionRow {
             omitted_bytes: bytes(self.omitted_bytes)?,
             error: self.error,
             image: self.image_sha256,
+            refused_reason: None,
+            refused_computer: None,
         })
     }
 }

@@ -85,6 +85,9 @@ export interface RecordHost {
   automation: Automation;
   activity: RunActivityRuntime;
   desktop: DesktopNotifications;
+  // Remembers that a Run was refused because its Computer's desktop was
+  // locked, so the Chat can offer one-click continue after it unlocks.
+  noteDesktopRefusal?(run: string, computer: string): void;
 
   forgetGroup(group: string): void;
   rememberAnswerable(kind: keyof AttentionIdentities, id: string, conversation: string): void;

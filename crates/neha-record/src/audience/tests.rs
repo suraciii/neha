@@ -1428,6 +1428,8 @@ fn live_group_review_approval_carries_mid_run_external_review_context() {
         omitted_bytes: 0,
         error: None,
         image: None,
+        refused_reason: None,
+        refused_computer: None,
     });
     let mut requested = event(
         EventKind::ApprovalRequested,

@@ -253,9 +253,9 @@ test("the shell exports createDesktopShell and starts cleanly through DI", async
   assert.deepEqual(calls.protocols, ["neha"], "the trusted ui:// scheme is installed");
   assert.equal(calls.windows.length, 1, "the shell created its main window");
   const declared = new Set(Object.values(CHANNELS));
-  // 57 channels are invoked by a page; the remaining channels are events the
+  // 59 channels are invoked by a page; the remaining channels are events the
   // main process sends, so they never reach ipcMain.handle.
-  assert.equal(calls.handlers.size, 57, "every invoked channel is registered");
+  assert.equal(calls.handlers.size, 59, "every invoked channel is registered");
   for (const name of calls.handlers.keys()) {
     assert.ok(declared.has(name), `${name} is declared in ipc-channels.js`);
   }
@@ -272,6 +272,8 @@ test("the shell exports createDesktopShell and starts cleanly through DI", async
   assert.ok(calls.handlers.has(CHANNELS.remoteAccessSet));
   assert.ok(calls.handlers.has(CHANNELS.remoteAccessTest));
   assert.ok(calls.handlers.has(CHANNELS.remoteAccessShowPairing));
+  assert.ok(calls.handlers.has(CHANNELS.desktopPower));
+  assert.ok(calls.handlers.has(CHANNELS.desktopPowerSet));
   assert.ok(calls.handlers.has(CHANNELS.spaceOpenRemoteAccess));
   assert.ok(calls.handlers.has(CHANNELS.getPreferences));
   assert.ok(calls.handlers.has(CHANNELS.setLocale));

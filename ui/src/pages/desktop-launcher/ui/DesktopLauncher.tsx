@@ -20,6 +20,7 @@ import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import PageHeader from "@/shared/ui/PageHeader";
 import { DesktopUpdateFooter, SpaceList } from "@/widgets/space-switcher";
 import "./DesktopLauncher.css";
+import DesktopPowerSection from "./DesktopPowerSection";
 import RemoteAccessSection from "./RemoteAccessSection";
 import WelcomeDie from "./WelcomeDie";
 // The desktop entry bundle writes raw primitive classes on its own markup and
@@ -551,6 +552,18 @@ export default function DesktopLauncher() {
                         <Banner tone="error" class="desktop__local-error">
                           {localError()}
                         </Banner>
+                      </Show>
+
+                      <Show
+                        when={
+                          launcher &&
+                          typeof launcher.desktopPower === "function" &&
+                          typeof launcher.setDesktopPower === "function"
+                            ? launcher
+                            : null
+                        }
+                      >
+                        {(bridge) => <DesktopPowerSection launcher={bridge()} />}
                       </Show>
 
                       <Show when={launcher && hasLocal() && hasRemoteAccessBridge()}>

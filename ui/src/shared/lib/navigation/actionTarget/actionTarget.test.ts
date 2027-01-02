@@ -15,6 +15,10 @@ describe("parseActionTarget", () => {
       section: "computers",
       add: true,
     });
+    expect(parseActionTarget({ kind: "settings", section: "labs" })).toEqual({
+      kind: "settings",
+      section: "labs",
+    });
     expect(
       parseActionTarget({ kind: "settings", section: "computers", computer_id: boardId }),
     ).toEqual({
@@ -228,6 +232,7 @@ describe("parseActionDsl", () => {
       section: "computers",
       add: true,
     });
+    expect(parseActionDsl("settings:labs")).toEqual({ kind: "settings", section: "labs" });
     expect(parseActionDsl(`settings:computers:${boardId}`)).toEqual({
       kind: "settings",
       section: "computers",

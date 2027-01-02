@@ -39,7 +39,8 @@ pub fn present_action_spec() -> ToolSpec {
                                     "type": "string",
                                     "enum": [
                                         "preferences", "models", "computers", "channels",
-                                        "approvals", "usage", "vault", "account", "members"
+                                        "approvals", "usage", "vault", "account", "members",
+                                        "labs"
                                     ]
                                 }
                             },
@@ -263,6 +264,7 @@ mod tests {
             json!({"target":{"kind":"board","board_id":board,"open":"share"},"label":"Share"}),
             json!({"target":{"kind":"group","group_id":group},"label":"Group"}),
             json!({"target":{"kind":"group","group_id":group,"open":"members"},"label":"Members"}),
+            json!({"target":{"kind":"settings","section":"labs"},"label":"Labs"}),
         ];
         for arguments in &accepted {
             let input = parse(&arguments.to_string()).unwrap_or_else(|error| {

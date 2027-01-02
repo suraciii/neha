@@ -390,6 +390,8 @@ fn quiet_shell_run(
         error: None,
         image: None,
         computer: None,
+        refused_reason: None,
+        refused_computer: None,
     });
     run
 }
@@ -1737,6 +1739,8 @@ fn an_automation_shell_check_can_end_silently_on_no_reply() {
         error: None,
         image: None,
         computer: None,
+        refused_reason: None,
+        refused_computer: None,
     });
     let run_id = run.id;
     state.write().expect("state").runs.insert(run_id, run);

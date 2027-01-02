@@ -1797,6 +1797,7 @@ async fn revoking_accessibility_releases_local_control_but_keeps_the_watch() {
                     state: "granted".to_owned(),
                 },
             ],
+            desktop_power: None,
         },
     )
     .await;

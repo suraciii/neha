@@ -1241,6 +1241,8 @@ fn a_bounded_run_action_omits_the_fields_the_bound_dropped() {
         omitted_bytes: None,
         error: None,
         image: None,
+        refused_reason: None,
+        refused_computer: None,
     };
     let value = serde_json::to_value(action).unwrap();
     assert_eq!(value["status"], json!("succeeded"));

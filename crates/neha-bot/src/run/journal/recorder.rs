@@ -10,8 +10,9 @@ use neha::computer::{ActionStatus, Picture, ToolOutput};
 use neha::id::Id;
 use neha::model::WebActivityRecord;
 use neha::record::{
-    ActionStatus as RecordedActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author,
-    CardData, Caution, EventDraft, EventKind, QUESTION_CARD_KIND, QuestionRequested, RunPlanned,
+    ActionRefusalReason, ActionStatus as RecordedActionStatus, ApprovalMode, ApprovalReason,
+    ApprovalScope, Author, CardData, Caution, EventDraft, EventKind, QUESTION_CARD_KIND,
+    QuestionRequested, RunPlanned,
 };
 use neha::surface::ThinkingLevel;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
@@ -783,6 +784,46 @@ impl RunRecorder<'_, '_> {
         let draft = self.memory_answered(step, call, &answer)?;
         self.log.append(vec![draft]).await?;
         Ok(ToolOutput::full(answer))
+    }
+
+    /// Returns the structured refusal when this action was stopped because its
+    /// target Windows desktop is locked.
+    ///
+    /// The preflight, replan, and dispatch refusals all share the exact
+    /// sentence from [`neha::computer::windows_desktop_locked_refusal`], so
+    /// matching it once at the single result funnel catches every path that
+    /// stops an app call before it reaches the desktop.
+    fn desktop_locked_refusal(
+        &self,
+        action: Id,
+        tool: &str,
+        server: Option<Id>,
+        status: ActionStatus,
+        error: Option<&str>,
+        output: &str,
+    ) -> Option<(ActionRefusalReason, Id)> {
+        if status != ActionStatus::Failed || server.is_some() || !neha::tool::is_app_tool(tool) {
+            return None;
+        }
+        let state = self.log.state().read().ok()?;
+        let run = state.runs.get(&self.log.run)?;
+        let bot = state.bots.get(&run.bot)?;
+        let home = crate::computer_access::home_computer(run, bot);
+        let target = self
+            .identities
+            .get(&action)
+            .and_then(|identity| identity.computer)
+            .or_else(|| {
+                run.actions
+                    .iter()
+                    .find(|recorded| recorded.id == action)
+                    .and_then(|recorded| recorded.computer)
+            })
+            .unwrap_or(home);
+        let computer = state.computers.get(&target)?;
+        let refusal = neha::computer::windows_desktop_locked_refusal(&computer.name);
+        (error == Some(refusal.as_str()) || output == refusal)
+            .then_some((ActionRefusalReason::DesktopLocked, target))
     }
 }
 
@@ -2496,6 +2537,7 @@ impl Recorder for RunRecorder<'_, '_> {
     ) -> Result<(), LoopError> {
         let output = output.sanitize_nul();
         let error = error.map(neha::computer::sanitize_nul);
+        let action_status = status;
         let status = match status {
             ActionStatus::Succeeded => RecordedActionStatus::Succeeded,
             ActionStatus::Failed => RecordedActionStatus::Failed,
@@ -2611,30 +2653,40 @@ impl Recorder for RunRecorder<'_, '_> {
         // A Card the action's tool made is recorded with the action's result:
         // one append holds the result, the Card's File, and its Message, so a
         // failed append leaves no Card and no orphaned File or Message.
+        let refused = self.desktop_locked_refusal(
+            action,
+            &tool,
+            server,
+            action_status,
+            error.as_deref(),
+            &output.text,
+        );
+        let mut finished = json!({
+            "run": self.log.run,
+            "step": step,
+            "action": action,
+            "tool": tool,
+            "server": server,
+            "status": status,
+            "output": output.text,
+            "truncated": output.truncated,
+            "omitted_bytes": output.omitted_bytes,
+            "shell": output.shell,
+            "error": error,
+            "image": image,
+            "observation_required": self.log.observation_required(),
+        });
+        if let Some((reason, computer)) = refused {
+            finished["refused_reason"] = json!(reason);
+            finished["refused_computer"] = json!(computer);
+        }
         let mut drafts = self.log.take_card(action);
         // A Card staged under a command-plane lock (a Skill save's library
         // lock) keeps that lock until this append commits: no command can
         // settle the Card or reuse the state the tool read before the append
         // lands, and a failed attempt drops the guard here.
         let _card_locks = self.log.take_card_locks(action);
-        drafts.push(self.log.bot_draft(
-            EventKind::ActionFinished,
-            json!({
-                "run": self.log.run,
-                "step": step,
-                "action": action,
-                "tool": tool,
-                "server": server,
-                "status": status,
-                "output": output.text,
-                "truncated": output.truncated,
-                "omitted_bytes": output.omitted_bytes,
-                "shell": output.shell,
-                "error": error,
-                "image": image,
-                "observation_required": self.log.observation_required(),
-            }),
-        ));
+        drafts.push(self.log.bot_draft(EventKind::ActionFinished, finished));
         // A served takeover request records its wait in the same append as
         // its result: a restart between them would lose the Card, and the
         // run's wait must name the request an answer binds to. A refused or
