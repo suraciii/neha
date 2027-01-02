@@ -379,6 +379,7 @@ fn main() {
         neha::surface::McpAdd,
         neha::surface::McpAppCall,
         neha::surface::McpAppResource,
+        neha::surface::McpDisconnect,
         neha::surface::McpSignInStart,
         neha::surface::MessageSend,
         neha::surface::ChatNextPrompt,

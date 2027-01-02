@@ -2595,16 +2595,14 @@ const app = {
   "integrations.address": "Address",
   "integrations.commit": "Commit",
   "integrations.connect": "Connect",
-  "integrations.connectedBy": "Connected by",
   "integrations.disable": "Disable",
   "integrations.enable": "Enable",
   "integrations.name": "Name",
-  "integrations.replaceCredential": "Replace credential",
+  "integrations.replaceCredential": "Replace token",
   "integrations.signIn": "Sign in",
   "integrations.signInBlocked": "The browser blocked the sign-in window. Open it here:",
   "integrations.signInWithServer": "Sign in with the server",
   "integrations.token": "Access token",
-  "integrations.you": "You",
   "library.loading": "Loading…",
   "model.default": "default",
   "model.disabled": "disabled",
@@ -2882,11 +2880,20 @@ const app = {
   "plugins.cleanup.incomplete": "Some files could not be cleaned up: {detail}",
   "plugins.connection.authHint": "Sign in or connect with a token to use this server.",
   "plugins.connection.authRequired": "Sign-in required",
+  "plugins.connection.clearLegacySpace": "Clear legacy shared credential",
+  "plugins.connection.clearLegacySpaceHint":
+    "This cannot be undone. It permanently deletes the retired Space-shared credential from the Vault and leaves every member's personal connection unchanged.",
+  "plugins.connection.clearLegacySpaceNamed": "Clear the legacy shared credential for {name}",
   "plugins.connection.connected": "Connected",
+  "plugins.connection.disconnect": "Disconnect",
+  "plugins.connection.disconnectHint":
+    "Bots will no longer use your account for this server. The server and its Bot enablement stay.",
+  "plugins.connection.disconnectNamed": "Disconnect {name}",
   "plugins.connection.failed": "Connection failed",
   "plugins.connection.failedHint":
     "The server could not be reached. Check the address and try again.",
-  "plugins.connection.memberAuthHint": "Connect your own account to use this plugin's tools.",
+  "plugins.connection.legacySpaceNotice":
+    "Connections are now per-person. This server still holds a retired Space-shared credential.",
   "plugins.connection.notConnected": "Not connected",
   "plugins.connection.notConnectedHint": "This server is not connected yet.",
   "plugins.connection.oauth.clear": "Clear client",
@@ -2958,11 +2965,7 @@ const app = {
   "plugins.connection.oauth.titleNamed": "OAuth client settings for {name}",
   "plugins.connection.scope": "Connection access",
   "plugins.connection.scope.space": "Everyone in this Space",
-  "plugins.connection.scope.spaceHint":
-    "Shared across everyone in this Space using one Space credential.",
   "plugins.connection.scope.user": "Only me",
-  "plugins.connection.scope.userHint":
-    "Connected with your own account. Other members keep their own credentials.",
   "plugins.connection.signInAgain": "Sign in again",
   "plugins.connection.title": "Connections",
   "plugins.connection.tokenGuide.github":
@@ -2970,9 +2973,6 @@ const app = {
   "plugins.connection.tokenGuide.githubLink": "Create token on GitHub",
   "plugins.connection.tokenPreferredHint":
     "Browser sign-in requires a preconfigured OAuth app on this server. Connect with an access token, or open OAuth client settings to configure one.",
-  "plugins.connection.tokenPreferredMemberHint":
-    "Browser sign-in needs an OAuth app configured for this server. Connect with an access token, or open OAuth client settings to configure your own.",
-  "plugins.connection.useMyAccount": "Use my account",
   "plugins.connection.useToken": "Use access token",
   "plugins.customMcp.removeHint":
     "Remove {name}? Bots that use it lose access, and its saved credentials are cleared.",
@@ -5222,14 +5222,9 @@ const app = {
   "vault.kind.secret": "Secret",
   "vault.loading": "Loading credentials…",
   "vault.mcp.connected": "Connected",
-  "vault.mcp.credential.both": "Space and personal credential",
-  "vault.mcp.credential.space": "Space credential",
-  "vault.mcp.credential.user": "Personal credential",
   "vault.mcp.disconnected": "Not connected",
   "vault.mcp.error": "The plugin credentials could not be read.",
   "vault.mcp.manage": "Manage in Plugins",
-  "vault.mcp.scope.space": "Space",
-  "vault.mcp.scope.user": "Personal",
   "vault.mcp.title": "Plugin credentials",
   "vault.noMatch.text": "Change the search, or clear a filter to see every credential.",
   "vault.noMatch.title": "No matching credentials",

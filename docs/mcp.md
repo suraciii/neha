@@ -19,6 +19,8 @@ neha mcp add docs https://docs.example.com/mcp
 NEHA_MCP_TOKEN=… neha mcp add docs https://docs.example.com/mcp
 NEHA_MCP_TOKEN=… neha mcp add docs https://docs.example.com/mcp --scope user
 neha mcp list
+neha mcp disconnect docs
+neha mcp disconnect docs --clear-legacy-space
 ```
 
 `neha mcp preview <url>` probes a remote Streamable HTTP endpoint for its
@@ -37,9 +39,11 @@ request after the handshake names the negotiated revision in
 `MCP-Protocol-Version`. A server that names no revision, or a revision outside
 that window, is refused.
 
-Only an Admin connects a server for the Space. `--scope user` connects it for
-the signed-in User alone: a Bot owner may add one for themselves, or connect an
-existing Space server with their own credential.
+Only an Admin connects a server for the Space. `--scope user` connects a new
+server for the signed-in User alone. The credential is always personal: a
+Bot owner may add a personal server, or connect an existing Space server with
+their own credential, and an Admin adding a Space server also connects it with
+their own credential. There is no shared Space credential slot.
 
 `mcp add` registers an HTTP server directly. In the browser client an Admin
 adds a Space server as a standard Plugin from its MCP address instead: **Manual
@@ -87,9 +91,10 @@ address, or starting OAuth sign-in for a new server refuses any host outside
 the allowlist, while reconnecting, attaching a credential, or updating an
 already-registered Space server at the same address stays available.
 
-`mcp add` requires an address and connects an HTTP server. An Admin adds a
-Space-wide credential to an HTTP server a Plugin brought by naming that server
-again with `--scope space` (the default) and its address. The credential comes
+`mcp add` requires an address and connects an HTTP server. Naming an existing
+Space server again attaches your personal credential to it and leaves the
+server Space-owned. A new server belongs to the Space unless `--scope user`
+makes it personal; only an Admin adds a new Space server. The credential comes
 from `NEHA_MCP_TOKEN` or a sign-in the command opens in the browser; it never
 comes from the command line. The Space seals it on the machine that runs the
 Space and never puts it in the record or a Computer. A Space whose record still
@@ -115,7 +120,19 @@ HTTP server with a credential is connected only when its tool list also
 accepts that credential; a token revoked before its recorded expiry therefore
 shows as sign-in required, not connected. A historical `stdio` server is always
 listed as not connected with the fixed migration guidance.
-`neha mcp remove <server>` disconnects one.
+`neha mcp disconnect <server>` removes only your personal credential from a
+server and keeps the server and its Bot enablement; it succeeds even when you
+hold no credential. `neha mcp remove <server>` removes the server itself and
+every credential stored for it.
+
+Earlier releases could store one Space-shared credential per server. That slot
+is retired: calls and listings read only personal slots, and a server that
+still holds a retired Space-shared value reports
+`legacy_space_credential: true` only to an Admin. The Admin's Plugin connection
+section shows one quiet notice with **Clear legacy shared credential**, which
+calls `mcp_disconnect` with `clear_legacy_space: true`; an Admin can run
+`neha mcp disconnect <server> --clear-legacy-space` instead. Removing the
+server or its Plugin clears every credential slot as before.
 
 ## OAuth clients
 
@@ -145,7 +162,7 @@ turn it off with `send_resource = false`.
 
 On a Space server, any signed-in member can configure a personal OAuth client
 override for their own sign-in, and an Admin can configure the Space's shared
-client:
+OAuth app (the client, not a shared connection credential):
 
 ```bash
 NEHA_MCP_OAUTH_SECRET=… neha mcp oauth set <server> --client-id <id> --scopes "<scope>"
@@ -180,10 +197,9 @@ Space never shows it again.
 Neha resolves the OAuth client for a sign-in in this order:
 **personal override > Space OAuth client > Deployment client > dynamic registration > Client ID Metadata Document**.
 A member's personal override applies only to that member's own sign-in; it is
-never shown to other members or the Admin. A Space shared sign-in (the Admin
-choosing the Space scope) skips every personal override and uses the Space
-OAuth client, then the Deployment client, then dynamic registration or a Client ID
-Metadata Document.
+never shown to other members or the Admin. Every sign-in on an existing Space
+server is personal and follows the same order; there is no separate
+Space-shared sign-in that skips a member's override.
 
 A Deployment Operator configures a client once for every Space in the
 Deployment: in **Console → Administration → Plugins**, with
@@ -336,10 +352,9 @@ offers is not offered to the run.
 Plugins, and the Bots that use each server. Every signed-in User can browse
 **Settings → Plugins** and read their details.
 
-A server row shows its connection state, who connected it, and where it comes
-from: an HTTP server's address, or — for a historical `stdio` row — its
-recorded command line and working directory. Installed also lists custom MCP servers
-and Skills.
+A server row shows its connection state and where it comes from: an HTTP
+server's address, or — for a historical `stdio` row — its recorded command
+line and working directory. Installed also lists custom MCP servers and Skills.
 
 | Reason | Label | Meaning |
 | --- | --- | --- |
@@ -357,18 +372,25 @@ authorization server refuses a refresh, the row shows Sign-in required and
 offers Sign in again; the Bot reports the same state instead of claiming the
 server is absent.
 
+A connected server with your personal credential offers **Sign in again** and
+**Replace token**, or only **Replace token** when discovery requires a
+preconfigured OAuth client, plus **Disconnect**. Disconnect confirms inline,
+removes only your own credential, and keeps the server and its Bot enablement.
+Admins and members see the same controls. When a server still holds a retired
+Space-shared credential, an Admin also sees one quiet notice with **Clear
+legacy shared credential**.
+
 An Admin adds a Space HTTP server from its MCP address: the header's **Add**
 action (or **More actions → Manual add → Custom MCP**) asks for the address and
 an optional name, previews the server's name, icon, description, public tools,
 and sign-in requirement, and adds the synthesized Plugin after confirmation. A
 personal Local Deployment keeps the same URL preview and synthesized Plugin
-flow while hiding the Space/personal scope choice. A Member's personal server
-(or an Admin choosing personal scope) probes the URL first to show its
-suggested name, tools, and sign-in requirement before adding or signing in,
-opens the new server in Installed, and enables it once for a single owned Bot (or
-the Bot whose settings opened **Settings → Plugins**). When the Deployment's Operator disables
-custom MCP URLs, the form is hidden and says directory and index packages
-remain available.
+flow. A Member's personal server probes the URL first to show its suggested
+name, tools, and sign-in requirement before adding or signing in, opens the new
+server in Installed, and enables it once for a single owned Bot (or the Bot
+whose settings opened **Settings → Plugins**). When the Deployment's Operator
+disables custom MCP URLs, the form is hidden and says directory and index
+packages remain available.
 
 When the Deployment enables a public MCP directory, **Settings → Plugins → Discover** offers **Search
 public MCP directory**. A search runs only when submitted, needs at least three
@@ -383,9 +405,10 @@ never shows the token again, and says whether the Space can reach the server.
 
 On a Space server, any member opens a server's OAuth client settings to
 configure or remove their own OAuth app and to read and copy the Redirect URI;
-an Admin also sets or clears the Space's shared client there. A personal
-server's owner configures that server's client the same way. A submitted
-secret is cleared from the field and never shown again.
+an Admin also sets or clears the Space's shared OAuth app there. A personal
+server's owner configures that server's client the same way. Connections
+themselves are always personal; the Space OAuth app is only a fallback client
+for sign-in. A submitted secret is cleared from the field and never shown again.
 
 Each server row carries a switch for each Bot the reader owns. Plugin details
 use the same personal credential and Bot controls.
@@ -464,8 +487,9 @@ never allows `'unsafe-eval'` or `blob:` scripts, frames, or base URLs.
 
 An app talks only to the server that made its card. It calls that server's
 app-visible tools with `tools/call` and reads that server's `ui://` resources
-with `resources/read`. The Space relays both with the reader's credential or
-the Space's, never with the credential of the Account that sent the message.
+with `resources/read`. The Space relays both with the reader's own credential,
+never with the credential of the Account that sent the message.
+
 The card asks for confirmation before the Space calls a tool that declares
 `destructiveHint`. A server that needs authentication shows a quiet connect
 hint in the card, with a control that opens **Settings → Plugins**. The Space refuses a

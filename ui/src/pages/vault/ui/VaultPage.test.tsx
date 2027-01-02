@@ -15,10 +15,10 @@ const server: McpServer = {
   by: "u1",
   by_name: "Ada",
   connected: true,
-  credential: "space",
+  credential: "user",
 };
 
-function renderVault(soloLocal?: boolean) {
+function renderVault() {
   const command = vi.fn(async (name: string) => (name === "mcp_list" ? [server] : []));
   const view = render(() => (
     <VaultPage
@@ -27,7 +27,6 @@ function renderVault(soloLocal?: boolean) {
       bots={() => []}
       entries={() => []}
       status={() => "ready"}
-      soloLocal={soloLocal}
       onRefresh={async () => "ready"}
       onOpenPlugins={() => {}}
     />
@@ -41,33 +40,16 @@ afterEach(() => {
 });
 
 describe("VaultPage MCP credentials", () => {
-  it("omits the multi-person origin and credential suffix in a personal Local Deployment", async () => {
-    const solo = renderVault(true);
+  it("shows only the personal plugin credential state and its name", async () => {
+    const view = renderVault();
     await waitFor(() =>
-      expect(solo.view.container.querySelector('[data-vault-mcp="s1"]')).toBeTruthy(),
+      expect(view.view.container.querySelector('[data-vault-mcp="s1"]')).toBeTruthy(),
     );
-    const soloMeta = solo.view.container.querySelector('[data-vault-mcp="s1"] .vault-entry__meta');
-    expect(soloMeta?.textContent?.startsWith(t("vault.mcp.connected"))).toBe(true);
-    expect(soloMeta?.textContent).toContain(t("vault.mcp.connected"));
-    expect(soloMeta?.textContent).not.toContain(t("vault.mcp.credential.space"));
-    expect(soloMeta?.textContent).not.toContain(t("vault.mcp.credential.user"));
-    expect(soloMeta?.textContent).not.toContain(`${t("vault.mcp.scope.space")} ·`);
-    expect(soloMeta?.textContent).not.toContain("Ada");
-    solo.view.unmount();
-
-    // A Hosted or multi-member Local Space keeps the scope, owner, and
-    // credential suffix.
-    const shared = renderVault();
-    await waitFor(() =>
-      expect(shared.view.container.querySelector('[data-vault-mcp="s1"]')).toBeTruthy(),
-    );
-    const sharedMeta = shared.view.container.querySelector(
-      '[data-vault-mcp="s1"] .vault-entry__meta',
-    );
-    expect(sharedMeta?.textContent).toContain(t("vault.mcp.scope.space"));
-    expect(sharedMeta?.textContent).toContain("Ada");
-    expect(sharedMeta?.textContent).toContain(t("vault.mcp.credential.space"));
-    shared.view.unmount();
+    const meta = view.view.container.querySelector('[data-vault-mcp="s1"] .vault-entry__meta');
+    expect(meta?.textContent).toBe(t("vault.mcp.connected"));
+    expect(meta?.textContent).not.toContain("Ada");
+    expect(view.view.container.textContent).not.toContain("Space credential");
+    expect(view.view.container.textContent).not.toContain("Personal credential");
   });
 });
 

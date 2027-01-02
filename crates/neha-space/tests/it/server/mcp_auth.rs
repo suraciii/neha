@@ -2,12 +2,12 @@
 
 use super::*;
 
-/// The bearer token one server's stored credential would send.
-async fn stored_bearer(running: &Running, server: Id) -> Option<String> {
+/// The bearer token one server's stored credential would send for `account`.
+async fn stored_bearer(running: &Running, server: Id, account: Id) -> Option<String> {
     running
         .test_fields()
         .secrets
-        .stored_mcp_credential(server, None)
+        .stored_mcp_credential(server, Some(account))
         .await
         .unwrap()
         .map(|stored| stored.bearer().to_owned())
@@ -542,9 +542,9 @@ async fn a_browser_sign_in_connects_a_new_mcp_server() {
     assert_eq!(status["connected"], json!(true));
     assert_eq!(status["reason"], json!(null));
     assert_eq!(
-        stored_bearer(&running, server).await.as_deref(),
+        stored_bearer(&running, server, account).await.as_deref(),
         Some("token-1"),
-        "an Admin's Space sign-in stores the Space's credential"
+        "an Admin's Space sign-in stores the Admin's personal credential"
     );
     assert_eq!(
         running
@@ -554,7 +554,7 @@ async fn a_browser_sign_in_connects_a_new_mcp_server() {
             .await
             .unwrap(),
         None,
-        "the OAuth envelope stays out of the row an earlier release reads"
+        "the retired Space credential slot stays empty"
     );
     let events = running
         .test_fields()
@@ -585,7 +585,7 @@ async fn a_browser_sign_in_connects_a_new_mcp_server() {
         .find(|row| row["server"] == json!(server))
         .expect("the list holds the server");
     assert_eq!(row["connected"], json!(true));
-    assert_eq!(row["credential"], json!("space"));
+    assert_eq!(row["credential"], json!("user"));
     assert_eq!(row["by_name"], json!("Ada"));
     assert!(
         tokens
@@ -892,6 +892,7 @@ async fn a_browser_bind_and_callback_must_stay_on_the_origin_that_started_the_fl
             .unwrap();
     let signed_in = neha_space::test_support::server::sign_in(&running, "Ada").await;
     let token = signed_in["token"].as_str().unwrap();
+    let account: Id = serde_json::from_value(signed_in["account"]["id"].clone()).unwrap();
 
     // The browser that starts the flow reached the external HTTPS origin, so
     // the flow records that origin.
@@ -1133,9 +1134,9 @@ async fn a_browser_bind_and_callback_must_stay_on_the_origin_that_started_the_fl
     assert_eq!(finished["state"], json!("finished"));
     let server: Id = serde_json::from_value(finished["server"].clone()).unwrap();
     assert_eq!(
-        stored_bearer(&running, server).await.as_deref(),
+        stored_bearer(&running, server, account).await.as_deref(),
         Some("token-1"),
-        "the finished flow stores the Space's credential"
+        "the finished flow stores the caller's personal credential"
     );
     assert_eq!(
         forms.lock().unwrap().len(),
@@ -1305,9 +1306,9 @@ async fn a_command_line_sign_in_finishes_with_the_loopback_code() {
     let server: Id = serde_json::from_value(finished["server"].clone()).unwrap();
     assert_eq!(finished["connected"], json!(true));
     assert_eq!(
-        stored_bearer(&running, server).await.as_deref(),
+        stored_bearer(&running, server, account).await.as_deref(),
         Some("token-1"),
-        "the command line's sign-in stores the Space's credential"
+        "the command line's sign-in stores the caller's personal credential"
     );
     let events = running
         .test_fields()
@@ -1370,7 +1371,7 @@ async fn a_command_line_sign_in_finishes_with_the_loopback_code() {
         "a repeated finish appends no event"
     );
     assert_eq!(
-        stored_bearer(&running, server).await.as_deref(),
+        stored_bearer(&running, server, account).await.as_deref(),
         Some("token-1"),
         "a repeated finish rewrites no credential"
     );
@@ -1494,7 +1495,10 @@ async fn an_expired_command_line_flow_cannot_exchange_its_code() {
     let (mcp_url, authorization_server, _tokens, forms, _calls, _registrations, mcp_task, as_task) =
         fake_sign_in_landscape().await;
     let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap();
+    let account: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let mut socket = open_socket(&running, token).await;
     let client = no_redirect_http_client();
     // A server the Space already holds, with a credential that a finished
     // sign-in would replace.
@@ -1554,7 +1558,7 @@ async fn an_expired_command_line_flow_cannot_exchange_its_code() {
         "an expired flow appends no event"
     );
     assert_eq!(
-        stored_bearer(&running, server).await.as_deref(),
+        stored_bearer(&running, server, account).await.as_deref(),
         Some("old-token"),
         "an expired flow leaves the Vault unchanged"
     );
@@ -2261,6 +2265,7 @@ async fn a_replaced_flow_discards_the_token_its_exchange_returns() {
     let (_dir, running, invite) = running().await;
     let session = join(&running, &invite, "Ada", "correct horse battery").await;
     let token = session["token"].as_str().unwrap();
+    let account: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
     let mut socket = open_socket(&running, token).await;
     let session_cookie = browser_session(&running, "Ada").await;
     let client = no_redirect_http_client();
@@ -2360,7 +2365,7 @@ async fn a_replaced_flow_discards_the_token_its_exchange_returns() {
     // B's exchange was the second one: its numbered token is the newer
     // credential, and the Vault holds it now.
     assert_eq!(
-        stored_bearer(&running, server).await.as_deref(),
+        stored_bearer(&running, server, account).await.as_deref(),
         Some("token-2"),
         "the winning flow's credential is in the Vault"
     );
@@ -2383,7 +2388,7 @@ async fn a_replaced_flow_discards_the_token_its_exchange_returns() {
         "a replaced flow's late exchange appends no event"
     );
     assert_eq!(
-        stored_bearer(&running, server).await.as_deref(),
+        stored_bearer(&running, server, account).await.as_deref(),
         Some("token-2"),
         "a replaced flow's late token does not overwrite the newer credential"
     );

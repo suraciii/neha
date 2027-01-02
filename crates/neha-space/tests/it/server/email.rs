@@ -253,7 +253,10 @@ async fn minimal_prompts_runs_a_draft_and_its_send_once_each_without_a_card() {
 async fn an_expiring_token_refreshes_for_an_unattended_briefing() {
     let landscape = fake_refresh_landscape_with_tools(false, mail_tools()).await;
     let (_dir, running, invite) = running().await;
-    let (mut socket, token) = admin(&running, &invite).await;
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap().to_owned();
+    let account: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let mut socket = open_socket(&running, &token).await;
     let server = add_mcp_server(&mut socket, "mail", &landscape.mcp_url, Some("seed-token")).await;
     let (base, provider_task) = scripted_provider(vec![
         tool(
@@ -280,7 +283,7 @@ async fn an_expiring_token_refreshes_for_an_unattended_briefing() {
         "succeeded",
         "the Automation was created"
     );
-    store_expired_credential(&running, server, &landscape).await;
+    store_expired_credential(&running, server, account, &landscape).await;
     let run = trigger_briefing(&running, &token, bot).await;
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
 
@@ -330,7 +333,10 @@ async fn an_expiring_token_refreshes_for_an_unattended_briefing() {
 async fn a_revoked_token_tells_the_unattended_run_to_reconnect_without_leaking() {
     let landscape = fake_refresh_landscape_with_tools(true, mail_tools()).await;
     let (_dir, running, invite) = running().await;
-    let (mut socket, token) = admin(&running, &invite).await;
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap().to_owned();
+    let account: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let mut socket = open_socket(&running, &token).await;
     let server = add_mcp_server(&mut socket, "mail", &landscape.mcp_url, Some("seed-token")).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool(
@@ -353,7 +359,7 @@ async fn a_revoked_token_tells_the_unattended_run_to_reconnect_without_leaking()
         "succeeded",
         "the Automation was created"
     );
-    store_expired_credential(&running, server, &landscape).await;
+    store_expired_credential(&running, server, account, &landscape).await;
     let run = trigger_briefing(&running, &token, bot).await;
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
     assert_eq!(

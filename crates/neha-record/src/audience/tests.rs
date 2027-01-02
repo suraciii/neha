@@ -2432,6 +2432,78 @@ fn a_personal_oauth_client_event_reaches_only_its_member() {
 }
 
 #[test]
+fn clearing_a_retired_space_credential_reaches_only_admins() {
+    let fixture = fixture();
+    let context = AudienceContext::FullState(&fixture.state);
+    let cleared = event(
+        EventKind::McpServerUpdated,
+        Author::User(fixture.admin),
+        json!({
+            "server": Id::new(),
+            "url": null,
+            "credential": false,
+            "by": fixture.admin,
+            "scope": "space",
+        }),
+    );
+    let Audience::Accounts(candidates) = candidate_accounts(&cleared, &context) else {
+        panic!("clearing a retired credential has a bounded Admin audience");
+    };
+    assert!(candidates.contains(&fixture.admin));
+    assert!(candidates.contains(&fixture.owner));
+    assert!(!candidates.contains(&fixture.member));
+    assert!(!candidates.contains(&fixture.stranger));
+    for account in [
+        fixture.admin,
+        fixture.owner,
+        fixture.member,
+        fixture.stranger,
+    ] {
+        let view = full_view(&fixture.state, account, &cleared);
+        assert_eq!(
+            visible_to(account, &cleared, &view),
+            account == fixture.admin || account == fixture.owner,
+            "only an Admin sees the retired credential clear"
+        );
+    }
+
+    // A Space event that changes configuration, or replaces a credential, is
+    // still every member's.
+    for data in [
+        json!({
+            "server": Id::new(),
+            "url": "https://mcp.example.com/changed",
+            "credential": false,
+            "by": fixture.admin,
+            "scope": "space",
+        }),
+        json!({
+            "server": Id::new(),
+            "url": null,
+            "credential": true,
+            "by": fixture.admin,
+            "scope": "space",
+        }),
+    ] {
+        let shared = event(
+            EventKind::McpServerUpdated,
+            Author::User(fixture.admin),
+            data,
+        );
+        assert_eq!(
+            candidate_accounts(&shared, &context),
+            Audience::Everyone,
+            "a Space configuration or credential change stays every member's"
+        );
+        let member_view = full_view(&fixture.state, fixture.member, &shared);
+        assert!(
+            visible_to(fixture.member, &shared, &member_view),
+            "a Space configuration or credential change reaches every member"
+        );
+    }
+}
+
+#[test]
 fn a_paused_entry_reaches_its_owner() {
     let viewer = Id::new();
     let view = empty_view();

@@ -4788,6 +4788,7 @@ fn cli_exposes_every_user_facing_command_call() {
             McpTools { .. },
             McpRemove { .. },
             McpConnect { .. },
+            McpDisconnect(_),
             McpSignInStart(_),
             McpSignInStatus { .. },
             McpSignInFinish { .. },

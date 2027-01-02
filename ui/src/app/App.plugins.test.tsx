@@ -97,7 +97,7 @@ describe("Plugins Added and Manual add", () => {
     await waitFor(() =>
       expect(view.baseElement.querySelector("[data-manage-server]")).toBeTruthy(),
     );
-    expect(view.baseElement.querySelector("[data-manage-server]")?.textContent).toContain(
+    expect(view.baseElement.querySelector("[data-manage-server]")?.textContent).not.toContain(
       "Connected by",
     );
   });

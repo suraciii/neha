@@ -43,6 +43,17 @@ pub(super) async fn dispatch(
             )
             .await
         }
+        CommandCall::McpDisconnect(arguments) => {
+            mcp_disconnect(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                arguments.server,
+                arguments.clear_legacy_space,
+            )
+            .await
+        }
         CommandCall::McpSignInStart(arguments) => {
             mcp_sign_in_start(context, account, command_id, fingerprint, arguments).await
         }
