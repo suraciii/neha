@@ -1440,129 +1440,65 @@ mod tests {
     /// An admission-setting write must never freeze the environment rate default.
     ///
     /// `update_admission_settings` reads the effective configuration, changes one
-    /// field, and writes the whole struct back. The read merged
-    /// `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` into the rate while
-    /// `hosted_compute_rate_configured` stayed false, so without a write-entry
-    /// invariant the row would keep billing that environment value forever.
-    ///
-    /// The environment mutation runs in a child process, like the proxy probes, so
-    /// a concurrently running test never observes the temporary default.
+    /// field, and writes the whole struct back. The read merged the startup rate
+    /// default into the rate while `hosted_compute_rate_configured` stayed false,
+    /// so without a write-entry invariant the row would keep billing that default
+    /// forever.
     #[tokio::test]
     async fn changing_admission_settings_does_not_freeze_the_environment_rate_default() {
+        use crate::store::{HostDeploymentConfig, HostDeploymentConfigExt as _};
+
         let directory = tempfile::tempdir().expect("a temporary directory");
-        let write = std::process::Command::new(std::env::current_exe().expect("the test binary"))
-            .args([
-                "--exact",
-                "store::schema::tests::environment_rate_default_write_probe_child",
-                "--nocapture",
-            ])
-            .env("NEHA_TEST_HOST_RATE_WRITE_PROBE", "write")
-            .env("NEHA_TEST_HOST_RATE_WRITE_DIR", directory.path())
-            .env("NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR", "0.065")
-            .output()
-            .expect("the write probe child");
-        assert!(
-            write.status.success(),
-            "the admission-settings write probe failed: {}\n{}",
-            String::from_utf8_lossy(&write.stdout),
-            String::from_utf8_lossy(&write.stderr)
-        );
-        assert!(
-            String::from_utf8_lossy(&write.stdout).contains("1 passed"),
-            "the write probe child did not run: {}",
-            String::from_utf8_lossy(&write.stdout)
-        );
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the Host store");
 
-        let verify = std::process::Command::new(std::env::current_exe().expect("the test binary"))
-            .args([
-                "--exact",
-                "store::schema::tests::environment_rate_default_write_probe_child",
-                "--nocapture",
-            ])
-            .env("NEHA_TEST_HOST_RATE_WRITE_PROBE", "verify")
-            .env("NEHA_TEST_HOST_RATE_WRITE_DIR", directory.path())
-            .env_remove("NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR")
-            .output()
-            .expect("the verify probe child");
-        assert!(
-            verify.status.success(),
-            "the admission-settings verify probe failed: {}\n{}",
-            String::from_utf8_lossy(&verify.stdout),
-            String::from_utf8_lossy(&verify.stderr)
+        let mut config = HostDeploymentConfig::default().with_rate_default(Some("0.065"));
+        assert_eq!(
+            config.hosted_compute_rate_micro_usd_per_hour, 65_000,
+            "an unconfigured deployment follows the environment default"
         );
-        assert!(
-            String::from_utf8_lossy(&verify.stdout).contains("1 passed"),
-            "the verify probe child did not run: {}",
-            String::from_utf8_lossy(&verify.stdout)
-        );
-    }
+        assert!(!config.hosted_compute_rate_configured);
 
-    #[tokio::test]
-    async fn environment_rate_default_write_probe_child() {
-        let Ok(phase) = std::env::var("NEHA_TEST_HOST_RATE_WRITE_PROBE") else {
-            return;
-        };
-        let directory = std::path::PathBuf::from(
-            std::env::var_os("NEHA_TEST_HOST_RATE_WRITE_DIR").expect("probe directory"),
+        config.registration_mode = Some(crate::RegistrationMode::Open);
+        config.updated_at = 2;
+        store
+            .set_deployment_config(&config)
+            .await
+            .expect("the admission settings write");
+        let mut conn = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(directory.path().join("host").join(DATABASE_FILE))
+                .read_only(true),
+        )
+        .await
+        .expect("read-only Host database");
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT hosted_compute_rate_micro_usd_per_hour FROM host_deployment_config \
+             WHERE config_key = 'default'",
+        )
+        .fetch_one(&mut conn)
+        .await
+        .expect("the stored rate");
+        conn.close().await.expect("close read-only connection");
+        assert_eq!(
+            stored, 0,
+            "the write entry persists an unconfigured rate as Free"
         );
 
-        let store = HostStore::open(&directory).await.expect("the Host store");
-
-        match phase.as_str() {
-            "write" => {
-                let mut config = store
-                    .deployment_config()
-                    .await
-                    .expect("the environment-merged config");
-                assert_eq!(
-                    config.hosted_compute_rate_micro_usd_per_hour, 65_000,
-                    "an unconfigured deployment follows the environment default"
-                );
-                assert!(!config.hosted_compute_rate_configured);
-
-                config.registration_mode = Some(crate::RegistrationMode::Open);
-                config.updated_at = 2;
-                store
-                    .set_deployment_config(&config)
-                    .await
-                    .expect("the admission settings write");
-                let mut conn = SqliteConnection::connect_with(
-                    &SqliteConnectOptions::new()
-                        .filename(directory.join("host").join(DATABASE_FILE))
-                        .read_only(true),
-                )
-                .await
-                .expect("read-only Host database");
-                let stored: i64 = sqlx::query_scalar(
-                    "SELECT hosted_compute_rate_micro_usd_per_hour FROM host_deployment_config \
-                     WHERE config_key = 'default'",
-                )
-                .fetch_one(&mut conn)
-                .await
-                .expect("the stored rate");
-                conn.close().await.expect("close read-only connection");
-                assert_eq!(
-                    stored, 0,
-                    "the write entry persists an unconfigured rate as Free"
-                );
-            }
-            "verify" => {
-                let reread = store
-                    .deployment_config()
-                    .await
-                    .expect("the config after the default is gone");
-                assert_eq!(
-                    reread.hosted_compute_rate_micro_usd_per_hour, 0,
-                    "removing the environment default leaves Hosted Compute Free"
-                );
-                assert!(!reread.hosted_compute_rate_configured);
-                assert_eq!(
-                    reread.registration_mode,
-                    Some(crate::RegistrationMode::Open)
-                );
-            }
-            other => panic!("unexpected probe phase: {other}"),
-        }
+        let reread = store
+            .deployment_config()
+            .await
+            .expect("the config after the default is gone");
+        assert_eq!(
+            reread.hosted_compute_rate_micro_usd_per_hour, 0,
+            "removing the environment default leaves Hosted Compute Free"
+        );
+        assert!(!reread.hosted_compute_rate_configured);
+        assert_eq!(
+            reread.registration_mode,
+            Some(crate::RegistrationMode::Open)
+        );
     }
 
     #[tokio::test]

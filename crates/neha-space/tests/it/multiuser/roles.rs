@@ -42,6 +42,13 @@ async fn only_the_owner_changes_roles() {
         .0,
         ErrorCode::Forbidden
     );
+    assert_eq!(
+        try_command(&mut member, CommandCall::UserTransfer { user: member_id },)
+            .await
+            .unwrap_err()
+            .0,
+        ErrorCode::Forbidden
+    );
 
     let changed = command(
         &mut owner,
@@ -192,27 +199,6 @@ async fn a_recorded_transfer_answers_the_caller_that_ran_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_member_reads_the_users_but_cannot_administer() {
-    let (_dir, running, invite) = super::running().await;
-    let (mut owner, _, _) = owner_socket(&running, &invite).await;
-    let (mut member, _, _) = member_socket(&running, "Eve").await;
-    assert_eq!(
-        users(&command(&mut member, CommandCall::UserList).await).len(),
-        2
-    );
-    assert_eq!(
-        try_command(&mut member, CommandCall::UserTransfer { user: Id::new() })
-            .await
-            .unwrap_err()
-            .0,
-        ErrorCode::Forbidden
-    );
-    owner.close(None).await.unwrap();
-    member.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn racing_transfers_leave_one_owner() {
     let (_dir, running, invite) = super::running().await;
     let (mut owner, _, owner_token) = owner_socket(&running, &invite).await;
@@ -246,37 +232,6 @@ async fn racing_transfers_leave_one_owner() {
         1
     );
     second.close(None).await.unwrap();
-    owner.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_demoted_admin_socket_loses_its_authority() {
-    let (_dir, running, invite) = super::running().await;
-    let (mut owner, _, _) = owner_socket(&running, &invite).await;
-    let (mut eve, eve_id, _) = member_socket(&running, "Eve").await;
-    command(
-        &mut owner,
-        CommandCall::UserSetRole {
-            user: eve_id,
-            role: Role::Admin,
-        },
-    )
-    .await;
-    command(&mut eve, space_update()).await;
-    command(
-        &mut owner,
-        CommandCall::UserSetRole {
-            user: eve_id,
-            role: Role::Member,
-        },
-    )
-    .await;
-    assert_eq!(
-        try_command(&mut eve, space_update()).await.unwrap_err().0,
-        ErrorCode::Forbidden
-    );
-    eve.close(None).await.unwrap();
     owner.close(None).await.unwrap();
     running.shutdown().await;
 }

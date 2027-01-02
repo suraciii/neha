@@ -754,14 +754,255 @@ async fn removing_a_standalone_skill_removes_the_rules_that_name_it() {
     assert_eq!(rule_removed.data["user"], json!(owner.id));
     assert_eq!(removed.events[1].data["skill"], json!(skill));
 
-    let state = space.plane.state.read().unwrap();
-    assert!(state.skill(skill).is_none());
-    assert!(!state.bots[&bot].skills.contains(&skill));
-    assert_eq!(
-        state.rules.iter().map(|rule| rule.rule).collect::<Vec<_>>(),
-        vec![other_rule],
-        "a rule not naming the skill stays"
+    {
+        let state = space.plane.state.read().unwrap();
+        assert!(state.skill(skill).is_none());
+        assert!(!state.bots[&bot].skills.contains(&skill));
+        assert_eq!(
+            state.rules.iter().map(|rule| rule.rule).collect::<Vec<_>>(),
+            vec![other_rule],
+            "a rule not naming the skill stays"
+        );
+    }
+    let again = refused(
+        super::super::skill_remove(
+            &context,
+            &owner,
+            Id::new(),
+            "remove-skill-rules-again".to_owned(),
+            skill,
+        )
+        .await,
     );
+    assert_eq!(again.code(), ErrorCode::NotFound);
+}
+
+async fn rule_add_for_test(
+    context: &crate::commands::ApprovalsEnv<'_>,
+    account: &Account,
+    bot: Id,
+    fingerprint: &str,
+    tool: &str,
+    skill: Option<&str>,
+    script: Option<&str>,
+) -> Result<super::super::Outcome, crate::error::ApiError> {
+    super::super::rule_add(
+        super::super::CommandEnvelope {
+            context,
+            account,
+            command_id: Id::new(),
+            fingerprint: fingerprint.to_owned(),
+        },
+        bot,
+        neha::record::RuleEffect::Ask,
+        crate::commands::approvals::RuleInput {
+            tool: tool.to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: skill.map(str::to_owned),
+            script: script.map(str::to_owned),
+            server: None,
+            computer: None,
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn skill_add_refuses_duplicates_invalid_documents_and_escaped_scripts() {
+    let (space, owner, _bot, _computer) = space_with_bot().await;
+    let context = space.context();
+    let context = context.skill_env();
+    let document = "---\nname: weekly-report\ndescription: Write the weekly report.\n---\nBody.";
+
+    let first = super::super::skill_add(
+        &context,
+        &owner,
+        Id::new(),
+        "skill-add:first".to_owned(),
+        neha::surface::SkillAdd {
+            library: SkillLibrary::Space,
+            bot: None,
+            document: document.to_owned(),
+            scripts: Vec::new(),
+        },
+    )
+    .await
+    .expect("the first skill add records");
+    assert!(first.result["skill"].is_string(), "{}", first.result);
+
+    let duplicate = refused(
+        super::super::skill_add(
+            &context,
+            &owner,
+            Id::new(),
+            "skill-add:duplicate".to_owned(),
+            neha::surface::SkillAdd {
+                library: SkillLibrary::Space,
+                bot: None,
+                document: document.to_owned(),
+                scripts: Vec::new(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(duplicate.code(), ErrorCode::InvalidArgument);
+
+    let invalid = refused(
+        super::super::skill_add(
+            &context,
+            &owner,
+            Id::new(),
+            "skill-add:invalid-name".to_owned(),
+            neha::surface::SkillAdd {
+                library: SkillLibrary::Space,
+                bot: None,
+                document: "---\nname: Bad Name\ndescription: d\n---\n".to_owned(),
+                scripts: Vec::new(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(invalid.code(), ErrorCode::InvalidArgument);
+
+    let escaped = refused(
+        super::super::skill_add(
+            &context,
+            &owner,
+            Id::new(),
+            "skill-add:escaped-script".to_owned(),
+            neha::surface::SkillAdd {
+                library: SkillLibrary::Space,
+                bot: None,
+                document: "---\nname: escaped\ndescription: d\n---\n".to_owned(),
+                scripts: vec![neha::surface::SkillAddScript {
+                    name: "../escape.sh".to_owned(),
+                    content: "true".to_owned(),
+                }],
+            },
+        )
+        .await,
+    );
+    assert_eq!(escaped.code(), ErrorCode::InvalidArgument);
+}
+
+#[tokio::test]
+async fn rule_add_validates_script_pairs_and_refuses_record_tools() {
+    let (space, owner, bot, _computer) = space_with_bot().await;
+    let context = space.context();
+    let skill_context = context.skill_env();
+    let added = super::super::skill_add(
+        &skill_context,
+        &owner,
+        Id::new(),
+        "skill-add:hello".to_owned(),
+        neha::surface::SkillAdd {
+            library: SkillLibrary::Space,
+            bot: None,
+            document: "---\nname: hello\ndescription: Say hello.\n---\nRun it.".to_owned(),
+            scripts: vec![neha::surface::SkillAddScript {
+                name: "hello.sh".to_owned(),
+                content: "printf 'hello'".to_owned(),
+            }],
+        },
+    )
+    .await
+    .expect("the skill records");
+    let skill: Id = serde_json::from_value(added.result["skill"].clone()).unwrap();
+    super::super::bot_skill(
+        &skill_context,
+        &owner,
+        Id::new(),
+        "bot-skill:enable-hello".to_owned(),
+        bot,
+        skill,
+        true,
+    )
+    .await
+    .expect("the Bot enables the skill");
+
+    let approvals = context.approvals_env();
+    let missing_pair = refused(
+        rule_add_for_test(
+            &approvals,
+            &owner,
+            bot,
+            "rule-add:missing-pair",
+            "run_skill_script",
+            None,
+            None,
+        )
+        .await,
+    );
+    assert_eq!(missing_pair.code(), ErrorCode::InvalidArgument);
+
+    let missing_script = refused(
+        rule_add_for_test(
+            &approvals,
+            &owner,
+            bot,
+            "rule-add:missing-script",
+            "run_skill_script",
+            Some("hello"),
+            Some("other.sh"),
+        )
+        .await,
+    );
+    assert_eq!(missing_script.code(), ErrorCode::InvalidArgument);
+
+    let wrong_tool = refused(
+        rule_add_for_test(
+            &approvals,
+            &owner,
+            bot,
+            "rule-add:wrong-tool",
+            "shell",
+            Some("hello"),
+            Some("hello.sh"),
+        )
+        .await,
+    );
+    assert_eq!(wrong_tool.code(), ErrorCode::InvalidArgument);
+
+    let added_rule = rule_add_for_test(
+        &approvals,
+        &owner,
+        bot,
+        "rule-add:valid-pair",
+        "run_skill_script",
+        Some("hello"),
+        Some("hello.sh"),
+    )
+    .await
+    .expect("a pair naming an installed script records");
+    assert_eq!(added_rule.result["skill"], serde_json::json!(skill));
+    assert_eq!(added_rule.result["skill_name"], serde_json::json!("hello"));
+    assert_eq!(added_rule.result["script"], serde_json::json!("hello.sh"));
+
+    for tool in ["plan", "remember", "forget", "list_memories"] {
+        let error = refused(
+            rule_add_for_test(
+                &approvals,
+                &owner,
+                bot,
+                &format!("rule-add:record-tool:{tool}"),
+                tool,
+                None,
+                None,
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "{tool}");
+    }
+    let listed = crate::commands::approvals::rule_list_command(&approvals, &owner, Some(bot))
+        .expect("the rule list reads");
+    let rules = listed.result.as_array().unwrap();
+    assert_eq!(
+        rules.len(),
+        1,
+        "only the valid pair was recorded: {rules:?}"
+    );
+    assert_eq!(rules[0]["skill_name"], serde_json::json!("hello"));
 }
 
 #[tokio::test]

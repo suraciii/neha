@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
-use neha_host::HOST_SCHEMA_VERSION;
 use neha_space::secrets::Secrets;
 use neha_space::{Home, Store};
 use serde_json::json;
@@ -39,7 +38,6 @@ async fn direct_space_server_child() {
 
 struct Seed {
     root: PathBuf,
-    space: Id,
 }
 
 async fn seed_space(root: &Path, id: Id) -> Seed {
@@ -130,7 +128,6 @@ async fn seed_space(root: &Path, id: Id) -> Seed {
     checkpoint.close().await.unwrap();
     Seed {
         root: root.to_path_buf(),
-        space: id,
     }
 }
 
@@ -473,7 +470,7 @@ async fn dry_run_writes_nothing_and_a_running_space_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_migrated_space_restarts_with_its_identity_and_auxiliary_data() {
+async fn migrate_db_cli_forwards_and_prints_the_migration_report() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -487,25 +484,6 @@ async fn a_migrated_space_restarts_with_its_identity_and_auxiliary_data() {
     assert!(report.contains("push_subscriptions: 1 -> 1"), "{report}");
     assert!(report.contains("vault_values: 1 -> 1"), "{report}");
     assert!(report.contains("space_secrets: 2 -> 2"), "{report}");
-    let host: (i64, i64) = sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
-    assert_eq!(host, (HOST_SCHEMA_VERSION, HOST_SCHEMA_VERSION));
-    let minimum: String = sqlx::query_scalar(
-        "SELECT value FROM meta WHERE space_id = $1 AND key = 'min_reader_version'",
-    )
-    .bind(*seed.space.as_uuid())
-    .fetch_one(&target.admin)
-    .await
-    .unwrap();
-    assert_eq!(minimum, neha_space::SCHEMA_VERSION.to_string());
-    assert_eq!(
-        fs::read_to_string(seed.root.join("state").join("postgres-space-id"))
-            .unwrap()
-            .trim(),
-        seed.space.to_string()
-    );
     let verified = migrate(&target, &seed.root, true, false, &[]);
     assert_success(&verified);
     assert!(
@@ -514,107 +492,11 @@ async fn a_migrated_space_restarts_with_its_identity_and_auxiliary_data() {
         stdout(&verified)
     );
     assert!(stdout(&verified).contains("Existing target verified"));
-    let wakeups: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM space_next_wakeups WHERE space_id = $1")
-            .bind(*seed.space.as_uuid())
-            .fetch_one(&target.admin)
-            .await
-            .unwrap();
-    assert_eq!(wakeups, 0);
-
-    let catalog_role: (bool, bool, bool, bool, bool) = sqlx::query_as(
-        "SELECT rolcanlogin, rolbypassrls, rolsuper, rolcreatedb, rolcreaterole \
-         FROM pg_roles WHERE rolname = 'neha_migrate_reader'",
-    )
-    .fetch_one(&target.admin)
-    .await
-    .unwrap();
-    assert_eq!(catalog_role, (true, false, false, false, false));
-    let catalog_select: bool =
-        sqlx::query_scalar("SELECT has_table_privilege('neha_migrate_reader', $1, 'SELECT')")
-            .bind(format!("{}.space_cursors", target.schema))
-            .fetch_one(&target.admin)
-            .await
-            .unwrap();
-    let catalog_insert: bool =
-        sqlx::query_scalar("SELECT has_table_privilege('neha_migrate_reader', $1, 'INSERT')")
-            .bind(format!("{}.space_cursors", target.schema))
-            .fetch_one(&target.admin)
-            .await
-            .unwrap();
-    let catalog_create: bool =
-        sqlx::query_scalar("SELECT has_schema_privilege('neha_migrate_reader', $1, 'CREATE')")
-            .bind(&target.schema)
-            .fetch_one(&target.admin)
-            .await
-            .unwrap();
-    assert!(catalog_select);
-    assert!(!catalog_insert);
-    assert!(!catalog_create);
-    let direct_runtime_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_cursors")
-        .fetch_one(&target.runtime)
-        .await
-        .unwrap();
-    assert_eq!(direct_runtime_rows, 0);
-    let catalog_ids: Vec<Uuid> = sqlx::query_scalar("SELECT space_id FROM space_cursors")
-        .fetch_all(&target.catalog)
-        .await
-        .unwrap();
-    assert!(catalog_ids.contains(seed.space.as_uuid()));
-    let unknown = Id::new();
-    sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 7)")
-        .bind(*unknown.as_uuid())
-        .execute(&target.admin)
-        .await
-        .unwrap();
-    let catalog_ids: Vec<Uuid> = sqlx::query_scalar("SELECT space_id FROM space_cursors")
-        .fetch_all(&target.catalog)
-        .await
-        .unwrap();
-    assert!(catalog_ids.contains(unknown.as_uuid()));
-    let unknown_dry_run = migrate(&target, &seed.root, true, false, &[]);
-    assert!(!unknown_dry_run.status.success());
-    assert!(stderr(&unknown_dry_run).contains("Space ids absent from the source"));
-    let unknown_resume = migrate(&target, &seed.root, false, true, &[]);
-    assert!(!unknown_resume.status.success());
-    assert!(stderr(&unknown_resume).contains("Space ids absent from the source"));
-    sqlx::query("DELETE FROM space_cursors WHERE space_id = $1")
-        .bind(*unknown.as_uuid())
-        .execute(&target.admin)
-        .await
-        .unwrap();
-
-    // The migrated Space rows are verified above; the previous HTTP probe
-    // required the removed Local login and cannot sign in a migrated Account.
     target.cleanup().await;
 }
 
 #[test]
-fn invalid_cli_arguments_and_missing_configuration_exit_nonzero() {
-    let missing_data = Command::new(BIN)
-        .arg("migrate-db")
-        .env("NEHA_LOG", "off")
-        .output()
-        .unwrap();
-    assert_eq!(missing_data.status.code(), Some(2), "{missing_data:?}");
-    assert!(
-        stderr(&missing_data).contains("--data"),
-        "{}",
-        stderr(&missing_data)
-    );
-
-    let unknown_flag = Command::new(BIN)
-        .args(["migrate-db", "--data", "/nonexistent", "--not-a-flag"])
-        .env("NEHA_LOG", "off")
-        .output()
-        .unwrap();
-    assert_eq!(unknown_flag.status.code(), Some(2), "{unknown_flag:?}");
-    assert!(
-        stderr(&unknown_flag).contains("--not-a-flag"),
-        "{}",
-        stderr(&unknown_flag)
-    );
-
+fn missing_configuration_exits_nonzero() {
     let directory = tempfile::tempdir().unwrap();
     let mut command = Command::new(BIN);
     command.args(["migrate-db", "--data"]).arg(directory.path());

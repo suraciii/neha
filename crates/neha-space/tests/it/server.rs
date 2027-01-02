@@ -15,7 +15,6 @@ mod auxiliary;
 mod billing;
 mod board;
 mod bot_pull;
-mod bots;
 mod channel;
 mod command_replay;
 mod compaction;
@@ -82,8 +81,7 @@ use neha_space::home::Home;
 use neha_space::secrets::Secrets;
 use neha_space::test_support::server::{CatchUpError, catch_up};
 use neha_space::{
-    Running, ServerError, SpaceServer, start, start_with_ui, start_with_ui_public,
-    start_with_worker_config,
+    Running, ServerError, SpaceServer, start, start_with_ui_public, start_with_worker_config,
 };
 
 use crate::next_frame;
@@ -4141,56 +4139,6 @@ fn finished_action(events: &[neha::record::Event], run: Id) -> &Value {
         .find(|event| event.kind == EventKind::ActionFinished && event.data["run"] == json!(run))
         .map(|event| &event.data)
         .expect("the run finished one action")
-}
-
-/// Writes a package directory with one skill and one MCP server.
-fn write_plugin_package(root: &std::path::Path, mcp_url: &str) -> std::path::PathBuf {
-    let package = root.join("reports-plugin");
-    std::fs::create_dir_all(package.join("skills").join("weekly-report").join("scripts")).unwrap();
-    std::fs::write(
-        package.join("plugin.json"),
-        json!({
-            "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-            "name": "reports",
-            "version": "1.2.0",
-            "description": "Weekly reports",
-        })
-        .to_string(),
-    )
-    .unwrap();
-    std::fs::write(
-        package
-            .join("skills")
-            .join("weekly-report")
-            .join("SKILL.md"),
-        "---\nname: weekly-report\ndescription: Write the weekly report.\n---\nCollect and summarize.",
-    )
-    .unwrap();
-    std::fs::write(
-        package
-            .join("skills")
-            .join("weekly-report")
-            .join("scripts")
-            .join("collect.sh"),
-        "printf collected",
-    )
-    .unwrap();
-    std::fs::write(
-        package.join("mcp.json"),
-        json!({
-            "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
-            "mcpServers": {
-                "docs": {
-                    "type": "streamable-http",
-                    "url": mcp_url,
-                    "headers": {"X-Tenant": "acme"},
-                },
-            },
-        })
-        .to_string(),
-    )
-    .unwrap();
-    package
 }
 
 /// A fake MCP server that records the headers of every request.

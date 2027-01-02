@@ -1,9 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use neha::id::Id;
-use neha::template::{BotTemplateSummary, TemplateSecretHit};
-use neha::time::Timestamp;
-use neha::vault::{VaultBots, VaultKind};
 use serde_json::json;
 
 use super::*;
@@ -1085,46 +1082,6 @@ fn attention_kind_accepts_legacy_takeover_alias() {
 }
 
 #[test]
-fn a_notification_list_keeps_its_nested_scope_and_mute() {
-    let answer = NotificationListResult {
-        mutes: vec![NotificationMuteEntry {
-            scope: neha::record::NotificationScope::Space,
-            muted: true,
-        }],
-    };
-    assert_eq!(
-        serde_json::to_value(answer).unwrap(),
-        json!({"mutes": [{"scope": {"kind": "space"}, "muted": true}]})
-    );
-}
-
-#[test]
-fn a_vault_entry_with_no_delivery_spells_its_use_as_null() {
-    let answer = VaultList {
-        entries: vec![VaultEntry {
-            entry: Id::new(),
-            kind: VaultKind::Secret,
-            name: "key".to_owned(),
-            label: "Key".to_owned(),
-            hint: "Use it".to_owned(),
-            bots: VaultBots::All,
-            template: None,
-            schema: None,
-            values: BTreeMap::new(),
-            variables: Vec::new(),
-            ephemeral_run: None,
-            readable: true,
-            last_used: None,
-            owner: Id::new(),
-        }],
-        requests: Vec::new(),
-    };
-    let value = serde_json::to_value(answer).unwrap();
-    assert_eq!(value["entries"][0]["last_used"], json!(null));
-    assert_eq!(value["entries"][0]["kind"], json!("secret"));
-}
-
-#[test]
 fn a_space_settings_answer_omits_optional_fields_it_does_not_know() {
     let answer = SpaceSettings {
         welcome_bot: true,
@@ -1219,34 +1176,6 @@ fn an_oauth_info_answer_from_before_client_metadata_documents_reads_the_capabili
         wire.get("client_id_metadata_document_supported").is_none(),
         "the false default is omitted from a serialized answer"
     );
-}
-
-#[test]
-fn a_bounded_run_action_omits_the_fields_the_bound_dropped() {
-    let action = RunShowAction {
-        id: Id::new(),
-        step: 2,
-        tool: "shell".to_owned(),
-        arguments: Some(json!({"command": "true"})),
-        server: None,
-        computer: None,
-        skill: None,
-        script: None,
-        script_sha256: None,
-        status: neha::record::ActionStatus::Succeeded,
-        summary: None,
-        result_hint: None,
-        output: Some("ok".to_owned()),
-        truncated: true,
-        omitted_bytes: None,
-        error: None,
-        image: None,
-    };
-    let value = serde_json::to_value(action).unwrap();
-    assert_eq!(value["status"], json!("succeeded"));
-    assert_eq!(value["truncated"], json!(true));
-    assert_eq!(value["arguments"], json!({"command": "true"}));
-    assert!(value.get("omitted_bytes").is_none());
 }
 
 #[test]
@@ -1469,154 +1398,6 @@ fn a_vault_submit_answer_keeps_the_recorded_persistence() {
     assert_eq!(value["granted"], json!(false));
     assert_eq!(value["ephemeral"], json!(false));
     assert!(value.get("persistent").is_none(), "{value}");
-}
-
-#[test]
-fn a_bot_template_result_reads_its_recorded_wire_shape() {
-    let scan = TemplateSecretHit {
-        path: "description".to_owned(),
-        severity: neha::template::TemplateSecretSeverity::SoftWarning,
-        rule: neha::template::TemplateSecretRule::Email,
-        snippet: "mail a@b.co".to_owned(),
-    };
-    let file = "a".repeat(64);
-    let plugin = BotTemplatePluginStatus {
-        plugin_id: "office".to_owned(),
-        name: "Office".to_owned(),
-        reason: "Spreadsheets.".to_owned(),
-        state: BotTemplatePluginState::Installed,
-        installed_plugin: None,
-        can_install: true,
-    };
-    let summary = BotTemplateSummary {
-        name: "Cart".to_owned(),
-        description: "A shopping assistant.".to_owned(),
-        picture: None,
-        guidelines: 2,
-        starter_prompts: 3,
-        skills: 1,
-        skill_scripts: 1,
-        plugins: 1,
-        setup_notes: 0,
-        soft_warnings: 1,
-    };
-    let preview = BotTemplatePreviewResult {
-        file: file.clone(),
-        size: 512,
-        template: summary,
-        plugins: vec![plugin],
-        can_install_plugins: false,
-        skills_instructions_only: true,
-        warnings: vec![scan.clone()],
-        hard_blocked: false,
-    };
-    validate_declared(
-        "bot_template_preview",
-        &serde_json::to_value(&preview).unwrap(),
-    );
-    assert_eq!(
-        result_type("bot_template_preview"),
-        Some(std::any::type_name::<BotTemplatePreviewResult>())
-    );
-    let export = BotTemplateExportResult {
-        file: file.clone(),
-        file_name: "Cart.neha-bot".to_owned(),
-        name: "Cart".to_owned(),
-        size: 512,
-        warnings: vec![scan.clone()],
-    };
-    validate_declared(
-        "bot_template_export",
-        &serde_json::to_value(&export).unwrap(),
-    );
-    assert_eq!(
-        result_type("bot_template_export"),
-        Some(std::any::type_name::<BotTemplateExportResult>())
-    );
-    let import = BotTemplateImportResult {
-        bot: Id::new(),
-        chat: Id::new(),
-        computer: Id::new(),
-        name: "Cart".to_owned(),
-        warnings: vec![scan],
-        enabled_plugins: vec!["office".to_owned()],
-        skipped_plugins: vec!["unknown".to_owned()],
-    };
-    validate_declared(
-        "bot_template_import",
-        &serde_json::to_value(&import).unwrap(),
-    );
-    assert_eq!(
-        result_type("bot_template_import"),
-        Some(std::any::type_name::<BotTemplateImportResult>())
-    );
-    let publish = BotTemplatePublishResult { bot: Id::new() };
-    validate_declared(
-        "bot_template_publish",
-        &serde_json::to_value(&publish).unwrap(),
-    );
-    assert_eq!(
-        result_type("bot_template_publish"),
-        Some(std::any::type_name::<BotTemplatePublishResult>())
-    );
-    let status_bot = Id::new();
-    let status = BotTemplateStatusResult {
-        bot: status_bot,
-        url: Some("https://pages.example.com/t/link".to_owned()),
-        published_at: Some(Timestamp::from_microseconds(1_000).unwrap()),
-        updated_at: Some(Timestamp::from_microseconds(2_000).unwrap()),
-        revoked_at: None,
-        snapshot: Some(file.clone()),
-    };
-    let status_json = serde_json::to_value(&status).unwrap();
-    assert!(status_json.get("revoked_at").is_none());
-    validate_declared("bot_template_status", &status_json);
-    assert_eq!(
-        result_type("bot_template_status"),
-        Some(std::any::type_name::<BotTemplateStatusResult>())
-    );
-    let never_published = BotTemplateStatusResult {
-        bot: status_bot,
-        url: None,
-        published_at: None,
-        updated_at: None,
-        revoked_at: None,
-        snapshot: None,
-    };
-    assert_eq!(
-        serde_json::to_value(&never_published).unwrap(),
-        json!({"bot": status_bot})
-    );
-    validate_declared(
-        "bot_template_status",
-        &serde_json::to_value(&never_published).unwrap(),
-    );
-    let revoke = BotTemplateRevokeResult {
-        bot: Id::new(),
-        revoked: true,
-    };
-    validate_declared(
-        "bot_template_revoke",
-        &serde_json::to_value(&revoke).unwrap(),
-    );
-    assert_eq!(
-        result_type("bot_template_revoke"),
-        Some(std::any::type_name::<BotTemplateRevokeResult>())
-    );
-    // The plugin state's wire spelling is stable and the installed plugin
-    // is omitted when the Space has none.
-    assert_eq!(
-        serde_json::to_value(BotTemplatePluginState::Installed).unwrap(),
-        serde_json::json!("installed")
-    );
-    assert_eq!(
-        serde_json::to_value(BotTemplatePluginState::Available).unwrap(),
-        serde_json::json!("available")
-    );
-    assert_eq!(
-        serde_json::to_value(BotTemplatePluginState::Unknown).unwrap(),
-        serde_json::json!("unknown")
-    );
 }
 
 /// Pins the result map's size to the `CommandCall` variant count.
