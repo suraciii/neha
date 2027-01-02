@@ -13893,6 +13893,16 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
         neha_bot::run::apply_interrupted_context(&mut history, &cursors, window, &interrupted);
         let task = neha_bot::run::load_task_context(store.backend(), &snapshot).await;
         neha_bot::run::append_task_context(&mut history, task.as_deref());
+        let traces = neha_bot::run::load_prior_tool_traces(store.backend(), &snapshot).await;
+        if !traces.is_empty() {
+            neha_bot::run::insert_prior_tool_traces(
+                &mut history,
+                &cursors,
+                window.is_some_and(|window| window.has_summary),
+                &snapshot,
+                &traces,
+            );
+        }
         history
     };
 
@@ -13927,7 +13937,6 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
         &HashMap::new(),
         None,
         &[],
-        false,
     )
     .await
     .expect("prepare_resume succeeds");
@@ -13971,7 +13980,6 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
         &HashMap::new(),
         Some(r2),
         &[],
-        false,
     )
     .await
     .expect("prepare_resume with yielded_run succeeds");
@@ -16788,7 +16796,7 @@ async fn prior_tool_traces_follow_the_bot_conversation_not_the_acting_user_or_th
         neha::record::ActionStatus::Failed
     );
     assert_eq!(trace.run.actions[1].error.as_deref(), Some("boom"));
-    // The real recovery path attaches the trace only when the Wip flag is on.
+    // The real recovery path attaches the prior trace.
     let current = state
         .read()
         .expect("state read")
@@ -16797,18 +16805,17 @@ async fn prior_tool_traces_follow_the_bot_conversation_not_the_acting_user_or_th
         .cloned()
         .expect("the current run");
     let pictures = HashMap::new();
-    let with_flag = crate::commands::runs::recovery::prepare_recovery(
+    let recovered = crate::commands::runs::recovery::prepare_recovery(
         store,
         state,
         &current,
         &McpCatalog::default(),
         &pictures,
         &[],
-        true,
     )
     .await
     .expect("the recovery plan");
-    let RecoveryPlan::Continue(plan) = with_flag else {
+    let RecoveryPlan::Continue(plan) = recovered else {
         panic!("the active run continues");
     };
     assert!(
@@ -16833,27 +16840,6 @@ async fn prior_tool_traces_follow_the_bot_conversation_not_the_acting_user_or_th
             .as_deref()
             .is_some_and(|content| content.contains("bob asks")),
         "the current User turn still ends the history"
-    );
-
-    let without_flag = crate::commands::runs::recovery::prepare_recovery(
-        store,
-        state,
-        &current,
-        &McpCatalog::default(),
-        &pictures,
-        &[],
-        false,
-    )
-    .await
-    .expect("the recovery plan without the flag");
-    let RecoveryPlan::Continue(plan) = without_flag else {
-        panic!("the active run continues");
-    };
-    assert!(
-        plan.history
-            .iter()
-            .all(|message| message.tool_calls.is_empty()),
-        "the Wip flag gates prior tool traces"
     );
 }
 
@@ -17142,7 +17128,6 @@ async fn prior_tool_traces_skip_runs_covered_by_a_compaction_summary() {
         &McpCatalog::default(),
         &HashMap::new(),
         &[],
-        true,
     )
     .await
     .expect("the recovery plan");

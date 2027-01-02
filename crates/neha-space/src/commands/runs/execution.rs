@@ -845,10 +845,6 @@ pub(crate) async fn finish_run(
     let secrets: &Secrets = &plane.secrets;
     let model: &dyn BotModelPort = deps.model.as_ref();
     let _events: &tokio::sync::broadcast::Sender<Arc<Event>> = &plane.events;
-    let conversation_continuity = deps.plane.flags.is_enabled(
-        neha::flags::FeatureFlag::BotConversationContinuity,
-        pending.acting,
-    );
 
     let prerequisite_evidence =
         neha_bot::run::load_prerequisite_evidence(store.backend(), state, pending.run).await;
@@ -1046,7 +1042,7 @@ pub(crate) async fn finish_run(
     // The pre-run summary must see the prior tool work it is about to replace.
     // Load the traces before compaction; without a compaction they are the
     // traces the Run will read.
-    let initial_prior_tool_traces = if conversation_continuity && pending.subagent.is_none() {
+    let initial_prior_tool_traces = if pending.subagent.is_none() {
         neha_bot::run::load_prior_tool_traces(store.backend(), &history_snapshot).await
     } else {
         Vec::new()
@@ -1087,16 +1083,15 @@ pub(crate) async fn finish_run(
     // A pre-run compaction rebuilt the history from the record, so read the
     // prior tool traces against that final snapshot. Without a compaction the
     // snapshot already loaded for the history is authoritative.
-    let trace_snapshot =
-        if conversation_continuity && pending.subagent.is_none() && compaction_happened {
-            match load_history_snapshot(store, state, pending.run).await {
-                Ok((snapshot, _guard)) => Some(snapshot),
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
-    let prior_tool_traces = if conversation_continuity && pending.subagent.is_none() {
+    let trace_snapshot = if pending.subagent.is_none() && compaction_happened {
+        match load_history_snapshot(store, state, pending.run).await {
+            Ok((snapshot, _guard)) => Some(snapshot),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let prior_tool_traces = if pending.subagent.is_none() {
         if compaction_happened {
             match trace_snapshot.as_ref() {
                 Some(snapshot) => {

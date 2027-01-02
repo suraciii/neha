@@ -1001,18 +1001,23 @@ async fn listing_and_updating_automations_gives_the_bot_local_next_run_text() {
         .await;
     {
         let recorded = fixture.recorded.lock().unwrap();
-        let bodies = recorded[before..]
-            .iter()
-            .map(Value::to_string)
-            .collect::<Vec<_>>()
-            .join("\n");
+        let mut paused_list = None;
+        for request in &recorded[before..] {
+            if let Some(messages) = request["messages"].as_array() {
+                for message in messages {
+                    if message["role"] == "tool"
+                        && let Some(content) = message["content"].as_str()
+                        && content.contains("\"space_paused\":true")
+                    {
+                        paused_list = Some(content.to_owned());
+                    }
+                }
+            }
+        }
+        let paused_list = paused_list.expect("the paused list result reaches the Model");
         assert!(
-            bodies.contains("\\\"space_paused\\\":true"),
-            "a paused Space says so instead of promising a run time: {bodies}"
-        );
-        assert!(
-            !bodies.contains("\\\"next_due_text\\\""),
-            "a paused Space omits the local next run: {bodies}"
+            !paused_list.contains("next_due_text"),
+            "a paused Space omits the local next run: {paused_list}"
         );
     }
     fixture.shutdown().await;

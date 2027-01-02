@@ -32,8 +32,8 @@ use neha_bot::run::{
     ContinuePlan, Finished, McpCatalog, OfferedTools, RecoveryInput, RecoveryPlan, RunQueue,
     fail_resume, fail_run, fail_run_with_code, finish_recovered_final,
     history_messages_from_snapshot, load_history_snapshot, load_resume_continuation,
-    prepare_recovery_snapshot_with_trace, replay_pictures, restore_loaded_tools,
-    resume_pending_with_billing, screens_offered, subagent_history_from_snapshot,
+    prepare_recovery_snapshot, replay_pictures, restore_loaded_tools, resume_pending_with_billing,
+    screens_offered, subagent_history_from_snapshot,
 };
 #[cfg(test)]
 use neha_bot::run::{plan_recovery, plan_resume};
@@ -438,10 +438,6 @@ async fn resume_run_inner(
     let instructions_only: bool = plane.config.skills.instructions_only;
     let secrets: &Secrets = &plane.secrets;
     let _events: &tokio::sync::broadcast::Sender<Arc<Event>> = &plane.events;
-    let conversation_continuity = deps.plane.flags.is_enabled(
-        neha::flags::FeatureFlag::BotConversationContinuity,
-        run.acting,
-    );
     let links: &ComputerLinks = &plane.links;
     let locks: &crate::commands::Locks = &plane.locks;
     let runs: &RunQueue = &plane.runs;
@@ -627,7 +623,6 @@ async fn resume_run_inner(
             &pictures,
             yielded_run,
             &link_allowed_origins(plane),
-            conversation_continuity,
         )
         .await
         {
@@ -775,7 +770,6 @@ async fn resume_run_inner(
         &recovered_offered.mcp,
         &pictures,
         &link_allowed_origins(plane),
-        conversation_continuity,
     )
     .await
     {
@@ -847,7 +841,6 @@ async fn resume_run_inner(
                             &recovered_offered.mcp,
                             &pictures,
                             &link_allowed_origins(plane),
-                            conversation_continuity,
                         )
                         .await
                         {
@@ -988,7 +981,6 @@ pub(crate) async fn prepare_resume(
     pictures: &HashMap<String, Picture>,
     yielded_run: Option<Id>,
     allowed_origins: &[String],
-    conversation_continuity: bool,
 ) -> Result<
     (
         Vec<neha_loop::Message>,
@@ -1058,15 +1050,11 @@ pub(crate) async fn prepare_resume(
         );
         // A waiting Run already read its prior tool traces in the request that
         // entered the wait; rebuilding the same base history keeps its prefix.
-        let prior_tool_traces = if conversation_continuity {
-            Box::pin(neha_bot::run::load_prior_tool_traces(
-                store.backend(),
-                &input.snapshot,
-            ))
-            .await
-        } else {
-            Vec::new()
-        };
+        let prior_tool_traces = Box::pin(neha_bot::run::load_prior_tool_traces(
+            store.backend(),
+            &input.snapshot,
+        ))
+        .await;
         if !prior_tool_traces.is_empty() {
             neha_bot::run::insert_prior_tool_traces(
                 &mut input.history,
@@ -1098,18 +1086,8 @@ pub(crate) async fn prepare_recovery(
     mcp: &McpCatalog,
     pictures: &HashMap<String, Picture>,
     allowed_origins: &[String],
-    conversation_continuity: bool,
 ) -> Result<RecoveryPlan, String> {
-    prepare_recovery_snapshot_with_trace(
-        store,
-        state,
-        run,
-        mcp,
-        pictures,
-        allowed_origins,
-        conversation_continuity,
-    )
-    .await
+    prepare_recovery_snapshot(store, state, run, mcp, pictures, allowed_origins).await
 }
 
 #[cfg(test)]
