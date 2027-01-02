@@ -243,10 +243,11 @@ pub fn is_widget_media_type(media_type: &str) -> bool {
 /// Checks one widget's HTML payload before storing it in Blobs.
 ///
 /// Rejects empty documents, NUL bytes, payloads above [`MAX_WIDGET_HTML_BYTES`],
-/// and obvious external network tags (`<script src="http...">`, `<link
-/// href="http...">`, `<meta http-equiv="refresh">`, CSS `@import url(http...)`)
-/// so the Bot gets an immediate, actionable correction instead of rendering a
-/// broken widget inside the zero-network sandbox.
+/// obvious external resources (`<script src>`, `<link href>`, `<img src>`, CSS
+/// `url(...)`/`@import`, `<meta http-equiv="refresh">`), unclosed `<style>` or
+/// `<script>` elements, duplicate `id` values, and non-finite SVG numbers
+/// (`NaN`/`Infinity`) so the Bot gets an immediate, actionable correction
+/// instead of rendering a broken widget inside the zero-network sandbox.
 pub fn validate_widget_html(html: &str) -> Result<(), EventDataError> {
     if html.contains('\0') {
         return Err(EventDataError::Data(
@@ -265,21 +266,7 @@ pub fn validate_widget_html(html: &str) -> Result<(), EventDataError> {
             html.len()
         )));
     }
-    let lower = html.to_ascii_lowercase();
-    if has_external_resource_tag(&lower) {
-        return Err(EventDataError::Data(
-            "widget HTML runs in an offline zero-network sandbox and cannot load external \
-             scripts, stylesheets, or CDN URLs; declare bundled `libs` (chart.js, katex, d3) \
-             or inline SVG/CSS/JS instead"
-                .to_owned(),
-        ));
-    }
-    if has_meta_refresh(&lower) {
-        return Err(EventDataError::Data(
-            "widget HTML cannot contain <meta http-equiv=\"refresh\">".to_owned(),
-        ));
-    }
-    Ok(())
+    scan_widget_html(html)
 }
 
 fn validate_text_field(
@@ -331,107 +318,434 @@ fn collapse_multiline(text: &str) -> String {
         .join("\n")
 }
 
-/// Scans lowercased HTML for external `<script src=...>`, `<link href=...>`,
-/// or CSS `@import` references pointing to `http://`, `https://`, or `//`.
-fn has_external_resource_tag(lower: &str) -> bool {
-    if has_external_css_import(lower) {
-        return true;
-    }
-    for (tag, attr) in [("<script", "src"), ("<link", "href")] {
-        let mut cursor = lower;
-        while let Some(start) = cursor.find(tag) {
-            let after_tag = &cursor[start + tag.len()..];
-            // Ensure `<script` is followed by whitespace or `>` or `/`, not `<scriptfoo`.
-            let boundary_ok = after_tag
-                .as_bytes()
-                .first()
-                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/');
-            if boundary_ok {
-                let end = after_tag.find('>').unwrap_or(after_tag.len());
-                let attrs = &after_tag[..end];
-                if attr_has_external_url(attrs, attr) {
-                    return true;
-                }
-                cursor = &after_tag[end..];
-            } else {
-                cursor = after_tag;
-            }
-        }
-    }
-    false
+const EXTERNAL_RESOURCE_MESSAGE: &str = "widget HTML runs in an offline zero-network sandbox and \
+     cannot load external scripts, stylesheets, or CDN URLs; declare bundled `libs` (chart.js, \
+     katex, d3) or inline SVG/CSS/JS instead";
+
+fn external_resource_error() -> EventDataError {
+    EventDataError::Data(EXTERNAL_RESOURCE_MESSAGE.to_owned())
 }
 
-fn attr_has_external_url(attrs: &str, attr_name: &str) -> bool {
-    let mut cursor = attrs;
-    while let Some(pos) = cursor.find(attr_name) {
-        let before_ok = pos == 0
-            || cursor.as_bytes()[pos - 1].is_ascii_whitespace()
-            || cursor.as_bytes()[pos - 1] == b'/';
-        let after = &cursor[pos + attr_name.len()..];
-        let trimmed = after.trim_start();
-        if before_ok && let Some(after_eq) = trimmed.strip_prefix('=') {
-            let val = after_eq.trim_start();
-            let unquoted = val
-                .strip_prefix('"')
-                .or_else(|| val.strip_prefix('\''))
-                .unwrap_or(val)
-                .trim_start();
-            if unquoted.starts_with("http://")
-                || unquoted.starts_with("https://")
-                || unquoted.starts_with("//")
+fn external_image_error() -> EventDataError {
+    EventDataError::Data(
+        "widget HTML runs in an offline zero-network sandbox and cannot load external images; \
+         use a `data:` URI or inline SVG instead"
+            .to_owned(),
+    )
+}
+
+fn external_css_url_error() -> EventDataError {
+    EventDataError::Data(
+        "widget HTML runs in an offline zero-network sandbox and cannot load external CSS \
+         `url(...)` resources; use a `data:` URI or inline SVG instead"
+            .to_owned(),
+    )
+}
+
+fn unclosed_raw_text_error(tag: &str) -> EventDataError {
+    EventDataError::Data(format!(
+        "widget HTML has an unclosed <{tag}> element; close it with </{tag}>"
+    ))
+}
+
+fn duplicate_id_error(id: &str) -> EventDataError {
+    EventDataError::Data(format!(
+        "widget HTML repeats id {:?}; each id must be unique because scripts, labels, and SVG \
+         references resolve by id",
+        clip_for_error(id, 48)
+    ))
+}
+
+fn non_finite_svg_error(tag: &str, attr: &str, token: &str) -> EventDataError {
+    EventDataError::Data(format!(
+        "widget HTML has a non-finite SVG value `{token}` in <{tag}> attribute `{attr}`; compute \
+         finite numbers before rendering SVG (NaN/Infinity render nothing)"
+    ))
+}
+
+fn clip_for_error(text: &str, max_chars: usize) -> &str {
+    match text.char_indices().nth(max_chars) {
+        Some((index, _)) => &text[..index],
+        None => text,
+    }
+}
+
+struct WidgetAttr<'a> {
+    name: &'a str,
+    value: Option<&'a str>,
+}
+
+enum CssExternalResource {
+    Import,
+    Url,
+}
+
+/// Lightweight lexical scan for the high-frequency ways a model-authored widget
+/// breaks inside the sandbox: unclosed `<style>`/`<script>`, duplicate `id`,
+/// non-finite SVG numbers, and external `<img>`/CSS resources. Comments and
+/// raw `<script>`/`<style>` text are skipped so legal JavaScript/CSS strings
+/// never trigger false positives.
+fn scan_widget_html(html: &str) -> Result<(), EventDataError> {
+    let bytes = html.as_bytes();
+    let mut index = 0;
+    let mut svg_depth = 0usize;
+    let mut ids = std::collections::HashSet::new();
+    while index < bytes.len() {
+        if bytes[index] != b'<' {
+            index += 1;
+            continue;
+        }
+        if html[index..].starts_with("<!--") {
+            match html[index + 4..].find("-->") {
+                Some(offset) => index += 4 + offset + 3,
+                None => break,
+            }
+            continue;
+        }
+        if index + 1 < bytes.len() && matches!(bytes[index + 1], b'!' | b'?') {
+            match html[index..].find('>') {
+                Some(offset) => index += offset + 1,
+                None => break,
+            }
+            continue;
+        }
+        if index + 1 < bytes.len() && bytes[index + 1] == b'/' {
+            let name_start = index + 2;
+            let name_end = tag_name_end(bytes, name_start);
+            if html[name_start..name_end].eq_ignore_ascii_case("svg") {
+                svg_depth = svg_depth.saturating_sub(1);
+            }
+            match html[name_end..].find('>') {
+                Some(offset) => index = name_end + offset + 1,
+                None => break,
+            }
+            continue;
+        }
+
+        let name_start = index + 1;
+        let name_end = tag_name_end(bytes, name_start);
+        if name_end == name_start {
+            index += 1;
+            continue;
+        }
+        let name = &html[name_start..name_end];
+        let tag = name.to_ascii_lowercase();
+        let Some(tag_end) = find_tag_end(html, name_end) else {
+            if tag == "script" || tag == "style" {
+                return Err(unclosed_raw_text_error(&tag));
+            }
+            break;
+        };
+        let attrs_slice = &html[name_end..tag_end];
+        let self_closing = attrs_slice.trim_end().ends_with('/');
+        let attrs = parse_attributes(attrs_slice);
+        let is_svg = tag == "svg";
+        let inside_svg = is_svg || svg_depth > 0;
+
+        for attr in &attrs {
+            let Some(value) = attr.value else {
+                continue;
+            };
+            if attr.name.eq_ignore_ascii_case("id")
+                && !value.trim().is_empty()
+                && !ids.insert(value)
             {
-                return true;
+                return Err(duplicate_id_error(value));
+            }
+            if attr.name.eq_ignore_ascii_case("style") && css_external_resource(value).is_some() {
+                return Err(external_css_url_error());
+            }
+            if tag == "img"
+                && attr.name.eq_ignore_ascii_case("src")
+                && attr_value_is_external(value)
+            {
+                return Err(external_image_error());
+            }
+            if tag == "script"
+                && attr.name.eq_ignore_ascii_case("src")
+                && attr_value_is_external(value)
+            {
+                return Err(external_resource_error());
+            }
+            if tag == "link"
+                && attr.name.eq_ignore_ascii_case("href")
+                && attr_value_is_external(value)
+            {
+                return Err(external_resource_error());
+            }
+            if tag == "meta"
+                && attr.name.eq_ignore_ascii_case("http-equiv")
+                && value.trim().eq_ignore_ascii_case("refresh")
+            {
+                return Err(EventDataError::Data(
+                    "widget HTML cannot contain <meta http-equiv=\"refresh\">".to_owned(),
+                ));
+            }
+            if inside_svg && let Some(token) = svg_value_non_finite_token(value) {
+                return Err(non_finite_svg_error(&tag, attr.name, token));
             }
         }
-        cursor = after;
+
+        if tag == "script" || tag == "style" {
+            let content_start = tag_end + 1;
+            let Some((content_end, close_end)) = find_raw_text_end(html, content_start, &tag)
+            else {
+                return Err(unclosed_raw_text_error(&tag));
+            };
+            if tag == "style" {
+                match css_external_resource(&html[content_start..content_end]) {
+                    Some(CssExternalResource::Import) => return Err(external_resource_error()),
+                    Some(CssExternalResource::Url) => return Err(external_css_url_error()),
+                    None => {}
+                }
+            }
+            index = close_end;
+            continue;
+        }
+        if is_svg && !self_closing {
+            svg_depth += 1;
+        }
+        index = tag_end + 1;
     }
-    false
+    Ok(())
 }
 
-fn has_external_css_import(lower: &str) -> bool {
-    let mut cursor = lower;
-    while let Some(pos) = cursor.find("@import") {
-        let after = cursor[pos + "@import".len()..].trim_start();
-        let target = after
-            .strip_prefix("url(")
-            .map(str::trim_start)
-            .unwrap_or(after);
-        let unquoted = target
-            .strip_prefix('"')
-            .or_else(|| target.strip_prefix('\''))
-            .unwrap_or(target)
-            .trim_start();
-        if unquoted.starts_with("http://")
-            || unquoted.starts_with("https://")
-            || unquoted.starts_with("//")
+fn tag_name_end(bytes: &[u8], start: usize) -> usize {
+    let mut end = start;
+    while end < bytes.len()
+        && !bytes[end].is_ascii_whitespace()
+        && !matches!(bytes[end], b'/' | b'>')
+    {
+        end += 1;
+    }
+    end
+}
+
+fn find_tag_end(html: &str, from: usize) -> Option<usize> {
+    let bytes = html.as_bytes();
+    let mut index = from;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'=' => {
+                let mut value_start = index + 1;
+                while value_start < bytes.len() && bytes[value_start].is_ascii_whitespace() {
+                    value_start += 1;
+                }
+                if value_start < bytes.len() && matches!(bytes[value_start], b'"' | b'\'') {
+                    let quote = bytes[value_start];
+                    value_start += 1;
+                    while value_start < bytes.len() && bytes[value_start] != quote {
+                        value_start += 1;
+                    }
+                    if value_start < bytes.len() {
+                        value_start += 1;
+                    }
+                    index = value_start;
+                    continue;
+                }
+            }
+            b'>' => return Some(index),
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+fn parse_attributes(attrs: &str) -> Vec<WidgetAttr<'_>> {
+    let bytes = attrs.as_bytes();
+    let mut parsed = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        while index < bytes.len() && (bytes[index].is_ascii_whitespace() || bytes[index] == b'/') {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            break;
+        }
+        let name_start = index;
+        while index < bytes.len()
+            && !bytes[index].is_ascii_whitespace()
+            && !matches!(bytes[index], b'=' | b'>' | b'/')
         {
-            return true;
+            index += 1;
         }
-        cursor = after;
+        if index == name_start {
+            index += 1;
+            continue;
+        }
+        let name = &attrs[name_start..index];
+        let mut next = index;
+        while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+            next += 1;
+        }
+        let value = if next < bytes.len() && bytes[next] == b'=' {
+            next += 1;
+            while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                next += 1;
+            }
+            if next < bytes.len() && matches!(bytes[next], b'"' | b'\'') {
+                let quote = bytes[next];
+                next += 1;
+                let value_start = next;
+                while next < bytes.len() && bytes[next] != quote {
+                    next += 1;
+                }
+                let value = &attrs[value_start..next];
+                if next < bytes.len() {
+                    next += 1;
+                }
+                Some(value)
+            } else {
+                let value_start = next;
+                while next < bytes.len()
+                    && !bytes[next].is_ascii_whitespace()
+                    && bytes[next] != b'>'
+                {
+                    next += 1;
+                }
+                Some(&attrs[value_start..next])
+            }
+        } else {
+            None
+        };
+        parsed.push(WidgetAttr { name, value });
+        index = next;
     }
-    false
+    parsed
 }
 
-fn has_meta_refresh(lower: &str) -> bool {
-    let mut cursor = lower;
-    while let Some(start) = cursor.find("<meta") {
-        let after_tag = &cursor[start + "<meta".len()..];
-        let boundary_ok = after_tag
-            .as_bytes()
-            .first()
-            .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/');
-        if boundary_ok {
-            let end = after_tag.find('>').unwrap_or(after_tag.len());
-            let attrs = &after_tag[..end];
-            if attrs.contains("http-equiv") && attrs.contains("refresh") {
-                return true;
+fn find_raw_text_end(html: &str, from: usize, tag: &str) -> Option<(usize, usize)> {
+    let bytes = html.as_bytes();
+    let tag_bytes = tag.as_bytes();
+    let mut index = from;
+    while index + 2 + tag_bytes.len() <= bytes.len() {
+        if bytes[index] == b'<' && bytes[index + 1] == b'/' {
+            let name_start = index + 2;
+            let name_end = name_start + tag_bytes.len();
+            if bytes[name_start..name_end].eq_ignore_ascii_case(tag_bytes) {
+                let after = name_end;
+                if after < bytes.len()
+                    && (bytes[after].is_ascii_whitespace() || matches!(bytes[after], b'>' | b'/'))
+                {
+                    let mut close_end = after;
+                    while close_end < bytes.len() && bytes[close_end] != b'>' {
+                        close_end += 1;
+                    }
+                    if close_end < bytes.len() {
+                        return Some((index, close_end + 1));
+                    }
+                    return None;
+                }
             }
-            cursor = &after_tag[end..];
-        } else {
-            cursor = after_tag;
         }
+        index += 1;
     }
-    false
+    None
+}
+
+fn attr_value_is_external(value: &str) -> bool {
+    starts_external_url(value.trim_start().as_bytes())
+}
+
+fn starts_external_url(bytes: &[u8]) -> bool {
+    starts_with_ascii_ignore_case(bytes, b"http://")
+        || starts_with_ascii_ignore_case(bytes, b"https://")
+        || bytes.starts_with(b"//")
+}
+
+fn starts_with_ascii_ignore_case(bytes: &[u8], prefix: &[u8]) -> bool {
+    bytes.len() >= prefix.len() && bytes[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+fn svg_value_non_finite_token(value: &str) -> Option<&str> {
+    value
+        .split(|ch: char| ch.is_ascii_whitespace() || matches!(ch, ',' | ';'))
+        .find(|token| matches!(*token, "NaN" | "Infinity" | "-Infinity"))
+}
+
+fn css_external_resource(css: &str) -> Option<CssExternalResource> {
+    let bytes = css.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'*' {
+            index += 2;
+            while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/') {
+                index += 1;
+            }
+            index = if index + 1 < bytes.len() {
+                index + 2
+            } else {
+                bytes.len()
+            };
+            continue;
+        }
+        if matches!(bytes[index], b'"' | b'\'') {
+            let quote = bytes[index];
+            index += 1;
+            while index < bytes.len() {
+                if bytes[index] == b'\\' {
+                    index = (index + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[index] == quote {
+                    index += 1;
+                    break;
+                }
+                index += 1;
+            }
+            continue;
+        }
+        if bytes[index] == b'@' && starts_with_ascii_ignore_case(&bytes[index..], b"@import") {
+            let mut next = index + b"@import".len();
+            if next < bytes.len()
+                && !(bytes[next].is_ascii_whitespace()
+                    || matches!(bytes[next], b'"' | b'\'' | b'u' | b'U'))
+            {
+                index += b"@import".len();
+                continue;
+            }
+            while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                next += 1;
+            }
+            if starts_with_ascii_ignore_case(&bytes[next..], b"url(") {
+                next += 4;
+                while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                    next += 1;
+                }
+            }
+            if next < bytes.len() && matches!(bytes[next], b'"' | b'\'') {
+                next += 1;
+            }
+            while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                next += 1;
+            }
+            if starts_external_url(&bytes[next..]) {
+                return Some(CssExternalResource::Import);
+            }
+            index += b"@import".len();
+            continue;
+        }
+        if starts_with_ascii_ignore_case(&bytes[index..], b"url(") {
+            let mut next = index + 4;
+            while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                next += 1;
+            }
+            if next < bytes.len() && matches!(bytes[next], b'"' | b'\'') {
+                next += 1;
+            }
+            while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                next += 1;
+            }
+            if starts_external_url(&bytes[next..]) {
+                return Some(CssExternalResource::Url);
+            }
+            index += 4;
+            continue;
+        }
+        index += 1;
+    }
+    None
 }
 
 #[cfg(test)]
@@ -534,5 +848,130 @@ mod tests {
         );
         let huge = "a".repeat(MAX_WIDGET_HTML_BYTES + 1);
         assert!(validate_widget_html(&huge).is_err());
+    }
+
+    fn widget_data_error(html: &str) -> String {
+        match validate_widget_html(html) {
+            Err(EventDataError::Data(message)) => message,
+            Err(other) => panic!("expected a data error, got {other:?}"),
+            Ok(()) => panic!("expected a data error for {html:?}"),
+        }
+    }
+
+    #[test]
+    fn validate_widget_html_rejects_unclosed_style_and_script_but_skips_comments() {
+        for ok in [
+            "<style>.a{color:red}</style>",
+            "<STYLE>.a{color:red}</STYLE>",
+            "<script>const x = 1;</script>",
+            "<SCRIPT>const x = 1;</SCRIPT>",
+            "<!-- <style> --><div>ok</div>",
+            "<!-- <script> --><div>ok</div>",
+            "<!-- <script src=\"https://x.test/a.js\"></script> --><div>ok</div>",
+            "<!-- <link href=\"https://x.test/a.css\"> --><div>ok</div>",
+            "<style>.a{color:red}</style><script>const s = \"</style>\";</script>",
+            "<style>/* </script> */ .a{color:red}</style>",
+            "<script>const s = '<div><style>id=\"x\"</style>url(http://x) NaN';</script>",
+        ] {
+            assert!(validate_widget_html(ok).is_ok(), "should allow {ok:?}");
+        }
+
+        for bad in [
+            "<style>.a{color:red}",
+            "<script>const x = 1;",
+            "<script/>",
+            "<style/>",
+            "<STYLE>.a{color:red}",
+        ] {
+            let message = widget_data_error(bad);
+            assert!(
+                message.contains("unclosed"),
+                "unclosed message should explain the fix: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_widget_html_rejects_duplicate_ids_but_skips_comments_and_raw_text() {
+        for ok in [
+            "<div id=\"a\"></div><div id=\"b\"></div>",
+            "<div id=\"A\"></div><div id=\"a\"></div>",
+            "<div id=\"\"></div><div id=\"\"></div>",
+            "<!-- <div id=\"a\"></div> --><div id=\"a\"></div>",
+            "<script>const s = 'id=\"a\"';</script><div id=\"a\"></div>",
+            "<style>/* id=\"a\" */</style><div id=\"a\"></div>",
+        ] {
+            assert!(validate_widget_html(ok).is_ok(), "should allow {ok:?}");
+        }
+
+        for bad in [
+            "<div id=\"dup\"></div><div id='dup'></div>",
+            "<div id=dup></div><span id=dup></span>",
+        ] {
+            let message = widget_data_error(bad);
+            assert!(
+                message.contains("repeats id") && message.contains("dup"),
+                "duplicate id message should name the id: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_widget_html_rejects_non_finite_svg_values_but_allows_plain_text_and_scripts() {
+        for ok in [
+            "<svg><text>infinity NaN</text></svg>",
+            "<svg><path d=\"M0 0 L infinity 10\" data-note=\"nan\"/></svg>",
+            "<div data-label=\"NaN\"></div>",
+            "<script>const x = NaN; const y = Infinity; const z = -Infinity;</script>",
+        ] {
+            assert!(validate_widget_html(ok).is_ok(), "should allow {ok:?}");
+        }
+
+        let message = widget_data_error("<svg><circle cx=\"NaN\" cy=\"0\" r=\"5\"/></svg>");
+        assert!(
+            message.contains("NaN") && message.contains("circle") && message.contains("cx"),
+            "non-finite SVG message should name the element and attribute: {message}"
+        );
+        for bad in [
+            "<svg><path d=\"M0 0 L Infinity 10\"/></svg>",
+            "<svg><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"-Infinity\"/></svg>",
+            "<svg><svg><circle cx=\"NaN\"/></svg></svg>",
+            "<svg></svg><svg><rect width=\"NaN\"/></svg>",
+            "<svg viewBox=\"0 0 NaN 10\"></svg>",
+        ] {
+            assert!(
+                widget_data_error(bad).contains("non-finite SVG value"),
+                "should reject {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_widget_html_rejects_external_images_and_css_urls_but_allows_script_strings() {
+        for ok in [
+            "<img src=\"data:image/png;base64,AAAA\">",
+            "<style>.a{background:url(data:image/png;base64,AAAA)}</style>",
+            "<style>/* url(http://x.test/a.png) */ .a{color:red}</style>",
+            "<!-- <img src=\"https://x.test/a.png\"> -->",
+            "<script>const a = '<img src=https://x.test/a.png>'; const b = \"url(http://x.test)\";</script>",
+            "<script>const c = '@import url(https://x.test/a.css)';</script>",
+        ] {
+            assert!(validate_widget_html(ok).is_ok(), "should allow {ok:?}");
+        }
+
+        for bad in [
+            "<img src=\"https://x.test/a.png\">",
+            "<img src='//x.test/a.png'>",
+            "<img src=http://x.test/a.png>",
+            "<div style=\"background:url(https://x.test/a.png)\"></div>",
+            "<div style='background: url(\"//x.test/a.png\")'></div>",
+            "<style>.a{background:url('https://x.test/a.png')}</style>",
+        ] {
+            let message = widget_data_error(bad);
+            assert!(
+                message.contains("offline zero-network sandbox"),
+                "external resource message should keep the sandbox wording: {message}"
+            );
+        }
     }
 }
