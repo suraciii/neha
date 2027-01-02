@@ -108,6 +108,7 @@ pub(crate) fn viewed_computer_for(
         view.update_policy = None;
         view.update_progress = None;
         view.desktop_auto_install = None;
+        view.desktop_power = None;
         view.update_status = view.update_status.filter(|status| {
             matches!(
                 status,
@@ -149,6 +150,7 @@ pub(crate) fn viewed_computer(
     computer.max_background_processes = None;
     computer.max_background_processes_pinned = None;
     computer.desktop_auto_install = None;
+    computer.desktop_power = None;
     computer.update_progress = None;
     // A non-Local Computer never has an update policy, whatever a damaged
     // row says. Application grants and foreground consent are Local-only too.
@@ -189,6 +191,7 @@ pub(crate) fn viewed_computer(
         computer.max_background_processes_pinned =
             links.max_background_processes_pinned(computer.id);
         computer.desktop_auto_install = links.desktop_auto_install(computer.id);
+        computer.desktop_power = links.desktop_power(computer.id);
     } else if computer.kind == "hosted" {
         if links.hosted_workers() {
             computer.max_background_processes = links

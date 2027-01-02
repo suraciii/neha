@@ -14,6 +14,7 @@ export const ACTION_SETTINGS_SECTIONS = [
   "account",
   "general",
   "members",
+  "labs",
 ] as const;
 
 export type ActionSettingsSection = (typeof ACTION_SETTINGS_SECTIONS)[number];

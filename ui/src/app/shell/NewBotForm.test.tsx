@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-li
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotTemplatePreviewResult } from "@/pages/chat";
-import type { Commands, Computer } from "@/shared/api";
+import type { BotPicture, Commands, Computer } from "@/shared/api";
 import { ApiError } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
@@ -54,6 +54,13 @@ function renderForm(
       plugins?: string[],
     ) => Promise<string | null>;
     onCreated?: () => void;
+    onCreate?: (
+      name: string,
+      computer?: string,
+      picture?: BotPicture,
+      instructions?: string,
+      description?: string,
+    ) => Promise<string | null>;
   } = {},
 ) {
   const list = typeof computers === "function" ? computers : () => computers;
@@ -64,7 +71,7 @@ function renderForm(
       computers={list()}
       commands={commands}
       defaultPersonalModelLabel={options.defaultPersonalModelLabel}
-      onCreate={async () => null}
+      onCreate={options.onCreate ?? (async () => null)}
       onCreateFromTemplate={options.onCreateFromTemplate}
       onCancel={() => {}}
       onCreated={options.onCreated ?? (() => {})}
@@ -443,6 +450,114 @@ describe("NewBotForm Personal Model note", () => {
     renderForm([hostedDefault]);
     const body = document.querySelector(".roster-create")?.textContent ?? "";
     expect(body).not.toContain("Personal Model");
+  });
+});
+
+describe("NewBotForm picture draft", () => {
+  function doneButton(): HTMLButtonElement {
+    const found = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (known) => (known.getAttribute("aria-label") ?? known.textContent?.trim()) === "Done",
+    );
+    if (!found) throw new Error("no Done button");
+    return found;
+  }
+
+  function picturePreview(): HTMLElement | null {
+    return document.querySelector<HTMLElement>("[data-newbot-picture] div");
+  }
+
+  it("keeps a hand-picked colour across name edits and cancels a later change on Escape", async () => {
+    const onCreate = vi.fn(async () => null);
+    renderForm([localOne], { onCreate });
+    const name = document.querySelector<HTMLInputElement>('input[name="bot_name"]');
+    if (!name) throw new Error("no Bot name field");
+    flush(() => fireEvent.input(name, { target: { value: "Kite" } }));
+
+    click(document.querySelector<HTMLButtonElement>("[data-newbot-picture]"));
+    await waitFor(() => expect(document.querySelector("[data-avatar-series]")).toBeTruthy());
+    click(document.querySelector('[data-avatar-series="cat_ears"]'));
+    await waitFor(() => expect(document.querySelector('[data-cat-option="wink"]')).toBeTruthy());
+    click(document.querySelector('[data-cat-option="wink"]'));
+    click(document.querySelector('[data-trait="colour"]'));
+    click(document.querySelector('[data-colour-swatch="green"]'));
+    click(doneButton());
+
+    await waitFor(() =>
+      expect(picturePreview()?.querySelector("svg")?.getAttribute("data-cat-id")).toBe("wink"),
+    );
+    expect(picturePreview()?.classList.contains("bav-c--green")).toBe(true);
+
+    // A later name edit keeps the colour the User picked instead of deriving
+    // a new one from the name.
+    const renamed = document.querySelector<HTMLInputElement>('input[name="bot_name"]');
+    if (!renamed) throw new Error("no renamed Bot field");
+    flush(() => fireEvent.input(renamed, { target: { value: "Nova" } }));
+    expect(picturePreview()?.classList.contains("bav-c--green")).toBe(true);
+
+    // Reopening keeps the per-style draft; switching series and pressing
+    // Escape rolls back to the last confirmed picture.
+    click(document.querySelector<HTMLButtonElement>("[data-newbot-picture]"));
+    await waitFor(() => expect(document.querySelector("[data-avatar-series]")).toBeTruthy());
+    expect(document.querySelector('[data-trait="colour"]')?.getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    click(document.querySelector('[data-avatar-series="vermilion"]'));
+    flush(() => closeShortcutLayer());
+    await waitFor(() => expect(document.querySelector('input[name="bot_name"]')).toBeTruthy());
+    expect(picturePreview()?.classList.contains("bav-c--green")).toBe(true);
+    expect(picturePreview()?.querySelector("svg")?.getAttribute("data-cat-id")).toBe("wink");
+
+    click(confirmButton());
+    await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1));
+    expect(onCreate).toHaveBeenCalledWith(
+      "Nova",
+      undefined,
+      {
+        engine: "cat_ears",
+        cat: "wink",
+        colour: "green",
+      },
+      undefined,
+      undefined,
+    );
+  });
+
+  it("derives an untouched colour from a later name and keeps the look when a second visit picks a colour", async () => {
+    const onCreate = vi.fn(async () => null);
+    renderForm([localOne], { onCreate });
+    click(document.querySelector<HTMLButtonElement>("[data-newbot-picture]"));
+    await waitFor(() => expect(document.querySelector("[data-avatar-series]")).toBeTruthy());
+    click(document.querySelector('[data-avatar-series="cat_ears"]'));
+    await waitFor(() => expect(document.querySelector('[data-cat-option="hello"]')).toBeTruthy());
+    click(document.querySelector('[data-cat-option="hello"]'));
+    click(doneButton());
+
+    await waitFor(() =>
+      expect(picturePreview()?.querySelector("svg")?.getAttribute("data-cat-id")).toBe("hello"),
+    );
+    const name = document.querySelector<HTMLInputElement>('input[name="bot_name"]');
+    if (!name) throw new Error("no Bot name field");
+    flush(() => fireEvent.input(name, { target: { value: "Nova" } }));
+    expect(picturePreview()?.classList.contains("bav-c--gray")).toBe(true);
+    expect(picturePreview()?.querySelector("svg")?.getAttribute("data-cat-id")).toBe("hello");
+
+    click(document.querySelector<HTMLButtonElement>("[data-newbot-picture]"));
+    await waitFor(() => expect(document.querySelector("[data-avatar-series]")).toBeTruthy());
+    click(document.querySelector('[data-trait="colour"]'));
+    click(document.querySelector('[data-colour-swatch="green"]'));
+    click(doneButton());
+    await waitFor(() => expect(picturePreview()?.classList.contains("bav-c--green")).toBe(true));
+    expect(picturePreview()?.querySelector("svg")?.getAttribute("data-cat-id")).toBe("hello");
+
+    click(confirmButton());
+    await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1));
+    expect(onCreate).toHaveBeenCalledWith(
+      "Nova",
+      undefined,
+      { engine: "cat_ears", cat: "hello", colour: "green" },
+      undefined,
+      undefined,
+    );
   });
 });
 

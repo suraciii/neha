@@ -70,7 +70,7 @@ To reach your desktop Local Space from a phone or another laptop:
 1. Open **Remote Access** from the app menu or tray menu and choose **Remote Access Settings…**.
 2. **Direct access** is enabled by default so another Neha app on your local network or Tailscale can pair with a one-time connect code without exposing any web port.
 3. Turn on **Enable Remote Access** to expose your Local Space over HTTPS through a self-hosted [Neha Relay](relay.md) or your own reverse proxy / Tailscale Serve, then scan the phone pairing QR code.
-4. Keep **Keep this computer awake while Remote Access is on** enabled so your phone can still connect while the display sleeps.
+4. Leave **Keep this computer awake** enabled in the app menu, tray menu, or launcher settings so your phone can still connect while the display sleeps; see [Keep the computer reachable](remote-access.md#keep-the-computer-reachable) for both power tiers.
 
 See [Reach a Local Space from a phone or another computer](remote-access.md) for full setup and troubleshooting.
 

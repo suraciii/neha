@@ -226,6 +226,28 @@ describe("Computer detail sections", () => {
     expect(unlocked.container.textContent).not.toContain("The desktop is locked or inactive");
   });
 
+  it("shows active local power tiers read-only in the device permissions detail", () => {
+    const view = render(() => (
+      <ComputerPermissionSection
+        computer={makeComputer({
+          path_style: "windows",
+          sandboxed: false,
+          permissions: [{ kind: "desktop_session", state: "unlocked" }],
+          desktop_power: { keep_awake: true, prevent_auto_lock: true },
+        })}
+        openDevice={() => "c1"}
+        onToggleDevice={() => {}}
+        selectedId={() => "c1"}
+        permission={createPermissionState()}
+        onRequestPermission={async () => "Opened"}
+      />
+    ));
+    expect(view.container.textContent).toContain("Keep awake · On");
+    expect(view.container.textContent).toContain("Prevent auto-lock · On");
+    expect(within(view.container).queryByRole("switch", { name: /Keep awake/ })).toBeNull();
+    expect(within(view.container).queryByRole("switch", { name: /Prevent auto-lock/ })).toBeNull();
+  });
+
   it("shows app foreground policy without OS permission rows when local app control is enabled", async () => {
     const [computer, setComputer] = createSignal(makeComputer({ permissions: [] }));
     const onSetAppForegroundPolicy = vi.fn(async () => true);

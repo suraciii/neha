@@ -1364,6 +1364,13 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     }
   }
   if (event.kind === "neha.action.finished" && run) {
+    const refusal = event.data as { refused_reason?: unknown; refused_computer?: unknown };
+    if (
+      refusal.refused_reason === "desktop_locked" &&
+      typeof refusal.refused_computer === "string"
+    ) {
+      host.noteDesktopRefusal?.(run, refusal.refused_computer);
+    }
     const action = actionOf(event.data);
     host.activity.forgetActionIntent(run, action);
     const tool = toolOf(event.data);

@@ -741,6 +741,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
                 max_background_processes: None,
                 max_background_processes_pinned: None,
                 desktop_auto_install: None,
+                desktop_power: None,
             },
         );
     // A strictly lazy Space provisions a Worker only for demand. The Wake is
@@ -2892,6 +2893,7 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
                     max_background_processes: None,
                     max_background_processes_pinned: None,
                     desktop_auto_install: None,
+                    desktop_power: None,
                 },
             );
         // A running Hosted Computer has an online channel and an Awake phase.

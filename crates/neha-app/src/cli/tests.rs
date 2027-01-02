@@ -1590,6 +1590,10 @@ fn every_action_target_names_the_app_and_only_real_commands() {
             settings(SettingsSection::Members, false),
             "neha invitation list".to_owned(),
         ),
+        (
+            settings(SettingsSection::Labs, false),
+            "neha feature enable <key>".to_owned(),
+        ),
         (ActionTarget::RemoteAccess, String::new()),
         (
             ActionTarget::PluginsTab {

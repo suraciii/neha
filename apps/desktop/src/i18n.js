@@ -288,6 +288,14 @@ function buildEnglishMessages(appName) {
     remoteAccessSettings: "Remote Access Settings…",
     connectPhone: "Connect Phone…",
     turnOffRemoteAccess: "Turn Off Remote Access",
+    keepComputerAwake: "Keep this computer awake",
+    keepComputerAwakeNote:
+      "Prevents automatic sleep so commands, files, and background work stay online. Pauses automatically on battery.",
+    keepDesktopUnlocked: "Keep desktop unlocked while plugged in",
+    preventingAutoLock: "Preventing auto-lock",
+    keepDesktopUnlockedNote:
+      "Keeps the display from auto-locking while plugged in so you can operate desktop apps from your phone. Manual lock still works immediately. Recommended only in private spaces.",
+    batteryPausedAutoLock: "Paused on battery",
     menuAbout: `About ${appName}`,
     menuSettings: "Settings",
     menuQuitOnClose: "Quit when window closes",
@@ -486,6 +494,14 @@ function buildChineseMessages(appName) {
     remoteAccessSettings: "远程访问设置…",
     connectPhone: "连接手机…",
     turnOffRemoteAccess: "关闭远程访问",
+    keepComputerAwake: "保持电脑在线（防自动睡眠）",
+    keepComputerAwakeNote:
+      "防止这台电脑自动进入睡眠，让命令行、文件和后台任务保持在线。使用电池时自动暂停。",
+    keepDesktopUnlocked: "保持桌面不自动锁屏",
+    preventingAutoLock: "已开启防自动锁屏",
+    keepDesktopUnlockedNote:
+      "插电时保持屏幕不自动锁屏，方便从手机操作桌面应用；手动锁屏仍会立即生效。仅建议在安全的私人环境开启。",
+    batteryPausedAutoLock: "使用电池时已自动暂停",
     menuAbout: `关于 ${appName}`,
     menuSettings: "设置",
     menuQuitOnClose: "关闭窗口时退出",

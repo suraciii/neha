@@ -110,6 +110,7 @@ export interface RunDeps {
   applyPlanRead(entries: PlanEntry[], sent: PlanRead): void;
   forgetPlan(run: string): void;
   cachedActionIntent?: (run: string, action: string) => ScreenIntent | null;
+  noteDesktopRefusal?: (run: string, computer: string) => void;
   recordProcessLabel?: (run: string, session: string, label: string | null) => void;
   forgetRunProcessLabels?: (run: string) => void;
   // Stamps one activity with its Run's start clock and Subagent key nodes.
@@ -668,6 +669,14 @@ export function createRunRuntime(deps: RunDeps) {
     adopted: UsageAdoption = deps.runUsage.adopt(view.id, view.usage_seq, view.usage),
   ) {
     if (deps.isBackgroundRun(view.id) || view.subagent) return;
+    for (const action of view.actions ?? []) {
+      if (
+        action.refused_reason === "desktop_locked" &&
+        typeof action.refused_computer === "string"
+      ) {
+        deps.noteDesktopRefusal?.(view.id, action.refused_computer);
+      }
+    }
     const steps = view.steps ?? [];
     const usage = adopted.usage;
     const errorCode = view.status === "failed" ? viewErrorCode(view) : null;

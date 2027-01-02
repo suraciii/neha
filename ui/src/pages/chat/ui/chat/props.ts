@@ -196,6 +196,9 @@ export interface ChatSessionPort {
   onRetryWorkStop: () => void;
   // The followed Run's stop is on its way to the Space.
   stopping: Accessor<boolean>;
+  // Run -> the Computer whose locked desktop refused an action of that Run,
+  // for the quiet unlock hint above a single Chat's composer.
+  desktopRefusals?: Accessor<Readonly<Record<string, string>> | undefined>;
   // The followed Run's tool activity, while it has any.
   activity: Accessor<RunActivity | null>;
   // The last Run this Chat stopped, if any: one quiet row that shows the end.

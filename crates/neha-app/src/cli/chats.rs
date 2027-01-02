@@ -2365,6 +2365,10 @@ fn action_place(target: &ActionTarget, show: &dyn Fn(&str) -> String) -> (String
                 "open Settings → Members in Neha".to_owned(),
                 "neha user list / neha invitation list".to_owned(),
             ),
+            SettingsSection::Labs => (
+                "open Settings → Experimental features in Neha".to_owned(),
+                "neha feature list / neha feature enable <key>".to_owned(),
+            ),
         },
         ActionTarget::RemoteAccess => (
             "open Remote access in the Neha desktop app; the CLI cannot".to_owned(),

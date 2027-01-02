@@ -6,7 +6,7 @@ import type { QuotaStatusResult, SpaceQuotaGetResult, UsageSummaryResult } from 
 import type { DeploymentMode } from "./deployment";
 import type { FlagReason, FlagStage, LabsScope } from "./flags";
 import type { PathStyle } from "./folder";
-import type { ActionStatus, ApprovalApp, ApprovalMode, ApprovalReason, ApprovalScope, Author, AutomationOutcome, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RealtimeDialogKind, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillSaveReason, SkillScript, SpeechRole, SummonKind, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable, WebhookAuthMode } from "./record";
+import type { ActionRefusalReason, ActionStatus, ApprovalApp, ApprovalMode, ApprovalReason, ApprovalScope, Author, AutomationOutcome, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RealtimeDialogKind, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillSaveReason, SkillScript, SpeechRole, SummonKind, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable, WebhookAuthMode } from "./record";
 import type { ApprovalAudienceView, ApprovalExceptionView, ApprovalReviewContext, AutomationView, BotUsage, BotView, ChatView, ComputerAccess, ComputerFeature, ComputerMcpServerConfig, ComputerUpdateCapability, ComputerUpdateStatus, ComputerView, MessageView, QuestionView, RunWaitView, StepView, TaskView, UserView } from "./state";
 import type { BotPicture, BotResponseMode, FileSummary, LibraryPageCursor, LibraryPinKey, LibraryPinKind, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PagePublicLinkView, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel, WindowPreviewView } from "./surface";
 import type { BotTemplateSummary, TemplateSecretHit } from "./template";
@@ -4414,7 +4414,16 @@ error?: string | null,
 /**
  * The SHA-256 of the picture the action made, when it made one.
  */
-image?: string | null, };
+image?: string | null,
+/**
+ * Why the action was refused before it ran, when that refusal is a
+ * structured fact a client may act on.
+ */
+refused_reason?: ActionRefusalReason,
+/**
+ * The Computer whose locked desktop caused the refusal.
+ */
+refused_computer?: string, };
 
 /**
  * The `run_show` answer: the projection's Run, bounded to one frame.

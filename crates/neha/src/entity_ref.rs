@@ -938,7 +938,7 @@ pub fn plain_text_entity_links(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut index = 0;
     let mut fence: Option<(char, usize)> = None;
-    let mut link_scan = LinkScanState::default();
+    let mut link_scan = LinkScanState::new(&chars);
     let mut unmatched_code_runs = HashSet::<usize>::new();
     while index < chars.len() {
         if index == 0 || chars[index - 1] == '\n' {
@@ -1016,10 +1016,32 @@ pub fn plain_text_entity_links(text: &str) -> String {
     out
 }
 
-#[derive(Default)]
 struct LinkScanState {
     skip_brackets_until: usize,
     next_paren: Option<usize>,
+    /// Precomputed `\n` positions keep multiline target rejection sublinear.
+    newlines: Vec<usize>,
+}
+
+impl LinkScanState {
+    fn new(chars: &[char]) -> Self {
+        Self {
+            skip_brackets_until: 0,
+            next_paren: None,
+            newlines: chars
+                .iter()
+                .enumerate()
+                .filter_map(|(index, character)| (*character == '\n').then_some(index))
+                .collect(),
+        }
+    }
+
+    fn range_contains_newline(&self, start: usize, end: usize) -> bool {
+        let next = self.newlines.partition_point(|&newline| newline < start);
+        self.newlines
+            .get(next)
+            .is_some_and(|&newline| newline < end)
+    }
 }
 
 fn has_neha_scheme(value: &str) -> bool {
@@ -1172,10 +1194,6 @@ fn parse_markdown_link(
         }
     };
     let raw = &chars[close + 2..target_close];
-    if raw.contains(&'\n') {
-        state.skip_brackets_until = close + 1;
-        return None;
-    }
     let start = raw
         .iter()
         .position(|character| !character.is_whitespace())
@@ -1187,6 +1205,10 @@ fn parse_markdown_link(
         .unwrap_or(rest.len());
     let after_trim = &rest[trim_start..];
     if !has_neha_scheme_chars(after_trim) {
+        state.skip_brackets_until = close + 1;
+        return None;
+    }
+    if state.range_contains_newline(close + 2, target_close) {
         state.skip_brackets_until = close + 1;
         return None;
     }
@@ -1339,6 +1361,17 @@ mod tests {
     }
 
     #[test]
+    fn plain_text_links_reject_multiline_targets() {
+        for input in [
+            format!("[label](neha:thread/{ID}\nmore)"),
+            format!("[label](\nneha:thread/{ID})"),
+            format!("[label](neha:thread/{ID}\n)"),
+        ] {
+            assert_eq!(plain_text_entity_links(&input), input);
+        }
+    }
+
+    #[test]
     fn plain_text_links_stay_linear_on_pathological_inputs() {
         let unclosed_brackets = "[".repeat(40_000);
         assert_eq!(
@@ -1373,6 +1406,18 @@ mod tests {
         assert_eq!(
             plain_text_entity_links(&repeated_unspaced_open),
             repeated_unspaced_open
+        );
+
+        let repeated_multiline_open = format!("{}\n)", "[a](x ".repeat(10_000));
+        assert_eq!(
+            plain_text_entity_links(&repeated_multiline_open),
+            repeated_multiline_open
+        );
+
+        let repeated_multiline_neha_open = format!("{}\n)", "[a](neha:x ".repeat(10_000));
+        assert_eq!(
+            plain_text_entity_links(&repeated_multiline_neha_open),
+            repeated_multiline_neha_open
         );
     }
 

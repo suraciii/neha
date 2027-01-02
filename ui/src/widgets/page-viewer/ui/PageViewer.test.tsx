@@ -483,7 +483,10 @@ describe("PageViewer", () => {
     });
     await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
 
-    expect(exportTrigger(h.view).getAttribute("aria-label")).toBe("Export");
+    const actions = [...h.view.container.querySelectorAll<HTMLButtonElement>("header button")].map(
+      (known) => known.getAttribute("aria-label"),
+    );
+    expect(actions).toEqual(["Back", "Export", "Fullscreen", "More actions"]);
     const popover = await openExport(h.view);
     expect(popover.textContent).toContain("Download HTML");
     expect(popover.textContent).not.toContain("Who can read this page");
@@ -695,11 +698,16 @@ describe("changing the open Page", () => {
       await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
       if (action === "rename") {
         const input = await openRename(h.view);
+        expect(input.value).toBe("Q3 report");
         flush(() => fireEvent.input(input, { target: { value: "Q4 report" } }));
         flush(() => fireEvent.submit(element(h.view.container, ".page-viewer__rename")));
         await waitFor(() =>
           expect(element(h.view.container, ".page-viewer__head h1")?.textContent).toBe("Q4 report"),
         );
+        expect(h.commands.command).toHaveBeenCalledWith("page_rename", {
+          page: "pg1",
+          title: "Q4 report",
+        });
       } else {
         await openShare(h.view);
         fireEvent.click(button(document, "Save"));

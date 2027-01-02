@@ -25,7 +25,8 @@ const LOCAL_KEY = "local";
  * @typedef {{ url: string, label?: string, name?: string, addressMode?: "single_origin" | "subdomain", rootOrigin?: string, customDomain?: boolean, catalog?: boolean, localComputer?: boolean, direct?: DirectEntry }} RemoteEntry
  * @typedef {{ localComputer?: boolean }} LocalEntry
  * @typedef {{ enabled: boolean, orbVisible: boolean, shortcut: string | null, orbPosition: { x: number, y: number } | null, barPosition: { x: number, y: number } | null, lastBotBySpace: Record<string, string> }} CompanionConfig
- * @typedef {{ local: LocalEntry | null, remotes: RemoteEntry[], dismissed: string[], roots: string[], last: string | null, quitOnClose: boolean, keepRunningNoticeSeen: boolean, locale: "en-US" | "zh-CN" | null, timeZone: string | null, theme: "light" | "dark" | null, remoteAccess: RemoteAccessConfig, companion: CompanionConfig }} Model
+ * @typedef {{ keepAwake: boolean, preventAutoLock: boolean }} DesktopPowerConfig
+ * @typedef {{ local: LocalEntry | null, remotes: RemoteEntry[], dismissed: string[], roots: string[], last: string | null, quitOnClose: boolean, keepRunningNoticeSeen: boolean, locale: "en-US" | "zh-CN" | null, timeZone: string | null, theme: "light" | "dark" | null, remoteAccess: RemoteAccessConfig, companion: CompanionConfig, desktopPower: DesktopPowerConfig }} Model
  * @typedef {{ activeKey?: string | null, waiting?: Record<string, any>, online?: Record<string, any>, thisComputer?: Record<string, any>, computerOnline?: Record<string, any>, localLabel?: string, localHost?: string }} SpaceListState
  */
 
@@ -67,6 +68,19 @@ const COMPANION_DEFAULTS = Object.freeze({
   orbPosition: null,
   barPosition: null,
   lastBotBySpace: Object.freeze({}),
+});
+/**
+ * Default desktop power settings.
+ *
+ * Tier 1 keeps the computer awake by default while a paired Space is online
+ * and power is connected; tier 2 (keeping the desktop from auto-locking) is
+ * always an explicit local choice and starts off.
+ *
+ * @type {Readonly<DesktopPowerConfig>}
+ */
+const DESKTOP_POWER_DEFAULTS = Object.freeze({
+  keepAwake: true,
+  preventAutoLock: false,
 });
 const COMPANION_MODIFIER_MAP = new Map([
   ["commandorcontrol", "CommandOrControl"],
@@ -262,6 +276,84 @@ function isDefaultCompanion(companion) {
     companion.barPosition === null &&
     Object.keys(companion.lastBotBySpace ?? {}).length === 0
   );
+}
+/** @returns {DesktopPowerConfig} */
+function emptyDesktopPower() {
+  return {
+    keepAwake: DESKTOP_POWER_DEFAULTS.keepAwake,
+    preventAutoLock: DESKTOP_POWER_DEFAULTS.preventAutoLock,
+  };
+}
+
+/**
+ * Reads a saved device-level desktop power block.
+ *
+ * A file written before this block existed keeps tier 1 on unless its old
+ * Remote Access record explicitly turned sleep prevention off; tier 2 always
+ * starts off.
+ *
+ * @param {unknown} raw
+ * @param {boolean} [legacyKeepAwakeOff]
+ * @returns {DesktopPowerConfig}
+ */
+function readDesktopPower(raw, legacyKeepAwakeOff = false) {
+  const base = emptyDesktopPower();
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    if (legacyKeepAwakeOff === true) base.keepAwake = false;
+    return base;
+  }
+  const saved = /** @type {Record<string, unknown>} */ (raw);
+  if (typeof saved.keepAwake === "boolean") base.keepAwake = saved.keepAwake;
+  if (typeof saved.preventAutoLock === "boolean") base.preventAutoLock = saved.preventAutoLock;
+  return base;
+}
+
+/**
+ * @param {DesktopPowerConfig | null | undefined} power
+ * @returns {boolean}
+ */
+function isDefaultDesktopPower(power) {
+  if (!power) return true;
+  return (
+    power.keepAwake === DESKTOP_POWER_DEFAULTS.keepAwake &&
+    power.preventAutoLock === DESKTOP_POWER_DEFAULTS.preventAutoLock
+  );
+}
+
+/**
+ * The saved device-level desktop power settings.
+ * @param {{ desktopPower?: unknown } | null | undefined} model
+ * @returns {DesktopPowerConfig}
+ */
+function desktopPowerConfig(model) {
+  return readDesktopPower(model?.desktopPower);
+}
+
+/**
+ * Updates the device-level desktop power settings on the saved model.
+ *
+ * Tier 1 mirrors into the legacy Remote Access `preventSleep` field so an
+ * older shell reading the same file keeps honoring the owner's choice.
+ *
+ * @param {Model} model
+ * @param {{ keepAwake?: unknown, preventAutoLock?: unknown }} patch
+ * @returns {Model}
+ */
+function setDesktopPower(model, patch) {
+  const current = readDesktopPower(model.desktopPower);
+  const source = patch && typeof patch === "object" ? patch : {};
+  const next = {
+    keepAwake: source.keepAwake === undefined ? current.keepAwake : source.keepAwake === true,
+    preventAutoLock:
+      source.preventAutoLock === undefined
+        ? current.preventAutoLock
+        : source.preventAutoLock === true,
+  };
+  return {
+    ...model,
+    desktopPower: next,
+    remoteAccess: { ...readRemoteAccess(model.remoteAccess), preventSleep: next.keepAwake },
+  };
 }
 /** The smallest and largest fixed port Remote Access may listen on. */
 const REMOTE_ACCESS_PORT_MIN = 1024;
@@ -870,7 +962,12 @@ function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
  * @returns {Model}
  */
 function withRemoteAccess(model, config) {
-  return { ...model, remoteAccess: readRemoteAccess(config) };
+  const remoteAccess = readRemoteAccess(config);
+  const desktopPower = {
+    ...readDesktopPower(model?.desktopPower),
+    keepAwake: remoteAccess.preventSleep,
+  };
+  return { ...model, remoteAccess, desktopPower };
 }
 
 /**
@@ -1038,6 +1135,7 @@ function emptyModel() {
     theme: null,
     remoteAccess: emptyRemoteAccess(),
     companion: emptyCompanion(),
+    desktopPower: emptyDesktopPower(),
   };
 }
 
@@ -1837,6 +1935,10 @@ function readV2(body) {
   const model = emptyModel();
   // A file from before Remote Access existed reads the defaults.
   model.remoteAccess = readRemoteAccess(body.remoteAccess);
+  model.desktopPower = readDesktopPower(
+    body.desktopPower,
+    body.remoteAccess?.preventSleep === false,
+  );
   if (body.local && typeof body.local === "object") {
     model.local = {
       localComputer: body.local.localComputer === true,
@@ -1961,6 +2063,18 @@ function serialize(model) {
     body.companion = savedCompanion;
   }
   body.remoteAccess = readRemoteAccess(model.remoteAccess);
+  const desktopPower = readDesktopPower(model.desktopPower);
+  if (!isDefaultDesktopPower(desktopPower)) {
+    /** @type {Record<string, unknown>} */
+    const savedPower = {};
+    if (desktopPower.keepAwake !== DESKTOP_POWER_DEFAULTS.keepAwake) {
+      savedPower.keepAwake = desktopPower.keepAwake;
+    }
+    if (desktopPower.preventAutoLock !== DESKTOP_POWER_DEFAULTS.preventAutoLock) {
+      savedPower.preventAutoLock = desktopPower.preventAutoLock;
+    }
+    body.desktopPower = savedPower;
+  }
   if (model.local) {
     body.local = {
       localComputer: model.local.localComputer === true,
@@ -2666,6 +2780,7 @@ function catalogRoots(model) {
 module.exports = {
   LOCAL_KEY,
   COMPANION_DEFAULTS,
+  DESKTOP_POWER_DEFAULTS,
   REMOTE_ACCESS_DEFAULTS,
   addressOf,
   canonicalRootLogin,
@@ -2675,7 +2790,9 @@ module.exports = {
   customHandoffCandidate,
   customSpaceOriginsForRoot,
   defaultCompanionShortcut,
+  desktopPowerConfig,
   emptyCompanion,
+  emptyDesktopPower,
   emptyModel,
   emptyRemoteAccess,
   evictionVictim,
@@ -2695,7 +2812,9 @@ module.exports = {
   normalizeRemoteUrl,
   originKey,
   readCompanion,
+  readDesktopPower,
   readRemoteAccess,
+  isDefaultDesktopPower,
   isSpaceCookie,
   isHostCookie,
   isConsolePath,
@@ -2714,6 +2833,7 @@ module.exports = {
   serialize,
   setCompanion,
   setCompanionLastBot,
+  setDesktopPower,
   setLocale,
   setTimeZone,
   setTheme,

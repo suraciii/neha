@@ -575,6 +575,7 @@ async fn connect_worker_channel(
                 max_background_processes: None,
                 max_background_processes_pinned: None,
                 desktop_auto_install: None,
+                desktop_power: None,
             })
             .unwrap()
             .into(),
@@ -2560,6 +2561,7 @@ async fn admin_inventory_lists_every_managed_computer() {
         max_background_processes: None,
         max_background_processes_pinned: None,
         desktop_auto_install: None,
+        desktop_power: None,
     };
     running
         .test_fields()
@@ -3064,6 +3066,7 @@ async fn desktops_can_be_renamed() {
         max_background_processes: None,
         max_background_processes_pinned: None,
         desktop_auto_install: None,
+        desktop_power: None,
     };
     running
         .test_fields()
@@ -3634,6 +3637,7 @@ fn hosted_view(computer: Id, owner: Id, name: &str) -> neha_space::ComputerView 
         max_background_processes: None,
         max_background_processes_pinned: None,
         desktop_auto_install: None,
+        desktop_power: None,
     }
 }
 
@@ -5648,6 +5652,7 @@ async fn connect_local_channel(
                 max_background_processes: None,
                 max_background_processes_pinned: None,
                 desktop_auto_install: None,
+                desktop_power: None,
             })
             .unwrap()
             .into(),

@@ -55,6 +55,7 @@ const { cliInvocation } = require("./cli-process");
 const createSpaceStore = require("./space-store");
 const createDeepLink = require("./deep-link");
 const { createRemoteAccessShell } = require("./remote-access");
+const { createDesktopPowerShell } = require("./desktop-power");
 const createDirect = require("./direct");
 const createWindows = require("./windows");
 const createLocalSpace = require("./local-space");
@@ -349,6 +350,11 @@ function createDesktopShell(options = {}) {
 
   ctx.desktopLog = lib.logs.configure(app);
 
+  // Device-local power control and the desktop session control events. It
+  // creates both powerSaveBlockers and the powerMonitor listeners before any
+  // Space or daemon can start.
+  const desktopPower = createDesktopPowerShell({ ctx, electron, lib });
+
   ctx.catalogSync = null;
   ctx.lastCatalogSync = 0;
   ctx.QUIESCE_MAX_ROUNDS = 100;
@@ -389,6 +395,7 @@ function createDesktopShell(options = {}) {
     tray,
     deepLink,
     remoteAccess,
+    desktopPower,
     lifecycle,
   );
 

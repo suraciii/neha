@@ -2157,6 +2157,21 @@ impl UpdateStage {
     }
 }
 
+/// The device-local desktop power tiers a Desktop-managed Computer reported.
+///
+/// Both booleans describe whether that tier is actively preventing sleep right
+/// now; a battery pause or a switch that is off reports false.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct DesktopPowerState {
+    /// Whether the keep-awake tier is preventing app suspension.
+    #[serde(default)]
+    pub keep_awake: bool,
+    /// Whether the prevent-auto-lock tier is keeping the display awake.
+    #[serde(default)]
+    pub prevent_auto_lock: bool,
+}
+
 /// The latest update stage and optional detail a Computer reported.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
