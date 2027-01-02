@@ -1908,6 +1908,7 @@ impl BoardHarness {
             Snapshot {
                 chain,
                 bound: model.bound.map(ModelRunStatus::to_real),
+                bound_stop_cause: None,
                 waiting,
                 active_children,
                 undelivered,

@@ -64,6 +64,10 @@ pub(crate) async fn derive_task_transitions(
         .filter(|draft| draft.kind == EventKind::TaskStateChanged)
         .filter_map(|draft| parse_id(&draft.data, "task"))
         .collect();
+    // A User's reply in a Task's Thread resumes an unbound Task that waits on
+    // the person: a `blocked` Task lifts to `in_progress`, and a `paused` Task
+    // (left by a User Stop) resumes the same way. Without this the Task would
+    // stay paused after the User's Continue Message and the new Run it starts.
     let mut reply_drafts = Vec::new();
     for draft in &drafts {
         if draft.kind != EventKind::MessageAdded {
@@ -95,7 +99,7 @@ pub(crate) async fn derive_task_transitions(
         let Some(task) = store.reader().task_for_thread(chat, thread).await? else {
             continue;
         };
-        if task.state != TaskState::Blocked
+        if !matches!(task.state, TaskState::Blocked | TaskState::Paused)
             || task.active_run.is_some()
             || transitioned.contains(&task.task)
         {
@@ -218,6 +222,13 @@ async fn collect_batch(
                     (parse_id(&draft.data, "run"), parse_status(draft))
                 {
                     batch.ending.insert(run, status);
+                    let stop_cause = draft
+                        .data
+                        .get("stop_cause")
+                        .and_then(|value| {
+                            serde_json::from_value::<neha::record::RunStopCause>(value.clone()).ok()
+                        });
+                    batch.stop_causes.insert(run, stop_cause);
                 }
             }
             EventKind::RunQueued => {

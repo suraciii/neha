@@ -54,7 +54,7 @@ export function threadTaskPresentation(
   const language = input.language ?? locale();
   const reason =
     state === "blocked" || state === "failed" ? task.state_reason?.trim() || undefined : undefined;
-  let notice = state === "blocked" || state === "failed" || state === "draft";
+  let notice = state === "blocked" || state === "failed" || state === "draft" || state === "paused";
   let labelKey: MessageKey;
   let icon: IconName | undefined;
   let tone: ThreadTaskTone = "normal";
@@ -104,6 +104,9 @@ export function threadTaskPresentation(
         break;
       case "waiting":
         icon = "clock";
+        break;
+      case "paused":
+        icon = "pause";
         break;
       case "draft":
       case "ready":

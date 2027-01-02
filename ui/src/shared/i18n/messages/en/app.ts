@@ -2079,6 +2079,8 @@ const app = {
   "chat.sshComputer": "SSH Computer",
   "chat.stop": "Stop",
   "chat.stop.aria": "Stop {name}",
+  "chat.activity.stopped.kept": "Work record kept",
+  "chat.activity.stopped.title": "Paused",
   "chat.stopped": "Stopped",
   "chat.stopping": "Stopping…",
   "chat.suggestion.capability": "Tell me what you can do best for me now.",

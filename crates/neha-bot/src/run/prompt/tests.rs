@@ -8175,6 +8175,13 @@ fn task_context_covers_five_states_and_appends_without_mutating_prefix() {
     assert!(blocked_plain.contains("`blocked` (needs attention)."));
     assert!(!blocked_plain.contains("Reason:"));
 
+    let paused = format_task_context(&make_task(TaskState::Paused, Some("Paused work")))
+        .expect("paused task");
+    assert!(paused.contains("`paused` because the User stopped its Run"));
+    assert!(paused.contains(&format!(
+        "task_set_state(task=\"{task_id}\", state=\"in_progress\")"
+    )));
+
     let completed = format_task_context(&make_task(TaskState::Completed, Some("Done")))
         .expect("completed task");
     assert!(completed.contains(&format!("Task \"Done\" ({task_id}) is `completed`.")));
@@ -8289,6 +8296,10 @@ fn task_reminder_state_fires_at_interval_skips_when_updated_and_reanchors_on_com
     untitled.title = None;
     let untitled_reminder = format_task_reminder(&untitled).expect("untitled task reminder");
     assert!(untitled_reminder.contains("Set a short outcome-based `title` via `task_set_state`."));
+    let paused_reminder =
+        format_task_reminder(&make_task(TaskState::Paused, 21)).expect("paused task reminder");
+    assert!(paused_reminder.contains("`paused` because the User stopped its Run"));
+    assert!(paused_reminder.contains("state=\"in_progress\""));
 
     // Advancing changed_seq before the next check suppresses redundant reminders.
     for _ in 0..3 {

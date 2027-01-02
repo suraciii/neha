@@ -188,6 +188,7 @@ fn main() {
         neha::record::SkillLibrary,
         neha::record::RunStarted,
         neha::record::RunStatus,
+        neha::record::RunStopCause,
         neha::record::RunStep,
         neha::record::RunWaitReason,
         neha::record::RunWaiting,

@@ -36,6 +36,48 @@ fn finish_run_builds_one_decodable_terminal_event() {
     assert_eq!(decoded.usage, Some(usage));
     assert_eq!(decoded.error, None);
     assert_eq!(decoded.error_code, None);
+    assert_eq!(decoded.stop_cause, None);
+}
+
+#[test]
+fn a_user_stopped_run_records_the_stop_cause_and_other_stops_leave_it_absent() {
+    use neha::record::{RunFinished, RunStopCause};
+
+    let (bot, acting, run) = (
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+        neha::id::Id::new(),
+    );
+    let usage = neha::usage::Usage::default();
+    let user_stop = super::finish_stopped_run(
+        bot,
+        acting,
+        run,
+        usage,
+        Some(false),
+        Some(false),
+        false,
+        Some(RunStopCause::UserStop),
+    );
+    let decoded: RunFinished = serde_json::from_value(user_stop.data).unwrap();
+    assert_eq!(decoded.status, neha_record::state::RunStatus::Cancelled);
+    assert_eq!(decoded.stop_cause, Some(RunStopCause::UserStop));
+
+    let other_stop = super::finish_stopped_run(
+        bot,
+        acting,
+        run,
+        usage,
+        Some(false),
+        Some(false),
+        false,
+        None,
+    );
+    let decoded: RunFinished = serde_json::from_value(other_stop.data).unwrap();
+    assert_eq!(
+        decoded.stop_cause, None,
+        "a queue yield or cascade is not a User Stop"
+    );
 }
 
 #[test]
@@ -78,6 +120,10 @@ fn finish_run_records_a_failure_code_and_an_old_record_still_decodes() {
     assert_eq!(
         decoded.error_code, None,
         "a record written before the field existed reads as no code"
+    );
+    assert_eq!(
+        decoded.stop_cause, None,
+        "a record written before the field existed is not a User Stop"
     );
 }
 

@@ -1978,6 +1978,8 @@ const app: Record<AppKey, string> = {
   "chat.sshComputer": "SSH 电脑",
   "chat.stop": "停止",
   "chat.stop.aria": "停止 {name} 的工作",
+  "chat.activity.stopped.kept": "工作记录已保留",
+  "chat.activity.stopped.title": "已暂停",
   "chat.stopped": "已停止",
   "chat.stopping": "正在停止…",
   "chat.suggestion.capability": "告诉我你现在最能帮上忙的事",

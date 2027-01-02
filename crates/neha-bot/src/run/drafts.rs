@@ -152,6 +152,17 @@ pub fn stop_run_drafts_with(
     run: &RunView,
     approval: Option<&ApprovalView>,
 ) -> Vec<EventDraft> {
+    stop_run_drafts_with_cause(state, run, approval, None)
+}
+
+/// Records one Run's stopped end and the Actions it left unfinished, naming
+/// why it was stopped when a User stopped it.
+pub fn stop_run_drafts_with_cause(
+    state: &State,
+    run: &RunView,
+    approval: Option<&ApprovalView>,
+    stop_cause: Option<neha::record::RunStopCause>,
+) -> Vec<EventDraft> {
     let mut drafts = Vec::new();
     if let Some(expired) = close_pending_approval_draft_with(state, run.id, approval) {
         drafts.push(expired);
@@ -170,17 +181,15 @@ pub fn stop_run_drafts_with(
     } else {
         crate::run::auto_review::known_run_external_tainted(state, run)
     };
-    drafts.push(crate::run::finish_run(
+    drafts.push(crate::run::finish_stopped_run(
         run.bot,
         run.acting,
         run.id,
-        RunStatus::Cancelled,
-        None,
         state.run_usage(run.id),
-        None,
         tainted,
         external_taint,
         false,
+        stop_cause,
     ));
     drafts
 }

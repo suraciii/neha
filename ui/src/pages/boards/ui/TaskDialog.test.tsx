@@ -759,6 +759,29 @@ describe("TaskDialog", () => {
     expect(uncertain.view.container.querySelector("[data-task-recovery]")).toBeNull();
   });
 
+  it("shows a paused Task and continues it with a quiet reply", async () => {
+    const paused = renderDialog({
+      tasks: [taskOf({ state: "paused" })],
+    });
+    await waitFor(() => expect(element(paused.view, "[data-task-recovery]")).toBeTruthy());
+    const row = element<HTMLElement>(paused.view, "[data-task-recovery]");
+    expect(row.textContent).toContain(t("task.state.paused"));
+    const button = within(row).getByRole("button", { name: t("chat.activity.continue") });
+    expect(button.className).toContain("btn--quiet");
+    flush(() => fireEvent.click(button));
+    await waitFor(() =>
+      expect(called(paused.command, "message_send")).toEqual([
+        {
+          chat: "board1",
+          text: "@Scout Continue",
+          reply_to: "m1",
+          locale: "en-US",
+          mentions: ["b1"],
+        },
+      ]),
+    );
+  });
+
   it("folds the Task state timeline into the byline and reuses the loaded task_show data", async () => {
     const history = [
       {

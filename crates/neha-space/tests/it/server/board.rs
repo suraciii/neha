@@ -2762,7 +2762,7 @@ async fn block_on_the_childs_card(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stopping_the_parent_settles_a_task_blocked_on_its_childs_card() {
+async fn stopping_the_parent_pauses_a_task_blocked_on_its_childs_card() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
     let (base, provider_task, gates, recorded) = gated_provider(vec![
@@ -2784,13 +2784,14 @@ async fn stopping_the_parent_settles_a_task_blocked_on_its_childs_card() {
     // The Task owner stops the parent while the child's card has no answer.
     let stopped = command(&mut socket, Id::new(), CommandCall::RunStop { run }).await;
     assert_eq!(stopped["status"], "cancelled");
-    assert_settled_over_a_child_card(&running, &mut socket, task, run, child, &card, "ready").await;
+    assert_settled_over_a_child_card(&running, &mut socket, task, run, child, &card, "paused")
+        .await;
     let state_events = task_state_events(&running, task).await;
     let states = task_states(&state_events);
-    assert!(
-        states.starts_with(&["claimed", "blocked", "ready"])
-            && (states.len() == 3 || states[3] == "claimed"),
-        "the Task returns to the Board; a fresh claim may follow the cascade: {states:?}"
+    assert_eq!(
+        states,
+        vec!["claimed", "blocked", "paused"],
+        "the Task pauses and waits for the User to continue"
     );
 
     provider_task.abort();
@@ -3005,9 +3006,9 @@ async fn stopping_the_bound_run_stops_the_board_tasks_subagent() {
         .find(|event| {
             event.kind == EventKind::TaskStateChanged
                 && event.data["task"] == json!(task)
-                && event.data["state"] == json!("ready")
+                && event.data["state"] == json!("paused")
         })
-        .expect("the stopped binding releases the Task back to the Board");
+        .expect("the stopped binding pauses the Task");
     let parent_end = events
         .iter()
         .find(|event| {
@@ -3018,16 +3019,20 @@ async fn stopping_the_bound_run_stops_the_board_tasks_subagent() {
         .expect("the bound Run ended");
     assert_eq!(
         released.command, parent_end.command,
-        "the Task returns to the Board in the transaction that ended its binding"
+        "the Task pauses in the transaction that ended its binding"
     );
-    // The cascade frees the Bot, so the Board may already have claimed the
-    // released Task again or let that fresh claim finish. The stopped Run
-    // must not be its binding any more.
+    // The stopped Run is no longer the Task's binding, and a paused Task waits
+    // for the User instead of being claimed again.
     let settled = task_show(&mut socket, task).await;
-    assert_ne!(
+    assert_eq!(
+        settled["state"],
+        json!("paused"),
+        "the stopped binding pauses the Task: {settled}"
+    );
+    assert_eq!(
         settled["active_run"],
-        json!(run),
-        "the stopped binding is no longer the Task's active Run: {settled}"
+        json!(null),
+        "the paused Task holds no binding: {settled}"
     );
 
     provider_task.abort();
@@ -4073,8 +4078,8 @@ async fn board_manage_stop_covers_only_the_binding_claim() {
     let stopped = command(&mut manager_socket, Id::new(), CommandCall::RunStop { run }).await;
     assert_eq!(stopped["status"], "cancelled");
     assert_eq!(
-        wait_task_state(&mut owner_socket, task, "ready").await["state"],
-        "ready"
+        wait_task_state(&mut owner_socket, task, "paused").await["state"],
+        "paused"
     );
     assert_eq!(
         wait_status(&mut owner_socket, child, "cancelled").await["status"],
@@ -4238,7 +4243,7 @@ async fn a_canceled_task_does_not_redeliver_after_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_finished_binding_can_be_stopped_to_end_the_tasks_remaining_work() {
+async fn a_finished_binding_can_be_stopped_to_pause_the_task_and_end_its_children() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
     let (base, provider_task, _parent_gates, _child_gates, _recorded) = subagent_gated_provider(
@@ -4262,9 +4267,9 @@ async fn a_finished_binding_can_be_stopped_to_end_the_tasks_remaining_work() {
     let stopped = command(&mut socket, Id::new(), CommandCall::RunStop { run }).await;
     assert_eq!(stopped["status"], "cancelled");
     assert_eq!(
-        wait_task_state(&mut socket, task, "ready").await["state"],
-        "ready",
-        "stopping a finished binding returns the Task to the Board"
+        wait_task_state(&mut socket, task, "paused").await["state"],
+        "paused",
+        "stopping a finished binding pauses the Task until the User continues"
     );
     assert_eq!(
         wait_status(&mut socket, child, "cancelled").await["status"],
@@ -4277,7 +4282,7 @@ async fn a_finished_binding_can_be_stopped_to_end_the_tasks_remaining_work() {
     });
     assert!(
         !cancelled_binding,
-        "the Run keeps its recorded end; the Task returns to the Board instead"
+        "the Run keeps its recorded end; the Task pauses instead"
     );
     assert_eq!(
         live_record(&running)
@@ -5830,7 +5835,7 @@ async fn board_spreads_ready_tasks_to_claimant_with_fewest_active_lanes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stopping_a_queued_board_task_run_lets_another_idle_claimant_claim_it() {
+async fn stopping_a_queued_board_task_run_pauses_the_task_instead_of_reassigning_it() {
     let (_dir, running, invite) =
         running_with_config("[limits]\nmax_concurrent_runs_per_bot = 1\n").await;
     let (mut socket, _owner) = admin(&running, &invite).await;
@@ -5888,14 +5893,21 @@ async fn stopping_a_queued_board_task_run_lets_another_idle_claimant_claim_it() 
     )
     .await;
 
-    // Stopping bot_a's Queued Run returns the Task to Ready and must schedule
-    // the Board so idle claimant bot_b picks it up immediately.
+    // Stopping bot_a's Queued Run pauses the Task; idle claimant bot_b must
+    // not pick up stopped work until the User continues it.
     let stopped = command(&mut socket, Id::new(), CommandCall::RunStop { run: run_a }).await;
     assert_eq!(stopped["status"], "cancelled");
     pause.release();
 
-    wait_task_state(&mut socket, task, "in_progress").await;
-    assert_eq!(claimers(&running, task).await, [json!(bot_a), json!(bot_b)]);
+    assert_eq!(
+        wait_task_state(&mut socket, task, "paused").await["state"],
+        "paused"
+    );
+    assert_eq!(
+        claimers(&running, task).await,
+        [json!(bot_a)],
+        "a paused Task is never auto-claimed by another idle claimant"
+    );
 
     provider.abort();
     socket.close(None).await.unwrap();

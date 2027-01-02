@@ -13229,6 +13229,28 @@ async fn stopping_a_private_run_ends_its_live_descendants_atomically() {
             "every live descendant ends once as cancelled: {ended}"
         );
     }
+    let target_end = outcome
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(run))
+        .expect("the stopped Run's end");
+    assert_eq!(
+        target_end.data["stop_cause"],
+        json!("user_stop"),
+        "the Run the User stopped carries the cause"
+    );
+    for ended in [child_running, child_queued, grandchild, child_waiting] {
+        let end = outcome
+            .events
+            .iter()
+            .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(ended))
+            .expect("the descendant's end");
+        assert!(
+            end.data.get("stop_cause").is_none(),
+            "a cascaded descendant is not a User Stop: {}",
+            end.data
+        );
+    }
     assert!(
         finished
             .iter()
@@ -13414,6 +13436,24 @@ async fn stopping_a_group_run_ends_its_live_subagents() {
         );
     }
     assert_eq!(ended.len(), 3, "no other Run ends: {ended:?}");
+    let target_end = outcome
+        .events
+        .iter()
+        .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(parent))
+        .expect("the stopped Run's end");
+    assert_eq!(target_end.data["stop_cause"], json!("user_stop"));
+    for child in [child_running, child_queued] {
+        let end = outcome
+            .events
+            .iter()
+            .find(|event| event.kind == EventKind::RunFinished && event.data["run"] == json!(child))
+            .expect("the child's end");
+        assert!(
+            end.data.get("stop_cause").is_none(),
+            "a cascaded child is not a User Stop: {}",
+            end.data
+        );
+    }
 }
 
 #[tokio::test]

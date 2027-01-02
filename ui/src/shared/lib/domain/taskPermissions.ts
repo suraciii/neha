@@ -41,7 +41,8 @@ export function taskPermissions(input: {
     (task.state === "claimed" || task.state === "in_progress" || task.state === "blocked");
   const runOwner = task.owner === account.id || (botOwner != null && botOwner === account.id);
   const reopenableState = task.state === "completed" || task.state === "failed";
-  const completableState = task.state !== "completed" && task.state !== "canceled";
+  const completableState =
+    task.state !== "completed" && task.state !== "canceled" && task.state !== "paused";
 
   if (input.kind === "board") {
     const board = input.board ?? null;

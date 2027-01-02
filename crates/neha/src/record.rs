@@ -66,8 +66,8 @@ mod data {
         MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, PlanEntry, PlanState,
         RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned,
         RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered,
-        RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput,
-        SkippedCall, SubagentAnswered,
+        RunStep, RunStopCause, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction,
+        ShellOutput, SkippedCall, SubagentAnswered,
     };
     pub use summon::{
         MAX_SUMMON_REASON_CHARS, MAX_SUMMON_TARGETS, SummonAdded, SummonDismissed, SummonKind,
@@ -104,13 +104,13 @@ pub use data::{
     QuestionField, QuestionFieldAnswer, QuestionFieldKind, QuestionInput, QuestionRequested,
     RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned,
     RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep,
-    RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall,
-    SubagentAnswered, SummonAdded, SummonDismissed, SummonKind, TaskCreated, TaskState,
-    TaskStateChanged, TaskTransitionSource, TaskUpdated, ThreadArchiveSource, ThreadArchived,
-    VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted, VaultRequested, VaultSaved,
-    VaultUpdated, VaultUsed, WebhookAuthMode, apply_outgoing_draft_override,
-    fallback_task_card_title, parse_automation_time, validate_summon_reason, validate_task_reason,
-    validate_task_title,
+    RunStopCause, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput,
+    SkippedCall, SubagentAnswered, SummonAdded, SummonDismissed, SummonKind, TaskCreated,
+    TaskState, TaskStateChanged, TaskTransitionSource, TaskUpdated, ThreadArchiveSource,
+    ThreadArchived, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted,
+    VaultRequested, VaultSaved, VaultUpdated, VaultUsed, WebhookAuthMode,
+    apply_outgoing_draft_override, fallback_task_card_title, parse_automation_time,
+    validate_summon_reason, validate_task_reason, validate_task_title,
 };
 
 #[path = "record/data/mcp.rs"]

@@ -109,6 +109,8 @@ pub enum TaskState {
     InProgress,
     /// Its Run waits for a Question or Approval.
     Blocked,
+    /// A User stopped its bound Run; it waits for the User to continue.
+    Paused,
     /// Explicitly completed by a Bot or a User.
     Completed,
     /// Its Run failed.
@@ -128,6 +130,7 @@ impl TaskState {
             Self::Claimed => "claimed",
             Self::InProgress => "in_progress",
             Self::Blocked => "blocked",
+            Self::Paused => "paused",
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::Canceled => "canceled",
@@ -171,6 +174,7 @@ impl TaskState {
                     | Self::Claimed
                     | Self::InProgress
                     | Self::Blocked
+                    | Self::Paused
                     | Self::Completed
                     | Self::Failed
                     | Self::Canceled
@@ -182,6 +186,7 @@ impl TaskState {
                     | Self::Claimed
                     | Self::InProgress
                     | Self::Blocked
+                    | Self::Paused
                     | Self::Completed
                     | Self::Failed
                     | Self::Canceled
@@ -193,9 +198,13 @@ impl TaskState {
                     | Self::Claimed
                     | Self::InProgress
                     | Self::Blocked
+                    | Self::Paused
                     | Self::Completed
                     | Self::Failed
                     | Self::Canceled
+            ) | (
+                Self::Paused,
+                Self::Draft | Self::Ready | Self::InProgress | Self::Paused | Self::Canceled
             ) | (
                 Self::Completed,
                 Self::Draft | Self::Waiting | Self::Ready | Self::InProgress | Self::Completed
