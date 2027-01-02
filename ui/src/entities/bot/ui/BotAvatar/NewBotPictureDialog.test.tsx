@@ -167,7 +167,7 @@ describe("NewBotPictureDialog", () => {
 
   it("creates each illustrated series with its own options and Done payload", async () => {
     const brand = open(gummy);
-    await waitFor(() => expect(document.querySelector(".new-bot-picture")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector("[data-avatar-series]")).toBeTruthy());
     press('[data-avatar-series="vermilion"]');
     expect(document.querySelectorAll("[data-vermilion-preview]")).toHaveLength(5);
     click(buttonNamed(t("bot.picture.done")));
@@ -176,7 +176,7 @@ describe("NewBotPictureDialog", () => {
     document.body.replaceChildren();
 
     const grok = open(gummy);
-    await waitFor(() => expect(document.querySelector(".new-bot-picture")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector("[data-avatar-series]")).toBeTruthy());
     press('[data-avatar-series="grokbot"]');
     await waitFor(() =>
       expect(document.querySelector('[data-grokbot-shape-option="cloud"]')).toBeTruthy(),
@@ -194,7 +194,7 @@ describe("NewBotPictureDialog", () => {
     document.body.replaceChildren();
 
     const cats = open(gummy);
-    await waitFor(() => expect(document.querySelector(".new-bot-picture")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector("[data-avatar-series]")).toBeTruthy());
     press('[data-avatar-series="cat_coats"]');
     await waitFor(() => expect(document.querySelector('[data-cat-option="calico"]')).toBeTruthy());
     press('[data-cat-option="calico"]');
@@ -204,7 +204,7 @@ describe("NewBotPictureDialog", () => {
     document.body.replaceChildren();
 
     const pixel = open(gummy);
-    await waitFor(() => expect(document.querySelector(".new-bot-picture")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector("[data-avatar-series]")).toBeTruthy());
     press('[data-avatar-series="pixel_guild"]');
     await waitFor(() =>
       expect(document.querySelectorAll("[data-pixel-companion-option]")).toHaveLength(16),

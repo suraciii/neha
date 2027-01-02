@@ -483,10 +483,10 @@ describe("PageViewer", () => {
     });
     await waitFor(() => expect(element(h.view.container, ".page-viewer__frame")).toBeTruthy());
 
-    const actions = [
-      ...h.view.container.querySelectorAll<HTMLButtonElement>(".page-viewer__actions button"),
-    ].map((known) => known.getAttribute("aria-label"));
-    expect(actions).toEqual(["Export", "Fullscreen", "More actions"]);
+    const actions = [...h.view.container.querySelectorAll<HTMLButtonElement>("header button")].map(
+      (known) => known.getAttribute("aria-label"),
+    );
+    expect(actions).toEqual(["Back", "Export", "Fullscreen", "More actions"]);
     const popover = await openExport(h.view);
     expect(popover.textContent).toContain("Download HTML");
     expect(popover.textContent).not.toContain("Who can read this page");

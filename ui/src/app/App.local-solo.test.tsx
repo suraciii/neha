@@ -1,7 +1,7 @@
 // A one-person Local Deployment is a personal edition: the Roster, Bot panel,
-// Group and Board forms, Page viewer, and Library drop their human
-// collaboration controls while keeping multi-Bot Groups, Boards, and the Bot's
-// Group response mode. A Local Space with another member keeps the full shell.
+// Group and Board forms drop their human collaboration controls while keeping
+// multi-Bot Groups, Boards, and the Bot's Group response mode. A Local Space
+// with another member keeps the full shell.
 
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";

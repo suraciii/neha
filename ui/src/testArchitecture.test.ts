@@ -97,7 +97,7 @@ const ALLOWED_APP_TESTS: readonly string[] = [
 // absent from this map has an implicit ceiling of `0`. Lower or delete entries
 // as files migrate to accessible semantic queries; never raise them.
 const CLASS_SELECTOR_CEILINGS: Readonly<Record<string, number>> = {
-  "app/App.account.test.tsx": 34,
+  "app/App.account.test.tsx": 33,
   "app/App.activity.test.tsx": 194,
   "app/App.approval.test.tsx": 55,
   "app/App.background.test.tsx": 28,
@@ -142,7 +142,7 @@ const CLASS_SELECTOR_CEILINGS: Readonly<Record<string, number>> = {
   "app/model/routeContract.test.ts": 26,
   "app/shell/ConnectHintBanner.test.tsx": 5,
   "app/shell/Groups.test.tsx": 2,
-  "app/shell/NewBotForm.test.tsx": 33,
+  "app/shell/NewBotForm.test.tsx": 31,
   "app/shell/PaneResizer.test.tsx": 2,
   "app/shell/ReconnectNotice.test.tsx": 1,
   "app/shell/Roster.index.test.tsx": 3,
@@ -153,7 +153,7 @@ const CLASS_SELECTOR_CEILINGS: Readonly<Record<string, number>> = {
   "app/shell/RosterNewMenu.test.tsx": 8,
   "entities/bot/ui/BotAvatar/BotAvatar.test.tsx": 16,
   "entities/bot/ui/BotAvatar/BotPictureEditor.test.tsx": 10,
-  "entities/bot/ui/BotAvatar/NewBotPictureDialog.test.tsx": 23,
+  "entities/bot/ui/BotAvatar/NewBotPictureDialog.test.tsx": 19,
   "entities/file/ui/FileCard/FileCard.test.tsx": 62,
   "entities/file/ui/FileCard/PdfPreview.test.tsx": 14,
   "entities/provider-model/ui/ModelCaps/ModelCaps.test.tsx": 6,
@@ -209,7 +209,7 @@ const CLASS_SELECTOR_CEILINGS: Readonly<Record<string, number>> = {
   "pages/chat/ui/chat/DigestCard.test.tsx": 2,
   "pages/chat/ui/chat/GroupMentionText.test.tsx": 2,
   "pages/chat/ui/chat/MessageActions.test.tsx": 8,
-  "pages/chat/ui/chat/MessageTimeline.menu.test.tsx": 32,
+  "pages/chat/ui/chat/MessageTimeline.menu.test.tsx": 30,
   "pages/chat/ui/chat/MessageTimeline.responsive.test.tsx": 21,
   "pages/chat/ui/chat/SkillSaveCard.test.tsx": 11,
   "pages/chat/ui/chat/VoiceDock.test.tsx": 26,
@@ -309,14 +309,14 @@ const CLASS_SELECTOR_CEILINGS: Readonly<Record<string, number>> = {
   "widgets/message-files/ui/AudioPlayer/AudioPlayer.test.tsx": 7,
   "widgets/message-files/ui/MessageFiles.test.tsx": 76,
   "widgets/page-viewer/ui/PageCard.test.tsx": 10,
-  "widgets/page-viewer/ui/PageViewer.test.tsx": 118,
+  "widgets/page-viewer/ui/PageViewer.test.tsx": 117,
   "widgets/provider-connect/ui/ProviderConnectForm.test.tsx": 27,
   "widgets/space-switcher/ui/DesktopUpdateFooter/DesktopUpdateFooter.test.tsx": 6,
   "widgets/space-switcher/ui/SpaceList/SpaceList.test.tsx": 14,
   "widgets/task-form-sheet/ui/TaskFormSheet.test.tsx": 13,
-  "widgets/task-lanes/ui/BoardLanes.test.tsx": 95,
   "widgets/task-lanes/ui/BoardLanes.archive.test.tsx": 2,
   "widgets/task-lanes/ui/BoardLanes.groupReading.test.tsx": 11,
+  "widgets/task-lanes/ui/BoardLanes.test.tsx": 95,
   "widgets/answer-cards/ui/ViewCard.test.tsx": 25,
 };
 

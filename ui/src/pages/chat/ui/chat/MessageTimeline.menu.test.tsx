@@ -2004,9 +2004,7 @@ describe("transient failure recovery action", () => {
     });
     expect(view.container.textContent).toContain("Partial answer kept");
     expect(view.container.querySelector("[data-run]")).toBeTruthy();
-    expect(element<HTMLElement>(view.container, ".activity__reason").textContent).toContain(
-      t("chat.failure.truncated.partial"),
-    );
+    expect(view.getByRole("alert").textContent).toContain(t("chat.failure.truncated.partial"));
     expect(view.getAllByRole("button", { name: t("chat.failure.continue") })).toHaveLength(1);
     expect(view.queryByRole("button", { name: t("chat.activity.continue") })).toBeNull();
     flush(() => fireEvent.click(view.getByRole("button", { name: t("chat.failure.continue") })));
@@ -2024,7 +2022,7 @@ describe("transient failure recovery action", () => {
         botMessage("b1", raw, { seq: "20", run: "r1" }),
       ],
     });
-    const reason = element<HTMLElement>(view.container, ".activity__reason").textContent ?? "";
+    const reason = view.getByRole("alert").textContent ?? "";
     expect(reason).toContain(t("chat.failure.truncated"));
     expect(reason).not.toContain(t("chat.failure.truncated.partial"));
   });

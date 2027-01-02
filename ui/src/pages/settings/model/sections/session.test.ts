@@ -101,6 +101,7 @@ describe("createSessionSection", () => {
     const owned = new ApiError(503, "unavailable", "still down");
     read.mockRejectedValueOnce(owned);
     await section.refreshSessions();
+    expect(state.sessions).toEqual(sessions);
     expect(state.manageError).toBe(owned);
     read.mockResolvedValueOnce(sessions);
     await section.refreshSessions();
@@ -134,6 +135,7 @@ describe("createSessionSection", () => {
     expect(await section.revokeSession("s2")).toBe(false);
     expect(fail).toHaveBeenCalledWith(refusal);
     expect(read).not.toHaveBeenCalled();
+    expect(state.sessions).toEqual(sessions);
     expect(state.managing).toBe(false);
     expect(state.manageError).toBe(refusal);
   });
@@ -157,5 +159,7 @@ describe("createSessionSection", () => {
     expect(await section.revokeOtherSessions()).toBe(false);
     expect(fail).toHaveBeenCalledWith(refusal);
     expect(read).not.toHaveBeenCalled();
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBe(refusal);
   });
 });
