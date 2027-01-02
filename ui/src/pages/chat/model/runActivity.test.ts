@@ -799,3 +799,24 @@ describe("Acting User on Run activity", () => {
     expect(run.threadStopped("g1", "t1")).toBeNull();
   });
 });
+
+describe("stopped Thread rows", () => {
+  it("keeps a stopped row with work over a later empty queued Run's row", () => {
+    const run = runtime();
+    run.noteThreadStopped(
+      "r1",
+      emptyActivity({
+        run: "r1",
+        step: 1,
+        actions: [shellAction({ status: "unknown" })],
+        stopped: true,
+        threadId: "t1",
+      }),
+    );
+    flush();
+    run.noteThreadStopped("r2", emptyActivity({ run: "r2", stopped: true, threadId: "t1" }));
+    flush();
+    expect(run.threadStopped("chat-1", "t1")?.run).toBe("r1");
+    expect(run.threadStopped("chat-1", "t1")?.actions).toHaveLength(1);
+  });
+});

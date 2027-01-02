@@ -33,7 +33,15 @@ import type { RefreshScope } from "./refreshScheduler";
 import type { LiveRetention } from "./retention";
 import type { RunRegistry } from "./runRegistry";
 import type { RunOutcome, RunStep } from "./runs";
-import { actionStatusOf, ended, failActivity, outcomeOf, rank, stopActivity } from "./runs";
+import {
+  actionStatusOf,
+  ended,
+  failActivity,
+  outcomeOf,
+  rank,
+  stopActivity,
+  stoppedActivityHasWork,
+} from "./runs";
 import type { RuntimeEpochs } from "./runtimeEpochs";
 import type { RunUsage } from "./runUsage";
 import { screenIntentOf } from "./screenIntent";
@@ -499,6 +507,58 @@ export function createRunRuntime(deps: RunDeps) {
     deps.setActivity(null);
   }
 
+  // Keeps a stopped row that holds work over a later empty queued Run's row:
+  // a User Stop ends the running Run and its queued backlog in one batch, and
+  // the queued Run's empty end must not erase the work the reader stopped.
+  function writeStoppedActivity(run: string, row: RunActivity) {
+    const existing = deps.stoppedActivity();
+    if (
+      existing !== null &&
+      existing.run !== run &&
+      !stoppedActivityHasWork(row) &&
+      stoppedActivityHasWork(existing)
+    ) {
+      return;
+    }
+    deps.setStoppedActivity(row);
+  }
+
+  // Whether another live main Run still holds the same Chat (or Thread, in a
+  // Group) after `run` ended.
+  function otherActiveMainRunInScope(chat: string, run: string, thread: string | null): boolean {
+    const active = deps.chat.runs[chat]?.active ?? {};
+    for (const [candidate, step] of Object.entries(active)) {
+      if (candidate === run || deps.isSubagentRun(candidate)) continue;
+      if (step !== "running" && step !== "waiting" && step !== "queued") continue;
+      if (thread !== null) {
+        const candidateThread = deps.registry.threadOf(candidate);
+        if (candidateThread !== undefined && candidateThread !== thread) continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function recordStoppedRow(
+    chat: string,
+    run: string,
+    row: RunActivity,
+    groupRun: boolean,
+    rootRun: boolean,
+    thread: string | null,
+    wasQueued: boolean,
+  ) {
+    if (wasQueued && !stoppedActivityHasWork(row) && otherActiveMainRunInScope(chat, run, thread)) {
+      return;
+    }
+    if (groupRun) {
+      deps.noteThreadStopped(run, row);
+      if (rootRun && deps.activeId() === chat) writeStoppedActivity(run, row);
+    } else {
+      writeStoppedActivity(run, row);
+    }
+  }
+
   function finishFollowing(
     run: string,
     outcome: RunOutcome = { failed: false, stopped: false, error: null },
@@ -534,6 +594,7 @@ export function createRunRuntime(deps: RunDeps) {
         ? deps.activity()
         : (deps.groupActivities()[run] ?? deps.activity())
       : null;
+    const wasQueued = chat !== null && deps.chat.runs[chat.id]?.active[run] === "queued";
     endRun(chat?.id, run, outcome);
     forgetRunAttention(deps.setChatState, run);
     // The plan belongs to the Run and goes with it. A failed card keeps the copy
@@ -556,11 +617,20 @@ export function createRunRuntime(deps: RunDeps) {
         ? deps.activity()
         : (deps.groupActivities()[run] ?? deps.activity());
     deps.updateChat({ queue: null });
+    const stoppedRow =
+      outcome.stopped && outcome.userStopped
+        ? attachState(stopActivity(groupRun ? stoppedSource : current, run, plan, usage))
+        : null;
     // A 1:1 Chat keeps working on any remaining live main Run after the Run
-    // the page followed ends. Taking it over replaces the finished Run's row,
-    // so a stopped Run writes no stopped row.
+    // the page followed ends. Taking it over replaces an empty finished row,
+    // while a stopped Run that did work keeps its work record.
     if (chat !== null && !isGroup(chat) && takeOverRemainingRun(chat.id, run)) {
-      if (outcome.stopped) yieldedRuns.delete(run);
+      if (outcome.stopped) {
+        yieldedRuns.delete(run);
+        if (stoppedRow !== null && stoppedActivityHasWork(stoppedRow)) {
+          writeStoppedActivity(run, stoppedRow);
+        }
+      }
       return;
     }
     // A failed Run keeps one line in the stream, with its reason behind it; a
@@ -580,13 +650,28 @@ export function createRunRuntime(deps: RunDeps) {
     } else if (outcome.stopped) {
       if (!yieldedRuns.delete(run)) {
         if (groupRun) {
-          if (outcome.userStopped) {
-            const row = attachState(stopActivity(stoppedSource, run, plan, usage));
-            deps.noteThreadStopped(run, row);
-            if (rootRun) deps.setStoppedActivity(row);
+          if (stoppedRow !== null) {
+            const chatId = chat?.id ?? deps.activeId();
+            if (chatId !== null) {
+              recordStoppedRow(
+                chatId,
+                run,
+                stoppedRow,
+                true,
+                rootRun,
+                deps.registry.threadOf(run) ?? stoppedRow.threadId ?? null,
+                wasQueued,
+              );
+            }
           }
         } else {
-          deps.setStoppedActivity(attachState(stopActivity(current, run, plan, usage)));
+          const row = stoppedRow ?? attachState(stopActivity(current, run, plan, usage));
+          const chatId = chat?.id ?? deps.activeId();
+          if (chatId !== null) {
+            recordStoppedRow(chatId, run, row, false, false, null, wasQueued);
+          } else {
+            writeStoppedActivity(run, row);
+          }
         }
       }
       deps.setActivity(null);
@@ -853,7 +938,9 @@ export function createRunRuntime(deps: RunDeps) {
     };
     const groupRun = deps.registry.threadOf(view.id) !== undefined;
     if (stopped) {
-      if (!groupRun || deps.registry.isRootRun(view.id)) deps.setStoppedActivity(restore(null));
+      if (!groupRun || deps.registry.isRootRun(view.id)) {
+        writeStoppedActivity(view.id, restore(null));
+      }
     } else {
       deps.setActivity(restore);
       deps.updateGroupActivity(view.id, (current) => restore(current));
@@ -874,6 +961,7 @@ export function createRunRuntime(deps: RunDeps) {
     const groupRun = deps.registry.threadOf(run) !== undefined;
     const rootRun = groupRun && deps.registry.isRootRun(run);
     const previous = deps.groupActivities()[run] ?? null;
+    const wasQueued = deps.chat.runs[chat]?.active[run] === "queued";
     endRun(chat, run, outcome);
     forgetRunAttention(deps.setChatState, run);
     if (outcome.stopped) {
@@ -883,16 +971,23 @@ export function createRunRuntime(deps: RunDeps) {
           ? deps.activity()
           : (previous ??
             (deps.stoppedActivity()?.run === run ? deps.stoppedActivity() : deps.activity()));
+      const row = attachState(stopActivity(source, run, deps.planOf(run), usage));
       if (groupRun) {
         if (outcome.userStopped) {
-          const row = attachState(stopActivity(source, run, deps.planOf(run), usage));
-          deps.noteThreadStopped(run, row);
-          if (rootRun && deps.activeId() === chat) deps.setStoppedActivity(row);
+          recordStoppedRow(
+            chat,
+            run,
+            row,
+            true,
+            rootRun,
+            deps.registry.threadOf(run) ?? previous?.threadId ?? null,
+            wasQueued,
+          );
         }
         return;
       }
       if (deps.activeId() !== chat) return;
-      deps.setStoppedActivity(attachState(stopActivity(source, run, deps.planOf(run), usage)));
+      recordStoppedRow(chat, run, row, false, false, null, wasQueued);
       return;
     }
     if (groupRun) deps.retireThreadStopped(run, previous?.threadId ?? null);
