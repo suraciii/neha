@@ -597,7 +597,7 @@ async fn stopping_a_queued_run_cancels_the_queued_backlog_in_its_lane_without_a_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_busy_elsewhere_queued_thread_run_cancels_for_its_owner_only_and_traces_its_reason() {
-    let (_dir, running, invite) =
+    let (dir, running, invite) =
         running_with_config("[limits]\nmax_concurrent_runs_per_bot = 1\n").await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let eve_session = join(&running, "", "Eve", "correct horse battery").await;
@@ -752,6 +752,15 @@ async fn a_busy_elsewhere_queued_thread_run_cancels_for_its_owner_only_and_trace
     let fresh = run_of(&fresh_send);
     assert_eq!(wait_run(&mut socket, fresh).await["status"], "succeeded");
     assert_eq!(recorded.lock().unwrap().len(), 2);
+    let events = record(dir.path()).await;
+    let follow_ends = events_of_run(&events, EventKind::RunFinished, follow);
+    assert_eq!(follow_ends.len(), 1, "{follow_ends:?}");
+    assert_eq!(follow_ends[0].data["status"], json!("cancelled"));
+    assert_eq!(
+        follow_ends[0].data["stop_cause"],
+        json!("user_stop"),
+        "the cancelled Thread successor names the User's Stop"
+    );
 
     eve_socket.close(None).await.unwrap();
     socket.close(None).await.unwrap();

@@ -107,7 +107,7 @@ use neha::seq::Seq;
 use neha::surface::RunUsageResult;
 use neha_space_api::responses::{RunStopResult, RunStopStatus};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::error::ApiError;
 use crate::identity::Account;
@@ -273,16 +273,43 @@ pub(crate) async fn run_stop(
             // bound to it.
             refuse_unreadable_claim(context, run).await?;
             let descendants = stop_descendants(context, active).await?;
-            let (thread, backlog) = {
+            let descendant_ids: HashSet<Id> = descendants.iter().map(|run| run.id).collect();
+            // A queued main-lane Run that is also a descendant ends once, with
+            // the descendant's own end: a second `RunFinished` for the same Run
+            // would overwrite the cause the reactor reads.
+            let mut backlog = authorized_lane_backlog(context, account, active).await?;
+            backlog.retain(|queued| !descendant_ids.contains(&queued.id));
+            for queued in &backlog {
+                refuse_unreadable_claim(context, queued.id).await?;
+            }
+            let (thread, other_main_active) = {
                 let state = context
                     .core
                     .state
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
-                (
-                    state.run_thread_id(active),
-                    queued_lane_backlog(&state, active),
-                )
+                let thread = state.run_thread_id(active);
+                let ending: HashSet<Id> = descendant_ids
+                    .iter()
+                    .copied()
+                    .chain(backlog.iter().map(|queued| queued.id))
+                    .collect();
+                // Cancelling a queued successor leaves a live predecessor's
+                // Hosted Computer wake in place; only ending the last live
+                // main Run of this lane drops the lane's wakes. A `Waiting`
+                // main Run shares the lane with a `Running` one, so every
+                // active main Run outside this stop counts, whatever the
+                // stopped Run's status.
+                let other = state.runs.values().any(|other| {
+                    other.id != active.id
+                        && !ending.contains(&other.id)
+                        && other.bot == active.bot
+                        && other.chat == active.chat
+                        && other.subagent.is_none()
+                        && other.status.is_active()
+                        && state.run_thread_id(other) == thread
+                });
+                (thread, other)
             };
             let mut ending_ids: Vec<Id> = descendants.iter().map(|run| run.id).collect();
             ending_ids.extend(backlog.iter().map(|run| run.id));
@@ -331,6 +358,19 @@ pub(crate) async fn run_stop(
                     ));
                 }
             }
+            // A due deferred wake must not race this stop: while `active` is
+            // still in Hot state `fire_due` sees the lane busy and cannot claim
+            // the wake, so cancel the scope before the commit releases it.
+            if active.subagent.is_none() && !other_main_active {
+                crate::commands::deferred_wake::cancel_pending_scope_core(
+                    context.core,
+                    active.chat,
+                    thread,
+                    Some(active.bot),
+                    None,
+                )
+                .await;
+            }
             // The commit reactor settles the Task from this Run end and ends
             // every other live participant of its claim in the same batch, so
             // this writer records the Run it was asked to stop and the live
@@ -361,38 +401,11 @@ pub(crate) async fn run_stop(
             // that comes online later must not resume work the User cancelled.
             // Stopping a single Subagent leaves the parent Conversation's
             // background queue seat intact.
-            if active.subagent.is_none() {
-                crate::commands::deferred_wake::cancel_pending_scope_core(
-                    context.core,
-                    active.chat,
-                    thread,
-                    Some(active.bot),
-                    None,
-                )
-                .await;
-                let other_main_active = status == RunStatus::Queued && {
-                    let state = context
-                        .core
-                        .state
-                        .read()
-                        .map_err(|_| ApiError::internal("state lock"))?;
-                    // Cancelling a queued successor leaves a live predecessor's
-                    // Hosted Computer wake in place; only ending the last live
-                    // main Run of this lane drops it.
-                    state.runs.values().any(|run| {
-                        run.id != active.id
-                            && run.bot == active.bot
-                            && run.chat == active.chat
-                            && run.subagent.is_none()
-                            && run.status.is_active()
-                            && state.run_thread_id(run) == thread
-                    })
-                };
-                if !other_main_active
-                    && let Some(worker) = context.computers.worker.map(AsRef::as_ref)
-                {
-                    worker.clear_deferred_wake_for_conversation(active.chat, active.bot, thread);
-                }
+            if active.subagent.is_none()
+                && !other_main_active
+                && let Some(worker) = context.computers.worker.map(AsRef::as_ref)
+            {
+                worker.clear_deferred_wake_for_conversation(active.chat, active.bot, thread);
             }
             let mut queued = vec![target.bot];
             if status == RunStatus::Queued && active.subagent.is_none() {
@@ -794,6 +807,9 @@ pub(crate) fn queued_lane_backlog(state: &State, run: &RunView) -> Vec<RunView> 
         return Vec::new();
     }
     let thread = state.run_thread_id(run);
+    // Stopping a queued Run silences the queue behind it, not the Runs that
+    // were already ahead of it in the same lane.
+    let behind_only = run.status == RunStatus::Queued;
     let mut backlog: Vec<RunView> = state
         .runs
         .values()
@@ -804,11 +820,69 @@ pub(crate) fn queued_lane_backlog(state: &State, run: &RunView) -> Vec<RunView> 
                 && other.subagent.is_none()
                 && state.run_thread_id(other) == thread
                 && other.status == RunStatus::Queued
+                && (!behind_only || other.seq > run.seq)
         })
         .cloned()
         .collect();
     backlog.sort_by_key(|queued| queued.seq);
     backlog
+}
+
+/// The queued lane backlog the caller may stop.
+///
+/// A candidate the caller may not stop stays queued, and a candidate bound to
+/// an active Board Task is admitted only through the same Board stop authority
+/// as the target, so a Stop never pauses a Task the caller could not touch.
+async fn authorized_lane_backlog(
+    context: &RunsEnv<'_>,
+    account: &Account,
+    active: &RunView,
+) -> Result<Vec<RunView>, ApiError> {
+    let candidates = {
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        queued_lane_backlog(&state, active)
+    };
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let candidate_ids: Vec<Id> = candidates.iter().map(|run| run.id).collect();
+    let tasks = context
+        .core
+        .store
+        .reader()
+        .tasks_for_active_runs(&candidate_ids)
+        .await
+        .map_err(store_error)?;
+    let tasks_by_run: HashMap<Id, neha_record::state::TaskView> = tasks
+        .into_iter()
+        .filter_map(|task| task.active_run.map(|run| (run, task)))
+        .collect();
+    let state = context
+        .core
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    Ok(candidates
+        .into_iter()
+        .filter(|candidate| {
+            let board =
+                State::run_is_board_claim_for_task(candidate, tasks_by_run.get(&candidate.id));
+            may_stop_run_identity(
+                &state,
+                candidate.bot,
+                candidate.chat,
+                candidate.acting,
+                candidate.origin,
+                board,
+                account.id,
+            )
+            .is_ok()
+        })
+        .collect())
 }
 
 const RUN_ACTION_ARGUMENT_BYTES: usize = 16 * 1024;
@@ -1820,6 +1894,32 @@ mod tests {
                     .acting(owner),
                 );
             }
+            if *status == RunStatus::Waiting {
+                drafts.push(
+                    EventDraft::new(
+                        EventKind::RunWaiting,
+                        Author::Bot(bot),
+                        json!({"run": run, "reason": "control"}),
+                    )
+                    .acting(owner),
+                );
+            }
+            if status.is_terminal() {
+                drafts.push(
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "status": status.as_str(),
+                            "reply": null,
+                            "usage": null,
+                            "error": null,
+                        }),
+                    )
+                    .acting(owner),
+                );
+            }
         }
         space.record(Id::new(), key, drafts, json!({})).await;
         (space, owner, computer, bot, chat, run_ids)
@@ -2164,9 +2264,13 @@ mod tests {
     struct ThreadedLaneFixture {
         space: crate::commands::fixtures::TestSpace,
         owner: Id,
+        alice: Id,
+        bob: Id,
         bot: Id,
         other_bot: Id,
         group: Id,
+        bot_chat: Id,
+        chat_message: Id,
         thread_a: Id,
         thread_b: Id,
         reply_a: Id,
@@ -2179,11 +2283,14 @@ mod tests {
 
         let space = crate::commands::fixtures::TestSpace::open().await;
         let owner = Id::new();
+        let alice = Id::new();
+        let bob = Id::new();
         let computer = Id::new();
         let bot = Id::new();
         let other_bot = Id::new();
         let bot_chat = Id::new();
         let other_bot_chat = Id::new();
+        let chat_message = Id::new();
         let group = Id::new();
         let thread_a = Id::new();
         let thread_b = Id::new();
@@ -2195,6 +2302,16 @@ mod tests {
                 EventKind::UserJoined,
                 Author::User(owner),
                 json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(alice),
+                json!({"display_name": "Alice", "is_admin": false}),
+            ),
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(bob),
+                json!({"display_name": "Bob", "is_admin": false}),
             ),
             EventDraft::new(
                 EventKind::ComputerCreated,
@@ -2222,6 +2339,11 @@ mod tests {
                 EventKind::ChatCreated,
                 Author::User(owner),
                 json!({"chat": bot_chat, "owner": owner, "bot": bot}),
+            ),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message": chat_message, "chat": bot_chat, "text": "chat message"}),
             ),
             EventDraft::new(
                 EventKind::BotCreated,
@@ -2263,6 +2385,24 @@ mod tests {
                 }),
             ),
             EventDraft::new(
+                EventKind::GroupGrantSet,
+                Author::User(owner),
+                json!({
+                    "group": group,
+                    "principal": {"kind": "user", "id": alice},
+                    "role": "post",
+                }),
+            ),
+            EventDraft::new(
+                EventKind::GroupGrantSet,
+                Author::User(owner),
+                json!({
+                    "group": group,
+                    "principal": {"kind": "user", "id": bob},
+                    "role": "post",
+                }),
+            ),
+            EventDraft::new(
                 EventKind::MessageAdded,
                 Author::User(owner),
                 json!({"message": thread_a, "chat": group, "text": "thread a"}),
@@ -2292,9 +2432,13 @@ mod tests {
         ThreadedLaneFixture {
             space,
             owner,
+            alice,
+            bob,
             bot,
             other_bot,
             group,
+            bot_chat,
+            chat_message,
             thread_a,
             thread_b,
             reply_a,
@@ -2309,14 +2453,53 @@ mod tests {
         acting: Id,
         runs: &[(Id, Id, Id, Id, bool)],
     ) {
-        use neha::record::{Author, EventDraft, EventKind};
-
         let mut drafts = Vec::new();
         for &(run, bot, chat, message, started) in runs {
-            let command = Id::new();
+            drafts.extend(lane_run_drafts(
+                acting,
+                run,
+                bot,
+                chat,
+                message,
+                started,
+                json!({}),
+            ));
+        }
+        space.record(Id::new(), key, drafts, json!({})).await;
+    }
+
+    fn lane_run_drafts(
+        acting: Id,
+        run: Id,
+        bot: Id,
+        chat: Id,
+        message: Id,
+        started: bool,
+        extra: serde_json::Value,
+    ) -> Vec<EventDraft> {
+        use neha::record::{Author, EventDraft, EventKind};
+
+        let command = Id::new();
+        let mut queued = json!({
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "command": command,
+            "message": message,
+            "settles_command": false,
+            "origin": "user",
+        });
+        if let Some(extra) = extra.as_object() {
+            for (key, value) in extra {
+                queued[key] = value.clone();
+            }
+        }
+        let mut drafts =
+            vec![EventDraft::new(EventKind::RunQueued, Author::Bot(bot), queued).acting(acting)];
+        if started {
             drafts.push(
                 EventDraft::new(
-                    EventKind::RunQueued,
+                    EventKind::RunStarted,
                     Author::Bot(bot),
                     json!({
                         "run": run,
@@ -2324,30 +2507,12 @@ mod tests {
                         "bot": bot,
                         "command": command,
                         "message": message,
-                        "settles_command": false,
-                        "origin": "user",
                     }),
                 )
                 .acting(acting),
             );
-            if started {
-                drafts.push(
-                    EventDraft::new(
-                        EventKind::RunStarted,
-                        Author::Bot(bot),
-                        json!({
-                            "run": run,
-                            "chat": chat,
-                            "bot": bot,
-                            "command": command,
-                            "message": message,
-                        }),
-                    )
-                    .acting(acting),
-                );
-            }
         }
-        space.record(Id::new(), key, drafts, json!({})).await;
+        drafts
     }
 
     fn stopped_ends(outcome: &crate::commands::Outcome) -> Vec<(Id, String, Option<String>)> {
@@ -2377,6 +2542,10 @@ mod tests {
         let backlog_b = Id::new();
         let other_thread = Id::new();
         let other_bot_run = Id::new();
+        let other_chat_run = Id::new();
+        let queued_subagent = Id::new();
+        let subagent = Id::new();
+        let unrelated_parent = Id::new();
         record_lane_runs(
             &fixture.space,
             "stop-running-lane-backlog-runs",
@@ -2414,6 +2583,41 @@ mod tests {
             ],
         )
         .await;
+        fixture
+            .space
+            .record(
+                Id::new(),
+                "stop-running-lane-backlog-extra-runs",
+                [
+                    lane_run_drafts(
+                        fixture.owner,
+                        queued_subagent,
+                        fixture.bot,
+                        fixture.group,
+                        fixture.reply_a,
+                        false,
+                        json!({
+                            "origin": "subagent",
+                            "subagent": subagent,
+                            "subagent_title": "Research",
+                            "subagent_parent": unrelated_parent,
+                            "input": "Find X",
+                        }),
+                    ),
+                    lane_run_drafts(
+                        fixture.owner,
+                        other_chat_run,
+                        fixture.bot,
+                        fixture.bot_chat,
+                        fixture.chat_message,
+                        false,
+                        json!({}),
+                    ),
+                ]
+                .concat(),
+                json!({}),
+            )
+            .await;
         let account = crate::identity::Account {
             id: fixture.owner,
             ..crate::commands::fixtures::account(true)
@@ -2448,9 +2652,11 @@ mod tests {
             );
         }
         assert!(
-            ends.iter()
-                .all(|(ended, _, _)| *ended != other_thread && *ended != other_bot_run),
-            "another Thread and another Bot keep their queued Runs: {ends:?}"
+            ends.iter().all(|(ended, _, _)| *ended != other_thread
+                && *ended != other_bot_run
+                && *ended != other_chat_run
+                && *ended != queued_subagent),
+            "another Thread, another Bot, another Chat, and a Subagent lane keep their queued Runs: {ends:?}"
         );
         let reader = fixture.space.plane.store.reader();
         for run in [target, backlog_a, backlog_b] {
@@ -2463,7 +2669,13 @@ mod tests {
         }
         {
             let state = fixture.space.plane.state.read().unwrap();
-            for run in [other_thread, other_bot_run] {
+            for run in [target, backlog_a, backlog_b] {
+                assert!(
+                    !state.runs.contains_key(&run),
+                    "the ended Run leaves Hot state: {run}"
+                );
+            }
+            for run in [other_thread, other_bot_run, other_chat_run, queued_subagent] {
                 assert_eq!(
                     state
                         .runs
@@ -2482,6 +2694,7 @@ mod tests {
         let target = Id::new();
         let other_thread = Id::new();
         let other_bot_run = Id::new();
+        let other_chat_run = Id::new();
         record_lane_runs(
             &fixture.space,
             "stop-lane-deferred-wakes-runs",
@@ -2505,6 +2718,23 @@ mod tests {
             ],
         )
         .await;
+        fixture
+            .space
+            .record(
+                Id::new(),
+                "stop-lane-deferred-wakes-other-chat-run",
+                lane_run_drafts(
+                    fixture.owner,
+                    other_chat_run,
+                    fixture.bot,
+                    fixture.bot_chat,
+                    fixture.chat_message,
+                    false,
+                    json!({}),
+                ),
+                json!({}),
+            )
+            .await;
         insert_deferred_wake_in(
             &fixture.space,
             fixture.bot,
@@ -2530,6 +2760,15 @@ mod tests {
             Some(fixture.thread_a),
             fixture.owner,
             other_bot_run,
+        )
+        .await;
+        insert_deferred_wake_in(
+            &fixture.space,
+            fixture.bot,
+            fixture.bot_chat,
+            None,
+            fixture.owner,
+            other_chat_run,
         )
         .await;
         let mut changes = fixture.space.plane.deferred_wake_changes();
@@ -2572,6 +2811,15 @@ mod tests {
             .expect("another Bot in the same Thread keeps its wake");
         assert_eq!(
             other_bot_wake.status,
+            neha_record::store::deferred_wake::DeferredWakeStatus::Pending
+        );
+        let other_chat_wake = wakes
+            .deferred_wake(fixture.bot, fixture.bot_chat, None)
+            .await
+            .unwrap()
+            .expect("another Chat of the same Bot keeps its wake");
+        assert_eq!(
+            other_chat_wake.status,
             neha_record::store::deferred_wake::DeferredWakeStatus::Pending
         );
         assert_eq!(
@@ -2676,6 +2924,12 @@ mod tests {
         }
         {
             let state = fixture.space.plane.state.read().unwrap();
+            for run in [target, behind] {
+                assert!(
+                    !state.runs.contains_key(&run),
+                    "the ended queued Run leaves Hot state: {run}"
+                );
+            }
             for run in [other_thread, other_bot_run] {
                 assert_eq!(
                     state
@@ -2751,7 +3005,7 @@ mod tests {
         let (space, owner, _computer, bot, chat, runs) = deferred_wake_fixture(
             "stop-cancels-earlier-wake",
             &[
-                ("predecessor", RunStatus::Running),
+                ("predecessor", RunStatus::Succeeded),
                 ("successor", RunStatus::Running),
             ],
         )
@@ -2783,6 +3037,607 @@ mod tests {
                 .is_none(),
             "a User Stop leaves no pending wake in the lane, including an earlier Run's"
         );
+    }
+
+    #[tokio::test]
+    async fn stopping_a_queued_successor_keeps_its_live_predecessors_sql_deferred_wake() {
+        let (space, owner, _computer, bot, chat, runs) = deferred_wake_fixture(
+            "stop-queued-successor-keeps-predecessor-wake",
+            &[
+                ("predecessor", RunStatus::Running),
+                ("successor", RunStatus::Queued),
+            ],
+        )
+        .await;
+        let (predecessor, successor) = (runs[0], runs[1]);
+        insert_deferred_wake_for(&space, bot, chat, owner, predecessor).await;
+        let account = crate::identity::Account {
+            id: owner,
+            ..crate::commands::fixtures::account(true)
+        };
+        let outcome = run_stop(
+            &space.context().runs_env(),
+            &account,
+            Id::new(),
+            format!("stop:{successor}"),
+            successor,
+        )
+        .await
+        .expect("stopping the queued successor succeeds");
+        assert_eq!(outcome.result["status"], json!("cancelled"));
+        let wake = space
+            .plane
+            .store
+            .deferred_wakes()
+            .deferred_wake(bot, chat, None)
+            .await
+            .unwrap()
+            .expect("the live predecessor's deferred wake stays");
+        assert_eq!(
+            wake.status,
+            neha_record::store::deferred_wake::DeferredWakeStatus::Pending
+        );
+        {
+            let state = space.plane.state.read().unwrap();
+            assert_eq!(state.runs[&predecessor].status, RunStatus::Running);
+            assert!(!state.runs.contains_key(&successor));
+        }
+    }
+
+    #[tokio::test]
+    async fn stopping_a_live_main_run_keeps_a_coexisting_runs_deferred_wake() {
+        for (index, (predecessor_status, target_status)) in [
+            (RunStatus::Waiting, RunStatus::Running),
+            (RunStatus::Running, RunStatus::Waiting),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (space, owner, _computer, bot, chat, runs) = deferred_wake_fixture(
+                &format!("stop-coexisting-wake-{index}"),
+                &[
+                    ("predecessor", predecessor_status),
+                    ("successor", target_status),
+                ],
+            )
+            .await;
+            let (predecessor, target) = (runs[0], runs[1]);
+            insert_deferred_wake_for(&space, bot, chat, owner, predecessor).await;
+            let account = crate::identity::Account {
+                id: owner,
+                ..crate::commands::fixtures::account(true)
+            };
+            run_stop(
+                &space.context().runs_env(),
+                &account,
+                Id::new(),
+                format!("stop:{target}"),
+                target,
+            )
+            .await
+            .expect("stopping one live main Run succeeds");
+            let wake = space
+                .plane
+                .store
+                .deferred_wakes()
+                .deferred_wake(bot, chat, None)
+                .await
+                .unwrap()
+                .expect("the coexisting live main Run keeps its deferred wake");
+            assert_eq!(
+                wake.status,
+                neha_record::store::deferred_wake::DeferredWakeStatus::Pending,
+                "{predecessor_status:?} predecessor / {target_status:?} target"
+            );
+            {
+                let state = space.plane.state.read().unwrap();
+                assert_eq!(state.runs[&predecessor].status, predecessor_status);
+                assert!(!state.runs.contains_key(&target));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stopping_a_queued_run_keeps_an_earlier_queued_run_in_its_lane() {
+        let fixture = threaded_lane_fixture("stop-queued-keeps-earlier").await;
+        let running = Id::new();
+        let earlier = Id::new();
+        let target = Id::new();
+        record_lane_runs(
+            &fixture.space,
+            "stop-queued-keeps-earlier-runs",
+            fixture.owner,
+            &[
+                (running, fixture.bot, fixture.group, fixture.reply_a, true),
+                (earlier, fixture.bot, fixture.group, fixture.reply_a2, false),
+                (target, fixture.bot, fixture.group, fixture.reply_a2, false),
+            ],
+        )
+        .await;
+        let account = crate::identity::Account {
+            id: fixture.owner,
+            ..crate::commands::fixtures::account(true)
+        };
+        let outcome = run_stop(
+            &fixture.space.context().runs_env(),
+            &account,
+            Id::new(),
+            format!("stop:{target}"),
+            target,
+        )
+        .await
+        .expect("stopping the last queued Run succeeds");
+        let ends = stopped_ends(&outcome);
+        assert_eq!(
+            ends.iter().map(|(run, _, _)| *run).collect::<Vec<_>>(),
+            vec![target],
+            "only the queued target ends: {ends:?}"
+        );
+        {
+            let state = fixture.space.plane.state.read().unwrap();
+            assert_eq!(state.runs[&running].status, RunStatus::Running);
+            assert_eq!(
+                state.runs[&earlier].status,
+                RunStatus::Queued,
+                "a Run queued ahead of the target stays queued"
+            );
+            assert!(!state.runs.contains_key(&target));
+        }
+    }
+
+    #[tokio::test]
+    async fn stopping_a_run_only_cancels_queued_runs_the_caller_may_stop() {
+        use neha::record::{Author, EventDraft, EventKind};
+
+        let fixture = threaded_lane_fixture("stop-permission-backlog").await;
+        let target = Id::new();
+        let alice_behind = Id::new();
+        let bob_queued = Id::new();
+        let bob_board = Id::new();
+        let task = Id::new();
+        let mut drafts = lane_run_drafts(
+            fixture.alice,
+            target,
+            fixture.bot,
+            fixture.group,
+            fixture.reply_a,
+            true,
+            json!({}),
+        );
+        drafts.extend(lane_run_drafts(
+            fixture.bob,
+            bob_queued,
+            fixture.bot,
+            fixture.group,
+            fixture.reply_a2,
+            false,
+            json!({}),
+        ));
+        drafts.extend(lane_run_drafts(
+            fixture.alice,
+            alice_behind,
+            fixture.bot,
+            fixture.group,
+            fixture.reply_a2,
+            false,
+            json!({}),
+        ));
+        drafts.push(EventDraft::new(
+            EventKind::TaskCreated,
+            Author::User(fixture.owner),
+            json!({
+                "task": task,
+                "group": fixture.group,
+                "root_message": fixture.thread_a,
+                "owner": fixture.bob,
+                "state": "ready",
+                "tags": [],
+                "needs": [],
+            }),
+        ));
+        drafts.extend(lane_run_drafts(
+            fixture.bob,
+            bob_board,
+            fixture.bot,
+            fixture.group,
+            fixture.reply_a2,
+            false,
+            json!({"origin": "board_task"}),
+        ));
+        drafts.push(
+            EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::Bot(fixture.bot),
+                json!({
+                    "task": task,
+                    "state": "claimed",
+                    "run": bob_board,
+                    "bot": fixture.bot,
+                    "by": fixture.bob,
+                }),
+            )
+            .acting(fixture.bob),
+        );
+        fixture
+            .space
+            .record(Id::new(), "stop-permission-backlog-runs", drafts, json!({}))
+            .await;
+
+        let account = crate::identity::Account {
+            id: fixture.alice,
+            ..crate::commands::fixtures::account(false)
+        };
+        let outcome = run_stop(
+            &fixture.space.context().runs_env(),
+            &account,
+            Id::new(),
+            format!("stop:{target}"),
+            target,
+        )
+        .await
+        .expect("stopping Alice's own Run succeeds");
+        let ends = stopped_ends(&outcome);
+        assert_eq!(
+            ends.iter().map(|(run, _, _)| *run).collect::<Vec<_>>(),
+            vec![target, alice_behind],
+            "only Alice's own queued backlog ends: {ends:?}"
+        );
+        for (run, status, cause) in &ends {
+            assert_eq!(status, "cancelled", "{run}");
+            assert_eq!(cause.as_deref(), Some("user_stop"), "{run}");
+        }
+        assert!(
+            !outcome.events.iter().any(|event| {
+                event.kind == EventKind::TaskStateChanged && event.data["task"] == json!(task)
+            }),
+            "Alice's Stop never pauses Bob's Board Task"
+        );
+        {
+            let state = fixture.space.plane.state.read().unwrap();
+            assert_eq!(state.runs[&bob_queued].status, RunStatus::Queued);
+            assert_eq!(state.runs[&bob_board].status, RunStatus::Queued);
+            assert!(!state.runs.contains_key(&target));
+            assert!(!state.runs.contains_key(&alice_behind));
+        }
+        let task_view = fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .task_by_id(task)
+            .await
+            .unwrap()
+            .expect("Bob's Task stays");
+        assert_eq!(task_view.state, neha::record::TaskState::Claimed);
+        assert_eq!(task_view.active_run, Some(bob_board));
+    }
+
+    #[tokio::test]
+    async fn stopping_a_run_refuses_a_backlog_claim_it_cannot_read() {
+        use neha::record::{Author, EventDraft, EventKind};
+
+        let fixture = threaded_lane_fixture("stop-unreadable-backlog-claim").await;
+        let target = Id::new();
+        let bad = Id::new();
+        let missing_parent = Id::new();
+        let task = Id::new();
+        let mut drafts = lane_run_drafts(
+            fixture.owner,
+            target,
+            fixture.bot,
+            fixture.group,
+            fixture.reply_a,
+            true,
+            json!({}),
+        );
+        drafts.push(EventDraft::new(
+            EventKind::TaskCreated,
+            Author::User(fixture.owner),
+            json!({
+                "task": task,
+                "group": fixture.group,
+                "root_message": fixture.thread_a,
+                "owner": fixture.owner,
+                "state": "ready",
+                "tags": [],
+                "needs": [],
+            }),
+        ));
+        drafts.extend(lane_run_drafts(
+            fixture.owner,
+            bad,
+            fixture.bot,
+            fixture.group,
+            fixture.reply_a2,
+            false,
+            json!({
+                "origin": "subagent_delivery",
+                "subagent_parent": missing_parent,
+            }),
+        ));
+        drafts.push(
+            EventDraft::new(
+                EventKind::TaskStateChanged,
+                Author::Bot(fixture.bot),
+                json!({
+                    "task": task,
+                    "state": "claimed",
+                    "run": bad,
+                    "bot": fixture.bot,
+                    "by": fixture.owner,
+                }),
+            )
+            .acting(fixture.owner),
+        );
+        fixture
+            .space
+            .record(
+                Id::new(),
+                "stop-unreadable-backlog-claim-runs",
+                drafts,
+                json!({}),
+            )
+            .await;
+        let before = fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .events_from(Seq::ZERO, 10_000)
+            .await
+            .unwrap()
+            .events
+            .len();
+        let account = crate::identity::Account {
+            id: fixture.owner,
+            ..crate::commands::fixtures::account(true)
+        };
+        let error = run_stop(
+            &fixture.space.context().runs_env(),
+            &account,
+            Id::new(),
+            format!("stop:{target}"),
+            target,
+        )
+        .await
+        .err()
+        .expect("a backlog claim the record cannot read refuses the stop");
+        assert_eq!(error.code(), neha::error::ErrorCode::Unavailable);
+        assert_eq!(
+            fixture
+                .space
+                .plane
+                .store
+                .reader()
+                .events_from(Seq::ZERO, 10_000)
+                .await
+                .unwrap()
+                .events
+                .len(),
+            before,
+            "a refused stop records nothing"
+        );
+        {
+            let state = fixture.space.plane.state.read().unwrap();
+            assert_eq!(state.runs[&target].status, RunStatus::Running);
+            assert_eq!(state.runs[&bad].status, RunStatus::Queued);
+        }
+        let task_view = fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .task_by_id(task)
+            .await
+            .unwrap()
+            .expect("the bound Task stays");
+        assert_eq!(task_view.state, neha::record::TaskState::Claimed);
+        assert_eq!(task_view.active_run, Some(bad));
+    }
+
+    #[tokio::test]
+    async fn stopping_a_lane_run_ends_a_queued_main_lane_delivery_once() {
+        let fixture = threaded_lane_fixture("stop-dedup-main-lane-delivery").await;
+        let target = Id::new();
+        let delivery = Id::new();
+        let user_run = Id::new();
+        let mut drafts = lane_run_drafts(
+            fixture.owner,
+            target,
+            fixture.bot,
+            fixture.group,
+            fixture.reply_a,
+            true,
+            json!({}),
+        );
+        drafts.extend(lane_run_drafts(
+            fixture.owner,
+            user_run,
+            fixture.bot,
+            fixture.group,
+            fixture.reply_a2,
+            false,
+            json!({}),
+        ));
+        drafts.extend(lane_run_drafts(
+            fixture.owner,
+            delivery,
+            fixture.bot,
+            fixture.group,
+            fixture.reply_a2,
+            false,
+            json!({
+                "origin": "subagent_delivery",
+                "subagent_parent": target,
+            }),
+        ));
+        fixture
+            .space
+            .record(
+                Id::new(),
+                "stop-dedup-main-lane-delivery-runs",
+                drafts,
+                json!({}),
+            )
+            .await;
+        let account = crate::identity::Account {
+            id: fixture.owner,
+            ..crate::commands::fixtures::account(true)
+        };
+        let outcome = run_stop(
+            &fixture.space.context().runs_env(),
+            &account,
+            Id::new(),
+            format!("stop:{target}"),
+            target,
+        )
+        .await
+        .expect("stopping the lane Run succeeds");
+        let ends = stopped_ends(&outcome);
+        assert_eq!(ends.len(), 3, "every ended Run records one end: {ends:?}");
+        let delivery_ends: Vec<_> = ends.iter().filter(|(run, _, _)| *run == delivery).collect();
+        assert_eq!(
+            delivery_ends.len(),
+            1,
+            "a queued main-lane delivery ends once, not as both descendant and backlog: {ends:?}"
+        );
+        assert_eq!(delivery_ends[0].1, "cancelled");
+        assert_eq!(
+            delivery_ends[0].2, None,
+            "the descendant's own end keeps no UserStop cause: {ends:?}"
+        );
+        for run in [target, user_run] {
+            let end = ends
+                .iter()
+                .find(|(ended, _, _)| *ended == run)
+                .expect("the stopped main-lane Run records its end");
+            assert_eq!(end.2.as_deref(), Some("user_stop"));
+        }
+    }
+
+    #[tokio::test]
+    async fn stopping_a_lane_while_schema_85_is_not_writable_keeps_the_pre_stop_shape() {
+        let fixture = threaded_lane_fixture("stop-paused-not-writable").await;
+        let target = Id::new();
+        let behind = Id::new();
+        record_lane_runs(
+            &fixture.space,
+            "stop-paused-not-writable-runs",
+            fixture.owner,
+            &[
+                (target, fixture.bot, fixture.group, fixture.reply_a, true),
+                (behind, fixture.bot, fixture.group, fixture.reply_a2, false),
+            ],
+        )
+        .await;
+        fixture
+            .space
+            .plane
+            .store
+            .set_paused_task_writable_for_test(Some(false));
+        let account = crate::identity::Account {
+            id: fixture.owner,
+            ..crate::commands::fixtures::account(true)
+        };
+        let outcome = run_stop(
+            &fixture.space.context().runs_env(),
+            &account,
+            Id::new(),
+            format!("stop:{target}"),
+            target,
+        )
+        .await
+        .expect("stopping the lane Run succeeds");
+        let ends = stopped_ends(&outcome);
+        assert_eq!(ends.len(), 2, "{ends:?}");
+        for (run, status, cause) in &ends {
+            assert_eq!(status, "cancelled", "{run}");
+            assert_eq!(
+                cause, &None,
+                "an N-1 reader keeps the pre-stop shape without stop_cause: {run}"
+            );
+        }
+        {
+            let state = fixture.space.plane.state.read().unwrap();
+            assert!(!state.runs.contains_key(&target));
+            assert!(!state.runs.contains_key(&behind));
+        }
+    }
+
+    #[tokio::test]
+    async fn stopping_a_subagent_run_leaves_the_main_lanes_queued_backlog_queued() {
+        let fixture = threaded_lane_fixture("stop-subagent-keeps-main-backlog").await;
+        let parent = Id::new();
+        let subagent = Id::new();
+        let child = Id::new();
+        let main_queued = Id::new();
+        let mut drafts = lane_run_drafts(
+            fixture.owner,
+            parent,
+            fixture.bot,
+            fixture.group,
+            fixture.reply_a,
+            true,
+            json!({}),
+        );
+        drafts.extend(lane_run_drafts(
+            fixture.owner,
+            main_queued,
+            fixture.bot,
+            fixture.group,
+            fixture.reply_a2,
+            false,
+            json!({}),
+        ));
+        drafts.extend(lane_run_drafts(
+            fixture.owner,
+            child,
+            fixture.bot,
+            fixture.group,
+            fixture.reply_a,
+            true,
+            json!({
+                "origin": "subagent",
+                "subagent": subagent,
+                "subagent_title": "Research",
+                "subagent_parent": parent,
+                "input": "Find X",
+            }),
+        ));
+        fixture
+            .space
+            .record(
+                Id::new(),
+                "stop-subagent-keeps-main-backlog-runs",
+                drafts,
+                json!({}),
+            )
+            .await;
+        let account = crate::identity::Account {
+            id: fixture.owner,
+            ..crate::commands::fixtures::account(true)
+        };
+        let outcome = run_stop(
+            &fixture.space.context().runs_env(),
+            &account,
+            Id::new(),
+            format!("stop:{child}"),
+            child,
+        )
+        .await
+        .expect("stopping the Subagent succeeds");
+        let ends = stopped_ends(&outcome);
+        assert_eq!(
+            ends.iter().map(|(run, _, _)| *run).collect::<Vec<_>>(),
+            vec![child],
+            "stopping a Subagent never touches the main lane: {ends:?}"
+        );
+        {
+            let state = fixture.space.plane.state.read().unwrap();
+            assert_eq!(state.runs[&parent].status, RunStatus::Running);
+            assert_eq!(state.runs[&main_queued].status, RunStatus::Queued);
+            assert!(!state.runs.contains_key(&child));
+        }
     }
 
     /// A repeated Stop on an already-cancelled main Run clears only the wake
