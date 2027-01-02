@@ -46,7 +46,6 @@ import type { ProviderPreviewInput } from "@/widgets/provider-connect";
 import type { BotTemplateImportResult } from "./botTemplate";
 import type { GroupMembersRequest } from "./groupView";
 import type { BotPanelEntry, BotPanelIntent } from "./panels";
-import type { PlanPeekSource } from "./planPeek";
 import type { ChatRuntime } from "./runtime";
 import type { ScreenState } from "./screen";
 import type { ChatSetter, ChatState, DigestCardState } from "./store";
@@ -173,9 +172,6 @@ export interface ChatShellPorts {
     onOpenActiveRun?: (run: RunListItem) => void;
     // Opens Settings → Preferences at the Bot concurrency limit.
     onOpenConcurrencySettings?: () => void;
-    // Opens the current Run's plan quick look. The page hands it the live
-    // plan and Stop permission for that same Run.
-    onOpenPlan: (run: string, trigger: HTMLElement, source: PlanPeekSource) => void;
     onOpenPlugins: () => void;
     onOpenModelsSettings: (model?: string, scope?: ProviderScope) => void;
     onOpenPersonalModelsSettings: () => void;

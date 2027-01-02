@@ -84,7 +84,6 @@ import {
   sshReadOnly,
   sshStateWithReason,
 } from "../model/computer";
-import { planProgress } from "../model/runs";
 import type { ScreenState } from "../model/screen";
 import ActiveCounts from "./active/ActiveCounts";
 import { exportConversation } from "./exportConversation";
@@ -131,9 +130,6 @@ interface ComputerPanelProps {
   onWatch: () => void;
   // Opens the Run in the page's one Run details reader.
   onOpenRun?: (run: string, trigger: HTMLElement) => void;
-  // Opens the current Run's plan quick look, when the row shows a readable,
-  // working Run with a real plan. The page owns the live plan and Stop.
-  onOpenPlan?: (run: string, trigger: HTMLElement) => void;
   // The Groups the Space knows, so a last Run in a Group names its origin.
   groupIds?: string[];
   // Whether the Chat's Screen is open over the conversation. The static
@@ -974,37 +970,20 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   const screenFact = (target: PanelTarget): string | null =>
     target.home ? (screenOffered() ? null : compactText()) : targetReason(target);
 
-  // The current-work row: the plan entry in progress, else the state word in
-  // the reader's language. Raw tool names and arguments stay in the Run's own
-  // record, never in the Bot overview.
+  // The current-work row opens the Run in the page's reader. Raw tool names
+  // and arguments stay in the Run's own record, never in the Bot overview.
   const workEntry = () => {
     const activity = props.activity;
-    if (!activity) return undefined;
-    const open =
-      effectiveStatus() === "working" && activity.plan.length
-        ? (props.onOpenPlan ?? props.onOpenRun)
-        : props.onOpenRun;
-    return open ? (trigger: HTMLElement) => open(activity.run, trigger) : undefined;
+    if (!activity || !props.onOpenRun) return undefined;
+    return (trigger: HTMLElement) => props.onOpenRun?.(activity.run, trigger);
   };
   const workStatus = (): RunMarkStatus => {
     if (effectiveStatus() === "working") return "running";
     if (effectiveStatus() === "waiting") return "waiting";
     return "failed";
   };
-  const workTitle = (): string => {
-    if (effectiveStatus() === "working") {
-      const doing = props.activity?.plan.find((entry) => entry.state === "doing");
-      if (doing) return doing.title;
-    }
-    return statusOf(effectiveStatus());
-  };
+  const workTitle = (): string => statusOf(effectiveStatus());
   const workSub = (): string | null => {
-    // While waiting the row opens the original Run, not a live plan. Keep
-    // the last count beside the request without restating the whole list.
-    if (effectiveStatus() === "waiting" && props.activity?.plan.length) {
-      const { done, total } = planProgress(props.activity.plan);
-      return t("chat.activity.progress", { done, total });
-    }
     if (effectiveStatus() === "working") {
       const acting = actingTarget();
       if (acting) return t("computer.work.onComputer", { computer: targetTitle(acting) });
