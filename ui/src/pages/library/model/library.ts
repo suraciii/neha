@@ -152,6 +152,8 @@ export function createLibrary(deps: LibraryDeps) {
   }
   const signInWatches = new Map<string, SignInWatch>();
   const signInAsking = new Set<string>();
+  let signInAttempt = 0;
+  const libraryRefreshWaiters: (() => void)[] = [];
 
   createEffect(
     () => ({ section: section(), opening: deps.openings() }),
@@ -255,6 +257,7 @@ export function createLibrary(deps: LibraryDeps) {
 
   onCleanup(() => {
     disposed = true;
+    signInAttempt += 1;
     browseRefreshPending = false;
     initialRefreshPending = false;
     libraryRefreshInFlight = false;
@@ -264,6 +267,7 @@ export function createLibrary(deps: LibraryDeps) {
     for (const watch of signInWatches.values()) window.clearInterval(watch.timer);
     signInWatches.clear();
     signInAsking.clear();
+    libraryRefreshWaiters.length = 0;
   });
 
   function beginLibraryWork() {
@@ -325,7 +329,9 @@ export function createLibrary(deps: LibraryDeps) {
       endLibraryWork();
       if (initialRefreshPending) {
         initialRefreshPending = false;
-        void refreshLibraries(true);
+        void refreshLibraries(true).finally(flushLibraryRefreshWaiters);
+      } else {
+        flushLibraryRefreshWaiters();
       }
     }
   }
@@ -405,8 +411,14 @@ export function createLibrary(deps: LibraryDeps) {
     }
   }
 
-  function queueLibraryRefresh(): void {
+  function flushLibraryRefreshWaiters(): void {
+    const waiters = libraryRefreshWaiters.splice(0);
+    for (const waiter of waiters) waiter();
+  }
+
+  function queueLibraryRefresh(after?: () => void): void {
     if (disposed) return;
+    if (after) libraryRefreshWaiters.push(after);
     invalidateCapabilities();
     if (librariesLoading) {
       initialRefreshPending = true;
@@ -425,7 +437,9 @@ export function createLibrary(deps: LibraryDeps) {
         if (libraryRefreshAgain) {
           libraryRefreshAgain = false;
           queueLibraryRefresh();
+          return;
         }
+        flushLibraryRefreshWaiters();
       });
     }, 50);
   }
@@ -1448,6 +1462,7 @@ export function createLibrary(deps: LibraryDeps) {
     onCompleted?: (result: { server: string; connected: boolean }) => void,
   ): Promise<void> {
     if (libraryBusy()) return Promise.resolve();
+    stopActiveSignIn();
     const popup = openSignInWindow();
     setSignInFallback(null);
     setSigningInServer(null);
@@ -1464,6 +1479,7 @@ export function createLibrary(deps: LibraryDeps) {
 
   function startServerSignIn(server: string): Promise<void> {
     if (libraryBusy()) return Promise.resolve();
+    stopActiveSignIn();
     const popup = openSignInWindow();
     setSignInFallback(null);
     setSigningInServer(server);
@@ -1478,6 +1494,7 @@ export function createLibrary(deps: LibraryDeps) {
     onCompleted?: (result: { server: string; connected: boolean }) => void,
     server: string | null = null,
   ): Promise<void> {
+    const attempt = ++signInAttempt;
     beginLibraryWork();
     setLibraryError(null);
     try {
@@ -1490,12 +1507,17 @@ export function createLibrary(deps: LibraryDeps) {
         // safe to repeat against another node after a handoff.
         { idempotent: false },
       );
+      if (disposed || attempt !== signInAttempt) {
+        closeSignInWindow(popup);
+        return;
+      }
       setActiveSignIn(started.sign_in);
       if (server !== null && signingInServer() === server) setSigningInUrl(started.url);
       deliverSignInUrl(started.url, popup);
-      watchSignIn(started.sign_in, started.url, popup, onCompleted, server);
+      watchSignIn(started.sign_in, started.url, popup, onCompleted, server, attempt);
     } catch (reason) {
       closeSignInWindow(popup);
+      if (disposed || attempt !== signInAttempt) return;
       setLibraryError(messageFor(reason));
       if (server !== null && signingInServer() === server) {
         setSigningInServer(null);
@@ -1513,10 +1535,12 @@ export function createLibrary(deps: LibraryDeps) {
     popup: Window | null,
     onCompleted?: (result: { server: string; connected: boolean }) => void,
     server: string | null = null,
+    attempt = signInAttempt,
   ): void {
     stopSignIn(signIn);
     const deadline = Date.now() + SIGN_IN_WINDOW_MS;
     const timer = window.setInterval(() => {
+      if (disposed || attempt !== signInAttempt) return;
       if (activeSignIn() === signIn && popup?.closed && signInFallback() !== url) {
         setSignInFallback(url);
       }
@@ -1525,30 +1549,49 @@ export function createLibrary(deps: LibraryDeps) {
       void (async () => {
         try {
           const status = await commands.command("mcp_sign_in_status", { sign_in: signIn }, 10_000);
+          if (disposed || !signInWatches.has(signIn) || attempt !== signInAttempt) return;
+          const active = activeSignIn() === signIn;
           if (status.state === "pending") {
             if (Date.now() >= deadline) {
               settleSignIn(signIn, url, server);
-              setLibraryError(t("error.generic"));
+              if (active) setLibraryError(t("error.generic"));
             }
             return;
           }
-          settleSignIn(signIn, url, server);
           if (status.state === "failed") {
-            setLibraryError(status.reason ?? t("error.generic"));
-            queueLibraryRefresh();
+            settleSignIn(signIn, url, server);
+            if (active) {
+              setLibraryError(status.reason ?? t("error.generic"));
+              queueLibraryRefresh();
+            }
             return;
           }
           if (onCompleted) {
+            settleSignIn(signIn, url, server);
             await refreshLibraries();
-            if (!disposed && status.server) {
+            if (disposed || attempt !== signInAttempt) return;
+            if (status.server) {
               onCompleted({ server: status.server, connected: status.connected });
             }
             return;
           }
-          queueLibraryRefresh();
-        } catch (reason) {
+          if (server !== null) {
+            // Keep the waiting row until the refresh reflects the new
+            // connection, so the action does not flash back to Sign in.
+            pauseSignIn(signIn);
+            queueLibraryRefresh(() => {
+              if (disposed || attempt !== signInAttempt) return;
+              settleSignIn(signIn, url, server);
+            });
+            return;
+          }
           settleSignIn(signIn, url, server);
-          setLibraryError(messageFor(reason));
+          if (active) queueLibraryRefresh();
+        } catch (reason) {
+          if (disposed || !signInWatches.has(signIn) || attempt !== signInAttempt) return;
+          const active = activeSignIn() === signIn;
+          settleSignIn(signIn, url, server);
+          if (active) setLibraryError(messageFor(reason));
         } finally {
           signInAsking.delete(signIn);
         }
@@ -1559,28 +1602,44 @@ export function createLibrary(deps: LibraryDeps) {
 
   function settleSignIn(signIn: string, url: string, server: string | null): void {
     stopSignIn(signIn);
-    if (activeSignIn() === signIn) {
-      setActiveSignIn(null);
-      if (signInFallback() === url) setSignInFallback(null);
-    }
-    if (server !== null && signingInServer() === server && signingInUrl() === url) {
+    if (activeSignIn() !== signIn) return;
+    setActiveSignIn(null);
+    if (signInFallback() === url) setSignInFallback(null);
+    if (server !== null && signingInServer() === server) {
       setSigningInServer(null);
       setSigningInUrl(null);
     }
   }
 
   function cancelServerSignIn(server: string): void {
+    let cancelled = false;
     for (const [signIn, watch] of signInWatches) {
       if (watch.server !== server) continue;
+      cancelled = true;
       stopSignIn(signIn);
       closeSignInWindow(watch.popup);
       if (activeSignIn() === signIn) setActiveSignIn(null);
     }
     if (signingInServer() === server) {
+      cancelled = true;
       setSigningInServer(null);
       setSigningInUrl(null);
       setSignInFallback(null);
     }
+    if (cancelled) signInAttempt += 1;
+  }
+
+  function stopActiveSignIn(): void {
+    for (const [signIn, watch] of signInWatches) {
+      stopSignIn(signIn);
+      closeSignInWindow(watch.popup);
+    }
+    if (activeSignIn() !== null) setActiveSignIn(null);
+  }
+
+  function pauseSignIn(signIn: string): void {
+    const watch = signInWatches.get(signIn);
+    if (watch) window.clearInterval(watch.timer);
   }
 
   function stopSignIn(signIn: string): void {

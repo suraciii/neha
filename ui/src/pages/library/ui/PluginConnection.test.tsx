@@ -784,6 +784,11 @@ describe("PluginConnection priority, Gmail guidance, waiting, and layout", () =>
       view.getByRole("link", { name: t("plugins.connection.tokenGuide.githubLink") }),
     ).toBeTruthy();
     expect(primaryButtons(view.container)).toHaveLength(1);
+
+    await openOAuth(view);
+    const panel = element(view, '[data-oauth-settings="s1"]');
+    expect(panel.textContent).toContain(t("plugins.connection.oauth.clientRequiredToken"));
+    expect(panel.textContent).not.toContain(t("plugins.connection.useToken"));
   });
 
   it("promotes Sign in as the only primary action once GitHub's OAuth app is ready", async () => {
@@ -866,13 +871,53 @@ describe("PluginConnection priority, Gmail guidance, waiting, and layout", () =>
 
     flush(() => fireEvent.click(configure));
     await waitFor(() => expect(element(view, '[data-oauth-settings="s1"]')).toBeTruthy());
+    await waitFor(() =>
+      expect(element(view, '[data-oauth-settings="s1"]').textContent).not.toContain(
+        "Reading the OAuth settings",
+      ),
+    );
     expect(element(view, '[data-oauth-personal="s1"]')).toBeTruthy();
     expect(element(view, '[data-oauth-admin="s1"]')).toBeTruthy();
+    const panel = element(view, '[data-oauth-settings="s1"]');
+    expect(panel.textContent).toContain(t("plugins.connection.oauth.clientRequired"));
+    expect(panel.textContent).not.toContain("personal access token");
 
     flush(() => fireEvent.click(manual));
     await waitFor(() => expect(view.queryByLabelText(t("integrations.token"))).toBeTruthy());
     expect(button(view, t("integrations.connect")).className).not.toContain("btn--primary");
     expect(primaryButtons(element(view, "[data-connection-actions]"))).toHaveLength(1);
+  });
+
+  it("guides OAuth-first plugins to configure an OAuth app without suggesting an access token", async () => {
+    const fastmail: McpServer = {
+      ...disconnected,
+      name: "mcp",
+      url: "https://fastmail.example/mcp",
+      reason: "auth_required",
+    };
+    const { view } = renderConnection({
+      servers: [fastmail],
+      packageName: "fastmail",
+      packageSource: "builtin://official",
+      onOAuthInfo: vi.fn(async () => oauthInfo()),
+    });
+    await waitFor(() =>
+      expect(maybeButton(view, t("plugins.connection.configureOAuth"))).toBeTruthy(),
+    );
+    expect(view.queryByLabelText(t("integrations.token"))).toBeNull();
+    expect(view.container.textContent).toContain(t("plugins.connection.oauth.configureRequired"));
+    expect(view.container.textContent).not.toContain(t("plugins.connection.tokenPreferredHint"));
+    flush(() => fireEvent.click(button(view, t("plugins.connection.configureOAuth"))));
+    await waitFor(() => expect(element(view, '[data-oauth-settings="s1"]')).toBeTruthy());
+    await waitFor(() =>
+      expect(element(view, '[data-oauth-settings="s1"]').textContent).not.toContain(
+        "Reading the OAuth settings",
+      ),
+    );
+    const panel = element(view, '[data-oauth-settings="s1"]');
+    expect(panel.textContent).toContain(t("plugins.connection.oauth.clientRequired"));
+    expect(panel.textContent).not.toContain("personal access token");
+    expect(panel.textContent).not.toContain(t("plugins.connection.useToken"));
   });
 
   it("hides a single server's machine name only on a plugin detail page", () => {
@@ -917,14 +962,22 @@ describe("PluginConnection priority, Gmail guidance, waiting, and layout", () =>
     expect(reopen?.getAttribute("href")).toBe(url);
     expect(reopen?.textContent?.trim()).toBe(t("plugins.connection.reopen"));
     const fallback = row.querySelector<HTMLElement>("[data-sign-in-fallback]");
+    expect(fallback?.getAttribute("role")).toBe("status");
     expect(fallback?.querySelector("a")?.getAttribute("href")).toBe(url);
     expect(maybeButton(view, t("plugins.connection.signInAgain"))).toBeNull();
-    flush(() => fireEvent.click(button(view, t("plugins.connection.cancel"))));
+    expect(
+      maybeButton(view, t("plugins.connection.disconnectNamed", { name: "Search" })),
+    ).toBeNull();
+    flush(() => fireEvent.click(button(view, t("common.cancel"))));
     expect(onCancelSignIn).toHaveBeenCalledWith("s1");
   });
 
   it("holds the action area in a light loading state until the first OAuth probe returns", async () => {
-    const authNeeded: McpServer = { ...disconnected, reason: "auth_required" };
+    const authNeeded: McpServer = {
+      ...disconnected,
+      credential: "user",
+      reason: "auth_required",
+    };
     let resolveProbe!: (value: ServerOAuthInfo | null) => void;
     const onOAuthInfo = vi.fn(
       () =>
@@ -937,10 +990,16 @@ describe("PluginConnection priority, Gmail guidance, waiting, and layout", () =>
       t("plugins.connection.checking"),
     );
     expect(maybeButton(view, t("integrations.signIn"))).toBeNull();
+    expect(
+      maybeButton(view, t("plugins.connection.disconnectNamed", { name: "Search" })),
+    ).toBeNull();
     expect(view.queryByLabelText(t("integrations.token"))).toBeNull();
     resolveProbe(oauthInfo());
     await waitFor(() => expect(view.queryByLabelText(t("integrations.token"))).toBeTruthy());
     expect(maybeButton(view, t("integrations.signIn"))).toBeNull();
+    expect(
+      maybeButton(view, t("plugins.connection.disconnectNamed", { name: "Search" })),
+    ).toBeTruthy();
   });
 
   it("orders status, actions, token form, and OAuth settings as a vertical flow on a phone", async () => {

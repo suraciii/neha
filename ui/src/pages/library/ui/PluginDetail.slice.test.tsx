@@ -15,6 +15,7 @@ import {
   indexPreview,
   indexState,
   oauthRedirectUri,
+  signInRefusedReason,
 } from "@/test/fakeSpace";
 import { button, element, maybeButton, stubApi, useView, type View } from "@/test/view";
 import type { LibrarySection, PluginsTab } from "../model/library";
@@ -38,6 +39,14 @@ function click(target: HTMLElement) {
 
 function type(input: HTMLInputElement, value: string) {
   flush(() => fireEvent.input(input, { target: { value } }));
+}
+
+function fakePopup() {
+  const close = vi.fn();
+  return {
+    popup: { closed: false, opener: null, location: { href: "" }, close } as unknown as Window,
+    close,
+  };
 }
 
 function packageOpenButton(view: View, id: string): HTMLButtonElement {
@@ -210,6 +219,10 @@ describe("PluginDetail slice", () => {
       server: "s2",
     });
 
+    expect(button(view, "Cancel")).toBeTruthy();
+    expect(maybeButton(view, "Disconnect Reports")).toBeNull();
+    await waitFor(() => expect(button(view, "Cancel").disabled).toBe(false));
+    click(button(view, "Cancel"));
     await waitFor(() => expect(button(view, "Disconnect Reports").disabled).toBe(false));
     const reads = space.asked.filter((name) => name === "mcp_list").length;
     click(button(view, "Disconnect Reports"));
@@ -423,6 +436,105 @@ describe("PluginDetail slice", () => {
       expect(view.baseElement.querySelector("[data-sign-in-waiting]")).toBeNull();
       expect(view.baseElement.querySelector("[data-sign-in-fallback]")).toBeNull();
       expect(button(view, "Sign in again")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops a sign-in start that answers after the page unmounts", async () => {
+    const popup = fakePopup();
+    vi.spyOn(window, "open").mockReturnValue(popup.popup);
+    const { view, space } = await mountDetail({
+      setup: (s) => {
+        s.servers = s.servers.map((server) =>
+          server.server === "s2"
+            ? { ...server, connected: true, credential: "user", reason: undefined }
+            : server,
+        );
+      },
+    });
+    vi.useFakeTimers();
+    try {
+      const release = space.holdCommand("mcp_sign_in_start");
+      click(button(view, "Sign in again"));
+      await vi.advanceTimersByTimeAsync(0);
+      view.unmount();
+      release();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(popup.close).toHaveBeenCalled();
+      expect(space.asked).not.toContain("mcp_sign_in_status");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores a sign-in poll that answers after Cancel", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const { view, space } = await mountDetail({
+      setup: (s) => {
+        s.servers = s.servers.map((server) =>
+          server.server === "s2"
+            ? { ...server, connected: true, credential: "user", reason: undefined }
+            : server,
+        );
+      },
+    });
+    vi.useFakeTimers();
+    try {
+      click(button(view, "Sign in again"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(view.baseElement.querySelector('[data-sign-in-waiting="s2"]')).toBeTruthy();
+      const release = space.holdCommand("mcp_sign_in_status");
+      space.signInState = "failed";
+      await vi.advanceTimersByTimeAsync(1_000);
+      click(button(view, "Cancel"));
+      release();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(view.baseElement.textContent).not.toContain(signInRefusedReason);
+      expect(view.baseElement.querySelector('[data-sign-in-waiting="s2"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes the earlier sign-in watch when a second sign-in starts", async () => {
+    const first = fakePopup();
+    const second = fakePopup();
+    vi.spyOn(window, "open").mockReturnValueOnce(first.popup).mockReturnValueOnce(second.popup);
+    const { view, space } = await mountDetail({
+      setup: (s) => {
+        s.servers = s.servers.map((server) =>
+          server.server === "s2" || server.server === "s3"
+            ? {
+                ...server,
+                transport: "streamable-http",
+                url: `https://mcp.example.com/${server.server}`,
+                command: null,
+                connected: true,
+                credential: "user",
+                reason: undefined,
+              }
+            : server,
+        );
+      },
+    });
+    vi.useFakeTimers();
+    try {
+      const s2 = element<HTMLElement>(view, '[data-connection-server="s2"]');
+      const s3 = element<HTMLElement>(view, '[data-connection-server="s3"]');
+      click(within(s2).getByRole("button", { name: "Sign in again" }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(element(view, '[data-sign-in-waiting="s2"]')).toBeTruthy();
+      click(within(s3).getByRole("button", { name: "Sign in again" }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(element(view, '[data-sign-in-waiting="s3"]')).toBeTruthy();
+      expect(view.baseElement.querySelector('[data-sign-in-waiting="s2"]')).toBeNull();
+      expect(first.close).toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      const polls = space.frames
+        .filter((frame) => frame.name === "mcp_sign_in_status")
+        .map((frame) => (frame.args as { sign_in: string }).sign_in);
+      expect(polls).toEqual(["i2"]);
     } finally {
       vi.useRealTimers();
     }
@@ -1030,7 +1142,7 @@ describe("OAuth client settings slice", () => {
 
     const panel = await openOAuth(view, space);
     expect(panel.textContent).toContain(
-      "Browser sign-in needs an OAuth client configured here, or connect directly with Use access token and a personal access token.",
+      "Browser sign-in needs an OAuth client configured here, or use the access token field above to connect.",
     );
     expect(panel.textContent).toContain("No OAuth client is configured yet.");
     expect(panel.textContent).toContain(oauthRedirectUri());

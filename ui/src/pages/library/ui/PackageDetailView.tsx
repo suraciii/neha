@@ -166,10 +166,11 @@ function ToolDescription(props: { text: string }) {
   );
 }
 
-// Installed packages and previews share one readable page. The same features
-// and homepage lead every package; connection and a one-line Bot summary
-// follow only for an installed package, and machine facts plus Skill contents
-// stay folded under Technical details.
+// Installed packages and previews share one readable page. Connections lead
+// while the package is unconnected; once connected the one-line Bot summary
+// comes first, and every package then lists its features and tools, with
+// homepage and machine facts below and Skill contents folded under Technical
+// details.
 export default function PackageDetailView(props: PackageDetailViewProps) {
   const view = (): PluginView => props.package;
   const enabled = (): boolean | null => view().enabled;
@@ -226,7 +227,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
     props.servers.every(
       (server) =>
         server.connected &&
-        server.legacy_space_credential !== true &&
+        !(props.isAdmin && server.legacy_space_credential === true) &&
         (server.credential === undefined || server.credential === "none"),
     );
   const showConnections = () => !preview() && props.servers.length > 0 && !publicConnected();
@@ -646,7 +647,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                     <Show when={props.servers.length !== 1}>
                       <h3>{server.name}</h3>
                     </Show>
-                    <Show when={result() !== null}>
+                    <Show when={read()?.status === "ready" && result()?.connected === true}>
                       <span class="muted">
                         {t(
                           result()?.truncated === true

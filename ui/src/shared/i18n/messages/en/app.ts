@@ -2882,7 +2882,6 @@ const app = {
   "plugins.cleanup.incomplete": "Some files could not be cleaned up: {detail}",
   "plugins.connection.authHint": "Sign in or connect with a token to use this server.",
   "plugins.connection.authRequired": "Sign-in required",
-  "plugins.connection.cancel": "Cancel",
   "plugins.connection.checking": "Checking sign-in options…",
   "plugins.connection.clearLegacySpace": "Clear legacy shared credential",
   "plugins.connection.clearLegacySpaceHint":
@@ -2917,10 +2916,14 @@ const app = {
   "plugins.connection.oauth.clearPersonalNamed": "Remove the personal OAuth app for {name}",
   "plugins.connection.oauth.clientId": "Client ID",
   "plugins.connection.oauth.clientRequired":
-    "Browser sign-in needs an OAuth client configured here, or connect directly with Use access token and a personal access token.",
+    "Browser sign-in needs an OAuth client configured here.",
+  "plugins.connection.oauth.clientRequiredToken":
+    "Browser sign-in needs an OAuth client configured here, or use the access token field above to connect.",
   "plugins.connection.oauth.clientSecret": "Client secret",
   "plugins.connection.oauth.clientSecretHint":
     "Kept in the Vault. Leave it empty for a public client.",
+  "plugins.connection.oauth.configureRequired":
+    "Browser sign-in needs an OAuth app configured. Configure an OAuth client to continue.",
   "plugins.connection.oauth.copied": "Redirect URI copied",
   "plugins.connection.oauth.copy": "Copy redirect URI",
   "plugins.connection.oauth.copyFailed":
@@ -3085,10 +3088,8 @@ const app = {
   "plugins.tab.discover": "Discover",
   "plugins.technical": "Technical details",
   "plugins.title": "Plugins",
-  "plugins.tools.authRequired": "Sign in to view this server's tools.",
   "plugins.tools.collapse": "Hide tools",
   "plugins.tools.connect": "Connect this server to view its tools.",
-  "plugins.tools.connectionFailed": "The server connection failed. Try again.",
   "plugins.tools.count.many": "{count} tools",
   "plugins.tools.count.one": "1 tool",
   "plugins.tools.count.truncated": "{count}+ tools",
@@ -3099,11 +3100,8 @@ const app = {
   "plugins.tools.loading": "Loading tools…",
   "plugins.tools.more": "Show more",
   "plugins.tools.retryNamed": "Try again for {name}",
-  "plugins.tools.signInNamed": "Sign in to {name}",
   "plugins.tools.title": "Tools",
-  "plugins.tools.tokenPreferred": "Connect with an access token in Connections above.",
   "plugins.tools.truncated": "The tool list is shortened.",
-  "plugins.tools.unreachable": "This server cannot be reached. Check the address and try again.",
   "plugins.returnToChat.action": "Return to chat with {bot}",
   "plugins.tryWithBot.action": "Try with {bot}",
   "plugins.tryWithBot.prompt": "Try using {name} and show me what you can do with it.",

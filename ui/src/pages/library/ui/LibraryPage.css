@@ -134,14 +134,6 @@
     margin-top: var(--sp-3);
   }
 
-  /* A sign-in the browser would not open stays reachable as a link. */
-
-  .library .banner a {
-    color: inherit;
-    text-decoration: underline;
-    overflow-wrap: anywhere;
-  }
-
   .library__loading {
     padding: 10px 0;
     font-size: var(--text-sm);
@@ -343,13 +335,23 @@
 
   .plugin-connections {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
   }
 
   .plugin-connections__server {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-2);
+    min-width: 0;
     padding: var(--sp-3) 0;
     border-bottom: 1px solid var(--line-soft);
+  }
+
+  /* The page's Features section draws its own top rule; the last connection
+     row does not add a second line above it. */
+  .package-detail .plugin-connections__server:last-child {
+    border-bottom: 0;
   }
 
   .plugin-connections__head {
@@ -366,6 +368,11 @@
     align-items: center;
     gap: var(--sp-2);
     min-width: 0;
+  }
+
+  .plugin-connections__waiting > [role="status"] {
+    min-width: 0;
+    max-width: 100%;
   }
 
   .plugin-connections__fallback {

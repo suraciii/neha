@@ -2,8 +2,14 @@ import { render } from "@solidjs/web";
 import { createSignal, Show } from "solid-js";
 import VaultFieldForm from "@/entities/vault";
 import PluginBrowseView from "@/pages/library/ui/PluginBrowseView";
+import PluginConnection from "@/pages/library/ui/PluginConnection";
 import ComputerMcpSection from "@/pages/settings/ui/settings/computers/ComputerMcpSection";
-import type { Computer, PluginBrowseView as PluginBrowseData, VaultSchema } from "@/shared/api";
+import type {
+  Computer,
+  McpServer,
+  PluginBrowseView as PluginBrowseData,
+  VaultSchema,
+} from "@/shared/api";
 import { setLocale as applyLocale, loadAllCatalogs } from "@/shared/i18n";
 import {
   setTheme as applyTheme,
@@ -16,6 +22,7 @@ import SearchInput from "@/shared/ui/SearchInput";
 import "@/shared/styles/base.css";
 import "@/app/styles.css";
 import "@/pages/chat/ui/chat/Composer.css";
+import "@/pages/library/ui/LibraryPage.css";
 import "@/pages/settings/ui/settings/ComputersSection.css";
 import "@/pages/boards/ui/TaskDialog.css";
 import "@/widgets/message-files/ui/MessageFiles.css";
@@ -70,6 +77,18 @@ const BROWSE_DATA: PluginBrowseData = {
   indexes: [],
   packages: [],
   public_directory_kind: "mcp_registry",
+};
+
+const WAITING_SERVER: McpServer = {
+  server: "s-wait",
+  name: "Waiting server",
+  url: "https://mcp.example.com/waiting",
+  scope: "space",
+  user: null,
+  by: "acct-1",
+  by_name: "Alex",
+  connected: true,
+  credential: "user",
 };
 
 function FocusSample() {
@@ -386,6 +405,29 @@ async function mount(): Promise<void> {
             filter={{ query: "", source: "all", category: "all" }}
             onSource={() => {}}
             onClearFilters={() => {}}
+          />
+        </section>
+
+        <section
+          data-surface="plugin-connection"
+          class="library package-detail"
+          style={{ width: "min(100%, 560px)" }}
+        >
+          <PluginConnection
+            servers={[WAITING_SERVER]}
+            accountId="acct-1"
+            isAdmin={false}
+            busy={false}
+            onSignIn={async () => {}}
+            onConnect={async () => {}}
+            onDisconnect={async () => {}}
+            onRetry={async () => {}}
+            onOAuthInfo={async () => null}
+            onOAuthClientSet={async () => true}
+            onOAuthClientClear={async () => true}
+            signingInServer={WAITING_SERVER.server}
+            signingInUrl="https://auth.example.com/start"
+            signInFallback="https://auth.example.com/start"
           />
         </section>
 

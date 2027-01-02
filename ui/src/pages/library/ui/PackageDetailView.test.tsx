@@ -422,7 +422,7 @@ describe("PackageDetailView", () => {
     const signIn = [...connections.querySelectorAll("button")].find(
       (known) => known.textContent?.trim() === "Sign in",
     );
-    if (!signIn) throw new Error("no tool Sign in button");
+    if (!signIn) throw new Error("no Sign in button in Connections");
     flush(() => fireEvent.click(signIn));
     expect(onSignIn).toHaveBeenCalledWith("s2");
   });
@@ -443,7 +443,6 @@ describe("PackageDetailView", () => {
     await waitFor(() => expect(onOAuthInfo).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(view.queryByLabelText(t("integrations.token"))).toBeTruthy());
     expect(view.container.querySelector('[data-tool-server="s2"]')).toBeNull();
-    expect(view.container.textContent).not.toContain(t("plugins.tools.tokenPreferred"));
     expect(view.queryByRole("button", { name: "Sign in to Reports" })).toBeNull();
     // The connection section hides its Sign in button and opens the token form.
     expect(view.getByLabelText(t("integrations.token"))).toBeTruthy();
@@ -515,11 +514,65 @@ describe("PackageDetailView", () => {
     const retryFailed = [...failed.querySelectorAll("button")].find(
       (known) => known.textContent?.trim() === "Try again",
     );
-    if (!retryUnreachable || !retryFailed) throw new Error("no tool retry button");
+    if (!retryUnreachable || !retryFailed) throw new Error("no retry button in Connections");
     flush(() => fireEvent.click(retryUnreachable));
     flush(() => fireEvent.click(retryFailed));
     expect(onRetry).toHaveBeenCalledWith("s2");
     expect(onRetry).toHaveBeenCalledWith("s3");
+  });
+
+  it("hides the tool count when the tools read reports the server unconnected", () => {
+    const { view } = renderPage({
+      servers: [connectedServer],
+      serverTools: {
+        s2: {
+          status: "ready",
+          result: { server: "s2", connected: false, tools: [], reason: "unreachable" },
+          error: null,
+        },
+      },
+    });
+    const tools = element(view, '[data-group="tools"]');
+    expect(tools.textContent).toContain("Connect this server to view its tools.");
+    expect(tools.textContent).not.toContain("0 tools");
+  });
+
+  it("keeps recovery actions for a failed server that still has a personal credential", async () => {
+    const personalFailed: McpServer = {
+      ...server,
+      connected: false,
+      credential: "user",
+      reason: "failed",
+    };
+    const onOAuthInfo = vi.fn(async () => null);
+    const { view, onSignIn, onRetry } = renderPage({
+      servers: [personalFailed],
+      serverTools: {},
+      onOAuthInfo,
+    });
+    const connections = element(view, '[data-group="connections"]');
+    expect(connections.textContent).toContain("Connection failed");
+    expect(button(view, "Try again")).toBeTruthy();
+    expect(button(view, "Sign in again")).toBeTruthy();
+    expect(button(view, "Replace token")).toBeTruthy();
+    expect(button(view, "Disconnect Reports")).toBeTruthy();
+
+    flush(() => fireEvent.click(button(view, "Sign in again")));
+    await waitFor(() => expect(onSignIn).toHaveBeenCalledWith("s2"));
+    flush(() => fireEvent.click(button(view, "Replace token")));
+    expect(element(view, 'input[name="connection_token_s2"]')).toBeTruthy();
+
+    const secondary = element(view, "[data-connection-secondary]");
+    const oauthToggle = [...secondary.querySelectorAll("button")].find(
+      (known) => known.textContent?.trim() === "OAuth client settings",
+    );
+    if (!oauthToggle) throw new Error("no OAuth client settings entry");
+    flush(() => fireEvent.click(oauthToggle));
+    await waitFor(() => expect(element(view, '[data-oauth-settings="s2"]')).toBeTruthy());
+    expect(element(view, '[data-oauth-personal="s2"]')).toBeTruthy();
+
+    flush(() => fireEvent.click(button(view, "Try again")));
+    await waitFor(() => expect(onRetry).toHaveBeenCalledWith("s2"));
   });
 
   it("shows a connected server's tool names and descriptions", () => {
@@ -1081,6 +1134,9 @@ describe("PackageDetailView", () => {
     const connections = element(view, '[data-group="connections"]');
     expect(connections.textContent).toContain("Connection failed");
     expect(connections.textContent).not.toContain("Sign in");
+    expect(connections.textContent).not.toContain("Replace token");
+    expect(connections.textContent).not.toContain("OAuth client settings");
+    expect(maybeButton(view, "Disconnect")).toBeNull();
     expect(view.container.querySelector('[data-group="tools"]')).toBeNull();
     flush(() => fireEvent.click(button(view, "Try again")));
     expect(onRetry).toHaveBeenCalledWith("s-c7");

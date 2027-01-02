@@ -655,9 +655,8 @@ export default function PluginConnection(props: PluginConnectionProps) {
   function serverHint(server: McpServer): string {
     if (tokenPreferred(server)) return t("plugins.connection.tokenPreferredHint");
     if (clientRequired(server)) {
-      return builtinGmail()
-        ? t("plugins.connection.oauth.gmailRequired")
-        : t("plugins.connection.tokenPreferredHint");
+      if (builtinGmail()) return t("plugins.connection.oauth.gmailRequired");
+      return t("plugins.connection.oauth.configureRequired");
     }
     if (server.reason === "auth_required") return t("plugins.connection.authHint");
     if (server.reason === "unreachable" || server.reason === "failed") {
@@ -720,7 +719,11 @@ export default function PluginConnection(props: PluginConnectionProps) {
                 <Show when={signingIn()}>
                   <div class="plugin-connections__waiting" data-sign-in-waiting={server.server}>
                     <span role="status">
-                      <StatePill state="running" label={t("plugins.connection.waiting")} />
+                      <StatePill
+                        state="running"
+                        label={t("plugins.connection.waiting")}
+                        class="badge--wrap"
+                      />
                     </span>
                     <Show when={props.signingInUrl}>
                       {(url) => (
@@ -741,13 +744,13 @@ export default function PluginConnection(props: PluginConnectionProps) {
                       disabled={props.busy}
                       onClick={() => props.onCancelSignIn?.(server.server)}
                     >
-                      {t("plugins.connection.cancel")}
+                      {t("common.cancel")}
                     </Button>
                   </div>
                 </Show>
                 <Show when={signingIn() && props.signInFallback}>
                   {(address) => (
-                    <p class="plugin-connections__fallback" data-sign-in-fallback>
+                    <p class="plugin-connections__fallback" role="status" data-sign-in-fallback>
                       <span>{t("integrations.signInBlocked")}</span>{" "}
                       <a href={address()} target="_blank" rel="noopener noreferrer">
                         {address()}
@@ -775,6 +778,25 @@ export default function PluginConnection(props: PluginConnectionProps) {
                           onClick={() => run(() => props.onRetry(server.server))}
                         >
                           {t("common.retry")}
+                        </Button>
+                      </Show>
+                      <Show when={personal(server) && canConnect()}>
+                        <Button
+                          variant="quiet"
+                          size="sm"
+                          disabled={props.busy}
+                          onClick={() => run(() => props.onSignIn(server.server))}
+                        >
+                          {t("plugins.connection.signInAgain")}
+                        </Button>
+                        <Button
+                          variant="quiet"
+                          size="sm"
+                          ariaExpanded={connecting() === server.server}
+                          disabled={props.busy}
+                          onClick={() => toggle(server.server)}
+                        >
+                          {t("integrations.replaceCredential")}
                         </Button>
                       </Show>
                     </Show>
@@ -868,32 +890,32 @@ export default function PluginConnection(props: PluginConnectionProps) {
                         </Button>
                       </Show>
                     </Show>
+                    <Show when={connectable(server) && personal(server)}>
+                      <InlineConfirm
+                        armed={disconnectArmed() === server.server}
+                        label={t("plugins.connection.disconnect")}
+                        ariaLabel={t("plugins.connection.disconnectNamed", {
+                          name: server.name,
+                        })}
+                        confirmLabel={t("plugins.connection.disconnect")}
+                        hint={t("plugins.connection.disconnectHint")}
+                        disabled={props.busy}
+                        actionSize="sm"
+                        onArm={() => setDisconnectArmed(server.server)}
+                        onCancel={() => setDisconnectArmed(null)}
+                        onConfirm={async () => {
+                          await props.onDisconnect(server.server, false);
+                          if (disconnectArmed() === server.server) setDisconnectArmed(null);
+                        }}
+                      />
+                    </Show>
                   </Show>
-                </Show>
-                <Show when={connectable(server) && personal(server)}>
-                  <InlineConfirm
-                    armed={disconnectArmed() === server.server}
-                    label={t("plugins.connection.disconnect")}
-                    ariaLabel={t("plugins.connection.disconnectNamed", {
-                      name: server.name,
-                    })}
-                    confirmLabel={t("plugins.connection.disconnect")}
-                    hint={t("plugins.connection.disconnectHint")}
-                    disabled={props.busy}
-                    actionSize="sm"
-                    onArm={() => setDisconnectArmed(server.server)}
-                    onCancel={() => setDisconnectArmed(null)}
-                    onConfirm={async () => {
-                      await props.onDisconnect(server.server, false);
-                      if (disconnectArmed() === server.server) setDisconnectArmed(null);
-                    }}
-                  />
                 </Show>
               </div>
               <Show
                 when={
                   !probing(server) &&
-                  !failed(server) &&
+                  (!failed(server) || (personal(server) && canConnect())) &&
                   !signingIn() &&
                   connecting() === server.server
                 }
@@ -953,7 +975,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
               <Show
                 when={
                   !probing(server) &&
-                  !failed(server) &&
+                  (!failed(server) || (personal(server) && canConnect())) &&
                   !signingIn() &&
                   canConnect() &&
                   !clientRequired(server)
@@ -976,7 +998,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
               <Show
                 when={
                   !probing(server) &&
-                  !failed(server) &&
+                  (!failed(server) || (personal(server) && canConnect())) &&
                   !signingIn() &&
                   oauthSettings(server) &&
                   oauthOpen() === server.server
@@ -990,7 +1012,9 @@ export default function PluginConnection(props: PluginConnectionProps) {
                 >
                   <Show when={needsClient(server.server)}>
                     <p class="field__hint field__hint--warn" role="status">
-                      {t("plugins.connection.oauth.clientRequired")}
+                      {tokenPreferred(server)
+                        ? t("plugins.connection.oauth.clientRequiredToken")
+                        : t("plugins.connection.oauth.clientRequired")}
                     </p>
                   </Show>
                   <div

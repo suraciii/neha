@@ -2,6 +2,7 @@ import { fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { InstalledPlugin, McpServer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
 import { element, useView } from "@/test/view";
@@ -187,6 +188,85 @@ describe("AddedView", () => {
         (known) => known.textContent?.trim() === "去连接",
       ),
     ).toBe(true);
+  });
+
+  it("offers no Connect action on a failed or idle plugin row", () => {
+    const installed = space.packages[0];
+    if (!installed) throw new Error("the fake Space has no installed package");
+    const failedPackage: InstalledPlugin = {
+      ...installed,
+      plugin: "g-fail",
+      name: "context7",
+      servers: [
+        {
+          server: "s-fail",
+          name: "mcp",
+          transport: "streamable-http",
+          url: "https://mcp.example.com/fail",
+        },
+      ],
+      skills: [],
+    };
+    const failedServer: McpServer = {
+      server: "s-fail",
+      name: "mcp",
+      url: "https://mcp.example.com/fail",
+      scope: "space",
+      user: null,
+      by: "u1",
+      by_name: "Ada",
+      plugin: "g-fail",
+      connected: false,
+      credential: "none",
+      reason: "failed",
+    };
+    const idlePackage: InstalledPlugin = {
+      ...installed,
+      plugin: "g-idle",
+      name: "local",
+      servers: [
+        {
+          server: "s-idle",
+          name: "Local",
+          transport: "stdio",
+          command: "./bin/tool",
+        },
+      ],
+      skills: [],
+    };
+    const idleServer: McpServer = {
+      server: "s-idle",
+      name: "Local",
+      transport: "stdio",
+      url: null,
+      command: "./bin/tool",
+      scope: "space",
+      user: null,
+      by: "u1",
+      by_name: "Ada",
+      plugin: "g-idle",
+      connected: false,
+      credential: "none",
+      reason: "this Space no longer supports stdio MCP servers" as McpServer["reason"],
+    };
+    const { view } = renderView({
+      packages: [failedPackage, idlePackage],
+      servers: [failedServer, idleServer],
+      browse: null,
+    });
+    const failedRow = element(view, '[data-package="g-fail"]');
+    expect(failedRow.textContent).toContain("Connection failed");
+    expect(
+      [...failedRow.querySelectorAll("button")].some(
+        (known) => known.textContent?.trim() === "Connect",
+      ),
+    ).toBe(false);
+    const idleRow = element(view, '[data-package="g-idle"]');
+    expect(
+      [...idleRow.querySelectorAll("button")].some(
+        (known) => known.textContent?.trim() === "Connect",
+      ),
+    ).toBe(false);
   });
 
   it("opens a custom server's connection and Bot controls in place", () => {

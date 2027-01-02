@@ -350,7 +350,7 @@ export default function AddedView(props: AddedViewProps) {
       }
       return <ConnectionMark state={connection} />;
     };
-    const connect = () => pkg.enabled && connection() !== "connected" && connection() !== "none";
+    const connect = () => pkg.enabled && connection() === "auth_required";
     return (
       <div class="added__row" data-package={pkg.plugin}>
         {rowContent({
