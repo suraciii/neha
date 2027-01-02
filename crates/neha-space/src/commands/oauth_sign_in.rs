@@ -336,10 +336,9 @@ pub(crate) async fn record_sign_in(
 ///
 /// `scope` describes the credential change for visibility only: a personal
 /// credential's change carries [`McpScope::User`] even when it attaches to a
-/// Space server, so the stream never broadcasts who attached it; a Space
-/// credential's change carries the Space server's scope. The projection's
-/// `McpServerUpdated` arm ignores this field, so it cannot change the server's
-/// own scope or user.
+/// Space server, so the stream never broadcasts who attached it. The
+/// projection's `McpServerUpdated` arm ignores this field, so it cannot change
+/// the server's own scope or user.
 pub(crate) fn mcp_sign_in_updated(server: Id, by: Id, scope: neha::record::McpScope) -> EventDraft {
     EventDraft::new(
         EventKind::McpServerUpdated,

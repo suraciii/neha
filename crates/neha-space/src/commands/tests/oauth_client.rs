@@ -2147,6 +2147,8 @@ async fn replacing_or_clearing_a_space_client_keeps_personal_override_sessions()
 async fn a_space_scope_sign_in_writes_only_the_callers_personal_slot() {
     let space = TestSpace::open().await;
     let admin = account(true);
+    let member = account(false);
+    join_member(&space, &member).await;
     let discovery = discovery_server(false).await;
     let server = connect_space_server(&space, admin.id, &discovery.url).await;
     set_scoped(
@@ -2257,6 +2259,97 @@ async fn a_space_scope_sign_in_writes_only_the_callers_personal_slot() {
             .unwrap(),
         "the retired Space credential slot stays empty"
     );
+
+    // A member without an override falls back to the Space client; with an
+    // override their personal sign-in uses it, and the info answer still names
+    // both the personal and the underlying Space client.
+    let member_before = info(&space, &member, server).await.unwrap();
+    assert_eq!(
+        member_before
+            .oauth_client
+            .as_ref()
+            .map(|client| (client.client_id.as_str(), client.source)),
+        Some(("space-client", McpOAuthClientSource::Space))
+    );
+    assert_eq!(
+        member_before
+            .space_oauth_client
+            .as_ref()
+            .map(|client| client.client_id.as_str()),
+        Some("space-client")
+    );
+    set_scoped(
+        &space,
+        &member,
+        Id::new(),
+        "set:member-personal",
+        server,
+        Some(neha::record::McpScope::User),
+        "member-client",
+        None,
+        Some("mail.read"),
+        Some(neha::record::OAuthTokenAuthMethod::None),
+        None,
+    )
+    .await
+    .unwrap();
+    start_sign_in(
+        &context,
+        &member,
+        neha::surface::McpSignInStart {
+            server: Some(server),
+            name: None,
+            url: None,
+            scope: None,
+            redirect_uri: None,
+        },
+    )
+    .await
+    .unwrap();
+    {
+        let signins = space.plane.signins.lock().await;
+        let pending = signins
+            .values()
+            .find(|pending| pending.account == member.id)
+            .expect("the member sign-in is pending");
+        assert_eq!(pending.plan.client_id, "member-client");
+        assert_eq!(
+            pending.plan.client_source,
+            crate::secrets::OAuthClientSource::User
+        );
+        assert_eq!(pending.plan.client_secret, None);
+    }
+    let member_after = info(&space, &member, server).await.unwrap();
+    assert_eq!(
+        member_after
+            .oauth_client
+            .as_ref()
+            .map(|client| (client.client_id.as_str(), client.source)),
+        Some(("member-client", McpOAuthClientSource::User))
+    );
+    assert_eq!(
+        member_after
+            .space_oauth_client
+            .as_ref()
+            .map(|client| (client.client_id.as_str(), client.source)),
+        Some(("space-client", McpOAuthClientSource::Space))
+    );
+    let admin_info = info(&space, &admin, server).await.unwrap();
+    assert_eq!(
+        admin_info
+            .oauth_client
+            .as_ref()
+            .map(|client| client.client_id.as_str()),
+        Some("admin-personal")
+    );
+    assert_eq!(
+        admin_info
+            .space_oauth_client
+            .as_ref()
+            .map(|client| client.client_id.as_str()),
+        Some("space-client")
+    );
+    assert!(admin_info.sign_in_ready);
 }
 
 #[tokio::test]

@@ -192,7 +192,6 @@ export default function LibraryPage(props: LibraryPageProps) {
   const [retryRead, setRetryRead] = createSignal<(() => Promise<void>) | null>(null);
   const allowCustomMcpUrls = () => library.browseView()?.allow_custom_mcp_urls !== false;
   const noop = async () => {};
-  const noopDisconnect = async () => {};
   const noopOAuthInfo = async () => null;
   const noopScript = async () => "";
   const noopWrite = async () => true;
@@ -1072,7 +1071,7 @@ export default function LibraryPage(props: LibraryPageProps) {
         updateAvailable={updateAvailable()}
         onConnect={noop}
         onSignIn={noop}
-        onDisconnect={noopDisconnect}
+        onDisconnect={noop}
         onRetry={noop}
         onOAuthInfo={noopOAuthInfo}
         onOAuthClientSet={noopWrite}
@@ -1123,7 +1122,7 @@ export default function LibraryPage(props: LibraryPageProps) {
         updateAvailable={false}
         onConnect={noop}
         onSignIn={noop}
-        onDisconnect={noopDisconnect}
+        onDisconnect={noop}
         onRetry={noop}
         onOAuthInfo={noopOAuthInfo}
         onOAuthClientSet={noopWrite}

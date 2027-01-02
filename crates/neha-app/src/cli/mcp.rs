@@ -1058,13 +1058,12 @@ pub(super) fn mcp_reach_label(server: &McpServer) -> String {
     line
 }
 
-/// The scope of one MCP server view: the Space, or the User who connected it.
+/// The scope of one MCP server view: the Space, or the User who owns it.
 fn mcp_scope_label(server: &McpServer) -> String {
     mcp_scope_text(server.scope, server.user)
 }
 
-/// Names where one MCP server's credential belongs: the Space, or the User who
-/// connected it.
+/// Names one MCP server's scope: the Space, or the User who owns it.
 pub(super) fn mcp_scope_text(scope: McpScope, user: Option<Id>) -> String {
     match (scope, user) {
         (McpScope::User, Some(user)) => format!("user {user}"),

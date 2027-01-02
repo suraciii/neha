@@ -23,11 +23,11 @@ use neha_record_sql::store::SecretWrite;
 
 /// The credential a call by `acting` would find for one server.
 ///
-/// The acting User's personal credential wins over the Space's. A static token
-/// passes through unchanged, and an OAuth credential is refreshed first when
-/// it reached its refresh window. Only a successfully read `None` means no
-/// credential: a Vault read that fails is not an absent one, so it is refused
-/// rather than calling as another account.
+/// Only the acting User's personal credential is read; the retired Space-shared
+/// slot is never consulted. A static token passes through unchanged, and an
+/// OAuth credential is refreshed first when it reached its refresh window. Only
+/// a successfully read `None` means no credential: a Vault read that fails is
+/// not an absent one, so it is refused rather than calling as another account.
 pub(crate) async fn selected_mcp_credential(
     secrets: &Secrets,
     oauth: &crate::oauth::OAuthClient,
@@ -184,7 +184,7 @@ pub(crate) struct DiscoveredMcpTools {
     pub(crate) tools: std::sync::Arc<[crate::mcp::McpTool]>,
     /// Whether the server listed more tools than the client's per-server cap.
     pub(crate) truncated: bool,
-    /// The acting User's credential, or the Space's when they have none.
+    /// The acting User's personal credential, when they have one.
     pub(crate) credential: crate::mcp::ResolvedMcpCredential,
 }
 
@@ -265,8 +265,8 @@ pub(crate) async fn discover_server_tools(
             // invalidates this write cleanly.
             let cache = capabilities.mcp_tools_cache();
             let generation = cache.map(McpToolsCache::generation);
-            // The acting User's credential wins; the Space's answers otherwise.
-            // A server with neither is still discovered anonymously.
+            // Only the acting User's personal credential is read; a server
+            // without one is still discovered anonymously.
             let mut credential = capabilities
                 .selected_mcp_credential(secrets, server.server, acting)
                 .await

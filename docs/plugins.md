@@ -753,11 +753,12 @@ An installed Plugin's page lists its connections, including OAuth client
 settings (a personal OAuth app for every member and a Space OAuth app in the
 Admin's folded section), and the Tools of each connected server by name and
 description. Connections are always personal: a connected server offers
-**Sign in again** (or **Replace token**) and **Disconnect**, which confirms
-inline and keeps the server and its Bot enablement. Tools read from a server
-stay separate from the static Features. A long tool description shows two lines
-and expands in place. Before connection, the view asks you to connect the
-server to view its tools.
+**Sign in again** and **Replace token**, or only **Replace token** when
+discovery requires a preconfigured OAuth client, plus **Disconnect**, which
+confirms inline and keeps the server and its Bot enablement. Tools read from a
+server stay separate from the static Features. A long tool description shows
+two lines and expands in place. Before connection, the view asks you to connect
+the server to view its tools.
 
 Installing a Plugin in the Space does not connect it or enable it for a Bot.
 When the Plugin needs a connection, the page offers the connection entry below

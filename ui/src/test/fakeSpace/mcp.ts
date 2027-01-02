@@ -336,6 +336,12 @@ export function mcpCommand(ctx: FakeContext, name: string, args: unknown): unkno
           return next;
         });
       } else {
+        if (known.scope === "user" && known.user !== space.account.id) {
+          throw refuseCommand(
+            "forbidden",
+            "only the User who connected an MCP server disconnects it",
+          );
+        }
         space.servers = space.servers.map((server) =>
           server.server === asked.server
             ? { ...server, connected: false, credential: "none", reason: "auth_required" }

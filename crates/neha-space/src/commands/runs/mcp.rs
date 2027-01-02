@@ -812,7 +812,7 @@ const MAX_COMPUTER_MCP_DETAIL_BYTES: usize = 512;
 /// non-secret package data, so they are sent whatever the credential is; the
 /// tools are still offered without one, so an anonymous server can be called,
 /// and a personal credential that cannot be read stops discovery instead of
-/// falling back to the Space's.
+/// being treated as absent.
 ///
 /// `context_window` is the Model's window in tokens: the Skills index spends a
 /// share of it on descriptions (see `run_tools_and_skills_with_budget`).

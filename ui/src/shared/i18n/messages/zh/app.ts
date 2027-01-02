@@ -2744,10 +2744,11 @@ const app: Record<AppKey, string> = {
   "plugins.cleanup.incomplete": "部分文件未能清理：{detail}",
   "plugins.connection.authHint": "登录或使用令牌连接后即可使用这个服务器。",
   "plugins.connection.authRequired": "待登录",
-  "plugins.connection.connected": "已连接",
   "plugins.connection.clearLegacySpace": "清除旧共享凭证",
-  "plugins.connection.clearLegacySpaceHint": "清除后无法恢复，Bot 将不再使用这份旧共享凭证。",
+  "plugins.connection.clearLegacySpaceHint":
+    "清除后无法恢复，将永久删除凭证库中已停用的旧版 Space 共享凭证，不影响任何成员的个人连接。",
   "plugins.connection.clearLegacySpaceNamed": "清除 {name} 的旧共享凭证",
+  "plugins.connection.connected": "已连接",
   "plugins.connection.disconnect": "断开连接",
   "plugins.connection.disconnectHint":
     "断开后，Bot 将不再以你的账号访问这个服务器；服务器与 Bot 启用状态保留。",

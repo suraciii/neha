@@ -601,13 +601,9 @@ pub(super) async fn mcp_add(
                 "connecting an existing server keeps the address the Space connected",
             ));
         }
-        // A Space-scoped attach remains an Admin-only request, but the
-        // credential itself is always the caller's personal one.
-        if arguments.scope == neha::record::McpScope::Space && !account.is_admin {
-            return Err(ApiError::forbidden(
-                "only the Admin connects an MCP server for the Space",
-            ));
-        }
+        // The credential is always the caller's personal one, whatever scope
+        // the request names: attaching to an existing Space server keeps the
+        // server Space-owned and never touches the retired Space slot.
         let user = Some(account.id);
         let Some(credential) = arguments.credential else {
             return Err(ApiError::invalid_argument(
@@ -1022,7 +1018,7 @@ async fn mcp_view_with(
     if let Some(reason) = reason {
         row["reason"] = json!(reason);
     }
-    if is_admin {
+    if is_admin && server.scope == neha::record::McpScope::Space {
         let legacy = context
             .secrets
             .provider_keys
@@ -1179,8 +1175,8 @@ pub(super) async fn mcp_connect(
         url: None,
         scope: None,
         by: None,
-        // The credential this attached is the caller's, whatever the server's
-        // scope: a Space server keeps its own credential untouched.
+        // The credential this attached is the caller's personal one, whatever
+        // the server's scope: the server keeps its own scope untouched.
         credential: Some("user".to_owned()),
     })
     .map_err(json_error)?;

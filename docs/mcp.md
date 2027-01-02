@@ -92,14 +92,14 @@ the allowlist, while reconnecting, attaching a credential, or updating an
 already-registered Space server at the same address stays available.
 
 `mcp add` requires an address and connects an HTTP server. Naming an existing
-Space server again attaches your personal credential to it; an Admin's
-`--scope space` still only keeps the server Space-owned, and the credential
-lands in the Admin's personal slot. The credential comes from `NEHA_MCP_TOKEN`
-or a sign-in the command opens in the browser; it never comes from the command
-line. The Space seals it on the machine that runs the Space and never puts it
-in the record or a Computer. A Space whose record still holds an older `stdio`
-server lists it as not connected and refuses its discovery and calls with the
-fixed migration guidance below.
+Space server again attaches your personal credential to it and leaves the
+server Space-owned. A new server belongs to the Space unless `--scope user`
+makes it personal; only an Admin adds a new Space server. The credential comes
+from `NEHA_MCP_TOKEN` or a sign-in the command opens in the browser; it never
+comes from the command line. The Space seals it on the machine that runs the
+Space and never puts it in the record or a Computer. A Space whose record still
+holds an older `stdio` server lists it as not connected and refuses its
+discovery and calls with the fixed migration guidance below.
 
 When the server advertises an OAuth authorization server, `mcp add` opens the
 browser and Neha keeps the issued credential in the Vault. Neha refreshes that
@@ -352,10 +352,9 @@ offers is not offered to the run.
 Plugins, and the Bots that use each server. Every signed-in User can browse
 **Settings → Plugins** and read their details.
 
-A server row shows its connection state, who connected it, and where it comes
-from: an HTTP server's address, or — for a historical `stdio` row — its
-recorded command line and working directory. Installed also lists custom MCP servers
-and Skills.
+A server row shows its connection state and where it comes from: an HTTP
+server's address, or — for a historical `stdio` row — its recorded command
+line and working directory. Installed also lists custom MCP servers and Skills.
 
 | Reason | Label | Meaning |
 | --- | --- | --- |
@@ -373,12 +372,13 @@ authorization server refuses a refresh, the row shows Sign-in required and
 offers Sign in again; the Bot reports the same state instead of claiming the
 server is absent.
 
-A connected server with your personal credential offers **Sign in again** (or
-**Replace token** when the credential came from an access token) and
-**Disconnect**. Disconnect confirms inline, removes only your own credential,
-and keeps the server and its Bot enablement. Admins and members see the same
-controls. When a server still holds a retired Space-shared credential, an
-Admin also sees one quiet notice with **Clear legacy shared credential**.
+A connected server with your personal credential offers **Sign in again** and
+**Replace token**, or only **Replace token** when discovery requires a
+preconfigured OAuth client, plus **Disconnect**. Disconnect confirms inline,
+removes only your own credential, and keeps the server and its Bot enablement.
+Admins and members see the same controls. When a server still holds a retired
+Space-shared credential, an Admin also sees one quiet notice with **Clear
+legacy shared credential**.
 
 An Admin adds a Space HTTP server from its MCP address: the header's **Add**
 action (or **More actions → Manual add → Custom MCP**) asks for the address and

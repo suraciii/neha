@@ -725,7 +725,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                     disabled={props.busy}
                     onClick={() => run(() => props.onSignIn(server.server))}
                   >
-                    {server.connected || personal(server)
+                    {personal(server)
                       ? t("plugins.connection.signInAgain")
                       : t("integrations.signIn")}
                   </Button>

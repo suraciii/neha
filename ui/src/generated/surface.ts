@@ -3069,7 +3069,7 @@ name: string,
  */
 url: string,
 /**
- * Where the credential touches the record.
+ * Where the server belongs: the Space, or the User who adds it.
  */
 scope: McpScope,
 /**
@@ -3201,7 +3201,7 @@ name?: string | null,
  */
 url?: string | null,
 /**
- * Where the credential belongs when the server is new.
+ * Where the server belongs when it is new.
  */
 scope?: McpScope | null,
 /**

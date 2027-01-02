@@ -1237,6 +1237,7 @@ async fn the_admin_attaches_a_personal_credential_to_an_existing_space_server() 
     let space = TestSpace::open().await;
     let admin = account(true);
     let user = account(false);
+    let other = account(false);
     let (url, log, server_task) = fake_mcp_server().await;
     let server = space.connect_server(admin.id, "docs", &url).await;
     let context = space.context();
@@ -1292,24 +1293,64 @@ async fn the_admin_attaches_a_personal_credential_to_an_existing_space_server() 
         "a User's credential is not the Space's"
     );
 
-    // Only the Admin may attach the Space's credential.
-    let refused_attach = refused(
-        super::super::mcp_add(
-            &context,
-            &user,
-            Id::new(),
-            "attach-space-refused".to_owned(),
-            neha::surface::McpAdd {
-                name: "docs".to_owned(),
-                url: url.clone(),
-                scope: neha::record::McpScope::Space,
-                credential: Some("another-token".to_owned()),
-                probe_only: false,
-            },
-        )
-        .await,
+    // A Member attaching with the default Space scope still writes only their
+    // own personal slot: the server stays Space-owned, the retired Space slot
+    // stays empty, and another member cannot see the credential.
+    let default_attach = super::super::mcp_add(
+        &context,
+        &user,
+        Id::new(),
+        "attach-space-default".to_owned(),
+        neha::surface::McpAdd {
+            name: "docs".to_owned(),
+            url: url.clone(),
+            scope: neha::record::McpScope::Space,
+            credential: Some("another-token".to_owned()),
+            probe_only: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(default_attach.result["server"], json!(server));
+    assert_eq!(default_attach.result["scope"], json!("space"));
+    assert_eq!(
+        default_attach.result["user"],
+        json!(user.id),
+        "the answer names the User whose personal credential it holds"
     );
-    assert_eq!(refused_attach.code(), ErrorCode::Forbidden);
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, Some(user.id))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("another-token")
+    );
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, None)
+            .await
+            .unwrap(),
+        None,
+        "a Member's default attach stays out of the retired Space slot"
+    );
+    let other_list = super::super::mcp_list(&context, &other).await.unwrap();
+    let other_row = other_list
+        .result
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["server"] == json!(server))
+        .expect("another member sees the Space server");
+    assert_eq!(other_row["credential"], json!("none"), "{other_row}");
+    assert!(
+        other_row.get("legacy_space_credential").is_none(),
+        "{other_row}"
+    );
 
     // The Admin attaches a credential to the same server; it lands in the
     // Admin's personal slot, never the retired Space slot.
@@ -1403,7 +1444,7 @@ async fn the_admin_attaches_a_personal_credential_to_an_existing_space_server() 
         .filter(|event| event.kind == EventKind::McpServerUpdated)
         .map(|event| &event.data)
         .collect();
-    assert_eq!(updates.len(), 2, "one update per attached credential");
+    assert_eq!(updates.len(), 3, "one update per attached credential");
     assert_eq!(updates[0]["server"], json!(server));
     assert_eq!(
         updates[0]["scope"],
@@ -1411,14 +1452,20 @@ async fn the_admin_attaches_a_personal_credential_to_an_existing_space_server() 
         "a personal credential's change is not the Space's"
     );
     assert_eq!(updates[1]["server"], json!(server));
-    assert_eq!(updates[1]["credential"], json!(true));
     assert_eq!(
         updates[1]["scope"],
+        json!("user"),
+        "a default Space-scoped attach is still a personal credential's change"
+    );
+    assert_eq!(updates[2]["server"], json!(server));
+    assert_eq!(updates[2]["credential"], json!(true));
+    assert_eq!(
+        updates[2]["scope"],
         json!("user"),
         "every attached credential's change is personal"
     );
     assert_eq!(
-        updates[1]["url"],
+        updates[2]["url"],
         json!(null),
         "an attach changes no address"
     );
@@ -2047,6 +2094,23 @@ async fn mcp_disconnect_clears_personal_slots_and_keeps_other_state() {
     )
     .await
     .unwrap();
+    super::super::oauth_client::mcp_oauth_client_set(
+        CommandEnvelope {
+            context: &mcp,
+            account: &admin,
+            command_id: Id::new(),
+            fingerprint: "admin-client".to_owned(),
+        },
+        server,
+        Some(neha::record::McpScope::User),
+        "admin-client".to_owned(),
+        Some(neha::surface::VaultSecret::from("admin-secret".to_owned())),
+        Some("read".to_owned()),
+        Some(neha::record::OAuthTokenAuthMethod::ClientSecretBasic),
+        None,
+    )
+    .await
+    .unwrap();
 
     space
         .plane
@@ -2190,6 +2254,17 @@ async fn mcp_disconnect_clears_personal_slots_and_keeps_other_state() {
         Some("member-secret".to_owned()),
         "the member's personal OAuth client config is untouched"
     );
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_oauth_client_secret(server, Some(admin.id))
+            .await
+            .unwrap()
+            .map(|client| client.secret),
+        Some("admin-secret".to_owned()),
+        "the caller's personal OAuth client config is untouched"
+    );
     {
         let state = space.plane.state.read().unwrap();
         let view = state.mcp(server).unwrap();
@@ -2205,6 +2280,12 @@ async fn mcp_disconnect_clears_personal_slots_and_keeps_other_state() {
                 .map(|client| client.client_id.as_str()),
             Some("member-client")
         );
+        assert_eq!(
+            view.user_oauth_clients
+                .get(&admin.id)
+                .map(|client| client.client_id.as_str()),
+            Some("admin-client")
+        );
     }
 
     // Disconnecting an already-empty slot is idempotent.
@@ -2218,6 +2299,180 @@ async fn mcp_disconnect_clears_personal_slots_and_keeps_other_state() {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn mcp_disconnect_enforces_ownership_unknown_servers_and_replay() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let owner = account(false);
+    let other = account(false);
+    let (url, server_task) = bearer_required_mcp_server().await;
+    let context = space.context();
+    let mcp = context.mcp_env();
+
+    // A personal server belongs to the member who added it.
+    let added = super::super::mcp_add(
+        &mcp,
+        &owner,
+        Id::new(),
+        "personal-add".to_owned(),
+        neha::surface::McpAdd {
+            name: "mine".to_owned(),
+            url: url.clone(),
+            scope: neha::record::McpScope::User,
+            credential: Some("owner-token".to_owned()),
+            probe_only: false,
+        },
+    )
+    .await
+    .unwrap();
+    let personal: Id = serde_json::from_value(added.result["server"].clone()).unwrap();
+
+    // Neither the Admin nor another member may disconnect or clear it.
+    for actor in [&admin, &other] {
+        let error = refused(
+            super::super::mcp_disconnect(
+                &mcp,
+                actor,
+                Id::new(),
+                "personal-other".to_owned(),
+                personal,
+                false,
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::Forbidden);
+    }
+    let legacy_on_personal = refused(
+        super::super::mcp_disconnect(
+            &mcp,
+            &admin,
+            Id::new(),
+            "personal-legacy".to_owned(),
+            personal,
+            true,
+        )
+        .await,
+    );
+    assert_eq!(legacy_on_personal.code(), ErrorCode::Forbidden);
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(personal, Some(owner.id))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("owner-token"),
+        "a refused disconnect keeps the owner's credential"
+    );
+
+    // An unknown server is NotFound.
+    let unknown = refused(
+        super::super::mcp_disconnect(
+            &mcp,
+            &admin,
+            Id::new(),
+            "unknown".to_owned(),
+            Id::new(),
+            false,
+        )
+        .await,
+    );
+    assert_eq!(unknown.code(), ErrorCode::NotFound);
+
+    // A member disconnects their own personal slot on a Space server without
+    // touching another member's slot.
+    let shared = space.connect_server(admin.id, "docs", &url).await;
+    space
+        .plane
+        .secrets
+        .store_mcp_credential(shared, Some(admin.id), "admin-token")
+        .await
+        .unwrap();
+    space
+        .plane
+        .secrets
+        .store_mcp_credential(shared, Some(owner.id), "owner-token")
+        .await
+        .unwrap();
+    let generation = context.mcp_tools().generation();
+    let disconnected = super::super::mcp_disconnect(
+        &mcp,
+        &owner,
+        Id::new(),
+        "member-space".to_owned(),
+        shared,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        disconnected.result,
+        json!({"server": shared, "user": owner.id})
+    );
+    assert!(context.mcp_tools().generation() > generation);
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(shared, Some(owner.id))
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(shared, Some(admin.id))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("admin-token"),
+        "another member's slot stays"
+    );
+
+    // Replaying the same command id with the same fingerprint is idempotent;
+    // reusing it with another fingerprint is a conflict.
+    let command = Id::new();
+    let first = super::super::mcp_disconnect(
+        &mcp,
+        &admin,
+        command,
+        "admin-space".to_owned(),
+        shared,
+        false,
+    )
+    .await
+    .unwrap();
+    let seq_after_first = space.plane.store.last_seq().await.unwrap();
+    let replayed = super::super::mcp_disconnect(
+        &mcp,
+        &admin,
+        command,
+        "admin-space".to_owned(),
+        shared,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(replayed.result, first.result);
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), seq_after_first);
+    let conflict = refused(
+        super::super::mcp_disconnect(
+            &mcp,
+            &admin,
+            command,
+            "admin-space-legacy".to_owned(),
+            shared,
+            true,
+        )
+        .await,
+    );
+    assert_eq!(conflict.code(), ErrorCode::IdempotencyConflict);
+    server_task.abort();
 }
 
 #[tokio::test]

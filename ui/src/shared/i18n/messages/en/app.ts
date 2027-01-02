@@ -2880,11 +2880,11 @@ const app = {
   "plugins.cleanup.incomplete": "Some files could not be cleaned up: {detail}",
   "plugins.connection.authHint": "Sign in or connect with a token to use this server.",
   "plugins.connection.authRequired": "Sign-in required",
-  "plugins.connection.connected": "Connected",
   "plugins.connection.clearLegacySpace": "Clear legacy shared credential",
   "plugins.connection.clearLegacySpaceHint":
-    "This cannot be undone. Bots will no longer use this legacy shared credential.",
+    "This cannot be undone. It permanently deletes the retired Space-shared credential from the Vault and leaves every member's personal connection unchanged.",
   "plugins.connection.clearLegacySpaceNamed": "Clear the legacy shared credential for {name}",
+  "plugins.connection.connected": "Connected",
   "plugins.connection.disconnect": "Disconnect",
   "plugins.connection.disconnectHint":
     "Bots will no longer use your account for this server. The server and its Bot enablement stay.",

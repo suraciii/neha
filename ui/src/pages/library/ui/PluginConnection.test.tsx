@@ -473,6 +473,18 @@ describe("PluginConnection personal connections", () => {
     }
   });
 
+  it("keeps Sign in, not Sign in again, on a connected public server", async () => {
+    const publicServer: McpServer = {
+      ...server,
+      connected: true,
+      credential: "none",
+    };
+    const { view, onSignIn } = renderConnection({ servers: [publicServer] });
+    expect(maybeButton(view, t("plugins.connection.signInAgain"))).toBeNull();
+    flush(() => fireEvent.click(button(view, t("integrations.signIn"))));
+    await waitFor(() => expect(onSignIn).toHaveBeenCalledWith("s1"));
+  });
+
   it("shows the legacy Space credential notice and clear action only to an Admin", async () => {
     const authNeeded: McpServer = {
       ...disconnected,
