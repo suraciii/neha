@@ -642,6 +642,95 @@ async fn an_optional_auth_public_server_stays_connected_and_lists_tools() {
 }
 
 #[tokio::test]
+async fn a_members_personal_override_makes_an_anonymous_server_require_sign_in() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let member = account(false);
+    space
+        .record(
+            Id::new(),
+            "join-member",
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(member.id),
+                json!({
+                    "display_name": member.display_name,
+                    "is_admin": member.is_admin,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let (url, server_task) = advertising_mcp_server().await;
+    let context = space.context();
+    let context = context.mcp_env();
+    let added = super::super::mcp_add(
+        &context,
+        &admin,
+        Id::new(),
+        "member-override".to_owned(),
+        neha::surface::McpAdd {
+            name: "optional-auth".to_owned(),
+            url,
+            scope: neha::record::McpScope::Space,
+            credential: None,
+            probe_only: false,
+        },
+    )
+    .await
+    .unwrap();
+    let server: Id = serde_json::from_value(added.result["server"].clone()).unwrap();
+
+    // Without an override, the member still sees the optional-auth server as
+    // anonymously connected.
+    let listed = super::super::mcp_list(&context, &member).await.unwrap();
+    assert_eq!(
+        listed.result[0]["connected"],
+        json!(true),
+        "{:?}",
+        listed.result
+    );
+
+    super::super::oauth_client::mcp_oauth_client_set(
+        CommandEnvelope {
+            context: &context,
+            account: &member,
+            command_id: Id::new(),
+            fingerprint: "member-personal-override".to_owned(),
+        },
+        server,
+        Some(neha::record::McpScope::User),
+        "member-client".to_owned(),
+        None,
+        Some("read".to_owned()),
+        Some(neha::record::OAuthTokenAuthMethod::None),
+        Some(true),
+    )
+    .await
+    .unwrap();
+
+    let listed = super::super::mcp_list(&context, &member).await.unwrap();
+    let row = &listed.result[0];
+    assert_eq!(row["connected"], json!(false), "{row}");
+    assert_eq!(row["reason"], json!("auth_required"), "{row}");
+    let tools = super::super::mcp_tools(&context, &member, server)
+        .await
+        .unwrap();
+    assert_eq!(tools.result["connected"], json!(false), "{}", tools.result);
+    assert_eq!(tools.result["reason"], json!("auth_required"));
+
+    // The Admin has no override and keeps the anonymous connection.
+    let listed = super::super::mcp_list(&context, &admin).await.unwrap();
+    assert_eq!(
+        listed.result[0]["connected"],
+        json!(true),
+        "{:?}",
+        listed.result
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
 async fn a_lazy_auth_server_hides_its_tools_until_sign_in() {
     let space = TestSpace::open().await;
     let admin = account(true);

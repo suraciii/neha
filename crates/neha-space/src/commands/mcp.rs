@@ -850,7 +850,7 @@ async fn mcp_reader_connection_with(
     };
     if resolved.token().is_none()
         && server.transport() == McpTransport::StreamableHttp
-        && crate::mcp::anonymous_requires_sign_in(server, deployment)
+        && crate::mcp::anonymous_requires_sign_in(server, deployment, Some(reader))
     {
         return Ok((None, kind, false, Some("auth_required".to_owned())));
     }

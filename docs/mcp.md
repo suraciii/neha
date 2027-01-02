@@ -381,10 +381,11 @@ settings and adapters.
 The token goes to the Space in that one command: the page clears the field,
 never shows the token again, and says whether the Space can reach the server.
 
-An Admin opens a server's OAuth client settings to set or clear the Space's
-client, to read the Redirect URI, and to copy it. A personal server's owner can
-do the same for that server. A submitted secret is cleared from the field and
-never shown again.
+On a Space server, any member opens a server's OAuth client settings to
+configure or remove their own OAuth app and to read and copy the Redirect URI;
+an Admin also sets or clears the Space's shared client there. A personal
+server's owner configures that server's client the same way. A submitted
+secret is cleared from the field and never shown again.
 
 Each server row carries a switch for each Bot the reader owns. Plugin details
 use the same personal credential and Bot controls.

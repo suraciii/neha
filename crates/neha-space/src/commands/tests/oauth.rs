@@ -2637,3 +2637,128 @@ async fn a_member_public_override_signs_in_refreshes_without_a_secret_and_clears
     token_task.abort();
     server_task.abort();
 }
+
+#[tokio::test]
+async fn a_personal_override_set_mid_sign_in_refuses_the_old_callback() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let alice = account(false);
+    join_member(&space, &alice).await;
+    let server = space
+        .connect_server(admin.id, "docs", "https://gmail.example.com/mcp")
+        .await;
+
+    // Alice started a personal sign-in using the Deployment/DCR client (no
+    // Space snapshot). Before the callback lands she configures her own
+    // override.
+    configure_oauth_client(
+        &space,
+        &alice,
+        server,
+        neha::record::McpScope::User,
+        "alice-client",
+        None,
+        neha::record::OAuthTokenAuthMethod::None,
+    )
+    .await;
+    let pending = super::super::PendingExchange {
+        sign_in: Id::new(),
+        account: alice.id,
+        server: Some(server),
+        name: None,
+        url: "https://gmail.example.com/mcp".to_owned(),
+        scope: neha::record::McpScope::User,
+        plan: sign_in_plan(),
+        app_return: false,
+    };
+    let context = space.context();
+    let writes = super::super::SignInWrites {
+        store: context.store(),
+        state: context.state(),
+        secrets: context.secrets(),
+        locks: context.locks(),
+        mcp_tools: context.mcp_tools(),
+        config: context.config(),
+        deployment_plugins: context.deployment_plugins_seam(),
+    };
+    let error = super::super::complete_sign_in(writes, &pending, &token_response("old-client"))
+        .await
+        .unwrap_err();
+    assert!(error.contains("changed while signing in"), "{error}");
+    assert!(
+        space
+            .plane
+            .secrets
+            .stored_mcp_credential(server, Some(alice.id))
+            .await
+            .unwrap()
+            .is_none(),
+        "the old client's callback writes no credential"
+    );
+
+    // The same race with a Space client: the snapshot still matches, so only
+    // the newly configured personal override refuses the old callback.
+    configure_oauth_client(
+        &space,
+        &admin,
+        server,
+        neha::record::McpScope::Space,
+        "space-client",
+        None,
+        neha::record::OAuthTokenAuthMethod::None,
+    )
+    .await;
+    let space_view = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .mcp(server)
+        .unwrap()
+        .oauth_client
+        .clone()
+        .expect("the Space client is configured");
+    let mut plan = sign_in_plan();
+    plan.space_client = Some(crate::oauth::SignInSpaceClient {
+        source: crate::secrets::OAuthClientSource::Space,
+        client_id: space_view.client_id,
+        auth_method: space_view.auth_method,
+        scopes: space_view.scopes,
+        has_secret: space_view.has_secret,
+        generation: space_view.generation,
+    });
+    let pending = super::super::PendingExchange {
+        sign_in: Id::new(),
+        account: alice.id,
+        server: Some(server),
+        name: None,
+        url: "https://gmail.example.com/mcp".to_owned(),
+        scope: neha::record::McpScope::User,
+        plan,
+        app_return: false,
+    };
+    let context = space.context();
+    let writes = super::super::SignInWrites {
+        store: context.store(),
+        state: context.state(),
+        secrets: context.secrets(),
+        locks: context.locks(),
+        mcp_tools: context.mcp_tools(),
+        config: context.config(),
+        deployment_plugins: context.deployment_plugins_seam(),
+    };
+    let error = super::super::complete_sign_in(writes, &pending, &token_response("old-space"))
+        .await
+        .unwrap_err();
+    assert!(error.contains("changed while signing in"), "{error}");
+    assert!(
+        space
+            .plane
+            .secrets
+            .stored_mcp_credential(server, Some(alice.id))
+            .await
+            .unwrap()
+            .is_none(),
+        "the old Space client's callback writes no credential"
+    );
+}

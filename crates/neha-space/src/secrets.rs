@@ -368,8 +368,14 @@ impl Secrets {
     ) -> Result<Vec<SecretWrite>, SecretsError> {
         let mut writes = Vec::new();
         for slot in std::iter::once(None).chain(users.iter().copied().map(Some)) {
-            if let Some((StoredMcpCredential::OAuth(credential), _)) =
-                self.stored_mcp_credential_slot(server, slot).await?
+            let stored = match self.stored_mcp_credential_slot(server, slot).await {
+                Ok(stored) => stored,
+                // One member's damaged token slot must not block an Admin from
+                // rotating or clearing the Space client for everyone else.
+                Err(SecretsError::Corrupt) => continue,
+                Err(error) => return Err(error),
+            };
+            if let Some((StoredMcpCredential::OAuth(credential), _)) = stored
                 && credential.client_source == OAuthClientSource::Space
             {
                 writes.push(SecretWrite::Delete {

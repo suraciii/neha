@@ -1382,9 +1382,11 @@ pub enum CommandCall {
     },
     /// Configures the OAuth client a remote MCP server signs in with.
     ///
-    /// Only the Admin configures a Space server's client; the owner of a
-    /// personal server configures its own. The secret travels to the Vault and
-    /// never enters the record or an answer.
+    /// On a Space server any member may configure a personal override
+    /// (`--scope user`); only the Admin configures the Space's shared app
+    /// (`--scope space`). The owner of a personal server configures its
+    /// client. The secret travels to the Vault and never enters the record or
+    /// an answer.
     #[serde(rename = "mcp_oauth_client_set")]
     McpOAuthClientSet {
         /// The HTTP server the client belongs to.

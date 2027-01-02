@@ -129,8 +129,10 @@ pub(super) enum OAuthCommand {
     /// The client secret comes from NEHA_MCP_OAUTH_SECRET, or from a prompt
     /// that hides it at a terminal; it is never an argument. An empty secret
     /// configures a public client, and `--auth-method none` configures one
-    /// without reading or asking for a secret. Only the Admin, or the owner of
-    /// a personal server, may configure it.
+    /// without reading or asking for a secret. On a Space server any member
+    /// may configure a personal override (`--scope user`); only the Admin
+    /// configures the Space's shared app (`--scope space`). The owner of a
+    /// personal server configures its client.
     Set {
         /// The server identifier or exact name.
         server: String,
@@ -1989,6 +1991,8 @@ mod tests {
             "NEHA_MCP_OAUTH_SECRET",
             "never an argument",
             "An empty secret configures a public client",
+            "any member may configure a personal override",
+            "only the Admin configures the Space's shared app",
         ] {
             assert!(
                 help.contains(stated),

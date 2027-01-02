@@ -441,9 +441,35 @@ pub(super) async fn mcp_oauth_client_clear(
     // and personal-override sessions alone.
     match target {
         ClientTarget::User(user) => {
-            secret_writes.push(SecretWrite::Delete {
-                name: crate::secrets::mcp_oauth_token_name(server, Some(user)),
-            });
+            // Clearing an override that does not exist is idempotent and must
+            // leave a member's Space, Deployment, or DCR session alone.
+            if view.user_oauth_clients.contains_key(&user) {
+                let stored = match context
+                    .secrets
+                    .provider_keys
+                    .stored_mcp_credential_slot(server, Some(user))
+                    .await
+                {
+                    Ok(stored) => stored,
+                    Err(crate::secrets::SecretsError::Corrupt) => None,
+                    Err(_) => {
+                        return Err(ApiError::internal(
+                            "cannot read the stored OAuth credential",
+                        ));
+                    }
+                };
+                if matches!(
+                    stored,
+                    Some((
+                        crate::secrets::StoredMcpCredential::OAuth(credential),
+                        _
+                    )) if credential.client_source == crate::secrets::OAuthClientSource::User
+                ) {
+                    secret_writes.push(SecretWrite::Delete {
+                        name: crate::secrets::mcp_oauth_token_name(server, Some(user)),
+                    });
+                }
+            }
         }
         ClientTarget::Server if view.oauth_client.is_some() => {
             let users: Vec<Id> = {

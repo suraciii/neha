@@ -450,6 +450,20 @@ pub(crate) async fn complete_sign_in(
             let Some(found) = found else {
                 return Err("the MCP server is no longer connected".to_owned());
             };
+            // A personal sign-in planned against a Space, Deployment, or
+            // dynamically registered client must not land after the member
+            // configured their own override in the meantime.
+            if pending.scope == neha::record::McpScope::User
+                && pending
+                    .plan
+                    .space_client
+                    .as_ref()
+                    .map(|client| client.source)
+                    != Some(crate::secrets::OAuthClientSource::User)
+                && found.user_oauth_clients.contains_key(&pending.account)
+            {
+                return Err("the MCP server's OAuth client changed while signing in".to_owned());
+            }
             if let Some(snapshot) = &pending.plan.space_client {
                 let view = match snapshot.source {
                     crate::secrets::OAuthClientSource::User => {
