@@ -938,6 +938,7 @@ pub struct McpRow {
     pub plugin_id: Option<String>,
     pub headers_json: String,
     pub oauth_client_json: Option<String>,
+    pub user_oauth_clients_json: Option<String>,
     pub auth_required: i64,
     pub seq: i64,
     pub ordinal: i64,
@@ -961,6 +962,7 @@ projection_row!(
         plugin_id,
         headers_json,
         oauth_client_json,
+        user_oauth_clients_json,
         auth_required,
         seq,
         ordinal
@@ -990,6 +992,9 @@ impl McpRow {
                 .oauth_client
                 .as_ref()
                 .map(encode_sorted_json)
+                .transpose()?,
+            user_oauth_clients_json: (!view.user_oauth_clients.is_empty())
+                .then(|| encode_sorted_json(&view.user_oauth_clients))
                 .transpose()?,
             auth_required: i64::from(view.auth_required),
             seq: view.seq.as_i64(),

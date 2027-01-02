@@ -203,6 +203,8 @@ pub struct McpAdd {
 pub enum McpOAuthClientSource {
     /// The Space Admin configured it.
     Space,
+    /// A member configured it for their own sign-in on a Space server.
+    User,
     /// The Deployment Operator configured it in `config.toml`.
     Deployment,
 }

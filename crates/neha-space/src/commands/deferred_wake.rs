@@ -1025,17 +1025,28 @@ pub(crate) async fn cancel_pending_scope(
     bot: Option<Id>,
     exclude_origin_run: Option<Id>,
 ) -> u64 {
-    let now = plane.expiry.clock().now();
-    let cancelled = plane
+    cancel_pending_scope_core(&plane.core(), chat, thread, bot, exclude_origin_run).await
+}
+
+/// Cancels pending wakes in `(chat, thread)` through a borrowed command core.
+pub(crate) async fn cancel_pending_scope_core(
+    core: &Core<'_>,
+    chat: Id,
+    thread: Option<Id>,
+    bot: Option<Id>,
+    exclude_origin_run: Option<Id>,
+) -> u64 {
+    let now = core.expiry.clock().now();
+    let cancelled = core
         .store
         .deferred_wakes()
         .cancel_pending_deferred_wakes(chat, thread, bot, exclude_origin_run, now)
         .await
         .unwrap_or(0);
     if cancelled > 0 {
-        plane.notify_deferred_wake_changed(chat, thread);
+        let _ = core.deferred_wake_changes.send((chat, thread));
         if let Some(thread) = thread
-            && let Err(error) = crate::board::settle_thread_tasks(&plane.store, chat, thread).await
+            && let Err(error) = crate::board::settle_thread_tasks(core.store, chat, thread).await
         {
             tracing::warn!(
                 target: "neha::deferred_wake",
@@ -1047,38 +1058,6 @@ pub(crate) async fn cancel_pending_scope(
         }
     }
     cancelled
-}
-
-/// Cancels the pending wake `origin_run` wrote in `(bot, chat, thread)` when a
-/// user stops that Run, leaving any earlier Run's wake untouched.
-pub(crate) async fn cancel_for_origin_run_core(
-    core: &Core<'_>,
-    bot: Id,
-    chat: Id,
-    thread: Option<Id>,
-    origin_run: Id,
-) {
-    let Ok(Some(row)) = core
-        .store
-        .deferred_wakes()
-        .deferred_wake(bot, chat, thread)
-        .await
-    else {
-        return;
-    };
-    if row.status != DeferredWakeStatus::Pending || row.origin_run_id != origin_run {
-        return;
-    }
-    let now = core.expiry.clock().now();
-    if let Ok(cancelled) = core
-        .store
-        .deferred_wakes()
-        .cancel_pending_deferred_wakes(chat, thread, Some(bot), None, now)
-        .await
-        && cancelled > 0
-    {
-        let _ = core.deferred_wake_changes.send((chat, thread));
-    }
 }
 
 /// Deletes all deferred wakes for an archived or deleted Conversation.

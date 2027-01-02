@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use neha::id::Id;
 use neha::record::{
-    Author, EventDraft, EventKind, PageAccess, PagePublicLinkRevoked, PageTransferred, TaskState,
-    TaskStateChanged, TaskTransitionSource, TaskUpdated, UserRemoved,
+    Author, EventDraft, EventKind, McpScope, PageAccess, PagePublicLinkRevoked, PageTransferred,
+    TaskState, TaskStateChanged, TaskTransitionSource, TaskUpdated, UserRemoved,
 };
 use neha::time::Timestamp;
 use serde_json::json;
@@ -399,15 +399,40 @@ async fn remove_account_inner(
     }
 
     // A Space MCP server survives, but the departing Member's personal
-    // credential slot leaves atomically with `UserRemoved`.
-    let servers = context
-        .state()
-        .read()
-        .map_err(|_| ApiError::internal("state lock"))?
-        .mcps
-        .iter()
-        .map(|server| server.server)
-        .collect::<Vec<_>>();
+    // credential slot, OAuth client secret, and personal override leave
+    // atomically with `UserRemoved`.
+    let (servers, oauth_cleared_drafts) = {
+        let state = context
+            .state()
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let space_servers = state
+            .mcps
+            .iter()
+            .filter(|server| server.scope == McpScope::Space)
+            .collect::<Vec<_>>();
+        let servers = space_servers
+            .iter()
+            .map(|server| server.server)
+            .collect::<Vec<_>>();
+        let drafts = space_servers
+            .iter()
+            .filter(|server| server.user_oauth_clients.contains_key(&account.id))
+            .map(|server| {
+                EventDraft::new(
+                    EventKind::McpOAuthClientCleared,
+                    Author::User(account.id),
+                    json!({
+                        "server": server.server,
+                        "by": account.id,
+                        "scope": McpScope::User,
+                        "user": account.id,
+                    }),
+                )
+            })
+            .collect::<Vec<_>>();
+        (servers, drafts)
+    };
     let mut secret_writes = Vec::new();
     for server_id in servers {
         secret_writes.extend(
@@ -415,6 +440,14 @@ async fn remove_account_inner(
                 .secrets()
                 .delete_mcp_credential_writes(server_id, Some(account.id))
                 .map_err(|_| ApiError::internal("an MCP credential slot could not be removed"))?,
+        );
+        secret_writes.push(
+            context
+                .secrets()
+                .delete_mcp_oauth_client_write(server_id, Some(account.id))
+                .map_err(|_| {
+                    ApiError::internal("an OAuth client secret slot could not be removed")
+                })?,
         );
     }
 
@@ -515,8 +548,10 @@ async fn remove_account_inner(
     // drops their roles; never hand them to someone else.
     let task_drafts = pending_departing_task_drafts(&context, account.id).await?;
     let had_secret_writes = !secret_writes.is_empty();
-    let mut drafts = Vec::with_capacity(1 + rule_drafts.len() + task_drafts.len());
+    let mut drafts =
+        Vec::with_capacity(1 + rule_drafts.len() + oauth_cleared_drafts.len() + task_drafts.len());
     drafts.extend(rule_drafts);
+    drafts.extend(oauth_cleared_drafts);
     drafts.extend(task_drafts);
     drafts.push(draft);
     let appended = append_with_secrets(

@@ -2890,9 +2890,16 @@ const app = {
   "plugins.connection.oauth.authMethod": "Token auth method",
   "plugins.connection.oauth.authMethodHint":
     "Public clients send no secret. Confidential clients send theirs with HTTP Basic auth or in the POST body.",
+  "plugins.connection.oauth.adminHint":
+    "Shared by everyone in this Space. API usage is billed to the account that created this app.",
+  "plugins.connection.oauth.adminTitle": "Admin settings (Space OAuth app)",
   "plugins.connection.oauth.clearHint":
     "Clear this OAuth client? Sign-in falls back to the deployment's client or to automatic registration.",
   "plugins.connection.oauth.clearNamed": "Clear the OAuth client for {name}",
+  "plugins.connection.oauth.clearPersonal": "Remove my app",
+  "plugins.connection.oauth.clearPersonalHint":
+    "Remove your personal OAuth app and your personal token? Sign-in falls back to the Space or deployment app.",
+  "plugins.connection.oauth.clearPersonalNamed": "Remove the personal OAuth app for {name}",
   "plugins.connection.oauth.clientId": "Client ID",
   "plugins.connection.oauth.clientRequired":
     "Browser sign-in needs an OAuth client configured here, or connect directly with Use access token and a personal access token.",
@@ -2905,6 +2912,8 @@ const app = {
     "The redirect URI could not be copied. Select it and copy it yourself.",
   "plugins.connection.oauth.deploymentNote":
     "The deployment provides this client. Saving one here overrides it in this Space.",
+  "plugins.connection.oauth.fallbackHint":
+    "Your sign-in currently uses the app configured by {source}. Save your own app below to override it for yourself.",
   "plugins.connection.oauth.githubGuide":
     "Create a GitHub OAuth App under GitHub Settings → Developers → OAuth Apps → New OAuth App, then paste the Redirect URI above into its Authorization callback URL.",
   "plugins.connection.oauth.githubGuideLink": "Open GitHub developer settings",
@@ -2919,6 +2928,9 @@ const app = {
   "plugins.connection.oauth.method.short.none": "No secret",
   "plugins.connection.oauth.method.short.post": "POST",
   "plugins.connection.oauth.noClient": "No OAuth client is configured yet.",
+  "plugins.connection.oauth.personalHint":
+    "Use your own OAuth app for your sign-in. It overrides the Space app for you alone.",
+  "plugins.connection.oauth.personalTitle": "My OAuth app",
   "plugins.connection.oauth.redirectUri": "Redirect URI",
   "plugins.connection.oauth.resource": "Resource indicator",
   "plugins.connection.oauth.resource.notSent": "Not sent",
@@ -2938,6 +2950,7 @@ const app = {
   "plugins.connection.oauth.source": "Configured by",
   "plugins.connection.oauth.source.deployment": "The deployment",
   "plugins.connection.oauth.source.space": "This Space",
+  "plugins.connection.oauth.source.user": "You",
   "plugins.connection.oauth.title": "OAuth client settings",
   "plugins.connection.oauth.titleNamed": "OAuth client settings for {name}",
   "plugins.connection.scope": "Connection access",
@@ -2953,9 +2966,9 @@ const app = {
     "Create a GitHub personal access token with repository and account read access.",
   "plugins.connection.tokenGuide.githubLink": "Create token on GitHub",
   "plugins.connection.tokenPreferredHint":
-    "Browser sign-in requires a preconfigured OAuth app on this server. Connect with an access token, or open OAuth client settings.",
+    "Browser sign-in requires a preconfigured OAuth app on this server. Connect with an access token, or open OAuth client settings to configure one.",
   "plugins.connection.tokenPreferredMemberHint":
-    "Browser sign-in requires an OAuth app configured by a Space Admin. Connect with an access token, or ask a Space Admin to configure OAuth.",
+    "Browser sign-in needs an OAuth app configured for this server. Connect with an access token, or open OAuth client settings to configure your own.",
   "plugins.connection.useMyAccount": "Use my account",
   "plugins.connection.useToken": "Use access token",
   "plugins.customMcp.removeHint":

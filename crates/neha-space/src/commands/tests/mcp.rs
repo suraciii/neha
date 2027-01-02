@@ -642,6 +642,95 @@ async fn an_optional_auth_public_server_stays_connected_and_lists_tools() {
 }
 
 #[tokio::test]
+async fn a_members_personal_override_makes_an_anonymous_server_require_sign_in() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let member = account(false);
+    space
+        .record(
+            Id::new(),
+            "join-member",
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(member.id),
+                json!({
+                    "display_name": member.display_name,
+                    "is_admin": member.is_admin,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let (url, server_task) = advertising_mcp_server().await;
+    let context = space.context();
+    let context = context.mcp_env();
+    let added = super::super::mcp_add(
+        &context,
+        &admin,
+        Id::new(),
+        "member-override".to_owned(),
+        neha::surface::McpAdd {
+            name: "optional-auth".to_owned(),
+            url,
+            scope: neha::record::McpScope::Space,
+            credential: None,
+            probe_only: false,
+        },
+    )
+    .await
+    .unwrap();
+    let server: Id = serde_json::from_value(added.result["server"].clone()).unwrap();
+
+    // Without an override, the member still sees the optional-auth server as
+    // anonymously connected.
+    let listed = super::super::mcp_list(&context, &member).await.unwrap();
+    assert_eq!(
+        listed.result[0]["connected"],
+        json!(true),
+        "{:?}",
+        listed.result
+    );
+
+    super::super::oauth_client::mcp_oauth_client_set(
+        CommandEnvelope {
+            context: &context,
+            account: &member,
+            command_id: Id::new(),
+            fingerprint: "member-personal-override".to_owned(),
+        },
+        server,
+        Some(neha::record::McpScope::User),
+        "member-client".to_owned(),
+        None,
+        Some("read".to_owned()),
+        Some(neha::record::OAuthTokenAuthMethod::None),
+        Some(true),
+    )
+    .await
+    .unwrap();
+
+    let listed = super::super::mcp_list(&context, &member).await.unwrap();
+    let row = &listed.result[0];
+    assert_eq!(row["connected"], json!(false), "{row}");
+    assert_eq!(row["reason"], json!("auth_required"), "{row}");
+    let tools = super::super::mcp_tools(&context, &member, server)
+        .await
+        .unwrap();
+    assert_eq!(tools.result["connected"], json!(false), "{}", tools.result);
+    assert_eq!(tools.result["reason"], json!("auth_required"));
+
+    // The Admin has no override and keeps the anonymous connection.
+    let listed = super::super::mcp_list(&context, &admin).await.unwrap();
+    assert_eq!(
+        listed.result[0]["connected"],
+        json!(true),
+        "{:?}",
+        listed.result
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
 async fn a_lazy_auth_server_hides_its_tools_until_sign_in() {
     let space = TestSpace::open().await;
     let admin = account(true);
@@ -5331,6 +5420,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
         )]),
         by: Id::new(),
         oauth_client: None,
+        user_oauth_clients: Default::default(),
         auth_required: false,
         seq: neha::seq::Seq::ZERO,
     };
@@ -13172,7 +13262,84 @@ async fn conversation_preflight_strips_bidi_overrides_from_tool_names_and_bot_na
     assert!(summary.contains("ScoutBot"), "{summary}");
     assert!(summary.contains("readtxtok"), "{summary}");
 }
+#[tokio::test]
+async fn a_members_personal_oauth_client_secret_is_scrubbed_from_app_context() {
+    use neha::record::AppContextEntry;
+    use neha::surface::MessageSend;
 
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let member = account(false);
+    ensure_user(&space, &admin).await;
+    ensure_user(&space, &member).await;
+    let server = space
+        .connect_server(admin.id, "docs", "https://docs.example/mcp")
+        .await;
+    let secret = "member-client/secret+444";
+    space
+        .plane
+        .secrets
+        .store_mcp_oauth_client_secret(
+            server,
+            Some(member.id),
+            "member-client",
+            neha::record::OAuthTokenAuthMethod::ClientSecretBasic,
+            secret,
+        )
+        .await
+        .unwrap();
+    let (chat, card) = app_card_chat(&space, &member, server).await;
+    let context = space.context();
+    let outcome = crate::dispatch::send::message_send(
+        &context.send_env(),
+        &member,
+        Id::new(),
+        Id::new(),
+        "member-personal-client-secret".to_owned(),
+        MessageSend {
+            chat,
+            text: "User question still goes through".to_owned(),
+            file: None,
+            files: Vec::new(),
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: vec![AppContextEntry {
+                message: card,
+                text: format!("state leaks {secret}"),
+            }],
+            locale: None,
+        },
+        None,
+    )
+    .await
+    .expect("the send succeeds with a scrubbed app_context");
+    let user_msg: Id = serde_json::from_value(outcome.result["message"].clone()).unwrap();
+    let serialized_events = serde_json::to_string(&outcome.events).unwrap();
+    assert!(
+        !serialized_events.contains(secret),
+        "the member's personal OAuth client secret leaked into events: {serialized_events}"
+    );
+    let mut replayed = neha_record::state::ReplayState::default();
+    space
+        .plane
+        .store
+        .backend()
+        .replay(&mut replayed)
+        .await
+        .unwrap();
+    let recorded = replayed.message(user_msg, chat).unwrap();
+    assert_eq!(recorded.app_context.len(), 1);
+    assert_eq!(recorded.app_context[0].message, card);
+    assert!(
+        recorded.app_context[0].text.contains("[redacted]"),
+        "the scrubbed entry carries [redacted]: {:?}",
+        recorded.app_context
+    );
+}
 async fn record_rule_user(space: &TestSpace, owner: &Account) {
     space
         .record(

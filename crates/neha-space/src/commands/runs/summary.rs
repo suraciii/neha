@@ -1123,6 +1123,7 @@ mod tests {
             plugin: None,
             headers: Default::default(),
             oauth_client: None,
+            user_oauth_clients: Default::default(),
             auth_required: false,
             seq: Seq::ZERO,
         });

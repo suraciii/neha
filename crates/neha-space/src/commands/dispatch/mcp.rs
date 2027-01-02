@@ -58,6 +58,7 @@ pub(super) async fn dispatch(
         } => mcp_sign_in_finish(context, account, sign_in, code, state, path, iss).await,
         CommandCall::McpOAuthClientSet {
             server,
+            scope,
             client_id,
             client_secret,
             scopes,
@@ -72,6 +73,7 @@ pub(super) async fn dispatch(
                     fingerprint,
                 },
                 server,
+                scope,
                 client_id,
                 client_secret,
                 scopes,
@@ -80,7 +82,7 @@ pub(super) async fn dispatch(
             )
             .await
         }
-        CommandCall::McpOAuthClientClear { server } => {
+        CommandCall::McpOAuthClientClear { server, scope } => {
             oauth_client::mcp_oauth_client_clear(
                 CommandEnvelope {
                     context,
@@ -89,6 +91,7 @@ pub(super) async fn dispatch(
                     fingerprint,
                 },
                 server,
+                scope,
             )
             .await
         }

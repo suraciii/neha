@@ -540,10 +540,26 @@ async fn drop_schema_84_objects(connection: &mut SqliteConnection) {
     }
 }
 
+/// Removes the additive schema 86 per-member MCP OAuth client column so a fresh
+/// database simulates a schema 85 source before a migration test.
+async fn drop_schema_86_objects(connection: &mut SqliteConnection) {
+    let columns = table_columns(connection, "mcps").await;
+    if columns
+        .iter()
+        .any(|(name, ..)| name == "user_oauth_clients_json")
+    {
+        sqlx::query("ALTER TABLE mcps DROP COLUMN user_oauth_clients_json")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+    }
+}
+
 /// Removes the additive schema 82 application policy columns (and the newer
-/// schema 83/84 rollout objects) so a fresh database simulates a schema 81
+/// schema 83/84/86 rollout objects) so a fresh database simulates a schema 81
 /// source before a migration test.
 async fn drop_schema_82_columns(connection: &mut SqliteConnection) {
+    drop_schema_86_objects(connection).await;
     drop_schema_83_objects(connection).await;
     drop_schema_84_objects(connection).await;
     let columns = table_columns(connection, "computers").await;
@@ -1232,6 +1248,10 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         (
             "computer_workspace_archives.multipart_upload_id",
             "ALTER TABLE computer_workspace_archives DROP COLUMN multipart_upload_id",
+        ),
+        (
+            "mcps.user_oauth_clients_json",
+            "ALTER TABLE mcps DROP COLUMN user_oauth_clients_json",
         ),
         (
             "tasks.external_taint",
@@ -2354,6 +2374,7 @@ async fn upgrades_a_v82_database_to_v83_with_deferred_wakes() {
     migrate(&mut connection).await.unwrap();
     drop_schema_83_objects(&mut connection).await;
     drop_schema_84_objects(&mut connection).await;
+    drop_schema_86_objects(&mut connection).await;
     sqlx::query("PRAGMA user_version = 82")
         .execute(&mut connection)
         .await
@@ -3863,6 +3884,9 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
                 "ALTER TABLE tasks DROP COLUMN archived_at".to_owned(),
                 "ALTER TABLE tasks DROP COLUMN state_changed_at".to_owned(),
             ]);
+        }
+        if release < neha::schema::MCP_USER_OAUTH_CLIENTS_SCHEMA_VERSION {
+            statements.push("ALTER TABLE mcps DROP COLUMN user_oauth_clients_json".to_owned());
         }
         if release < neha::schema::COMMAND_ACTOR_SCHEMA_VERSION {
             statements.push("ALTER TABLE commands DROP COLUMN actor_id".to_owned());

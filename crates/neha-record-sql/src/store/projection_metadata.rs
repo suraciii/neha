@@ -856,12 +856,16 @@ async fn load_hot_config_entities(
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
 
     let mut mcps_q = exec.sql();
+    let has_user_oauth_clients = mcps_have_user_oauth_clients_column(exec).await?;
+    mcps_q.push(
+        "SELECT server_id, name, url, command, args_json, env_json, cwd, data_cwd, scope, \
+         user_id, by_user_id, plugin_id, headers_json, oauth_client_json",
+    );
+    if has_user_oauth_clients {
+        mcps_q.push(", user_oauth_clients_json");
+    }
     mcps_q
-        .push(
-            "SELECT server_id, name, url, command, args_json, env_json, cwd, data_cwd, scope, \
-             user_id, by_user_id, plugin_id, headers_json, oauth_client_json, auth_required, \
-             seq, ordinal FROM mcps",
-        )
+        .push(", auth_required, seq, ordinal FROM mcps")
         .where_space_only()
         .push(" ORDER BY ordinal ASC, server_id ASC");
     let mcps = exec
@@ -884,6 +888,11 @@ async fn load_hot_config_entities(
                 plugin_id: row.get_opt_str("plugin_id")?,
                 headers_json: row.get_str("headers_json")?,
                 oauth_client_json: row.get_opt_str("oauth_client_json")?,
+                user_oauth_clients_json: if has_user_oauth_clients {
+                    row.get_opt_str("user_oauth_clients_json")?
+                } else {
+                    None
+                },
                 auth_required: row.get_int("auth_required")?,
                 seq: row.get_i64("seq")?,
                 ordinal: row.get_int("ordinal")?,
@@ -1360,6 +1369,31 @@ async fn groups_have_archived_column(exec: &mut DbExec<'_>) -> Result<bool, Stor
         q.push(
             "SELECT EXISTS (SELECT 1 FROM pragma_table_info('groups') \
              WHERE name = 'archived')",
+        );
+    }
+    Ok(exec.fetch_bool(q).await?)
+}
+
+/// Whether `mcps` carries the schema 86 `user_oauth_clients_json` column.
+///
+/// The offline migrator reads schema 85 and older sources with this build. A
+/// missing column means every server starts with no personal overrides until
+/// a new override event is projected; it must not force a rebuild or refuse
+/// the source.
+async fn mcps_have_user_oauth_clients_column(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
+    let mut q = exec.sql();
+    if exec.dialect().is_postgres() {
+        q.push(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a \
+             JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() AND c.relname = 'mcps' \
+             AND a.attname = 'user_oauth_clients_json' AND NOT a.attisdropped)",
+        );
+    } else {
+        q.push(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('mcps') \
+             WHERE name = 'user_oauth_clients_json')",
         );
     }
     Ok(exec.fetch_bool(q).await?)

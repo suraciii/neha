@@ -850,7 +850,7 @@ async fn mcp_reader_connection_with(
     };
     if resolved.token().is_none()
         && server.transport() == McpTransport::StreamableHttp
-        && crate::mcp::anonymous_requires_sign_in(server, deployment)
+        && crate::mcp::anonymous_requires_sign_in(server, deployment, Some(reader))
     {
         return Ok((None, kind, false, Some("auth_required".to_owned())));
     }
@@ -988,7 +988,8 @@ async fn mcp_view_with(
         .map(|user| user.display_name.clone())
         .unwrap_or_default();
 
-    let oauth_client = effective_oauth_client(&server, deployment);
+    let space_oauth_client = space_oauth_client(&server, deployment);
+    let oauth_client = effective_oauth_client(&server, deployment, reader);
     let mut row = json!({
         "server": server.server,
         "name": server.name,
@@ -1011,6 +1012,9 @@ async fn mcp_view_with(
         "credential": kind,
         "connected": connected,
     });
+    if let Some(client) = space_oauth_client {
+        row["space_oauth_client"] = json!(client);
+    }
     // An unconnected row answers why, so a client can show the reason instead
     // of only an unconnected server. The field is additive: a connected row
     // carries nothing new.
@@ -1021,14 +1025,29 @@ async fn mcp_view_with(
     Ok(row)
 }
 
-/// The OAuth client a sign-in would use for one server, without its secret.
+/// The OAuth client one reader's sign-in would use for one server, without its
+/// secret.
 ///
-/// A Space's own client wins over the Deployment's, the order
-/// [`crate::mcp::oauth::OAuthClient`] resolves a sign-in in. The returned view
-/// carries public metadata only: `has_secret` says whether the Vault or the
-/// configuration holds one.
+/// A member's personal override wins over the Space's own client, which wins
+/// over the Deployment's, the order a sign-in by that reader resolves in. The
+/// returned view carries public metadata only: `has_secret` says whether the
+/// Vault or the configuration holds one.
 #[must_use]
 pub(crate) fn effective_oauth_client(
+    server: &McpServerView,
+    deployment: &[crate::config::OAuthClientConfig],
+    reader: Id,
+) -> Option<McpOAuthClientView> {
+    if let Some(client) = server.user_oauth_clients.get(&reader) {
+        return Some(client.clone());
+    }
+    space_oauth_client(server, deployment)
+}
+
+/// The underlying Space or Deployment OAuth client for one server, without a
+/// reader's personal override.
+#[must_use]
+pub(crate) fn space_oauth_client(
     server: &McpServerView,
     deployment: &[crate::config::OAuthClientConfig],
 ) -> Option<McpOAuthClientView> {

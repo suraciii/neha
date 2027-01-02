@@ -64,13 +64,14 @@ export interface AddedViewProps {
   ) => Promise<ServerOAuthInfo | null>;
   onServerOAuthClientSet: (
     server: string,
+    scope: "user" | "space",
     clientId: string,
     clientSecret: string | null,
     scopes: string | null,
     authMethod: OAuthAuthMethod,
     sendResource: boolean,
   ) => Promise<boolean>;
-  onServerOAuthClientClear: (server: string) => Promise<boolean>;
+  onServerOAuthClientClear: (server: string, scope: "user" | "space") => Promise<boolean>;
   onBotServer: (bot: string, server: string, enabled: boolean) => Promise<boolean>;
   onSkillRemove: (skill: string) => Promise<boolean>;
   onBotSkill: (bot: string, skill: string, enabled: boolean) => Promise<boolean>;

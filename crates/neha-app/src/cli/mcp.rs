@@ -129,11 +129,18 @@ pub(super) enum OAuthCommand {
     /// The client secret comes from NEHA_MCP_OAUTH_SECRET, or from a prompt
     /// that hides it at a terminal; it is never an argument. An empty secret
     /// configures a public client, and `--auth-method none` configures one
-    /// without reading or asking for a secret. Only the Admin, or the owner of
-    /// a personal server, may configure it.
+    /// without reading or asking for a secret. On a Space server any member
+    /// may configure a personal override (`--scope user`); only the Admin
+    /// configures the Space's shared app (`--scope space`). The owner of a
+    /// personal server configures its client.
     Set {
         /// The server identifier or exact name.
         server: String,
+        /// Which client slot to configure: `user` for your own override (or a
+        /// personal server's client), `space` for a Space server's shared
+        /// client. Admin defaults to `space`; a member defaults to `user`.
+        #[arg(long, value_parser = parse_oauth_client_scope, value_name = "SCOPE")]
+        scope: Option<McpScope>,
         /// The client identifier the authorization server issued.
         #[arg(long)]
         client_id: String,
@@ -154,6 +161,11 @@ pub(super) enum OAuthCommand {
     Clear {
         /// The server identifier or exact name.
         server: String,
+        /// Which client slot to clear: `user` for your own override (or a
+        /// personal server's client), `space` for a Space server's shared
+        /// client. Admin defaults to `space`; a member defaults to `user`.
+        #[arg(long, value_parser = parse_oauth_client_scope, value_name = "SCOPE")]
+        scope: Option<McpScope>,
     },
 }
 
@@ -165,6 +177,15 @@ fn parse_mcp_scope(value: &str) -> Result<McpScope> {
     match value {
         "user" => Ok(McpScope::User),
         other => bail!("unknown scope {other:?}; --scope takes user, and the Space is the default"),
+    }
+}
+
+/// Parses an OAuth client target scope: `user` or `space`.
+fn parse_oauth_client_scope(value: &str) -> Result<McpScope> {
+    match value {
+        "user" => Ok(McpScope::User),
+        "space" => Ok(McpScope::Space),
+        other => bail!("unknown scope {other:?}; --scope takes user or space"),
     }
 }
 
@@ -353,6 +374,7 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
             }
             OAuthCommand::Set {
                 server,
+                scope,
                 client_id,
                 scopes,
                 auth_method,
@@ -364,6 +386,7 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
                     &credential,
                     CommandCall::McpOAuthClientSet {
                         server,
+                        scope,
                         client_id,
                         client_secret,
                         scopes,
@@ -376,11 +399,13 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
                     println!("{line}");
                 }
             }
-            OAuthCommand::Clear { server } => {
+            OAuthCommand::Clear { server, scope } => {
                 let server = resolve_mcp(&credential, &server).await?;
-                let result: McpOAuthClientResult =
-                    client::command_typed(&credential, CommandCall::McpOAuthClientClear { server })
-                        .await?;
+                let result: McpOAuthClientResult = client::command_typed(
+                    &credential,
+                    CommandCall::McpOAuthClientClear { server, scope },
+                )
+                .await?;
                 for line in mcp_oauth_clear_lines(&result) {
                     println!("{line}");
                 }
@@ -601,6 +626,7 @@ fn mcp_oauth_show_lines(result: &McpOAuthInfoResult) -> Vec<String> {
 fn mcp_oauth_source_label(source: McpOAuthClientSource) -> &'static str {
     match source {
         McpOAuthClientSource::Space => "space",
+        McpOAuthClientSource::User => "user",
         McpOAuthClientSource::Deployment => "deployment",
     }
 }
@@ -1211,6 +1237,7 @@ mod tests {
             credential: None,
             reason: None,
             oauth_client: None,
+            space_oauth_client: None,
         }
     }
 
@@ -1264,6 +1291,7 @@ mod tests {
             client_id_metadata_document_supported: false,
             scopes_supported: vec!["https://mail.example.com/read".to_owned()],
             oauth_client,
+            space_oauth_client: None,
             sign_in_ready,
             reason: (!sign_in_ready).then_some(McpOAuthInfoReason::ClientRequired),
         }
@@ -1341,6 +1369,43 @@ mod tests {
             }
             _ => panic!("mcp oauth set --auth-method did not parse"),
         }
+        for (args, expected) in [
+            (
+                vec![
+                    "mcp",
+                    "oauth",
+                    "set",
+                    server_text.as_str(),
+                    "--scope",
+                    "user",
+                    "--client-id",
+                    "client-1",
+                ],
+                McpScope::User,
+            ),
+            (
+                vec![
+                    "mcp",
+                    "oauth",
+                    "clear",
+                    server_text.as_str(),
+                    "--scope",
+                    "space",
+                ],
+                McpScope::Space,
+            ),
+        ] {
+            match parse(&args) {
+                Top::Mcp {
+                    command:
+                        McpCommand::OAuth {
+                            command:
+                                OAuthCommand::Set { scope, .. } | OAuthCommand::Clear { scope, .. },
+                        },
+                } => assert_eq!(scope, Some(expected), "{args:?}"),
+                _ => panic!("mcp oauth --scope did not parse: {args:?}"),
+            }
+        }
         for line in [
             vec!["mcp", "remove"],
             vec!["mcp", "add", "weather"],
@@ -1351,6 +1416,24 @@ mod tests {
                 "https://mcp.example.com/mcp",
                 "--scope",
                 "space",
+            ],
+            vec![
+                "mcp",
+                "oauth",
+                "set",
+                server_text.as_str(),
+                "--scope",
+                "everyone",
+                "--client-id",
+                "client-1",
+            ],
+            vec![
+                "mcp",
+                "oauth",
+                "clear",
+                server_text.as_str(),
+                "--scope",
+                "everyone",
             ],
         ] {
             let refused = Cli::try_parse_from(std::iter::once("neha").chain(line.iter().copied()));
@@ -1827,6 +1910,7 @@ mod tests {
                                 scopes,
                                 auth_method,
                                 send_resource,
+                                ..
                             },
                     },
             } => {
@@ -1858,7 +1942,7 @@ mod tests {
             Top::Mcp {
                 command:
                     McpCommand::OAuth {
-                        command: OAuthCommand::Clear { server: shown },
+                        command: OAuthCommand::Clear { server: shown, .. },
                     },
             } => assert_eq!(shown, server_text),
             _ => panic!("mcp oauth clear did not parse"),
@@ -1907,6 +1991,8 @@ mod tests {
             "NEHA_MCP_OAUTH_SECRET",
             "never an argument",
             "An empty secret configures a public client",
+            "any member may configure a personal override",
+            "only the Admin configures the Space's shared app",
         ] {
             assert!(
                 help.contains(stated),
@@ -1928,6 +2014,7 @@ mod tests {
         // message that formats it cannot carry the secret.
         let call = CommandCall::McpOAuthClientSet {
             server: Id::new(),
+            scope: None,
             client_id: "client.example.com".to_owned(),
             client_secret: oauth_client_secret("hunter2".to_owned()),
             scopes: None,
@@ -2077,6 +2164,7 @@ mod tests {
             send_resource: Some(true),
             scopes: Some("mail.readonly".to_owned()),
             source: Some(McpOAuthClientSource::Space),
+            client_scope: McpScope::Space,
             cleared: false,
             user: Id::new(),
         };
@@ -2127,6 +2215,7 @@ mod tests {
             send_resource: None,
             scopes: None,
             source: None,
+            client_scope: McpScope::Space,
             cleared: true,
             user: Id::new(),
         };
