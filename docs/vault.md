@@ -124,11 +124,11 @@ Open the entry and choose **Remove**. The confirmation names the entry and its s
 
 ## MCP server credentials
 
-The Vault shows MCP server credentials read-only. The section lists each server that holds a credential, with its name, who connected it, whether the server serves the Space or one User, whether its credential is a Space one, a personal one, or both, and whether it is connected.
+The Vault shows your plugin-managed MCP credentials read-only. The section lists each server for which you hold a personal credential, with its name and whether it is connected. Each member sees only their own connections; there is no shared Space credential.
 
-The Vault never shows an MCP credential's value, and it never replaces or removes one. **Manage in Plugins** opens [Plugins](plugins.md#in-the-browser-client) on its Added list, which connects, replaces, and removes them. [MCP servers](mcp.md#in-the-browser-client) covers the connection.
+The Vault never shows an MCP credential's value, and it never replaces or removes one. **Manage in Plugins** opens [Plugins](plugins.md#in-the-browser-client) on its Added list, where you sign in again, replace a token, or disconnect your credential. [MCP servers](mcp.md#in-the-browser-client) covers the connection.
 
-A server with no credential is absent from the section; a public server needs none.
+A server for which you hold no personal credential is absent from the section; a public server needs none.
 
 ## Ask for a credential
 

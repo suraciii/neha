@@ -385,10 +385,11 @@ An HTTP server without a credential is discovered with a handshake. A successful
 handshake connects it and offers its tools. Otherwise it remains listed as not
 connected.
 
-An Admin attaches a Space-wide token with
-`NEHA_MCP_TOKEN=… neha mcp add <server-name> <server-url>`, or
-signs in from the Plugins view in the browser. A User can connect their own
-credential there. Once attached, the token reaches the server with the
+Any member attaches their own personal credential with
+`NEHA_MCP_TOKEN=… neha mcp add <server-name> <server-url>`, or signs in or
+supplies an access token from the Plugins view in the browser. An Admin adding
+a Space server also connects it with their own credential; other members
+connect their own. Once attached, the token reaches the server with the
 configured headers and never comes from the Plugin.
 
 A skipped `stdio` entry is never registered, and its report names none of the
@@ -749,10 +750,14 @@ the collapsed **Technical details**; the Skills inside stay read-only. A
 preview keeps the real source and digest visible above that fold.
 
 An installed Plugin's page lists its connections, including OAuth client
-settings for an Admin, and the Tools of each connected server by name and
-description. Tools read from a server stay separate from the static Features.
-A long tool description shows two lines and expands in place. Before
-connection, the view asks you to connect the server to view its tools.
+settings (a personal OAuth app for every member and a Space OAuth app in the
+Admin's folded section), and the Tools of each connected server by name and
+description. Connections are always personal: a connected server offers
+**Sign in again** (or **Replace token**) and **Disconnect**, which confirms
+inline and keeps the server and its Bot enablement. Tools read from a server
+stay separate from the static Features. A long tool description shows two lines
+and expands in place. Before connection, the view asks you to connect the
+server to view its tools.
 
 Installing a Plugin in the Space does not connect it or enable it for a Bot.
 When the Plugin needs a connection, the page offers the connection entry below
@@ -782,11 +787,12 @@ server or Bot Skill. An Admin's Space MCP entry (including a personal Local
 Deployment) asks only for the server's address and an optional name: **Preview
 & Add** reads the server's published facts, shows the name, icon, description,
 public tools, and sign-in requirement, and adds the synthesized Plugin after
-confirmation. A Member's personal server (and an Admin choosing personal scope)
-also probes the URL first to show its suggested name, public tools, and sign-in
-requirement before choosing anonymous add, browser sign-in, or an access token.
-When the Deployment disables custom MCP URLs, the form is hidden with a note
-that directory and index Plugins remain available.
+confirmation. A Member's personal server also probes the URL first to show its
+suggested name, public tools, and sign-in requirement before choosing anonymous
+add, browser sign-in, or an access token. The server's scope choice only
+decides who owns the server record; the credential you connect is always your
+own. When the Deployment disables custom MCP URLs, the form is hidden with a
+note that directory and index Plugins remain available.
 
 Only an Admin sees installation from a repository or URL. Members can connect
 their own credentials and enable components for Bots they own from Installed
@@ -806,9 +812,10 @@ An OAuth server opens the browser once and then refreshes its credential in the
 background. If the provider refuses the refresh, the row shows Sign-in required
 and the Bot asks the user to reconnect it.
 
-An Admin opens the server's OAuth client settings when the provider refuses
-dynamic registration. [MCP servers](mcp.md#oauth-clients) covers the client
-configuration and the Redirect URI.
+A member opens the server's OAuth client settings when the provider refuses
+dynamic registration, to configure a personal OAuth app; an Admin can also
+configure the Space's shared OAuth app there. [MCP servers](mcp.md#oauth-clients)
+covers the client configuration and the Redirect URI.
 
 ## Manage
 
