@@ -456,7 +456,11 @@ object whose fields are optional:
   the canonical fields (`to`, `subject`, `body`) to the script's `--flag`
   names. Every call then waits on the editable outgoing draft card, where the
   User edits those fields before choosing **Send**; a script with
-  `outgoingDraft` always asks. `kind` is `email`, `message`, or `post`.
+  `outgoingDraft` always asks. `kind` is `email`, `message`, or `post`. A
+  `post` draft may omit the `to` mapping: its card then hides the recipient
+  field, edits the body and a mapped `subject`, and offers **Publish** without
+  a recipient. A `message` or `post` draft must map and fill a non-empty `body`;
+  an `email` or `message` draft, and a mapped-`to` `post`, still needs a recipient.
 - A declaration that is malformed, names an unknown field, or carries an
   unparseable `outgoingDraft` is reported in the install's skipped list and
   forces an ordinary Approval card instead of silently allowing the script. A
@@ -465,7 +469,7 @@ object whose fields are optional:
 - `extensions["ai.neha"].mcpOutgoingDrafts` maps an MCP server's tool name to
   the same draft shape with `keys` naming its JSON argument fields, so an
   editable draft card can cover an MCP tool whose call carries the mapped
-  fields.
+  fields. The same `kind` and recipient rules apply.
 
 A Bot uses a Plugin's servers and Skills only when its owner enables them:
 

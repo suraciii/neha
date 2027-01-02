@@ -289,7 +289,7 @@ pub(crate) async fn approval_decide(
                     .subject
                     .and_then(|subject| (!subject.trim().is_empty()).then_some(subject));
                 edited
-                    .validate(original.kind)
+                    .validate_for_binding(original.kind, original.binding.maps("to"))
                     .map_err(ApiError::invalid_argument)?;
                 let effective =
                     neha::record::apply_outgoing_draft_override(&view.arguments, original, &edited)

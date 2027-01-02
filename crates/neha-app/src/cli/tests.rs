@@ -179,10 +179,10 @@ use super::chats::{
 };
 
 use super::approvals::{
-    QuestionCommand, approval_decision_line, approval_row, decision_line, pending_question_for,
-    print_question_decision, question_answer, question_row, question_state, remaining_minutes,
-    rule_add_line, rule_add_report, rule_rows, validate_rule_arguments, write_approval_details,
-    write_question_details,
+    QuestionCommand, approval_decision_line, approval_row, check_outgoing_draft_to_override,
+    decision_line, pending_question_for, print_question_decision, question_answer, question_row,
+    question_state, remaining_minutes, rule_add_line, rule_add_report, rule_rows,
+    validate_rule_arguments, write_approval_details, write_question_details,
 };
 
 use super::automation::{
@@ -2756,6 +2756,103 @@ fn a_rule_add_reports_the_normalized_prefixes() {
         ),
         format!("Added rule {rule} for Bot {bot}: ask shell (command-prefix \"git\")")
     );
+}
+
+#[test]
+fn outgoing_draft_rows_and_details_omit_an_unmapped_recipient() {
+    let draft = json!({
+        "source": "x",
+        "kind": "post",
+        "values": {"to": "", "body": "Hello"},
+        "binding": {"keys": {"body": "text"}},
+    });
+    let approval = command_approval(
+        "post",
+        ApprovalReason::Rule,
+        json!({"outgoing_draft": draft}),
+    );
+    let row = approval_row(&approval);
+    assert!(row.ends_with("  [x draft]"), "{row}");
+    assert!(!row.contains("draft to"), "{row}");
+    let mut details = Vec::new();
+    write_approval_details(&mut details, &approval).unwrap();
+    let details = String::from_utf8(details).unwrap();
+    assert!(details.contains("outgoing draft x (post)"), "{details}");
+    assert!(details.contains("  body Hello"), "{details}");
+    assert!(!details.contains("\n  to "), "{details}");
+
+    let view = full_approval(
+        "post",
+        ApprovalReason::Rule,
+        json!({"outgoing_draft": draft}),
+    );
+    let rendered = ApprovalCard::from_view(&view).render();
+    assert!(
+        rendered.contains("\n  outgoing draft x (post)\n  body Hello"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("\n  to "), "{rendered}");
+
+    let mapped = command_approval(
+        "run_skill_script",
+        ApprovalReason::Rule,
+        json!({
+            "outgoing_draft": {
+                "source": "email",
+                "kind": "email",
+                "values": {"to": "ada@example.com", "body": "Hello"},
+                "binding": {"flags": {"to": "--to", "body": "--body"}},
+            }
+        }),
+    );
+    let row = approval_row(&mapped);
+    assert!(row.ends_with("  [email draft to ada@example.com]"), "{row}");
+    let mut details = Vec::new();
+    write_approval_details(&mut details, &mapped).unwrap();
+    let details = String::from_utf8(details).unwrap();
+    assert!(details.contains("\n  to ada@example.com"), "{details}");
+
+    let mapped_post = full_approval(
+        "run_skill_script",
+        ApprovalReason::Rule,
+        json!({
+            "outgoing_draft": {
+                "source": "community",
+                "kind": "post",
+                "values": {"to": "general", "body": "Hello"},
+                "binding": {"keys": {"to": "channel", "body": "text"}},
+            }
+        }),
+    );
+    let rendered = ApprovalCard::from_view(&mapped_post).render();
+    assert!(
+        rendered.contains("\n  outgoing draft community (post)\n  to general\n  body Hello"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn outgoing_draft_edits_refuse_a_recipient_the_draft_cannot_carry() {
+    let post: neha::record::OutgoingDraft = fixture(json!({
+        "source": "x",
+        "kind": "post",
+        "values": {"to": "", "body": "Hello"},
+        "binding": {"keys": {"body": "text"}},
+    }));
+    let error = check_outgoing_draft_to_override(&post, Some("@someone"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("no recipient field"), "{error}");
+    assert!(error.contains("--to"), "{error}");
+    assert!(check_outgoing_draft_to_override(&post, None).is_ok());
+
+    let mapped: neha::record::OutgoingDraft = fixture(json!({
+        "source": "community",
+        "kind": "post",
+        "values": {"to": "general", "body": "Hello"},
+        "binding": {"keys": {"to": "channel", "body": "text"}},
+    }));
+    assert!(check_outgoing_draft_to_override(&mapped, Some("general")).is_ok());
 }
 
 #[test]

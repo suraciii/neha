@@ -1366,11 +1366,16 @@ impl ApprovalCard {
                     .as_deref()
                     .map(|subject| format!("\n  subject {}", escape_text(subject)))
                     .unwrap_or_default();
+                let to = if draft.binding.maps("to") {
+                    format!("\n  to {}", escape_text(&values.to))
+                } else {
+                    String::new()
+                };
                 format!(
-                    "\n  outgoing draft {} ({})\n  to {}{}\n  body {}\n  This card sends the original draft text; it cannot be edited here and cannot become a lasting rule.",
+                    "\n  outgoing draft {} ({}){}{}\n  body {}\n  This card sends the original draft text; it cannot be edited here and cannot become a lasting rule.",
                     escape_text(&draft.source),
                     draft.kind.as_str(),
-                    escape_text(&values.to),
+                    to,
                     subject,
                     escape_text(&values.body),
                 )
