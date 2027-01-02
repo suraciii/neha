@@ -810,6 +810,7 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities_
         prompt.push_str(&presentation_prompt(
             ssh_home.is_some(),
             capabilities.interactive_widgets,
+            capabilities.offers_task_status,
         ));
     }
     prompt.push_str(&tool_language_prompt(locale));
@@ -844,7 +845,10 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities_
         // run there. The static SSH section replaces their guidance.
         prompt.push_str(&ssh_computer_prompt(config));
     } else {
-        prompt.push_str(&file_skill_prompt(capabilities.reads_images));
+        prompt.push_str(&file_skill_prompt(
+            capabilities.reads_images,
+            capabilities.channel_plain_text,
+        ));
         prompt.push_str(PROGRESSIVE_DELIVERY_PROMPT);
     }
     if group {
