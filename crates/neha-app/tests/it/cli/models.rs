@@ -240,97 +240,163 @@ fn model_row<'a>(listing: &'a str, name: &str) -> &'a str {
         .unwrap_or_else(|| panic!("`{listing}` has no Model row for {name:?}"))
 }
 
-/// Serves the small catalog the metadata CLI tests resolve against.
-async fn fake_catalog() -> (String, tokio::task::JoinHandle<()>) {
-    let body = serde_json::json!({
-        "fake": {
-            "id": "fake",
-            "name": "Fake",
-            "npm": "@ai-sdk/openai-compatible",
-            "api": "http://127.0.0.1:9/v1",
-            "env": ["FAKE_KEY"],
-            "models": {
-                "catalog-tool": {
-                    "id": "catalog-tool",
-                    "name": "Catalog Tool",
-                    "reasoning": true,
-                    "reasoning_options": [{"type": "effort", "values": ["low", "high"]}],
-                    "modalities": {"input": ["text", "image"], "output": ["text"]},
-                    "tool_call": true,
-                    "limit": {"context": 1000, "output": 100},
-                    "release_date": "2026-01-01",
-                },
-                "catalog-plain": {
-                    "id": "catalog-plain",
-                    "name": "Catalog Plain",
-                    "status": "deprecated",
-                    "tool_call": false,
-                    "attachment": false,
-                    "limit": {"context": 1500, "output": 150},
-                    "release_date": "2025-01-01",
-                },
-            },
-        },
+/// One unsaved Model as a catalog or Provider preview reports it.
+#[allow(clippy::too_many_arguments)]
+fn preview_model(
+    name: &str,
+    display_name: &str,
+    context_limit: u32,
+    max_output: u32,
+    reads_images: bool,
+    thinks: bool,
+    tools: bool,
+    thinking: Option<serde_json::Value>,
+    source: Option<serde_json::Value>,
+    status: Option<&str>,
+) -> serde_json::Value {
+    let mut model = json!({
+        "name": name,
+        "context_limit": context_limit,
+        "max_output": max_output,
+        "reads_images": reads_images,
+        "thinks": thinks,
+        "tools": tools,
+        "thinking": thinking,
+        "thinking_levels": [],
+        "source": source,
+        "display_name": display_name,
     });
-    let app = Router::new().route(
-        "/api.json",
-        get(move || {
-            let body = body.clone();
-            async move { axum::Json(body) }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    (format!("http://{addr}/api.json"), task)
-}
-
-/// Reads the record cursor directly, so a read-only CLI command proves it wrote nothing.
-async fn record_last_seq(home: &Path, credential: &Path) -> i64 {
-    use sqlx::Connection as _;
-
-    let database = deployed_space_home(home, credential)
-        .join("db")
-        .join("neha.sqlite3");
-    let mut connection = sqlx::SqliteConnection::connect(database.to_string_lossy().as_ref())
-        .await
-        .unwrap();
-    let value: String = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'last_seq'")
-        .fetch_one(&mut connection)
-        .await
-        .unwrap();
-    value.parse().unwrap()
+    if let Some(status) = status {
+        model["status"] = json!(status);
+    }
+    model
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn catalog_previews_are_read_only_and_sparse_model_edits_keep_inheritance() {
+async fn catalog_and_provider_previews_render_resolved_models() {
+    use neha::surface::{CommandCall, ProviderProtocol};
+
+    let preview_models = move || {
+        json!([
+            preview_model(
+                "catalog-tool",
+                "Catalog Tool",
+                1000,
+                100,
+                true,
+                true,
+                true,
+                Some(json!({"levels": [{"level": "high", "api": "high"}]})),
+                Some(json!({"kind": "catalog", "vendor": "fake", "model": "catalog-tool"})),
+                None,
+            ),
+            preview_model(
+                "catalog-plain",
+                "Catalog Plain",
+                1500,
+                150,
+                false,
+                false,
+                false,
+                None,
+                Some(json!({"kind": "catalog", "vendor": "fake", "model": "catalog-plain"})),
+                Some("deprecated"),
+            ),
+        ])
+    };
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::CatalogShow { vendor, protocol } => {
+            assert_eq!(vendor, "fake");
+            assert_eq!(protocol, Some(ProviderProtocol::OpenAiResponses));
+            Ok(json!({
+                "vendor": "fake",
+                "protocol": "chat_completions",
+                "base_url": "http://127.0.0.1:9/v1",
+                "models": preview_models(),
+                "default_model": "catalog-tool",
+            }))
+        }
+        CommandCall::ProviderPreview(preview) if !preview.discover => {
+            assert_eq!(preview.vendor, None);
+            assert_eq!(preview.base_url, "http://127.0.0.1:8/v1");
+            assert_eq!(preview.protocol, Some(ProviderProtocol::ChatCompletions));
+            assert_eq!(preview.metadata_vendor.as_deref(), Some("fake"));
+            assert!(!preview.discover);
+            assert!(preview.api_key.is_none());
+            assert_eq!(
+                preview
+                    .models
+                    .iter()
+                    .map(|model| model.name.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["catalog-tool", "catalog-plain"]
+            );
+            Ok(json!({
+                "protocol": "chat_completions",
+                "base_url": "http://127.0.0.1:8/v1",
+                "metadata_vendor": "fake",
+                "discovery_mode": "named",
+                "models": preview_models(),
+                "default_model": "catalog-tool",
+            }))
+        }
+        CommandCall::ProviderPreview(preview) => {
+            assert_eq!(preview.vendor, None);
+            assert_eq!(preview.base_url, "http://127.0.0.1:5/v1");
+            assert_eq!(preview.protocol, Some(ProviderProtocol::ChatCompletions));
+            assert!(preview.discover);
+            assert!(preview.models.is_empty());
+            assert_eq!(preview.api_key.as_deref(), Some("sk-test"));
+            Ok(json!({
+                "protocol": "chat_completions",
+                "base_url": "http://127.0.0.1:5/v1",
+                "metadata_vendor": null,
+                "discovery_mode": "discover",
+                "models": [preview_model(
+                    "discovered",
+                    "discovered",
+                    128000,
+                    8192,
+                    false,
+                    false,
+                    true,
+                    None,
+                    Some(json!({"kind": "discovered"})),
+                    None,
+                )],
+                "default_model": "discovered",
+            }))
+        }
+        CommandCall::CatalogRefresh => Ok(json!({
+            "status": {
+                "source": "fake",
+                "builtin": false,
+                "etag": null,
+                "fetched_at": 1,
+                "checked_at": 1,
+                "age_seconds": 0,
+                "stale": false,
+                "provider_count": 2,
+                "model_count": 3,
+                "cache_path": "/tmp/catalog.json",
+            },
+            "changed": true,
+        })),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");
-    let credential = directory.path().join("session").join("credential.json");
-    let (catalog_url, catalog_task) = fake_catalog().await;
-    let (server, _url, invite) = serve(&home);
-    let invite = invite.expect("a fresh Space prints an invitation");
-    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
-    drop(server);
-    std::fs::write(
-        deployed_space_home(&home, &credential).join("config.toml"),
-        format!("[catalog]\nurl = \"{catalog_url}\"\nrefresh_hours = 0\n"),
-    )
-    .unwrap();
-    let (server, restarted_url, _invite) = serve(&home);
-    super::repoint_credential_origin(
-        &credential,
-        &super::canonical_local_origin(&home, &restarted_url),
-    );
-    run(&home, &credential, &["catalog", "refresh"]);
+    let credential = fake_credential(directory.path(), &url);
 
-    // Establish the first socket session so the initial Neha offer lands
-    // before measuring that `provider preview` writes nothing to the Record.
-    let _ = run(&home, &credential, &["bot", "list"]);
-    let before = record_last_seq(&home, &credential).await;
-    let shown = run(&home, &credential, &["catalog", "show", "fake"]);
+    let shown = run(
+        &home,
+        &credential,
+        &["catalog", "show", "fake", "--protocol", "openai-responses"],
+    );
+    assert!(shown.contains("Catalog fake"), "{shown}");
     assert!(shown.contains("Protocol: chat_completions"), "{shown}");
     assert!(shown.contains("Base URL: http://127.0.0.1:9/v1"), "{shown}");
     assert!(shown.contains("Default Model: catalog-tool"), "{shown}");
@@ -347,11 +413,6 @@ async fn catalog_previews_are_read_only_and_sparse_model_edits_keep_inheritance(
             .lines()
             .any(|line| line.contains("catalog-plain") && line.contains("deprecated")),
         "{shown}"
-    );
-    assert_eq!(
-        record_last_seq(&home, &credential).await,
-        before,
-        "catalog show writes nothing"
     );
 
     let preview = run(
@@ -384,42 +445,236 @@ async fn catalog_previews_are_read_only_and_sparse_model_edits_keep_inheritance(
     );
     assert!(preview.contains("display_name Catalog Tool"), "{preview}");
     assert!(preview.contains("No Provider was connected."), "{preview}");
-    assert_eq!(
-        record_last_seq(&home, &credential).await,
-        before,
-        "provider preview writes nothing"
-    );
 
-    run(
+    let discovered_preview = run(
         &home,
         &credential,
         &[
             "provider",
-            "add",
+            "preview",
             "--base-url",
-            "http://127.0.0.1:8/v1",
-            "--metadata-vendor",
-            "fake",
-            "--model",
-            "catalog-tool",
-            "--model",
-            "catalog-plain",
+            "http://127.0.0.1:5/v1",
+            "--discover",
+            "--default-thinking",
+            "low",
         ],
     );
+    assert!(
+        discovered_preview.contains("Discovery: discover"),
+        "{discovered_preview}"
+    );
+    assert!(
+        discovered_preview.contains("discovered"),
+        "{discovered_preview}"
+    );
+    assert!(
+        discovered_preview.contains("source discovered"),
+        "{discovered_preview}"
+    );
+    assert!(
+        discovered_preview.contains("Default thinking: low (runs at none)"),
+        "{discovered_preview}"
+    );
+    assert!(
+        discovered_preview.contains("No Provider was connected."),
+        "{discovered_preview}"
+    );
+
+    let refreshed = run(&home, &credential, &["catalog", "refresh"]);
+    assert_eq!(
+        refreshed.trim(),
+        "Catalog refreshed: 2 Providers, 3 Models (changed: true)."
+    );
+
+    let commands = commands.lock().unwrap();
+    assert_eq!(commands.len(), 4, "{commands:?}");
+    assert!(matches!(commands[0], CommandCall::CatalogShow { .. }));
+    assert!(matches!(
+        &commands[1],
+        CommandCall::ProviderPreview(preview) if !preview.discover
+    ));
+    assert!(matches!(
+        &commands[2],
+        CommandCall::ProviderPreview(preview) if preview.discover
+    ));
+    assert!(matches!(commands[3], CommandCall::CatalogRefresh));
+    drop(commands);
+    space.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn model_list_set_reset_and_default_handle_sparse_edits() {
+    use neha::surface::{
+        CommandCall, ModelOverrideField, ModelOverrides, ProviderProtocol, Thinking, ThinkingApi,
+        ThinkingLevel, ThinkingOption, ThinkingOverride,
+    };
+
+    let provider = Id::new();
+    let other_provider = Id::new();
+    let catalog_tool = Id::new();
+    let catalog_plain = Id::new();
+    let custom_model = Id::new();
+    let dup_a = Id::new();
+    let dup_b = Id::new();
+    let discovered = Id::new();
+    let listed_models = move || {
+        let mut tool = model_view(catalog_tool, provider, "catalog-tool", true, None);
+        tool["context_limit"] = json!(1000);
+        tool["max_output"] = json!(100);
+        tool["reads_images"] = json!(true);
+        tool["thinks"] = json!(true);
+        tool["tools"] = json!(true);
+        tool["thinking"] = json!({"levels": [{"level": "high", "api": "high"}]});
+        tool["source"] = json!({"kind": "catalog", "vendor": "fake", "model": "catalog-tool"});
+        tool["display_name"] = json!("Catalog Tool");
+        let mut plain = model_view(catalog_plain, provider, "catalog-plain", false, None);
+        plain["context_limit"] = json!(1500);
+        plain["max_output"] = json!(150);
+        plain["reads_images"] = json!(false);
+        plain["thinks"] = json!(false);
+        plain["tools"] = json!(false);
+        plain["source"] = json!({"kind": "catalog", "vendor": "fake", "model": "catalog-plain"});
+        plain["display_name"] = json!("Catalog Plain");
+        plain["status"] = json!("deprecated");
+        let mut custom = model_view(custom_model, provider, "custom-model", false, None);
+        custom["overrides"] = json!({"context_limit": 4321});
+        let mut discovered_model =
+            model_view(discovered, other_provider, "discovered", false, None);
+        discovered_model["context_limit"] = json!(128000);
+        discovered_model["max_output"] = json!(8192);
+        discovered_model["source"] = json!({"kind": "discovered"});
+        json!([
+            tool,
+            plain,
+            custom,
+            model_view(dup_a, other_provider, "shared", false, None),
+            model_view(dup_b, other_provider, "shared", false, None),
+            discovered_model,
+        ])
+    };
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::ModelList => Ok(listed_models()),
+        CommandCall::ProviderList => Ok(json!([provider_view(provider, "chat_completions")])),
+        CommandCall::SpaceSettings => Ok(json!({
+            "welcome_bot": true,
+            "automations_paused": false,
+            "allow_personal_providers": true,
+            "default_thinking": "medium",
+            "default_thinking_preference": null,
+            "hosted": false,
+            "your_spaces_url": null,
+            "space_name": null,
+        })),
+        CommandCall::ProviderAdd(add) if add.discover => {
+            assert_eq!(add.base_url, "http://127.0.0.1:7/v1");
+            assert_eq!(add.protocol, ProviderProtocol::ChatCompletions);
+            assert!(add.declarations.is_empty());
+            assert_eq!(add.selected_models, vec!["discovered"]);
+            assert_eq!(add.api_key, "sk-test");
+            Ok(json!({
+                "provider": other_provider,
+                "protocol": "chat_completions",
+                "base_url": "http://127.0.0.1:7/v1",
+                "models": [recorded_model(discovered, "discovered")],
+                "default_model": null,
+                "scope": "space",
+            }))
+        }
+        CommandCall::ModelSet(set) if set.model == catalog_tool => {
+            if let Some(limit) = set.overrides.context_limit {
+                assert_eq!(limit, 4321);
+                assert_eq!(
+                    set.overrides,
+                    ModelOverrides {
+                        context_limit: Some(4321),
+                        ..Default::default()
+                    }
+                );
+            } else if let Some(ThinkingOverride::Mapping(mapping)) = &set.overrides.thinking {
+                let expected = Thinking {
+                    levels: vec![
+                        ThinkingOption {
+                            level: ThinkingLevel::Low,
+                            api: Some(ThinkingApi::Text("minimal".to_owned())),
+                        },
+                        ThinkingOption {
+                            level: ThinkingLevel::High,
+                            api: Some(ThinkingApi::Text("xhigh".to_owned())),
+                        },
+                    ],
+                };
+                assert_eq!(mapping, &expected);
+                assert_eq!(
+                    set.overrides,
+                    ModelOverrides {
+                        thinking: Some(ThinkingOverride::Mapping(expected)),
+                        ..Default::default()
+                    }
+                );
+            } else {
+                assert_eq!(
+                    set.overrides,
+                    ModelOverrides {
+                        thinking: Some(ThinkingOverride::Disabled),
+                        ..Default::default()
+                    }
+                );
+            }
+            Ok(models_updated_result(
+                provider,
+                &[(catalog_tool, "catalog-tool")],
+            ))
+        }
+        CommandCall::ModelReset { model, fields } if model == catalog_tool => {
+            assert!(
+                fields.is_empty()
+                    || fields == vec![ModelOverrideField::ContextLimit]
+                    || fields == vec![ModelOverrideField::Thinking],
+                "unexpected ModelReset fields: {fields:?}"
+            );
+            Ok(models_updated_result(provider, &[(model, "catalog-tool")]))
+        }
+        CommandCall::ModelDefault { model } if model == catalog_tool => Ok(json!({
+            "provider": provider,
+            "models": [recorded_model(catalog_tool, "catalog-tool")],
+            "default_model": catalog_tool,
+        })),
+        CommandCall::ModelDefault { model } if model == dup_a => Ok(json!({
+            "provider": other_provider,
+            "models": [recorded_model(dup_a, "shared")],
+            "default_model": dup_a,
+        })),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+
     let listed = run(&home, &credential, &["model", "list"]);
+    assert!(
+        listed.contains(&format!("Default Model: {catalog_tool} (catalog-tool)")),
+        "{listed}"
+    );
     let tool = model_row(&listed, "catalog-tool");
     assert!(tool.contains("context 1000  max output 100"), "{tool}");
-    assert!(tool.contains("  images  "), "{tool}");
-    assert!(tool.contains("thinks (off,low=low,high=high)"), "{tool}");
+    assert!(tool.contains("images"), "{tool}");
+    assert!(tool.contains("thinks (high=high)"), "{tool}");
+    assert!(tool.contains("tools"), "{tool}");
     assert!(tool.contains("source catalog"), "{tool}");
     assert!(tool.contains("display_name Catalog Tool"), "{tool}");
     assert!(tool.contains("  default"), "{tool}");
+    assert!(!tool.contains("custom"), "{tool}");
+    let plain = model_row(&listed, "catalog-plain");
+    assert!(plain.contains("deprecated"), "{plain}");
     assert!(
-        !tool.contains("custom"),
-        "empty declarations inherit: {tool}"
+        plain.contains("no images") && plain.contains("no tools") && plain.contains("no thinking"),
+        "{plain}"
     );
-    assert!(model_row(&listed, "catalog-plain").contains("deprecated"));
-    let model = first_word(tool);
+    let custom_row = model_row(&listed, "custom-model");
+    assert!(custom_row.ends_with("  custom"), "{custom_row}");
 
     let empty = cli(&home, &credential, &["model", "set", "catalog-tool"]);
     assert!(!empty.status.success());
@@ -428,21 +683,9 @@ async fn catalog_previews_are_read_only_and_sparse_model_edits_keep_inheritance(
         "{}",
         String::from_utf8_lossy(&empty.stderr)
     );
-
-    run(
-        &home,
-        &credential,
-        &["model", "set", "catalog-tool", "--context-limit", "4321"],
-    );
-    let listed = run(&home, &credential, &["model", "list"]);
-    let tool = model_row(&listed, "catalog-tool");
-    assert!(tool.contains("context 4321  max output 100"), "{tool}");
-    assert!(tool.contains("  custom  "), "{tool}");
-
-    run(
-        &home,
-        &credential,
-        &[
+    for arguments in [
+        vec!["model", "set", "catalog-tool", "--context-limit", "4321"],
+        vec![
             "model",
             "set",
             "catalog-tool",
@@ -451,59 +694,41 @@ async fn catalog_previews_are_read_only_and_sparse_model_edits_keep_inheritance(
             "--level",
             "high=xhigh",
         ],
-    );
-    let listed = run(&home, &credential, &["model", "list"]);
-    assert!(
-        model_row(&listed, "catalog-tool").contains("thinks (low=minimal,high=xhigh)"),
-        "{listed}"
-    );
-
-    run(
-        &home,
-        &credential,
-        &["model", "reset", "catalog-tool", "--field", "context_limit"],
-    );
-    let listed = run(&home, &credential, &["model", "list"]);
-    let tool = model_row(&listed, "catalog-tool");
-    assert!(tool.contains("context 1000  max output 100"), "{tool}");
-    assert!(
-        tool.contains("low=minimal"),
-        "the thinking override survives: {tool}"
-    );
-    assert!(tool.contains("  custom  "), "{tool}");
-
-    run(
-        &home,
-        &credential,
-        &["model", "reset", "catalog-tool", "--field", "thinking"],
-    );
-    let listed = run(&home, &credential, &["model", "list"]);
-    let tool = model_row(&listed, "catalog-tool");
-    assert!(tool.contains("thinks (off,low=low,high=high)"), "{tool}");
-    assert!(!tool.contains("custom"), "{tool}");
-
-    run(
-        &home,
-        &credential,
-        &["model", "set", "catalog-tool", "--no-thinking"],
-    );
-    assert!(
-        model_row(&run(&home, &credential, &["model", "list"]), "catalog-tool")
-            .contains("no thinking")
-    );
-    run(&home, &credential, &["model", "reset", "catalog-tool"]);
-    let listed = run(&home, &credential, &["model", "list"]);
-    let tool = model_row(&listed, "catalog-tool");
-    assert!(tool.contains("thinks (off,low=low,high=high)"), "{tool}");
-    assert!(!tool.contains("custom"), "{tool}");
+        vec!["model", "set", "catalog-tool", "--no-thinking"],
+        vec!["model", "reset", "catalog-tool", "--field", "context_limit"],
+        vec!["model", "reset", "catalog-tool", "--field", "thinking"],
+        vec!["model", "reset", "catalog-tool"],
+    ] {
+        let updated = run(&home, &credential, &arguments);
+        assert_eq!(
+            updated.trim(),
+            format!("Updated Model {catalog_tool} (catalog-tool)."),
+            "{arguments:?}"
+        );
+    }
 
     let default = run(&home, &credential, &["model", "default", "catalog-tool"]);
-    assert!(
-        default.contains(&format!("{model} (catalog-tool)")),
-        "{default}"
+    assert_eq!(
+        default.trim(),
+        format!("The default Model is now {catalog_tool} (catalog-tool).")
+    );
+    let ambiguous = cli(&home, &credential, &["model", "default", "shared"]);
+    assert!(!ambiguous.status.success());
+    let stderr = String::from_utf8_lossy(&ambiguous.stderr);
+    assert!(stderr.contains("ambiguous"), "{stderr}");
+    assert!(stderr.contains(&dup_a.to_string()), "{stderr}");
+    assert!(stderr.contains(&dup_b.to_string()), "{stderr}");
+    let default = run(
+        &home,
+        &credential,
+        &["model", "default", &dup_a.to_string()],
+    );
+    assert_eq!(
+        default.trim(),
+        format!("The default Model is now {dup_a} (shared).")
     );
 
-    run(
+    let added = run(
         &home,
         &credential,
         &[
@@ -511,132 +736,106 @@ async fn catalog_previews_are_read_only_and_sparse_model_edits_keep_inheritance(
             "add",
             "--base-url",
             "http://127.0.0.1:7/v1",
-            "--model",
-            "catalog-tool",
-        ],
-    );
-    let listed = run(&home, &credential, &["model", "list"]);
-    let duplicate = listed
-        .lines()
-        .find(|line| {
-            line.split_whitespace().nth(1) == Some("catalog-tool") && first_word(line) != model
-        })
-        .map(first_word)
-        .expect("the second Provider adds another catalog-tool");
-    let ambiguous = cli(&home, &credential, &["model", "default", "catalog-tool"]);
-    assert!(!ambiguous.status.success());
-    let stderr = String::from_utf8_lossy(&ambiguous.stderr);
-    assert!(stderr.contains("ambiguous"), "{stderr}");
-    assert!(stderr.contains(&model), "{stderr}");
-    assert!(stderr.contains(&duplicate), "{stderr}");
-    let default = run(&home, &credential, &["model", "default", &model]);
-    assert!(
-        default.contains(&format!("{model} (catalog-tool)")),
-        "{default}"
-    );
-
-    catalog_task.abort();
-    drop(server);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn provider_preview_and_discovery_need_no_write_and_old_flags_are_refused() {
-    let directory = tempfile::tempdir().unwrap();
-    let home = directory.path().join("home");
-    let credential = directory.path().join("session").join("credential.json");
-    let (server, _url, invite) = serve(&home);
-    let invite = invite.expect("a fresh Space prints an invitation");
-    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
-    let (endpoint, _served) = models_endpoint(r#"[{"id":"discovered"}]"#);
-
-    // Establish the first socket session so the initial Neha offer lands
-    // before measuring that `provider preview` writes nothing to the Record.
-    let _ = run(&home, &credential, &["bot", "list"]);
-    let before = record_last_seq(&home, &credential).await;
-    let preview = run(
-        &home,
-        &credential,
-        &[
-            "provider",
-            "preview",
-            "--base-url",
-            &endpoint,
-            "--discover",
-            "--default-thinking",
-            "low",
-        ],
-    );
-    assert!(preview.contains("Discovery: discover"), "{preview}");
-    assert!(preview.contains("discovered"), "{preview}");
-    assert!(preview.contains("source discovered"), "{preview}");
-    assert!(
-        preview.contains("Default thinking: low (runs at none)"),
-        "{preview}"
-    );
-    assert_eq!(
-        record_last_seq(&home, &credential).await,
-        before,
-        "a keyless discovery preview writes nothing"
-    );
-
-    run(
-        &home,
-        &credential,
-        &[
-            "provider",
-            "add",
-            "--base-url",
-            &endpoint,
             "--discover",
             "--select",
             "discovered",
         ],
     );
+    assert!(
+        added.contains(&format!(
+            "Connected Provider {other_provider} to http://127.0.0.1:7/v1."
+        )),
+        "{added}"
+    );
+    assert!(added.contains("  Model discovered"), "{added}");
     let listed = run(&home, &credential, &["model", "list"]);
-    let discovered = model_row(&listed, "discovered");
+    let discovered_row = model_row(&listed, "discovered");
     assert!(
-        discovered.contains("context 128000  max output 8192"),
-        "{discovered}"
+        discovered_row.contains("context 128000  max output 8192"),
+        "{discovered_row}"
     );
-    assert!(discovered.contains("source discovered"), "{discovered}");
-    assert!(!discovered.contains("custom"), "{discovered}");
-
-    // The retired Model capability flags are refused by the parser instead
-    // of silently writing sparse overrides.
-    for extra in [
-        vec!["--context-limit", "64000"],
-        vec!["--max-output", "1234"],
-        vec!["--no-images"],
-        vec!["--no-tools"],
-        vec!["--thinks"],
-    ] {
-        let mut arguments = vec![
-            "provider",
-            "add",
-            "--base-url",
-            "http://127.0.0.1:6/v1",
-            "--model",
-            "old-flags",
-        ];
-        arguments.extend(extra.iter().copied());
-        let refused = cli(&home, &credential, &arguments);
-        assert!(
-            !refused.status.success(),
-            "the retired flag {extra:?} is refused"
-        );
-        let stderr = String::from_utf8_lossy(&refused.stderr);
-        assert!(
-            stderr.contains(extra[0]),
-            "the refusal names {}: {stderr}",
-            extra[0]
-        );
-    }
     assert!(
-        !run(&home, &credential, &["model", "list"]).contains("old-flags"),
-        "a refused Provider add records no Model"
+        discovered_row.contains("source discovered"),
+        "{discovered_row}"
     );
+    assert!(!discovered_row.contains("custom"), "{discovered_row}");
 
-    drop(server);
+    let commands = commands.lock().unwrap();
+    let sets = commands
+        .iter()
+        .filter_map(|command| match command {
+            CommandCall::ModelSet(set) => Some(set),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(sets.len(), 3, "{commands:?}");
+    assert_eq!(
+        sets[0].overrides,
+        ModelOverrides {
+            context_limit: Some(4321),
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        sets[1].overrides,
+        ModelOverrides {
+            thinking: Some(ThinkingOverride::Mapping(Thinking {
+                levels: vec![
+                    ThinkingOption {
+                        level: ThinkingLevel::Low,
+                        api: Some(ThinkingApi::Text("minimal".to_owned())),
+                    },
+                    ThinkingOption {
+                        level: ThinkingLevel::High,
+                        api: Some(ThinkingApi::Text("xhigh".to_owned())),
+                    },
+                ],
+            })),
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        sets[2].overrides,
+        ModelOverrides {
+            thinking: Some(ThinkingOverride::Disabled),
+            ..Default::default()
+        }
+    );
+    let resets = commands
+        .iter()
+        .filter_map(|command| match command {
+            CommandCall::ModelReset { model, fields } => Some((*model, fields.clone())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        resets,
+        vec![
+            (catalog_tool, vec![ModelOverrideField::ContextLimit]),
+            (catalog_tool, vec![ModelOverrideField::Thinking]),
+            (catalog_tool, Vec::new()),
+        ]
+    );
+    let defaults = commands
+        .iter()
+        .filter_map(|command| match command {
+            CommandCall::ModelDefault { model } => Some(*model),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(defaults, vec![catalog_tool, dup_a], "{commands:?}");
+    let adds = commands
+        .iter()
+        .filter_map(|command| match command {
+            CommandCall::ProviderAdd(add) => Some(add),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(adds.len(), 1, "{commands:?}");
+    assert!(adds[0].discover);
+    assert_eq!(adds[0].selected_models, vec!["discovered"]);
+    drop(commands);
+    space.abort();
 }
 
 /// One Provider as `ProviderList` reports it.

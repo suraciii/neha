@@ -13187,3 +13187,377 @@ async fn conversation_preflight_strips_bidi_overrides_from_tool_names_and_bot_na
     assert!(summary.contains("ScoutBot"), "{summary}");
     assert!(summary.contains("readtxtok"), "{summary}");
 }
+
+async fn record_rule_user(space: &TestSpace, owner: &Account) {
+    space
+        .record(
+            Id::new(),
+            "mcp-rule-user",
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(owner.id),
+                json!({"display_name": owner.display_name, "is_admin": owner.is_admin}),
+            )],
+            json!({}),
+        )
+        .await;
+}
+
+async fn record_rule_bot(space: &TestSpace, owner: Id, name: &str) -> Id {
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    space
+        .record(
+            Id::new(),
+            "mcp-rule-bot",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": name,
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    bot
+}
+
+async fn unreachable_mcp_url() -> (String, tokio::net::TcpSocket) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .unwrap();
+    let address = socket.local_addr().unwrap();
+    (format!("http://{address}/"), socket)
+}
+
+async fn enable_mcp_for_bot(
+    space: &TestSpace,
+    owner: &Account,
+    bot: Id,
+    server: Id,
+    fingerprint: &str,
+) {
+    let context = space.context();
+    super::super::bot_mcp(
+        &context.mcp_env(),
+        owner,
+        Id::new(),
+        fingerprint.to_owned(),
+        bot,
+        server,
+        true,
+    )
+    .await
+    .expect("the Bot enables the MCP server");
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn add_rule_for_test(
+    space: &TestSpace,
+    owner: &Account,
+    bot: Id,
+    fingerprint: &str,
+    tool: &str,
+    server: Option<&str>,
+    skill: Option<&str>,
+    script: Option<&str>,
+) -> Result<Outcome, crate::error::ApiError> {
+    let context = space.context();
+    super::super::rule_add(
+        super::super::CommandEnvelope {
+            context: &context.approvals_env(),
+            account: owner,
+            command_id: Id::new(),
+            fingerprint: fingerprint.to_owned(),
+        },
+        bot,
+        neha::record::RuleEffect::Ask,
+        crate::commands::approvals::RuleInput {
+            tool: tool.to_owned(),
+            command_prefix: None,
+            path_prefix: None,
+            skill: skill.map(str::to_owned),
+            script: script.map(str::to_owned),
+            server: server.map(str::to_owned),
+            computer: None,
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn mcp_rule_validation_checks_enabled_servers_and_discovered_tools() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    record_rule_user(&space, &admin).await;
+    let (unreachable_docs_url, _reserved_docs) = unreachable_mcp_url().await;
+    let docs_server = space
+        .connect_server(admin.id, "docs", &unreachable_docs_url)
+        .await;
+    let (unreachable_review_url, _reserved_review) = unreachable_mcp_url().await;
+    let review_server = space
+        .connect_server(admin.id, "review", &unreachable_review_url)
+        .await;
+    let (weather_url, _weather_log, weather_task) = fake_mcp_server().await;
+    let weather_server = space
+        .connect_server(admin.id, "weather", &weather_url)
+        .await;
+
+    // 1. A Bot that was not given the server cannot add a rule for its tools.
+    let bot_disabled = record_rule_bot(&space, admin.id, "Disabled").await;
+    let before = space.plane.store.last_seq().await.unwrap();
+    let error = refused(
+        add_rule_for_test(
+            &space,
+            &admin,
+            bot_disabled,
+            "rule:disabled",
+            "reed_file",
+            None,
+            None,
+            None,
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), before);
+
+    // 2 & 3. A Bot enabled on unreachable servers refuses misspelt server-less and named rules.
+    let bot_unreachable = record_rule_bot(&space, admin.id, "Unreachable").await;
+    enable_mcp_for_bot(&space, &admin, bot_unreachable, docs_server, "enable:docs").await;
+    enable_mcp_for_bot(
+        &space,
+        &admin,
+        bot_unreachable,
+        review_server,
+        "enable:review",
+    )
+    .await;
+    let before = space.plane.store.last_seq().await.unwrap();
+    let error = refused(
+        add_rule_for_test(
+            &space,
+            &admin,
+            bot_unreachable,
+            "rule:unreachable",
+            "reed_file",
+            None,
+            None,
+            None,
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), before);
+    let error = refused(
+        add_rule_for_test(
+            &space,
+            &admin,
+            bot_unreachable,
+            "rule:unreachable-named",
+            "reed_file",
+            Some("review"),
+            None,
+            None,
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), before);
+    let listed = crate::commands::approvals::rule_list_command(
+        &space.context().approvals_env(),
+        &admin,
+        Some(bot_unreachable),
+    )
+    .expect("the rule list reads");
+    assert!(listed.result.as_array().unwrap().is_empty());
+
+    // 4. A rule naming a reachable server accepts its discovered tool.
+    let bot_named = record_rule_bot(&space, admin.id, "Named").await;
+    enable_mcp_for_bot(
+        &space,
+        &admin,
+        bot_named,
+        weather_server,
+        "enable:weather-named",
+    )
+    .await;
+    let made = add_rule_for_test(
+        &space,
+        &admin,
+        bot_named,
+        "rule:named",
+        "search",
+        Some("weather"),
+        None,
+        None,
+    )
+    .await
+    .expect("a named rule accepts a discovered tool");
+    assert_eq!(made.result["server"], json!(weather_server));
+    assert_eq!(made.result["server_name"], json!("weather"));
+    assert_eq!(made.result["tool"], json!("search"));
+    let listed = crate::commands::approvals::rule_list_command(
+        &space.context().approvals_env(),
+        &admin,
+        Some(bot_named),
+    )
+    .expect("the rule list reads");
+    let rules = listed.result.as_array().unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0]["server"], json!(weather_server));
+    assert_eq!(rules[0]["tool"], json!("search"));
+
+    // 5. A server-less rule accepts a discovered tool and leaves `server` unset.
+    let bot_any = record_rule_bot(&space, admin.id, "AnyServer").await;
+    enable_mcp_for_bot(
+        &space,
+        &admin,
+        bot_any,
+        weather_server,
+        "enable:weather-any",
+    )
+    .await;
+    let made = add_rule_for_test(
+        &space,
+        &admin,
+        bot_any,
+        "rule:any-server",
+        "search",
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("a serverless rule accepts a discovered tool");
+    assert!(made.result["rule"].is_string(), "{}", made.result);
+    assert!(made.result["server"].is_null());
+    let listed = crate::commands::approvals::rule_list_command(
+        &space.context().approvals_env(),
+        &admin,
+        Some(bot_any),
+    )
+    .expect("the rule list reads");
+    let rules = listed.result.as_array().unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0]["tool"], json!("search"));
+    assert!(rules[0]["server"].is_null());
+    weather_task.abort();
+}
+
+#[tokio::test]
+async fn a_rule_list_names_the_identity_each_rule_covers() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    record_rule_user(&space, &admin).await;
+    let (url, _log, server_task) = fake_mcp_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    let bot = record_rule_bot(&space, admin.id, "Scout").await;
+    enable_mcp_for_bot(&space, &admin, bot, server, "enable:docs").await;
+
+    let made = add_rule_for_test(
+        &space,
+        &admin,
+        bot,
+        "rule:server",
+        "search",
+        Some("docs"),
+        None,
+        None,
+    )
+    .await
+    .expect("the server's tool rule records");
+    assert_eq!(made.result["server"], json!(server));
+    assert_eq!(made.result["server_name"], json!("docs"));
+    assert_eq!(made.result["tool"], json!("search"));
+
+    let skill_context = space.context();
+    let added = super::super::skill_add(
+        &skill_context.skill_env(),
+        &admin,
+        Id::new(),
+        "skill-add:hello".to_owned(),
+        neha::surface::SkillAdd {
+            library: SkillLibrary::Space,
+            bot: None,
+            document: "---\nname: hello\ndescription: Say hello.\n---\nRun it.".to_owned(),
+            scripts: vec![neha::surface::SkillAddScript {
+                name: "hello.sh".to_owned(),
+                content: "printf 'hello'".to_owned(),
+            }],
+        },
+    )
+    .await
+    .expect("the skill records");
+    let skill: Id = serde_json::from_value(added.result["skill"].clone()).unwrap();
+    super::super::bot_skill(
+        &skill_context.skill_env(),
+        &admin,
+        Id::new(),
+        "bot-skill:enable-hello".to_owned(),
+        bot,
+        skill,
+        true,
+    )
+    .await
+    .expect("the Bot enables the skill");
+    let made = add_rule_for_test(
+        &space,
+        &admin,
+        bot,
+        "rule:script",
+        "run_skill_script",
+        None,
+        Some("hello"),
+        Some("hello.sh"),
+    )
+    .await
+    .expect("the script rule records");
+    assert_eq!(made.result["skill"], json!(skill));
+    assert_eq!(made.result["skill_name"], json!("hello"));
+    assert_eq!(made.result["script"], json!("hello.sh"));
+
+    let listed = crate::commands::approvals::rule_list_command(
+        &space.context().approvals_env(),
+        &admin,
+        Some(bot),
+    )
+    .expect("the rule list reads");
+    let rows = listed.result.as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let server_rule = rows
+        .iter()
+        .find(|row| row["tool"] == "search")
+        .expect("the server's tool rule is listed");
+    assert_eq!(server_rule["server"], json!(server));
+    assert_eq!(server_rule["server_name"], json!("docs"));
+    assert!(server_rule["skill"].is_null());
+    let script_rule = rows
+        .iter()
+        .find(|row| row["tool"] == "run_skill_script")
+        .expect("the script rule is listed");
+    assert_eq!(script_rule["skill"], json!(skill));
+    assert_eq!(script_rule["skill_name"], json!("hello"));
+    assert_eq!(script_rule["script"], json!("hello.sh"));
+    assert!(script_rule["server"].is_null());
+    server_task.abort();
+}

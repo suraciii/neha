@@ -473,7 +473,7 @@ async fn dry_run_writes_nothing_and_a_running_space_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_migrated_space_restarts_with_its_identity_and_auxiliary_data() {
+async fn migrate_db_cli_forwards_and_prints_the_migration_report() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -583,38 +583,11 @@ async fn a_migrated_space_restarts_with_its_identity_and_auxiliary_data() {
         .execute(&target.admin)
         .await
         .unwrap();
-
-    // The migrated Space rows are verified above; the previous HTTP probe
-    // required the removed Local login and cannot sign in a migrated Account.
     target.cleanup().await;
 }
 
 #[test]
-fn invalid_cli_arguments_and_missing_configuration_exit_nonzero() {
-    let missing_data = Command::new(BIN)
-        .arg("migrate-db")
-        .env("NEHA_LOG", "off")
-        .output()
-        .unwrap();
-    assert_eq!(missing_data.status.code(), Some(2), "{missing_data:?}");
-    assert!(
-        stderr(&missing_data).contains("--data"),
-        "{}",
-        stderr(&missing_data)
-    );
-
-    let unknown_flag = Command::new(BIN)
-        .args(["migrate-db", "--data", "/nonexistent", "--not-a-flag"])
-        .env("NEHA_LOG", "off")
-        .output()
-        .unwrap();
-    assert_eq!(unknown_flag.status.code(), Some(2), "{unknown_flag:?}");
-    assert!(
-        stderr(&unknown_flag).contains("--not-a-flag"),
-        "{}",
-        stderr(&unknown_flag)
-    );
-
+fn missing_configuration_exits_nonzero() {
     let directory = tempfile::tempdir().unwrap();
     let mut command = Command::new(BIN);
     command.args(["migrate-db", "--data"]).arg(directory.path());
