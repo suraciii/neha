@@ -15,7 +15,7 @@ use sqlx::Connection as _;
 use super::{
     ContractState, SchemaMigration, SchemaMigrationReport, contract_state, is_pg_deadlock,
     read_version, v78_schema_present, v79_schema_present, v80_schema_present, v81_schema_present,
-    v82_schema_present, v83_schema_present, v84_schema_present,
+    v82_schema_present, v83_schema_present, v84_schema_present, v86_schema_present,
 };
 use crate::postgres::{test_admin_pool, test_database_url, test_pool, verify_schema_versions};
 use neha_host::HOST_SCHEMA_VERSION;
@@ -161,6 +161,10 @@ async fn assert_offline_backfills_task_state_changed_at(release: i64) {
     if release < 83 {
         statements.push("DROP TABLE IF EXISTS deferred_wakes".to_owned());
     }
+    if release < neha::schema::MCP_USER_OAUTH_CLIENTS_SCHEMA_VERSION {
+        statements
+            .push("ALTER TABLE mcps DROP COLUMN IF EXISTS user_oauth_clients_json".to_owned());
+    }
     for statement in statements {
         sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(&mut *admin)
@@ -232,13 +236,17 @@ async fn assert_offline_backfills_task_state_changed_at(release: i64) {
     }
 
     let mut owner = fixture.owner.acquire().await.unwrap();
-    if release >= 82 {
+    if release >= OLDEST_SUPPORTED_SPACE_VERSION {
         run_migrate_schema(&mut owner, SchemaMigration::Expand)
             .await
             .unwrap();
         assert!(
             v84_schema_present(&mut owner).await.unwrap(),
             "--expand installs the schema 84 columns"
+        );
+        assert!(
+            v86_schema_present(&mut owner).await.unwrap(),
+            "--expand installs the schema 86 per-member MCP OAuth client column"
         );
         let before: Option<i64> = sqlx::query_scalar(
             "SELECT state_changed_at FROM tasks \
@@ -259,6 +267,10 @@ async fn assert_offline_backfills_task_state_changed_at(release: i64) {
         .unwrap();
     assert_eq!(report.phase, "offline");
     assert!(v84_schema_present(&mut owner).await.unwrap());
+    assert!(
+        v86_schema_present(&mut owner).await.unwrap(),
+        "--offline installs the schema 86 per-member MCP OAuth client column"
+    );
     drop(owner);
 
     let rows: Vec<(String, Option<i64>)> =
@@ -871,6 +883,10 @@ async fn postgres_v39_expand_and_contract_drop_retired_tables_and_advance_versio
     assert!(
         super::v84_schema_present(&mut transaction).await.unwrap(),
         "expand must add the schema 84 thread/task archive columns"
+    );
+    assert!(
+        super::v86_schema_present(&mut transaction).await.unwrap(),
+        "expand must add the schema 86 per-member MCP OAuth client column"
     );
     assert!(
         super::v69_schema_present(&mut transaction).await.unwrap(),
@@ -2640,6 +2656,7 @@ async fn offline_and_contract_preserve_space_limits_from_a_previous_writer() {
     assert!(super::v82_schema_present(&mut conn).await.unwrap());
     assert!(super::v83_schema_present(&mut conn).await.unwrap());
     assert!(super::v84_schema_present(&mut conn).await.unwrap());
+    assert!(super::v86_schema_present(&mut conn).await.unwrap());
 
     // A writer that still names no limits_json column leaves it NULL;
     // contract preserves both rows.
@@ -2716,8 +2733,8 @@ async fn offline_and_contract_preserve_space_limits_from_a_previous_writer() {
     drop_test_schema(&url, &schema).await.unwrap();
 }
 
-/// `--expand` installs the schema 84 archive objects without touching the
-/// rows a schema-83 writer keeps inserting; `--contract` preserves every
+/// `--expand` installs the schema 86 per-member MCP OAuth client column
+/// without touching the rows a schema-84 writer keeps inserting; `--contract` preserves every
 /// application policy value that writer stored.
 #[tokio::test]
 async fn expand_and_contract_preserve_computer_app_policy_from_a_previous_writer() {
@@ -2729,16 +2746,12 @@ async fn expand_and_contract_preserve_computer_app_policy_from_a_previous_writer
     let (runtime, schema) = test_pool(&url).await.unwrap();
     let admin = test_admin_pool(&url, &schema).await.unwrap();
     let mut conn = admin.acquire().await.unwrap();
-    for statement in [
-        "DROP INDEX IF EXISTS threads_group_archived_activity",
-        "DROP INDEX IF EXISTS tasks_group_archived",
-        "ALTER TABLE threads DROP COLUMN archived_at",
-        "ALTER TABLE tasks DROP COLUMN archived_at",
-        "ALTER TABLE tasks DROP COLUMN state_changed_at",
-    ] {
-        sqlx::query(statement).execute(&mut *conn).await.unwrap();
-    }
-    sqlx::query("UPDATE neha_schema SET version = 83, min_reader_version = 83")
+    sqlx::query("ALTER TABLE mcps DROP COLUMN user_oauth_clients_json")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+        .bind(OLDEST_SUPPORTED_SPACE_VERSION)
         .execute(&mut *conn)
         .await
         .unwrap();
@@ -2754,8 +2767,8 @@ async fn expand_and_contract_preserve_computer_app_policy_from_a_previous_writer
     .await
     .unwrap();
 
-    // A schema-83 writer may leave the application policy columns NULL;
-    // the schema 84 archive columns are absent.
+    // A schema-84 writer may leave the application policy columns NULL;
+    // the schema 86 per-member MCP OAuth client column is absent.
     {
         let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
             .await
@@ -2778,8 +2791,9 @@ async fn expand_and_contract_preserve_computer_app_policy_from_a_previous_writer
     assert!(super::v82_schema_present(&mut conn).await.unwrap());
     assert!(super::v83_schema_present(&mut conn).await.unwrap());
     assert!(super::v84_schema_present(&mut conn).await.unwrap());
+    assert!(super::v86_schema_present(&mut conn).await.unwrap());
 
-    // A schema-83 writer records grants and the foreground policy while
+    // A schema-84 writer records grants and the foreground policy while
     // expand installs the newer objects without rewriting them.
     let grants = r#"[{"app_id":"com.example.notes","app_name":"Notes","allow_foreground":true,"granted_at":1700000000000000}]"#;
     {
@@ -2995,6 +3009,10 @@ async fn offline_migration_backfills_schema_78_command_actors_from_a_previous_wr
     assert!(
         v84_schema_present(&mut conn).await.unwrap(),
         "offline migration installs the thread/task archive columns"
+    );
+    assert!(
+        v86_schema_present(&mut conn).await.unwrap(),
+        "offline migration installs the per-member MCP OAuth client column"
     );
     let actors = actor_map(read_command_actors(&mut conn, space).await);
     assert_eq!(
@@ -3563,6 +3581,7 @@ async fn contract_refuses_missing_baseline_catalog_objects() {
         "ALTER TABLE threads DROP COLUMN archived_at",
         "ALTER TABLE tasks DROP COLUMN archived_at",
         "ALTER TABLE tasks DROP COLUMN state_changed_at",
+        "ALTER TABLE mcps DROP COLUMN user_oauth_clients_json",
         "ALTER TABLE background_processes DROP COLUMN agent_tool",
         "ALTER TABLE background_processes DROP COLUMN agent_session_id",
         "ALTER TABLE background_processes DROP COLUMN conversation_snapshot",
@@ -3582,7 +3601,7 @@ async fn contract_refuses_missing_baseline_catalog_objects() {
     assert!(
         matches!(&contract_error, PostgresError::Config(_))
             && contract_error.to_string().contains(
-                "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81/82/83/84 objects"
+                "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81/82/83/84/86 objects"
             )
             && contract_error
                 .to_string()
@@ -3610,6 +3629,7 @@ async fn contract_refuses_missing_baseline_catalog_objects() {
     assert!(super::v82_schema_present(&mut conn).await.unwrap());
     assert!(super::v83_schema_present(&mut conn).await.unwrap());
     assert!(super::v84_schema_present(&mut conn).await.unwrap());
+    assert!(super::v86_schema_present(&mut conn).await.unwrap());
     assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
     drop(conn);
     admin.close().await;

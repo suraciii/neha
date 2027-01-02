@@ -1464,6 +1464,7 @@ async fn invalid_targets_are_refused_before_any_target_write() {
         "missing-v82",
         "missing-v83",
         "missing-v84",
+        "missing-v86",
         "missing-starter-prompts-column",
         "missing-finished-at",
         "token-nonunique",
@@ -1786,6 +1787,17 @@ async fn invalid_targets_are_refused_before_any_target_write() {
                     .unwrap();
                 }
             }
+            "missing-v86" => {
+                sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+                    .bind(SCHEMA_VERSION)
+                    .execute(&mut *transaction)
+                    .await
+                    .unwrap();
+                sqlx::query("ALTER TABLE mcps DROP COLUMN user_oauth_clients_json")
+                    .execute(&mut *transaction)
+                    .await
+                    .unwrap();
+            }
             "missing-starter-prompts-column" => {
                 sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
                     .bind(SCHEMA_VERSION - 1)
@@ -1892,12 +1904,13 @@ async fn invalid_targets_are_refused_before_any_target_write() {
                 | "missing-v82"
                 | "missing-v83"
                 | "missing-v84"
+                | "missing-v86"
                 | "missing-starter-prompts-column"
         ) {
             assert!(
                     message.contains("migrate-schema --expand")
                         && message.contains(
-                            "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81/82/83/84 objects"
+                            "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81/82/83/84/86 objects"
                         ),
                     "{case}: {error}"
                 );
