@@ -293,7 +293,11 @@ impl SliceBuilder {
         if self.slice.replies.len() > MAX_TRANSCRIPT_REPLIES {
             let excess = self.slice.replies.len() - MAX_TRANSCRIPT_REPLIES;
             self.slice.replies.drain(..excess);
-            reply_times.drain(..excess);
+            if reply_times.len() >= excess {
+                reply_times.drain(..excess);
+            } else {
+                reply_times.clear();
+            }
             self.truncated = true;
         }
         if !reply_times.iter().any(Option::is_some) {
@@ -1319,22 +1323,35 @@ fn longest_fitting_prefix(text: &str, fits: impl Fn(&str) -> bool) -> String {
         .map_or_else(String::new, |index| text[..ends[index]].to_owned())
 }
 
-fn fit_turn_budget(turn: &mut CodingConversationTurn) {
-    if turn.reply_times.len() != turn.replies.len() {
+/// Shrinks one coding-conversation turn until its serialized JSON fits
+/// `max_bytes`, folding all-unknown reply times before the budget check.
+///
+/// The earliest reply paragraphs go first, so a long conversation keeps its
+/// latest answer; when only the newest paragraph remains it is trimmed from
+/// the tail. A prompt or failure reason still over the budget is trimmed the
+/// same way, and a session id is dropped entirely rather than shortened. Every
+/// change sets `truncated`.
+#[must_use]
+pub fn fit_conversation_turn(
+    mut turn: CodingConversationTurn,
+    max_bytes: usize,
+) -> CodingConversationTurn {
+    if turn.reply_times.len() != turn.replies.len() || !turn.reply_times.iter().any(Option::is_some)
+    {
         turn.reply_times.clear();
     }
-    if serialized_turn_len(turn) <= MAX_TRANSCRIPT_TURN_BYTES {
-        return;
+    if serialized_turn_len(&turn) <= max_bytes {
+        return turn;
     }
     turn.truncated = true;
     let reply_times_tracked = !turn.reply_times.is_empty();
-    while turn.replies.len() > 1 && serialized_turn_len(turn) > MAX_TRANSCRIPT_TURN_BYTES {
+    while turn.replies.len() > 1 && serialized_turn_len(&turn) > max_bytes {
         turn.replies.remove(0);
         if reply_times_tracked {
             turn.reply_times.remove(0);
         }
     }
-    if serialized_turn_len(turn) > MAX_TRANSCRIPT_TURN_BYTES
+    if serialized_turn_len(&turn) > max_bytes
         && let Some(last) = turn.replies.pop()
     {
         let at = if reply_times_tracked {
@@ -1348,7 +1365,7 @@ fn fit_turn_budget(turn: &mut CodingConversationTurn) {
             if reply_times_tracked {
                 probe.reply_times.push(at);
             }
-            serialized_turn_len(&probe) <= MAX_TRANSCRIPT_TURN_BYTES
+            serialized_turn_len(&probe) <= max_bytes
         });
         if !fitted.is_empty() {
             turn.replies.push(fitted);
@@ -1357,36 +1374,42 @@ fn fit_turn_budget(turn: &mut CodingConversationTurn) {
             }
         }
     }
-    if serialized_turn_len(turn) > MAX_TRANSCRIPT_TURN_BYTES
+    if serialized_turn_len(&turn) > max_bytes
         && let Some(prompt) = turn.prompt.clone()
     {
         let fitted = longest_fitting_prefix(&prompt, |prefix| {
             let mut probe = turn.clone();
             probe.prompt = (!prefix.is_empty()).then(|| prefix.to_owned());
-            serialized_turn_len(&probe) <= MAX_TRANSCRIPT_TURN_BYTES
+            serialized_turn_len(&probe) <= max_bytes
         });
         turn.prompt = (!fitted.is_empty()).then_some(fitted);
     }
-    if serialized_turn_len(turn) > MAX_TRANSCRIPT_TURN_BYTES
+    if serialized_turn_len(&turn) > max_bytes
         && let Some(error) = turn.error.clone()
     {
         let fitted = longest_fitting_prefix(&error, |prefix| {
             let mut probe = turn.clone();
             probe.error = (!prefix.is_empty()).then(|| prefix.to_owned());
-            serialized_turn_len(&probe) <= MAX_TRANSCRIPT_TURN_BYTES
+            serialized_turn_len(&probe) <= max_bytes
         });
         turn.error = (!fitted.is_empty()).then_some(fitted);
     }
-    if serialized_turn_len(turn) > MAX_TRANSCRIPT_TURN_BYTES {
+    if serialized_turn_len(&turn) > max_bytes {
         turn.prompt_source = None;
     }
-    if serialized_turn_len(turn) > MAX_TRANSCRIPT_TURN_BYTES {
+    if serialized_turn_len(&turn) > max_bytes {
         turn.agent_session_id = None;
     }
     if !turn.reply_times.iter().any(Option::is_some) {
         turn.reply_times.clear();
     }
-    debug_assert!(serialized_turn_len(turn) <= MAX_TRANSCRIPT_TURN_BYTES);
+    debug_assert!(serialized_turn_len(&turn) <= max_bytes);
+    turn
+}
+
+fn fit_turn_budget(turn: &mut CodingConversationTurn) {
+    let taken = std::mem::take(turn);
+    *turn = fit_conversation_turn(taken, MAX_TRANSCRIPT_TURN_BYTES);
 }
 
 /// Fuses the retained process stream with the current turn's native
