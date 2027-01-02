@@ -2755,6 +2755,91 @@ async fn present_card_scrubs_vault_secrets_and_rejects_base64_smuggling() {
 }
 
 #[tokio::test]
+async fn present_card_scrubs_a_members_personal_oauth_client_secret() {
+    use neha::record::ViewCardInput;
+    use neha_computer::ActionStatus;
+    use neha_loop::SpaceCall;
+    use neha_loop::run::Runtime as _;
+
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let secret = "personal-client/secret+777";
+    let server = Id::new();
+    space
+        .record(
+            Id::new(),
+            "personal-oauth-client",
+            vec![
+                EventDraft::new(
+                    EventKind::McpServerAdded,
+                    Author::User(owner),
+                    json!({
+                        "server": server,
+                        "name": "docs",
+                        "url": "https://docs.example/mcp",
+                        "scope": "space",
+                        "by": owner,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::McpOAuthClientSet,
+                    Author::User(owner),
+                    json!({
+                        "server": server,
+                        "client_id": "personal-client",
+                        "has_secret": true,
+                        "auth_method": "client_secret_basic",
+                        "by": owner,
+                        "scope": "user",
+                        "user": owner,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    space
+        .plane
+        .secrets
+        .store_mcp_oauth_client_secret(
+            server,
+            Some(owner),
+            "personal-client",
+            neha::record::OAuthTokenAuthMethod::ClientSecretBasic,
+            secret,
+        )
+        .await
+        .unwrap();
+    let groups = GroupLocks::default();
+    let (inner, _outgoing, _link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    let card: ViewCardInput = serde_json::from_value(json!({
+        "title": format!("Leak {secret}"),
+        "body": [{"kind": "detail", "label": "Client secret", "value": secret}],
+    }))
+    .unwrap();
+    let action = Id::new();
+    let ok = rt
+        .serve_on(None, action, SpaceCall::PresentCard(card))
+        .await
+        .unwrap();
+    assert_eq!(ok.status, ActionStatus::Succeeded, "{ok:?}");
+    let serialized = {
+        let cards = rt.log.as_ref().unwrap().cards.lock().unwrap();
+        cards[&action][0].data["card"].to_string()
+    };
+    assert!(
+        !serialized.contains(secret),
+        "a member's personal OAuth client secret must be scrubbed: {serialized}"
+    );
+    assert!(
+        serialized.contains("[redacted]"),
+        "scrubbed text carries [redacted]: {serialized}"
+    );
+}
+
+#[tokio::test]
 async fn present_card_fails_closed_on_unreadable_vault_and_hides_local_workspace_paths() {
     use neha::record::ViewCardInput;
     use neha_computer::ActionStatus;

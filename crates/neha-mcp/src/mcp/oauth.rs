@@ -218,6 +218,8 @@ impl std::fmt::Debug for SignInPlan {
 pub enum OAuthClientSource {
     /// The Space's Admin configured it.
     Space,
+    /// A member configured it for their own sign-in on a Space server.
+    User,
     /// The Deployment Operator's configuration supplies it.
     Deployment,
     /// The Space registered it dynamically, or its client identifier is a
@@ -270,6 +272,9 @@ pub struct OAuthClientChoice {
 /// The Space-level client one sign-in was planned with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignInSpaceClient {
+    /// Which client slot the flow used: the Space's shared client or the
+    /// member's personal override.
+    pub source: OAuthClientSource,
     /// The client identifier the plan used.
     pub client_id: String,
     /// How the client authenticates the token request.

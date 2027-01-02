@@ -199,6 +199,9 @@ export function mcpCommand(ctx: FakeContext, name: string, args: unknown): unkno
       }
       const override = space.oauthInfo[known.server];
       const oauth_client = override?.oauth_client ?? known.oauth_client;
+      const space_oauth_client =
+        override?.space_oauth_client ??
+        (known.oauth_client?.source === "user" ? known.space_oauth_client : known.oauth_client);
       const registration_supported = override?.registration_supported ?? false;
       const sign_in_ready =
         override?.sign_in_ready ?? (registration_supported || oauth_client !== undefined);
@@ -211,6 +214,7 @@ export function mcpCommand(ctx: FakeContext, name: string, args: unknown): unkno
         registration_supported,
         scopes_supported: override?.scopes_supported ?? ["read", "write"],
         ...(oauth_client === undefined ? {} : { oauth_client }),
+        ...(space_oauth_client === undefined ? {} : { space_oauth_client }),
         sign_in_ready,
         ...(reason === undefined ? {} : { reason }),
       } satisfies CommandResultMap["mcp_oauth_info"];
@@ -218,6 +222,7 @@ export function mcpCommand(ctx: FakeContext, name: string, args: unknown): unkno
     case "mcp_oauth_client_set": {
       const asked = args as {
         server: string;
+        scope?: "user" | "space";
         client_id: string;
         client_secret?: string | null;
         scopes?: string | null;
@@ -225,13 +230,17 @@ export function mcpCommand(ctx: FakeContext, name: string, args: unknown): unkno
         send_resource?: boolean;
       };
       space.sent.push(asked);
-      if (!space.account.is_admin) {
-        throw refuseCommand("forbidden", "only an Admin configures an OAuth client");
-      }
       const known = space.servers.find((server) => server.server === asked.server);
       if (!known) throw refuseCommand("not_found", "no such MCP server");
       if (known.url === null) {
         throw refuseCommand("invalid_argument", "only an HTTP MCP server uses an OAuth client");
+      }
+      const target = asked.scope ?? (space.account.is_admin ? "space" : "user");
+      if (known.scope === "user" && target === "space") {
+        throw refuseCommand("invalid_argument", "a personal MCP server has no Space-level client");
+      }
+      if (known.scope === "space" && target === "space" && !space.account.is_admin) {
+        throw refuseCommand("forbidden", "only an Admin configures a Space OAuth client");
       }
       const has_secret =
         asked.client_secret !== null &&
@@ -244,13 +253,17 @@ export function mcpCommand(ctx: FakeContext, name: string, args: unknown): unkno
         has_secret,
         auth_method,
         send_resource,
-        source: "space",
+        source: target === "user" && known.scope === "space" ? "user" : "space",
         ...(asked.scopes === null || asked.scopes === undefined || asked.scopes === ""
           ? {}
           : { scopes: asked.scopes }),
       };
       space.servers = space.servers.map((server) =>
-        server.server === known.server ? { ...server, oauth_client: client } : server,
+        server.server === known.server
+          ? target === "user" && server.scope === "space"
+            ? { ...server, oauth_client: client }
+            : { ...server, oauth_client: client, space_oauth_client: client }
+          : server,
       );
       return {
         server: known.server,
@@ -259,25 +272,37 @@ export function mcpCommand(ctx: FakeContext, name: string, args: unknown): unkno
         auth_method: client.auth_method,
         send_resource: client.send_resource,
         ...(client.scopes === undefined ? {} : { scopes: client.scopes }),
-        source: "space",
+        source: client.source,
+        client_scope: target,
         cleared: false,
         user: account.id,
       } satisfies CommandResultMap["mcp_oauth_client_set"];
     }
     case "mcp_oauth_client_clear": {
-      const asked = args as { server: string };
+      const asked = args as { server: string; scope?: "user" | "space" };
       space.sent.push(asked);
-      if (!space.account.is_admin) {
-        throw refuseCommand("forbidden", "only an Admin clears an OAuth client");
-      }
       const known = space.servers.find((server) => server.server === asked.server);
       if (!known) throw refuseCommand("not_found", "no such MCP server");
+      const target = asked.scope ?? (space.account.is_admin ? "space" : "user");
+      if (known.scope === "user" && target === "space") {
+        throw refuseCommand("invalid_argument", "a personal MCP server has no Space-level client");
+      }
+      if (known.scope === "space" && target === "space" && !space.account.is_admin) {
+        throw refuseCommand("forbidden", "only an Admin clears a Space OAuth client");
+      }
       space.servers = space.servers.map((server) =>
-        server.server === known.server ? { ...server, oauth_client: undefined } : server,
+        server.server === known.server
+          ? target === "user" && server.scope === "space"
+            ? server.oauth_client?.source === "user"
+              ? { ...server, oauth_client: server.space_oauth_client }
+              : server
+            : { ...server, oauth_client: undefined, space_oauth_client: undefined }
+          : server,
       );
       return {
         server: known.server,
         has_secret: false,
+        client_scope: target,
         cleared: true,
         user: account.id,
       } satisfies CommandResultMap["mcp_oauth_client_clear"];

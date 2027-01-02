@@ -672,21 +672,17 @@ mod tests {
     use neha_record_sql::schema::{SCHEMA_VERSION, V52_TABLES};
     use sqlx::{Connection as _, SqliteConnection};
 
-    /// Rewinds a fresh current SQLite database to an authentic schema 83
-    /// source by removing the additive schema 84 objects (the supported source
+    /// Rewinds a fresh current SQLite database to an authentic schema 84
+    /// source by removing the additive schema 86 column (the supported source
     /// floor is the previous-but-one schema; older ones are refused).
-    const REWIND_TO_SCHEMA_83: [&str; 7] = [
-        "DROP INDEX IF EXISTS threads_group_archived_activity",
-        "DROP INDEX IF EXISTS tasks_group_archived",
-        "ALTER TABLE threads DROP COLUMN archived_at",
-        "ALTER TABLE tasks DROP COLUMN archived_at",
-        "ALTER TABLE tasks DROP COLUMN state_changed_at",
-        "PRAGMA user_version = 83",
-        "UPDATE meta SET value = '83' WHERE key = 'min_reader_version'",
+    const REWIND_TO_SCHEMA_84: [&str; 3] = [
+        "ALTER TABLE mcps DROP COLUMN user_oauth_clients_json",
+        "PRAGMA user_version = 84",
+        "UPDATE meta SET value = '84' WHERE key = 'min_reader_version'",
     ];
 
-    fn assert_v83_source(source: &SpaceSource) {
-        assert_eq!(source.schema_version(), 83);
+    fn assert_v84_source(source: &SpaceSource) {
+        assert_eq!(source.schema_version(), 84);
         assert!(source.can_copy_v63());
         assert!(source.can_copy_v64());
         assert!(source.can_copy_v65());
@@ -703,7 +699,7 @@ mod tests {
         }
         assert!(
             columns.contains_key("deferred_wakes"),
-            "schema 83 carries deferred_wakes"
+            "schema 84 carries deferred_wakes"
         );
         for (table, column) in [
             ("runs", "finished_at"),
@@ -722,29 +718,35 @@ mod tests {
             columns
                 .get("space_settings")
                 .is_some_and(|cols| cols.contains("limits_json")),
-            "schema 83 space_settings carries the limits_json column"
+            "schema 84 space_settings carries the limits_json column"
         );
         assert!(
             columns
                 .get("tasks")
                 .is_some_and(|cols| cols.contains("state_reason")
                     && cols.contains("state_history_json")
-                    && !cols.contains("archived_at")
-                    && !cols.contains("state_changed_at")),
-            "schema 83 tasks carry the state columns but no schema 84 archive columns"
+                    && cols.contains("archived_at")
+                    && cols.contains("state_changed_at")),
+            "schema 84 tasks carry the state and archive columns"
         );
         assert!(
             columns
                 .get("computers")
                 .is_some_and(|cols| cols.contains("app_grants_json")
                     && cols.contains("require_foreground_consent")),
-            "schema 83 computers carry the application policy columns"
+            "schema 84 computers carry the application policy columns"
         );
         assert!(
             columns
                 .get("threads")
-                .is_some_and(|cols| !cols.contains("archived_at")),
-            "schema 83 threads carry no schema 84 archive column"
+                .is_some_and(|cols| cols.contains("archived_at")),
+            "schema 84 threads carry the archive column"
+        );
+        assert!(
+            columns
+                .get("mcps")
+                .is_some_and(|cols| !cols.contains("user_oauth_clients_json")),
+            "schema 84 mcps predate the schema 86 personal OAuth client column"
         );
     }
 
@@ -862,19 +864,19 @@ mod tests {
             assert!(refused.contains(&expected), "unexpected refusal: {refused}");
         }
 
-        // A certified N-2 schema 83 source still loads without rebuilding.
+        // A certified N-2 schema 84 source still loads without rebuilding.
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
-        for sql in REWIND_TO_SCHEMA_83 {
+        for sql in REWIND_TO_SCHEMA_84 {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
         conn.close().await.unwrap();
 
         let source = load_space_source(dir.path(), None)
             .await
-            .expect("a certified N-2 schema 83 source loads");
-        assert_v83_source(&source);
+            .expect("a certified N-2 schema 84 source loads");
+        assert_v84_source(&source);
 
         // Removing a required projection must still fail closed.
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
@@ -889,7 +891,7 @@ mod tests {
         let error = load_space_source(dir.path(), None)
             .await
             .err()
-            .expect("a schema 83 source missing page_public_links must be refused");
+            .expect("a schema 84 source missing page_public_links must be refused");
         let message = error.to_string();
         assert!(
             message.contains("page_public_links") && message.contains("previous release"),
@@ -898,7 +900,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn previous_source_carries_command_actors_multipart_uploads_space_limits_and_policy_columns_without_archive()
+    async fn previous_source_carries_command_actors_multipart_uploads_space_limits_and_policy_columns_without_personal_oauth_clients()
      {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
@@ -929,43 +931,44 @@ mod tests {
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
-        for sql in REWIND_TO_SCHEMA_83 {
+        for sql in REWIND_TO_SCHEMA_84 {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
         conn.close().await.unwrap();
         let source = load_space_source(dir.path(), None).await.unwrap();
-        assert_eq!(source.schema_version(), 83);
+        assert_eq!(source.schema_version(), 84);
         assert!(source.can_copy_v78());
         assert!(source.can_copy_v83());
         assert!(source.columns()["commands"].contains("actor_id"));
         assert!(
             source.columns()["computer_workspace_archives"].contains("multipart_upload_id"),
-            "a schema 83 source carries the Workspace archive multipart upload column"
+            "a schema 84 source carries the Workspace archive multipart upload column"
         );
         assert!(
             source.columns()["space_settings"].contains("limits_json"),
-            "a schema 83 source carries the Space limits column"
+            "a schema 84 source carries the Space limits column"
         );
         assert!(
             source.columns()["computers"].contains("app_grants_json")
                 && source.columns()["computers"].contains("require_foreground_consent"),
-            "a schema 83 source carries the application policy columns"
+            "a schema 84 source carries the application policy columns"
         );
         assert!(
             source.columns().contains_key("deferred_wakes"),
-            "a schema 83 source carries deferred_wakes"
+            "a schema 84 source carries deferred_wakes"
         );
         assert!(
             source.columns()["tasks"].contains("state_reason")
                 && source.columns()["tasks"].contains("state_history_json")
-                && !source.columns()["tasks"].contains("archived_at")
-                && !source.columns()["threads"].contains("archived_at"),
-            "a schema 83 source carries the Task state columns but predates the schema 84 archive columns"
+                && source.columns()["tasks"].contains("archived_at")
+                && source.columns()["threads"].contains("archived_at")
+                && !source.columns()["mcps"].contains("user_oauth_clients_json"),
+            "a schema 84 source carries the archive columns but predates the schema 86 personal OAuth client column"
         );
     }
 
     #[tokio::test]
-    async fn pruned_v83_source_copies_without_rebuilding() {
+    async fn pruned_v84_source_copies_without_rebuilding() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = neha_record_sql::store::Store::open(&home).await.unwrap();
@@ -1002,7 +1005,7 @@ mod tests {
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
-        for sql in REWIND_TO_SCHEMA_83.into_iter().chain([
+        for sql in REWIND_TO_SCHEMA_84.into_iter().chain([
             "DELETE FROM events WHERE seq <= 1",
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('floor_seq', '1')",
         ]) {
@@ -1013,11 +1016,11 @@ mod tests {
         let source = load_space_source(dir.path(), None)
             .await
             .expect("the pruned source must load without rebuilding");
-        assert_v83_source(&source);
+        assert_v84_source(&source);
     }
 
     #[tokio::test]
-    async fn v83_source_without_additive_indexes_copies_directly() {
+    async fn v84_source_without_additive_indexes_copies_directly() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = neha_record_sql::store::Store::open(&home).await.unwrap();
@@ -1048,7 +1051,7 @@ mod tests {
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
-        for sql in REWIND_TO_SCHEMA_83.into_iter().chain([
+        for sql in REWIND_TO_SCHEMA_84.into_iter().chain([
             "DROP INDEX IF EXISTS runs_active_bot_chat",
             "DROP INDEX runs_queued_at",
         ]) {
@@ -1059,6 +1062,6 @@ mod tests {
         let source = load_space_source(dir.path(), None)
             .await
             .expect("missing indexes do not require a rebuild");
-        assert_v83_source(&source);
+        assert_v84_source(&source);
     }
 }

@@ -387,16 +387,19 @@ async fn widget_content_and_promote_enforce_container_auth_and_produce_standalon
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn present_widget_stays_hidden_until_the_interactive_widgets_lab_is_enabled() {
+async fn present_widget_is_offered_by_default() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
-    let (base, provider_task, recorded) =
-        scripted_provider_recording(vec![text("first"), text("second")]).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![text("first")]).await;
     command(&mut socket, Id::new(), provider_add(base)).await;
     let created = command(&mut socket, Id::new(), bot_create()).await;
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
 
-    let offered_names_and_system = || {
+    // GA: the first Run, with no LabsSet, advertises `present_widget` and its
+    // `visual-page` prompt pointer.
+    let first = send(&mut socket, chat, "build a compound interest calculator").await;
+    assert_eq!(first["status"], "succeeded", "{first}");
+    let (tools, system) = {
         let requests = recorded.lock().unwrap();
         let req = requests.last().expect("recorded model request");
         let tools: Vec<String> = req["tools"]
@@ -411,48 +414,13 @@ async fn present_widget_stays_hidden_until_the_interactive_widgets_lab_is_enable
             .to_owned();
         (tools, system)
     };
-
-    // Default state (`interactive_widgets` off): `present_widget` and its
-    // `visual-page` prompt pointer are omitted.
-    let first = send(&mut socket, chat, "build a compound interest calculator").await;
-    assert_eq!(first["status"], "succeeded", "{first}");
-    let (first_tools, first_system) = offered_names_and_system();
     assert!(
-        !first_tools.iter().any(|tool| tool == "present_widget"),
-        "disabled interactive_widgets must omit present_widget: {first_tools:?}"
+        tools.iter().any(|tool| tool == "present_widget"),
+        "the default Run must advertise present_widget: {tools:?}"
     );
     assert!(
-        !first_system.contains("present_widget") && !first_system.contains("visual-page"),
-        "disabled interactive_widgets must omit prompt guidance"
-    );
-
-    // Opting into `interactive_widgets` exposes `present_widget` and its
-    // prompt guidance on the next Run.
-    recorded.lock().unwrap().clear();
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::LabsSet(neha::surface::LabsSet {
-            key: "interactive_widgets".to_owned(),
-            enabled: Some(true),
-        }),
-    )
-    .await;
-    let second = send(
-        &mut socket,
-        chat,
-        "build a compound interest calculator now",
-    )
-    .await;
-    assert_eq!(second["status"], "succeeded", "{second}");
-    let (second_tools, second_system) = offered_names_and_system();
-    assert!(
-        second_tools.iter().any(|tool| tool == "present_widget"),
-        "enabled interactive_widgets must advertise present_widget: {second_tools:?}"
-    );
-    assert!(
-        second_system.contains("present_widget") && second_system.contains("visual-page"),
-        "enabled interactive_widgets must include visual-page guidance"
+        system.contains("present_widget") && system.contains("visual-page"),
+        "the default Run must include visual-page guidance"
     );
 
     socket.close(None).await.unwrap();

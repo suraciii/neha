@@ -1786,9 +1786,6 @@ pub struct OfferedTools {
     pub unavailable_mcps: Vec<UnavailableMcp>,
     /// The screen, browser, desktop app, and takeover tools offered to this Run.
     pub screens: ScreenOffer,
-    /// Whether inline interactive widgets (`present_widget` and `visual-page`)
-    /// are enabled for this Run.
-    pub interactive_widgets: bool,
 }
 
 /// One enabled MCP server a Run could not use, and the fixed reason why.

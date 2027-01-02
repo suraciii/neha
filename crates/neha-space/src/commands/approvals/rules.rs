@@ -433,7 +433,6 @@ async fn discover_unnamed_tool(
         // A rule names a tool, so this discovery never sends the index to a
         // Model and needs no window.
         0,
-        false,
     )
     .await;
     let known = offered
@@ -518,7 +517,6 @@ async fn discover_server_tool(
         // A rule names a tool, so this discovery never sends the index to a
         // Model and needs no window.
         0,
-        false,
     )
     .await;
     let known = offered

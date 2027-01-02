@@ -10,7 +10,7 @@ use super::{
     V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA, V59_SCHEMA, V60_SCHEMA, V61_SCHEMA,
     V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V67_SCHEMA, V68_SCHEMA, V69_SCHEMA, V70_SCHEMA,
     V71_SCHEMA, V72_SCHEMA, V73_SCHEMA, V74_SCHEMA, V75_SCHEMA, V76_SCHEMA, V77_SCHEMA, V78_SCHEMA,
-    V79_SCHEMA, V80_SCHEMA, V81_SCHEMA, V82_SCHEMA, V83_SCHEMA, V84_SCHEMA,
+    V79_SCHEMA, V80_SCHEMA, V81_SCHEMA, V82_SCHEMA, V83_SCHEMA, V84_SCHEMA, V86_SCHEMA,
 };
 
 type RlsSnapshotRow = (String, String, String, bool, bool, String, String, String);
@@ -82,6 +82,7 @@ async fn postgres_version_contracts_guard_expand_and_preserve_legacy_baselines()
     assert_v82_probe_refuses_gaps(&admin).await;
     assert_v83_probe_refuses_gaps(&admin).await;
     assert_v84_probe_refuses_gaps(&admin).await;
+    assert_v86_probe_refuses_gaps(&admin).await;
     assert_v65_probe_refuses_gaps(&admin).await;
     assert_baseline_catalog_probe_refuses_gaps(&runtime, &admin).await;
 
@@ -403,6 +404,7 @@ async fn sqlite_and_postgres_ddl_have_the_same_portable_shape() {
         .chain(V82_SCHEMA)
         .chain(V83_SCHEMA)
         .chain(V84_SCHEMA)
+        .chain(V86_SCHEMA)
         .copied()
         .collect();
     expand_statements.extend(super::indexes::BASELINE_SPACE_INDEXES);
@@ -765,6 +767,7 @@ async fn assert_missing_expanded_objects_require_expand(
         "ALTER TABLE threads DROP COLUMN archived_at",
         "ALTER TABLE tasks DROP COLUMN archived_at",
         "ALTER TABLE tasks DROP COLUMN state_changed_at",
+        "ALTER TABLE mcps DROP COLUMN user_oauth_clients_json",
     ] {
         sqlx::query(statement)
             .execute(&mut *connection)
@@ -903,6 +906,10 @@ async fn assert_missing_expanded_objects_require_expand(
         !super::v84_schema_present(&mut connection).await.unwrap(),
         "startup must not add the missing schema 84 thread/task archive columns"
     );
+    assert!(
+        !super::v86_schema_present(&mut connection).await.unwrap(),
+        "startup must not add the missing schema 86 per-member MCP OAuth client column"
+    );
 
     // The explicit owner-side expand remains the repair path. It must not
     // consult the startup presence gate that just refused this database.
@@ -932,6 +939,7 @@ async fn assert_missing_expanded_objects_require_expand(
     assert!(super::v82_schema_present(&mut connection).await.unwrap());
     assert!(super::v83_schema_present(&mut connection).await.unwrap());
     assert!(super::v84_schema_present(&mut connection).await.unwrap());
+    assert!(super::v86_schema_present(&mut connection).await.unwrap());
     assert!(
         super::clean_space_indexes_valid(&mut connection)
             .await
@@ -1490,6 +1498,41 @@ fn v84_schema_is_additive_without_unscoped_updates() {
         assert!(
             !upper.contains("UPDATE "),
             "schema 84 DDL must not embed an unscoped UPDATE: {statement}"
+        );
+    }
+}
+
+/// The schema 86 probe fails closed when the per-member MCP OAuth client
+/// column is missing and passes once restored.
+async fn assert_v86_probe_refuses_gaps(admin: &sqlx::PgPool) {
+    let mut connection = admin.acquire().await.unwrap();
+    sqlx::query("ALTER TABLE mcps DROP COLUMN user_oauth_clients_json")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    assert!(
+        !super::v86_schema_present(&mut connection).await.unwrap(),
+        "schema 86 probe accepted a missing mcps.user_oauth_clients_json column"
+    );
+    sqlx::query("ALTER TABLE mcps ADD COLUMN user_oauth_clients_json TEXT")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    assert!(
+        super::v86_schema_present(&mut connection).await.unwrap(),
+        "restored schema 86 per-member MCP OAuth client column must pass the probe"
+    );
+}
+
+/// The schema 86 DDL is additive only.
+#[test]
+fn v86_schema_is_additive() {
+    assert_eq!(V86_SCHEMA.len(), 1);
+    for statement in V86_SCHEMA {
+        let upper = statement.to_ascii_uppercase();
+        assert!(
+            upper.starts_with("ALTER TABLE MCPS ADD COLUMN IF NOT EXISTS "),
+            "schema 86 DDL must be additive: {statement}"
         );
     }
 }
@@ -3160,6 +3203,7 @@ async fn upgrades_a_v81_database_to_v82_with_application_policy_columns() {
     assert!(super::v82_schema_present(&mut connection).await.unwrap());
     assert!(super::v83_schema_present(&mut connection).await.unwrap());
     assert!(super::v84_schema_present(&mut connection).await.unwrap());
+    assert!(super::v86_schema_present(&mut connection).await.unwrap());
     // The explicit expand path also installs them idempotently.
     super::expand_space_in_tx(&mut connection).await.unwrap();
     assert!(super::v82_schema_present(&mut connection).await.unwrap());
@@ -3184,7 +3228,7 @@ async fn upgrades_a_v81_database_to_v82_with_application_policy_columns() {
         .unwrap();
 }
 
-/// Per-release PostgreSQL upgrade fixture: an authentic schema 83 or 84 Space
+/// Per-release PostgreSQL upgrade fixture: an authentic schema 84 or 85 Space
 /// (the supported rolling window) upgrades through the rollout object chain,
 /// then opens and hydrates Hot `State` from its canonical tables at `last_seq`
 /// without replaying events.
@@ -3198,7 +3242,10 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    for release in [83_i64, 84_i64] {
+    for release in [
+        OLDEST_SUPPORTED_SPACE_VERSION,
+        OLDEST_SUPPORTED_SPACE_VERSION + 1,
+    ] {
         let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let admin = crate::postgres::test_admin_pool(&url, &schema)
             .await
@@ -3340,6 +3387,10 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
                 "ALTER TABLE tasks DROP COLUMN IF EXISTS archived_at".to_owned(),
                 "ALTER TABLE tasks DROP COLUMN IF EXISTS state_changed_at".to_owned(),
             ]);
+        }
+        if release < neha::schema::MCP_USER_OAUTH_CLIENTS_SCHEMA_VERSION {
+            statements
+                .push("ALTER TABLE mcps DROP COLUMN IF EXISTS user_oauth_clients_json".to_owned());
         }
         for statement in statements {
             sqlx::query(sqlx::AssertSqlSafe(statement))

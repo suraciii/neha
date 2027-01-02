@@ -396,6 +396,28 @@ pub(crate) async fn paused_task_writable(
     }
 }
 
+/// Returns whether schema 86 per-member MCP OAuth client overrides may be
+/// recorded right now.
+///
+/// SQLite migrates synchronously on open, so it always may. PostgreSQL runs a
+/// rolling upgrade: a schema 85 Pod may serve a database whose
+/// `min_reader_version` is still 85 until `migrate-schema --contract` advances
+/// it. `McpOAuthClientSet` and `McpOAuthClientCleared` carry
+/// `#[serde(deny_unknown_fields)]`, so a `user` field waits until every N-1
+/// reader is gone.
+pub(crate) async fn mcp_user_oauth_clients_writable(
+    exec: &mut crate::db::DbExec<'_>,
+) -> Result<bool, SqlError> {
+    match exec.dialect() {
+        crate::db::Dialect::Sqlite => Ok(true),
+        crate::db::Dialect::Postgres => {
+            let mut q = exec.sql();
+            q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");
+            Ok(exec.fetch_i64(q).await? >= neha::schema::MCP_USER_OAUTH_CLIENTS_SCHEMA_VERSION)
+        }
+    }
+}
+
 /// Returns whether schema 82 Local Computer application policy writes may be
 /// recorded right now.
 ///

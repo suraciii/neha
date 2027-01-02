@@ -6098,4 +6098,171 @@ mod postgres_tests {
             .await
             .unwrap();
     }
+
+    #[tokio::test]
+    async fn pg_mcp_user_oauth_clients_writable_and_append_gate_follow_min_reader_version() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let record = Arc::new(
+            Store::open_postgres((*pool).clone(), space)
+                .await
+                .expect("open postgres store"),
+        );
+        let projected = record.open_projected().await.unwrap();
+        let owner = Id::new();
+        let member = Id::new();
+        let server = Id::new();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "mcp-oauth-seed".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    joined(member, "Bob"),
+                    EventDraft::new(
+                        EventKind::McpServerAdded,
+                        Author::User(owner),
+                        json!({
+                            "server": server,
+                            "name": "gmail",
+                            "url": "https://gmail.example.com/mcp",
+                            "scope": "space",
+                            "by": owner,
+                        }),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert!(
+            projected.mcp_user_oauth_clients_writable().await.unwrap(),
+            "a fresh schema 86 space allows per-member OAuth client writes"
+        );
+
+        for sql in [
+            "UPDATE neha_schema SET min_reader_version = 85",
+            "UPDATE meta SET value = '85' WHERE key = 'min_reader_version'",
+        ] {
+            sqlx::query(sql).execute(&admin).await.unwrap();
+        }
+        assert!(
+            !projected.mcp_user_oauth_clients_writable().await.unwrap(),
+            "min_reader_version < 86 must refuse per-member OAuth client writes"
+        );
+
+        let set_event = |client_id: &str, user: Option<Id>, scope: &str| {
+            let mut data = json!({
+                "server": server,
+                "client_id": client_id,
+                "has_secret": false,
+                "auth_method": "none",
+                "by": member,
+                "scope": scope,
+            });
+            if let Some(user) = user {
+                data["user"] = json!(user);
+            }
+            EventDraft::new(EventKind::McpOAuthClientSet, Author::User(member), data)
+        };
+        let refused = projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "mcp-oauth-user-gate".to_owned(),
+                vec![set_event("member-client", Some(member), "user")],
+            ))
+            .await
+            .expect_err("schema 85 readers cannot decode a personal override");
+        assert!(
+            matches!(
+                refused,
+                StoreError::UpgradeRequired { ref kind }
+                    if kind == EventKind::McpOAuthClientSet.as_str()
+            ),
+            "unexpected error: {refused:?}"
+        );
+
+        let mut explicit_null = set_event("space-client", None, "space").data;
+        explicit_null["user"] = serde_json::Value::Null;
+        let refused_null = projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "mcp-oauth-null-gate".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::McpOAuthClientSet,
+                    Author::User(member),
+                    explicit_null,
+                )],
+            ))
+            .await
+            .expect_err("schema 85 deny_unknown_fields refuses an explicit null user");
+        assert!(
+            matches!(refused_null, StoreError::UpgradeRequired { .. }),
+            "unexpected error: {refused_null:?}"
+        );
+
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "mcp-oauth-space-allowed".to_owned(),
+                vec![set_event("space-client", None, "space")],
+            ))
+            .await
+            .expect("a server-level client event without user stays writable");
+
+        for sql in [
+            "UPDATE neha_schema SET min_reader_version = 86",
+            "UPDATE meta SET value = '86' WHERE key = 'min_reader_version'",
+        ] {
+            sqlx::query(sql).execute(&admin).await.unwrap();
+        }
+        assert!(
+            projected.mcp_user_oauth_clients_writable().await.unwrap(),
+            "min_reader_version == 86 enables per-member OAuth client writes"
+        );
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "mcp-oauth-user-allowed".to_owned(),
+                vec![set_event("member-client", Some(member), "user")],
+            ))
+            .await
+            .expect("schema 86 admits a personal override");
+        {
+            let state = projected.shared_state();
+            let guard = state.read().unwrap();
+            let view = guard.mcp(server).unwrap();
+            assert_eq!(
+                view.user_oauth_clients.get(&member).unwrap().client_id,
+                "member-client"
+            );
+        }
+        drop(projected);
+
+        let reopened = record.open_projected().await.unwrap();
+        let hydrated = reopened.shared_state().read().unwrap().clone();
+        let view = hydrated.mcp(server).unwrap();
+        assert_eq!(
+            view.user_oauth_clients.get(&member).unwrap().client_id,
+            "member-client",
+            "cold open hydrates the per-member OAuth client map"
+        );
+        drop(reopened);
+        let record = Arc::try_unwrap(record).ok().expect("single record handle");
+        record.close().await.unwrap();
+        admin.close().await;
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
+    }
 }

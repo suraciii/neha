@@ -64,6 +64,11 @@ pub struct McpServer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub oauth_client: Option<McpOAuthClientView>,
+    /// The underlying Space or Deployment client, when one is configured,
+    /// regardless of the caller's personal override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub space_oauth_client: Option<McpOAuthClientView>,
 }
 
 /// What a call by one reader would find for an MCP credential.
@@ -417,11 +422,20 @@ pub struct McpOAuthClientResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub source: Option<McpOAuthClientSource>,
+    /// Which client slot the command targeted.
+    #[serde(default = "default_client_scope")]
+    pub client_scope: neha::record::McpScope,
     /// Whether the command removed the configuration instead of setting one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cleared: bool,
     /// The User whose command it was.
     pub user: Id,
+}
+
+/// The default of [`McpOAuthClientResult::client_scope`]: an older recorded
+/// answer configured the server-level client.
+fn default_client_scope() -> neha::record::McpScope {
+    neha::record::McpScope::Space
 }
 
 /// The OAuth client a server would sign in with, and the redirect URI an Admin
@@ -449,6 +463,11 @@ pub struct McpOAuthInfoResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub oauth_client: Option<McpOAuthClientView>,
+    /// The underlying Space or Deployment client, when one is configured,
+    /// regardless of the caller's personal override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub space_oauth_client: Option<McpOAuthClientView>,
     /// Whether a sign-in can start now.
     pub sign_in_ready: bool,
     /// Why it cannot, when it cannot.

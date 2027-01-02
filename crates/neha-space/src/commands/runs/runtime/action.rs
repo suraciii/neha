@@ -459,16 +459,6 @@ impl RedactingRuntime<'_> {
                     .log
                     .as_ref()
                     .is_some_and(|log| log.parts.capabilities.screens.has_hosted_surface());
-                let interactive_widgets = self.log.as_ref().is_some_and(|log| {
-                    log.parts.capabilities.interactive_widgets
-                        && self.plane.is_none_or(|plane| {
-                            let flag = neha::flags::FeatureFlag::InteractiveWidgets;
-                            plane.effective_flags().is_enabled(
-                                flag,
-                                state.labs_override_for(self.acting, flag.as_key()),
-                            )
-                        })
-                });
                 if !neha_bot::run::guide_visible(
                     &state,
                     self.bot,
@@ -477,7 +467,6 @@ impl RedactingRuntime<'_> {
                     chat,
                     screen_tools,
                     hosted_browser,
-                    interactive_widgets,
                     guide.name,
                 ) {
                     return Err(format!("the Bot has no skill named {name:?}"));
@@ -494,7 +483,6 @@ impl RedactingRuntime<'_> {
                             chat,
                             screen_tools,
                             hosted_browser,
-                            interactive_widgets,
                             reference.name,
                         )
                     })

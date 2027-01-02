@@ -7,7 +7,7 @@
 // A details disclosure is a native focus stop too. Leaving it out wrapped Tab
 // before it, so the keyboard could not reach e.g. a Plugin's technical
 // details inside the modal.
-const FOCUSABLE = "button, input, select, textarea, a[href], [tabindex], summary";
+const FOCUSABLE = "button, input, select, textarea, a[href], [tabindex], summary, iframe";
 
 function canTabTo(item: HTMLElement): boolean {
   if (item.tabIndex < 0 || item.matches(':disabled, input[type="hidden"]')) return false;

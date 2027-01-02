@@ -379,6 +379,10 @@ pub struct McpServerView {
     /// command merges it for display. Neither ever carries the secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_client: Option<McpOAuthClientView>,
+    /// The personal OAuth client overrides members configured for their own
+    /// sign-in on a Space server.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub user_oauth_clients: std::collections::BTreeMap<Id, McpOAuthClientView>,
     /// Whether this server's package declared that its tools need a sign-in
     /// before they are usable, even when the anonymous handshake succeeds.
     #[serde(default)]
@@ -2132,7 +2136,9 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::McpServerRemoved(data) => mcp::apply_removed(state, data)?,
             EventData::McpServerAuthRequired(data) => mcp::apply_auth_required(state, data)?,
             EventData::McpOAuthClientSet(data) => mcp::apply_oauth_client_set(state, event, data)?,
-            EventData::McpOAuthClientCleared(data) => mcp::apply_oauth_client_cleared(state, data)?,
+            EventData::McpOAuthClientCleared(data) => {
+                mcp::apply_oauth_client_cleared(state, event, data)?
+            }
             EventData::BotMcpEnabled(data) => mcp::apply_bot_enabled(state, data)?,
             EventData::BotMcpDisabled(data) => mcp::apply_bot_disabled(state, data)?,
             EventData::PluginInstalled(data) => plugins::apply_installed(state, event, data)?,

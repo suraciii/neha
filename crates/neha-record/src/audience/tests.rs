@@ -2392,6 +2392,46 @@ fn page_change_candidates_include_both_sides_of_the_audience() {
 }
 
 #[test]
+fn a_personal_oauth_client_event_reaches_only_its_member() {
+    let fixture = fixture();
+    let alice = fixture.member;
+    let context = AudienceContext::FullState(&fixture.state);
+    for kind in [
+        EventKind::McpOAuthClientSet,
+        EventKind::McpOAuthClientCleared,
+    ] {
+        let mut data = json!({
+            "server": Id::new(),
+            "by": alice,
+            "scope": "user",
+            "user": alice,
+        });
+        if kind == EventKind::McpOAuthClientSet {
+            data["client_id"] = json!("alice-client");
+            data["has_secret"] = json!(false);
+            data["auth_method"] = json!("none");
+        }
+        let change = event(kind, Author::User(alice), data);
+        let audience = candidate_accounts(&change, &context);
+        assert!(candidates(alice, &audience));
+        assert!(
+            !candidates(fixture.admin, &audience),
+            "the Admin learns nothing about a member's personal OAuth client"
+        );
+        assert!(!candidates(fixture.owner, &audience));
+        assert!(!candidates(fixture.stranger, &audience));
+        for account in [alice, fixture.admin, fixture.owner, fixture.stranger] {
+            let view = full_view(&fixture.state, account, &change);
+            assert_eq!(
+                visible_to(account, &change, &view),
+                account == alice,
+                "{kind:?} must be visible only to its member"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_paused_entry_reaches_its_owner() {
     let viewer = Id::new();
     let view = empty_view();

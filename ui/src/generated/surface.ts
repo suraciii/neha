@@ -2169,6 +2169,14 @@ iss?: string | null, } } | { "name": "mcp_oauth_client_set", "args": {
  */
 server: string,
 /**
+ * Which client slot the command targets: `user` configures the
+ * caller's personal override on a Space server (or a personal
+ * server's own client), `space` configures a Space server's shared
+ * client. Omitted keeps the historical Admin default of `space` and
+ * targets the caller's personal override for a member.
+ */
+scope?: McpScope | null,
+/**
  * The client identifier the authorization server issued.
  */
 client_id: string,
@@ -2195,7 +2203,15 @@ send_resource?: boolean | null, } } | { "name": "mcp_oauth_client_clear", "args"
 /**
  * The server.
  */
-server: string, } } | { "name": "mcp_oauth_info", "args": {
+server: string,
+/**
+ * Which client slot the command targets: `user` clears the caller's
+ * personal override on a Space server (or a personal server's own
+ * client), `space` clears a Space server's shared client. Omitted
+ * keeps the historical Admin default of `space` and targets the
+ * caller's personal override for a member.
+ */
+scope?: McpScope | null, } } | { "name": "mcp_oauth_info", "args": {
 /**
  * The server.
  */
@@ -3106,7 +3122,7 @@ uri: string, };
 /**
  * Where one MCP server's OAuth client configuration came from.
  */
-export type McpOAuthClientSource = "space" | "deployment";
+export type McpOAuthClientSource = "space" | "user" | "deployment";
 
 /**
  * The public half of one MCP server's OAuth client.

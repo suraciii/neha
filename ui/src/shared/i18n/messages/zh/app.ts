@@ -2756,9 +2756,15 @@ const app: Record<AppKey, string> = {
   "plugins.connection.oauth.authMethod": "令牌认证方式",
   "plugins.connection.oauth.authMethodHint":
     "公开客户端不发送密钥。机密客户端通过 HTTP 基本认证或表单正文发送密钥。",
+  "plugins.connection.oauth.adminHint": "全 Space 成员共用此应用，API 费用计入配置该应用的账号。",
+  "plugins.connection.oauth.adminTitle": "管理员设置（Space 共享 OAuth 应用）",
   "plugins.connection.oauth.clearHint":
     "清除这个 OAuth 客户端？登录会回退到部署的客户端或自动注册。",
   "plugins.connection.oauth.clearNamed": "清除 {name} 的 OAuth 客户端",
+  "plugins.connection.oauth.clearPersonal": "移除个人应用",
+  "plugins.connection.oauth.clearPersonalHint":
+    "移除你的个人 OAuth 应用与个人令牌？登录将回退到 Space 或部署应用。",
+  "plugins.connection.oauth.clearPersonalNamed": "移除 {name} 的个人 OAuth 应用",
   "plugins.connection.oauth.clientId": "客户端 ID",
   "plugins.connection.oauth.clientRequired":
     "浏览器登录需要在这里配置 OAuth 客户端，也可以直接点击「使用访问令牌」粘贴个人访问令牌连接。",
@@ -2769,6 +2775,8 @@ const app: Record<AppKey, string> = {
   "plugins.connection.oauth.copyFailed": "无法复制重定向地址，请选中后手动复制。",
   "plugins.connection.oauth.deploymentNote":
     "这个客户端由部署提供。在这里保存会覆盖本 Space 的配置。",
+  "plugins.connection.oauth.fallbackHint":
+    "你当前使用由{source}配置的 OAuth 应用登录。在下方保存自己的应用即可只为你自己覆盖。",
   "plugins.connection.oauth.githubGuide":
     "在 GitHub 的「设置 → 开发者 → OAuth 应用 → 新建 OAuth 应用」中创建 OAuth 应用，并把上方的重定向地址原样填入该应用的授权回调地址。",
   "plugins.connection.oauth.githubGuideLink": "打开 GitHub 开发者设置",
@@ -2783,6 +2791,9 @@ const app: Record<AppKey, string> = {
   "plugins.connection.oauth.method.short.none": "无密钥",
   "plugins.connection.oauth.method.short.post": "表单认证",
   "plugins.connection.oauth.noClient": "还没有配置 OAuth 客户端。",
+  "plugins.connection.oauth.personalHint":
+    "使用你自己的 OAuth 应用登录。它只对你覆盖 Space 的应用。",
+  "plugins.connection.oauth.personalTitle": "我的 OAuth 应用",
   "plugins.connection.oauth.redirectUri": "重定向地址",
   "plugins.connection.oauth.resource": "资源指示符",
   "plugins.connection.oauth.resource.notSent": "不发送",
@@ -2801,6 +2812,7 @@ const app: Record<AppKey, string> = {
   "plugins.connection.oauth.source": "配置来源",
   "plugins.connection.oauth.source.deployment": "部署",
   "plugins.connection.oauth.source.space": "本 Space",
+  "plugins.connection.oauth.source.user": "你",
   "plugins.connection.oauth.title": "OAuth 客户端设置",
   "plugins.connection.oauth.titleNamed": "{name} 的 OAuth 客户端设置",
   "plugins.connection.scope": "连接使用范围",
@@ -2816,7 +2828,7 @@ const app: Record<AppKey, string> = {
   "plugins.connection.tokenPreferredHint":
     "此服务器需要先配置 OAuth 应用才能通过浏览器登录。建议使用访问令牌连接，或在 OAuth 客户端设置中配置。",
   "plugins.connection.tokenPreferredMemberHint":
-    "此服务器需要由 Space 管理员配置 OAuth 应用才能通过浏览器登录。请使用访问令牌连接，或联系管理员配置。",
+    "此服务器需要配置 OAuth 应用才能通过浏览器登录。请使用访问令牌连接，或在 OAuth 客户端设置中配置你自己的应用。",
   "plugins.connection.useMyAccount": "使用我的账号",
   "plugins.connection.useToken": "使用访问令牌",
   "plugins.customMcp.removeHint":
@@ -4389,8 +4401,6 @@ const app: Record<AppKey, string> = {
   "settings.labs.title": "实验性功能",
   "settings.labs.desktopCompanion.title": "桌面入口",
   "settings.labs.desktopCompanion.description": "在桌面显示 Bot 图标，随时按键提问或点选屏幕。",
-  "settings.labs.interactiveWidgets.title": "动态视图",
-  "settings.labs.interactiveWidgets.description": "让 Bot 在聊天里生成可操作的图表和小工具。",
   "settings.labs.localAppControl.title": "本地应用控制",
   "settings.labs.localAppControl.description": "让 Bot 在你的电脑上查看和操作桌面应用。",
   "settings.labs.voiceRealtime.title": "实时语音对话",

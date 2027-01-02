@@ -3,7 +3,13 @@ import type { Card, PromoteWidgetResult, SendOutcome } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { createWidgetLinkController, ENTITY_KIND_LABEL_KEYS } from "@/shared/lib/domain";
 import { byteSize, escapeControls } from "@/shared/lib/format";
-import { openShortcutLayer, type ResolvedTheme, resolvedTheme } from "@/shared/lib/interaction";
+import {
+  coverSiblingsOf,
+  holdFocusIn,
+  openShortcutLayer,
+  type ResolvedTheme,
+  resolvedTheme,
+} from "@/shared/lib/interaction";
 import { ClientDownloadTooLarge, downloadClientFile } from "@/shared/lib/navigation";
 import Button from "@/shared/ui/Button";
 import CardPlaceholder from "@/shared/ui/CardPlaceholder";
@@ -220,6 +226,44 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
         id: `widget:${id}`,
         close: closeExpanded,
       });
+    },
+  );
+
+  // While expanded, the full-screen dialog holds the keyboard and covers the
+  // rest of the client. Cover from the card's host container rather than the
+  // section: the scrim is the section's sibling and must stay clickable to
+  // close the view. Same-parent siblings (such as MessageActions or Markdown)
+  // and the Roster outside `.main` are covered too because the dialog spans
+  // the whole viewport.
+  createEffect(
+    () => expanded(),
+    (isExpanded) => {
+      if (!isExpanded) return;
+      const releaseFocus = holdFocusIn({
+        panel: () => containerRef,
+        fallback: () => expandButtonRef,
+      });
+      const host = containerRef?.parentElement;
+      const restoreSiblings = coverSiblingsOf(host, document.body);
+      const coveredSiblings: Element[] = [];
+      if (host) {
+        for (const sibling of [...host.children]) {
+          if (
+            sibling === containerRef ||
+            sibling.hasAttribute("data-widget-scrim") ||
+            sibling.hasAttribute("inert")
+          ) {
+            continue;
+          }
+          sibling.setAttribute("inert", "");
+          coveredSiblings.push(sibling);
+        }
+      }
+      return () => {
+        releaseFocus();
+        restoreSiblings();
+        for (const sibling of coveredSiblings) sibling.removeAttribute("inert");
+      };
     },
   );
 
@@ -466,7 +510,7 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
             ref={(el) => {
               containerRef = el;
             }}
-            class={`card widget-card${expanded() ? " widget-card--expanded" : ""}`}
+            class={`widget-card${expanded() ? " widget-card--expanded" : ""}`}
             role={expanded() ? "dialog" : undefined}
             aria-modal={expanded() ? "true" : undefined}
             aria-label={ref().input.title}
@@ -504,7 +548,10 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
                             <Button
                               variant="link"
                               size="sm"
-                              onClick={() => openPage()(saved().page)}
+                              onClick={() => {
+                                if (expanded()) setExpanded(false);
+                                openPage()(saved().page);
+                              }}
                             >
                               {t("widget.openPage")}
                             </Button>

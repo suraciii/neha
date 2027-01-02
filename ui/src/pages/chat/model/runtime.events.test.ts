@@ -1746,6 +1746,103 @@ describe("taking over a 1:1 Chat's remaining main Run", () => {
     expect(fixture.value.canStop()).toBe(true);
     expect(fixture.chatState.runs.h1?.active).toEqual({ r1: "running", r2: "queued" });
   });
+
+  it("keeps the running predecessor's work record when a Stop also cancels its queued successor", async () => {
+    const fixture = fixtureWithQueue();
+    await fixture.value.selectChat(liveChat);
+    await vi.waitFor(() => expect(fixture.value.shownActivity()?.run).toBe("r1"));
+    fixture
+      .record()
+      .handleRecordEvent(
+        event("neha.action.started", { run: "r1", step: 1, action: "a1", tool: "shell" }, "6"),
+      );
+    flush();
+    await fixture.value.sendMessage("second", []);
+    await vi.waitFor(() => expect(fixture.value.queuedCancelTarget()).toBe("r2"));
+
+    await fixture.value.stopRun();
+    await vi.waitFor(() => expect(fixture.command).toHaveBeenCalledWith("run_stop", { run: "r1" }));
+    // The Stop ends the running Run and its queued successor in one batch; the
+    // queued Run's empty end must not replace the running Run's work record.
+    for (const [run, seq] of [
+      ["r1", "7"],
+      ["r2", "8"],
+    ] as const) {
+      fixture.record().handleRecordEvent(
+        event(
+          "neha.run.finished",
+          {
+            run,
+            chat: "h1",
+            status: "cancelled",
+            stop_cause: "user_stop",
+            reply: null,
+            usage: null,
+            error: null,
+          },
+          seq,
+        ),
+      );
+    }
+    flush();
+    expect(fixture.value.stoppedActivity()?.run).toBe("r1");
+    expect(fixture.value.stoppedActivity()?.actions.map((action) => action.action)).toContain("a1");
+  });
+
+  it("does not show a ghost stopped row when a queued Run is cancelled while its predecessor works", async () => {
+    const fixture = runtime({
+      state: {
+        chats: [liveChat],
+        activeChat: liveChat,
+        activeBot: liveBot,
+        bots: [liveBot],
+        runs: { h1: { active: { r1: "running" }, last: null } },
+      },
+      runShow: liveRun("r1", "running"),
+    });
+    await fixture.value.selectChat(liveChat);
+    await vi.waitFor(() => expect(fixture.value.shownActivity()?.run).toBe("r1"));
+    fixture
+      .record()
+      .handleRecordEvent(
+        event("neha.action.started", { run: "r1", step: 1, action: "a1", tool: "shell" }, "6"),
+      );
+    fixture
+      .record()
+      .handleRecordEvent(
+        event("neha.run.queued", { run: "r2", chat: "h1", bot: "b1", origin: "user" }, "7"),
+      );
+    fixture
+      .record()
+      .handleRecordEvent(
+        event("neha.run.queued", { run: "r3", chat: "h1", bot: "b1", origin: "user" }, "8"),
+      );
+    flush();
+    expect(fixture.chatState.runs.h1?.active).toMatchObject({
+      r1: "running",
+      r2: "queued",
+      r3: "queued",
+    });
+    fixture.record().handleRecordEvent(
+      event(
+        "neha.run.finished",
+        {
+          run: "r3",
+          chat: "h1",
+          status: "cancelled",
+          stop_cause: "user_stop",
+          reply: null,
+          usage: null,
+          error: null,
+        },
+        "9",
+      ),
+    );
+    flush();
+    expect(fixture.value.stoppedActivity()).toBeNull();
+    expect(fixture.value.shownActivity()?.run).toBe("r1");
+    expect(fixture.value.shownActivity()?.actions.map((action) => action.action)).toContain("a1");
+  });
 });
 
 describe("stopping a Conversation's remaining work", () => {

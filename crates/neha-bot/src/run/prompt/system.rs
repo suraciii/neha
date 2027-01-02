@@ -805,11 +805,10 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities_
         has_browser,
     ));
     if capabilities.channel_plain_text {
-        prompt.push_str(channel_plain_text_prompt(capabilities.interactive_widgets));
+        prompt.push_str(CHANNEL_PLAIN_TEXT_PROMPT);
     } else {
         prompt.push_str(&presentation_prompt(
             ssh_home.is_some(),
-            capabilities.interactive_widgets,
             capabilities.offers_task_status,
         ));
     }

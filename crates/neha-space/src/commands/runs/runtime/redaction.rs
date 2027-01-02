@@ -115,13 +115,15 @@ async fn build_card_scrubber(
             })
             .map(|view| view.server)
             .collect();
-        let mut secret_names = Vec::with_capacity(mcp_servers.len() * 5 + state.providers.len());
+        let mut secret_names = Vec::with_capacity(mcp_servers.len() * 6 + state.providers.len());
         for server in &mcp_servers {
             for slot in [Some(ctx.acting), None] {
                 secret_names.push(crate::secrets::mcp_name(*server, slot));
                 secret_names.push(crate::secrets::mcp_oauth_token_name(*server, slot));
             }
-            secret_names.push(crate::secrets::mcp_oauth_client_name(*server));
+            for slot in [None, Some(ctx.acting)] {
+                secret_names.push(crate::secrets::mcp_oauth_client_name(*server, slot));
+            }
         }
         for provider in state.providers.values() {
             if provider.scope == neha::usage::ProviderScope::Space
@@ -227,21 +229,25 @@ async fn build_card_scrubber(
                     }
                 }
             }
-            match opened.get(&crate::secrets::mcp_oauth_client_name(*server)) {
-                Some(Ok(value)) => match crate::secrets::OAuthClientSecret::decode(value) {
-                    Ok(client) => {
-                        builder.add_secret(&client.secret);
-                    }
-                    Err(_) => {
+            for slot in [None, Some(ctx.acting)] {
+                match opened.get(&crate::secrets::mcp_oauth_client_name(*server, slot)) {
+                    Some(Ok(value)) => match crate::secrets::OAuthClientSecret::decode(value) {
+                        Ok(client) => {
+                            builder.add_secret(&client.secret);
+                        }
+                        Err(_) => {
+                            return Err(
+                                "the Space could not verify this Card against its Vault".to_owned()
+                            );
+                        }
+                    },
+                    Some(Err(_)) => {
                         return Err(
                             "the Space could not verify this Card against its Vault".to_owned()
                         );
                     }
-                },
-                Some(Err(_)) => {
-                    return Err("the Space could not verify this Card against its Vault".to_owned());
+                    None => {}
                 }
-                None => {}
             }
         }
         for (name, result) in &opened {

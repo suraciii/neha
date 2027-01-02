@@ -43,7 +43,7 @@ pub(crate) struct TestSpace {
     /// The plane's Hot state, for tests that inspect projections directly.
     pub(crate) state: neha_record::state::SharedState,
     /// The narrow handles a Run pump holds; they share the plane above.
-    deps: Option<RunDeps>,
+    deps: Option<Arc<RunDeps>>,
     /// The configuration a command sees. The plane's copy stays the default so
     /// a Run pump's handles stay immutable; a test that changes the config
     /// changes this copy before invoking a handler through [`Self::context`].
@@ -68,7 +68,6 @@ pub(crate) struct TestSpaceBuilder {
     assist_timeout: Option<std::time::Duration>,
     clock: Arc<dyn neha_record::clock::Clock>,
     delegated_models: Option<Arc<dyn crate::seam::DelegatedModels>>,
-    deployment_flags: Option<Arc<dyn crate::seam::DeploymentFlags>>,
     directory: Arc<dyn crate::seam::SpaceDirectory>,
     deployment: DeploymentMode,
     limits: LimitsConfig,
@@ -84,7 +83,6 @@ impl Default for TestSpaceBuilder {
             assist_timeout: None,
             clock: Arc::new(crate::clock::SystemClock),
             delegated_models: None,
-            deployment_flags: None,
             directory: Arc::new(crate::seam::test_support::TestSpaceDirectory),
             deployment: DeploymentMode::Local,
             limits: LimitsConfig::default(),
@@ -124,15 +122,6 @@ impl TestSpaceBuilder {
         delegated: Arc<dyn crate::seam::DelegatedModels>,
     ) -> Self {
         self.delegated_models = Some(delegated);
-        self
-    }
-
-    /// Installs a Deployment feature flag seam on both [`CommandPlane`] and
-    /// [`TestSpace`] so runtime handlers and commands observe live ruleset
-    /// updates.
-    #[cfg(test)]
-    pub(crate) fn deployment_flags(mut self, flags: Arc<dyn crate::seam::DeploymentFlags>) -> Self {
-        self.deployment_flags = Some(flags);
         self
     }
 
@@ -196,7 +185,6 @@ impl TestSpaceBuilder {
             assist_timeout,
             clock,
             delegated_models,
-            deployment_flags,
             directory: directory_seam,
             deployment,
             limits,
@@ -316,7 +304,7 @@ impl TestSpaceBuilder {
             space_id: Id::new().to_string(),
             models: delegated_models,
             deployment_plugins: None,
-            deployment_flags: deployment_flags.clone(),
+            deployment_flags: None,
             hosted_compute: None,
             quota_reservations: Arc::new(neha_record::billing::QuotaReservations::default()),
             unsynced_deployment: Arc::new(neha_record::billing::UnsyncedDeploymentFlag::new()),
@@ -332,12 +320,12 @@ impl TestSpaceBuilder {
         plane
             .automation
             .install_host(crate::commands::bot_ports::weak_plane_host(&plane));
-        let deps = crate::commands::bot_ports::run_deps(
+        let deps = Arc::new(crate::commands::bot_ports::run_deps(
             &plane,
             model,
             home_lock,
             neha_computer::local::DEFAULT_TIMEOUT,
-        );
+        ));
         TestSpace {
             home,
             record,
@@ -346,7 +334,7 @@ impl TestSpaceBuilder {
             deps: Some(deps),
             config,
             deployment_plugins: None,
-            deployment_flags,
+            deployment_flags: None,
             _directory: directory,
         }
     }
@@ -381,7 +369,15 @@ impl TestSpace {
 
     /// The narrow handles a Run pump holds.
     pub(crate) fn deps(&self) -> &RunDeps {
-        self.deps.as_ref().expect("the test Space has run handles")
+        self.deps
+            .as_ref()
+            .expect("the test Space has run handles")
+            .as_ref()
+    }
+
+    /// The shared handles a Run pump holds, for member-leave cleanup.
+    pub(crate) fn run_deps_arc(&self) -> Arc<RunDeps> {
+        Arc::clone(self.deps.as_ref().expect("the test Space has run handles"))
     }
 
     /// Starts this Space's context with the fixture's configuration, so a

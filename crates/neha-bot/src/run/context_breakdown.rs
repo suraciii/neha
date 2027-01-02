@@ -356,7 +356,6 @@ fn estimate_fixed(
         Some(run.chat),
         None,
         limit,
-        false,
     );
     if let Ok(guard) = state.read() {
         apply_run_tool_policy(&guard, run, run.bot, run.acting, Some(run.chat), &mut tools);
