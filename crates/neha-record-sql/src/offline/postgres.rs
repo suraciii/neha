@@ -607,7 +607,7 @@ impl PostgresDepartureReader {
         let task_rows = sqlx::query(
             "SELECT task_id, group_id, owner_id, state FROM tasks \
              WHERE space_id = $1 AND owner_id = $2 \
-               AND state IN ('draft', 'waiting', 'ready', 'claimed', 'in_progress', 'blocked')",
+               AND state IN ('draft', 'waiting', 'ready', 'claimed', 'in_progress', 'blocked', 'paused')",
         )
         .bind(*space_id.as_uuid())
         .bind(account.to_string())
@@ -638,6 +638,7 @@ impl PostgresDepartureReader {
                 "claimed" => TaskState::Claimed,
                 "in_progress" => TaskState::InProgress,
                 "blocked" => TaskState::Blocked,
+                "paused" => TaskState::Paused,
                 _ => continue,
             };
             rows.tasks.push(OfflineTaskRow {
@@ -1226,5 +1227,74 @@ impl PostgresOfflineChannel {
             crate::store::auxiliary::delete_secret(&mut tx.exec(), name).await
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neha_sql::db::ScopedPgTx;
+
+    #[tokio::test]
+    async fn departure_rows_include_paused_tasks_and_skip_settled_tasks() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+        let space_id = Id::new();
+        let owner = Id::new();
+        let group = Id::new();
+        let last_seq = Seq::from_i64(1).unwrap();
+        let paused = Id::new();
+        let completed = Id::new();
+
+        let mut tx = ScopedPgTx::begin_space_tx(&pool, space_id).await.unwrap();
+        sqlx::query("INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, $2)")
+            .bind(*space_id.as_uuid())
+            .bind(last_seq.as_i64())
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO meta (space_id, key, value) VALUES ($1, 'min_reader_version', $2)",
+        )
+        .bind(*space_id.as_uuid())
+        .bind(crate::schema::SCHEMA_VERSION.to_string())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        for (task, state) in [(paused, "paused"), (completed, "completed")] {
+            sqlx::query(
+                "INSERT INTO tasks (\
+                     space_id, task_id, group_id, root_message_id, thread_id, owner_id, state,\
+                     created, changed_seq, tags_json, needs_json\
+                 ) VALUES ($1, $2, $3, $4, $4, $5, $6, 0, 1, '[]', '[]')",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(task.to_string())
+            .bind(group.to_string())
+            .bind(Id::new().to_string())
+            .bind(owner.to_string())
+            .bind(state)
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
+
+        let reader = PostgresDepartureReader::open(&pool, space_id, owner)
+            .await
+            .unwrap();
+        let rows = reader.rows();
+        assert_eq!(
+            rows.tasks.len(),
+            1,
+            "only open Tasks are departure rows: {:?}",
+            rows.tasks
+        );
+        assert_eq!(rows.tasks[0].group, group);
+        assert_eq!(rows.tasks[0].owner, owner);
+        assert_eq!(rows.tasks[0].state, TaskState::Paused);
+        reader.finish().await.unwrap();
     }
 }

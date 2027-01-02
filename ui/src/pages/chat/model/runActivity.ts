@@ -20,6 +20,7 @@ interface RunActivityDeps {
   runChatOf: (run: string) => string | undefined;
   runThreadOf?: (run: string) => string | undefined;
   botOf: (run: string) => string | undefined;
+  actingOf?: (run: string) => string | undefined;
   usageOf: (run: string) => Usage | null;
 }
 
@@ -194,11 +195,13 @@ export function createRunActivity(deps: RunActivityDeps) {
   }
 
   // Retires the Thread's stopped row when a new Run of the same Bot finishes
-  // or the User sends that Bot another Message.
-  function retireThreadStopped(run: string) {
+  // or the User sends that Bot another Message. The finishing Run's own
+  // activity supplies the same Thread fallback `noteThreadStopped` uses when
+  // the registry has not mapped it.
+  function retireThreadStopped(run: string, threadId?: string | null) {
     const chat = deps.runChatOf(run);
-    const thread = deps.runThreadOf?.(run);
-    if (chat === undefined || thread === undefined) return;
+    const thread = deps.runThreadOf?.(run) ?? threadId ?? null;
+    if (chat === undefined || thread === null) return;
     const bot = deps.botOf(run);
     setThreadStoppedActivities((current) => {
       const key = threadStoppedKey(chat, thread);
@@ -267,27 +270,31 @@ export function createRunActivity(deps: RunActivityDeps) {
     });
   }
 
-  // Stamps a Run's activity with the state the maps hold: its start clock, the
-  // active time banked before its current segment, and its Subagent key nodes.
-  // A Run whose segment a wait closed carries no banked time on its rows until
-  // it resumes: the resumed card reads the bank from here, and a Run that
-  // resumed unseen keeps the clock it had instead of counting a segment twice.
-  // Returns the same object when nothing changed, so a no-op update never
-  // re-renders a row.
+  // Stamps a Run's activity with the state the maps hold: the Acting User of
+  // its stopped row, its start clock, the active time banked before its
+  // current segment, and its Subagent key nodes. A Run whose segment a wait
+  // closed carries no banked time on its rows until it resumes: the resumed
+  // card reads the bank from here, and a Run that resumed unseen keeps the
+  // clock it had instead of counting a segment twice. Returns the same object
+  // when nothing changed, so a no-op update never re-renders a row.
   function withRunState(run: string, current: RunActivity | null): RunActivity | null {
     if (!current || current.run !== run) return current;
+    const acting = deps.actingOf?.(run);
     const nodes = subagentsOf(run);
     const started = startedAtOf(run);
     const activeMs = activeMsOf(run);
+    const needActing =
+      current.stopped === true && acting !== undefined && current.acting !== acting;
     const needNodes = nodes.length > 0 && !sameSubagents(current.subagents, nodes);
     const needStart = !current.startedAt && started !== null;
     const needActive = activeMs > 0 && !waitingRuns.has(run) && current.activeMs !== activeMs;
     const previews = windowPreviewsByRun.get(run);
     const needPreviews =
       previews !== undefined && !sameWindowPreviews(current.windowPreviews, previews);
-    if (!needNodes && !needStart && !needActive && !needPreviews) return current;
+    if (!needActing && !needNodes && !needStart && !needActive && !needPreviews) return current;
     return {
       ...current,
+      ...(needActing ? { acting } : {}),
       ...(needStart ? { startedAt: started } : {}),
       ...(needActive ? { activeMs } : {}),
       ...(needNodes ? { subagents: nodes } : {}),

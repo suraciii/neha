@@ -5613,6 +5613,191 @@ mod postgres_tests {
     }
 
     #[tokio::test]
+    async fn pg_paused_task_and_user_stop_gate_blocks_schema_84_events_until_contract() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let record = Arc::new(
+            Store::open_postgres((*pool).clone(), space)
+                .await
+                .expect("open postgres store"),
+        );
+        let projected = record.open_projected().await.unwrap();
+        let (owner, group, root, task, run, bot) = (
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+        );
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "paused-gate-seed".to_owned(),
+                vec![
+                    joined(owner, "Ada"),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "Team"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": root, "chat": group, "text": "root"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({
+                            "task": task,
+                            "group": group,
+                            "root_message": root,
+                            "owner": owner,
+                            "state": "ready",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        Author::User(owner),
+                        json!({
+                            "task": task,
+                            "state": "claimed",
+                            "run": run,
+                            "bot": bot,
+                            "by": owner,
+                        }),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        for sql in [
+            "UPDATE neha_schema SET min_reader_version = 84",
+            "UPDATE meta SET value = '84' WHERE key = 'min_reader_version'",
+        ] {
+            sqlx::query(sql).execute(&admin).await.unwrap();
+        }
+        assert!(
+            !projected.paused_task_writable().await.unwrap(),
+            "min_reader_version < 85 must refuse paused Task writes"
+        );
+
+        let refused_paused = projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "paused-gate".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        Author::User(owner),
+                        json!({
+                            "task": task,
+                            "state": "paused",
+                            "run": null,
+                            "bot": null,
+                            "by": owner,
+                            "source": "user",
+                        }),
+                    )
+                    .at_version(3),
+                ],
+            ))
+            .await
+            .expect_err("schema 84 readers cannot decode paused");
+        assert!(
+            matches!(refused_paused, StoreError::UpgradeRequired { .. }),
+            "{refused_paused:?}"
+        );
+
+        let refused_stopped = projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "stop-gate".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "status": "cancelled",
+                            "reply": null,
+                            "usage": null,
+                            "error": null,
+                            "stop_cause": "user_stop",
+                            "tainted": false,
+                            "external_taint": false,
+                            "subagents_pending": false,
+                        }),
+                    )
+                    .at_version(2)
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .expect_err("schema 84 readers cannot decode stop_cause");
+        assert!(
+            matches!(refused_stopped, StoreError::UpgradeRequired { .. }),
+            "{refused_stopped:?}"
+        );
+
+        for sql in [
+            "UPDATE neha_schema SET min_reader_version = 85",
+            "UPDATE meta SET value = '85' WHERE key = 'min_reader_version'",
+        ] {
+            sqlx::query(sql).execute(&admin).await.unwrap();
+        }
+        assert!(
+            projected.paused_task_writable().await.unwrap(),
+            "min_reader_version == 85 enables paused Task writes"
+        );
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "paused-after-contract".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        Author::User(owner),
+                        json!({
+                            "task": task,
+                            "state": "paused",
+                            "run": null,
+                            "bot": null,
+                            "by": owner,
+                            "source": "user",
+                        }),
+                    )
+                    .at_version(3),
+                ],
+            ))
+            .await
+            .unwrap();
+        let view = projected
+            .reader()
+            .task_by_id(task)
+            .await
+            .unwrap()
+            .expect("Task stays in tasks");
+        assert_eq!(view.state, neha::record::TaskState::Paused);
+
+        drop(projected);
+        let record = Arc::try_unwrap(record).ok().expect("single record handle");
+        record.close().await.unwrap();
+        admin.close().await;
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn pg_golden_computer_application_policy_replays_and_hydrates_on_cold_open() {
         let Some(url) = crate::postgres::test_database_url() else {
             return;

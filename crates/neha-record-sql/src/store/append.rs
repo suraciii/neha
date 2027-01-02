@@ -115,6 +115,29 @@ pub(crate) async fn append_in_tx(
             }
         }
     }
+    if exec.dialect() == crate::db::Dialect::Postgres
+        && min_reader_version.unwrap_or(0) < neha::schema::PAUSED_TASK_SCHEMA_VERSION
+    {
+        for draft in &request.events {
+            if draft.kind == neha::record::EventKind::RunFinished
+                && draft
+                    .data
+                    .get("stop_cause")
+                    .is_some_and(|value| !value.is_null())
+            {
+                return Err(StoreError::UpgradeRequired {
+                    kind: "neha.run.finished".to_owned(),
+                });
+            }
+            if draft.kind == neha::record::EventKind::TaskStateChanged
+                && draft.data.get("state").and_then(|value| value.as_str()) == Some("paused")
+            {
+                return Err(StoreError::UpgradeRequired {
+                    kind: "neha.task.state_changed".to_owned(),
+                });
+            }
+        }
+    }
 
     let expected_seq = match pg_last_seq {
         Some(seq) => seq,

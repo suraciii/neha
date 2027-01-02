@@ -3914,10 +3914,9 @@ mod tests {
         drop_test_schema(&url, &schema).await.unwrap();
     }
 
-    /// `--expand` installs the schema 83 deferred wakes and schema 84 archive
-    /// objects without touching the rows an N-1 writer keeps inserting;
-    /// `--contract` preserves every application policy value a schema-82
-    /// writer stored.
+    /// `--expand` installs the schema 84 archive objects without touching the
+    /// rows a schema-83 writer keeps inserting; `--contract` preserves every
+    /// application policy value that writer stored.
     #[tokio::test]
     async fn expand_and_contract_preserve_computer_app_policy_from_a_previous_writer() {
         use neha::id::Id;
@@ -3928,10 +3927,6 @@ mod tests {
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut conn = admin.acquire().await.unwrap();
-        sqlx::query("DROP TABLE IF EXISTS deferred_wakes")
-            .execute(&mut *conn)
-            .await
-            .unwrap();
         for statement in [
             "DROP INDEX IF EXISTS threads_group_archived_activity",
             "DROP INDEX IF EXISTS tasks_group_archived",
@@ -3941,7 +3936,7 @@ mod tests {
         ] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
-        sqlx::query("UPDATE neha_schema SET version = 82, min_reader_version = 82")
+        sqlx::query("UPDATE neha_schema SET version = 83, min_reader_version = 83")
             .execute(&mut *conn)
             .await
             .unwrap();
@@ -3957,8 +3952,8 @@ mod tests {
         .await
         .unwrap();
 
-        // A schema-82 writer may leave the application policy columns NULL;
-        // schema 83 deferred wakes and schema 84 archive columns are absent.
+        // A schema-83 writer may leave the application policy columns NULL;
+        // the schema 84 archive columns are absent.
         {
             let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
                 .await
@@ -3982,7 +3977,7 @@ mod tests {
         assert!(super::v83_schema_present(&mut conn).await.unwrap());
         assert!(super::v84_schema_present(&mut conn).await.unwrap());
 
-        // A schema-82 writer records grants and the foreground policy while
+        // A schema-83 writer records grants and the foreground policy while
         // expand installs the newer objects without rewriting them.
         let grants = r#"[{"app_id":"com.example.notes","app_name":"Notes","allow_foreground":true,"granted_at":1700000000000000}]"#;
         {

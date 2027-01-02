@@ -429,17 +429,19 @@ pub async fn enqueue(
             tag.as_bytes(),
         ],
     );
-    // When a `notify_on_exit` background process wakes inside a bound Board
-    // Task Thread (standalone Board or attached Group Board) for the same Bot
-    // and Acting User, link the wake to the Task's active binding Run so the
-    // Board commit reactor continues the Task claim through the wake instead
-    // of settling prematurely or losing the Task chain. Detached
+    // A paused Task waits for the User to continue it. Its Thread is not
+    // "waiting" in the Run sense, and the paused Task holds no binding, so an
+    // automatic ProcessEvent wake would resume stopped work nobody asked to
+    // resume. Refuse every wake for that Thread, including a soft watch.
+    //
+    // Otherwise, when a `notify_on_exit` background process wakes inside a
+    // bound Board Task Thread (standalone Board or attached Group Board) for
+    // the same Bot and Acting User, link the wake to the Task's active binding
+    // Run so the Board commit reactor continues the Task claim through the
+    // wake instead of settling prematurely or losing the Task chain. Detached
     // (`notify_on_exit: false`) processes do not hold or link to Board Tasks.
     let mut subagent_parent = None;
-    if is_threaded_container
-        && row.notify_on_exit
-        && let Some(anchor_msg) = anchor.as_ref()
-    {
+    if is_threaded_container && let Some(anchor_msg) = anchor.as_ref() {
         let thread = anchor_msg.thread_id.unwrap_or(anchor_msg.id);
         if let Ok(tasks) = plane
             .store
@@ -447,36 +449,44 @@ pub async fn enqueue(
             .tasks_for_threads(&[(row.chat_id, thread)])
             .await
         {
-            let matching: Vec<_> = tasks
-                .into_iter()
-                .filter(|task| {
-                    neha_record::state::task_chain::is_bound_task(task)
-                        && task.claimed_by == Some(row.bot_id)
-                })
-                .collect();
-            if matching.len() == 1
-                && let Some(binding) = matching[0].active_run
+            if tasks
+                .iter()
+                .any(|task| task.state == neha::record::TaskState::Paused)
             {
-                let binding_acting = {
-                    let hot = plane
-                        .state
-                        .read()
-                        .ok()
-                        .and_then(|state| state.runs.get(&binding).map(|run| run.acting));
-                    match hot {
-                        Some(acting) => Some(acting),
-                        None => plane
-                            .store
-                            .reader()
-                            .run_by_id(binding)
-                            .await
+                return WakeOutcome::Refused;
+            }
+            if row.notify_on_exit {
+                let matching: Vec<_> = tasks
+                    .into_iter()
+                    .filter(|task| {
+                        neha_record::state::task_chain::is_bound_task(task)
+                            && task.claimed_by == Some(row.bot_id)
+                    })
+                    .collect();
+                if matching.len() == 1
+                    && let Some(binding) = matching[0].active_run
+                {
+                    let binding_acting = {
+                        let hot = plane
+                            .state
+                            .read()
                             .ok()
-                            .flatten()
-                            .map(|run| run.acting),
+                            .and_then(|state| state.runs.get(&binding).map(|run| run.acting));
+                        match hot {
+                            Some(acting) => Some(acting),
+                            None => plane
+                                .store
+                                .reader()
+                                .run_by_id(binding)
+                                .await
+                                .ok()
+                                .flatten()
+                                .map(|run| run.acting),
+                        }
+                    };
+                    if binding_acting == Some(row.acting_user_id) {
+                        subagent_parent = Some(binding);
                     }
-                };
-                if binding_acting == Some(row.acting_user_id) {
-                    subagent_parent = Some(binding);
                 }
             }
         }

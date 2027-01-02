@@ -921,8 +921,8 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "the N-1 binary carries the schema 83 deferred_wakes table"
     );
     assert!(
-        !rollout.v84_objects_present().await?,
-        "the old binary predates the schema 84 thread/task archive columns"
+        rollout.v84_objects_present().await?,
+        "the N-1 binary carries the schema 84 thread/task archive columns"
     );
     let old_host = rollout.old_host;
     assert_eq!(
@@ -1194,16 +1194,16 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     // The oldest online fixture carries the schema 77 event-fact
     // columns/run_steers table, the schema 78 command actor column, the schema
     // 79 Workspace archive multipart upload column, the schema 80 space limits
-    // column, the schema 81 Task state columns, and the schema 82 application
-    // policy columns, but predates the schema 83 deferred wakes and schema 84
-    // archive columns.
+    // column, the schema 81 Task state columns, the schema 82 application
+    // policy columns, and the schema 83 deferred wakes table, but predates the
+    // schema 84 archive columns.
     assert!(
         rollout.baseline_objects_present().await?,
         "the oldest supported baseline must keep every baseline object"
     );
     assert!(
         rollout.old_clean_indexes_present().await?,
-        "the oldest supported schema 82 fixture carries every lookup index before expand"
+        "the oldest supported schema 83 fixture carries every lookup index before expand"
     );
     assert!(
         rollout.v63_objects_present().await?,
@@ -1282,8 +1282,8 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         "the oldest supported fixture carries the schema 82 application policy columns"
     );
     assert!(
-        !rollout.v83_objects_present().await?,
-        "the oldest supported fixture predates the schema 83 deferred_wakes table"
+        rollout.v83_objects_present().await?,
+        "the oldest supported fixture carries the schema 83 deferred_wakes table"
     );
     assert!(
         !rollout.v84_objects_present().await?,
@@ -1691,9 +1691,11 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
 async fn contract_without_expand_refuses() -> Result<()> {
-    let rollout = Rollout::start().await?;
-    // The unexpanded previous release carries schema 83 but lacks the schema 84
-    // thread/task archive columns.
+    // The oldest supported release carries schema 83 and lacks the schema 84
+    // thread/task archive objects, so contract must refuse until expand. The
+    // N-1 schema 84 fixture is already contract-ready because schema 85 adds
+    // no SQL objects; the live N-1 Pod gate still protects that release.
+    let rollout = Rollout::start_with_space_version(OLDEST_SUPPORTED_SPACE_VERSION).await?;
     let refused = rollout.migrate("--contract").await?;
     assert!(
         !refused.status.success(),

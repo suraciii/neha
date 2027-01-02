@@ -2704,6 +2704,202 @@ mod honest_lifecycle {
     }
 
     #[tokio::test]
+    async fn user_task_complete_refuses_a_paused_task_until_it_is_continued() {
+        let scope = TaskSpace::open().await;
+        let root = scope.root(scope.group, "Paused work").await;
+        let task = Id::new();
+        let run = Id::new();
+        let by = Author::User(scope.owner.id);
+        scope
+            .space
+            .record(
+                Id::new(),
+                "board-tasks:paused",
+                vec![
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        by,
+                        json!({"task": task, "group": scope.group, "root_message": root,
+                               "owner": scope.owner.id, "assignee": scope.scout, "tags": [],
+                               "needs": [], "state": "ready"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        by,
+                        json!({"task": task, "state": "claimed", "run": run,
+                               "bot": scope.scout, "by": scope.owner.id}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        by,
+                        json!({"task": task, "state": "paused", "by": scope.owner.id,
+                               "reason": "the Task's remaining work was stopped"}),
+                    )
+                    .at_version(3),
+                ],
+                json!({}),
+            )
+            .await;
+        assert_eq!(
+            task_view(&scope, task).await.state,
+            neha::record::TaskState::Paused
+        );
+
+        let refused = scope
+            .user(CommandCall::TaskComplete {
+                task,
+                summary: Some("done".to_owned()),
+            })
+            .await
+            .expect_err("a paused Task must be continued before it can be completed");
+        invalid(&refused);
+        assert!(
+            refused
+                .test_message()
+                .contains("a paused Task must be continued before it can be completed"),
+            "{}",
+            refused.test_message()
+        );
+        assert_eq!(
+            task_view(&scope, task).await.state,
+            neha::record::TaskState::Paused,
+            "the refusal must leave the Task paused"
+        );
+    }
+
+    #[tokio::test]
+    async fn bot_task_complete_refuses_a_paused_task_until_it_is_continued() {
+        let scope = TaskSpace::open().await;
+        let root = scope.root(scope.group, "Paused work").await;
+        let task = Id::new();
+        let run = scope.run_in(scope.group).await;
+        let by = Author::User(scope.owner.id);
+        scope
+            .space
+            .record(
+                Id::new(),
+                "board-tasks:paused-bot",
+                vec![
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        by,
+                        json!({"task": task, "group": scope.group, "root_message": root,
+                               "owner": scope.owner.id, "assignee": scope.scout, "tags": [],
+                               "needs": [], "state": "ready"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        by,
+                        json!({"task": task, "state": "claimed", "run": run,
+                               "bot": scope.scout, "by": scope.owner.id}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        by,
+                        json!({"task": task, "state": "paused", "by": scope.owner.id,
+                               "reason": "the Task's remaining work was stopped"}),
+                    )
+                    .at_version(3),
+                ],
+                json!({}),
+            )
+            .await;
+        assert_eq!(
+            task_view(&scope, task).await.state,
+            neha::record::TaskState::Paused
+        );
+
+        let refused = crate::commands::complete_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            scope.group,
+            task,
+            Some("done".to_owned()),
+        )
+        .await
+        .expect_err("a paused Task must be continued before a Bot can complete it");
+        invalid(&refused);
+        assert!(
+            refused
+                .test_message()
+                .contains("a paused Task must be continued before it can be completed"),
+            "{}",
+            refused.test_message()
+        );
+        assert_eq!(
+            task_view(&scope, task).await.state,
+            neha::record::TaskState::Paused,
+            "the refusal must leave the Task paused"
+        );
+    }
+
+    #[tokio::test]
+    async fn paused_task_with_unfinished_needs_resumes_to_waiting() {
+        let scope = TaskSpace::open().await;
+        let (prerequisite, _) = create_ready(&scope, Vec::new()).await;
+        let (task, _) = create_ready(&scope, Vec::new()).await;
+        scope
+            .space
+            .record(
+                Id::new(),
+                "board-tasks:paused-with-needs",
+                vec![
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        Author::User(scope.owner.id),
+                        json!({
+                            "task": task,
+                            "state": "paused",
+                            "by": scope.owner.id,
+                            "reason": "stopped",
+                        }),
+                    )
+                    .at_version(3),
+                ],
+                json!({}),
+            )
+            .await;
+        assert_eq!(
+            task_view(&scope, task).await.state,
+            neha::record::TaskState::Paused
+        );
+        // Adding an unfinished prerequisite while the Task is paused leaves
+        // the paused Task with a need that is not complete.
+        scope
+            .user(CommandCall::TaskUpdate {
+                task,
+                title: None,
+                clear_title: None,
+                clear_assignee: None,
+                assignee: None,
+                tags: None,
+                needs: Some(vec![prerequisite]),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            task_view(&scope, task).await.state,
+            neha::record::TaskState::Paused
+        );
+
+        let resumed = scope
+            .user(CommandCall::TaskSetState {
+                task,
+                state: neha::record::TaskState::Ready,
+                title: None,
+                reason: None,
+            })
+            .await
+            .expect("a paused Task can return to waiting for its unfinished needs");
+        assert_eq!(resumed["state"], json!("waiting"));
+        assert_eq!(
+            task_view(&scope, task).await.state,
+            neha::record::TaskState::Waiting,
+            "unfinished prerequisites keep the resumed Task waiting"
+        );
+    }
+
+    #[tokio::test]
     async fn unbound_blocked_survives_unrelated_settle_and_user_reply_auto_unblocks() {
         let scope = TaskSpace::open().await;
         let (task, root) = create_ready(&scope, Vec::new()).await;

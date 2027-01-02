@@ -118,21 +118,32 @@ async fn wake_still_authorized(server: &SpaceServer, wake: &DeferredComputerWake
         return false;
     }
     // If this wake targets a Board Task Thread, do not wake a Task that was
-    // completed or cancelled while the Computer queued.
+    // completed, canceled, or paused while the Computer queued.
     if let Some(thread) = wake.thread_id
         && let Ok(Some(task)) = server
             .store
             .reader()
             .task_for_thread(wake.chat_id, thread)
             .await
-        && matches!(
-            task.state,
-            neha::record::TaskState::Completed | neha::record::TaskState::Canceled
-        )
+        && !ready_wake_task_allows_wake(task.state)
     {
         return false;
     }
     true
+}
+
+/// Whether a Task's state still lets its Thread's queued Computer wake run.
+///
+/// A paused Task waits for the User to continue it, so waking its Chat would
+/// resume work nobody asked to resume; completed and canceled Tasks are
+/// likewise settled.
+fn ready_wake_task_allows_wake(state: neha::record::TaskState) -> bool {
+    !matches!(
+        state,
+        neha::record::TaskState::Completed
+            | neha::record::TaskState::Canceled
+            | neha::record::TaskState::Paused
+    )
 }
 
 /// Applies the project's admission rules to one taken wake.
@@ -233,4 +244,34 @@ fn ready_wake_draft(wake: &DeferredComputerWake, command: Id) -> Option<EventDra
         EventDraft::new(EventKind::RunQueued, Author::Bot(wake.bot_id), data)
             .acting(wake.acting_user_id),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ready_wake_task_allows_wake;
+    use neha::record::TaskState;
+
+    #[test]
+    fn a_paused_completed_or_canceled_task_is_not_woken() {
+        for state in [TaskState::Completed, TaskState::Canceled, TaskState::Paused] {
+            assert!(
+                !ready_wake_task_allows_wake(state),
+                "a {state:?} Task must not be woken"
+            );
+        }
+        for state in [
+            TaskState::Draft,
+            TaskState::Waiting,
+            TaskState::Ready,
+            TaskState::Claimed,
+            TaskState::InProgress,
+            TaskState::Blocked,
+            TaskState::Failed,
+        ] {
+            assert!(
+                ready_wake_task_allows_wake(state),
+                "a {state:?} Task may still be woken"
+            );
+        }
+    }
 }
