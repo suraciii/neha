@@ -115,12 +115,11 @@ async fn build_card_scrubber(
             })
             .map(|view| view.server)
             .collect();
-        let mut secret_names = Vec::with_capacity(mcp_servers.len() * 6 + state.providers.len());
+        let mut secret_names = Vec::with_capacity(mcp_servers.len() * 4 + state.providers.len());
         for server in &mcp_servers {
-            for slot in [Some(ctx.acting), None] {
-                secret_names.push(crate::secrets::mcp_name(*server, slot));
-                secret_names.push(crate::secrets::mcp_oauth_token_name(*server, slot));
-            }
+            let slot = Some(ctx.acting);
+            secret_names.push(crate::secrets::mcp_name(*server, slot));
+            secret_names.push(crate::secrets::mcp_oauth_token_name(*server, slot));
             for slot in [None, Some(ctx.acting)] {
                 secret_names.push(crate::secrets::mcp_oauth_client_name(*server, slot));
             }
@@ -195,38 +194,33 @@ async fn build_card_scrubber(
             .await
             .map_err(|_| "the Space could not verify this Card against its Vault".to_owned())?;
         for server in &mcp_servers {
-            for slot in [Some(ctx.acting), None] {
-                for (key, oauth_row) in [
-                    (crate::secrets::mcp_name(*server, slot), false),
-                    (crate::secrets::mcp_oauth_token_name(*server, slot), true),
-                ] {
-                    match opened.get(&key) {
-                        Some(Ok(value)) => match crate::secrets::StoredMcpCredential::decode(value)
-                        {
-                            Ok(crate::secrets::StoredMcpCredential::OAuth(credential)) => {
-                                for secret in credential.secret_values() {
-                                    builder.add_secret(&secret);
-                                }
+            let slot = Some(ctx.acting);
+            for (key, oauth_row) in [
+                (crate::secrets::mcp_name(*server, slot), false),
+                (crate::secrets::mcp_oauth_token_name(*server, slot), true),
+            ] {
+                match opened.get(&key) {
+                    Some(Ok(value)) => match crate::secrets::StoredMcpCredential::decode(value) {
+                        Ok(crate::secrets::StoredMcpCredential::OAuth(credential)) => {
+                            for secret in credential.secret_values() {
+                                builder.add_secret(&secret);
                             }
-                            Ok(crate::secrets::StoredMcpCredential::Static(token))
-                                if !oauth_row =>
-                            {
-                                builder.add_secret(&token);
-                            }
-                            Ok(_) | Err(_) => {
-                                return Err(
-                                    "the Space could not verify this Card against its Vault"
-                                        .to_owned(),
-                                );
-                            }
-                        },
-                        Some(Err(_)) => {
+                        }
+                        Ok(crate::secrets::StoredMcpCredential::Static(token)) if !oauth_row => {
+                            builder.add_secret(&token);
+                        }
+                        Ok(_) | Err(_) => {
                             return Err(
                                 "the Space could not verify this Card against its Vault".to_owned()
                             );
                         }
-                        None => {}
+                    },
+                    Some(Err(_)) => {
+                        return Err(
+                            "the Space could not verify this Card against its Vault".to_owned()
+                        );
                     }
+                    None => {}
                 }
             }
             for slot in [None, Some(ctx.acting)] {

@@ -340,8 +340,8 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         assert_eq!(view.user, None);
     }
 
-    // The Admin completing the Space's credential on the same server
-    // records a Space change, which the stream broadcasts.
+    // The Admin completing a sign-in on the same server writes only their own
+    // personal slot too: the retired Space-shared slot stays empty.
     let pending = super::super::PendingExchange {
         sign_in: Id::new(),
         account: admin.id,
@@ -372,8 +372,20 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         .expect("a finished sign-in records one update");
     assert_eq!(
         updated.data["scope"],
-        json!("space"),
-        "the Space's credential change is every member's"
+        json!("user"),
+        "every credential change is personal"
+    );
+    let stored = stored_oauth(&space, server, Some(admin.id)).await;
+    assert_eq!(stored.access_token, "space-token");
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, None)
+            .await
+            .unwrap(),
+        None,
+        "an Admin's sign-in never writes the retired Space credential slot"
     );
     {
         let state = space.plane.state.read().unwrap();
@@ -381,6 +393,91 @@ async fn a_personal_sign_in_to_a_space_server_stays_the_members_own() {
         assert_eq!(view.scope, neha::record::McpScope::Space);
         assert_eq!(view.user, None);
     }
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn an_admins_space_server_oauth_login_stays_personal_and_other_members_cannot_borrow_it() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let member = account(false);
+    let (url, server_task) = super::mcp::bearer_required_mcp_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    let context = space.context();
+    let pending = super::super::PendingExchange {
+        sign_in: Id::new(),
+        account: admin.id,
+        server: Some(server),
+        name: None,
+        url,
+        scope: neha::record::McpScope::Space,
+        plan: sign_in_plan(),
+        app_return: false,
+    };
+    let writes = super::super::SignInWrites {
+        store: context.store(),
+        state: context.state(),
+        secrets: context.secrets(),
+        locks: context.locks(),
+        mcp_tools: context.mcp_tools(),
+        config: context.config(),
+        deployment_plugins: context.deployment_plugins_seam(),
+    };
+    super::super::complete_sign_in(writes, &pending, &token_response("admin-token"))
+        .await
+        .unwrap();
+    assert_eq!(
+        stored_oauth(&space, server, Some(admin.id))
+            .await
+            .access_token,
+        "admin-token"
+    );
+    assert!(
+        !space
+            .plane
+            .secrets
+            .has_mcp_credential(server, None)
+            .await
+            .unwrap(),
+        "the Admin's OAuth login never writes the retired Space slot"
+    );
+    let context = context.mcp_env();
+    let listed = super::super::mcp_list(&context, &member).await.unwrap();
+    let row = listed
+        .result
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["server"] == json!(server))
+        .expect("the Member sees the Space server");
+    assert_eq!(row["connected"], json!(false), "{row}");
+    assert_eq!(row["credential"], json!("none"), "{row}");
+    assert_eq!(row["reason"], json!("auth_required"), "{row}");
+    let borrowed = super::super::selected_mcp_credential(
+        &space.plane.secrets,
+        &space.plane.oauth,
+        &space.plane.config.mcp.oauth_clients,
+        space.plane.config.policy.security.clone(),
+        server,
+        member.id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        borrowed.token(),
+        None,
+        "a Run by another member cannot borrow the Admin's OAuth credential"
+    );
+    let admin_list = super::super::mcp_list(&context, &admin).await.unwrap();
+    let admin_row = admin_list
+        .result
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["server"] == json!(server))
+        .unwrap();
+    assert_eq!(admin_row["connected"], json!(true), "{admin_row}");
+    assert_eq!(admin_row["credential"], json!("user"), "{admin_row}");
     server_task.abort();
 }
 
@@ -567,7 +664,7 @@ async fn a_failed_connect_keeps_the_working_credential() {
 }
 
 #[tokio::test]
-async fn a_server_row_names_its_package_owner_and_credential_slots() {
+async fn a_server_row_names_its_package_owner_personal_slot_and_legacy_flag() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let user = account(false);
@@ -617,7 +714,8 @@ async fn a_server_row_names_its_package_owner_and_credential_slots() {
     assert_eq!(row["plugin"], json!(null));
     assert_eq!(row["by"], json!(admin.id));
 
-    // The Space's credential is the fallback for every signed-in User.
+    // A retired Space-shared credential is never reported as the reader's
+    // credential, and only an Admin sees its legacy flag.
     space
         .plane
         .secrets
@@ -627,10 +725,17 @@ async fn a_server_row_names_its_package_owner_and_credential_slots() {
     let row = super::super::mcp_view(&context, view(), user.id)
         .await
         .unwrap();
-    assert_eq!(row["credential"], json!("space"));
+    assert_eq!(row["credential"], json!("none"));
     assert_eq!(row["connected"], json!(true));
+    assert!(row.get("legacy_space_credential").is_none());
+    let row = super::super::mcp_view(&context, view(), admin.id)
+        .await
+        .unwrap();
+    assert_eq!(row["credential"], json!("none"));
+    assert_eq!(row["legacy_space_credential"], json!(true));
 
-    // A personal credential wins over it and names both slots.
+    // A personal credential is named for its owner alone, while the Admin's
+    // legacy flag still reports the retired slot.
     space
         .plane
         .secrets
@@ -640,17 +745,19 @@ async fn a_server_row_names_its_package_owner_and_credential_slots() {
     let row = super::super::mcp_view(&context, view(), user.id)
         .await
         .unwrap();
-    assert_eq!(row["credential"], json!("space-and-user"));
+    assert_eq!(row["credential"], json!("user"));
     assert_eq!(row["connected"], json!(true));
+    assert!(row.get("legacy_space_credential").is_none());
     let row = super::super::mcp_view(&context, view(), admin.id)
         .await
         .unwrap();
     assert_eq!(
         row["credential"],
-        json!("space"),
+        json!("none"),
         "another account's personal credential is not named"
     );
     assert_eq!(row["connected"], json!(true));
+    assert_eq!(row["legacy_space_credential"], json!(true));
 
     // A package's server names the package.
     let (plugin, _digest, packaged) = space.install_package_with_server(admin.id, "reports").await;
@@ -868,7 +975,7 @@ async fn a_command_line_finish_must_name_the_loopback_path_of_its_redirect() {
     space
         .plane
         .secrets
-        .store_mcp_credential(server, None, "old-token")
+        .store_mcp_credential(server, Some(user.id), "old-token")
         .await
         .unwrap();
     let sign_in = Id::new();
@@ -928,7 +1035,7 @@ async fn a_command_line_finish_must_name_the_loopback_path_of_its_redirect() {
             space
                 .plane
                 .secrets
-                .mcp_credential(server, None)
+                .mcp_credential(server, Some(user.id))
                 .await
                 .unwrap()
                 .as_deref(),
@@ -962,7 +1069,7 @@ async fn a_command_line_finish_must_name_the_loopback_path_of_its_redirect() {
         1,
         "the matching path exchanges the code once"
     );
-    let stored = stored_oauth(&space, server, None).await;
+    let stored = stored_oauth(&space, server, Some(user.id)).await;
     assert_eq!(
         stored.access_token, "cli-token",
         "the matching path stores the credential"
@@ -1637,7 +1744,9 @@ async fn a_new_server_sign_in_rechecks_custom_mcp_urls_at_completion() {
     .unwrap();
     assert_eq!(finished, server);
     assert_eq!(
-        stored_oauth(&space, server, None).await.access_token,
+        stored_oauth(&space, server, Some(admin.id))
+            .await
+            .access_token,
         "existing-token"
     );
 }
@@ -1722,7 +1831,7 @@ async fn a_finished_sign_in_stores_the_versioned_oauth_envelope() {
         space
             .plane
             .secrets
-            .stored_mcp_credential(server, None)
+            .stored_mcp_credential(server, Some(admin.id))
             .await
             .unwrap()
             .is_some_and(|stored| stored.oauth().is_some()),
@@ -1732,14 +1841,14 @@ async fn a_finished_sign_in_stores_the_versioned_oauth_envelope() {
         space
             .plane
             .secrets
-            .mcp_credential(server, None)
+            .mcp_credential(server, Some(admin.id))
             .await
             .unwrap(),
         None,
         "the old bearer row stays empty"
     );
 
-    let stored = stored_oauth(&space, server, None).await;
+    let stored = stored_oauth(&space, server, Some(admin.id)).await;
     assert_eq!(stored.v, 1);
     assert_eq!(stored.access_token, "rotated-access");
     assert_eq!(stored.refresh_token.as_deref(), Some("rotated-refresh"));
@@ -1832,7 +1941,7 @@ async fn a_client_change_refuses_a_pending_sign_in() {
         space
             .plane
             .secrets
-            .stored_mcp_credential(server, None)
+            .stored_mcp_credential(server, Some(admin.id))
             .await
             .unwrap()
             .is_none(),
@@ -1931,7 +2040,7 @@ async fn a_cleared_and_rebuilt_client_refuses_the_old_callback() {
         space
             .plane
             .secrets
-            .stored_mcp_credential(server, None)
+            .stored_mcp_credential(server, Some(admin.id))
             .await
             .unwrap()
             .is_none(),
@@ -1975,7 +2084,7 @@ async fn a_finished_sign_in_records_the_planned_client_source() {
     let stored = space
         .plane
         .secrets
-        .stored_mcp_credential(server, None)
+        .stored_mcp_credential(server, Some(admin.id))
         .await
         .unwrap()
         .unwrap();
@@ -2088,7 +2197,7 @@ async fn a_signed_in_confidential_client_refreshes_with_its_own_secret() {
         space
             .plane
             .secrets
-            .stored_mcp_credential(server, None)
+            .stored_mcp_credential(server, Some(admin.id))
             .await
             .unwrap()
             .unwrap()

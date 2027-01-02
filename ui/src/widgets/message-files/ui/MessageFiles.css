@@ -411,9 +411,14 @@
     cursor: pointer;
   }
 
-  .message-images__toggle:hover,
   .message-images__toggle:focus-visible {
     color: var(--ink);
+  }
+
+  @media (hover: hover) {
+    .message-images__toggle:hover {
+      color: var(--ink);
+    }
   }
 
   @media (hover: hover) {
@@ -512,6 +517,12 @@
     --attention-line: var(--card-line);
   }
 
+  @media (max-width: 560px) {
+    .message-docs {
+      border-radius: var(--r-card-phone);
+    }
+  }
+
   .message-docs__head {
     position: sticky;
     top: 0;
@@ -531,8 +542,10 @@
     cursor: pointer;
   }
 
-  .message-docs__head:hover {
-    background: var(--card-pill-active);
+  @media (hover: hover) {
+    .message-docs__head:hover {
+      background: var(--card-pill-active);
+    }
   }
 
   .message-docs__folder {

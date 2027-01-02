@@ -237,3 +237,43 @@ describe("createFakeSpace() instance isolation", () => {
     expect(digest.waiting).toBe(1);
   });
 });
+
+describe("fakeSpace mcp_disconnect ownership", () => {
+  it("refuses disconnecting another member's personal server", async () => {
+    const fake = createFakeSpace();
+    fake.space.account = {
+      ...fake.space.account,
+      id: "u2",
+      display_name: "Eve",
+      is_admin: false,
+      role: "member",
+    };
+    fake.space.servers = [
+      {
+        server: "p1",
+        name: "Private",
+        url: "https://mcp.example.com/private",
+        scope: "user",
+        user: "u1",
+        by: "u1",
+        by_name: "Ada",
+        connected: true,
+        credential: "user",
+      },
+    ];
+    const commands = fake.createCommands();
+
+    await expect(commands.command("mcp_disconnect", { server: "p1" })).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    expect(fake.space.servers[0]).toMatchObject({ connected: true, credential: "user" });
+
+    fake.space.account = { ...fake.space.account, id: "u1", is_admin: true, role: "owner" };
+    await commands.command("mcp_disconnect", { server: "p1" });
+    expect(fake.space.servers[0]).toMatchObject({
+      connected: false,
+      credential: "none",
+      reason: "auth_required",
+    });
+  });
+});
