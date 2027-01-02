@@ -237,10 +237,4 @@
       border-radius: var(--r-card-phone);
     }
   }
-
-  @media (forced-colors: active) {
-    .widget-card:not(.widget-card--expanded) {
-      box-shadow: none;
-    }
-  }
 }

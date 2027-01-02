@@ -284,6 +284,44 @@ describe("InlineWidgetCard", () => {
     expect(onOpenPage).toHaveBeenCalledWith("page-123");
   });
 
+  it("collapses the expanded view before opening a promoted Page", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/promote") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            page: "page-123",
+            title: "Compound Interest",
+            version: 1,
+            chat: "chat-1",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/content")) return new Response("<div>ok</div>", { status: 200 });
+      return new Response("", { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onOpenPage = vi.fn();
+    const view = render(() => (
+      <InlineWidgetCard
+        card={widgetCard()}
+        messageId="msg-promote-expanded"
+        onOpenPage={onOpenPage}
+      />
+    ));
+    await waitFor(() => view.getByTitle("Compound Interest"));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Expand" })));
+    expect(view.getByRole("dialog", { name: "Compound Interest" })).toBeTruthy();
+
+    fireEvent.click(view.getByRole("button", { name: "Save as Page" }));
+    const openBtn = await waitFor(() => view.getByRole("button", { name: "Open Page" }));
+    flush(() => fireEvent.click(openBtn));
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect(onOpenPage).toHaveBeenCalledWith("page-123");
+  });
+
   it("hides Save as Page when canPromote is false and ignores propose-message when read-only", async () => {
     vi.stubGlobal(
       "fetch",
@@ -532,22 +570,64 @@ describe("InlineWidgetCard", () => {
       vi.fn(async () => new Response("<div>focus</div>", { status: 200 })),
     );
     const view = render(() => (
-      <div class="scenario">
-        <button type="button">Outside</button>
-        <div class="widget-host">
-          <InlineWidgetCard card={widgetCard()} messageId="msg-focus-trap" />
-        </div>
+      <div class="app">
+        <aside class="roster">
+          <button type="button">Roster</button>
+        </aside>
+        <main class="main">
+          <div class="scenario">
+            <button type="button">Outside</button>
+            <InlineWidgetCard card={widgetCard()} messageId="msg-focus-trap" />
+          </div>
+        </main>
       </div>
     ));
     const outside = view.getByRole("button", { name: "Outside" });
+    const roster = view.getByRole("button", { name: "Roster" }).parentElement;
+    if (!roster) throw new Error("missing roster container");
     const expandBtn = view.getByRole("button", { name: "Expand" });
+    const frame = (await waitFor(() => view.getByTitle("Compound Interest"))) as HTMLIFrameElement;
 
     flush(() => fireEvent.click(expandBtn));
     const dialog = view.getByRole("dialog", { name: "Compound Interest" });
+    const closeBtn = view.getByRole("button", { name: "Close expanded view" });
+    const saveBtn = view.getByRole("button", { name: "Save as Page" });
+    const scrim = view.container.querySelector("[data-widget-scrim]");
     expect(dialog.classList.contains("widget-card")).toBe(true);
     expect(dialog.classList.contains("widget-card--expanded")).toBe(true);
     expect(dialog.classList.contains("card")).toBe(false);
+    expect(scrim).not.toBeNull();
+    expect(scrim?.hasAttribute("inert")).toBe(false);
+    expect(dialog.hasAttribute("inert")).toBe(false);
     expect(outside.hasAttribute("inert")).toBe(true);
+    expect(roster.hasAttribute("inert")).toBe(true);
+
+    await waitFor(() => expect(document.activeElement).toBe(closeBtn));
+
+    // Forward Tab from the last header control reaches the iframe instead of
+    // wrapping, so keyboard users can enter the interactive view.
+    const forward = new KeyboardEvent("keydown", { key: "Tab", cancelable: true, bubbles: true });
+    flush(() => document.dispatchEvent(forward));
+    expect(forward.defaultPrevented).toBe(false);
+    frame.focus();
+    expect(document.activeElement).toBe(frame);
+
+    // Tab from the iframe wraps back to the first control in the dialog.
+    const wrap = new KeyboardEvent("keydown", { key: "Tab", cancelable: true, bubbles: true });
+    flush(() => document.dispatchEvent(wrap));
+    expect(wrap.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(saveBtn);
+
+    // Shift+Tab from the first control wraps back to the iframe.
+    const backward = new KeyboardEvent("keydown", {
+      key: "Tab",
+      shiftKey: true,
+      cancelable: true,
+      bubbles: true,
+    });
+    flush(() => document.dispatchEvent(backward));
+    expect(backward.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(frame);
 
     // A stray focus outside the panel is pulled back to the dialog's control.
     outside.focus();
@@ -561,14 +641,65 @@ describe("InlineWidgetCard", () => {
     expect(dialog.contains(document.activeElement)).toBe(true);
 
     // Collapsing releases both the focus trap and the inert siblings.
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Close expanded view" })));
+    flush(() => fireEvent.click(closeBtn));
     expect(view.queryByRole("dialog")).toBeNull();
     expect(outside.hasAttribute("inert")).toBe(false);
+    expect(roster.hasAttribute("inert")).toBe(false);
     await waitFor(() =>
       expect(document.activeElement).toBe(view.getByRole("button", { name: "Expand" })),
     );
     outside.focus();
     expect(document.activeElement).toBe(outside);
+  });
+
+  it("releases the focus trap and inert siblings when unmounted while expanded", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<div>unmount</div>", { status: 200 })),
+    );
+    const docButton = document.createElement("button");
+    docButton.textContent = "Document outside";
+    document.body.appendChild(docButton);
+    try {
+      const view = render(() => (
+        <div class="app">
+          <aside class="roster">
+            <button type="button">Roster</button>
+          </aside>
+          <main class="main">
+            <div class="scenario">
+              <button type="button">Outside</button>
+              <InlineWidgetCard card={widgetCard()} messageId="msg-unmount" />
+            </div>
+          </main>
+        </div>
+      ));
+      await waitFor(() => view.getByTitle("Compound Interest"));
+      flush(() => fireEvent.click(view.getByRole("button", { name: "Expand" })));
+      const outside = view.getByRole("button", { name: "Outside" });
+      const roster = view.getByRole("button", { name: "Roster" }).parentElement;
+      if (!roster) throw new Error("missing roster container");
+      expect(outside.hasAttribute("inert")).toBe(true);
+      expect(roster.hasAttribute("inert")).toBe(true);
+      expect(docButton.hasAttribute("inert")).toBe(true);
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          view.getByRole("button", { name: "Close expanded view" }),
+        ),
+      );
+
+      view.unmount();
+      expect(outside.hasAttribute("inert")).toBe(false);
+      expect(roster.hasAttribute("inert")).toBe(false);
+      expect(docButton.hasAttribute("inert")).toBe(false);
+      docButton.focus();
+      expect(document.activeElement).toBe(docButton);
+      const tab = new KeyboardEvent("keydown", { key: "Tab", cancelable: true, bubbles: true });
+      document.dispatchEvent(tab);
+      expect(tab.defaultPrevented).toBe(false);
+    } finally {
+      docButton.remove();
+    }
   });
 
   it("clamps inline resize messages to the 640px display cap", async () => {
@@ -771,18 +902,13 @@ describe("InlineWidgetCard styles", () => {
     );
     if (!phone) throw new Error("missing phone inline widget shell rule");
     expect(declValue(phone, "border-radius")).toBe("var(--r-card-phone)");
-    const forcedShell = shell.find((rule) =>
-      mediaQueries(rule).some((query) => /forced-colors:\s*active/.test(query)),
-    );
-    if (!forcedShell) throw new Error("missing forced-colors inline widget shell rule");
-    expect(declValue(forcedShell, "box-shadow")).toBe("none");
-
     const forcedCard = findRules(
       ".widget-card",
       { path, layer: "pages", media: /forced-colors:\s*active/ },
       sheets,
     );
     expect(forcedCard.map((rule) => declValue(rule, "outline"))).toEqual(["1px solid CanvasText"]);
+    expect(forcedCard.map((rule) => declValue(rule, "box-shadow"))).toEqual(["none"]);
     expect(forcedCard.map((rule) => declValue(rule, "border"))).toEqual([undefined]);
   });
 });

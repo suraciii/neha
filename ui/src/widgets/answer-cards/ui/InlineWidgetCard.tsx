@@ -232,7 +232,9 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
   // While expanded, the full-screen dialog holds the keyboard and covers the
   // rest of the client. Cover from the card's host container rather than the
   // section: the scrim is the section's sibling and must stay clickable to
-  // close the view.
+  // close the view. Same-parent siblings (such as MessageActions or Markdown)
+  // and the Roster outside `.main` are covered too because the dialog spans
+  // the whole viewport.
   createEffect(
     () => expanded(),
     (isExpanded) => {
@@ -241,10 +243,26 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
         panel: () => containerRef,
         fallback: () => expandButtonRef,
       });
-      const restoreSiblings = coverSiblingsOf(containerRef?.parentElement);
+      const host = containerRef?.parentElement;
+      const restoreSiblings = coverSiblingsOf(host, document.body);
+      const coveredSiblings: Element[] = [];
+      if (host) {
+        for (const sibling of [...host.children]) {
+          if (
+            sibling === containerRef ||
+            sibling.hasAttribute("data-widget-scrim") ||
+            sibling.hasAttribute("inert")
+          ) {
+            continue;
+          }
+          sibling.setAttribute("inert", "");
+          coveredSiblings.push(sibling);
+        }
+      }
       return () => {
         releaseFocus();
         restoreSiblings();
+        for (const sibling of coveredSiblings) sibling.removeAttribute("inert");
       };
     },
   );
@@ -530,7 +548,10 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
                             <Button
                               variant="link"
                               size="sm"
-                              onClick={() => openPage()(saved().page)}
+                              onClick={() => {
+                                if (expanded()) setExpanded(false);
+                                openPage()(saved().page);
+                              }}
                             >
                               {t("widget.openPage")}
                             </Button>
