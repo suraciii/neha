@@ -252,3 +252,101 @@ describe("attention runtime question decisions", () => {
     expect(world.state.decidingQuestion).toBeNull();
   });
 });
+
+describe("attention runtime question origin hydration", () => {
+  type OriginCommand = (name: string, args?: unknown, timeout?: number) => Promise<unknown>;
+
+  function pendingQuestion(run: string, acting = "u1"): QuestionView {
+    return {
+      question: `q-${run}`,
+      answer: null,
+      message: `m-${run}`,
+      run,
+      chat: "g1",
+      bot: "b1",
+      acting,
+      step: 1,
+      index: 0,
+      call: "ask",
+      input: { text: "Pick a time" },
+      decision: null,
+      expired: false,
+      expires_at: null,
+      closed: false,
+      seq: "1",
+    };
+  }
+
+  function originRuntime(command: OriginCommand, accountId = "u1") {
+    const state = emptyChatState();
+    const setChatState = ((update: unknown) => {
+      if (typeof update === "function") (update as (draft: typeof state) => void)(state);
+      else if (update && typeof update === "object") Object.assign(state, update);
+    }) as never;
+    const registry = {
+      originOf: vi.fn(() => undefined),
+      noteRunContext: vi.fn(),
+      markSubagent: vi.fn(),
+    };
+    let runEpoch = 1;
+    let sessionEpoch = 1;
+    const attention = createAttentionRuntime({
+      commands: { command } as unknown as Commands,
+      epochs: {
+        run: () => runEpoch,
+        session: () => sessionEpoch,
+      } as never,
+      chat: state,
+      setChatState,
+      updateChat: vi.fn(),
+      updateShell: vi.fn(),
+      isGroupConversation: () => true,
+      lastingAllowed: () => false,
+      answerGroupApproval: vi.fn(),
+      isFollowing: () => false,
+      resumeRun: vi.fn(),
+      accountId: () => accountId,
+      runRegistry: registry,
+    });
+    return {
+      attention,
+      registry,
+      state,
+      switchConversation: () => {
+        runEpoch += 1;
+      },
+    };
+  }
+
+  it("dedupes origin reads and keeps the result when the conversation switches", async () => {
+    let resolveRun!: (view: unknown) => void;
+    const command = vi.fn(
+      (_name: string, _args?: unknown, _timeout?: number) =>
+        new Promise<unknown>((resolve) => {
+          resolveRun = resolve;
+        }),
+    );
+    const world = originRuntime(command);
+    const question = pendingQuestion("r1");
+
+    world.attention.adoptQuestions([question]);
+    world.attention.adoptQuestions([question]);
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(command).toHaveBeenCalledWith("run_show", { run: "r1" }, 10_000);
+
+    world.switchConversation();
+    resolveRun({ id: "r1", origin: "user", subagent: null });
+    await vi.waitFor(() =>
+      expect(world.registry.noteRunContext).toHaveBeenCalledWith("r1", "user"),
+    );
+  });
+
+  it("does not read another member's Question through run_show", () => {
+    const command = vi.fn(async () => ({ id: "r1", origin: "user", subagent: null }));
+    const world = originRuntime(command, "u1");
+
+    world.attention.adoptQuestions([pendingQuestion("r1", "u2")]);
+    expect(command).not.toHaveBeenCalled();
+    expect(world.state.questions["q-r1"]?.acting).toBe("u2");
+  });
+});

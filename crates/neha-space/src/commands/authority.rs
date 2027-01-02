@@ -8,11 +8,12 @@
 
 use neha::flags::{FeatureFlag, FlagEvaluation, FlagStage, LabsOverride};
 use neha::id::Id;
+use neha::record::RunOrigin;
 
 use crate::config::DeploymentMode;
 use crate::error::ApiError;
 use crate::identity::Account;
-use neha_record::state::{State, StateAccess as _, StateRef, UserView};
+use neha_record::state::{RunView, State, StateAccess as _, StateRef, UserView};
 
 /// Returns the Space's Users in the order they joined.
 pub(super) fn members(state: &State) -> impl Iterator<Item = &UserView> {
@@ -125,6 +126,20 @@ pub(crate) fn group_read(state: &State, group: Id, account: Id) -> Result<(), Ap
     } else {
         Err(ApiError::not_found("no such Group or Board"))
     }
+}
+
+/// Whether the listener's next words may answer this Run's Question.
+///
+/// Mirrors the typed-send rule in `dispatch/send.rs`: only a foreground User
+/// Run (or a BoardTask Run in a threaded container) without a Subagent and not
+/// quiet is answered directly. A background Run's Question stays pending for
+/// its Card or QuestionDock and never becomes a voice `QuestionDecide` or
+/// blocks recorded small talk.
+pub(crate) fn question_answerable_by_voice(state: &State, run: &RunView) -> bool {
+    let threaded = state.is_threaded_container(run.chat);
+    (run.origin == RunOrigin::User || (threaded && run.origin == RunOrigin::BoardTask))
+        && run.subagent.is_none()
+        && !run.quiet
 }
 
 #[cfg(test)]
