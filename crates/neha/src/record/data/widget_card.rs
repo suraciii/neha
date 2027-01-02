@@ -348,26 +348,151 @@ fn unclosed_raw_text_error(tag: &str) -> EventDataError {
     ))
 }
 
-fn duplicate_id_error(id: &str) -> EventDataError {
-    EventDataError::Data(format!(
-        "widget HTML repeats id {:?}; each id must be unique because scripts, labels, and SVG \
-         references resolve by id",
-        clip_for_error(id, 48)
-    ))
+fn duplicate_id_error() -> EventDataError {
+    EventDataError::Data(
+        "widget HTML repeats an id attribute; each id must be unique because scripts, labels, and \
+         SVG references resolve by id"
+            .to_owned(),
+    )
 }
 
-fn non_finite_svg_error(tag: &str, attr: &str, token: &str) -> EventDataError {
-    EventDataError::Data(format!(
-        "widget HTML has a non-finite SVG value `{token}` in <{tag}> attribute `{attr}`; compute \
-         finite numbers before rendering SVG (NaN/Infinity render nothing)"
-    ))
+/// Standard SVG numeric/geometric/transform/presentation attributes whose
+/// values can carry a non-finite number.
+const SVG_NUMERIC_ATTRIBUTES: &[&str] = &[
+    "x",
+    "y",
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+    "cx",
+    "cy",
+    "r",
+    "rx",
+    "ry",
+    "width",
+    "height",
+    "dx",
+    "dy",
+    "d",
+    "points",
+    "viewBox",
+    "transform",
+    "gradientTransform",
+    "patternTransform",
+    "stroke-width",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-miterlimit",
+    "opacity",
+    "fill-opacity",
+    "stroke-opacity",
+    "font-size",
+    "offset",
+    "stdDeviation",
+    "fx",
+    "fy",
+    "fr",
+    "pathLength",
+    "startOffset",
+    "rotate",
+    "scale",
+];
+
+/// Standard SVG element names safe to echo back in a validation message.
+const SVG_TAGS: &[&str] = &[
+    "a",
+    "animate",
+    "animateMotion",
+    "animateTransform",
+    "circle",
+    "clipPath",
+    "defs",
+    "desc",
+    "ellipse",
+    "feBlend",
+    "feColorMatrix",
+    "feComponentTransfer",
+    "feComposite",
+    "feConvolveMatrix",
+    "feDiffuseLighting",
+    "feDisplacementMap",
+    "feDistantLight",
+    "feDropShadow",
+    "feFlood",
+    "feFuncA",
+    "feFuncB",
+    "feFuncG",
+    "feFuncR",
+    "feGaussianBlur",
+    "feImage",
+    "feMerge",
+    "feMergeNode",
+    "feMorphology",
+    "feOffset",
+    "fePointLight",
+    "feSpecularLighting",
+    "feSpotLight",
+    "feTile",
+    "feTurbulence",
+    "filter",
+    "foreignObject",
+    "g",
+    "image",
+    "line",
+    "linearGradient",
+    "marker",
+    "mask",
+    "metadata",
+    "mpath",
+    "path",
+    "pattern",
+    "polygon",
+    "polyline",
+    "radialGradient",
+    "rect",
+    "script",
+    "set",
+    "stop",
+    "style",
+    "svg",
+    "switch",
+    "symbol",
+    "text",
+    "textPath",
+    "title",
+    "tspan",
+    "use",
+    "view",
+];
+
+fn canonical_svg_tag(tag: &str) -> Option<&'static str> {
+    SVG_TAGS
+        .iter()
+        .copied()
+        .find(|candidate| candidate.eq_ignore_ascii_case(tag))
 }
 
-fn clip_for_error(text: &str, max_chars: usize) -> &str {
-    match text.char_indices().nth(max_chars) {
-        Some((index, _)) => &text[..index],
-        None => text,
-    }
+fn canonical_svg_numeric_attribute(attr: &str) -> Option<&'static str> {
+    SVG_NUMERIC_ATTRIBUTES
+        .iter()
+        .copied()
+        .find(|candidate| candidate.eq_ignore_ascii_case(attr))
+}
+
+fn non_finite_svg_error(tag: &str, attr: &str, token: &'static str) -> EventDataError {
+    // Never echo a model-supplied tag or attribute name: only a canonical name
+    // from the standard SVG whitelists may appear in the error text.
+    let element = canonical_svg_tag(tag)
+        .map(|name| format!("<{name}>"))
+        .unwrap_or_else(|| "an SVG element".to_owned());
+    let attribute = canonical_svg_numeric_attribute(attr)
+        .map(|name| format!("`{name}`"))
+        .unwrap_or_else(|| "a numeric attribute".to_owned());
+    EventDataError::Data(format!(
+        "widget HTML has a non-finite SVG value `{token}` in {element} attribute {attribute}; \
+         compute finite numbers before rendering SVG (NaN/Infinity render nothing)"
+    ))
 }
 
 struct WidgetAttr<'a> {
@@ -389,6 +514,7 @@ fn scan_widget_html(html: &str) -> Result<(), EventDataError> {
     let bytes = html.as_bytes();
     let mut index = 0;
     let mut svg_depth = 0usize;
+    let mut foreign_object_depth = 0usize;
     let mut ids = std::collections::HashSet::new();
     while index < bytes.len() {
         if bytes[index] != b'<' {
@@ -412,8 +538,11 @@ fn scan_widget_html(html: &str) -> Result<(), EventDataError> {
         if index + 1 < bytes.len() && bytes[index + 1] == b'/' {
             let name_start = index + 2;
             let name_end = tag_name_end(bytes, name_start);
-            if html[name_start..name_end].eq_ignore_ascii_case("svg") {
+            let end_name = &html[name_start..name_end];
+            if end_name.eq_ignore_ascii_case("svg") {
                 svg_depth = svg_depth.saturating_sub(1);
+            } else if end_name.eq_ignore_ascii_case("foreignobject") {
+                foreign_object_depth = foreign_object_depth.saturating_sub(1);
             }
             match html[name_end..].find('>') {
                 Some(offset) => index = name_end + offset + 1,
@@ -423,6 +552,10 @@ fn scan_widget_html(html: &str) -> Result<(), EventDataError> {
         }
 
         let name_start = index + 1;
+        if !bytes.get(name_start).is_some_and(u8::is_ascii_alphabetic) {
+            index += 1;
+            continue;
+        }
         let name_end = tag_name_end(bytes, name_start);
         if name_end == name_start {
             index += 1;
@@ -450,7 +583,7 @@ fn scan_widget_html(html: &str) -> Result<(), EventDataError> {
                 && !value.trim().is_empty()
                 && !ids.insert(value)
             {
-                return Err(duplicate_id_error(value));
+                return Err(duplicate_id_error());
             }
             if attr.name.eq_ignore_ascii_case("style") && css_external_resource(value).is_some() {
                 return Err(external_css_url_error());
@@ -481,8 +614,12 @@ fn scan_widget_html(html: &str) -> Result<(), EventDataError> {
                     "widget HTML cannot contain <meta http-equiv=\"refresh\">".to_owned(),
                 ));
             }
-            if inside_svg && let Some(token) = svg_value_non_finite_token(value) {
-                return Err(non_finite_svg_error(&tag, attr.name, token));
+            if inside_svg
+                && foreign_object_depth == 0
+                && let Some(canonical_attr) = canonical_svg_numeric_attribute(attr.name)
+                && let Some(token) = svg_value_non_finite_token(canonical_attr, value)
+            {
+                return Err(non_finite_svg_error(&tag, canonical_attr, token));
             }
         }
 
@@ -504,6 +641,9 @@ fn scan_widget_html(html: &str) -> Result<(), EventDataError> {
         }
         if is_svg && !self_closing {
             svg_depth += 1;
+        }
+        if tag == "foreignobject" && inside_svg && !self_closing {
+            foreign_object_depth += 1;
         }
         index = tag_end + 1;
     }
@@ -658,10 +798,51 @@ fn starts_with_ascii_ignore_case(bytes: &[u8], prefix: &[u8]) -> bool {
     bytes.len() >= prefix.len() && bytes[..prefix.len()].eq_ignore_ascii_case(prefix)
 }
 
-fn svg_value_non_finite_token(value: &str) -> Option<&str> {
-    value
-        .split(|ch: char| ch.is_ascii_whitespace() || matches!(ch, ',' | ';'))
-        .find(|token| matches!(*token, "NaN" | "Infinity" | "-Infinity"))
+fn svg_value_non_finite_token(attribute: &str, value: &str) -> Option<&'static str> {
+    let is_path_data = attribute.eq_ignore_ascii_case("d");
+    let is_boundary = |ch: char| {
+        ch.is_ascii_whitespace()
+            || matches!(ch, ',' | ';' | '(' | ')')
+            || (is_path_data
+                && matches!(
+                    ch,
+                    'M' | 'm'
+                        | 'L'
+                        | 'l'
+                        | 'H'
+                        | 'h'
+                        | 'V'
+                        | 'v'
+                        | 'C'
+                        | 'c'
+                        | 'S'
+                        | 's'
+                        | 'Q'
+                        | 'q'
+                        | 'T'
+                        | 't'
+                        | 'A'
+                        | 'a'
+                ))
+    };
+    for (needle, canonical) in [
+        ("-Infinity", "-Infinity"),
+        ("Infinity", "Infinity"),
+        ("NaN", "NaN"),
+    ] {
+        let mut from = 0;
+        while let Some(offset) = value[from..].find(needle) {
+            let start = from + offset;
+            let end = start + needle.len();
+            let before_ok = value[..start].chars().next_back().is_none_or(is_boundary);
+            let after_ok = value[end..].chars().next().is_none_or(is_boundary);
+            if before_ok && after_ok {
+                return Some(canonical);
+            }
+            from = start + 1;
+        }
+    }
+    None
 }
 
 fn css_external_resource(css: &str) -> Option<CssExternalResource> {
@@ -910,10 +1091,23 @@ mod tests {
         ] {
             let message = widget_data_error(bad);
             assert!(
-                message.contains("repeats id") && message.contains("dup"),
-                "duplicate id message should name the id: {message}"
+                message.contains("repeats an id attribute"),
+                "duplicate id message should explain the fix: {message}"
+            );
+            assert!(
+                !message.contains("dup"),
+                "duplicate id message must not echo the id value: {message}"
             );
         }
+
+        let secret = "sk-live-secret-99999";
+        let message = widget_data_error(&format!(
+            "<div id=\"{secret}\"></div><div id=\"{secret}\"></div>"
+        ));
+        assert!(
+            message.contains("repeats an id attribute") && !message.contains(secret),
+            "duplicate id message must never echo a secret: {message}"
+        );
     }
 
     #[test]
@@ -922,6 +1116,10 @@ mod tests {
             "<svg><text>infinity NaN</text></svg>",
             "<svg><path d=\"M0 0 L infinity 10\" data-note=\"nan\"/></svg>",
             "<div data-label=\"NaN\"></div>",
+            "<svg aria-label=\"Limit approaches Infinity\"><circle cx=\"5\" cy=\"5\" r=\"4\"/></svg>",
+            "<svg><circle cx=\"5\" cy=\"5\" r=\"4\" data-label=\"NaN\"/></svg>",
+            "<svg><foreignObject><div data-val=\"NaN\">ok</div></foreignObject></svg>",
+            "<svg><foreignObject><div width=\"NaN\">ok</div></foreignObject></svg>",
             "<script>const x = NaN; const y = Infinity; const z = -Infinity;</script>",
         ] {
             assert!(validate_widget_html(ok).is_ok(), "should allow {ok:?}");
@@ -932,9 +1130,27 @@ mod tests {
             message.contains("NaN") && message.contains("circle") && message.contains("cx"),
             "non-finite SVG message should name the element and attribute: {message}"
         );
+        let secret = "sk-live-secret-99999";
+        for bad in [
+            "<svg><sk-live-secret-99999 x=\"NaN\"/></svg>".to_owned(),
+            format!("<svg><rect x=\"NaN\" {secret}=\"x\"/></svg>"),
+        ] {
+            let message = widget_data_error(&bad);
+            assert!(
+                message.contains("non-finite SVG value") && !message.contains(secret),
+                "non-finite SVG message must never echo raw markup: {message}"
+            );
+        }
+        assert!(
+            widget_data_error(&format!("<svg><{secret} x=\"NaN\"/></svg>"))
+                .contains("an SVG element")
+        );
         for bad in [
             "<svg><path d=\"M0 0 L Infinity 10\"/></svg>",
+            "<svg><path d=\"M0,0LNaN,10\"/></svg>",
             "<svg><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"-Infinity\"/></svg>",
+            "<svg><g transform=\"translate(NaN, 10)\"></g></svg>",
+            "<svg><g transform=\"scale(Infinity)\"></g></svg>",
             "<svg><svg><circle cx=\"NaN\"/></svg></svg>",
             "<svg></svg><svg><rect width=\"NaN\"/></svg>",
             "<svg viewBox=\"0 0 NaN 10\"></svg>",
@@ -944,6 +1160,33 @@ mod tests {
                 "should reject {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn validate_widget_html_ignores_non_alphabetic_less_than_but_still_scans_following_tags() {
+        for ok in [
+            "<p>p<0.05</p>",
+            "<p>p<0.05 <svg><circle cx=\"5\" cy=\"5\" r=\"4\"/></svg></p>",
+            "<div>Price <$50</div>",
+            "<div>rate <10%</div>",
+            "<svg><text>y<10</text></svg>",
+            "<svg><text>y<10</svg><div width=\"NaN\">ok</div>",
+        ] {
+            assert!(validate_widget_html(ok).is_ok(), "should allow {ok:?}");
+        }
+
+        assert!(
+            widget_data_error("<p>p<0.05 <svg><circle cx=\"NaN\"/></svg></p>")
+                .contains("non-finite SVG value")
+        );
+        assert!(
+            widget_data_error("<div>Price <$50 <img src=\"https://x.test/a.png\"></div>")
+                .contains("offline zero-network sandbox")
+        );
+        assert!(
+            widget_data_error("<svg><text>y<10</svg><div><img src=\"https://x.test/a.png\"></div>")
+                .contains("offline zero-network sandbox")
+        );
     }
 
     #[test]
