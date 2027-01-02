@@ -107,6 +107,10 @@ function createFakeSpaceState(
     // command that names its own wait.
     timeouts: {} as Record<string, number | undefined>,
     handlers: null as SubscriptionHandlers | null,
+    // A test that needs a snapshot to arrive after subscribe resolves (for
+    // example a saved-cursor resumed first frame) defers the fake's opening
+    // snapshot and sends it explicitly through `handlers`.
+    deferSubscribeSnapshot: false,
     // The gates a test holds one command behind, by name, until it releases them.
     holds: {} as Record<string, Promise<void>[]>,
     // A command the Space refuses, with the error it answers. A test sets one to
@@ -118,6 +122,9 @@ function createFakeSpaceState(
     outdatedRelease: null as string | null,
     // Whether the Space advertises the multi-File Message capability.
     messageFilesSupported: true,
+    // An older Space's attention_list omits raw item kind metadata and the
+    // modern waiting_requests/summons/task_requests fields.
+    legacyAttention: false,
     // Whether the Space advertises `feature_flags` in its hello capabilities.
     featureFlagsSupported: true,
     // Whether the Space advertises `labs` in its hello capabilities (protocol 44+).
@@ -137,6 +144,7 @@ function createFakeSpaceState(
       space.helloRelease = null;
       space.outdatedRelease = null;
       space.messageFilesSupported = true;
+      space.legacyAttention = false;
       space.featureFlagsSupported = true;
       space.labsSupported = true;
       space.outgoingDraftEditsSupported = true;
@@ -170,6 +178,7 @@ function createFakeSpaceState(
       resetGroups(space);
       resetPlugins(space);
       space.handlers = null;
+      space.deferSubscribeSnapshot = false;
       resetRuns(space);
       resetMessages(space);
       resetVault(space);

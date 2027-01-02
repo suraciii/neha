@@ -18,6 +18,7 @@ import type {
   SubscriptionHandlers,
   VaultRequest,
 } from "@/shared/api";
+import { CURSOR_KEY } from "@/shared/lib/browser";
 import { createChatRuntime } from "./runtime";
 import { emptyChatState } from "./store";
 
@@ -72,12 +73,14 @@ const disposers: (() => void)[] = [];
 
 beforeEach(() => {
   vi.useFakeTimers();
+  localStorage.removeItem(CURSOR_KEY);
 });
 
 afterEach(() => {
   for (const dispose of disposers.splice(0)) dispose();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  localStorage.removeItem(CURSOR_KEY);
 });
 
 // Advances pending microtasks and debounce timers deterministically without
@@ -104,6 +107,25 @@ function event(kind: RecordEvent["kind"], data: Record<string, unknown>, seq = "
     author: { kind: "bot", id: "b1" },
     data,
   } as unknown as RecordEvent;
+}
+
+function questionItemForTest(id: string, text: string, conversation: "c1" | "g1"): AttentionItem {
+  const base = chatQuestionItemFor(id, `r-${id}`, `m-${id}`);
+  const kind = conversation === "g1" ? "group" : "chat";
+  const bot = conversation === "g1" ? "b2" : "b1";
+  return {
+    ...base,
+    conversation,
+    conversation_kind: kind,
+    bot,
+    summary: text,
+    question: {
+      ...(base.question as Record<string, unknown>),
+      chat: conversation,
+      bot,
+      input: { text },
+    },
+  } as AttentionItem;
 }
 
 /// Builds one runtime over a fake command surface.
@@ -2183,6 +2205,283 @@ describe("calibration", () => {
     connection(true);
     await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Live question"]));
     expect(value.digestWaiting()).toBe(1);
+  });
+
+  it("loads the resumed first snapshot's mute table without waiting for a second reconnect", async () => {
+    localStorage.setItem(CURSOR_KEY, "146");
+    const groupMuted = questionItemForTest("q-muted", "Muted question", "g1");
+    const live = questionItemForTest("q-live", "Live question", "c1");
+    const answers: ((list: NotificationList) => void)[] = [];
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        return new Promise<NotificationList>((resolve) => {
+          answers.push(resolve);
+        });
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        return { items: [groupMuted, live], waiting_requests: 1 } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+
+    const following = value.startFollowing();
+    await settle(() => expect(answers).toHaveLength(1));
+    // The saved cursor makes the first frame a resumed snapshot that lands
+    // while the opening mute read is still unsettled.
+    handlers().onSnapshot?.([], "150", true);
+    await settle(() => expect(answers).toHaveLength(2));
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    expect(value.digestWaitingPreviews()).toEqual([]);
+
+    // The old generation's answer arrives first and is discarded; the new
+    // generation's read is already in flight and is not duplicated.
+    answers[0]!({ mutes: [] });
+    await settle(() => expect(answers).toHaveLength(2));
+    expect(value.digestWaitingPreviews()).toEqual([]);
+    answers[1]!({
+      mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }],
+    });
+    await following;
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Live question"]));
+    expect(value.digestWaiting()).toBe(1);
+  });
+
+  it("re-reads the mute table after a cursor expiry and the resumed tail snapshot", async () => {
+    localStorage.setItem(CURSOR_KEY, "146");
+    const groupQuestion = questionItemForTest("q-muted", "Muted question", "g1");
+    const live = questionItemForTest("q-live", "Live question", "c1");
+    let table: NotificationList = {
+      mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }],
+    };
+    let listReads = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        listReads += 1;
+        return table;
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        return { items: [groupQuestion, live], waiting_requests: 2 } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "150", true);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Live question"]));
+
+    // The cursor expired and the Space's table no longer mutes g1; the
+    // resubscribe's tail frame must not leave the old mute in force.
+    table = { mutes: [] };
+    const before = listReads;
+    handlers().onCursorExpired?.();
+    await settle(() => expect(listReads).toBe(before + 1));
+    await settle(() => expect(value.digestWaitingPreviews()).toContain("Muted question"));
+    handlers().onSnapshot?.([], "tail", true);
+    await settle(() => expect(value.digestWaitingPreviews()).toContain("Muted question"));
+  });
+
+  it("re-reads the mute table when the first read answers after a reconnect", async () => {
+    const groupMuted = questionItemForTest("q-muted", "Muted question", "g1");
+    const live = questionItemForTest("q-live", "Live question", "c1");
+    let releaseFirst!: (list: NotificationList) => void;
+    let calls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        calls += 1;
+        if (calls === 1) {
+          return new Promise<NotificationList>((resolve) => {
+            releaseFirst = resolve;
+          });
+        }
+        return { mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }] };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        return { items: [groupMuted, live], waiting_requests: 1 } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers, connection } = runtimeWith(command);
+
+    const following = value.startFollowing();
+    await settle(() => expect(calls).toBe(1));
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    expect(value.digestWaitingPreviews()).toEqual([]);
+
+    connection(false);
+    connection(true);
+    // The old read answers for the previous generation: it is dropped, and a
+    // fresh read is issued without waiting for another reconnect.
+    releaseFirst({ mutes: [] });
+    await following;
+    await settle(() => expect(calls).toBe(2));
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Live question"]));
+    expect(value.digestWaiting()).toBe(1);
+  });
+
+  it("defers an older Space's away qualification until the mute table confirms", async () => {
+    const legacyQuestion = (id: string, text: string): AttentionItem => {
+      const { conversation_kind: _kind, ...rest } = questionItemForTest(id, text, "c1");
+      return rest as AttentionItem;
+    };
+    let releaseMutes!: (list: NotificationList) => void;
+    let listCalls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        listCalls += 1;
+        return new Promise<NotificationList>((resolve) => {
+          releaseMutes = resolve;
+        });
+      }
+      if (name === "digest_snapshot") {
+        return {
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          summary: "Two waits.",
+          summary_source: "fallback",
+          fingerprint: "fp-legacy",
+          computer_updates: [],
+        };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        return {
+          items: [legacyQuestion("q1", "First question"), legacyQuestion("q2", "Second question")],
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    const following = value.startFollowing();
+    await settle(() => expect(listCalls).toBe(1));
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    expect(chatState.attentionWaitingRequests).toBeNull();
+    expect(value.digestWaiting()).toBe(0);
+    expect(value.digestWaitingUnknown()).toBe(2);
+
+    // The away trigger arrives before the mute table answers: it is parked,
+    // not consumed, and no card or count is rendered.
+    await value.digestRefresh("away");
+    expect(command.mock.calls.filter(([name]) => name === "digest_snapshot")).toHaveLength(0);
+    expect(chatState.digest).toBeNull();
+
+    releaseMutes({ mutes: [] });
+    await following;
+    await settle(() => expect(chatState.digest?.fingerprint).toBe("fp-legacy"));
+    expect(value.digestWaiting()).toBe(2);
+    expect(value.digestWaitingUnknown()).toBe(0);
+  });
+
+  it("keeps an older Space batch parked through a reconnect until the table confirms", async () => {
+    const legacyQuestion = (id: string, text: string): AttentionItem => {
+      const { conversation_kind: _kind, ...rest } = questionItemForTest(id, text, "c1");
+      return rest as AttentionItem;
+    };
+    let mutesHeld = false;
+    let releaseMutes!: (list: NotificationList) => void;
+    let snapshotCalls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        if (!mutesHeld) return { mutes: [] };
+        return new Promise<NotificationList>((resolve) => {
+          releaseMutes = resolve;
+        });
+      }
+      if (name === "digest_snapshot") {
+        snapshotCalls += 1;
+        return {
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          summary: "Two waits.",
+          summary_source: "fallback",
+          fingerprint: "fp-legacy",
+          computer_updates: [],
+        };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        return {
+          items: [legacyQuestion("q1", "First question"), legacyQuestion("q2", "Second question")],
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    await value.digestRefresh("away");
+    await settle(() => expect(chatState.digest?.fingerprint).toBe("fp-legacy"));
+    expect(snapshotCalls).toBe(1);
+
+    // Reconnect invalidates the old unmute proof while the new mute read is
+    // still held: the unrevoked batch is parked (hidden by the surface gate),
+    // not retired, and no count is invented from unknown candidates.
+    mutesHeld = true;
+    handlers().onSnapshot?.([], "2", true);
+    await settle(() => expect(value.digestWaitingUnknown()).toBe(2));
+    expect(value.digestWaiting()).toBe(0);
+    expect(chatState.digest?.fingerprint).toBe("fp-legacy");
+
+    mutesHeld = false;
+    releaseMutes({ mutes: [] });
+    await settle(() => expect(value.digestWaiting()).toBe(2));
+    await settle(() => expect(chatState.digest?.fingerprint).toBe("fp-legacy"));
+    expect(snapshotCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  it("never opens an older Space card for fully muted waits", async () => {
+    const legacyQuestion = (id: string, text: string): AttentionItem => {
+      const { conversation_kind: _kind, ...rest } = questionItemForTest(id, text, "c1");
+      return rest as AttentionItem;
+    };
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        return { mutes: [{ scope: { kind: "space" }, muted: true }] };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        return {
+          items: [legacyQuestion("q1", "First question"), legacyQuestion("q2", "Second question")],
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    expect(value.digestWaiting()).toBe(0);
+    expect(value.digestWaitingUnknown()).toBe(0);
+    await value.digestRefresh("away");
+    expect(chatState.digest).toBeNull();
+    expect(command.mock.calls.filter(([name]) => name === "digest_snapshot")).toHaveLength(0);
   });
 });
 

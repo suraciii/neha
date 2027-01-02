@@ -258,7 +258,13 @@ export function preferencesCommand(ctx: FakeContext, name: string, args: unknown
     case "attention_list": {
       // The Space derives one L1 list from live state; the fake answers the
       // waiting items its fixtures hold using the same authority rules.
-      const items = fakeAttentionItems(account.id);
+      const rawItems = fakeAttentionItems(account.id);
+      const items = space.legacyAttention
+        ? rawItems.map((item) => {
+            const { conversation_kind: _kind, ...rest } = item;
+            return rest as typeof item;
+          })
+        : rawItems;
       const waiting = space.waitingRequestsOverride ?? fakeWaitingCount();
       const result: CommandResultMap["attention_list"] = {
         items,
@@ -269,10 +275,12 @@ export function preferencesCommand(ctx: FakeContext, name: string, args: unknown
       // Match the real answer's serde omission: empty summons/task_requests
       // and a zero waiting_requests are absent on the wire, so a modern zero
       // cannot be told apart from an older Space by empty arrays alone.
-      if (space.attentionSummons.length > 0) result.summons = space.attentionSummons;
-      if (space.attentionTaskRequests.length > 0)
-        result.task_requests = space.attentionTaskRequests;
-      if (waiting > 0) result.waiting_requests = waiting;
+      if (!space.legacyAttention) {
+        if (space.attentionSummons.length > 0) result.summons = space.attentionSummons;
+        if (space.attentionTaskRequests.length > 0)
+          result.task_requests = space.attentionTaskRequests;
+        if (waiting > 0) result.waiting_requests = waiting;
+      }
       return result;
     }
     case "digest_snapshot": {

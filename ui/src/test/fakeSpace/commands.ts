@@ -283,6 +283,7 @@ export class FakeCommands {
     // A real Space answers a subscribe with one snapshot frame, which a page
     // that asked for no cursor reads as its first page of the record.
     await Promise.resolve();
+    if (space.deferSubscribeSnapshot) return;
     handlers.onSnapshot?.([], "", false);
   }
 

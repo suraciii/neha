@@ -227,7 +227,8 @@ describe("snapshot cursor persistence", () => {
     expect(calibrate).toHaveBeenCalledWith({ skipListsAndActive: true });
     expect(refreshAfterResume).not.toHaveBeenCalled();
     expect(onResumed).not.toHaveBeenCalled();
-    expect(loadMutes).toHaveBeenCalledTimes(1);
+    // The initial read and the new generation opened by the resumed snapshot.
+    expect(loadMutes).toHaveBeenCalledTimes(2);
     expect(command.mock.calls.filter(([name]) => name === "feature_flags")).toHaveLength(1);
 
     // Mid-session reconnect: `resumed = true` after initial boot must still run full calibration.
@@ -238,8 +239,50 @@ describe("snapshot cursor persistence", () => {
     expect(calibrate).toHaveBeenLastCalledWith(undefined);
     expect(refreshAfterResume).toHaveBeenCalledTimes(1);
     expect(onResumed).toHaveBeenCalledTimes(1);
-    expect(loadMutes).toHaveBeenCalledTimes(2);
+    expect(loadMutes).toHaveBeenCalledTimes(3);
     expect(command.mock.calls.filter(([name]) => name === "feature_flags")).toHaveLength(2);
+  });
+
+  it("starts a fresh mute read when the cursor expires", async () => {
+    let handlers!: SubscriptionHandlers;
+    const loadMutes = vi.fn(async () => {});
+    const invalidateMutes = vi.fn();
+    const record = createRecordFeed({
+      commands: {
+        command: vi.fn(async () => []),
+        subscribe: vi.fn(async (value: SubscriptionHandlers) => {
+          handlers = value;
+        }),
+        supportsAutomations: () => false,
+      } as unknown as Commands,
+      updateShell: vi.fn(),
+      updateChat: vi.fn(),
+      applyRecordEvent: vi.fn(),
+      applyMutedEvent: vi.fn(),
+      calibrate: vi.fn(async () => {}),
+      refreshAfterResume: vi.fn(async () => {}),
+      loadMutes,
+      invalidateMutes,
+      startPresence: vi.fn(),
+      setAutomationsSupported: vi.fn(),
+      markMutesLoaded: vi.fn(),
+      orderBots: (bots) => bots,
+      seedChats: vi.fn(),
+      seedGroups: vi.fn(),
+      activeConversation: () => null,
+      activeId: () => null,
+      isMobile: () => false,
+      remember: vi.fn(),
+      selectConversation: vi.fn(async () => {}),
+    });
+    await record.startFollowing();
+    expect(loadMutes).toHaveBeenCalledTimes(1);
+
+    handlers.onCursorExpired?.();
+
+    expect(invalidateMutes).toHaveBeenCalledTimes(1);
+    expect(loadMutes).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem(CURSOR_KEY)).toBeNull();
   });
 
   it("treats a post-error reconnect snapshot as a real resume even if no boot snapshot landed", async () => {

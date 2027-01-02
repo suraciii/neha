@@ -11,6 +11,7 @@ import type {
   Chat,
   Group,
   Message,
+  NotificationScope,
   PlanEntry,
   QuestionView,
   RunActivity,
@@ -180,6 +181,7 @@ function setup(
   runBots: Record<string, string> = {},
   muted?: AttentionMuteLookup,
   boards: readonly BoardView[] = [],
+  muteCurrent?: (scope: NotificationScope) => boolean,
 ) {
   const [chatState, setChatState] = createStore<ChatState>({ ...emptyChatState(), ...overrides });
   const [account] = createSignal<Account | null>({
@@ -212,6 +214,7 @@ function setup(
     runBotOf: (run) => runBots[run] ?? null,
     workingPredecessor: () => null,
     muted,
+    muteCurrent,
     boards: () => boards,
   });
   return {
@@ -907,6 +910,77 @@ describe("chat selectors", () => {
         flush();
         expect(selectors.digestWaiting()).toBe(0);
         expect(selectors.digestWaitingPreviews()).toEqual([]);
+      },
+    );
+  });
+
+  it("uses a fresh explicit count over an old-generation conservative mute", () => {
+    const [spaceCurrent, setSpaceCurrent] = createSignal(false);
+    inRoot(
+      () =>
+        setup(
+          {
+            chats: [chat("h1")],
+            questions: {
+              q1: question("q1", { chat: "h1", input: { text: "Live question" } }),
+            },
+            attention: {
+              questions: { q1: "h1" },
+              approvals: {},
+              requests: {},
+              takeovers: {},
+            },
+            attentionWaitingRequests: 1,
+          },
+          {},
+          {},
+          (scope) => (scope.kind === "space" ? "muted" : "unmuted"),
+          [],
+          (scope) => (scope.kind === "space" ? spaceCurrent() : true),
+        ),
+      ({ selectors }) => {
+        // The old-generation carry hides content but cannot deny the fresh
+        // explicit total.
+        expect(selectors.digestWaiting()).toBe(1);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+        setSpaceCurrent(true);
+        flush();
+        // A current-generation Space mute remains the newest fact.
+        expect(selectors.digestWaiting()).toBe(0);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+      },
+    );
+  });
+
+  it("exposes unconfirmed candidates separately from the trusted count", () => {
+    const [unknown, setUnknown] = createSignal(true);
+    inRoot(
+      () =>
+        setup(
+          {
+            chats: [chat("h1")],
+            questions: {
+              q1: question("q1", { chat: "h1", input: { text: "One" } }),
+              q2: question("q2", { chat: "h1", input: { text: "Two" } }),
+            },
+            attention: {
+              questions: { q1: "h1", q2: "h1" },
+              approvals: {},
+              requests: {},
+              takeovers: {},
+            },
+          },
+          {},
+          {},
+          () => (unknown() ? "unknown" : "unmuted"),
+        ),
+      ({ selectors }) => {
+        expect(selectors.digestWaiting()).toBe(0);
+        expect(selectors.digestWaitingUnknown()).toBe(2);
+        setUnknown(false);
+        flush();
+        expect(selectors.digestWaiting()).toBe(2);
+        expect(selectors.digestWaitingUnknown()).toBe(0);
       },
     );
   });

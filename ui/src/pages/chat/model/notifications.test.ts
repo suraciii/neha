@@ -216,6 +216,100 @@ describe("notification mute restoration", () => {
     expect(mutes.muted(scope)).toBe(true);
   });
 
+  it("keeps a listed mute as the rollback fact when a concurrent write is refused", async () => {
+    const scope = { kind: "group", group: "g1" } as const;
+    let answer!: (list: NotificationList) => void;
+    let reject!: (reason: Error) => void;
+    const command = vi.fn(
+      () =>
+        new Promise((_resolve, rejectWrite) => {
+          reject = rejectWrite;
+        }),
+    );
+    const mutes = harness(
+      () =>
+        new Promise<NotificationList>((resolve) => {
+          answer = resolve;
+        }),
+      command,
+    );
+
+    const writing = mutes.setMuted(scope, true);
+    const loading = mutes.loadMutes();
+    answer({ mutes: [{ scope, muted: true }] });
+    await loading;
+    // The list answer is the trusted fallback while the local write waits.
+    expect(mutes.muteState(scope)).toBe("muted");
+
+    reject(new Error("notification_mute timed out"));
+    await expect(writing).resolves.toBe(false);
+
+    // A refused write rolls back to the listed mute, not to a pre-list false.
+    expect(mutes.muted(scope)).toBe(true);
+    expect(mutes.muteState(scope)).toBe("muted");
+    expect(mutes.muteIsCurrent(scope)).toBe(true);
+  });
+
+  it("rolls a refused unmute back to the listed mute while the write was pending", async () => {
+    const scope = { kind: "group", group: "g1" } as const;
+    let answer!: (list: NotificationList) => void;
+    let reject!: (reason: Error) => void;
+    const command = vi.fn(
+      () =>
+        new Promise((_resolve, rejectWrite) => {
+          reject = rejectWrite;
+        }),
+    );
+    const mutes = harness(
+      () =>
+        new Promise<NotificationList>((resolve) => {
+          answer = resolve;
+        }),
+      command,
+    );
+
+    const writing = mutes.setMuted(scope, false);
+    const loading = mutes.loadMutes();
+    answer({ mutes: [{ scope, muted: true }] });
+    await loading;
+    expect(mutes.muteState(scope)).toBe("muted");
+
+    reject(new Error("notification_mute refused"));
+    await expect(writing).resolves.toBe(false);
+
+    expect(mutes.muted(scope)).toBe(true);
+    expect(mutes.muteState(scope)).toBe("muted");
+  });
+
+  it("keeps the list's unmuted fact when a pending mute write fails", async () => {
+    const scope = { kind: "group", group: "g1" } as const;
+    let answer!: (list: NotificationList) => void;
+    let reject!: (reason: Error) => void;
+    const command = vi.fn(
+      () =>
+        new Promise((_resolve, rejectWrite) => {
+          reject = rejectWrite;
+        }),
+    );
+    const mutes = harness(
+      () =>
+        new Promise<NotificationList>((resolve) => {
+          answer = resolve;
+        }),
+      command,
+    );
+
+    const writing = mutes.setMuted(scope, true);
+    const loading = mutes.loadMutes();
+    answer({ mutes: [] });
+    await loading;
+    reject(new Error("notification_mute refused"));
+    await expect(writing).resolves.toBe(false);
+
+    expect(mutes.muted(scope)).toBe(false);
+    expect(mutes.muteState(scope)).toBe("unmuted");
+  });
+
   it("keeps a live mute when the in-flight list predates it", async () => {
     const scope = { kind: "space" } as const;
     let answer!: (list: NotificationList) => void;

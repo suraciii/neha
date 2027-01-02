@@ -1,7 +1,11 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush, Show } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
+import {
+  closeShortcutLayer,
+  forgetShortcutLayers,
+  modalStackDepth,
+} from "@/shared/lib/interaction";
 import DialogShell from "@/shared/ui/DialogShell";
 import { stubMatchMedia } from "@/test/browserEnv";
 import FileLightbox from "./FileLightbox";
@@ -20,6 +24,14 @@ function spinnerMark(dialog: HTMLElement): Element | null {
 }
 
 describe("FileLightbox progressive loading", () => {
+  it("registers one modal layer while mounted and releases it on unmount", () => {
+    const view = render(() => <FileLightbox id="f1" name="photo.png" onClose={vi.fn()} />);
+    expect(modalStackDepth()).toBe(1);
+    view.unmount();
+    flush();
+    expect(modalStackDepth()).toBe(0);
+  });
+
   it("shows the cached thumbnail under the full image and removes it once the full image loads", () => {
     render(() => <FileLightbox id="f1" name="photo.png" onClose={vi.fn()} />);
 

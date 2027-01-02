@@ -54,6 +54,7 @@ function setup(options: {
   accountId?: string | null;
   waitingCount?: () => number;
   retryableCount?: () => number;
+  unknownWaitingCount?: () => number;
   activeConversation?: () => Conversation | null;
   connected?: boolean;
   reply?: (name: string, args?: unknown) => Promise<unknown> | unknown;
@@ -82,6 +83,7 @@ function setup(options: {
     accountId: () => (options.accountId === undefined ? "u1" : options.accountId),
     waitingCount: options.waitingCount ?? (() => 0),
     retryableCount: options.retryableCount ?? (() => 0),
+    unknownWaitingCount: options.unknownWaitingCount ?? (() => 0),
     activeConversation: options.activeConversation ?? (() => null),
     refreshAttention,
   });
@@ -680,5 +682,98 @@ describe("keeping the last actionable item", () => {
     await runtime.refresh("asked");
     expect(command).toHaveBeenCalledTimes(2);
     expect(current.digest?.fingerprint).toBe("fp-new");
+  });
+
+  it("defers an away trigger while unknown candidates could reach the threshold", async () => {
+    let waiting = 0;
+    let unknown = 2;
+    const chat = state({ attentionLoaded: true });
+    const { runtime, command } = setup({
+      chat,
+      waitingCount: () => waiting,
+      unknownWaitingCount: () => unknown,
+    });
+
+    await runtime.refresh("away");
+    expect(command).not.toHaveBeenCalled();
+    expect(chat.digest).toBeNull();
+    expect(runtime.isUncertain()).toBe(true);
+
+    // Confirmation reaches the threshold: the original trigger is judged once.
+    waiting = 2;
+    unknown = 0;
+    runtime.recheckQualification();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(chat.digest?.fingerprint).toBe("fp-1");
+  });
+
+  it("drops a deferred trigger when confirmation proves fewer than two", async () => {
+    let waiting = 0;
+    let unknown = 2;
+    const chat = state({ attentionLoaded: true });
+    const { runtime, command } = setup({
+      chat,
+      waitingCount: () => waiting,
+      unknownWaitingCount: () => unknown,
+    });
+    await runtime.refresh("away");
+    expect(runtime.isUncertain()).toBe(true);
+
+    waiting = 1;
+    unknown = 0;
+    runtime.recheckQualification();
+    await Promise.resolve();
+    expect(command).not.toHaveBeenCalled();
+    expect(chat.digest).toBeNull();
+    expect(runtime.isUncertain()).toBe(false);
+
+    // A later background change does not reopen without a fresh trigger.
+    waiting = 2;
+    runtime.recheckQualification();
+    await Promise.resolve();
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  it("discards a deferred trigger when the batch is closed", async () => {
+    let waiting = 0;
+    let unknown = 2;
+    const chat = state({ attentionLoaded: true });
+    const { runtime, command } = setup({
+      chat,
+      waitingCount: () => waiting,
+      unknownWaitingCount: () => unknown,
+    });
+    await runtime.refresh("away");
+    runtime.dismiss();
+    waiting = 2;
+    unknown = 0;
+    runtime.recheckQualification();
+    await Promise.resolve();
+    expect(command).not.toHaveBeenCalled();
+    expect(chat.digest).toBeNull();
+  });
+
+  it("parks an open batch while unknown candidates could restore it", async () => {
+    let waiting = 0;
+    let unknown = 2;
+    const chat = state({ digest: { ...openCard }, attentionLoaded: true });
+    const { runtime, command } = setup({
+      chat,
+      waitingCount: () => waiting,
+      unknownWaitingCount: () => unknown,
+    });
+
+    await runtime.refresh("refresh");
+    expect(command).not.toHaveBeenCalled();
+    expect(chat.digest?.fingerprint).toBe("fp-open");
+    expect(runtime.isUncertain()).toBe(true);
+
+    waiting = 2;
+    unknown = 0;
+    await runtime.refresh("refresh");
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(chat.digest?.fingerprint).toBe("fp-1");
   });
 });

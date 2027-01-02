@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Card, EntityRefKind, ResolvedEntity, SendOutcome } from "@/shared/api";
+import { modalStackDepth } from "@/shared/lib/interaction";
 import { EntityRefProvider, type EntityRefResolver } from "@/shared/ui/Markdown";
 import { declValue, findRules, mediaQueries, readAllSheets } from "@/test/cssAudit";
 import { assembleExportHtml, clearWidgetAssetCache, loadWidgetHtml } from "../model/widgetAssets";
@@ -494,10 +495,13 @@ describe("InlineWidgetCard", () => {
     const expandBtn = view.getByRole("button", { name: "Expand" });
     expect(view.queryByRole("dialog")).toBeNull();
     expect(view.container.querySelector("[data-widget-scrim]")).toBeNull();
+    flush();
+    expect(modalStackDepth()).toBe(0);
 
     flush(() => fireEvent.click(expandBtn));
     const dialog = view.getByRole("dialog", { name: "Compound Interest" });
     expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(modalStackDepth()).toBe(1);
     const scrim = view.container.querySelector("[data-widget-scrim]");
     expect(scrim).not.toBeNull();
     await waitFor(() =>
@@ -520,6 +524,7 @@ describe("InlineWidgetCard", () => {
     flush(() => fireEvent.click(scrim as HTMLElement));
     expect(view.queryByRole("dialog")).toBeNull();
     expect(view.container.querySelector("[data-widget-scrim]")).toBeNull();
+    expect(modalStackDepth()).toBe(0);
     expect((frame.parentElement as HTMLElement).style.height).toBe("360px");
     await waitFor(() =>
       expect(document.activeElement).toBe(view.getByRole("button", { name: "Expand" })),

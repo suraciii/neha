@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { Computer, FileSummary, RunActivity } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { closeShortcutLayer } from "@/shared/lib/interaction";
+import { closeShortcutLayer, modalStackDepth } from "@/shared/lib/interaction";
 import ScreenPanel from "./ScreenPanel";
 import {
   ariaButton,
@@ -993,6 +993,28 @@ describe("the screen workbench discoverability", () => {
 
 // Layout, focus migration, and landscape chrome on the phone and desktop card.
 describe("the screen's expanded and landscape surfaces", () => {
+  it("registers only its covering modes in the shared modal stack", () => {
+    const [immersive, setImmersive] = createSignal(false);
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} immersive={immersive()} />);
+    live();
+    expect(modalStackDepth()).toBe(0);
+
+    fireEvent.click(ariaButton(view, "Full screen"));
+    flush();
+    expect(modalStackDepth()).toBe(1);
+
+    fireEvent.click(ariaButton(view, "Exit full screen"));
+    flush();
+    expect(modalStackDepth()).toBe(0);
+
+    setImmersive(true);
+    flush();
+    expect(modalStackDepth()).toBe(1);
+    view.unmount();
+    flush();
+    expect(modalStackDepth()).toBe(0);
+  });
+
   it("keeps the inline card full width with the real picture ratio", () => {
     const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
     live();

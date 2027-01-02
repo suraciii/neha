@@ -13,6 +13,7 @@ import type {
 import {
   closeShortcutLayer,
   forgetShortcutLayers,
+  modalStackDepth,
   setTheme,
   shortcutFor,
 } from "@/shared/lib/interaction";
@@ -1548,7 +1549,10 @@ describe("the presentation and the docked pane", () => {
     expect(root.getAttribute("role")).toBe("dialog");
     expect(root.getAttribute("aria-modal")).toBeNull();
 
-    fireEvent.click(element<HTMLButtonElement>(docked.view.container, '[aria-label="Fullscreen"]'));
+    const fullscreen = await waitFor(() =>
+      element<HTMLButtonElement>(docked.view.container, '[aria-label="Fullscreen"]'),
+    );
+    fireEvent.click(fullscreen);
     await waitFor(() => expect(root.classList.contains("page-viewer--presenting")).toBe(true));
     expect(root.classList.contains("page-viewer--docked")).toBe(true);
     expect(root.getAttribute("aria-modal")).toBe("true");
@@ -1561,5 +1565,43 @@ describe("the presentation and the docked pane", () => {
     expect(docked.view.container.querySelector("[data-sibling]")?.hasAttribute("inert")).toBe(
       false,
     );
+  });
+
+  it("registers a modal layer only while it covers the Chat", async () => {
+    const docked = setup(page(), () => page(), { docked: true });
+    await waitFor(() => expect(element(docked.view.container, "[data-page-viewer]")).toBeTruthy());
+    expect(modalStackDepth()).toBe(0);
+
+    const fullscreenAgain = await waitFor(() =>
+      element<HTMLButtonElement>(docked.view.container, '[aria-label="Fullscreen"]'),
+    );
+    fireEvent.click(fullscreenAgain);
+    await waitFor(() =>
+      expect(element(docked.view.container, "[data-page-viewer]").getAttribute("aria-modal")).toBe(
+        "true",
+      ),
+    );
+    expect(modalStackDepth()).toBe(1);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() =>
+      expect(
+        element(docked.view.container, "[data-page-viewer]").getAttribute("aria-modal"),
+      ).toBeNull(),
+    );
+    expect(modalStackDepth()).toBe(0);
+
+    fireEvent.click(element<HTMLButtonElement>(docked.view.container, '[aria-label="Fullscreen"]'));
+    await waitFor(() => expect(modalStackDepth()).toBe(1));
+    docked.view.unmount();
+    flush();
+    expect(modalStackDepth()).toBe(0);
+
+    const covered = setup(page(), () => page());
+    await waitFor(() => expect(element(covered.view.container, "[data-page-viewer]")).toBeTruthy());
+    expect(modalStackDepth()).toBe(1);
+    covered.view.unmount();
+    flush();
+    expect(modalStackDepth()).toBe(0);
   });
 });

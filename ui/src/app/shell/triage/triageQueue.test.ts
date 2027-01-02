@@ -11,6 +11,7 @@ import type {
 } from "@/shared/api";
 import {
   buildTriageItems,
+  currentMutedAttentionCount,
   EXPIRY_SOON_MS,
   evaluateVerticalSwipe,
   moveKeyToEnd,
@@ -559,6 +560,59 @@ describe("the triage queue model", () => {
         groups: [],
         boards: [],
         notificationMuteState: () => "unmuted",
+      }),
+    ).toBe(1);
+  });
+
+  it("treats an old-generation conservative mute as unconfirmed, not resolved", () => {
+    const input = {
+      entries: [questionEntry("q1", "h1")],
+      chats: [chat("h1")],
+      groups: [],
+      bots: [bot("b1", "Scout")],
+    };
+    const spaceMuted = (scope: { kind: string }) =>
+      scope.kind === "space" ? ("muted" as const) : ("unmuted" as const);
+    expect(
+      buildTriageItems({
+        ...input,
+        notificationMuteState: spaceMuted,
+        notificationMuteCurrent: () => false,
+      }),
+    ).toEqual([]);
+    expect(
+      unconfirmedAttentionCount({
+        ...input,
+        notificationMuteState: spaceMuted,
+        notificationMuteCurrent: () => false,
+      }),
+    ).toBe(1);
+    expect(
+      currentMutedAttentionCount({
+        ...input,
+        notificationMuteState: spaceMuted,
+        notificationMuteCurrent: () => false,
+      }),
+    ).toBe(0);
+    expect(
+      buildTriageItems({
+        ...input,
+        notificationMuteState: spaceMuted,
+        notificationMuteCurrent: () => true,
+      }),
+    ).toEqual([]);
+    expect(
+      unconfirmedAttentionCount({
+        ...input,
+        notificationMuteState: spaceMuted,
+        notificationMuteCurrent: () => true,
+      }),
+    ).toBe(0);
+    expect(
+      currentMutedAttentionCount({
+        ...input,
+        notificationMuteState: spaceMuted,
+        notificationMuteCurrent: () => true,
       }),
     ).toBe(1);
   });
