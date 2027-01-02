@@ -19,6 +19,7 @@ mod groups;
 mod guide;
 mod identity;
 mod models;
+mod parity;
 mod plugins;
 mod skills;
 
@@ -1089,28 +1090,6 @@ async fn scripted_provider() -> (String, Script, tokio::task::JoinHandle<()>) {
         },
         task,
     )
-}
-
-/// Serves a model list for one Provider's discovery, as its endpoint would.
-fn models_endpoint(models: &'static str) -> (String, std::thread::JoinHandle<()>) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let body = format!(r#"{{"data":{models}}}"#);
-    let handle = std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else {
-                break;
-            };
-            let mut request = [0_u8; 8192];
-            let _ = std::io::Read::read(&mut stream, &mut request);
-            let response = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
-        }
-    });
-    (format!("http://{addr}/v1"), handle)
 }
 
 /// Runs a Local-Computer test only where this machine can fence a Bot.
@@ -3371,6 +3350,17 @@ fn the_cli_saves_lists_and_removes_a_vault_entry() {
         assert!(row.contains(shown), "the row names {shown}: {row}");
     }
     assert!(!listed.contains(VAULT_VALUE), "{listed}");
+    let listed_json: serde_json::Value =
+        serde_json::from_str(&run(&home, &credential, &["vault", "list", "--json"]))
+            .expect("vault list JSON");
+    let entries = listed_json.as_array().expect("entries array");
+    assert_eq!(entries.len(), 1, "{listed_json}");
+    assert_eq!(entries[0]["entry"], json!(entry));
+    assert_eq!(
+        entries[0]["last_used"],
+        serde_json::Value::Null,
+        "an unused entry spells last_used as null: {listed_json}"
+    );
     assert!(
         run(&home, &credential, &["vault", "requests"])
             .trim()

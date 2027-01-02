@@ -195,6 +195,22 @@
     {
       "value": "host\\path",
       "error": "not_a_host"
+    },
+    {
+      "value": ":+80",
+      "error": "invalid_port"
+    },
+    {
+      "value": "host:80:90",
+      "error": "invalid_port"
+    },
+    {
+      "value": "host:８０",
+      "error": "not_a_host"
+    },
+    {
+      "value": "bad host",
+      "error": "not_a_host"
     }
   ]
 }
