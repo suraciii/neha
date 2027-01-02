@@ -22,6 +22,15 @@
     background: currentColor;
   }
 
+  /* A badge inside a DetailRow note may wrap onto a second line instead of
+     forcing the note into one unbreakable line. */
+  .detail-row__note .badge {
+    height: auto;
+    min-height: var(--h-badge);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .badge--pulse .badge__dot {
     animation: state-pill-pulse var(--dur-pulse) var(--ease-soft) infinite;
   }

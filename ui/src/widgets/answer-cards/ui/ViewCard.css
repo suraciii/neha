@@ -105,6 +105,12 @@
     font-size: var(--text-sm);
   }
 
+  .view-card__footnote {
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--line-soft);
+    text-wrap: pretty;
+  }
+
   .view-card__metric {
     display: grid;
     gap: var(--gap-detail);
@@ -112,17 +118,18 @@
   }
 
   .view-card__metric-label {
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    line-height: 1.35;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: var(--lh-snug);
     overflow-wrap: anywhere;
   }
 
   .view-card__metric-value {
     color: var(--ink);
-    font-size: var(--text-title);
+    font-size: var(--text-display);
     font-weight: 600;
-    line-height: 1.25;
+    line-height: var(--lh-tight);
     letter-spacing: var(--tracking-tight);
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
@@ -132,6 +139,10 @@
     color: var(--success);
   }
 
+  .view-card__metric-value--warning {
+    color: var(--warning);
+  }
+
   .view-card__metric-value--danger {
     color: var(--danger);
   }
@@ -139,8 +150,99 @@
   .view-card__metric-note {
     color: var(--ink-3);
     font-size: var(--text-sm);
-    line-height: 1.35;
+    line-height: var(--lh-snug);
+    text-wrap: balance;
     overflow-wrap: anywhere;
+  }
+
+  .view-card__metric-note-date {
+    display: inline-block;
+    max-width: 100%;
+    vertical-align: top;
+  }
+
+  /* Host-assigned metric groups. The wide branch is the default; the existing
+     440px container query below switches to the narrow branch. */
+  .view-card__metrics {
+    display: grid;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .view-card__metrics[data-wide-layout="tiles"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .view-card__metrics[data-wide-layout="tiles"][data-wide-columns="3"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .view-card__metrics[data-wide-layout="tiles"][data-wide-columns="4"] {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .view-card__metrics[data-wide-layout="tiles"] .view-card__metric {
+    grid-row: span 3;
+    grid-template-rows: subgrid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    padding: var(--sp-3) var(--sp-2);
+    border-top: 0;
+    border-radius: var(--r-md);
+    background: var(--card-surface-subtle);
+  }
+
+  .view-card__metrics[data-wide-layout="tiles"] .view-card__metric-label {
+    text-wrap: balance;
+  }
+
+  .view-card__metrics[data-wide-layout="tiles"][data-notes="0"] .view-card__metric {
+    grid-row: span 2;
+  }
+
+  .view-card__metrics[data-wide-layout="rows"],
+  .view-card__metrics[data-wide-layout="stack"] {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    padding-inline: var(--sp-2);
+    border-radius: var(--r-md);
+    background: var(--card-surface-subtle);
+  }
+
+  .view-card__metrics[data-wide-layout="rows"] .view-card__metric,
+  .view-card__metrics[data-wide-layout="stack"] .view-card__metric {
+    padding-block: var(--sp-2);
+  }
+
+  .view-card__metrics[data-wide-layout="rows"] .view-card__metric + .view-card__metric,
+  .view-card__metrics[data-wide-layout="stack"] .view-card__metric + .view-card__metric {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .view-card__metrics[data-wide-layout="rows"] .view-card__metric {
+    grid-template-columns: minmax(0, 1fr) fit-content(42%);
+    column-gap: var(--gap-cluster);
+    align-items: center;
+  }
+
+  .view-card__metrics[data-wide-layout="rows"] .view-card__metric-value {
+    grid-column: 2;
+    grid-row: 1 / 3;
+    text-align: end;
+  }
+
+  .view-card__metrics[data-wide-layout="rows"] .view-card__metric-value:last-child {
+    grid-row: 1;
+  }
+
+  .view-card__metrics[data-wide-layout="rows"] .view-card__metric-note {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .view-card__details {
+    display: grid;
+    min-width: 0;
   }
 
   /* DetailRow assumes a zero-gap detail-list and stacks below 900px viewport;
@@ -166,8 +268,51 @@
     text-align: end;
   }
 
+  .view-card__details .view-card__detail {
+    margin-block: 0;
+    padding-block: var(--sp-3);
+    column-gap: var(--gap-group);
+    row-gap: var(--gap-cluster);
+  }
+
+  .view-card__details .view-card__detail:first-child:not(a) {
+    padding-top: 0;
+  }
+
+  .view-card__details .view-card__detail:last-child:not(a) {
+    padding-bottom: 0;
+  }
+
+  .view-card__detail .detail-row__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-detail) var(--gap-cluster);
+  }
+
+  .view-card__detail .detail-row__label {
+    font-weight: 600;
+    line-height: var(--lh-base);
+  }
+
   .view-card__detail .detail-row__note {
+    display: flex;
+    min-width: 0;
+    max-width: 100%;
+    color: var(--ink-3);
     overflow-wrap: anywhere;
+  }
+
+  .view-card__detail .detail-row__note:not(:has(.badge)) {
+    flex-basis: 100%;
+  }
+
+  .view-card__detail--prose .detail-row__value {
+    color: var(--ink-2);
+    line-height: var(--lh-base);
+    text-align: start;
+    justify-self: start;
+    text-wrap: balance;
   }
 
   .view-card__row > .view-card__detail {
@@ -184,13 +329,13 @@
   }
 
   /* A linked Detail row is one full-width hit area: symmetric vertical padding
-     and a quiet hover wash with subtle inline breathing room keep the hairline
-     centered without hugging the glyphs or focus ring. Only the label picks up
-     an underline, on hover. */
+     and a quiet hover wash keep the hairline centered without hugging the
+     glyphs or focus ring. Only the label picks up an underline, on hover. */
   .view-card__detail--link {
     align-items: center;
-    margin-inline: calc(-1 * var(--sp-1));
-    padding: var(--sp-2) var(--sp-1);
+    min-height: var(--h-ctl-lg);
+    margin-inline: 0;
+    padding: var(--sp-2) 0;
   }
 
   .view-card__detail--link:hover {
@@ -216,6 +361,10 @@
 
   .view-card__detail--success .detail-row__value {
     color: var(--success);
+  }
+
+  .view-card__detail--warning .detail-row__value {
+    color: var(--warning);
   }
 
   .view-card__detail--danger .detail-row__value {
@@ -277,6 +426,7 @@
     max-width: 100%;
     color: var(--ink-3);
     font-size: var(--text-sm);
+    font-weight: 500;
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
   }
@@ -305,11 +455,19 @@
 
   .view-card__fold {
     min-width: 0;
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .view-card__fold + .view-card__fold {
+    margin-top: calc(-1 * var(--gap-item));
   }
 
   .view-card__fold > .disclosure__trigger {
-    margin-inline: calc(-1 * var(--sp-1));
-    width: calc(100% + var(--sp-2));
+    width: 100%;
+    min-height: var(--h-ctl-lg);
+    margin-inline: 0;
+    padding-inline: 0;
+    color: var(--ink-2);
   }
 
   .view-card__fold .disclosure__summary {
@@ -388,7 +546,7 @@
     flex: 0 1 auto;
     max-width: 100%;
     height: auto;
-    min-height: var(--h-ctl-sm);
+    min-height: var(--h-ctl-lg);
     padding-block: var(--sp-1);
     white-space: normal;
     text-align: start;
@@ -404,6 +562,75 @@
   }
 
   @container (max-width: 440px) {
+    .view-card__metrics[data-wide-layout][data-narrow-layout="tiles"] {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .view-card__metrics[data-wide-layout][data-narrow-layout="rows"] .view-card__metric,
+    .view-card__metrics[data-wide-layout][data-narrow-layout="stack"] .view-card__metric {
+      grid-row: auto;
+      grid-template-rows: none;
+      grid-template-columns: minmax(0, 1fr);
+      align-items: stretch;
+      gap: var(--gap-detail);
+      padding-block: var(--sp-2);
+      padding-inline: 0;
+      border-top: 0;
+      border-radius: 0;
+      background: none;
+    }
+
+    .view-card__metrics[data-wide-layout][data-narrow-layout="rows"] .view-card__metric {
+      grid-template-columns: minmax(0, 1fr) fit-content(42%);
+      column-gap: var(--gap-cluster);
+      align-items: center;
+    }
+
+    .view-card__metrics[data-wide-layout][data-narrow-layout="rows"] .view-card__metric-label {
+      text-wrap: wrap;
+    }
+
+    .view-card__metrics[data-wide-layout][data-narrow-layout="rows"]
+      .view-card__metric
+      + .view-card__metric,
+    .view-card__metrics[data-wide-layout][data-narrow-layout="stack"]
+      .view-card__metric
+      + .view-card__metric {
+      border-top: 1px solid var(--line-soft);
+    }
+
+    .view-card__metrics[data-wide-layout][data-narrow-layout="rows"] .view-card__metric-value {
+      grid-column: 2;
+      grid-row: 1 / 3;
+      text-align: end;
+    }
+
+    .view-card__metrics[data-wide-layout][data-narrow-layout="rows"]
+      .view-card__metric-value:last-child {
+      grid-row: 1;
+    }
+
+    .view-card__metrics[data-wide-layout][data-narrow-layout="rows"] .view-card__metric-note {
+      grid-column: 1;
+      grid-row: 2;
+    }
+
+    .view-card__metrics[data-wide-layout][data-narrow-layout="rows"],
+    .view-card__metrics[data-wide-layout][data-narrow-layout="stack"] {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0;
+      padding-inline: var(--sp-2);
+      border-radius: var(--r-md);
+      background: var(--card-surface-subtle);
+    }
+
+    .view-card__metrics[data-wide-layout][data-narrow-layout="stack"] .view-card__metric-value,
+    .view-card__metrics[data-wide-layout][data-narrow-layout="stack"] .view-card__metric-note {
+      grid-column: auto;
+      grid-row: auto;
+      text-align: start;
+    }
+
     .view-card__row[data-count="4"] {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -411,6 +638,10 @@
     .view-card__detail:not(.view-card__detail--inline) {
       grid-template-columns: minmax(0, 1fr);
       gap: var(--gap-detail);
+    }
+
+    .view-card__details .view-card__detail {
+      row-gap: var(--gap-cluster);
     }
 
     .view-card__detail--inline {
@@ -427,6 +658,15 @@
     .view-card__detail:not(.view-card__detail--inline) .detail-row__value {
       justify-self: start;
       text-align: start;
+    }
+
+    .view-card__detail:not(.view-card__detail--inline) .detail-row__head {
+      justify-content: space-between;
+    }
+
+    .view-card__detail--prose .view-card__detail-text:lang(zh-CN) {
+      word-break: keep-all;
+      text-wrap: pretty;
     }
 
     .view-card__detail--novalue.view-card__detail--link {
@@ -448,8 +688,18 @@
     box-shadow: var(--elev-card);
   }
 
+  @media (max-width: 560px) {
+    .view-card {
+      border-radius: var(--r-card-phone);
+    }
+  }
+
   @media (forced-colors: active) {
     .view-card {
+      outline: 1px solid CanvasText;
+    }
+
+    .view-card__metrics {
       outline: 1px solid CanvasText;
     }
   }

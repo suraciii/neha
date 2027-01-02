@@ -26,7 +26,7 @@ const MAX_IMAGES = 4;
 // Mirrors the Rust `Id` UUID wire shape for image nodes, case-insensitively.
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const METRIC_TONES = new Set<ViewCardTone>(["neutral", "success", "danger"]);
+const METRIC_TONES = new Set<ViewCardTone>(["neutral", "success", "warning", "danger"]);
 const BADGE_TONES = new Set<ViewCardBadgeTone>([
   "neutral",
   "accent",
@@ -35,7 +35,7 @@ const BADGE_TONES = new Set<ViewCardBadgeTone>([
   "warning",
   "danger",
 ]);
-const METER_TONES = new Set<ViewCardMeterTone>(["accent", "success", "danger"]);
+const METER_TONES = new Set<ViewCardMeterTone>(["accent", "success", "warning", "danger"]);
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting control chars is this check's purpose.
 const SINGLE_LINE_CONTROL = /[\u0000-\u001F\u007F-\u009F]/;
