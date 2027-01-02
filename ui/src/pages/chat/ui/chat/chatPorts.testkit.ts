@@ -123,6 +123,10 @@ export interface ChatFlatProps {
   onNoteThreads?: (messages: Message[]) => void;
   // Looks up the Thread a Run belongs to from live events and Group snapshots.
   runThreadOf?: (run: string) => string | undefined;
+  // Looks up a Run's origin from live events and RunView reads.
+  runOriginOf?: (run: string) => string | undefined;
+  // Whether a Run is a Subagent.
+  isSubagentRun?: (run: string) => boolean;
   account: Account;
   // The Space's Users, so the Page viewer may offer the owner the people a
   // Page can be shared with.
@@ -583,6 +587,8 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       groupStateVersion: read("groupStateVersion"),
       onNoteThreads: read("onNoteThreads"),
       runThreadOf: fn("runThreadOf"),
+      runOriginOf: fn("runOriginOf"),
+      isSubagentRun: fn("isSubagentRun"),
       computer: read("computer"),
       computers: read("computers"),
       localComputerId: read("localComputerId"),

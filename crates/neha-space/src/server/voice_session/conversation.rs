@@ -1303,6 +1303,17 @@ impl Conversation {
                 let Some(question) = id_at(&event.data, "question") else {
                     return;
                 };
+                {
+                    let Ok(state) = self.server.state.read() else {
+                        return;
+                    };
+                    let Some(run_view) = state.runs.get(&run) else {
+                        return;
+                    };
+                    if !question_answerable_by_voice(&state, run_view) {
+                        return;
+                    }
+                }
                 let track = self.runs.entry(run).or_default();
                 if self.speak_run.is_none() && track.eligible && !track.quiet {
                     self.speak_run = Some(run);

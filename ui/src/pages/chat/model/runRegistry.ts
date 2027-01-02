@@ -1,8 +1,9 @@
 // The Run identity table: which Conversation each Run works in, which Bot and
 // Thread it belongs to, and which Runs are Subagents the page must keep out of
 // the Chat's own state machine. The maps are the page's memory of the events
-// it has heard, not a projection it renders; only `runThreads`/`rootRuns` carry
-// a version signal so reactive Thread and stream views pick up late updates.
+// it has heard, not a projection it renders; `runThreads`/`rootRuns`,
+// `runOrigins`, and `subagentRuns` carry version signals so reactive Thread
+// and stream views pick up late updates.
 import { createSignal } from "solid-js";
 import type { ApprovalReviewContext } from "@/shared/api";
 
@@ -73,7 +74,11 @@ export function createRunRegistry(): RunRegistry {
   const taskBoundRuns = new Set<string>();
   const seeded = new Set<string>();
   const [threadVersion, setThreadVersion] = createSignal(0);
+  const [originVersion, setOriginVersion] = createSignal(0);
+  const [subagentVersion, setSubagentVersion] = createSignal(0);
   const bumpThreads = () => setThreadVersion((version) => version + 1);
+  const bumpOrigins = () => setOriginVersion((version) => version + 1);
+  const bumpSubagents = () => setSubagentVersion((version) => version + 1);
 
   return {
     noteRun: (run, chat, bot, title) => {
@@ -82,8 +87,19 @@ export function createRunRegistry(): RunRegistry {
       if (typeof title === "string" && title.length > 0) runTitles.set(run, title);
     },
     noteRunContext: (run, origin, externalTaint) => {
-      if (typeof origin === "string") runOrigins.set(run, origin);
-      const external = externalTaint === true;
+      if (typeof origin === "string" && runOrigins.get(run) !== origin) {
+        runOrigins.set(run, origin);
+        bumpOrigins();
+      }
+      const previous = runReviewContexts.get(run);
+      const previouslyTainted =
+        previous === "process_wake_external" ||
+        previous === "automation_external" ||
+        previous === "external_content";
+      // A Run's external taint is monotonic: an update that omits the flag (or
+      // replays a clean queued event) never clears what an external read or a
+      // tainted enqueue already marked.
+      const external = externalTaint === true || previouslyTainted;
       let context: ApprovalReviewContext | undefined;
       if (origin === "process_event") {
         context = external ? "process_wake_external" : "process_wake";
@@ -134,9 +150,15 @@ export function createRunRegistry(): RunRegistry {
       taskBoundRuns.add(run);
     },
     isTaskBoundRun: (run) => run !== null && run !== undefined && taskBoundRuns.has(run),
-    isSubagent: (run) => run !== null && run !== undefined && subagentRuns.has(run),
+    isSubagent: (run) => {
+      subagentVersion();
+      return run !== null && run !== undefined && subagentRuns.has(run);
+    },
     noteSubagent: (run, chat, title, bot) => {
-      subagentRuns.add(run);
+      if (!subagentRuns.has(run)) {
+        subagentRuns.add(run);
+        bumpSubagents();
+      }
       if (typeof title === "string" && title.length > 0) runTitles.set(run, title);
       if (chat.length > 0) {
         if (!runChats.has(run)) runChats.set(run, chat);
@@ -144,16 +166,22 @@ export function createRunRegistry(): RunRegistry {
       }
     },
     markSubagent: (run) => {
-      subagentRuns.add(run);
+      if (!subagentRuns.has(run)) {
+        subagentRuns.add(run);
+        bumpSubagents();
+      }
     },
     forgetSubagent: (run) => {
-      subagentRuns.delete(run);
+      if (subagentRuns.delete(run)) bumpSubagents();
       runTitles.delete(run);
     },
 
     chatOf: (run) => runChats.get(run),
     botOf: (run) => runBots.get(run),
-    originOf: (run) => runOrigins.get(run),
+    originOf: (run) => {
+      originVersion();
+      return runOrigins.get(run);
+    },
     titleOf: (run) => runTitles.get(run),
     threadOf: (run) => {
       threadVersion();
@@ -205,7 +233,7 @@ export function createRunRegistry(): RunRegistry {
     },
     hasChat: (run) => runChats.has(run),
     forgetRun: (run) => {
-      subagentRuns.delete(run);
+      if (subagentRuns.delete(run)) bumpSubagents();
       taskBoundRuns.delete(run);
       runChats.delete(run);
       runTitles.delete(run);
@@ -215,7 +243,7 @@ export function createRunRegistry(): RunRegistry {
       const hadThread = runThreads.delete(run);
       const hadRoot = rootRuns.delete(run);
       runBots.delete(run);
-      runOrigins.delete(run);
+      if (runOrigins.delete(run)) bumpOrigins();
       runActors.delete(run);
       if (hadThread || hadRoot) bumpThreads();
     },
@@ -244,10 +272,12 @@ export function createRunRegistry(): RunRegistry {
     forgetConversation: (chat) => {
       seeded.delete(chat);
       let removedThread = false;
+      let removedOrigin = false;
+      let removedSubagent = false;
       for (const [run, conversation] of runChats) {
         if (conversation === chat) {
           runChats.delete(run);
-          subagentRuns.delete(run);
+          if (subagentRuns.delete(run)) removedSubagent = true;
           taskBoundRuns.delete(run);
           runTitles.delete(run);
           runReviewContexts.delete(run);
@@ -257,7 +287,7 @@ export function createRunRegistry(): RunRegistry {
           const hadRoot = rootRuns.delete(run);
           if (hadThread || hadRoot) removedThread = true;
           runBots.delete(run);
-          runOrigins.delete(run);
+          if (runOrigins.delete(run)) removedOrigin = true;
           runActors.delete(run);
         }
       }
@@ -276,9 +306,13 @@ export function createRunRegistry(): RunRegistry {
         }
       }
       if (removedThread) bumpThreads();
+      if (removedOrigin) bumpOrigins();
+      if (removedSubagent) bumpSubagents();
     },
     clear: () => {
       const hadThreads = runThreads.size > 0 || rootRuns.size > 0;
+      const hadOrigins = runOrigins.size > 0;
+      const hadSubagents = subagentRuns.size > 0;
       runChats.clear();
       runThreads.clear();
       runThreadChats.clear();
@@ -295,6 +329,8 @@ export function createRunRegistry(): RunRegistry {
       taskBoundRuns.clear();
       seeded.clear();
       if (hadThreads) bumpThreads();
+      if (hadOrigins) bumpOrigins();
+      if (hadSubagents) bumpSubagents();
     },
   };
 }

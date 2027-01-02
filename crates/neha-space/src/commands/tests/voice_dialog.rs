@@ -130,6 +130,11 @@ impl Fixture {
 
     /// Starts one Run of the Chat, as the Message send would.
     async fn running_run(&self) -> Id {
+        self.running_run_with_origin("user").await
+    }
+
+    /// Starts one Run of the Chat with the given origin.
+    async fn running_run_with_origin(&self, origin: &str) -> Id {
         let run = Id::new();
         let command = Id::new();
         let message = Id::new();
@@ -144,6 +149,7 @@ impl Fixture {
                     "bot": self.bot,
                     "command": command,
                     "message": message,
+                    "origin": origin,
                 }),
             ),
             draft(
@@ -562,6 +568,44 @@ async fn smalltalk_refuses_every_wait_kind_without_writing() {
         );
         assert_eq!(fixture.waits().len(), 1, "{kind}: the wait stays open");
     }
+}
+
+/// A background Run's Question stays on its Card and does not refuse smalltalk.
+#[tokio::test]
+async fn smalltalk_records_beside_a_background_question_wait() {
+    let fixture = Fixture::open().await;
+    let run = fixture.running_run_with_origin("automation").await;
+    let question = fixture.park_question(run).await;
+    let recorded = fixture.events_count().await;
+    let outcome = record_small_talk(
+        &fixture.space.context().member_env(),
+        &fixture.owner,
+        Id::new(),
+        fixture.chat,
+        "hello".to_owned(),
+        Some("hi there".to_owned()),
+    )
+    .await
+    .expect("a background Question does not block smalltalk");
+    assert_eq!(
+        outcome.events.len(),
+        2,
+        "smalltalk records one User/Bot pair"
+    );
+    assert!(fixture.events_count().await > recorded);
+    assert_eq!(
+        fixture.waits().len(),
+        1,
+        "the background Question stays open"
+    );
+    let state = fixture.space.plane.state.read().unwrap();
+    assert!(
+        state
+            .questions
+            .get(&question)
+            .is_some_and(|pending| pending.pending()),
+        "smalltalk never answers the background Question"
+    );
 }
 
 /// Approval, Credential, and Control waits refuse voice delegation with zero writes.

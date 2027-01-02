@@ -1042,6 +1042,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     answerGroupApproval: (approval, allowed) => answerGroupApproval(approval, allowed),
     isFollowing: (run) => isFollowing(run),
     resumeRun: (run) => resumeRun(run),
+    accountId: () => account()?.id ?? null,
+    runRegistry: registry,
   });
   const {
     readQuestions,
@@ -3035,6 +3037,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     },
     noteThreads,
     runThreadOf: registry.threadOf,
+    runOriginOf: registry.originOf,
+    isSubagentRun,
     openBotChat,
     openControlRequest,
     openBotPanel,

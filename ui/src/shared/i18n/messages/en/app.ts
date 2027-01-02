@@ -4626,9 +4626,6 @@ const app = {
   "settings.labs.desktopCompanion.title": "Desktop companion",
   "settings.labs.desktopCompanion.description":
     "Show a Bot icon on your desktop for quick questions and screen picking.",
-  "settings.labs.interactiveWidgets.title": "Interactive views",
-  "settings.labs.interactiveWidgets.description":
-    "Let Bots reply with interactive charts and tools in Chat.",
   "settings.labs.localAppControl.title": "Local app control",
   "settings.labs.localAppControl.description":
     "Let Bots see and use desktop apps on your computer.",

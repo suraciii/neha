@@ -122,6 +122,11 @@ export interface ChatSessionPort {
   onNoteThreads: Accessor<((messages: Message[]) => void) | undefined>;
   // Looks up the Thread a Run belongs to from live events and Group snapshots.
   runThreadOf?: (run: string) => string | undefined;
+  // Looks up a Run's origin from live queue events and RunView reads, so a
+  // background Run's Question never reads as the Chat's own answer wait.
+  runOriginOf?: (run: string) => string | undefined;
+  // Whether a Run is a Subagent whose Question belongs to the background line.
+  isSubagentRun?: (run: string) => boolean;
   computer: Accessor<Computer | null>;
   // Every Computer the page knows, so a row can name one its Bot may use.
   computers: Accessor<Computer[] | undefined>;

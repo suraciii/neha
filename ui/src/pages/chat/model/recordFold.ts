@@ -1169,7 +1169,15 @@ export function handleRecordEvent(
   }
   if (event.kind === "neha.run.queued") {
     if (run) {
-      host.registry.noteRunContext?.(run, event.data.origin, event.data.external_taint);
+      // Historical records and test fixtures may omit `origin`; the record's
+      // default is a User Run. A `subagent` without an origin names a Subagent.
+      const origin =
+        typeof event.data.origin === "string"
+          ? event.data.origin
+          : typeof event.data.subagent === "string"
+            ? "subagent"
+            : "user";
+      host.registry.noteRunContext?.(run, origin, event.data.external_taint);
     }
     if (event.data.quiet === true) {
       if (run) host.run.noteQuiet(run);

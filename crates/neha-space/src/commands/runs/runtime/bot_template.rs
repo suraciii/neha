@@ -1729,7 +1729,6 @@ mod tests {
             // The template gate reads tool names only, so the fixture needs no
             // Model window.
             0,
-            false,
         )
         .await
     }

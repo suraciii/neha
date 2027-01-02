@@ -1162,7 +1162,10 @@ export default function Composer(props: ComposerProps) {
     if (composer.sendFailure() !== null && composer.sendFailure() !== "file_too_large") {
       return "retry";
     }
-    if (status.myQuestionWaiting()) return "answer";
+    if (status.myQuestionWaiting() && !isThreadComposer()) return "answer";
+    // A Group Thread's QuestionDock owns the answer; the ordinary Thread
+    // composer keeps its draft editable without promising to settle the Card.
+    if (isThreadComposer() && status.questionWaiting()) return null;
     if (status.waitingForAnswer() && status.chatApprovalsWaiting().length > 0) {
       return "queue";
     }

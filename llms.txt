@@ -6,7 +6,7 @@
 
 Neha is built for both everyday users and technical power users on infrastructure and model providers you control.
 
-- **Generative UI (GenUI)**: Bots respond with interactive Cards in Chat—metrics, comparisons, tabs, and follow-up actions—and versioned Pages that open beside the Chat and can be shared or exported to HTML/PDF. Mermaid diagrams and Vega-Lite charts render in Chats, Cards, or the Canvas. An experimental Interactive views feature lets Bots render self-contained interactive charts and small tools inline.
+- **Generative UI (GenUI)**: Bots respond with interactive Cards in Chat—metrics, comparisons, tabs, and follow-up actions—and versioned Pages that open beside the Chat and can be shared or exported to HTML/PDF. Mermaid diagrams and Vega-Lite charts render in Chats, Cards, or the Canvas. Interactive views let Bots render self-contained interactive charts and small tools inline.
 - **Real Computers with live control**: Bots run shells, files, browsers, and coding agents such as Claude Code, Codex, and `pi` inside isolated Hosted Computers, on your own Local Computer, or over SSH—with live Screen viewing and screen control where supported. Local app control on your own machine is experimental.
 - **Always on with human guardrails**: Bots keep Memory across conversations, run scheduled Automations and command watchers, and pause for Approvals, Questions, or Credential requests when needed.
 - **Vault secret isolation**: Credentials stay outside model context, inject only into approved executions, and are scrubbed from model-visible output.
@@ -39,7 +39,7 @@ Release builds are published on GitHub Releases; see [Install Neha](docs/install
 
 - [Chat in a Group](docs/groups.md): Shared threads, mentions, parallel Bots, and Group Approvals.
 - [Boards and Tasks](docs/boards.md): Four-lane Boards, Task threads, shared Canvas, and Library.
-- [Cards, Pages, and interactive views](docs/pages.md): Interactive reports, version history, public read-only snapshots, and experimental interactive views.
+- [Cards, Pages, and interactive views](docs/pages.md): Interactive reports, version history, public read-only snapshots, and interactive views.
 - [Computers](docs/computer.md): Hosted, Local, and SSH Computers, working directories, and execution policies.
 - [Watch and control a Bot's Screen](docs/screen.md): Live Screen viewing, screen control, and background processes.
 - [Approvals](docs/approvals.md): Review actions before execution, Auto review, and saved permissions.

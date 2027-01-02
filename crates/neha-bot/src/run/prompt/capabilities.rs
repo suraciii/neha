@@ -47,9 +47,6 @@ pub struct PromptCapabilities {
     /// channel (WeChat or Telegram) that cannot render Mermaid/Vega-Lite
     /// blocks or in-app rich layouts.
     pub channel_plain_text: bool,
-    /// Whether inline interactive views (`present_widget` and `visual-page`)
-    /// are enabled for this Run's acting User.
-    pub interactive_widgets: bool,
     /// What the Run's Hosted Computer can do right now.
     pub hosted_computer: HostedComputerAvailability,
     /// When set on a Main Run, the system prompt includes only active memories
@@ -68,7 +65,6 @@ impl Default for PromptCapabilities {
             offers_task_status: false,
             web_search_unavailable: None,
             channel_plain_text: false,
-            interactive_widgets: false,
             hosted_computer: HostedComputerAvailability::Available,
             memory_cutoff_seq: None,
         }
@@ -87,14 +83,6 @@ impl PromptCapabilities {
     #[must_use]
     pub const fn with_offers_task_status(mut self, offers_task_status: bool) -> Self {
         self.offers_task_status = offers_task_status;
-        self
-    }
-
-    /// Marks whether inline interactive views (`present_widget`) are enabled
-    /// for this Run's acting User.
-    #[must_use]
-    pub const fn with_interactive_widgets(mut self, interactive_widgets: bool) -> Self {
-        self.interactive_widgets = interactive_widgets;
         self
     }
 
@@ -130,7 +118,6 @@ pub fn prompt_capabilities(
         offers_task_status: false,
         web_search_unavailable: pending.web_search.unavailable,
         channel_plain_text: false,
-        interactive_widgets: false,
         // A Run starts Available; the Space overrides this from the live
         // Worker runtime when its Home Computer is Hosted.
         hosted_computer: HostedComputerAvailability::Available,
@@ -214,11 +201,7 @@ pub(super) fn web_search_unavailable_prompt(
 /// Visual-presentation guidance for Main Runs on rich Neha clients (omitted on
 /// plain-text external channels and Subagents). SSH hosts omit `neha file put`
 /// and Page delivery because they have no `neha` CLI.
-pub(super) fn presentation_prompt(
-    ssh_home: bool,
-    interactive_widgets: bool,
-    offers_task_status: bool,
-) -> String {
+pub(super) fn presentation_prompt(ssh_home: bool, offers_task_status: bool) -> String {
     let (examples, page_sentence) = if ssh_home {
         (
             "a multi-field lookup, metrics, comparisons, or link lists",
@@ -231,12 +214,8 @@ pub(super) fn presentation_prompt(
             " Save reports as a Page.",
         )
     };
-    let widget_sentence = if interactive_widgets {
-        " For interactive tools, calculators, live charts, or custom SVG visuals, read \
-         `neha:doc` `visual-page` and call `present_widget`."
-    } else {
-        ""
-    };
+    let widget_sentence = " For interactive tools, calculators, live charts, or custom SVG visuals, read \
+         `neha:doc` `visual-page` and call `present_widget`.";
     let task_status_sentence = if offers_task_status {
         " Use `present_task_status`: `ref` for one Task; `list` for 2+ \
          cross-container tasks; `detail` for 2+ facts or failure on any readable Task; prefer \
@@ -261,19 +240,7 @@ pub(super) fn presentation_prompt(
 
 /// Concise messaging-channel guidance used instead of [`presentation_prompt`]
 /// when replying to a plain-text external channel (WeChat or Telegram).
-pub(super) const CHANNEL_PLAIN_TEXT_PROMPT: &str = "\n\nMessaging channel reply: this message goes to a plain-text messaging app (no Mermaid/Vega-Lite rendering or rich in-app cards). Keep replies extra terse (usually 1–2 short sentences), skip `present_card`, `present_task_status`, and fenced diagram specs, and list choices as plain numbered options when asking the User to pick.";
-
-/// Variant of [`CHANNEL_PLAIN_TEXT_PROMPT`] used when the acting User opted
-/// into `interactive_widgets` so `present_widget` is also explicitly skipped.
-pub(super) const CHANNEL_PLAIN_TEXT_PROMPT_WITH_WIDGETS: &str = "\n\nMessaging channel reply: this message goes to a plain-text messaging app (no Mermaid/Vega-Lite rendering or rich in-app cards). Keep replies extra terse (usually 1–2 short sentences), skip `present_card`, `present_task_status`, `present_widget`, and fenced diagram specs, and list choices as plain numbered options when asking the User to pick.";
-
-pub(super) const fn channel_plain_text_prompt(interactive_widgets: bool) -> &'static str {
-    if interactive_widgets {
-        CHANNEL_PLAIN_TEXT_PROMPT_WITH_WIDGETS
-    } else {
-        CHANNEL_PLAIN_TEXT_PROMPT
-    }
-}
+pub(super) const CHANNEL_PLAIN_TEXT_PROMPT: &str = "\n\nMessaging channel reply: this message goes to a plain-text messaging app (no Mermaid/Vega-Lite rendering or rich in-app cards). Keep replies extra terse (usually 1–2 short sentences), skip `present_card`, `present_task_status`, `present_widget`, and fenced diagram specs, and list choices as plain numbered options when asking the User to pick.";
 
 /// Conversational reply-style contract for Main Runs (never injected into
 /// Subagents), keeping chat crisp, human-like, and free of report-style tables.

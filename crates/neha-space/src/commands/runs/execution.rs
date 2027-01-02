@@ -933,10 +933,6 @@ pub(crate) async fn finish_run(
     // The tools and skills one run offers are read once: the estimate reads
     // the prompt they shape, and the run itself uses the same offer.
     let bot_links: &dyn neha_bot::ports::BotLinksPort = deps.plane.links.as_ref();
-    let interactive_widgets = deps
-        .plane
-        .flags
-        .is_enabled(neha::flags::FeatureFlag::InteractiveWidgets, pending.acting);
     let webhook_triggers = deps
         .plane
         .flags
@@ -966,7 +962,6 @@ pub(crate) async fn finish_run(
         Some(bot_links),
         None,
         pending.model.context_limit,
-        interactive_widgets,
         webhook_triggers,
         Some(channel_plain_text),
     )
@@ -1012,7 +1007,6 @@ pub(crate) async fn finish_run(
             prerequisite_evidence,
             capabilities: neha_bot::run::prompt_capabilities(&pending, offered.screens)
                 .with_channel_plain_text(channel_plain_text)
-                .with_interactive_widgets(offered.interactive_widgets)
                 .with_offers_task_status(
                     offered
                         .tools
@@ -1511,7 +1505,6 @@ pub(crate) async fn finish_run_with(
             prerequisite_evidence,
             capabilities: neha_bot::run::prompt_capabilities(&pending, offered.screens)
                 .with_channel_plain_text(channel_plain_text)
-                .with_interactive_widgets(offered.interactive_widgets)
                 .with_offers_task_status(
                     offered
                         .tools
@@ -1672,7 +1665,6 @@ pub(crate) fn offer_subagent_tools(
         offered.mcp.remove_template_group();
         offered.mcp.remove_containers_group();
         offered.screens = neha_bot::run::ScreenOffer::NONE;
-        offered.interactive_widgets = false;
         offered
             .tools
             .retain(|tool| neha_loop::tools::offered_to_subagent(&tool.name));
@@ -1867,7 +1859,6 @@ pub(crate) async fn offered_tools(
     links: Option<&dyn neha_bot::ports::BotLinksPort>,
     run_token: Option<&str>,
     context_window: u32,
-    interactive_widgets: bool,
 ) -> OfferedTools {
     offered_tools_with(
         state,
@@ -1887,7 +1878,6 @@ pub(crate) async fn offered_tools(
         links,
         run_token,
         context_window,
-        interactive_widgets,
         false,
         None,
     )
@@ -1913,7 +1903,6 @@ pub(crate) async fn offered_tools_with(
     links: Option<&dyn neha_bot::ports::BotLinksPort>,
     run_token: Option<&str>,
     context_window: u32,
-    interactive_widgets: bool,
     webhook_triggers: bool,
     channel_plain_text: Option<bool>,
 ) -> OfferedTools {
@@ -1937,7 +1926,6 @@ pub(crate) async fn offered_tools_with(
             mcp_tools,
         },
         context_window,
-        interactive_widgets,
         webhook_triggers,
     )
     .await;
@@ -2150,7 +2138,6 @@ mod tests {
             mcp: McpCatalog::default(),
             unavailable_mcps: Vec::new(),
             screens: neha_bot::run::ScreenOffer::NONE,
-            interactive_widgets: true,
         }
     }
 
@@ -2192,10 +2179,6 @@ mod tests {
             names(&parent).contains(&neha_loop::tools::PRESENT_TASK_STATUS),
             "a non-Subagent Run starts with present_task_status before visibility filtering"
         );
-        assert!(
-            parent.interactive_widgets,
-            "a non-Subagent Run preserves interactive_widgets capability"
-        );
         let mut child = offered();
         offer_subagent_tools(
             &mut child,
@@ -2213,10 +2196,6 @@ mod tests {
         assert!(
             !names(&child).contains(&neha_loop::tools::PRESENT_TASK_STATUS),
             "a Subagent never receives present_task_status"
-        );
-        assert!(
-            !child.interactive_widgets,
-            "a Subagent clears interactive_widgets capability"
         );
     }
 
@@ -2313,7 +2292,6 @@ mod tests {
         acting: Id,
         chat: Id,
         run: Id,
-        interactive_widgets: bool,
     ) -> OfferedTools {
         super::offered_tools_with(
             &space.plane.state,
@@ -2333,7 +2311,6 @@ mod tests {
             None,
             None,
             0,
-            interactive_widgets,
             false,
             None,
         )
@@ -2455,7 +2432,7 @@ mod tests {
             .await
             .unwrap();
 
-        let regular = offer_for_run(&space, bot, owner, chat, regular_run, true).await;
+        let regular = offer_for_run(&space, bot, owner, chat, regular_run).await;
         let regular_names = tool_names(&regular);
         for name in [
             neha_loop::tools::PRESENT_CARD,
@@ -2468,7 +2445,7 @@ mod tests {
             );
         }
 
-        let plaintext = offer_for_run(&space, bot, owner, chat, plaintext_run, true).await;
+        let plaintext = offer_for_run(&space, bot, owner, chat, plaintext_run).await;
         let plaintext_names = tool_names(&plaintext);
         for name in [
             neha_loop::tools::PRESENT_CARD,
@@ -2484,7 +2461,7 @@ mod tests {
         // A plain-text 1:1 Run with no readable Group drops the present tools
         // and the cross-container read tools too.
         let ordinary_offer =
-            offer_for_run(&space, ordinary, owner, ordinary_chat, ordinary_run, true).await;
+            offer_for_run(&space, ordinary, owner, ordinary_chat, ordinary_run).await;
         let ordinary_names = tool_names(&ordinary_offer);
         for name in [
             neha_loop::tools::PRESENT_CARD,
@@ -2582,7 +2559,7 @@ mod tests {
             ("ordinary", ordinary, ordinary_chat, ordinary_run),
             ("primary", primary, primary_chat, primary_run),
         ] {
-            let offered = offer_for_run(&space, bot, owner, chat, run, false).await;
+            let offered = offer_for_run(&space, bot, owner, chat, run).await;
             let names = tool_names(&offered);
             for tool in cross_tools {
                 assert!(
@@ -2625,7 +2602,7 @@ mod tests {
             ("ordinary", ordinary, ordinary_chat, ordinary_run),
             ("primary", primary, primary_chat, primary_run),
         ] {
-            let offered = offer_for_run(&space, bot, owner, chat, run, false).await;
+            let offered = offer_for_run(&space, bot, owner, chat, run).await;
             let names = tool_names(&offered);
             for tool in [
                 neha_loop::tools::GROUP_READ,
