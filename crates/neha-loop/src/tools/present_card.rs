@@ -78,7 +78,7 @@ pub fn present_card_spec() -> ToolSpec {
     let body_schema = json!({
         "type": "array",
         "minItems": 1,
-        "description": "Ordered nodes (max 32 total, depth 4). Kinds: divider; text{text,muted?}; metric{label,value,note?,tone?:neutral|success|danger}; detail{label,value?,note?,url?,tone?}; image{file_id,alt?,caption?} (max 4; only this conversation's image file_id or `neha file put`, never an external image URL); badge{label,tone?:neutral|accent|subtle|success|warning|danger}; meter{label,value,max>0,value_text?,tone?:accent|success|danger}; row{items:[2-4 nodes, no row/tabs/divider]}; tabs{items:[2-5 {label,body}, no nested tabs]}; fold{title,body,default_open?, no nested fold/tabs}. Long lists over 5-6 entries use fold or tabs.",
+        "description": "Ordered nodes (max 32 total, depth 4). Kinds: divider; text{text,muted?}; metric{label,value,note?,tone?:neutral|success|warning|danger}; detail{label,value?,note?,url?,tone?}; image{file_id,alt?,caption?} (max 4; only this conversation's image file_id or `neha file put`, never an external image URL); badge{label,tone?:neutral|accent|subtle|success|warning|danger}; meter{label,value,max>0,value_text?,tone?:accent|success|warning|danger}; row{items:[2-4 nodes, no row/tabs/divider]}; tabs{items:[2-5 {label,body}, no nested tabs]}; fold{title,body,default_open?, no nested fold/tabs}. Long lists over 5-6 entries use fold or tabs.",
         "items": {
             "type": "object",
             "properties": node_properties,
@@ -149,7 +149,7 @@ pub fn parse(arguments: &str) -> Result<ViewCardInput, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use neha::record::{ViewCardAction, ViewCardNode};
+    use neha::record::{ViewCardAction, ViewCardMeterTone, ViewCardNode, ViewCardTone};
 
     fn assert_no_bare_object_or_exclusive_min(schema: &Value) {
         match schema {
@@ -338,8 +338,10 @@ mod tests {
                     {"kind": "metric", "label": " Errors ", "value": 0, "tone": "warning", "note": null},
                     {"kind": "badge", "label": " Ready ", "tone": "accent"}
                 ]},
+                {"kind": "detail", "label": "Quota", "value": "5%", "tone": "warning"},
                 {"kind": "detail", "label": "Port", "value": 8080, "note": ""},
                 {"kind": "meter", "label": "Quota", "value": "-0", "max": "10", "value_text": "0%", "tone": "neutral"},
+                {"kind": "meter", "label": "Limit", "value": 5, "max": 100, "value_text": "5%", "tone": "warning"},
                 {"kind": "tabs", "items": [
                     {"kind": "tab", "label": "A", "body": [{"kind": "text", "text": "Tab A"}]},
                     {"label": "B", "body": [{"kind": "text", "text": "Tab B"}]}
@@ -357,6 +359,34 @@ mod tests {
         assert_eq!(parsed.title, "Release check 👨‍💻");
         assert_eq!(parsed.subtitle.as_deref(), Some("v2.0 candidate"));
         assert_eq!(parsed.actions.len(), 2);
+        let ViewCardNode::Row { items } = &parsed.body[0] else {
+            panic!("expected a row node, got {:?}", parsed.body[0]);
+        };
+        assert!(matches!(
+            &items[0],
+            ViewCardNode::Metric {
+                tone: Some(ViewCardTone::Warning),
+                ..
+            }
+        ));
+        assert!(matches!(
+            &parsed.body[1],
+            ViewCardNode::Detail {
+                tone: Some(ViewCardTone::Warning),
+                ..
+            }
+        ));
+        assert!(matches!(
+            &parsed.body[3],
+            ViewCardNode::Meter { tone: None, .. }
+        ));
+        assert!(matches!(
+            &parsed.body[4],
+            ViewCardNode::Meter {
+                tone: Some(ViewCardMeterTone::Warning),
+                ..
+            }
+        ));
 
         for bad in [
             "not json",

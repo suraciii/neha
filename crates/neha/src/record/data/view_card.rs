@@ -101,6 +101,8 @@ pub enum ViewCardTone {
     Neutral,
     /// Positive outcome ink.
     Success,
+    /// Neutral attention ink.
+    Warning,
     /// Negative or warning danger ink.
     Danger,
 }
@@ -133,6 +135,8 @@ pub enum ViewCardMeterTone {
     Accent,
     /// Positive progress bar.
     Success,
+    /// Neutral attention bar.
+    Warning,
     /// Danger or over-limit bar.
     Danger,
 }
@@ -1469,21 +1473,21 @@ fn sanitize_tool_node(value: &Value) -> Value {
             }
             (Some("metric"), "tone") => {
                 if let Some(tone) = entry.as_str()
-                    && matches!(tone, "neutral" | "success" | "danger")
+                    && matches!(tone, "neutral" | "success" | "warning" | "danger")
                 {
                     out.insert(key.clone(), entry.clone());
                 }
             }
             (Some("detail"), "tone") => {
                 if let Some(tone) = entry.as_str()
-                    && matches!(tone, "neutral" | "success" | "danger")
+                    && matches!(tone, "neutral" | "success" | "warning" | "danger")
                 {
                     out.insert(key.clone(), entry.clone());
                 }
             }
             (Some("meter"), "tone") => {
                 if let Some(tone) = entry.as_str()
-                    && matches!(tone, "accent" | "success" | "danger")
+                    && matches!(tone, "accent" | "success" | "warning" | "danger")
                 {
                     out.insert(key.clone(), entry.clone());
                 }
@@ -2371,6 +2375,56 @@ mod tests {
         let serialized = serde_json::to_string(&parsed).unwrap();
         assert!(!serialized.contains("\"href\""));
         assert!(!serialized.contains("\"file\""));
+    }
+
+    #[test]
+    fn tool_normalization_preserves_warning_tones_and_drops_tone_without_value() {
+        let parsed = ViewCardInput::parse_and_normalize_tool(&json!({
+            "title": "Warning tones",
+            "body": [
+                {"kind": "metric", "label": "Quota", "value": "5%", "tone": "warning"},
+                {"kind": "detail", "label": "Limit", "value": "5%", "tone": "warning"},
+                {"kind": "detail", "label": "No value", "tone": "warning"},
+                {"kind": "meter", "label": "Used", "value": 5, "max": 100, "tone": "warning"},
+                {"kind": "metric", "label": "Bad", "value": "1", "tone": "accent"},
+                {"kind": "meter", "label": "Bad meter", "value": 1, "max": 10, "tone": "neutral"}
+            ]
+        }))
+        .expect("warning tones normalize");
+
+        assert!(matches!(
+            &parsed.body[0],
+            ViewCardNode::Metric {
+                tone: Some(ViewCardTone::Warning),
+                ..
+            }
+        ));
+        assert!(matches!(
+            &parsed.body[1],
+            ViewCardNode::Detail {
+                tone: Some(ViewCardTone::Warning),
+                ..
+            }
+        ));
+        assert!(matches!(
+            &parsed.body[2],
+            ViewCardNode::Detail { tone: None, .. }
+        ));
+        assert!(matches!(
+            &parsed.body[3],
+            ViewCardNode::Meter {
+                tone: Some(ViewCardMeterTone::Warning),
+                ..
+            }
+        ));
+        assert!(matches!(
+            &parsed.body[4],
+            ViewCardNode::Metric { tone: None, .. }
+        ));
+        assert!(matches!(
+            &parsed.body[5],
+            ViewCardNode::Meter { tone: None, .. }
+        ));
     }
 
     #[test]

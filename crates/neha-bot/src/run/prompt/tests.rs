@@ -160,6 +160,25 @@ fn presentation_guidance_is_static_and_scoped_to_main_runs() {
         "presentation guidance requires calling `present_card` and forbids literal [Card] prose: {hosted}"
     );
     assert!(
+        hosted.contains("`row` 2–4 short items")
+            && hosted.contains("`meter` percent/progress")
+            && hosted.contains("`badge` short status")
+            && hosted.contains(
+                "`text` 1–2 sentence note/source—never paste a report or Page into a Card"
+            )
+            && hosted.contains("`ask_user` for choices")
+            && hosted.contains("plain labels, no boilerplate"),
+        "presentation guidance names row/meter/badge, blocks long reports in Cards, and asks for plain labels: {hosted}"
+    );
+    assert!(
+        hosted.contains(
+            "```vega-lite (inline `data.values`, no external `url`/`image`) for static charts"
+        ) && hosted.contains(
+            "```mermaid (`flowchart`, `sequence`, `state`, `class`, `er`) for static flows"
+        ),
+        "presentation guidance splits static charts (vega-lite) from static flows (mermaid): {hosted}"
+    );
+    assert!(
         !hosted.contains("present_task_status"),
         "present_task_status guidance is omitted while the tool is not offered: {hosted}"
     );
@@ -8793,7 +8812,9 @@ fn first_turn_base_system_prompt_stays_within_budget_and_owns_vault_schema_once(
     // trigger and anti-repetition guidance in `presentation_prompt`.
     // PR 1 measured 6,184 chars after removing duplicated prompt prose; PR-A
     // graduated `present_widget` to GA and measured 6,313 chars (+129 for
-    // the always-on widget sentence); the ceiling stays 6,600 for PR-B.
+    // the always-on widget sentence); PR-B added node selection, anti-long-text
+    // guidance, chart routing, and plain-label guidance and measured 6,578
+    // chars (+265); the ceiling stays 6,600.
     const FIRST_TURN_BASE_PROMPT_CHAR_CEILING: usize = 6_600;
 
     let base = fixture(false, false);
