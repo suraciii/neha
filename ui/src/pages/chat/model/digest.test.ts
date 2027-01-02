@@ -55,6 +55,7 @@ function setup(options: {
   waitingCount?: () => number;
   retryableCount?: () => number;
   unknownWaitingCount?: () => number;
+  batchMembers?: () => readonly string[];
   activeConversation?: () => Conversation | null;
   connected?: boolean;
   reply?: (name: string, args?: unknown) => Promise<unknown> | unknown;
@@ -84,6 +85,7 @@ function setup(options: {
     waitingCount: options.waitingCount ?? (() => 0),
     retryableCount: options.retryableCount ?? (() => 0),
     unknownWaitingCount: options.unknownWaitingCount ?? (() => 0),
+    batchMembers: options.batchMembers ?? (() => []),
     activeConversation: options.activeConversation ?? (() => null),
     refreshAttention,
   });
@@ -755,6 +757,25 @@ describe("keeping the last actionable item", () => {
     expect(chat.digest).toBeNull();
   });
 
+  it("discards a deferred trigger when the runtime retires", async () => {
+    let waiting = 0;
+    let unknown = 2;
+    const chat = state({ attentionLoaded: true });
+    const { runtime, command } = setup({
+      chat,
+      waitingCount: () => waiting,
+      unknownWaitingCount: () => unknown,
+    });
+    await runtime.refresh("away");
+    runtime.retire();
+    waiting = 2;
+    unknown = 0;
+    runtime.recheckQualification();
+    await settle();
+    expect(command).not.toHaveBeenCalled();
+    expect(chat.digest).toBeNull();
+  });
+
   it("parks an open batch while unknown candidates could restore it", async () => {
     let waiting = 0;
     let unknown = 2;
@@ -775,5 +796,112 @@ describe("keeping the last actionable item", () => {
     await runtime.refresh("refresh");
     expect(command).toHaveBeenCalledTimes(1);
     expect(chat.digest?.fingerprint).toBe("fp-1");
+  });
+
+  it("drops a deferred away trigger when every recorded member was replaced", async () => {
+    let waiting = 0;
+    let unknown = 2;
+    let members = ["q1", "q2"];
+    const chat = state({ attentionLoaded: true });
+    const { runtime, command } = setup({
+      chat,
+      waitingCount: () => waiting,
+      unknownWaitingCount: () => unknown,
+      batchMembers: () => members,
+    });
+    await runtime.refresh("away");
+    expect(runtime.isUncertain()).toBe(true);
+
+    waiting = 2;
+    unknown = 0;
+    members = ["x1", "x2"];
+    runtime.recheckQualification();
+    await settle();
+    expect(command).not.toHaveBeenCalled();
+    expect(chat.digest).toBeNull();
+  });
+
+  it("drops a deferred away trigger when its waits are replaced by unrelated outcomes", async () => {
+    let unknown = 2;
+    let members = ["q1", "q2"];
+    const chat = state({ attentionLoaded: true });
+    const { runtime, command } = setup({
+      chat,
+      waitingCount: () => 0,
+      unknownWaitingCount: () => unknown,
+      batchMembers: () => members,
+    });
+    await runtime.refresh("away");
+    expect(runtime.isUncertain()).toBe(true);
+
+    // The two original waits were answered and two unrelated results landed
+    // before the held mute table confirmed: the old trigger is not reused.
+    chat.recentOutcomes = [
+      { task: "t-new", seq: "21" },
+      { task: "t-next", seq: "22" },
+    ] as never;
+    unknown = 0;
+    members = ["outcome:t-new:21", "outcome:t-next:22"];
+    runtime.recheckQualification();
+    await settle();
+    expect(command).not.toHaveBeenCalled();
+    expect(chat.digest).toBeNull();
+  });
+
+  it("opens a deferred trigger when an original member still remains", async () => {
+    let waiting = 0;
+    let unknown = 2;
+    let members = ["q1", "q2"];
+    const chat = state({ attentionLoaded: true });
+    const { runtime, command } = setup({
+      chat,
+      waitingCount: () => waiting,
+      unknownWaitingCount: () => unknown,
+      batchMembers: () => members,
+    });
+    await runtime.refresh("away");
+
+    waiting = 2;
+    unknown = 0;
+    members = ["q1", "x1"];
+    runtime.recheckQualification();
+    await settle();
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(chat.digest?.fingerprint).toBe("fp-1");
+    expect(chat.digest?.members).toEqual(["q1", "x1"]);
+  });
+
+  it("revokes an open batch whose members were all replaced, and keeps one that remains", async () => {
+    let waiting = 1;
+    let unknown = 0;
+    let members = ["x1"];
+    const chat = state({
+      digest: { ...openCard, members: ["q1", "q2"] },
+      attentionLoaded: true,
+    });
+    const { runtime, command } = setup({
+      chat,
+      waitingCount: () => waiting,
+      unknownWaitingCount: () => unknown,
+      batchMembers: () => members,
+    });
+    await runtime.refresh("refresh");
+    expect(command).not.toHaveBeenCalled();
+    expect(chat.digest).toBeNull();
+
+    // While a candidate is still unconfirmed the old batch only parks.
+    chat.digest = { ...openCard, members: ["q1", "q2"] };
+    unknown = 1;
+    waiting = 0;
+    await runtime.refresh("refresh");
+    expect(chat.digest?.fingerprint).toBe("fp-open");
+
+    // A remaining original member keeps the card below the threshold.
+    unknown = 0;
+    waiting = 1;
+    members = ["q1"];
+    await runtime.refresh("refresh");
+    expect(command).not.toHaveBeenCalled();
+    expect(chat.digest?.fingerprint).toBe("fp-open");
   });
 });

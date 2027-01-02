@@ -17,6 +17,8 @@ import { setLocale, t } from "@/shared/i18n";
 import {
   closeShortcutLayer,
   forgetShortcutLayers,
+  modalStackDepth,
+  registerModalLayer,
   setTheme,
   THEME_STORAGE_KEY,
 } from "@/shared/lib/interaction";
@@ -1087,6 +1089,53 @@ describe("AppCard fullscreen display mode and focus", () => {
     });
     expect(screen.getByTitle(t("chat.card.title"))).toBe(frame);
     await waitFor(() => expect(document.activeElement).toBe(restoredAfterApp));
+  });
+
+  it("registers a modal layer only in fullscreen and releases it on exit, navigation and unmount", async () => {
+    const { frame, spy, view } = await mountedCard();
+    await handshake(frame, spy);
+    expect(modalStackDepth()).toBe(0);
+
+    fireEvent.click(screen.getByRole("button", { name: t("chat.card.fullscreen.enter") }));
+    await screen.findByRole("button", { name: t("chat.card.fullscreen.exit") });
+    expect(modalStackDepth()).toBe(1);
+
+    // A nested layer stays above the Card's own layer until it releases.
+    let releaseOuter!: () => void;
+    flush(() => {
+      releaseOuter = registerModalLayer();
+    });
+    expect(modalStackDepth()).toBe(2);
+    fireEvent.click(screen.getByRole("button", { name: t("chat.card.fullscreen.exit") }));
+    await screen.findByRole("button", { name: t("chat.card.fullscreen.enter") });
+    expect(modalStackDepth()).toBe(1);
+    flush(() => releaseOuter());
+    expect(modalStackDepth()).toBe(0);
+
+    // An app-requested fullscreen that navigates away returns inline and
+    // releases its layer with the failed document.
+    fromCard(frame, {
+      jsonrpc: "2.0",
+      id: 61,
+      method: "ui/request-display-mode",
+      params: { mode: "fullscreen" },
+    });
+    await screen.findByRole("button", { name: t("chat.card.fullscreen.exit") });
+    expect(modalStackDepth()).toBe(1);
+    fromProxy(frame, { neha: "sandbox-navigation" });
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe(t("chat.card.failed")));
+    expect(modalStackDepth()).toBe(0);
+    expect(view.container.querySelector("iframe")).toBeNull();
+  });
+
+  it("releases the fullscreen modal layer when the Card unmounts", async () => {
+    const { frame, spy, view } = await mountedCard();
+    await handshake(frame, spy);
+    fireEvent.click(screen.getByRole("button", { name: t("chat.card.fullscreen.enter") }));
+    await screen.findByRole("button", { name: t("chat.card.fullscreen.exit") });
+    expect(modalStackDepth()).toBe(1);
+    view.unmount();
+    await waitFor(() => expect(modalStackDepth()).toBe(0));
   });
 });
 

@@ -295,6 +295,8 @@ function renderDeck(
     onTargetConsumed?: () => void;
     offline?: boolean;
     notificationMuted?: (scope: NotificationScope) => boolean;
+    notificationMuteCurrent?: (scope: NotificationScope) => boolean;
+    waitingRequests?: number;
     commands?: Commands;
     onChanged?: () => void;
     onMarkSeen?: () => void;
@@ -373,6 +375,8 @@ function renderDeck(
       computerUpdates={props.computerUpdates}
       offline={props.offline === true}
       notificationMuted={props.notificationMuted}
+      notificationMuteCurrent={props.notificationMuteCurrent}
+      waitingRequests={props.waitingRequests}
       account={account}
       commands={props.commands ?? makeCommands().commands}
       summons={props.summons ?? []}
@@ -1010,6 +1014,61 @@ describe("the triage deck", () => {
     expect(finish?.querySelector("[data-triage-finish-mark]")).toBeNull();
     expect(document.querySelector("[data-triage-finish-title]")?.textContent).toBe("Computers");
     expect(finish?.textContent).not.toContain("All done");
+  });
+
+  it("keeps the finish preview neutral when the authoritative count has unhydrated waits", async () => {
+    // Two local unmuted entries plus one unhydrated request: the visible
+    // queue cannot explain the explicit count, so the finish preview stays
+    // neutral even though no mute or unconfirmed scope is involved.
+    renderDeck({
+      entries: [questionEntry("q1", "h1"), questionEntry("q2", "h1")],
+      waitingRequests: 3,
+      notificationMuteCurrent: () => true,
+      targetSection: "retryable",
+    });
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    const finish = document.querySelector<HTMLElement>("[data-triage-finish]");
+    expect(finish?.getAttribute("data-triage-finish-state")).toBe("preview");
+    expect(finish?.querySelector("[data-triage-finish-title]")?.textContent).toBe(
+      "Waiting and progress",
+    );
+    expect(finish?.querySelector("[data-triage-finish-mark]")).toBeNull();
+    cleanup();
+    document.body.replaceChildren();
+    forgetShortcutLayers();
+
+    // With no local entries the explicit count alone blocks clearing until it
+    // reaches zero; a true zero shows the cleared receipt.
+    renderDeck({
+      entries: [],
+      waitingRequests: 3,
+      notificationMuteCurrent: () => true,
+      targetSection: "retryable",
+    });
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    const unhydrated = document.querySelector<HTMLElement>("[data-triage-finish]");
+    expect(unhydrated?.getAttribute("data-triage-finish-state")).toBe("preview");
+    expect(unhydrated?.querySelector("[data-triage-finish-title]")?.textContent).toBe(
+      "Waiting and progress",
+    );
+    expect(unhydrated?.querySelector("[data-triage-finish-mark]")).toBeNull();
+    cleanup();
+    document.body.replaceChildren();
+    forgetShortcutLayers();
+
+    renderDeck({
+      entries: [],
+      waitingRequests: 0,
+      notificationMuteCurrent: () => true,
+      targetSection: "retryable",
+    });
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    const cleared = document.querySelector<HTMLElement>("[data-triage-finish]");
+    expect(cleared?.getAttribute("data-triage-finish-state")).toBe("cleared");
+    expect(cleared?.querySelector("[data-triage-finish-title]")?.textContent).toBe(
+      t("triage.finish.allDone"),
+    );
+    expect(cleared?.querySelector("[data-triage-finish-mark]")).toBeTruthy();
   });
 
   it("keeps a waiting target on the waiting card and leaves history readers alone", async () => {

@@ -92,6 +92,11 @@ export interface DigestDeps {
   activeConversation: () => Conversation | null;
   // Re-reads the authoritative attention list after the watermark moves.
   refreshAttention: () => void;
+  // The verifiable members of the current projection: waiting request keys
+  // plus outcome task:seq identities. A deferred trigger and an open batch
+  // record them so a complete calibration can tell the same members apart
+  // from a fully replaced batch.
+  batchMembers: () => readonly string[];
 }
 
 // One gate shared by the model effect and the page's view exit: a card shows
@@ -103,6 +108,20 @@ export function digestCardShouldShow(input: {
   keepLast: boolean;
 }): boolean {
   return input.backlog >= 2 || (input.shown && input.keepLast);
+}
+
+// Whether every recorded member of a batch has disappeared from the current
+// projection. An unrecorded batch (or an unreadable current projection) is
+// never declared replaced, so older cards keep their conservative behavior.
+export function digestBatchReplaced(
+  original: readonly string[] | null | undefined,
+  current: readonly string[] | null | undefined,
+): boolean {
+  if (original === undefined || original === null || original.length === 0) return false;
+  if (current === undefined || current === null) return false;
+  if (current.length === 0) return true;
+  const present = new Set(current);
+  return !original.some((member) => present.has(member));
 }
 
 export interface DigestRuntime {
@@ -185,8 +204,9 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   let pendingAwayRefresh = false;
   // A legitimate trigger (away/asked) that arrived while the mute table was
   // unconfirmed on an older Space. It is not rendered or counted; once the
-  // table confirms, the same trigger is judged once against the trusted count.
-  let pendingQualification: DigestTrigger | null = null;
+  // table confirms, the same trigger is judged once against the trusted count,
+  // but only while at least one recorded member of the original batch remains.
+  let pendingQualification: { trigger: DigestTrigger; members: string[] } | null = null;
   let cleanup: (() => void) | null = null;
 
   function retireBatch(): void {
@@ -200,7 +220,15 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   // below the opening threshold; the local projection supplies the item and
   // the card never asks the Space for a below-threshold summary.
   function keepLast(current: DigestCardState | null): boolean {
-    return current !== null && (deps.waitingCount() > 0 || deps.retryableCount() > 0);
+    if (current === null) return false;
+    if (digestBatchReplaced(current.members, deps.batchMembers())) return false;
+    return deps.waitingCount() > 0 || deps.retryableCount() > 0;
+  }
+
+  function rememberQualification(trigger: DigestTrigger): void {
+    if (pendingQualification === null || trigger === "asked") {
+      pendingQualification = { trigger, members: [...deps.batchMembers()] };
+    }
   }
 
   // Keep the open card for its last actionable item, but an explicit progress
@@ -274,9 +302,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     ) {
       if (unknownAffectsThreshold()) {
         if (deps.chat.digest === null && trigger !== "refresh") {
-          if (pendingQualification === null || trigger === "asked") {
-            pendingQualification = trigger;
-          }
+          rememberQualification(trigger);
         }
         return;
       }
@@ -302,6 +328,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       collapsed: current?.collapsed ?? false,
       trigger: opened,
       computerUpdates: snapshot.computer_updates ?? [],
+      members: [...deps.batchMembers()],
     };
     deps.updateChat({ digest: next });
     pendingQualification = null;
@@ -315,7 +342,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       if (deps.chat.attentionLoaded && backlog < 2) {
         if (unknownAffectsThreshold()) {
           if (deps.chat.digest === null) {
-            if (pendingQualification === null) pendingQualification = trigger;
+            rememberQualification(trigger);
           }
           return;
         }
@@ -334,6 +361,14 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     if (trigger === "refresh") {
       const current = deps.chat.digest;
       if (current === null) return;
+      if (
+        deps.unknownWaitingCount() === 0 &&
+        digestBatchReplaced(current.members, deps.batchMembers())
+      ) {
+        retireBatch();
+        deps.updateChat({ digest: null });
+        return;
+      }
       const backlog = localBacklog();
       if (backlog < 2) {
         if (unknownAffectsThreshold()) return;
@@ -531,9 +566,10 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   function recheckQualification(): void {
     if (pendingQualification === null) return;
     if (unknownAffectsThreshold()) return;
-    const trigger = pendingQualification;
+    const pending = pendingQualification;
     pendingQualification = null;
-    if (localBacklog() >= 2) void refresh(trigger);
+    if (digestBatchReplaced(pending.members, deps.batchMembers())) return;
+    if (localBacklog() >= 2) void refresh(pending.trigger);
   }
 
   function isUncertain(): boolean {

@@ -67,7 +67,12 @@ import { createControlRuntime } from "./controlRuntime";
 import { createConversationCache } from "./conversationCache";
 import { createConversationRuntime } from "./conversationRuntime";
 import { createDesktopNotifications } from "./desktopNotifications";
-import { createDigestRuntime, type DigestRuntime, digestCardShouldShow } from "./digest";
+import {
+  createDigestRuntime,
+  type DigestRuntime,
+  digestBatchReplaced,
+  digestCardShouldShow,
+} from "./digest";
 import type { GroupEventHost } from "./groupEvents";
 import { createGroupRuntime } from "./groupRuntime";
 import { createNotificationMutes } from "./notifications";
@@ -1537,6 +1542,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     vaultRevisionOf: (id) => vault.revisionOf(id),
     vaultAnswered: (id) => vault.isAnswered(id),
     readVault: () => vault.readVault(),
+    noteAttentionProjection: notifications.noteAttentionProjection,
     attentionUnsupported: () => scheduler.attentionUnsupported(),
     markAttentionUnsupported: () => scheduler.markAttentionUnsupported(),
     applyApprovalEvents: () => applyApprovalEvents(),
@@ -2282,6 +2288,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     computerUpdates,
     digestWaiting,
     digestWaitingUnknown,
+    digestWaitingMemberKeys,
     digestWaitingPreviews,
     groupProgress,
     groupStates,
@@ -2311,6 +2318,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     workingPredecessor,
     muted: notifications.muteState,
     muteCurrent: notifications.muteIsCurrent,
+    muteFact: notifications.muteFact,
+    muteAtProjection: notifications.muteStateAtProjection,
     boards: () => deps.boards?.() ?? [],
   });
 
@@ -2453,6 +2462,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }).retryable.length;
   });
 
+  // The verifiable members of the current projection: waiting request keys
+  // (including unconfirmed candidates) plus outcome task:seq identities. A
+  // deferred trigger and a shown batch record these so a complete calibration
+  // can tell the same members apart from a fully replaced batch.
+  const digestBatchMembers = (): string[] => [
+    ...digestWaitingMemberKeys(),
+    ...chatState.recentOutcomes.map((outcome) => `outcome:${outcome.task}:${outcome.seq}`),
+  ];
   digestRuntime = createDigestRuntime({
     commands,
     chat: chatState,
@@ -2461,6 +2478,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     waitingCount: () => digestWaiting(),
     retryableCount: () => digestRetryable(),
     unknownWaitingCount: () => digestWaitingUnknown(),
+    batchMembers: digestBatchMembers,
     activeConversation,
     refreshAttention: () => scheduler.queueAttentionRefresh(),
   });
@@ -2493,6 +2511,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const entries = attentionEntries();
       const retryable = digestRetryable();
       const backlog = waiting + outcomes.length;
+      const batchMembers = digestBatchMembers();
+      const replaced = digestBatchReplaced(current.members, batchMembers);
       const keep = waiting > 0 || retryable > 0;
       const uncertain = digestRuntime?.isUncertain() ?? false;
       return {
@@ -2500,7 +2520,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         fingerprint: current.fingerprint,
         backlog,
         shown: current.waiting + current.unreadOutcomes,
-        keepLast: keep,
+        keepLast: keep && !replaced,
+        replaced,
+        unresolved: unknown > 0,
         shownFingerprint: digestShownFingerprint(),
         uncertain,
         signature: [
@@ -2509,6 +2531,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           `retry:${retryable}`,
           `keep:${keep ? 1 : 0}`,
           `unknown:${unknown}`,
+          `replaced:${replaced ? 1 : 0}`,
           entries.map(attentionId).join(","),
           outcomes.map((outcome) => `${outcome.task}:${outcome.seq}`).join(","),
           chatState.attentionSummons.map((summon) => `summon:${summon.summon}`).join(","),
@@ -2536,6 +2559,19 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       }
       const wasShown = shown === value.fingerprint;
       const first = digestSignature === "";
+      if (value.replaced) {
+        digestSignature = value.signature;
+        // While candidates are still unconfirmed the original members are only
+        // temporarily unverifiable: keep the batch parked. Once the
+        // calibration completes with every original member gone, the old
+        // qualification and any in-flight response are revoked; an ordinary
+        // background replacement never becomes a new trigger by itself.
+        if (value.unresolved) return;
+        setDigestShownFingerprint(null);
+        digestRuntime?.retire();
+        updateChat({ digest: null });
+        return;
+      }
       if (
         !digestCardShouldShow({
           backlog: value.backlog,
@@ -2832,6 +2868,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     computerUpdates,
     digestWaiting,
     digestWaitingUnknown,
+    digestBatchMembers,
     digestWaitingPreviews,
     digestShownFingerprint,
     digestReportShown,

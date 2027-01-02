@@ -100,6 +100,12 @@ export interface DigestCardState {
   // Local Computers whose Neha needs an update, or has one available, when
   // the snapshot was taken.
   computerUpdates: ComputerUpdateNotice[];
+  // The verifiable members (waiting request keys and outcome task:seq
+  // identities) this batch described when it opened or refreshed. Below the
+  // threshold only a remaining member of this same batch may keep the card;
+  // once every recorded member is gone the batch is revoked. Absent when the
+  // card was opened without a verifiable local projection.
+  members?: string[];
 }
 
 // The single visual loading state of the open Conversation. `failed` is a
@@ -287,6 +293,11 @@ export interface ChatState {
   // The authoritative unmuted, undismissed T1 request count attention_list
   // answered. Null when the Space predates the field or has not answered yet.
   attentionWaitingRequests: number | null;
+  // The notification-mute fact revision this attention projection was applied
+  // at. A confirmed mute newer than this point postdates the projection and
+  // may explain part of its stale explicit count; older facts were already
+  // reflected by the Space and must not be subtracted twice.
+  attentionProjectionRevision: number;
   // Whether this Space answers the new attention fields. New Spaces omit a zero
   // waiting_requests, so this tells that zero apart from an older Space.
   attentionWaitingRequestsSupported: boolean;
@@ -409,6 +420,7 @@ export function emptyChatState(): ChatState {
     attentionTaskRequests: [],
     attentionItems: [],
     attentionWaitingRequests: null,
+    attentionProjectionRevision: 0,
     attentionWaitingRequestsSupported: false,
     handledSummons: {},
     recentOutcomes: [],

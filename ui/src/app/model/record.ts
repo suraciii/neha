@@ -444,43 +444,50 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
             // snapshot starts a new mute-confirmation generation before its
             // events and the calibration that follows are applied.
             const invalidatedMutes = wasInitialHandled || resumed;
-            if (invalidatedMutes) {
-              invalidateMutes?.();
-              // A generation change is bound to a read for that generation:
-              // the first resumed snapshot, a cursor gap, and a repeated
-              // snapshot while an earlier read is still unsettled all ensure
-              // the newest generation asks for its own table.
-              void loadMutes();
-            }
+            if (invalidatedMutes) invalidateMutes?.();
             const page = events ?? [];
-            if (resumed) {
-              let applied: string | null = null;
-              try {
+            try {
+              if (resumed) {
+                let applied: string | null = null;
+                try {
+                  for (const event of page) {
+                    handleRecordEvent(event);
+                    applied = event.seq;
+                  }
+                } catch (reason) {
+                  // Keep the progress of the events this page applied. Persisting
+                  // the page cursor here would skip every event after the one
+                  // that failed when the next page resumes from it.
+                  if (applied !== null) saveCursor(applied);
+                  throw reason;
+                }
+                // The page cursor also counts the events the Space filtered out
+                // of the page; a page without one resumes after its last event.
+                saveCursor(isCursor(cursor) ? cursor : (applied ?? cursor));
+              } else {
+                // A page that did not resume from its cursor missed an unknown
+                // span of the record: no cached Conversation may accept live
+                // patches until a full read replaces it.
+                markAllGapped?.();
                 for (const event of page) {
-                  handleRecordEvent(event);
-                  applied = event.seq;
+                  if (event.kind === "neha.notification.muted") {
+                    applyMutedEvent(event);
+                  }
                 }
-              } catch (reason) {
-                // Keep the progress of the events this page applied. Persisting
-                // the page cursor here would skip every event after the one
-                // that failed when the next page resumes from it.
-                if (applied !== null) saveCursor(applied);
-                throw reason;
+                saveCursor(cursor);
               }
-              // The page cursor also counts the events the Space filtered out
-              // of the page; a page without one resumes after its last event.
-              saveCursor(isCursor(cursor) ? cursor : (applied ?? cursor));
-            } else {
-              // A page that did not resume from its cursor missed an unknown
-              // span of the record: no cached Conversation may accept live
-              // patches until a full read replaces it.
-              markAllGapped?.();
-              for (const event of page) {
-                if (event.kind === "neha.notification.muted") {
-                  applyMutedEvent(event);
-                }
+            } finally {
+              if (invalidatedMutes) {
+                // A generation change is bound to a read for that generation:
+                // the first resumed snapshot, a cursor gap, and a repeated
+                // snapshot while an earlier read is still unsettled all ensure
+                // the newest generation asks for its own table. Taking the
+                // read's record baseline after the page's historical events
+                // are folded keeps a pre-request event from being mistaken for
+                // a newer event that skips the table merge; a page that throws
+                // still ensures the new generation asks for its table.
+                void loadMutes();
               }
-              saveCursor(cursor);
             }
             initialSnapshotHandled = true;
             queueCalibrate(isInitialWorkspaceSnapshot);

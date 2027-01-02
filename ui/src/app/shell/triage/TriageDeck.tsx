@@ -93,7 +93,6 @@ import ConversationSlice, { type TriageConversationActions } from "./Conversatio
 import {
   approvalCanLast,
   buildTriageItems,
-  currentMutedAttentionCount,
   EXPIRY_SOON_MS,
   evaluateVerticalSwipe,
   moveKeyToEnd,
@@ -244,22 +243,6 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   );
   const unconfirmed = createMemo(() =>
     unconfirmedAttentionCount({
-      entries: props.entries,
-      summons: props.summons,
-      taskRequests: props.taskRequests,
-      boards: props.boards,
-      groups: props.groups,
-      chats: props.chats,
-      bots: props.bots,
-      tasks: props.tasks,
-      attentionItems: props.attentionItems,
-      notificationMuted: props.notificationMuted,
-      notificationMuteState: props.notificationMuteState,
-      notificationMuteCurrent: props.notificationMuteCurrent,
-    }),
-  );
-  const currentMuted = createMemo(() =>
-    currentMutedAttentionCount({
       entries: props.entries,
       summons: props.summons,
       taskRequests: props.taskRequests,
@@ -505,8 +488,11 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   // The finish card is a results preview while the queue still waits or a
   // failure/update remains unresolved; only a genuinely cleared round shows
   // the success title, check mark, and receipt.
-  const unexplainedWaiting = () =>
-    Math.max(0, (props.waitingRequests ?? 0) - order().length - currentMuted());
+  // The effective authoritative count already accounts for confirmed mutes
+  // newer than its projection (the card and inbox read the same number). Any
+  // part the visible queue cannot explain keeps the round neutral; a pending
+  // or unconfirmed mute is not allowed to explain it away.
+  const unexplainedWaiting = () => Math.max(0, (props.waitingRequests ?? 0) - order().length);
   const finishCleared = () =>
     order().length === 0 &&
     failedOutcomes().length === 0 &&

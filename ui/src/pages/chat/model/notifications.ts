@@ -11,7 +11,7 @@ import type {
   RecordEvent,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import type { AttentionMuteState } from "@/shared/lib/domain";
+import type { AttentionMuteFact, AttentionMuteState } from "@/shared/lib/domain";
 
 function notificationScopeKey(scope: NotificationScope): string {
   if (scope.kind === "bot") return `bot:${scope.bot}`;
@@ -75,7 +75,22 @@ export function createNotificationMutes(deps: {
   // this map, so an in-flight list can still establish the fallback fact for
   // a scope whose write later fails without overwriting a newer event.
   const recordVersions = new Map<string, number>();
-  const confirmed = new Map<string, { value: boolean; generation: number }>();
+  // Every confirmed record fact carries the monotonic revision it landed at.
+  // A projection (attention_list) records the revision it was applied at, so a
+  // mute fact can be told apart from one the Space had already excluded when
+  // that projection was taken.
+  let recordRevision = 0;
+  const confirmed = new Map<string, { value: boolean; generation: number; revision: number }>();
+  // The confirmed facts as they stood when the last attention_list projection
+  // was applied, so a later mute can be attributed only when the scope was
+  // confirmed unmuted then (the Space counted it) rather than already muted
+  // or still unknown (the Space may already have excluded it).
+  let projectionSnapshot: {
+    revision: number;
+    generation: number;
+    tableLoaded: boolean;
+    facts: Map<string, { value: boolean; generation: number }>;
+  } | null = null;
   const pending = new Set<string>();
   const queues = new Map<string, MuteQueue>();
   let epoch = 0;
@@ -108,6 +123,56 @@ export function createNotificationMutes(deps: {
     const entry = confirmed.get(key);
     return entry !== undefined && entry.generation === confirmationGeneration;
   };
+  // The confirmed record fact for one scope, ignoring optimistic display
+  // values. A pending write is shown or hidden immediately, but it is not yet
+  // a confirmed change that can explain a count or a cleared round. An
+  // old-generation conservative mute stays unconfirmed ("unknown") here.
+  const muteFact = (scope: NotificationScope): AttentionMuteFact => {
+    confirmedRevision();
+    const key = notificationScopeKey(scope);
+    const entry = confirmed.get(key);
+    if (entry?.value === true) {
+      return entry.generation === confirmationGeneration
+        ? { state: "muted", revision: entry.revision }
+        : { state: "unknown", revision: null };
+    }
+    if (tableLoadedGeneration === confirmationGeneration) {
+      return { state: "unmuted", revision: null };
+    }
+    if (entry !== undefined && entry.generation === confirmationGeneration) {
+      return { state: "unmuted", revision: null };
+    }
+    return { state: "unknown", revision: null };
+  };
+  // Captures the confirmed facts at the moment an attention projection lands
+  // and returns the revision newer mute facts must pass to correct its count.
+  const noteAttentionProjection = (): number => {
+    projectionSnapshot = {
+      revision: recordRevision,
+      generation: confirmationGeneration,
+      tableLoaded: tableLoadedGeneration === confirmationGeneration,
+      facts: new Map(
+        [...confirmed].map(([key, entry]) => [
+          key,
+          { value: entry.value, generation: entry.generation },
+        ]),
+      ),
+    };
+    setConfirmedRevision((revision) => revision + 1);
+    return recordRevision;
+  };
+  const muteStateAtProjection = (scope: NotificationScope): AttentionMuteState => {
+    confirmedRevision();
+    const snapshot = projectionSnapshot;
+    if (snapshot === null) return "unknown";
+    const entry = snapshot.facts.get(notificationScopeKey(scope));
+    if (entry?.value === true) {
+      return entry.generation === snapshot.generation ? "muted" : "unknown";
+    }
+    if (snapshot.tableLoaded) return "unmuted";
+    if (entry !== undefined && entry.generation === snapshot.generation) return "unmuted";
+    return "unknown";
+  };
   const busy = (scope: NotificationScope): boolean =>
     busyScopes()[notificationScopeKey(scope)] === true;
 
@@ -123,6 +188,12 @@ export function createNotificationMutes(deps: {
     writeDisplayKey(notificationScopeKey(scope), value);
   }
 
+  function confirmFact(key: string, value: boolean, generation = confirmationGeneration): void {
+    recordRevision += 1;
+    confirmed.set(key, { value, generation, revision: recordRevision });
+    setConfirmedRevision((revision) => revision + 1);
+  }
+
   function apply(data: unknown): void {
     if (typeof data !== "object" || data === null) return;
     const event = data as { user?: unknown; scope?: unknown; muted?: unknown };
@@ -132,8 +203,7 @@ export function createNotificationMutes(deps: {
     const key = notificationScopeKey(scope);
     versions.set(key, (versions.get(key) ?? 0) + 1);
     recordVersions.set(key, (recordVersions.get(key) ?? 0) + 1);
-    confirmed.set(key, { value: event.muted, generation: confirmationGeneration });
-    setConfirmedRevision((revision) => revision + 1);
+    confirmFact(key, event.muted);
     writeDisplay(scope, event.muted);
   }
 
@@ -157,8 +227,7 @@ export function createNotificationMutes(deps: {
       // explicitly muted scope as unmuted.
       if ((recordVersions.get(key) ?? 0) !== (sentRecord.get(key) ?? 0)) continue;
       recordVersions.set(key, (recordVersions.get(key) ?? 0) + 1);
-      confirmed.set(key, { value: item.muted, generation: confirmationGeneration });
-      setConfirmedRevision((revision) => revision + 1);
+      confirmFact(key, item.muted);
       if (!pending.has(key)) writeDisplay(scope, item.muted);
     }
     for (const key of new Set([...Object.keys(mutes()), ...confirmed.keys()])) {
@@ -166,8 +235,7 @@ export function createNotificationMutes(deps: {
       if ((recordVersions.get(key) ?? 0) !== (sentRecord.get(key) ?? 0)) continue;
       if (mutes()[key] !== true && confirmed.get(key)?.value !== true) continue;
       recordVersions.set(key, (recordVersions.get(key) ?? 0) + 1);
-      confirmed.set(key, { value: false, generation: confirmationGeneration });
-      setConfirmedRevision((revision) => revision + 1);
+      confirmFact(key, false);
       if (!pending.has(key)) writeDisplayKey(key, false);
     }
     return true;
@@ -196,12 +264,33 @@ export function createNotificationMutes(deps: {
           // The generation changed while this read was in flight (a resumed
           // snapshot, a cursor gap, or a reconnect). The answer belongs to the
           // old generation; make sure the new one has its own read instead of
-          // leaving every scope unconfirmed until another reconnect.
-          void loadMutes();
+          // leaving every scope unconfirmed until another reconnect. A
+          // generation whose own table already succeeded needs no third read.
+          if (tableLoadedGeneration !== confirmationGeneration) void loadMutes();
           return;
         }
         if (mergeList(list, sentRecord)) {
           tableLoadedGeneration = generation;
+          // If the table read lands after the projection, fill the projection
+          // snapshot with what it now proves: scopes the table lists as muted
+          // may already have been excluded from that projection's count, while
+          // the remaining scopes were confirmed unmuted there.
+          if (projectionSnapshot !== null) {
+            projectionSnapshot.tableLoaded = true;
+            for (const item of list.mutes) {
+              if (typeof item !== "object" || item === null || item.muted !== true) continue;
+              const scope = readScope(item.scope);
+              if (scope === null) continue;
+              const key = notificationScopeKey(scope);
+              const existing = projectionSnapshot.facts.get(key);
+              if (existing === undefined || existing.generation !== projectionSnapshot.generation) {
+                projectionSnapshot.facts.set(key, {
+                  value: true,
+                  generation: projectionSnapshot.generation,
+                });
+              }
+            }
+          }
           setConfirmedRevision((revision) => revision + 1);
         }
       } catch {
@@ -266,15 +355,14 @@ export function createNotificationMutes(deps: {
         // accepted command is enough to confirm the value the User chose.
         if (queue.epoch === epoch && (versions.get(key) ?? 0) === version) {
           if (writeGeneration === confirmationGeneration) {
-            confirmed.set(key, { value: write.value, generation: confirmationGeneration });
+            confirmFact(key, write.value);
             recordVersions.set(key, (recordVersions.get(key) ?? 0) + 1);
           } else if (write.value) {
             // A known mute is always safe to keep; an old unmute cannot confirm
             // the new generation.
-            confirmed.set(key, { value: true, generation: confirmationGeneration });
+            confirmFact(key, true);
             recordVersions.set(key, (recordVersions.get(key) ?? 0) + 1);
           }
-          setConfirmedRevision((revision) => revision + 1);
           writeDisplay(scope, write.value);
         }
       } catch {
@@ -310,6 +398,7 @@ export function createNotificationMutes(deps: {
     recordVersions.clear();
     pending.clear();
     confirmed.clear();
+    projectionSnapshot = null;
     setConfirmedRevision((revision) => revision + 1);
     setBusyScopes({});
     setMutes({});
@@ -319,6 +408,9 @@ export function createNotificationMutes(deps: {
     muted,
     muteState,
     muteIsCurrent,
+    muteFact,
+    noteAttentionProjection,
+    muteStateAtProjection,
     busy,
     setMuted,
     applyEvent,

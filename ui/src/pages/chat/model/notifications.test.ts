@@ -407,4 +407,105 @@ describe("notification mute restoration", () => {
     expect(mutes.muted(scope)).toBe(false);
     expect(mutes.busy(scope)).toBe(false);
   });
+
+  it("keeps a pending write out of confirmed count facts until it is accepted", async () => {
+    const scope = { kind: "group", group: "g1" } as const;
+    let finish!: () => void;
+    const command = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({});
+        }),
+    );
+    const mutes = harness(async () => ({ mutes: [] }), command);
+    await mutes.loadMutes();
+    const revision = mutes.noteAttentionProjection();
+    expect(mutes.muteStateAtProjection(scope)).toBe("unmuted");
+
+    const writing = mutes.setMuted(scope, true);
+    await Promise.resolve();
+    // Display hides the scope optimistically, but the confirmed fact is still
+    // unmuted and no revision has advanced.
+    expect(mutes.muteState(scope)).toBe("muted");
+    expect(mutes.muteFact(scope)).toEqual({ state: "unmuted", revision: null });
+    expect(mutes.muteStateAtProjection(scope)).toBe("unmuted");
+
+    finish();
+    await expect(writing).resolves.toBe(true);
+    expect(mutes.muteFact(scope)).toEqual({ state: "muted", revision: revision + 1 });
+    // The projection snapshot still remembers that this scope was unmuted
+    // when the count was taken, so this accepted write may correct it once.
+    expect(mutes.muteStateAtProjection(scope)).toBe("unmuted");
+  });
+
+  it("marks scopes unconfirmed at projection time so a late mute is not double-subtracted", async () => {
+    let answer!: (list: NotificationList) => void;
+    const mutes = harness(
+      () =>
+        new Promise<NotificationList>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const group = { kind: "group", group: "g1" } as const;
+    const bot = { kind: "bot", bot: "b1" } as const;
+    const loading = mutes.loadMutes();
+    const revision = mutes.noteAttentionProjection();
+    expect(mutes.muteStateAtProjection(group)).toBe("unknown");
+    expect(mutes.muteStateAtProjection(bot)).toBe("unknown");
+
+    answer({
+      mutes: [
+        { scope: group, muted: true },
+        { scope: bot, muted: false },
+      ],
+    });
+    await loading;
+    expect(mutes.muteFact(group)).toEqual({ state: "muted", revision: revision + 1 });
+    expect(mutes.muteFact(bot)).toEqual({ state: "unmuted", revision: null });
+    // The list landed after the projection was applied. A muted row may
+    // already have been excluded from that projection's count, so it is
+    // remembered as muted and never subtracted twice; the unmuted scope is
+    // remembered as confirmed unmuted there and may later correct the count.
+    expect(mutes.muteStateAtProjection(group)).toBe("muted");
+    expect(mutes.muteStateAtProjection(bot)).toBe("unmuted");
+  });
+
+  it("does not issue a third mute read when a stale generation answers after the new table succeeded", async () => {
+    const answers: ((list: NotificationList) => void)[] = [];
+    let calls = 0;
+    const mutes = harness(
+      () =>
+        new Promise<NotificationList>((resolve) => {
+          calls += 1;
+          answers.push(resolve);
+        }),
+    );
+    const group = { kind: "group", group: "g1" } as const;
+    const oldLoad = mutes.loadMutes();
+    mutes.invalidate();
+    const newLoad = mutes.loadMutes();
+    expect(calls).toBe(2);
+
+    // The current generation succeeds first; the stale continuation must not
+    // start another read after the table is already confirmed.
+    answers[1]!({ mutes: [{ scope: group, muted: true }] });
+    await newLoad;
+    answers[0]!({ mutes: [] });
+    await oldLoad;
+    expect(calls).toBe(2);
+    expect(mutes.muteState(group)).toBe("muted");
+
+    // A stale answer with no current read yet still asks for the new
+    // generation's table (N5-1).
+    mutes.invalidate();
+    const nextOld = mutes.loadMutes();
+    mutes.invalidate();
+    answers[2]!({ mutes: [] });
+    await nextOld;
+    expect(calls).toBe(4);
+    answers[3]!({ mutes: [] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mutes.muteState(group)).toBe("unmuted");
+  });
 });

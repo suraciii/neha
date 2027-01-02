@@ -45,7 +45,7 @@ import type { ActionTarget } from "@/shared/lib/navigation";
 import type { TaskOpenWaitFocus, TaskRefCardReference } from "@/widgets/answer-cards";
 import type { ProviderPreviewInput } from "@/widgets/provider-connect";
 import type { BotTemplateImportResult } from "./botTemplate";
-import { digestCardShouldShow } from "./digest";
+import { digestBatchReplaced, digestCardShouldShow } from "./digest";
 import type { GroupMembersRequest } from "./groupView";
 import type { BotPanelEntry, BotPanelIntent } from "./panels";
 import type { PlanPeekSource } from "./planPeek";
@@ -490,6 +490,10 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       card: () => {
         const current = deps.chat.digest;
         if (current === null || !deps.chat.attentionLoaded) return null;
+        // A batch whose recorded members have all left the projection is
+        // parked or revoked: never paint its old fingerprint over the new
+        // members while the model effect decides whether to clear it.
+        if (digestBatchReplaced(current.members, runtime.digestBatchMembers())) return null;
         const account = deps.account?.() ?? null;
         const attention =
           deps.attentionGroups?.() ??

@@ -62,6 +62,14 @@ export interface AttentionMuteScope {
 // prove unmuted, and a confirmed mute always wins over an unknown sibling.
 export type AttentionMuteState = "muted" | "unmuted" | "unknown";
 export type AttentionMuteLookup = (scope: NotificationScope) => AttentionMuteState;
+// A confirmed mute fact and the revision it landed at. The revision lets a
+// surface tell a mute that postdates its last authoritative projection apart
+// from one the Space had already excluded when that projection was taken.
+export interface AttentionMuteFact {
+  state: AttentionMuteState;
+  revision: number | null;
+}
+export type AttentionMuteFactLookup = (scope: NotificationScope) => AttentionMuteFact;
 
 // The local lists that can confirm a container's kind when an older Space
 // omitted raw attention item metadata. Both the digest selectors and the
@@ -176,6 +184,50 @@ export function attentionScopeMuteState(
     if (bot === "unknown") unknown = true;
   }
   return unknown ? "unknown" : "unmuted";
+}
+
+// The same four-level resolution over confirmed record facts: the state plus
+// the newest mute revision that caused it, so a stale authoritative count can
+// be corrected only for facts that truly postdate it.
+export function attentionScopeMuteFact(
+  lookup: AttentionMuteFactLookup,
+  scope: AttentionMuteScope,
+): AttentionMuteFact {
+  let unknown = false;
+  let latest: number | null = null;
+  const consider = (candidate: NotificationScope): AttentionMuteState => {
+    const fact = lookup(candidate);
+    if (fact.state === "muted") {
+      if (fact.revision !== null && (latest === null || fact.revision > latest)) {
+        latest = fact.revision;
+      }
+      return "muted";
+    }
+    if (fact.state === "unknown") unknown = true;
+    return fact.state;
+  };
+  const space = consider({ kind: "space" });
+  if (space === "muted") return { state: "muted", revision: latest };
+  if (scope.conversationId !== null) {
+    const kind = scope.conversationKind ?? null;
+    if (kind === "group" || kind === "board") {
+      const container = consider(
+        kind === "group"
+          ? { kind: "group", group: scope.conversationId }
+          : { kind: "board", board: scope.conversationId },
+      );
+      if (container === "muted") return { state: "muted", revision: latest };
+    } else if (kind === null) {
+      // The container kind is not confirmed: a Group or Board mute may still
+      // apply, so the scope stays unconfirmed instead of guessing "chat".
+      unknown = true;
+    }
+  }
+  if (scope.botId !== null) {
+    const bot = consider({ kind: "bot", bot: scope.botId });
+    if (bot === "muted") return { state: "muted", revision: latest };
+  }
+  return { state: unknown ? "unknown" : "unmuted", revision: latest };
 }
 
 export interface AttentionGroups {

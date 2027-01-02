@@ -11,7 +11,6 @@ import type {
 } from "@/shared/api";
 import {
   buildTriageItems,
-  currentMutedAttentionCount,
   EXPIRY_SOON_MS,
   evaluateVerticalSwipe,
   moveKeyToEnd,
@@ -588,13 +587,6 @@ describe("the triage queue model", () => {
       }),
     ).toBe(1);
     expect(
-      currentMutedAttentionCount({
-        ...input,
-        notificationMuteState: spaceMuted,
-        notificationMuteCurrent: () => false,
-      }),
-    ).toBe(0);
-    expect(
       buildTriageItems({
         ...input,
         notificationMuteState: spaceMuted,
@@ -608,13 +600,6 @@ describe("the triage queue model", () => {
         notificationMuteCurrent: () => true,
       }),
     ).toBe(0);
-    expect(
-      currentMutedAttentionCount({
-        ...input,
-        notificationMuteState: spaceMuted,
-        notificationMuteCurrent: () => true,
-      }),
-    ).toBe(1);
   });
 
   it("resolves the raw item's conversation and bot over mismatched entry fields", () => {

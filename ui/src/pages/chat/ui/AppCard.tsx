@@ -9,7 +9,7 @@ import type {
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import type { ResolvedTheme } from "@/shared/lib/interaction";
-import { openShortcutLayer } from "@/shared/lib/interaction";
+import { openShortcutLayer, useModalLayer } from "@/shared/lib/interaction";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { clearAppContext, setAppContext } from "../model/appContext";
@@ -510,6 +510,12 @@ export default function AppCard(props: AppCardProps) {
       return openShortcutLayer({ id: "app-card", close: exitFullscreen });
     },
   );
+
+  // A fullscreen Card covers the whole viewport, so it is a modal layer for
+  // the surfaces behind it (including the digest's display qualification).
+  // Inline Cards, a return to inline, a replaced document, and unmount all
+  // release the layer.
+  useModalLayer(() => displayMode() === "fullscreen");
 
   // Relays one `tools/call` to the Space. The app never names the server or a
   // credential: the Message names both, and the Space reads them from the

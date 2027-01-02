@@ -59,6 +59,10 @@ export interface CalibrationDeps {
   vaultRevisionOf(id: string): number;
   vaultAnswered(id: string): boolean;
   readVault(): Promise<VaultList | null>;
+  // Captures the confirmed notification-mute facts and returns their revision
+  // for the attention answer being applied, so newer mutes can correct a stale
+  // count without double-subtracting mutes the Space already excluded.
+  noteAttentionProjection(): number;
   attentionUnsupported(): boolean;
   markAttentionUnsupported(): void;
   applyApprovalEvents(): void;
@@ -383,6 +387,7 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         ...Object.keys(deps.chat.groupApprovals),
         ...groupCards.keys(),
       ]);
+      const projectionRevision = deps.noteAttentionProjection();
       deps.setChatState((draft) => {
         // Only the ids this page held before the read may be retired by it. An
         // id a concurrent path added while the answer was in flight (a Vault
@@ -423,6 +428,7 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
           : supportsWaitingCount
             ? 0
             : null;
+        draft.attentionProjectionRevision = projectionRevision;
         // The Local Computers the Space says need attention, if any. An older
         // Space omits the field and the page treats it as none.
         draft.computerUpdates = attention.computer_updates ?? [];
