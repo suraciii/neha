@@ -1370,7 +1370,7 @@ async fn computers_have_app_policy_columns(exec: &mut DbExec<'_>) -> Result<bool
 /// Whether `chats` carries the schema 87 `work_plan_json` and
 /// `work_plan_updated_at` columns.
 ///
-/// An offline migration source written before schema 86 has no Chat work
+/// An offline migration source written before schema 87 has no Chat work
 /// progress columns; its rows read as having no Chat work plan until new
 /// writes.
 async fn chats_have_work_plan_columns(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {

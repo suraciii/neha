@@ -1548,7 +1548,7 @@ fn v84_schema_is_additive_without_unscoped_updates() {
     }
 }
 
-/// The schema 87 probe fails closed when the per-member MCP OAuth client
+/// The schema 86 probe fails closed when the per-member MCP OAuth client
 /// column is missing and passes once restored.
 async fn assert_v86_probe_refuses_gaps(admin: &sqlx::PgPool) {
     let mut connection = admin.acquire().await.unwrap();

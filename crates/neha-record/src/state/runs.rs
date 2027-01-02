@@ -1571,8 +1571,9 @@ where
         return Ok(());
     }
     // A User clears stale progress on a work surface with no active Run.
-    if !matches!(event.author, Author::User(_)) || event.acting.is_some() {
-        return Err("a plan clear is written by the User".to_owned());
+    match event.author {
+        Author::User(actor) if event.acting.is_none() && state.user(&actor).is_some() => {}
+        _ => return Err("a plan clear is written by the User".to_owned()),
     }
     if !data.entries.is_empty() {
         return Err("a User plan clear holds no entries".to_owned());
@@ -1590,6 +1591,12 @@ where
                 && run.thread_id.unwrap_or(run.message) == thread
         }) {
             return Err("a plan clear requires no active Run".to_owned());
+        }
+        if cold
+            .tasks()
+            .any(|task| task.group == data.chat && task.thread == thread)
+        {
+            return Err("a plan clear cannot clear a Task-bound Thread".to_owned());
         }
         let Some(view) = optional(cold.group_thread_mut(data.chat, thread))? else {
             return Err("a plan clear names an existing Thread".to_owned());

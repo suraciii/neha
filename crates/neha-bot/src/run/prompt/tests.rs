@@ -8987,6 +8987,43 @@ fn append_current_progress_keeps_the_trailing_anchor_idempotent_and_cache_friend
 }
 
 #[test]
+fn current_progress_anchor_strips_stale_blocks_and_keeps_neighbouring_notes() {
+    let note = "[Current progress]\n- [doing] Fresh";
+    let mut summary = LoopMessage::user("Summary of earlier messages:");
+    append_current_progress_to_message(&mut summary, note);
+    append_current_progress_to_message(&mut summary, note);
+    assert_eq!(
+        summary.content.as_deref(),
+        Some("Summary of earlier messages:\n\n[Current progress]\n- [doing] Fresh")
+    );
+
+    // A retained turn loses only the progress block, keeping the rest.
+    let mut retained = LoopMessage::user(
+        "second question\n\n[Current progress]\n- [doing] Stale\n\n[Referenced threads]\n- thread"
+            .to_owned(),
+    );
+    assert!(strip_current_progress_from_message(&mut retained));
+    assert_eq!(
+        retained.content.as_deref(),
+        Some("second question\n\n[Referenced threads]\n- thread")
+    );
+    assert!(!strip_current_progress_from_message(&mut retained));
+
+    // A turn that held only the anchor becomes empty.
+    let mut only = LoopMessage::user("[Current progress]\n- [doing] Stale".to_owned());
+    assert!(strip_current_progress_from_message(&mut only));
+    assert_eq!(only.content.as_deref(), Some(""));
+
+    // Assistant turns are never edited.
+    let mut assistant = LoopMessage::assistant("[Current progress]\n- [doing] Stale".to_owned());
+    assert!(!strip_current_progress_from_message(&mut assistant));
+    assert_eq!(
+        assistant.content.as_deref(),
+        Some("[Current progress]\n- [doing] Stale")
+    );
+}
+
+#[test]
 fn history_has_background_processes_detects_authoritative_block_only_on_user_turns() {
     let with_bg = vec![
         LoopMessage::user(format!(

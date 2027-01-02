@@ -1187,8 +1187,7 @@ pub fn compaction_span(
 /// The child has no Chat history. Its earlier Runs carry the turns it already
 /// worked, in record order; the current Run's input is the last User turn.
 /// Failed or stopped earlier Runs keep a bounded summary of the failure and
-/// plan progress (or a placeholder when neither exists) so their input and
-/// progress are not lost.
+/// (or a placeholder when none exists) so their input is not lost.
 #[must_use]
 pub fn subagent_history_from_snapshot(
     snapshot: &HistorySnapshot,

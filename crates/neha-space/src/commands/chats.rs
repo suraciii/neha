@@ -2385,8 +2385,10 @@ pub(crate) async fn group_threads_list(
 ///
 /// A Task-bound Thread refuses because its progress follows the Task's own
 /// completion, cancellation, or archival; an active Run owns its progress and
-/// refuses too. The clear records a `PlanUpdated` event with no Run and an
-/// empty list, leaving Messages and history untouched.
+/// refuses too, and an archived Group, Board, or Thread refuses because its
+/// work is no longer live. The clear records a `PlanUpdated` event with no Run
+/// and an empty list, leaving Messages and history untouched; a surface with
+/// no plan is already clear and records nothing.
 pub(crate) async fn work_plan_clear(
     context: &ChatsEnv<'_>,
     account: &Account,
@@ -2395,12 +2397,17 @@ pub(crate) async fn work_plan_clear(
     chat: Id,
     thread: Option<Id>,
 ) -> Result<Outcome, ApiError> {
+    let _group_lock = if thread.is_some() {
+        Some(context.core.locks.groups().lock_many(&[chat]).await)
+    } else {
+        None
+    };
     if let Some(outcome) =
         replay_owned(context.core.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
-    {
+    let chat_has_plan = {
         let state = context
             .core
             .state
@@ -2409,6 +2416,21 @@ pub(crate) async fn work_plan_clear(
         if let Some(thread) = thread {
             if !state.is_threaded_container(chat) || !state.reads_container(chat, account.id) {
                 return Err(ApiError::not_found("no such Thread"));
+            }
+            if !state
+                .container_role(chat, account.id)
+                .is_some_and(|role| role.includes(GroupRole::Post))
+            {
+                return Err(ApiError::forbidden(
+                    "only a member who may post clears work progress",
+                ));
+            }
+            if state.container_archived(chat) {
+                let label = match state.container_kind(chat) {
+                    Some(neha_record::state::ContainerKind::Group) => "the Group is archived",
+                    _ => "the Board is archived",
+                };
+                return Err(ApiError::conflict(label));
             }
             if state.runs.values().any(|run| {
                 run.chat == chat
@@ -2419,14 +2441,11 @@ pub(crate) async fn work_plan_clear(
                     "the Bot working in this Thread owns its progress; wait for the Run to finish",
                 ));
             }
+            true
         } else {
-            if state
-                .chats
-                .get(&chat)
-                .is_none_or(|view| view.owner != account.id)
-            {
+            let Some(view) = state.owned_chat(chat, account.id) else {
                 return Err(ApiError::not_found("no such Chat"));
-            }
+            };
             if state
                 .runs
                 .values()
@@ -2436,19 +2455,20 @@ pub(crate) async fn work_plan_clear(
                     "the Bot working in this Chat owns its progress; wait for the Run to finish",
                 ));
             }
+            view.work_plan.is_some()
         }
-    }
-    if let Some(thread) = thread {
-        let exists = context
+    };
+    let has_plan = if let Some(thread) = thread {
+        let snapshot = context
             .core
             .store
             .reader()
             .thread(Some(chat), thread)
             .await
             .map_err(store_error)?
-            .is_some();
-        if !exists {
-            return Err(ApiError::not_found("no such Thread"));
+            .ok_or_else(|| ApiError::not_found("no such Thread"))?;
+        if snapshot.archived_at.is_some() {
+            return Err(ApiError::conflict("the Thread is archived"));
         }
         let bound = context
             .core
@@ -2462,6 +2482,23 @@ pub(crate) async fn work_plan_clear(
                 "this Thread is bound to a Task; complete, cancel, or archive the Task instead",
             ));
         }
+        snapshot.work_plan.is_some()
+    } else {
+        chat_has_plan
+    };
+    let result = serde_json::to_value(WorkPlanClearResult {
+        chat,
+        thread,
+        cleared: true,
+    })
+    .map_err(json_error)?;
+    if !has_plan {
+        return Ok(Outcome {
+            committed: None,
+            result,
+            queued: Vec::new(),
+            events: Vec::new(),
+        });
     }
     let draft = EventDraft::new(
         EventKind::PlanUpdated,
@@ -2476,12 +2513,6 @@ pub(crate) async fn work_plan_clear(
         })
         .map_err(json_error)?,
     );
-    let result = serde_json::to_value(WorkPlanClearResult {
-        chat,
-        thread,
-        cleared: true,
-    })
-    .map_err(json_error)?;
     let appended = append_request(
         context.core.store,
         neha_record_sql::store::AppendRequest::new(command_id, fingerprint, vec![draft])

@@ -207,8 +207,8 @@ async fn load_interrupted_context_inner(
     stopped_message_seqs.dedup();
 
     // Only an immediately preceding Failed Run produces a conditional recovery
-    // handoff; a User-stopped (Cancelled) Run never injects stale plan/actions
-    // onto the next Message.
+    // handoff; a User-stopped (Cancelled) Run never injects stale failed-run
+    // actions onto the next Message.
     let mut failed_handoff = None;
     if include_failed_handoff && let Some(previous) = selected.previous_failed {
         let delivered = delivered_by_run(snapshot, previous.run.id);
@@ -809,18 +809,36 @@ pub async fn load_current_progress(
     if run.subagent.is_some() {
         return None;
     }
-    let plan = if snapshot.group {
-        let thread = run
-            .thread_id
+    let thread = snapshot.group.then(|| {
+        run.thread_id
             .or_else(|| {
                 snapshot
                     .message(run.message)
                     .and_then(|message| message.thread_id)
             })
-            .unwrap_or(run.message);
+            .unwrap_or(run.message)
+    });
+    load_current_progress_for_surface(store, state, snapshot.chat, snapshot.group, thread).await
+}
+
+/// Loads the bounded current-progress anchor for one work surface.
+///
+/// Shared by Run start, recovery, and mid-run compaction so all three read the
+/// same surface. A Group or Board Thread reads its persisted Thread plan; a
+/// 1:1 Chat reads the Hot Chat view. A missing surface or empty plan yields
+/// nothing.
+pub async fn load_current_progress_for_surface(
+    store: &dyn neha_record::store::RecordBackend,
+    state: neha_record::state::StateRef<'_>,
+    chat: Id,
+    group: bool,
+    thread: Option<Id>,
+) -> Option<String> {
+    let plan = if group {
+        let thread = thread?;
         store
             .reader()
-            .thread(Some(snapshot.chat), thread)
+            .thread(Some(chat), thread)
             .await
             .ok()?
             .and_then(|view| view.work_plan)?
@@ -829,7 +847,7 @@ pub async fn load_current_progress(
             .read()
             .ok()?
             .chats
-            .get(&snapshot.chat)
+            .get(&chat)
             .and_then(|chat| chat.work_plan.clone())?
     };
     format_current_progress(&plan)
@@ -838,6 +856,63 @@ pub async fn load_current_progress(
 /// Attaches the `[Current progress]` anchor onto the trailing User turn.
 pub fn append_current_progress(history: &mut Vec<LoopMessage>, note: Option<&str>) {
     append_trailing_anchor(history, note);
+}
+
+/// Appends the `[Current progress]` anchor onto one User message when that
+/// message does not already carry it.
+pub fn append_current_progress_to_message(message: &mut LoopMessage, note: &str) {
+    debug_assert_eq!(message.role, LoopRole::User);
+    if message
+        .content
+        .as_deref()
+        .is_some_and(|content| content.contains(note))
+    {
+        return;
+    }
+    let content = message.content.get_or_insert_default();
+    if !content.is_empty() {
+        content.push_str("\n\n");
+    }
+    content.push_str(note);
+}
+
+/// Removes any `[Current progress]` anchor block from one User message while
+/// keeping every other block in place.
+///
+/// Returns whether a block was removed, so a caller can drop a retained User
+/// turn that held nothing else.
+pub fn strip_current_progress_from_message(message: &mut LoopMessage) -> bool {
+    if message.role != LoopRole::User {
+        return false;
+    }
+    let Some(content) = message.content.as_mut() else {
+        return false;
+    };
+    let mut removed = false;
+    loop {
+        let start = if content.starts_with(CURRENT_PROGRESS_PREFIX) {
+            Some(0)
+        } else {
+            content
+                .find(&format!("\n\n{CURRENT_PROGRESS_PREFIX}"))
+                .map(|index| index + 2)
+        };
+        let Some(start) = start else {
+            break;
+        };
+        let body = start + CURRENT_PROGRESS_PREFIX.len();
+        let end = content[body..]
+            .find("\n\n")
+            .map_or(content.len(), |offset| body + offset);
+        if start == 0 {
+            let end = if end < content.len() { end + 2 } else { end };
+            content.replace_range(..end, "");
+        } else {
+            content.replace_range(start - 2..end, "");
+        }
+        removed = true;
+    }
+    removed
 }
 
 pub(super) const BACKGROUND_PROCESSES_PREFIX: &str =

@@ -1036,7 +1036,13 @@ impl PlanUpdated {
                     "a Bot plan write names its run, step, and call".to_owned(),
                 ));
             }
-            (None, None, None) => {}
+            (None, None, None) => {
+                if !self.entries.is_empty() {
+                    return Err(EventDataError::Data(
+                        "a User plan clear holds no entries".to_owned(),
+                    ));
+                }
+            }
             (None, _, _) => {
                 return Err(EventDataError::Data(
                     "a User plan clear names no run, step, or call".to_owned(),

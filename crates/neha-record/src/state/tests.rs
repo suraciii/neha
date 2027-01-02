@@ -785,7 +785,15 @@ fn a_work_plan_update_projects_on_a_chat_and_validates_its_call() {
     let run = Id::new();
     let command = Id::new();
     let message = Id::new();
-    for (kind, seq) in [(EventKind::RunQueued, 4), (EventKind::RunStarted, 5)] {
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            4,
+        ))
+        .unwrap();
+    for (kind, seq) in [(EventKind::RunQueued, 5), (EventKind::RunStarted, 6)] {
         state
             .apply(&acted_event(
                 kind,
@@ -823,7 +831,7 @@ fn a_work_plan_update_projects_on_a_chat_and_validates_its_call() {
                 }],
                 "usage": null,
             }),
-            6,
+            7,
         ))
         .unwrap();
     let write = |author: Author, acting: Option<Id>, chat_id: Id, entries: serde_json::Value| {
@@ -837,7 +845,7 @@ fn a_work_plan_update_projects_on_a_chat_and_validates_its_call() {
                 "call": "plan-call",
                 "entries": entries,
             }),
-            7,
+            8,
         );
         event.acting = acting;
         event
@@ -918,7 +926,7 @@ fn a_work_plan_update_projects_on_a_chat_and_validates_its_call() {
             EventKind::PlanUpdated,
             Author::User(owner),
             serde_json::json!({"chat": chat, "entries": []}),
-            8,
+            9,
         );
         event.acting = acting;
         event
@@ -943,7 +951,7 @@ fn a_work_plan_update_projects_on_a_chat_and_validates_its_call() {
                 "reply": null,
                 "usage": null,
             }),
-            9,
+            10,
         ))
         .unwrap();
     assert!(
@@ -1101,6 +1109,82 @@ fn a_work_plan_update_projects_on_a_thread_and_clears_after_the_run() {
     let thread = &snapshot.group_threads[&group][&root];
     assert!(thread.work_plan.is_none());
     assert!(thread.work_plan_summary.is_none());
+}
+
+#[test]
+fn a_user_plan_clear_refuses_a_task_bound_thread_and_an_unknown_user() {
+    let (mut state, owner, _bot, chat) = bot_state(1);
+    let group = Id::new();
+    let root = Id::new();
+    let task = Id::new();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+            5,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({"message": root, "chat": group, "text": "work item"}),
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::TaskCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "task": task,
+                "group": group,
+                "root_message": root,
+                "owner": owner,
+                "state": "ready",
+            }),
+            7,
+        ))
+        .unwrap();
+
+    // A clear must be authored by an existing User.
+    let error = state
+        .apply(&event(
+            EventKind::PlanUpdated,
+            Author::User(Id::new()),
+            serde_json::json!({"chat": chat, "entries": []}),
+            8,
+        ))
+        .unwrap_err();
+    assert_eq!(error, "a plan clear is written by the User");
+    state
+        .apply(&event(
+            EventKind::PlanUpdated,
+            Author::User(owner),
+            serde_json::json!({"chat": chat, "entries": []}),
+            9,
+        ))
+        .unwrap();
+
+    // A Thread bound to a Task follows the Task's lifecycle instead.
+    let error = state
+        .apply(&event(
+            EventKind::PlanUpdated,
+            Author::User(owner),
+            serde_json::json!({"chat": group, "thread": root, "entries": []}),
+            10,
+        ))
+        .unwrap_err();
+    assert_eq!(error, "a plan clear cannot clear a Task-bound Thread");
 }
 
 /// One Model entry of a Provider event, in the shape a record written

@@ -3692,6 +3692,12 @@ fn a_work_plan_event_validates_writes_and_clears() {
     assert!(EventKind::PlanUpdated.decode(&clear).is_ok());
     let thread_clear = serde_json::json!({"chat": chat, "thread": thread, "entries": []});
     assert!(EventKind::PlanUpdated.decode(&thread_clear).is_ok());
+    // A clear holds no entries: a non-empty list must name its Run.
+    assert!(
+        EventKind::PlanUpdated
+            .decode(&write(None, None, None, entries.clone()))
+            .is_err()
+    );
 
     // A write needs its run, step, and non-blank call; a clear names none.
     assert!(
@@ -3757,6 +3763,19 @@ fn a_work_plan_event_enforces_its_author_boundary() {
             .validate()
             .is_err()
     );
+    // The author and the Run binding must agree: a Bot write names its Run,
+    // and a User clear names none.
+    let bot_clear = serde_json::json!({"chat": Id::new(), "entries": []});
+    assert!(matches!(
+        EventDraft::new(EventKind::PlanUpdated, Author::Bot(bot), bot_clear)
+            .acting(user)
+            .validate(),
+        Err(EventDataError::Author)
+    ));
+    assert!(matches!(
+        EventDraft::new(EventKind::PlanUpdated, Author::User(user), write).validate(),
+        Err(EventDataError::Author)
+    ));
 }
 
 #[test]

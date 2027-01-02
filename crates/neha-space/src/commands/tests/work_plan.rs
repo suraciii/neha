@@ -512,6 +512,24 @@ async fn work_plan_clear_clears_a_chat_keeps_history_and_replays() {
         .unwrap();
     assert_eq!(replay.result, outcome.result);
     assert_eq!(fixture.event_count().await, before + 1);
+
+    // A new clear after the surface is already empty records nothing.
+    let after_clear = fixture.event_count().await;
+    let outcome = execute(
+        &fixture.space,
+        &fixture.owner,
+        Id::new(),
+        CommandCall::WorkPlanClear {
+            chat: fixture.chat,
+            thread: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.result["cleared"], json!(true));
+    assert_eq!(outcome.committed, None);
+    assert!(outcome.events.is_empty());
+    assert_eq!(fixture.event_count().await, after_clear);
 }
 
 #[tokio::test]
@@ -615,6 +633,133 @@ async fn work_plan_clear_refuses_active_runs_task_threads_and_non_readers() {
     );
     assert_eq!(error.code(), ErrorCode::Conflict);
     assert!(error.message().contains("bound to a Task"));
+
+    // A finished Task keeps its Thread bound and still refuses the clear.
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "work-plan:complete-task",
+            vec![
+                EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "task": task,
+                        "state": "completed",
+                        "run": null,
+                        "bot": null,
+                        "by": fixture.owner.id,
+                    }),
+                )
+                .acting(fixture.owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+    let error = refused(
+        execute(
+            &fixture.space,
+            &fixture.owner,
+            Id::new(),
+            CommandCall::WorkPlanClear {
+                chat: fixture.group,
+                thread: Some(task_root),
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert!(error.message().contains("bound to a Task"));
+
+    // A queued or waiting Run owns the Thread's progress just like a running
+    // one; neither has written a plan, so the refusal precedes the empty-plan
+    // short-circuit.
+    for (root, wait) in [
+        (
+            fixture
+                .message(fixture.group, fixture.owner.id, "queued")
+                .await,
+            false,
+        ),
+        (
+            fixture
+                .message(fixture.group, fixture.owner.id, "waiting")
+                .await,
+            true,
+        ),
+    ] {
+        let run = Id::new();
+        let command = Id::new();
+        let data = json!({
+            "run": run,
+            "chat": fixture.group,
+            "bot": fixture.bot,
+            "command": command,
+            "message": root,
+        });
+        let mut drafts = vec![
+            EventDraft::new(EventKind::RunQueued, Author::Bot(fixture.bot), data.clone())
+                .acting(fixture.owner.id),
+        ];
+        if wait {
+            drafts.push(
+                EventDraft::new(EventKind::RunStarted, Author::Bot(fixture.bot), data)
+                    .acting(fixture.owner.id),
+            );
+            drafts.push(
+                EventDraft::new(
+                    EventKind::RunWaiting,
+                    Author::Bot(fixture.bot),
+                    json!({"run": run, "reason": "control"}),
+                )
+                .acting(fixture.owner.id),
+            );
+        }
+        fixture
+            .space
+            .record(
+                Id::new(),
+                &format!("work-plan:active-{run}"),
+                drafts,
+                json!({}),
+            )
+            .await;
+        let error = refused(
+            execute(
+                &fixture.space,
+                &fixture.owner,
+                Id::new(),
+                CommandCall::WorkPlanClear {
+                    chat: fixture.group,
+                    thread: Some(root),
+                },
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::Conflict);
+        assert!(error.message().contains("owns its progress"));
+    }
+
+    // A Group needs its Thread, a 1:1 Chat has none, and a Thread must belong
+    // to the named container.
+    for call in [
+        CommandCall::WorkPlanClear {
+            chat: fixture.group,
+            thread: None,
+        },
+        CommandCall::WorkPlanClear {
+            chat: fixture.chat,
+            thread: Some(chat_root),
+        },
+        CommandCall::WorkPlanClear {
+            chat: fixture.board,
+            thread: Some(task_root),
+        },
+    ] {
+        let error = refused(execute(&fixture.space, &fixture.owner, Id::new(), call).await);
+        assert_eq!(error.code(), ErrorCode::NotFound);
+    }
 
     // Only a reader may clear: a non-member sees no Chat, Thread, or Board.
     for call in [
@@ -740,6 +885,191 @@ async fn work_plan_clear_clears_plain_group_and_board_threads() {
 }
 
 #[tokio::test]
+async fn work_plan_clear_refuses_read_only_members_and_archived_surfaces() {
+    let fixture = WorkPlanSpace::open().await;
+    let reader_id = Id::new();
+    let reader = crate::identity::Account {
+        id: reader_id,
+        ..account(false)
+    };
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "work-plan:reader",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(reader_id),
+                    json!({"display_name": "Reader", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(fixture.owner.id),
+                    json!({
+                        "group": fixture.group,
+                        "principal": {"kind": "user", "id": reader_id},
+                        "role": "read",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BoardGrantSet,
+                    Author::User(fixture.owner.id),
+                    json!({
+                        "board": fixture.board,
+                        "principal": {"kind": "user", "id": reader_id},
+                        "role": "read",
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let group_root = fixture
+        .message(fixture.group, fixture.owner.id, "group work")
+        .await;
+    fixture
+        .plan_run(
+            fixture.group,
+            group_root,
+            Some(group_root),
+            json!([{"title": "Group work", "state": "doing"}]),
+            true,
+        )
+        .await;
+    let board_root = fixture
+        .message(fixture.board, fixture.owner.id, "board work")
+        .await;
+    fixture
+        .plan_run(
+            fixture.board,
+            board_root,
+            Some(board_root),
+            json!([{"title": "Board work", "state": "doing"}]),
+            true,
+        )
+        .await;
+    for (chat, thread) in [(fixture.group, group_root), (fixture.board, board_root)] {
+        let error = refused(
+            execute(
+                &fixture.space,
+                &reader,
+                Id::new(),
+                CommandCall::WorkPlanClear {
+                    chat,
+                    thread: Some(thread),
+                },
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::Forbidden);
+        let thread = fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .thread(Some(chat), thread)
+            .await
+            .unwrap()
+            .expect("the Thread");
+        assert!(
+            thread.work_plan.is_some(),
+            "a read-only member cannot clear the plan"
+        );
+    }
+
+    // An archived Thread refuses the clear.
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "work-plan:archive-thread",
+            vec![EventDraft::new(
+                EventKind::ThreadArchived,
+                Author::User(fixture.owner.id),
+                json!({
+                    "chat": fixture.group,
+                    "thread": group_root,
+                    "archived": true,
+                    "source": "manual",
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let error = refused(
+        execute(
+            &fixture.space,
+            &fixture.owner,
+            Id::new(),
+            CommandCall::WorkPlanClear {
+                chat: fixture.group,
+                thread: Some(group_root),
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(error.message(), "the Thread is archived");
+
+    // An archived Group or Board refuses the clear.
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "work-plan:archive-group",
+            vec![EventDraft::new(
+                EventKind::GroupArchived,
+                Author::User(fixture.owner.id),
+                json!({"group": fixture.group, "archived": true}),
+            )],
+            json!({}),
+        )
+        .await;
+    let error = refused(
+        execute(
+            &fixture.space,
+            &fixture.owner,
+            Id::new(),
+            CommandCall::WorkPlanClear {
+                chat: fixture.group,
+                thread: Some(group_root),
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(error.message(), "the Group is archived");
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "work-plan:archive-board",
+            vec![EventDraft::new(
+                EventKind::BoardArchived,
+                Author::User(fixture.owner.id),
+                json!({"board": fixture.board, "archived": true}),
+            )],
+            json!({}),
+        )
+        .await;
+    let error = refused(
+        execute(
+            &fixture.space,
+            &fixture.owner,
+            Id::new(),
+            CommandCall::WorkPlanClear {
+                chat: fixture.board,
+                thread: Some(board_root),
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert_eq!(error.message(), "the Board is archived");
+}
+
+#[tokio::test]
 async fn recorder_writes_a_plain_thread_but_refuses_a_task_assigned_to_another_bot() {
     let fixture = WorkPlanSpace::open().await;
     let model = crate::commands::bot_ports::BareModelClient(
@@ -790,11 +1120,14 @@ async fn recorder_writes_a_plain_thread_but_refuses_a_task_assigned_to_another_b
         Some(fixture.bot)
     );
 
-    // A Task-bound Thread assigned to another Bot refuses without an event.
+    // A Task-bound Thread assigned to another Bot refuses, records its
+    // answer, and changes no work progress.
     let task_root = fixture
         .message(fixture.group, fixture.owner.id, "task")
         .await;
     let task_run = fixture.active_run(fixture.group, task_root).await;
+    fixture.reply_plan(task_run, entries.clone()).await;
+    let task = Id::new();
     let other_bot = Id::new();
     fixture
         .space
@@ -805,7 +1138,7 @@ async fn recorder_writes_a_plain_thread_but_refuses_a_task_assigned_to_another_b
                 EventKind::TaskCreated,
                 Author::User(fixture.owner.id),
                 json!({
-                    "task": Id::new(),
+                    "task": task,
                     "group": fixture.group,
                     "root_message": task_root,
                     "owner": fixture.owner.id,
@@ -827,11 +1160,93 @@ async fn recorder_writes_a_plain_thread_but_refuses_a_task_assigned_to_another_b
     let output = neha_loop::Recorder::plan(&mut recorder, 1, &call, &plan_request)
         .await
         .unwrap();
-    assert_eq!(
-        output.text,
-        "The plan was not changed: this Task is assigned to another Bot."
-    );
-    assert_eq!(fixture.event_count().await, before);
+    let refusal = "The plan was not changed: this Task is assigned to another Bot.";
+    assert_eq!(output.text, refusal);
+    assert_eq!(fixture.event_count().await, before + 1);
+    let (kind, author, acting, data) = fixture.last_event().await;
+    assert_eq!(kind, "neha.memory.answered");
+    let author: serde_json::Value = serde_json::from_str(&author).unwrap();
+    assert_eq!(author, json!({"kind": "bot", "id": fixture.bot}));
+    assert_eq!(acting, Some(fixture.owner.id.to_string()));
+    let data: serde_json::Value = serde_json::from_str(&data).unwrap();
+    assert_eq!(data["run"], json!(task_run));
+    assert_eq!(data["step"], json!(1));
+    assert_eq!(data["call"], json!("plan-call"));
+    assert_eq!(data["answer"], json!(refusal));
+    let thread = fixture
+        .space
+        .plane
+        .store
+        .reader()
+        .thread(Some(fixture.group), task_root)
+        .await
+        .unwrap()
+        .expect("the Task Thread");
+    assert!(thread.work_plan.is_none());
+
+    // Replaying the call returns the recorded refusal even after the Task is
+    // reassigned to this Bot: it must not write a plan now.
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "work-plan:reassign-task",
+            vec![EventDraft::new(
+                EventKind::TaskUpdated,
+                Author::User(fixture.owner.id),
+                json!({"task": task, "assignee": fixture.bot}),
+            )],
+            json!({}),
+        )
+        .await;
+    let after_reassign = fixture.event_count().await;
+    let replay = neha_loop::Recorder::plan(&mut recorder, 1, &call, &plan_request)
+        .await
+        .unwrap();
+    assert_eq!(replay.text, refusal);
+    assert_eq!(fixture.event_count().await, after_reassign);
+    let thread = fixture
+        .space
+        .plane
+        .store
+        .reader()
+        .thread(Some(fixture.group), task_root)
+        .await
+        .unwrap()
+        .expect("the Task Thread");
+    assert!(thread.work_plan.is_none());
+
+    // Recovery replays the same refusal and leaves the work surface alone.
+    let replay = {
+        let state = fixture.space.state.read().unwrap();
+        neha_record::state::ReplayState::from_snapshot(
+            (*state).clone(),
+            neha_record::state::ColdSnapshot::default(),
+        )
+    };
+    let run_view = replay
+        .hot()
+        .runs
+        .get(&task_run)
+        .expect("the refused run")
+        .clone();
+    let RecoveryPlan::Continue(plan) = prepare_recovery_replay(
+        &replay,
+        &run_view,
+        &McpCatalog::default(),
+        &std::collections::HashMap::new(),
+    )
+    .expect("the refused plan call recovers") else {
+        panic!("expected a continuation");
+    };
+    let resume = plan
+        .resume
+        .expect("the step resumes with the recorded answer");
+    assert_eq!(resume.from, 1);
+    assert_eq!(resume.calls.len(), 1);
+    assert!(resume.recovered);
+    assert_eq!(plan.history.len(), 1);
+    assert_eq!(plan.history[0].content.as_deref(), Some(refusal));
     let thread = fixture
         .space
         .plane
@@ -874,11 +1289,106 @@ async fn recorder_writes_a_plain_thread_but_refuses_a_task_assigned_to_another_b
     let output = neha_loop::Recorder::plan(&mut recorder, 1, &call, &plan_request)
         .await
         .unwrap();
+    let refusal = "The plan was not changed: a Subagent does not set work progress.";
+    assert_eq!(output.text, refusal);
+    assert_eq!(fixture.event_count().await, before + 1);
+    let (kind, _, _, data) = fixture.last_event().await;
+    assert_eq!(kind, "neha.memory.answered");
+    let data: serde_json::Value = serde_json::from_str(&data).unwrap();
+    assert_eq!(data["run"], json!(subagent_run));
+    assert_eq!(data["answer"], json!(refusal));
+    let replay = neha_loop::Recorder::plan(&mut recorder, 1, &call, &plan_request)
+        .await
+        .unwrap();
+    assert_eq!(replay.text, refusal);
+    assert_eq!(fixture.event_count().await, before + 1);
+    assert!(
+        fixture.space.state.read().unwrap().chats[&fixture.chat]
+            .work_plan
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn recorder_refuses_a_plan_write_on_a_claimed_task_without_an_assignee() {
+    let fixture = WorkPlanSpace::open().await;
+    let model = crate::commands::bot_ports::BareModelClient(
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
+    let call = LoopCall {
+        call: "plan-call".to_owned(),
+        tool: neha::tool::PLAN.to_owned(),
+        arguments: json!({"entries": []}),
+        ..LoopCall::default()
+    };
+    let entries = json!([{"title": "Read the logs", "state": "doing"}]);
+    let plan_request = PlanCall {
+        entries: serde_json::from_value(entries.clone()).unwrap(),
+    };
+    let root = fixture
+        .message(fixture.group, fixture.owner.id, "claimed")
+        .await;
+    let run = fixture.active_run(fixture.group, root).await;
+    fixture.reply_plan(run, entries.clone()).await;
+    let task = Id::new();
+    let other_bot = Id::new();
+    let other_run = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "work-plan:claimed-task",
+            vec![
+                EventDraft::new(
+                    EventKind::TaskCreated,
+                    Author::User(fixture.owner.id),
+                    json!({
+                        "task": task,
+                        "group": fixture.group,
+                        "root_message": root,
+                        "owner": fixture.owner.id,
+                        "state": "ready",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::Bot(other_bot),
+                    json!({
+                        "task": task,
+                        "state": "claimed",
+                        "run": other_run,
+                        "bot": other_bot,
+                        "by": other_bot,
+                        "source": "bot",
+                    }),
+                )
+                .acting(fixture.owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+    let before = fixture.event_count().await;
+    let mut recorder = fixture.recorder(&model, fixture.group, Some(root), run, vec![call.clone()]);
+    let output = neha_loop::Recorder::plan(&mut recorder, 1, &call, &plan_request)
+        .await
+        .unwrap();
     assert_eq!(
         output.text,
-        "The plan was not changed: a Subagent does not set work progress."
+        "The plan was not changed: this Task is assigned to another Bot."
     );
-    assert_eq!(fixture.event_count().await, before);
+    assert_eq!(fixture.event_count().await, before + 1);
+    let (kind, _, _, _) = fixture.last_event().await;
+    assert_eq!(kind, "neha.memory.answered");
+    let thread = fixture
+        .space
+        .plane
+        .store
+        .reader()
+        .thread(Some(fixture.group), root)
+        .await
+        .unwrap()
+        .expect("the claimed Task Thread");
+    assert!(thread.work_plan.is_none());
 }
 
 #[tokio::test]

@@ -411,6 +411,9 @@ pub fn parse_plan_arguments(arguments: &str) -> Result<Vec<PlanEntry>, String> {
         // The record and the tool judge the same text: the title as the Bot
         // wrote it, before the tool trims it, and an over-limit write changes
         // nothing.
+        // A note is optional display text, so surrounding whitespace and a
+        // blank note are tolerated and normalized away; inner control
+        // characters still fail `PlanEntry::validate` after the trim.
         let note = entry
             .note
             .map(|note| note.trim().to_owned())

@@ -1689,6 +1689,14 @@ impl EventDraft {
                     return Err(EventDataError::Author);
                 }
             }
+            EventKind::PlanUpdated => {
+                let data: PlanUpdated = decode(&self.data)?;
+                match self.author {
+                    Author::Bot(_) if data.run.is_some() => {}
+                    Author::User(_) if data.run.is_none() => {}
+                    _ => return Err(EventDataError::Author),
+                }
+            }
             _ => {}
         }
 

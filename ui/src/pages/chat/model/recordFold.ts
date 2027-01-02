@@ -406,7 +406,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   // projection: a Run write updates the active Run, and a surface clear with no
   // Run drops that surface's cached plans.
   if (event.kind === "neha.work_plan.updated") {
-    if (eventRun !== null) host.registry.noteActing?.(eventRun, event.acting);
+    if (eventRun !== null) {
+      host.registry.noteActing?.(eventRun, event.acting);
+      host.run.settleRacedWait(eventRun);
+    }
     const owner = chat ?? (eventRun ? host.registry.chatOf(eventRun) : null) ?? null;
     if (
       owner !== null &&

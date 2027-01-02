@@ -1403,16 +1403,29 @@ fn a_work_plan_update_reaches_every_conversation_reader() {
             .unwrap(),
         );
     }
+    let board_run = Id::new();
+    let mut board_run_view = fixture.state.hot().runs[&fixture.group_run].clone();
+    board_run_view.id = board_run;
+    board_run_view.chat = fixture.board;
+    fixture
+        .state
+        .hot_mut()
+        .runs
+        .insert(board_run, board_run_view);
     let context = AudienceContext::FullState(&fixture.state);
-    let board_update = event(
+    let mut board_update = event(
         EventKind::PlanUpdated,
         Author::Bot(fixture.bot),
         json!({
             "chat": fixture.board,
             "thread": Id::new(),
+            "run": board_run,
+            "step": 1,
+            "call": "call-1",
             "entries": [{"title": "Ship", "state": "done"}],
         }),
     );
+    board_update.acting = Some(fixture.member);
     for viewer in [fixture.member, fixture.admin] {
         assert!(
             candidates(viewer, &candidate_accounts(&board_update, &context)),

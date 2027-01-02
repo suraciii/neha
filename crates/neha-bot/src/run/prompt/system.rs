@@ -314,8 +314,8 @@ pub(super) fn truncated(text: &str, max: usize) -> String {
 /// the Bot's identity, the skills, the File and Page instructions, the memory
 /// tool guidance, the tool instructions that keep the run token secret, the
 /// acting User's confirmation rules, the memory entries that change when the
-/// Bot writes one, and last the plan the Run started with. A Run sends one
-/// frozen instruction until a compaction rebuilds it.
+/// Bot writes one. A Run sends one frozen instruction until a compaction
+/// rebuilds it.
 #[cfg(any(test, feature = "test-support"))]
 pub fn system_prompt_with_skills(
     state: neha_record::state::StateRef<'_>,
@@ -571,7 +571,7 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
 }
 
 /// Builds the system prompt with a caller-resolved Run view, so an evicted
-/// terminal Run keeps its recorded Computer, Subagent, and plan context.
+/// terminal Run keeps its recorded Computer and Subagent context.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view(
     state: neha_record::state::StateRef<'_>,
@@ -653,8 +653,8 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities_
     };
     let ui_tools = has_ui_tools(capabilities.screens, ssh_home.is_some());
     // A Subagent answers its parent, not the User. Its prompt keeps the
-    // owner's instructions, the skills, the plan, and read-only memory, but
-    // drops every section that would teach it to address the User directly.
+    // owner's instructions, the skills, and read-only memory, but drops every
+    // section that would teach it to address the User directly.
     if subagent.is_some() {
         let mut prompt = format!(
             "You are {bot_name}'s Subagent working in Neha. You work in the background for the \

@@ -825,6 +825,24 @@ impl RunRecorder<'_, '_> {
         (error == Some(refusal.as_str()) || output == refusal)
             .then_some((ActionRefusalReason::DesktopLocked, target))
     }
+
+    /// Records the answer to a plan call the surface refuses.
+    ///
+    /// The refusal changes no work progress, but the call still needs a
+    /// recorded result so recovery and wait-resume replay the exact text
+    /// instead of treating the call as unfinished. The caller already holds
+    /// the approval write lock.
+    async fn plan_refused(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        answer: &str,
+    ) -> Result<ToolOutput, LoopError> {
+        let draft = self.memory_answered(step, call, answer)?;
+        self.log.append(vec![draft]).await?;
+
+        Ok(ToolOutput::full(answer.to_owned()))
+    }
 }
 
 /// What the anti-exfiltration gate decided for one `web_fetch` call.
@@ -2975,7 +2993,7 @@ impl Recorder for RunRecorder<'_, '_> {
         if let Some(recorded) = self.recorded_plan(step, call)? {
             return Ok(ToolOutput::full(recorded));
         }
-        let (chat, thread) = {
+        let target = {
             let state = self
                 .log
                 .state()
@@ -2986,15 +3004,23 @@ impl Recorder for RunRecorder<'_, '_> {
                 .get(&self.log.run)
                 .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
             if run.subagent.is_some() {
-                return Ok(ToolOutput::full(
-                    "The plan was not changed: a Subagent does not set work progress.".to_owned(),
-                ));
+                None
+            } else {
+                let chat = run.chat;
+                let thread = state
+                    .is_threaded_container(chat)
+                    .then(|| state.run_thread(run));
+                Some((chat, thread))
             }
-            let chat = run.chat;
-            let thread = state
-                .is_threaded_container(chat)
-                .then(|| state.run_thread(run));
-            (chat, thread)
+        };
+        let Some((chat, thread)) = target else {
+            return self
+                .plan_refused(
+                    step,
+                    call,
+                    "The plan was not changed: a Subagent does not set work progress.",
+                )
+                .await;
         };
         if let Some(thread) = thread {
             let task = self
@@ -3006,13 +3032,17 @@ impl Recorder for RunRecorder<'_, '_> {
                 .map_err(|error| LoopError::Record(error.to_string()))?;
             if let Some(task) = task
                 && task.archived_at.is_none()
-                && let Some(assignee) = task.assignee
-                && assignee != self.log.bot
+                && let Some(owner) = task.assignee.or(task.claimed_by)
+                && owner != self.log.bot
                 && task.active_run != Some(self.log.run)
             {
-                return Ok(ToolOutput::full(
-                    "The plan was not changed: this Task is assigned to another Bot.".to_owned(),
-                ));
+                return self
+                    .plan_refused(
+                        step,
+                        call,
+                        "The plan was not changed: this Task is assigned to another Bot.",
+                    )
+                    .await;
             }
         }
         let data = PlanUpdated {
@@ -3408,7 +3438,17 @@ impl Recorder for RunRecorder<'_, '_> {
         if attempted {
             return Ok(None);
         }
-        let (chat, bot, thread, cutoff, group, user_cutoff, origin, origin_attended) = {
+        let (
+            chat,
+            bot,
+            thread,
+            progress_thread,
+            cutoff,
+            group,
+            user_cutoff,
+            origin,
+            origin_attended,
+        ) = {
             let state = self
                 .log
                 .state()
@@ -3422,12 +3462,14 @@ impl Recorder for RunRecorder<'_, '_> {
             // Board compaction must stay within the same Thread.
             let group = neha_record::state::StateAccess::is_threaded_container(&*state, run.chat);
             let thread = state.run_thread_id(run);
+            let progress_thread = group.then(|| state.run_thread(run));
             let user_cutoff =
                 neha_record::store::read::user_message_cutoff_for_run(run.origin, run.seq);
             (
                 run.chat,
                 run.bot,
                 thread,
+                progress_thread,
                 cutoff,
                 group,
                 user_cutoff,
@@ -3655,9 +3697,36 @@ impl Recorder for RunRecorder<'_, '_> {
                 &background_processes,
             );
         }
+        // Refresh the work-surface progress anchor on the summary turn and
+        // strip any older copy from the retained tail, so the Model reads the
+        // current list once instead of a stale Run-start snapshot.
+        let current_progress = Box::pin(crate::run::prompt::load_current_progress_for_surface(
+            self.log.store().backend(),
+            self.log.state(),
+            chat,
+            group,
+            progress_thread,
+        ))
+        .await;
+        if let Some(current_progress) = current_progress.as_deref() {
+            crate::run::prompt::append_current_progress_to_message(
+                &mut summary_turn,
+                current_progress,
+            );
+        }
         let mut projection = Vec::with_capacity(messages.len() - cut + 1);
         projection.push(summary_turn);
-        projection.extend_from_slice(&messages[cut..]);
+        for mut retained in messages[cut..].iter().cloned() {
+            let stripped = crate::run::prompt::strip_current_progress_from_message(&mut retained);
+            if stripped
+                && retained.role == LoopRole::User
+                && retained.pictures.is_empty()
+                && retained.content.as_deref().is_none_or(str::is_empty)
+            {
+                continue;
+            }
+            projection.push(retained);
+        }
         self.task_reminder.note_compacted();
 
         Ok(Some(neha_loop::Compaction {
