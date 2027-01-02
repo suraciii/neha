@@ -45,12 +45,12 @@ async fn a_bot_keeps_one_plan_for_its_run() {
     assert_eq!(plan[2]["title"], "Email finance");
     assert_eq!(plan[2]["state"], "pending");
 
-    // The record holds both writes, oldest first.
+    // The record holds both work-plan writes, oldest first.
     let mut reader = open_socket_with(&running, &token, &[]).await;
     let (_cursor, events) = snapshot_events(&mut reader).await;
     let writes: Vec<&neha::record::Event> = events
         .iter()
-        .filter(|event| event.kind == neha::record::EventKind::RunPlanned)
+        .filter(|event| event.kind == neha::record::EventKind::PlanUpdated)
         .collect();
     assert_eq!(writes.len(), 2, "{events:?}");
     assert_eq!(writes[0].data["entries"].as_array().unwrap().len(), 2);

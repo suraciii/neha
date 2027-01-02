@@ -24,8 +24,8 @@ use crate::state::{
     AccessView, ActionView, ApprovalExceptionView, AutomationView, BoardView, BotView, ChatStatus,
     ChatView, ComputerView, GroupMemberView, GroupView, LabsOverrideRecord, McpServerView,
     ModelView, PluginView, ProviderView, QuestionView, RuleView, RunUsage, RunView, SkillView,
-    State, StateCollections as _, StepView, UserView, VaultView, realtime_dialog_of,
-    recorded_protocol, speech_role_of_recorded,
+    State, StateCollections as _, StepView, UserView, VaultView, WorkPlanSummary,
+    realtime_dialog_of, recorded_protocol, speech_role_of_recorded,
 };
 
 use super::dto::{
@@ -1123,6 +1123,13 @@ fn hydrate_hot_projections(
                     .map_err(|error| invalid("chats", &row.chat_id, format!("plan_json: {error}")))
             })
             .transpose()?;
+        let work_plan = crate::store::read::decode_work_plan(
+            row.work_plan_json.as_deref(),
+            row.work_plan_updated_at,
+            None,
+        )
+        .map_err(|error| invalid("chats", &row.chat_id, format!("work_plan: {error}")))?;
+        let work_plan_summary = work_plan.as_ref().map(WorkPlanSummary::from);
         let waiting = row
             .waiting_json
             .as_deref()
@@ -1140,6 +1147,8 @@ fn hydrate_hot_projections(
             status,
             active_run,
             plan,
+            work_plan_summary,
+            work_plan,
             waiting,
             background: None,
             last_message_preview: None,

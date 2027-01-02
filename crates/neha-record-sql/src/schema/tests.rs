@@ -143,6 +143,7 @@ async fn a_fresh_database_creates_the_schema_sixty_nine_baseline_and_additive_ob
     assert_usage_totals_shapes(&mut connection).await;
     assert_background_conversation_shape(&mut connection).await;
     assert_event_fact_shapes(&mut connection).await;
+    assert_work_plan_shapes(&mut connection).await;
     let totals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bot_usage_totals")
         .fetch_one(&mut connection)
         .await
@@ -461,6 +462,62 @@ async fn assert_event_fact_shapes(connection: &mut SqliteConnection) {
 /// schema 77 source before a migration test.
 /// Removes the additive schema 81 objects so a fresh database simulates a
 /// schema 80 source before a migration test.
+/// Schema 87 adds the nullable work progress columns on Threads and 1:1
+/// Chats.
+async fn assert_work_plan_shapes(connection: &mut SqliteConnection) {
+    for (table, columns) in [
+        (
+            "threads",
+            [
+                ("plan_json", "TEXT"),
+                ("plan_updated_at", "BIGINT"),
+                ("plan_updated_by", "TEXT"),
+            ]
+            .as_slice(),
+        ),
+        (
+            "chats",
+            [
+                ("work_plan_json", "TEXT"),
+                ("work_plan_updated_at", "BIGINT"),
+            ]
+            .as_slice(),
+        ),
+    ] {
+        let present = table_columns(connection, table).await;
+        for (column, data_type) in columns {
+            assert!(
+                present.iter().any(|(name, kind, not_null, default, _)| {
+                    name == column && kind == data_type && *not_null == 0 && default.is_none()
+                }),
+                "{table}.{column} must be a nullable {data_type} column: {present:?}"
+            );
+        }
+    }
+}
+
+/// Removes the additive schema 87 work progress columns so a fresh database
+/// simulates a schema 86 source before a migration test.
+async fn drop_schema_87_objects(connection: &mut SqliteConnection) {
+    for (table, column) in [
+        ("threads", "plan_json"),
+        ("threads", "plan_updated_at"),
+        ("threads", "plan_updated_by"),
+        ("chats", "work_plan_json"),
+        ("chats", "work_plan_updated_at"),
+    ] {
+        let columns = table_columns(connection, table).await;
+        if columns.iter().any(|(name, ..)| name == column) {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {table} DROP COLUMN {column}"
+            )))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        }
+    }
+}
+
 async fn drop_schema_81_objects(connection: &mut SqliteConnection) {
     let columns = table_columns(connection, "tasks").await;
     for column in ["state_reason", "state_history_json"] {
@@ -514,9 +571,11 @@ async fn drop_schema_83_objects(connection: &mut SqliteConnection) {
         .unwrap();
 }
 
-/// Removes the additive schema 84 archive columns and indexes so a fresh
-/// database simulates a schema 83 source before a migration test.
+/// Removes the additive schema 84 archive columns and indexes (and the newer
+/// schema 87 work progress columns) so a fresh database simulates a schema 83
+/// source before a migration test.
 async fn drop_schema_84_objects(connection: &mut SqliteConnection) {
+    drop_schema_87_objects(connection).await;
     for index in ["threads_group_archived_activity", "tasks_group_archived"] {
         sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX IF EXISTS {index}")))
             .execute(&mut *connection)
@@ -556,8 +615,8 @@ async fn drop_schema_86_objects(connection: &mut SqliteConnection) {
 }
 
 /// Removes the additive schema 82 application policy columns (and the newer
-/// schema 83/84/86 rollout objects) so a fresh database simulates a schema 81
-/// source before a migration test.
+/// schema 83/84/86/87 rollout objects) so a fresh database simulates a schema
+/// 81 source before a migration test.
 async fn drop_schema_82_columns(connection: &mut SqliteConnection) {
     drop_schema_86_objects(connection).await;
     drop_schema_83_objects(connection).await;
@@ -1252,6 +1311,26 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
         (
             "mcps.user_oauth_clients_json",
             "ALTER TABLE mcps DROP COLUMN user_oauth_clients_json",
+        ),
+        (
+            "threads.plan_json",
+            "ALTER TABLE threads DROP COLUMN plan_json",
+        ),
+        (
+            "threads.plan_updated_at",
+            "ALTER TABLE threads DROP COLUMN plan_updated_at",
+        ),
+        (
+            "threads.plan_updated_by",
+            "ALTER TABLE threads DROP COLUMN plan_updated_by",
+        ),
+        (
+            "chats.work_plan_json",
+            "ALTER TABLE chats DROP COLUMN work_plan_json",
+        ),
+        (
+            "chats.work_plan_updated_at",
+            "ALTER TABLE chats DROP COLUMN work_plan_updated_at",
         ),
         (
             "tasks.external_taint",
@@ -2403,6 +2482,77 @@ async fn upgrades_a_v82_database_to_v83_with_deferred_wakes() {
         .unwrap();
         assert_eq!(count, 1, "missing upgraded index {index}");
     }
+}
+
+#[tokio::test]
+async fn upgrades_a_v86_database_to_v87_with_work_plan_columns() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    sqlx::query(
+        "INSERT INTO chats (chat_id, owner_id, bot_id, status)          VALUES ('legacy-chat', 'owner', 'bot', 'idle')",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO threads (thread_id, group_id, author, preview, created, created_seq,          reply_count, participants_json, last_activity, last_activity_seq, last_run_status)          VALUES ('legacy-thread', 'group', 'owner', 'preview', 1, 1, 0, '[]', 1, 1, 'idle')",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    drop_schema_87_objects(&mut connection).await;
+    sqlx::query("PRAGMA user_version = 86")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '86' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    assert!(
+        table_columns(&mut connection, "mcps")
+            .await
+            .iter()
+            .any(|(name, ..)| name == "user_oauth_clients_json"),
+        "a schema 86 source keeps its MCP personal OAuth client column"
+    );
+    for (table, column) in [
+        ("threads", "plan_json"),
+        ("threads", "plan_updated_at"),
+        ("threads", "plan_updated_by"),
+        ("chats", "work_plan_json"),
+        ("chats", "work_plan_updated_at"),
+    ] {
+        assert!(
+            !table_columns(&mut connection, table)
+                .await
+                .iter()
+                .any(|(name, ..)| name == column),
+            "a schema 86 source has no {table}.{column} column"
+        );
+    }
+
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    verify_current_reader(&mut connection).await.unwrap();
+    assert_work_plan_shapes(&mut connection).await;
+    let chat: (String, Option<String>, Option<i64>) = sqlx::query_as(
+        "SELECT status, work_plan_json, work_plan_updated_at FROM chats \
+         WHERE chat_id = 'legacy-chat'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(chat, ("idle".to_owned(), None, None));
+    let thread: (String, Option<String>, Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT preview, plan_json, plan_updated_at, plan_updated_by FROM threads \
+         WHERE thread_id = 'legacy-thread'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(thread, ("preview".to_owned(), None, None, None));
 }
 
 #[tokio::test]
@@ -3737,8 +3887,8 @@ fn the_current_build_label_parses_within_the_supported_schema_range() {
     );
 }
 
-/// Per-release SQLite upgrade fixture: an authentic schema 79, 80, or 81
-/// database written by the previous release upgrades on open, then opens and
+/// Per-release SQLite upgrade fixture: an authentic schema 79 through 86
+/// database written by an earlier release upgrades on open, then opens and
 /// hydrates Hot `State` from the canonical tables at `last_seq` without
 /// replaying events.
 #[tokio::test]
@@ -3753,7 +3903,9 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
             json!({"display_name": "Owner", "is_admin": true}),
         )
     };
-    for release in [79_i64, 80_i64, 81_i64, 82_i64] {
+    for release in [
+        79_i64, 80_i64, 81_i64, 82_i64, 83_i64, 84_i64, 85_i64, 86_i64,
+    ] {
         let directory = tempfile::tempdir().unwrap();
         let db_path = directory.path().join("space.db");
         let store = std::sync::Arc::new(Store::open_fast_for_test(&db_path).await.unwrap());
@@ -3887,6 +4039,15 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
         }
         if release < neha::schema::MCP_USER_OAUTH_CLIENTS_SCHEMA_VERSION {
             statements.push("ALTER TABLE mcps DROP COLUMN user_oauth_clients_json".to_owned());
+        }
+        if release < neha::schema::WORK_PLAN_SCHEMA_VERSION {
+            statements.extend([
+                "ALTER TABLE threads DROP COLUMN plan_json".to_owned(),
+                "ALTER TABLE threads DROP COLUMN plan_updated_at".to_owned(),
+                "ALTER TABLE threads DROP COLUMN plan_updated_by".to_owned(),
+                "ALTER TABLE chats DROP COLUMN work_plan_json".to_owned(),
+                "ALTER TABLE chats DROP COLUMN work_plan_updated_at".to_owned(),
+            ]);
         }
         if release < neha::schema::COMMAND_ACTOR_SCHEMA_VERSION {
             statements.push("ALTER TABLE commands DROP COLUMN actor_id".to_owned());

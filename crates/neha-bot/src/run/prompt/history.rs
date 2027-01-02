@@ -4,7 +4,7 @@ use std::sync::RwLockReadGuard;
 use neha::computer::Picture;
 use neha::id::Id;
 use neha::model::NON_VISION_PICTURE_NOTE;
-use neha::record::{Author, PlanEntry, RunOrigin};
+use neha::record::{Author, RunOrigin};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
@@ -1215,7 +1215,7 @@ pub fn subagent_history_from_snapshot(
         if let Some(result) = &run.result {
             history.push(LoopMessage::assistant(result.clone()));
         } else if run.status.is_terminal() {
-            let summary = if run.error.is_some() || !run.plan.is_empty() {
+            let summary = if run.error.is_some() {
                 subagent_stopped_summary(run)
             } else {
                 "(the earlier run ended without a final answer)".to_owned()
@@ -1231,21 +1231,8 @@ pub fn subagent_history_from_snapshot(
 /// that stopped without a final answer, in UTF-8 bytes.
 pub(super) const SUBAGENT_FALLBACK_SUMMARY_BYTES: usize = 2 * 1024;
 
-/// The most bytes the earlier Run's error may take in a fallback summary, so a
-/// long Plan still leaves room for the reason the Run stopped.
+/// The most bytes the earlier Run's error may take in a fallback summary.
 const SUBAGENT_FALLBACK_ERROR_BYTES: usize = 512;
-
-/// Renders one plan's progress lines, oldest entry first.
-pub(super) fn plan_progress_lines(plan: &[PlanEntry]) -> String {
-    let mut text = String::from("Plan progress:");
-    for entry in plan {
-        text.push_str("\n- [");
-        text.push_str(entry.state.as_str());
-        text.push_str("] ");
-        text.push_str(&neha_record::state::prompt_line(&entry.title));
-    }
-    text
-}
 
 /// Cuts one text to a byte budget on a character boundary.
 pub(super) fn clip_bytes(text: &str, max: usize) -> String {
@@ -1260,13 +1247,8 @@ pub(super) fn clip_bytes(text: &str, max: usize) -> String {
 }
 
 /// Builds the bounded fallback summary for an earlier Subagent Run that ended
-/// without a final answer but recorded an error or plan progress.
+/// without a final answer but recorded an error.
 fn subagent_stopped_summary(run: &neha_record::state::RunView) -> String {
-    let plan = if run.plan.is_empty() {
-        String::new()
-    } else {
-        plan_progress_lines(&run.plan)
-    };
     let mut summary = String::from("(the earlier run stopped before a final answer");
     if let Some(error) = run
         .error
@@ -1274,9 +1256,8 @@ fn subagent_stopped_summary(run: &neha_record::state::RunView) -> String {
         .map(str::trim)
         .filter(|error| !error.is_empty())
     {
-        let plan_break = if plan.is_empty() { 0 } else { 1 };
         let max_error = SUBAGENT_FALLBACK_SUMMARY_BYTES
-            .saturating_sub(summary.len() + ": ".len() + ")".len() + plan_break)
+            .saturating_sub(summary.len() + ": ".len() + ")".len())
             .min(error.len().min(SUBAGENT_FALLBACK_ERROR_BYTES));
         let error = clip_bytes(error, max_error);
         if !error.is_empty() {
@@ -1285,11 +1266,6 @@ fn subagent_stopped_summary(run: &neha_record::state::RunView) -> String {
         }
     }
     summary.push(')');
-    if !plan.is_empty() {
-        summary.push('\n');
-        let remaining = SUBAGENT_FALLBACK_SUMMARY_BYTES.saturating_sub(summary.len());
-        summary.push_str(&clip_bytes(&plan, remaining));
-    }
     summary
 }
 

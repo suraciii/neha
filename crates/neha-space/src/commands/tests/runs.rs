@@ -7405,6 +7405,8 @@ mod read_details {
                         waiting: None,
                         background: None,
                         last_message_preview: None,
+                        work_plan: None,
+                        work_plan_summary: None,
                     },
                 );
                 state.runs.insert(run.id, run.clone());
@@ -11590,38 +11592,44 @@ async fn a_run_freezes_its_instruction_until_a_compaction_refreshes_it() {
         "a normal step keeps the frozen instruction"
     );
 
-    // A plan write while the Run works must not rewrite the step's prefix.
-    space
-        .plane
-        .state
-        .write()
-        .unwrap()
-        .runs
-        .get_mut(&run)
-        .unwrap()
-        .plan = vec![PlanEntry {
-        title: "Buy the pass".to_owned(),
-        state: PlanState::Doing,
-    }];
+    // A work-plan write while the Run works must not rewrite the step's prefix.
+    {
+        let mut state = space.plane.state.write().unwrap();
+        let plan = neha_record::state::WorkPlan {
+            entries: vec![PlanEntry {
+                title: "Buy the pass".to_owned(),
+                state: PlanState::Doing,
+                note: None,
+            }],
+            updated_at: neha::time::Timestamp::UNIX_EPOCH,
+            updated_by: Some(bot),
+        };
+        let chat_view = state.chats.get_mut(&chat).unwrap();
+        chat_view.work_plan_summary = Some(neha_record::state::WorkPlanSummary::from(&plan));
+        chat_view.work_plan = Some(plan);
+    }
     assert_eq!(
         recorder.start_instruction().await,
         frozen,
-        "the frozen instruction is byte-identical after a plan write"
+        "the frozen instruction is byte-identical after a work-plan write"
     );
     assert_eq!(
         recorder.instruction().await.unwrap(),
         None,
-        "a plan write alone does not refresh the instruction"
+        "a work-plan write alone does not refresh the instruction"
     );
 
-    // A compaction cuts the history the prompt described, so the next
-    // request reads the record's newest memory and plan.
+    // A compaction rebuilds the static instruction, which never carries the
+    // work plan: progress travels on the trailing User-turn anchor instead.
     let refreshed = recorder.refresh_instruction().await;
-    assert!(
-        refreshed.contains("- doing: Buy the pass"),
-        "the refreshed instruction names the current plan: {refreshed}"
+    assert_eq!(
+        refreshed, frozen,
+        "the static instruction stays byte-identical across a work-plan write"
     );
-    assert_ne!(refreshed, frozen);
+    assert!(
+        !refreshed.contains("Buy the pass"),
+        "the static instruction never names the work plan: {refreshed}"
+    );
     assert_eq!(recorder.instruction().await.unwrap(), Some(refreshed));
     assert_eq!(
         recorder.instruction().await.unwrap(),
@@ -11632,7 +11640,6 @@ async fn a_run_freezes_its_instruction_until_a_compaction_refreshes_it() {
 
 #[tokio::test]
 async fn compaction_anchors_preserve_single_background_block_record_refs_and_recovery_prefix() {
-    use neha::record::{PlanEntry, PlanState};
     use neha_loop::Recorder as _;
     use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 
@@ -11775,20 +11782,7 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
     assert!(!frozen.contains("Active background processes in this conversation:"));
     assert!(!frozen.contains("[Background processes & coding sessions in this conversation]"));
 
-    space
-        .plane
-        .state
-        .write()
-        .unwrap()
-        .runs
-        .get_mut(&run)
-        .unwrap()
-        .plan = vec![PlanEntry {
-        title: "Wait for CI".to_owned(),
-        state: PlanState::Doing,
-    }];
     let refreshed = recorder.refresh_instruction().await;
-    assert!(refreshed.contains("- doing: Wait for CI"));
     assert!(!refreshed.contains("Active background processes in this conversation:"));
     assert!(!refreshed.contains("[Background processes & coding sessions in this conversation]"));
 
@@ -12735,7 +12729,7 @@ async fn web_search_unavailable_note_survives_flush_and_mid_run_compaction_refre
     );
 
     // Mid-run compaction rebuilds the system prompt via refresh_instruction; the
-    // web search note must remain intact and precede the dynamic plan section.
+    // web search note must remain intact, while the retired per-Run plan stays out.
     space
         .plane
         .state
@@ -12747,17 +12741,18 @@ async fn web_search_unavailable_note_survives_flush_and_mid_run_compaction_refre
         .plan = vec![PlanEntry {
         title: "Verify latest docs".to_owned(),
         state: PlanState::Doing,
+        note: None,
     }];
     let refreshed = recorder.refresh_instruction().await;
-    let ws_pos = refreshed
-        .find("Web search: the configured Tavily web search backend has no usable API key.")
-        .expect("refresh_instruction must preserve the web search note after mid-run compaction");
-    let plan_pos = refreshed
-        .find("- doing: Verify latest docs")
-        .expect("refresh_instruction includes the updated plan");
     assert!(
-        ws_pos < plan_pos,
-        "static web search note stays before dynamic plan after compaction refresh"
+        refreshed.contains(
+            "Web search: the configured Tavily web search backend has no usable API key."
+        ),
+        "refresh_instruction must preserve the web search note after mid-run compaction"
+    );
+    assert!(
+        !refreshed.contains("- doing: Verify latest docs"),
+        "a per-Run plan never enters the static instruction: {refreshed}"
     );
 
     // Channel plain-text Runs likewise keep their plain-text reply contract

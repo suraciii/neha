@@ -498,6 +498,14 @@ impl ColdReadRequest {
                     request.run(base, &batch_runs, data.run);
                 }
                 EventData::RunPlanned(data) => request.run(base, &batch_runs, data.run),
+                EventData::PlanUpdated(data) => {
+                    if let Some(run) = data.run {
+                        request.run(base, &batch_runs, run);
+                    }
+                    if let Some(thread) = data.thread {
+                        request.group_thread(data.chat, thread);
+                    }
+                }
                 EventData::MemoryAdded(added) => {
                     request.memory(base, &batch_memories, added.memory);
                     for replaced in &added.replaces {
@@ -933,6 +941,8 @@ mod tests {
             waiting: None,
             background: None,
             last_message_preview: None,
+            work_plan: None,
+            work_plan_summary: None,
         }
     }
 

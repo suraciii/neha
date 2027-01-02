@@ -687,6 +687,7 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::GroupLeave { .. }
         | CommandCall::GroupArchive { .. }
         | CommandCall::ThreadArchive { .. }
+        | CommandCall::WorkPlanClear { .. }
         | CommandCall::GroupDelete { .. }
         | CommandCall::TaskCreate { .. }
         | CommandCall::TaskPromote { .. }

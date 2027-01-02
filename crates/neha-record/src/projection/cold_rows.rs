@@ -87,6 +87,9 @@ pub struct ThreadRow {
     pub last_activity_seq: i64,
     pub last_run_status: String,
     pub archived_at: Option<i64>,
+    pub plan_json: Option<String>,
+    pub plan_updated_at: Option<i64>,
+    pub plan_updated_by: Option<String>,
 }
 projection_row!(
     ThreadRow,
@@ -107,7 +110,10 @@ projection_row!(
         last_activity,
         last_activity_seq,
         last_run_status,
-        archived_at
+        archived_at,
+        plan_json,
+        plan_updated_at,
+        plan_updated_by
     ]
 );
 

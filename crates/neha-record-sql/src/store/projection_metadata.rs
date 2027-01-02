@@ -451,12 +451,14 @@ async fn load_hot_runtime_entities(
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
 
+    let has_work_plan = chats_have_work_plan_columns(exec).await?;
     let mut chats_q = exec.sql();
+    chats_q.push("SELECT chat_id, owner_id, bot_id, status, active_run_id, plan_json");
+    if has_work_plan {
+        chats_q.push(", work_plan_json, work_plan_updated_at");
+    }
     chats_q
-        .push(
-            "SELECT chat_id, owner_id, bot_id, status, active_run_id, plan_json, \
-             waiting_json, failed FROM chats",
-        )
+        .push(", waiting_json, failed FROM chats")
         .where_space_only()
         .push(" ORDER BY chat_id ASC");
     let chats = exec
@@ -471,6 +473,16 @@ async fn load_hot_runtime_entities(
                 status: row.get_str("status")?,
                 active_run_id: row.get_opt_str("active_run_id")?,
                 plan_json: row.get_opt_str("plan_json")?,
+                work_plan_json: if has_work_plan {
+                    row.get_opt_str("work_plan_json")?
+                } else {
+                    None
+                },
+                work_plan_updated_at: if has_work_plan {
+                    row.get_opt_i64("work_plan_updated_at")?
+                } else {
+                    None
+                },
                 waiting_json: row.get_opt_str("waiting_json")?,
                 failed: row.get_int("failed")?,
             })
@@ -1350,6 +1362,38 @@ async fn computers_have_app_policy_columns(exec: &mut DbExec<'_>) -> Result<bool
              WHERE name = 'app_grants_json') \
              AND EXISTS (SELECT 1 FROM pragma_table_info('computers') \
              WHERE name = 'require_foreground_consent')",
+        );
+    }
+    Ok(exec.fetch_bool(q).await?)
+}
+
+/// Whether `chats` carries the schema 87 `work_plan_json` and
+/// `work_plan_updated_at` columns.
+///
+/// An offline migration source written before schema 86 has no Chat work
+/// progress columns; its rows read as having no Chat work plan until new
+/// writes.
+async fn chats_have_work_plan_columns(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
+    let mut q = exec.sql();
+    if exec.dialect().is_postgres() {
+        q.push(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a \
+             JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() AND c.relname = 'chats' \
+             AND a.attname = 'work_plan_json' AND NOT a.attisdropped) \
+             AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a \
+             JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() AND c.relname = 'chats' \
+             AND a.attname = 'work_plan_updated_at' AND NOT a.attisdropped)",
+        );
+    } else {
+        q.push(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('chats') \
+             WHERE name = 'work_plan_json') \
+             AND EXISTS (SELECT 1 FROM pragma_table_info('chats') \
+             WHERE name = 'work_plan_updated_at')",
         );
     }
     Ok(exec.fetch_bool(q).await?)

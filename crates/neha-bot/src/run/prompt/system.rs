@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use neha::id::Id;
-use neha::record::{Handoff, PlanState, TaskState};
+use neha::record::{Handoff, TaskState};
 
 use crate::ports::BotLinksPort;
 use crate::run::execute::UnavailableMcp;
@@ -20,38 +20,6 @@ pub(super) const PREREQUISITE_EVIDENCE_ITEMS: usize = 5;
 
 /// The most Messages one prerequisite evidence scan reads.
 pub(super) const PREREQUISITE_EVIDENCE_MESSAGES: usize = 200;
-
-/// The plan section of one request's prompt.
-///
-/// The section is the plan the Run carries, oldest line first. The Run freezes
-/// it with the rest of the instruction at start, and only a compaction
-/// rebuilds it; a run with no plan (or one it cleared) adds no section.
-#[cfg(test)]
-pub fn plan_prompt(state: neha_record::state::StateRef<'_>, run: Id) -> Option<String> {
-    let state = state.read().ok()?;
-    plan_prompt_for_run_view(state.runs.get(&run))
-}
-
-/// The plan section of one caller-resolved request's prompt.
-pub(super) fn plan_prompt_for_run_view(run: Option<&RunView>) -> Option<String> {
-    let plan = &run?.plan;
-    if plan.is_empty() {
-        return None;
-    }
-    let mut section = String::from("Your plan for this request, oldest line first:");
-    for entry in plan {
-        section.push_str("\n- ");
-        section.push_str(match entry.state {
-            PlanState::Pending => "pending",
-            PlanState::Doing => "doing",
-            PlanState::Done => "done",
-        });
-        section.push_str(": ");
-        section.push_str(&prompt_line(&entry.title));
-    }
-
-    Some(section)
-}
 
 /// The deterministic evidence one completed prerequisite Thread recorded.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -772,10 +740,6 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities_
             prompt.push_str("\n\n");
             prompt.push_str(&memory.text_for(false));
         }
-        if let Some(plan) = plan_prompt_for_run_view(run_view) {
-            prompt.push_str("\n\n");
-            prompt.push_str(&plan);
-        }
         return prompt;
     }
     let concurrency_area = if ssh_home.is_some() {
@@ -917,13 +881,6 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities_
         prompt.push_str("\n\n");
         prompt.push_str(&memory.text());
     }
-    // The plan is snapshot at Run start with the rest of the instruction; it
-    // changes as the run works, so it comes last.
-    if let Some(plan) = plan_prompt_for_run_view(run_view) {
-        prompt.push_str("\n\n");
-        prompt.push_str(&plan);
-    }
-
     prompt
 }
 
@@ -1026,18 +983,10 @@ pub fn delivery_text(run: &neha_record::state::RunView) -> String {
         .map(|error| format!("\nFailure: {error}"))
         .unwrap_or_default();
     let budget_failure = if budget_failed_subagent(run) {
-        let mut extra = String::from(
+        String::from(
             "\nThis Subagent stopped at its single-run budget limit rather than a task-blocking \
              error; call `subagent_send` to continue it or take over the remaining steps.",
-        );
-        if !run.plan.is_empty() {
-            extra.push('\n');
-            extra.push_str(&super::history::clip_bytes(
-                &super::history::plan_progress_lines(&run.plan),
-                super::history::SUBAGENT_FALLBACK_SUMMARY_BYTES,
-            ));
-        }
-        extra
+        )
     } else {
         String::new()
     };

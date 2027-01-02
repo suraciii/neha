@@ -158,6 +158,7 @@ impl RouteCommand for CommandCall {
             | CommandCall::GroupDelete { .. }
             | CommandCall::GroupArchive { .. }
             | CommandCall::GroupCanvasSave { .. }
+            | CommandCall::WorkPlanClear { .. }
             | CommandCall::ChatOpen { .. }
             | CommandCall::EntityResolve(_)
             | CommandCall::FileList { .. }
@@ -663,6 +664,7 @@ mod tests {
         ("group_show", "chats"),
         ("group_threads_list", "chats"),
         ("thread_archive", "board"),
+        ("work_plan_clear", "chats"),
         ("group_update", "chats"),
         ("labs_set", "accounts"),
         ("library_pin_set", "page"),

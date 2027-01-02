@@ -199,6 +199,8 @@ pub struct ChatRow {
     pub status: String,
     pub active_run_id: Option<String>,
     pub plan_json: Option<String>,
+    pub work_plan_json: Option<String>,
+    pub work_plan_updated_at: Option<i64>,
     pub waiting_json: Option<String>,
     pub failed: i64,
 }
@@ -213,6 +215,8 @@ projection_row!(
         status,
         active_run_id,
         plan_json,
+        work_plan_json,
+        work_plan_updated_at,
         waiting_json,
         failed
     ]
@@ -230,6 +234,15 @@ impl ChatRow {
             status: scalar_str(&view.status)?,
             active_run_id: view.active_run.map(|id| id.to_string()),
             plan_json: view.plan.as_ref().map(encode_json).transpose()?,
+            work_plan_json: view
+                .work_plan
+                .as_ref()
+                .map(|plan| encode_json(&plan.entries))
+                .transpose()?,
+            work_plan_updated_at: view
+                .work_plan
+                .as_ref()
+                .map(|plan| plan.updated_at.as_microseconds()),
             waiting_json: view.waiting.as_ref().map(encode_json).transpose()?,
             failed: i64::from(failed),
         })

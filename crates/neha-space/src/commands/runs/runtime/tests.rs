@@ -696,6 +696,8 @@ async fn background_eligibility(request: BackgroundEligibility<'_>) -> Option<St
                     waiting: None,
                     background: None,
                     last_message_preview: None,
+                    work_plan: None,
+                    work_plan_summary: None,
                 },
             );
         }
@@ -932,6 +934,8 @@ async fn owner_schedule_automation_may_start_background_process_while_unattended
                 waiting: None,
                 background: None,
                 last_message_preview: None,
+                work_plan: None,
+                work_plan_summary: None,
             },
         );
         state.automation.insert(
@@ -1100,6 +1104,8 @@ async fn background_start_eligibility_gates_subagent_delivery_and_process_event_
                 waiting: None,
                 background: None,
                 last_message_preview: None,
+                work_plan: None,
+                work_plan_summary: None,
             },
         );
         state.groups.insert(
@@ -3445,6 +3451,8 @@ async fn process_read_wait_releases_early_on_user_steer_without_killing_process(
                 waiting: None,
                 background: None,
                 last_message_preview: None,
+                work_plan: None,
+                work_plan_summary: None,
             },
         );
         let mut rv = run_view(None);
@@ -3596,6 +3604,8 @@ async fn process_read_wait_releases_early_on_pod_drain_without_killing_process()
                 waiting: None,
                 background: None,
                 last_message_preview: None,
+                work_plan: None,
+                work_plan_summary: None,
             },
         );
         let mut rv = run_view(None);
@@ -3898,6 +3908,8 @@ async fn background_process_read_enforces_async_wait_cap_and_allows_exited_drain
                 waiting: None,
                 background: None,
                 last_message_preview: None,
+                work_plan: None,
+                work_plan_summary: None,
             },
         );
         let mut rv = run_view(None);
@@ -8069,6 +8081,8 @@ async fn process_list_capacity_counts_without_leaking_other_conversations_or_bot
                     waiting: None,
                     background: None,
                     last_message_preview: None,
+                    work_plan: None,
+                    work_plan_summary: None,
                 },
             );
         }
@@ -8434,6 +8448,8 @@ async fn shared_computer_caps_a_non_owner_member_across_conversations() {
                     waiting: None,
                     background: None,
                     last_message_preview: None,
+                    work_plan: None,
+                    work_plan_summary: None,
                 },
             );
         }

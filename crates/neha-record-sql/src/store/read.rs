@@ -26,7 +26,7 @@ pub trait FromDbRow: Sized {
 }
 
 pub const MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, file_id, card_json, at, seq, reply_to_id, handoff_json, runs_json, mentions_json, all_bots, compacted, compacted_summary, automation_json, bot_id, files_json, source_channel";
-pub const THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, card_kind, file_id, created, created_seq, reply_count, latest_json, participants_json, last_activity, last_activity_seq, last_run_status, archived_at";
+pub const THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, card_kind, file_id, created, created_seq, reply_count, latest_json, participants_json, last_activity, last_activity_seq, last_run_status, archived_at, plan_json, plan_updated_at, plan_updated_by";
 pub const FILE_COLUMNS: &str =
     "file_id, chat_id, name, name_folded, media_type, sha256, size, author, acting_id, at, seq";
 pub const TASK_COLUMNS: &str = "task_id, group_id, root_message_id, thread_id, owner_id, title, assignee_id, state, active_run_id, claimed_by_id, created, changed_seq, tags_json, needs_json, external_taint, origin_message_id, state_reason, state_history_json, archived_at, state_changed_at";
@@ -172,6 +172,9 @@ impl FromDbRow for ThreadRow {
             last_activity_seq: row.get_i64("last_activity_seq")?,
             last_run_status: row.get_str("last_run_status")?,
             archived_at: row.get_opt_i64("archived_at")?,
+            plan_json: row.get_opt_str("plan_json")?,
+            plan_updated_at: row.get_opt_i64("plan_updated_at")?,
+            plan_updated_by: row.get_opt_str("plan_updated_by")?,
         })
     }
 }

@@ -2155,6 +2155,7 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::RunResumed(data) => runs::apply_resumed(state, cold, event, data)?,
             EventData::ScreenControl(data) => runs::apply_screen_control(state, event, data)?,
             EventData::RunPlanned(data) => runs::apply_planned(state, cold, event, data)?,
+            EventData::PlanUpdated(data) => runs::apply_plan_updated(state, cold, event, data)?,
             EventData::VaultRequested(data) => vault::apply_requested(state, cold, event, data)?,
             EventData::VaultSaved(data) => vault::apply_saved(state, cold, event, data)?,
             EventData::VaultAnswered(data) => vault::apply_answered(state, cold, event, data)?,
@@ -3618,6 +3619,7 @@ mod cold_state_tests {
             state_history: None,
             archived_at: None,
             state_changed_at: None,
+            work_plan_summary: None,
         };
         let delta = ColdDelta {
             pages: MapDelta {

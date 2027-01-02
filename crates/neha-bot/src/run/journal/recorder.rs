@@ -11,8 +11,8 @@ use neha::id::Id;
 use neha::model::WebActivityRecord;
 use neha::record::{
     ActionRefusalReason, ActionStatus as RecordedActionStatus, ApprovalMode, ApprovalReason,
-    ApprovalScope, Author, CardData, Caution, EventDraft, EventKind, QUESTION_CARD_KIND,
-    QuestionRequested, RunPlanned,
+    ApprovalScope, Author, CardData, Caution, EventDraft, EventKind, PlanUpdated,
+    QUESTION_CARD_KIND, QuestionRequested,
 };
 use neha::surface::ThinkingLevel;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
@@ -22,7 +22,7 @@ use neha_loop::{
     RecordedCall as LoopCall, Recorder, VaultAnswer,
 };
 use neha_record::conversation::drafts::MessageDraft;
-use neha_record::state::{RunView, State};
+use neha_record::state::{RunView, State, StateAccess as _};
 use neha_record::store::read::{BotReplyQuery, PendingDeliveryQuery};
 use serde_json::{Value, json};
 
@@ -2975,16 +2975,58 @@ impl Recorder for RunRecorder<'_, '_> {
         if let Some(recorded) = self.recorded_plan(step, call)? {
             return Ok(ToolOutput::full(recorded));
         }
-        let data = RunPlanned {
-            run: self.log.run,
-            step,
-            call: call.call.clone(),
+        let (chat, thread) = {
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let run = state
+                .runs
+                .get(&self.log.run)
+                .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
+            if run.subagent.is_some() {
+                return Ok(ToolOutput::full(
+                    "The plan was not changed: a Subagent does not set work progress.".to_owned(),
+                ));
+            }
+            let chat = run.chat;
+            let thread = state
+                .is_threaded_container(chat)
+                .then(|| state.run_thread(run));
+            (chat, thread)
+        };
+        if let Some(thread) = thread {
+            let task = self
+                .log
+                .store()
+                .reader()
+                .task_for_thread(chat, thread)
+                .await
+                .map_err(|error| LoopError::Record(error.to_string()))?;
+            if let Some(task) = task
+                && task.archived_at.is_none()
+                && let Some(assignee) = task.assignee
+                && assignee != self.log.bot
+                && task.active_run != Some(self.log.run)
+            {
+                return Ok(ToolOutput::full(
+                    "The plan was not changed: this Task is assigned to another Bot.".to_owned(),
+                ));
+            }
+        }
+        let data = PlanUpdated {
+            chat,
+            thread,
+            run: Some(self.log.run),
+            step: Some(step),
+            call: Some(call.call.clone()),
             entries: request.entries.clone(),
         };
         let data =
             serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;
         self.log
-            .append(vec![self.log.bot_draft(EventKind::RunPlanned, data)])
+            .append(vec![self.log.bot_draft(EventKind::PlanUpdated, data)])
             .await?;
 
         Ok(ToolOutput::full(neha_loop::tools::plan_output(

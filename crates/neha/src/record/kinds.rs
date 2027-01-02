@@ -307,6 +307,8 @@ event_kinds! {
         ChatCompacted(super::Compacted) => "neha.chat.compacted",
         /// A Bot replaced the plan of one run.
         RunPlanned(super::RunPlanned) => "neha.run.planned",
+        /// A Bot or User replaced the work progress of one work surface.
+        PlanUpdated(super::PlanUpdated) => "neha.work_plan.updated",
         /// A Bot asked the acting User for a Vault entry.
         VaultRequested(super::VaultRequested) => "neha.vault.requested",
         /// The acting User saved a Vault entry.

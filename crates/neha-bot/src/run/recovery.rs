@@ -2437,7 +2437,14 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
         );
         let task_context =
             Box::pin(super::prompt::load_task_context(store.backend(), &snapshot)).await;
+        let current_progress = Box::pin(super::prompt::load_current_progress(
+            store.backend(),
+            state,
+            &snapshot,
+        ))
+        .await;
         super::prompt::append_task_context(&mut history, task_context.as_deref());
+        super::prompt::append_current_progress(&mut history, current_progress.as_deref());
         let referenced_threads = Box::pin(super::prompt::load_referenced_threads_note(
             store.backend(),
             state,

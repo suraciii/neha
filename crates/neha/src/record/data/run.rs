@@ -852,6 +852,9 @@ pub const MAX_PLAN_ENTRIES: usize = 32;
 /// The largest title one plan entry holds, in UTF-8 bytes.
 pub const MAX_PLAN_TITLE_BYTES: usize = 200;
 
+/// The largest number of Unicode characters one plan entry's note holds.
+pub const MAX_PLAN_NOTE_CHARS: usize = 240;
+
 /// The exact answer one Subagent tool call returned.
 ///
 /// The parent Run's reply history is pruned when it finishes, so recovery reads
@@ -903,6 +906,12 @@ pub struct PlanEntry {
     pub title: String,
     /// Its state.
     pub state: PlanState,
+    /// An optional one-line result evidence or current clue for this step.
+    ///
+    /// A record written before the field existed carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
 }
 
 impl PlanEntry {
@@ -917,6 +926,23 @@ impl PlanEntry {
             return Err(EventDataError::Data(format!(
                 "a plan entry's title is larger than {MAX_PLAN_TITLE_BYTES} bytes"
             )));
+        }
+        if let Some(note) = &self.note {
+            if note.trim().is_empty() {
+                return Err(EventDataError::Data(
+                    "a plan entry's note cannot be blank".to_owned(),
+                ));
+            }
+            if note.chars().count() > MAX_PLAN_NOTE_CHARS {
+                return Err(EventDataError::Data(format!(
+                    "a plan entry's note is larger than {MAX_PLAN_NOTE_CHARS} characters"
+                )));
+            }
+            if note.chars().any(char::is_control) {
+                return Err(EventDataError::Data(
+                    "a plan entry's note must be one line without control characters".to_owned(),
+                ));
+            }
         }
 
         Ok(())
@@ -949,6 +975,73 @@ impl RunPlanned {
             return Err(EventDataError::Data(
                 "a plan write names its call".to_owned(),
             ));
+        }
+        if self.entries.len() > MAX_PLAN_ENTRIES {
+            return Err(EventDataError::Data(format!(
+                "a plan holds at most {MAX_PLAN_ENTRIES} entries"
+            )));
+        }
+        for entry in &self.entries {
+            entry.validate()?;
+        }
+
+        Ok(())
+    }
+}
+
+/// The data of `neha.work_plan.updated`.
+///
+/// A Bot or a User replaced the whole work progress of one work surface
+/// `(chat, thread?)`. A Bot writes while its main Run works and names that
+/// Run, its step, and the recorded `plan` call; a User clearing stale progress
+/// names no Run. The entries are the whole list as written, so each event
+/// replays the list instead of a change to it; an empty list clears it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct PlanUpdated {
+    /// The 1:1 Chat or Group/Board container that holds the work surface.
+    pub chat: Id,
+    /// The Group or Board Thread, when the surface is a Thread.
+    ///
+    /// `None` is the 1:1 Chat work surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread: Option<Id>,
+    /// The main Run that wrote the plan, when a Bot wrote it.
+    ///
+    /// `None` is a User clearing stale progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub run: Option<Id>,
+    /// The step the call belongs to, only when a Run wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub step: Option<u32>,
+    /// The call's identifier, the one its tool result answers under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub call: Option<String>,
+    /// The whole list; an empty list clears the progress.
+    pub entries: Vec<PlanEntry>,
+}
+
+impl PlanUpdated {
+    /// Checks the parts of one plan write that its fields alone decide.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        match (&self.run, self.step, &self.call) {
+            (Some(_), Some(_), Some(call)) if !call.trim().is_empty() => {}
+            (Some(_), _, _) => {
+                return Err(EventDataError::Data(
+                    "a Bot plan write names its run, step, and call".to_owned(),
+                ));
+            }
+            (None, None, None) => {}
+            (None, _, _) => {
+                return Err(EventDataError::Data(
+                    "a User plan clear names no run, step, or call".to_owned(),
+                ));
+            }
         }
         if self.entries.len() > MAX_PLAN_ENTRIES {
             return Err(EventDataError::Data(format!(

@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 86;
+pub const SCHEMA_VERSION: i64 = 87;
 
 /// The Control Plane Host schema version this build writes.
 ///
@@ -253,6 +253,17 @@ pub const THREAD_ARCHIVE_SCHEMA_VERSION: i64 = 84;
 /// upgrade never hands them to an N-1 reader.
 pub const PAUSED_TASK_SCHEMA_VERSION: i64 = 85;
 
+/// Space schema version that added the work progress columns on Threads and
+/// 1:1 Chats and the `neha.work_plan.updated` event.
+///
+/// `threads.plan_json`, `threads.plan_updated_at`, and
+/// `threads.plan_updated_by` hold one Group or Board Thread's work progress;
+/// `chats.work_plan_json` and `chats.work_plan_updated_at` hold a 1:1 Chat's
+/// work progress. The columns are additive and nullable, and the event is a
+/// Presentation-class event an older reader skips, so a rolling upgrade stays
+/// N-1 safe.
+pub const WORK_PLAN_SCHEMA_VERSION: i64 = 87;
+
 /// Space schema version that added the nullable
 /// `mcps.user_oauth_clients_json` column.
 ///
@@ -290,6 +301,7 @@ const _: () = assert!(DEFERRED_WAKES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(THREAD_ARCHIVE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(PAUSED_TASK_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(MCP_USER_OAUTH_CLIENTS_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(WORK_PLAN_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

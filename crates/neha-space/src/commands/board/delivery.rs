@@ -695,6 +695,7 @@ mod tests {
 
             archived_at: None,
             state_changed_at: None,
+            work_plan_summary: None,
         }
     }
 

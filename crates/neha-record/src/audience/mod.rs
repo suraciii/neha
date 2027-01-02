@@ -277,6 +277,8 @@ pub enum Kind {
     ApprovalStream,
     /// A Question or its terminal outcome reaches its Conversation's readers.
     QuestionReaders,
+    /// A work progress update reaches every reader of its Conversation.
+    ConversationReaders,
     /// A Run's own stream: the Acting User, while the Conversation is readable.
     RunStream,
     /// Page content follows the Page's own ACL.
@@ -394,6 +396,7 @@ pub fn of(kind: EventKind) -> Kind {
         EventKind::QuestionRequested | EventKind::QuestionDecided | EventKind::QuestionExpired => {
             Kind::QuestionReaders
         }
+        EventKind::PlanUpdated => Kind::ConversationReaders,
         EventKind::MemoryAdded | EventKind::MemoryAnswered | EventKind::RuleAdded => {
             Kind::BotRestricted
         }
@@ -1990,6 +1993,15 @@ pub fn visible_to(account: Id, event: &Event, view: &Visibility) -> bool {
                 view.readable_chats.contains(&conversation)
             }
         }),
+        Kind::ConversationReaders => {
+            conversation_of_event(event, view).is_some_and(|conversation| {
+                if view.knows_threaded(conversation) {
+                    view.reads_threaded(conversation)
+                } else {
+                    view.readable_chats.contains(&conversation)
+                }
+            })
+        }
         Kind::ApprovalStream => {
             if let Some(conversation) = conversation_of_event(event, view)
                 && view.knows_threaded(conversation)

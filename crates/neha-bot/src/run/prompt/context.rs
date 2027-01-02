@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use neha::id::Id;
-use neha::record::{ActionStatus, McpScope, PlanState, RunOrigin, RunStatus, TaskState};
+use neha::record::{ActionStatus, McpScope, RunOrigin, RunStatus, TaskState};
 use neha::seq::Seq;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole, ToolCall};
 
@@ -210,14 +210,7 @@ async fn load_interrupted_context_inner(
     // handoff; a User-stopped (Cancelled) Run never injects stale plan/actions
     // onto the next Message.
     let mut failed_handoff = None;
-    if include_failed_handoff && let Some(mut previous) = selected.previous_failed {
-        // `conversation_user_runs` loads `action_tools` for a leading Failed
-        // Run but omits `plan`, while `run_snapshot` loads `plan` and full
-        // `actions` without `action_tools`. Merge `plan` onto the list snapshot
-        // so the handoff keeps both.
-        if let Ok(Some(detail)) = store.reader().run_snapshot(previous.run.id).await {
-            previous.run.plan = detail.run.plan;
-        }
+    if include_failed_handoff && let Some(previous) = selected.previous_failed {
         let delivered = delivered_by_run(snapshot, previous.run.id);
         if let Some(handoff) = failed_run_handoff(&previous, &delivered) {
             failed_handoff = Some((previous.run.seq, handoff));
@@ -546,7 +539,9 @@ pub fn format_task_reminder(task: &neha_record::state::TaskView) -> Option<Strin
         | TaskState::Canceled => return None,
     };
     Some(format!(
-        "{body} This is a temporary runtime reminder for this turn only; do not save it to Memory or Skills."
+        "{body} Keep `plan` in sync: update the step state and `note` when it finishes or gets \
+         blocked. This is a temporary runtime reminder for this turn only; do not save it to \
+         Memory or Skills."
     ))
 }
 
@@ -672,10 +667,10 @@ pub async fn load_task_context(
     format_task_context(&task)
 }
 
-/// Attaches the `[Task context]` anchor onto the trailing User turn when one
-/// ends `history`, or pushes a trailing User turn so the system prompt prefix
-/// and earlier history stay byte-identical for KV prefix caching.
-pub fn append_task_context(history: &mut Vec<LoopMessage>, note: Option<&str>) {
+/// Attaches one deterministic context anchor onto the trailing User turn when
+/// one ends `history`, or pushes a trailing User turn so the system prompt
+/// prefix and earlier history stay byte-identical for KV prefix caching.
+fn append_trailing_anchor(history: &mut Vec<LoopMessage>, note: Option<&str>) {
     let Some(note) = note else {
         return;
     };
@@ -700,6 +695,149 @@ pub fn append_task_context(history: &mut Vec<LoopMessage>, note: Option<&str>) {
     } else {
         history.push(LoopMessage::user(note.to_owned()));
     }
+}
+
+/// Attaches the `[Task context]` anchor onto the trailing User turn.
+pub fn append_task_context(history: &mut Vec<LoopMessage>, note: Option<&str>) {
+    append_trailing_anchor(history, note);
+}
+
+/// The anchor that carries a work surface's current progress into the last
+/// User turn.
+pub(super) const CURRENT_PROGRESS_PREFIX: &str = "[Current progress]";
+
+/// The character ceiling of the current-progress anchor.
+pub const MAX_CURRENT_PROGRESS_CHARS: usize = 1_600;
+
+/// The most characters one entry's note keeps inside the progress anchor.
+pub(super) const MAX_PROGRESS_NOTE_CHARS: usize = 80;
+
+fn progress_note(note: &str, limit: usize) -> String {
+    if note.chars().count() <= limit {
+        return note.to_owned();
+    }
+    if limit <= 1 {
+        return "…".to_owned();
+    }
+    let mut clipped: String = note.chars().take(limit - 1).collect();
+    clipped.push('…');
+    clipped
+}
+
+fn progress_lines(plan: &neha_record::state::WorkPlan, note_limit: usize) -> Vec<String> {
+    plan.entries
+        .iter()
+        .map(|entry| {
+            let mut line = format!(
+                "\n- [{}] {}",
+                entry.state.as_str(),
+                prompt_line(&entry.title)
+            );
+            if note_limit > 0
+                && let Some(note) = entry
+                    .note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|note| !note.is_empty())
+            {
+                line.push_str(" — ");
+                line.push_str(&progress_note(note, note_limit));
+            }
+            line
+        })
+        .collect()
+}
+
+/// Formats one work surface's current progress as the bounded
+/// `[Current progress]` anchor, or `None` when the list is empty.
+#[must_use]
+pub fn format_current_progress(plan: &neha_record::state::WorkPlan) -> Option<String> {
+    if plan.entries.is_empty() {
+        return None;
+    }
+    let prefix_chars = CURRENT_PROGRESS_PREFIX.chars().count();
+    let fits = |lines: &[String]| {
+        prefix_chars + lines.iter().map(|line| line.chars().count()).sum::<usize>()
+            <= MAX_CURRENT_PROGRESS_CHARS
+    };
+    let mut lines = progress_lines(plan, MAX_PROGRESS_NOTE_CHARS);
+    if !fits(&lines) {
+        lines = progress_lines(plan, 0);
+    }
+    if !fits(&lines) {
+        let mut kept = Vec::new();
+        let mut used = prefix_chars;
+        for (index, line) in lines.iter().enumerate() {
+            let remaining = lines.len() - index - 1;
+            let suffix = if remaining > 0 {
+                format!("\n… and {remaining} more")
+            } else {
+                String::new()
+            };
+            let line_chars = line.chars().count();
+            if used + line_chars + suffix.chars().count() > MAX_CURRENT_PROGRESS_CHARS {
+                let omitted = lines.len() - index;
+                let suffix = format!("\n… and {omitted} more");
+                if used + suffix.chars().count() <= MAX_CURRENT_PROGRESS_CHARS {
+                    kept.push(suffix);
+                }
+                break;
+            }
+            kept.push(line.clone());
+            used += line_chars;
+        }
+        lines = kept;
+    }
+    let mut out = String::from(CURRENT_PROGRESS_PREFIX);
+    for line in lines {
+        out.push_str(&line);
+    }
+    Some(out)
+}
+
+/// Loads the bounded current-progress anchor of one main Run's work surface.
+///
+/// A Group or Board Thread reads its persisted Thread plan; a 1:1 Chat reads
+/// the Hot Chat view. Subagents, missing surfaces, and empty plans inject
+/// nothing.
+pub async fn load_current_progress(
+    store: &dyn neha_record::store::RecordBackend,
+    state: neha_record::state::StateRef<'_>,
+    snapshot: &HistorySnapshot,
+) -> Option<String> {
+    let run = snapshot.run(snapshot.run)?;
+    if run.subagent.is_some() {
+        return None;
+    }
+    let plan = if snapshot.group {
+        let thread = run
+            .thread_id
+            .or_else(|| {
+                snapshot
+                    .message(run.message)
+                    .and_then(|message| message.thread_id)
+            })
+            .unwrap_or(run.message);
+        store
+            .reader()
+            .thread(Some(snapshot.chat), thread)
+            .await
+            .ok()?
+            .and_then(|view| view.work_plan)?
+    } else {
+        state
+            .read()
+            .ok()?
+            .chats
+            .get(&snapshot.chat)
+            .and_then(|chat| chat.work_plan.clone())?
+    };
+    format_current_progress(&plan)
+}
+
+/// Attaches the `[Current progress]` anchor onto the trailing User turn.
+pub fn append_current_progress(history: &mut Vec<LoopMessage>, note: Option<&str>) {
+    append_trailing_anchor(history, note);
 }
 
 pub(super) const BACKGROUND_PROCESSES_PREFIX: &str =
@@ -1011,20 +1149,6 @@ pub(super) fn format_interrupted_handoff(
         out.push_str("\n- Already delivered to the User: ");
         out.push_str(&delivered.join(", "));
     }
-    if !previous.run.plan.is_empty() {
-        out.push_str("\n- Last plan:");
-        for entry in &previous.run.plan {
-            let state = match entry.state {
-                PlanState::Done => "done",
-                PlanState::Doing => "doing",
-                PlanState::Pending => "pending",
-            };
-            out.push_str("\n  - [");
-            out.push_str(state);
-            out.push_str("] ");
-            out.push_str(&trim_inline(&entry.title, 100));
-        }
-    }
     if !previous.action_tools.is_empty() {
         let total = previous.action_tools.len();
         let start = total.saturating_sub(MAX_INTERRUPTED_HANDOFF_ACTIONS);
@@ -1075,16 +1199,15 @@ pub(super) fn format_interrupted_handoff(
 /// Builds the conditional recovery handoff for an immediately preceding
 /// failed Run, or `None` when there is nothing worth carrying across.
 ///
-/// A Run with recorded actions, a plan, or delivered artifacts keeps the full
-/// handoff. A zero-action Run whose failure was `truncated` or `empty_reply`
-/// still gets a compact note so a follow-up "continue" does not fail the same
-/// way; every other zero-action failure stays unwrapped.
+/// A Run with recorded actions or delivered artifacts keeps the full handoff.
+/// A zero-action Run whose failure was `truncated` or `empty_reply` still gets
+/// a compact note so a follow-up "continue" does not fail the same way; every
+/// other zero-action failure stays unwrapped.
 pub(super) fn failed_run_handoff(
     previous: &neha_record::store::read::RunSnapshot,
     delivered: &[String],
 ) -> Option<String> {
-    let has_progress =
-        !previous.action_tools.is_empty() || !previous.run.plan.is_empty() || !delivered.is_empty();
+    let has_progress = !previous.action_tools.is_empty() || !delivered.is_empty();
     if has_progress {
         return Some(format_interrupted_handoff(previous, delivered));
     }

@@ -12,7 +12,8 @@ use neha::vault::{VaultBots, VaultKind};
 use super::{
     AFTER_CONTROL_NOTE, AccessView, CONTROL_REQUEST_DECLINED_NOTE, ChatStatus, ChatView,
     ColdSnapshot, ColdStore, FULL_ACCESS_CONSENT_VERSION, Lookup, MaterializeStateDelta,
-    OverlayState, PlanProgress, ReadSet, ReplayState, RunStatus, State, apply_event,
+    OverlayState, PlanProgress, ReadSet, ReplayState, RunStatus, State, WorkPlan, WorkPlanSummary,
+    apply_event,
 };
 
 /// Returns a State comparison view with the runtime-ephemeral fields removed.
@@ -708,6 +709,398 @@ fn a_plan_write_projects_and_reads_by_its_call() {
         "the run keeps the plan `run_show` reads"
     );
     assert_eq!(state.chats.get(&chat).unwrap().plan, None);
+}
+
+#[test]
+fn a_work_plan_summary_derives_the_current_and_next_steps() {
+    let entries = vec![
+        neha::record::PlanEntry {
+            title: "Read the logs".to_owned(),
+            state: neha::record::PlanState::Done,
+            note: Some("found the cause".to_owned()),
+        },
+        neha::record::PlanEntry {
+            title: "Ship the fix".to_owned(),
+            state: neha::record::PlanState::Doing,
+            note: None,
+        },
+        neha::record::PlanEntry {
+            title: "Verify the deploy".to_owned(),
+            state: neha::record::PlanState::Doing,
+            note: None,
+        },
+        neha::record::PlanEntry {
+            title: "Watch the dashboard".to_owned(),
+            state: neha::record::PlanState::Pending,
+            note: None,
+        },
+        neha::record::PlanEntry {
+            title: "Write the report".to_owned(),
+            state: neha::record::PlanState::Pending,
+            note: None,
+        },
+    ];
+    let plan = WorkPlan {
+        entries,
+        updated_at: Timestamp::UNIX_EPOCH,
+        updated_by: Some(Id::new()),
+    };
+    let summary = WorkPlanSummary::from(&plan);
+    assert_eq!(summary.done, 1);
+    assert_eq!(summary.total, 5);
+    assert_eq!(summary.doing_count, 2);
+    assert_eq!(summary.current_title.as_deref(), Some("Ship the fix"));
+    assert_eq!(summary.next_title.as_deref(), Some("Watch the dashboard"));
+    assert_eq!(summary.updated_at, Timestamp::UNIX_EPOCH);
+    assert_eq!(summary.progress(), Some(PlanProgress { done: 1, total: 5 }));
+
+    let done = WorkPlan {
+        entries: vec![neha::record::PlanEntry {
+            title: "Done".to_owned(),
+            state: neha::record::PlanState::Done,
+            note: None,
+        }],
+        updated_at: Timestamp::UNIX_EPOCH,
+        updated_by: None,
+    };
+    let summary = WorkPlanSummary::from(&done);
+    assert_eq!(summary.doing_count, 0);
+    assert_eq!(summary.current_title, None);
+    assert_eq!(summary.next_title, None);
+    assert_eq!(summary.progress(), Some(PlanProgress { done: 1, total: 1 }));
+
+    let empty = WorkPlan {
+        entries: Vec::new(),
+        updated_at: Timestamp::UNIX_EPOCH,
+        updated_by: None,
+    };
+    let summary = WorkPlanSummary::from(&empty);
+    assert_eq!(summary.total, 0);
+    assert_eq!(summary.progress(), None);
+}
+
+#[test]
+fn a_work_plan_update_projects_on_a_chat_and_validates_its_call() {
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let run = Id::new();
+    let command = Id::new();
+    let message = Id::new();
+    for (kind, seq) in [(EventKind::RunQueued, 4), (EventKind::RunStarted, 5)] {
+        state
+            .apply(&acted_event(
+                kind,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": command,
+                    "message": message,
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    let entries = serde_json::json!([
+        {"title": "Read the logs", "state": "done", "note": "found the cause"},
+        {"title": "Ship the fix", "state": "doing"},
+        {"title": "Watch the deploy", "state": "pending"},
+    ]);
+    state
+        .apply(&acted_event(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "content": null,
+                "calls": [{
+                    "call": "plan-call",
+                    "tool": "plan",
+                    "arguments": {"entries": entries},
+                }],
+                "usage": null,
+            }),
+            6,
+        ))
+        .unwrap();
+    let write = |author: Author, acting: Option<Id>, chat_id: Id, entries: serde_json::Value| {
+        let mut event = event(
+            EventKind::PlanUpdated,
+            author,
+            serde_json::json!({
+                "chat": chat_id,
+                "run": run,
+                "step": 1,
+                "call": "plan-call",
+                "entries": entries,
+            }),
+            7,
+        );
+        event.acting = acting;
+        event
+    };
+    // A write is authored by the Run's Bot for the Run's acting User, on its
+    // own Chat, and answers the list its recorded call asked for.
+    assert!(
+        state
+            .apply(&write(
+                Author::Bot(Id::new()),
+                Some(owner),
+                chat,
+                entries.clone()
+            ))
+            .is_err()
+    );
+    assert!(
+        state
+            .apply(&write(
+                Author::Bot(bot),
+                Some(Id::new()),
+                chat,
+                entries.clone()
+            ))
+            .is_err()
+    );
+    assert!(
+        state
+            .apply(&write(Author::Bot(bot), None, chat, entries.clone()))
+            .is_err()
+    );
+    assert!(
+        state
+            .apply(&write(
+                Author::Bot(bot),
+                Some(owner),
+                Id::new(),
+                entries.clone()
+            ))
+            .is_err()
+    );
+    assert!(
+        state
+            .apply(&write(
+                Author::Bot(bot),
+                Some(owner),
+                chat,
+                serde_json::json!([]),
+            ))
+            .is_err()
+    );
+    state
+        .apply(&write(Author::Bot(bot), Some(owner), chat, entries.clone()))
+        .unwrap();
+    let parsed: Vec<neha::record::PlanEntry> = serde_json::from_value(entries.clone()).unwrap();
+    let view = state.chats.get(&chat).unwrap();
+    assert_eq!(view.work_plan.as_ref().unwrap().entries, parsed);
+    assert_eq!(view.work_plan.as_ref().unwrap().updated_by, None);
+    assert_eq!(
+        view.work_plan_summary,
+        Some(WorkPlanSummary::from(view.work_plan.as_ref().unwrap()))
+    );
+    assert_eq!(view.plan, Some(PlanProgress { done: 1, total: 3 }));
+    assert_eq!(
+        state.plan_write(run, 1, "plan-call"),
+        Some(parsed.as_slice())
+    );
+    // The same call is recorded once.
+    assert!(
+        state
+            .apply(&write(Author::Bot(bot), Some(owner), chat, entries.clone()))
+            .is_err()
+    );
+
+    // A User clear is refused while a Run is active and names no acting User.
+    let clear = |acting: Option<Id>| {
+        let mut event = event(
+            EventKind::PlanUpdated,
+            Author::User(owner),
+            serde_json::json!({"chat": chat, "entries": []}),
+            8,
+        );
+        event.acting = acting;
+        event
+    };
+    assert!(state.apply(&clear(Some(owner))).is_err());
+    assert!(state.apply(&clear(None)).is_err());
+    assert_eq!(
+        state.chats[&chat].work_plan.as_ref().unwrap().entries,
+        parsed
+    );
+
+    // Once the Run ends, the User clears the surface and the legacy progress
+    // view follows the cleared plan.
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "status": "succeeded",
+                "reply": null,
+                "usage": null,
+            }),
+            9,
+        ))
+        .unwrap();
+    assert!(
+        state
+            .apply(&write(Author::Bot(bot), Some(owner), chat, entries))
+            .is_err(),
+        "a finished Run cannot write a plan"
+    );
+    state.apply(&clear(None)).unwrap();
+    assert!(state.chats[&chat].work_plan.is_none());
+    assert!(state.chats[&chat].work_plan_summary.is_none());
+    assert!(state.chats[&chat].plan.is_none());
+}
+
+#[test]
+fn a_work_plan_update_projects_on_a_thread_and_clears_after_the_run() {
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let group = Id::new();
+    let root = Id::new();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+            5,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({"message": root, "chat": group, "text": "start"}),
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::GroupMemberAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "group": group,
+                "member": {"kind": "bot", "id": bot},
+                "added_by": owner,
+            }),
+            7,
+        ))
+        .unwrap();
+    let run = Id::new();
+    let command = Id::new();
+    for (kind, seq) in [(EventKind::RunQueued, 8), (EventKind::RunStarted, 9)] {
+        state
+            .apply(&acted_event(
+                kind,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "chat": group,
+                    "bot": bot,
+                    "command": command,
+                    "message": root,
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    let entries = serde_json::json!([
+        {"title": "Read the logs", "state": "done", "note": "found the cause"},
+        {"title": "Ship the fix", "state": "doing"},
+    ]);
+    state
+        .apply(&acted_event(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "content": null,
+                "calls": [{
+                    "call": "plan-call",
+                    "tool": "plan",
+                    "arguments": {"entries": entries},
+                }],
+                "usage": null,
+            }),
+            10,
+        ))
+        .unwrap();
+    let parsed: Vec<neha::record::PlanEntry> = serde_json::from_value(entries.clone()).unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::PlanUpdated,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "chat": group,
+                "thread": root,
+                "run": run,
+                "step": 1,
+                "call": "plan-call",
+                "entries": entries,
+            }),
+            11,
+        ))
+        .unwrap();
+    let snapshot = state.cold_snapshot();
+    let thread = &snapshot.group_threads[&group][&root];
+    let plan = thread
+        .work_plan
+        .as_ref()
+        .expect("the Thread holds its plan");
+    assert_eq!(plan.entries, parsed);
+    assert_eq!(plan.updated_by, Some(bot));
+    assert_eq!(thread.work_plan_summary, Some(WorkPlanSummary::from(plan)));
+    // A Thread surface keeps the plan even though the 1:1 Chat is untouched.
+    assert!(state.chats[&chat].work_plan.is_none());
+
+    // A clear cannot race the active Run and must name the Thread's surface.
+    let clear = |thread_id: Id, seq: i64| {
+        event(
+            EventKind::PlanUpdated,
+            Author::User(owner),
+            serde_json::json!({"chat": group, "thread": thread_id, "entries": []}),
+            seq,
+        )
+    };
+    assert!(state.apply(&clear(root, 12)).is_err());
+    assert!(state.apply(&clear(Id::new(), 12)).is_err());
+
+    state
+        .apply(&acted_event(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "run": run,
+                "status": "succeeded",
+                "reply": null,
+                "usage": null,
+            }),
+            14,
+        ))
+        .unwrap();
+    state.apply(&clear(root, 15)).unwrap();
+    let snapshot = state.cold_snapshot();
+    let thread = &snapshot.group_threads[&group][&root];
+    assert!(thread.work_plan.is_none());
+    assert!(thread.work_plan_summary.is_none());
 }
 
 /// One Model entry of a Provider event, in the shape a record written

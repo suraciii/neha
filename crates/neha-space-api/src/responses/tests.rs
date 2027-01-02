@@ -492,6 +492,10 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("thread_archive").expect("the map answers thread_archive");
                 "thread_archive"
             }
+            CommandCall::WorkPlanClear { .. } => {
+                result_type("work_plan_clear").expect("the map answers work_plan_clear");
+                "work_plan_clear"
+            }
             CommandCall::GroupDelete { .. } => {
                 result_type("group_delete").expect("the map answers group_delete");
                 "group_delete"

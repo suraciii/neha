@@ -774,6 +774,7 @@ fn cold_read_set_gates_page_acls_tasks_terminal_runs_and_historical_questions() 
         state_history: None,
         archived_at: None,
         state_changed_at: None,
+        work_plan_summary: None,
     };
     let page = Id::new();
     let acl = PageAcl {
@@ -1071,6 +1072,7 @@ fn representative_success_prefixes_match_including_cascades() {
             state_history: None,
             archived_at: None,
             state_changed_at: None,
+            work_plan_summary: None,
         },
     );
     let question = Id::new();
@@ -2448,6 +2450,7 @@ fn multiple_tasks_for_one_run_keep_btree_selection_order() {
                 state_history: None,
                 archived_at: None,
                 state_changed_at: None,
+                work_plan_summary: None,
             },
         );
     }

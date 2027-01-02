@@ -101,6 +101,8 @@ pub(super) fn apply_created<S: StateAccess>(
             status: ChatStatus::Idle,
             active_run: None,
             plan: None,
+            work_plan_summary: None,
+            work_plan: None,
             waiting: None,
             background: None,
             last_message_preview: None,
@@ -389,6 +391,8 @@ pub(super) fn apply_thread_message<C: ColdAccess>(
                 last_activity: message.at,
                 last_activity_seq: message.seq,
                 archived_at: None,
+                work_plan_summary: None,
+                work_plan: None,
             },
         );
         return Ok(());

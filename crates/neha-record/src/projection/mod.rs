@@ -381,6 +381,7 @@ impl ProjectionTable {
                     | "last_activity"
                     | "last_activity_seq"
                     | "archived_at"
+                    | "plan_updated_at"
             ),
             Self::Files | Self::FileScopes => matches!(column, "size" | "at" | "seq"),
             Self::Runs => matches!(
@@ -471,7 +472,7 @@ impl ProjectionTable {
             | Self::ActiveRunEntries => false,
             Self::Bots => matches!(column, "manage_bots" | "created" | "full_access"),
             Self::Computers => matches!(column, "is_space" | "require_foreground_consent"),
-            Self::Chats => matches!(column, "failed"),
+            Self::Chats => matches!(column, "failed" | "work_plan_updated_at"),
             Self::Groups => matches!(column, "created" | "failed" | "archived"),
             Self::GroupMembers | Self::BoardGrants => matches!(column, "ordinal"),
             Self::Boards => matches!(column, "created" | "standalone" | "archived" | "failed"),

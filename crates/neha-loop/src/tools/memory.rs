@@ -641,17 +641,18 @@ pub(super) fn memory_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: PLAN.to_owned(),
-            description: "Set the plan for this request: the flat list of lines the Bot will \
-                          work through, oldest first. Every call replaces the whole list, and \
-                          an empty list clears it. Update an entry when it finishes; not every \
-                          action needs one."
+            description: "Set this conversation's work progress: a flat list of steps, oldest \
+                          first; it persists across Runs and is shown to the User. Each call \
+                          replaces the list; empty clears it. Update a step's state when done \
+                          and add an optional `note` with the result or clue. Clear it when \
+                          switching topics."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "entries": {
                         "type": "array",
-                        "description": "The whole plan, oldest line first; an empty list clears it.",
+                        "description": "The whole progress list, oldest step first; an empty list clears it.",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -663,6 +664,11 @@ pub(super) fn memory_specs() -> Vec<ToolSpec> {
                                     "type": "string",
                                     "enum": ["pending", "doing", "done"],
                                     "description": "Not started, being worked on, or finished."
+                                },
+                                "note": {
+                                    "type": "string",
+                                    "maxLength": neha::record::MAX_PLAN_NOTE_CHARS,
+                                    "description": "Optional: this step's result evidence or current clue (at most 240 characters, one line); when finished or blocked, state the key facts such as PR number, test counts, conclusions, or blockers; never credentials."
                                 }
                             },
                             "required": ["title", "state"],

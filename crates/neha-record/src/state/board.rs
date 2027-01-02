@@ -234,6 +234,7 @@ where
         changed_seq: event.seq,
         state_reason: None,
         state_changed_at: Some(event.at),
+        work_plan_summary: None,
         state_history: Some(vec![TaskStateTransition {
             seq: event.seq,
             at: event.at,
@@ -1379,6 +1380,7 @@ mod tests {
             state_history: None,
             archived_at: None,
             state_changed_at: None,
+            work_plan_summary: None,
         }
     }
 

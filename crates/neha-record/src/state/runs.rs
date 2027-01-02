@@ -7,9 +7,9 @@
 //! follows the work.
 
 use neha::record::{
-    ActionFinished, ActionStarted, Author, Event, RunAccess, RunContext, RunFinished, RunPlanned,
-    RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunSteered, RunStep, RunWaiting,
-    ScreenControl, ScreenControlAction,
+    ActionFinished, ActionStarted, Author, Event, PlanUpdated, RunAccess, RunContext, RunFinished,
+    RunPlanned, RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunSteered, RunStep,
+    RunWaiting, ScreenControl, ScreenControlAction,
 };
 
 use super::waits::{self, ResumeKind, WaitTransition};
@@ -1461,6 +1461,158 @@ where
     run.plan = data.entries;
     let chat = run.chat;
     state.project_chat_view(chat)?;
+    Ok(())
+}
+
+/// Projects one `PlanUpdated` event onto its work surface `(chat, thread?)`.
+pub(super) fn apply_plan_updated<S, C>(
+    state: &mut S,
+    cold: &mut C,
+    event: &Event,
+    data: PlanUpdated,
+) -> Result<(), String>
+where
+    S: StateAccess,
+    C: ColdAccess,
+{
+    let author_id = match event.author {
+        Author::Bot(id) | Author::User(id) => id,
+    };
+    let updated_at = event.at;
+    let plan = |entries: Vec<neha::record::PlanEntry>| {
+        (!entries.is_empty()).then_some(WorkPlan {
+            entries,
+            updated_at,
+            updated_by: Some(author_id),
+        })
+    };
+    if let Some(run_id) = data.run {
+        // A Bot write answers one recorded `plan` call of its running main Run
+        // on the same work surface.
+        let run = required_run(
+            state,
+            cold,
+            run_id,
+            "a plan write must belong to an existing run",
+        )?;
+        let (bot, acting, status, chat, message, subagent, thread_id) = (
+            run.bot,
+            run.acting,
+            run.status,
+            run.chat,
+            run.message,
+            run.subagent,
+            run.thread_id,
+        );
+        if status != RunStatus::Running {
+            return Err("a plan write belongs to a running run".to_owned());
+        }
+        if !matches!(event.author, Author::Bot(author) if author == bot) {
+            return Err("a plan write is written by the run's Bot".to_owned());
+        }
+        if event.acting != Some(acting) {
+            return Err("a plan write names the User the run acts for".to_owned());
+        }
+        if subagent.is_some() {
+            return Err("a Subagent does not write work progress".to_owned());
+        }
+        if chat != data.chat {
+            return Err("a plan write belongs to its run's conversation".to_owned());
+        }
+        let expected_thread = if state.is_threaded_container(chat) {
+            Some(thread_id.unwrap_or(message))
+        } else {
+            None
+        };
+        if data.thread != expected_thread {
+            return Err("a plan write belongs to its run's work surface".to_owned());
+        }
+        let (Some(step), Some(call)) = (data.step, data.call.as_deref()) else {
+            return Err("a plan write names its step and call".to_owned());
+        };
+        let asked = state.reply(&run_id).is_some_and(|replies| {
+            replies.iter().any(|reply| {
+                reply.step == step
+                    && reply.calls.iter().any(|recorded| {
+                        recorded.call == call
+                            && requested_plan(recorded)
+                                .is_some_and(|entries| entries == data.entries)
+                    })
+            })
+        });
+        if !asked {
+            return Err("a plan write answers a recorded plan call".to_owned());
+        }
+        if state.plan_write(&(run_id, step, call.to_owned())).is_some() {
+            return Err("a plan write is recorded once".to_owned());
+        }
+        state.insert_plan_write((run_id, step, call.to_owned()), data.entries.clone());
+        let plan = plan(data.entries);
+        if let Some(thread) = data.thread {
+            let Some(view) = optional(cold.group_thread_mut(chat, thread))? else {
+                return Err("a plan write names an existing Thread".to_owned());
+            };
+            view.work_plan_summary = plan.as_ref().map(WorkPlanSummary::from);
+            view.work_plan = plan;
+        } else {
+            let Some(view) = state.chat_mut(&chat) else {
+                return Err("a plan write names an existing Chat".to_owned());
+            };
+            // A 1:1 Chat persists only the entries and their update time, so
+            // `updated_by` is not kept on the Chat surface.
+            let plan = plan.map(|mut plan| {
+                plan.updated_by = None;
+                plan
+            });
+            view.work_plan_summary = plan.as_ref().map(WorkPlanSummary::from);
+            view.work_plan = plan;
+            state.project_chat_view(chat)?;
+        }
+        return Ok(());
+    }
+    // A User clears stale progress on a work surface with no active Run.
+    if !matches!(event.author, Author::User(_)) || event.acting.is_some() {
+        return Err("a plan clear is written by the User".to_owned());
+    }
+    if !data.entries.is_empty() {
+        return Err("a User plan clear holds no entries".to_owned());
+    }
+    if data.step.is_some() || data.call.is_some() {
+        return Err("a User plan clear names no step or call".to_owned());
+    }
+    if let Some(thread) = data.thread {
+        if !state.is_threaded_container(data.chat) {
+            return Err("a plan clear names an existing Thread".to_owned());
+        }
+        if state.runs().any(|run| {
+            run.chat == data.chat
+                && run.status.is_active()
+                && run.thread_id.unwrap_or(run.message) == thread
+        }) {
+            return Err("a plan clear requires no active Run".to_owned());
+        }
+        let Some(view) = optional(cold.group_thread_mut(data.chat, thread))? else {
+            return Err("a plan clear names an existing Thread".to_owned());
+        };
+        view.work_plan = None;
+        view.work_plan_summary = None;
+    } else {
+        if state.container_kind(data.chat) != Some(ContainerKind::Chat) {
+            return Err("a plan clear names an existing Chat".to_owned());
+        }
+        if state
+            .runs()
+            .any(|run| run.chat == data.chat && run.status.is_active())
+        {
+            return Err("a plan clear requires no active Run".to_owned());
+        }
+        let Some(view) = state.chat_mut(&data.chat) else {
+            return Err("a plan clear names an existing Chat".to_owned());
+        };
+        view.work_plan = None;
+        view.work_plan_summary = None;
+        state.project_chat_view(data.chat)?;
+    }
     Ok(())
 }
 

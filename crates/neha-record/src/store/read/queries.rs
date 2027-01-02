@@ -190,6 +190,8 @@ pub struct ThreadSnapshot {
     pub thread: ThreadView,
     /// The status derived from the Thread's projected Runs.
     pub status: ChatStatus,
+    /// The Thread's complete work progress, when it holds one.
+    pub work_plan: Option<crate::state::WorkPlan>,
 }
 
 /// One File search candidate and the first Message that carried it.
