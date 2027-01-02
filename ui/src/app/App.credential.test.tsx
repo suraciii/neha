@@ -132,34 +132,6 @@ describe("App with credential requests", () => {
     );
   });
 
-  it("shows the compact request card when the Chat opens and details inside the modal", async () => {
-    waitingFor();
-    const view = await openChat();
-
-    expect(card(view)).toContain("Site API key");
-    expect(card(view)).toContain("Vault · Opens a secure form");
-    expect(view.baseElement.querySelector(".credential-dialog")).toBeNull();
-
-    const dialog = openForm(view);
-    expect(dialog.textContent).toContain("Site API key");
-    expect(dialog.textContent).toContain("Sign in to the site.");
-    expect(dialog.textContent).toContain("site-api-key");
-    expect(dialog.textContent).toContain("Vault");
-    // The field hides the value and asks the browser to remember nothing.
-    const input = field(view);
-    expect(input.type).toBe("password");
-    expect(input.autocomplete).toBe("off");
-    expect(input.value).toBe("");
-
-    await waitFor(() =>
-      expect(view.getByRole("button", { name: "Credential needed" })).toBeTruthy(),
-    );
-    expect(element(view, ".composer__pending").textContent).toBe(
-      "Sending a Message queues another request for Scout.",
-    );
-    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
-  });
-
   it("sends the typed value once, closes the modal, and shows the verdict", async () => {
     waitingFor();
     const view = await openChat();

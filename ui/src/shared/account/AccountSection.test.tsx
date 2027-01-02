@@ -1843,6 +1843,16 @@ describe("AccountSection sessions", () => {
     expect(row.textContent).toContain(`Terminal · ${lastSeenLabel(LAST_SEEN - 1_000_000)}`);
     // Only one other session: ending all of them is not offered.
     expect(within(group).queryByRole("button", { name: "Sign out other sessions" })).toBeNull();
+    flush(() => setLocale("zh-CN"));
+    expect(
+      within(sessionsGroup(view)).getByRole("heading", { level: 4, name: "当前会话" }),
+    ).toBeTruthy();
+    expect(sessionsGroup(view).textContent).toContain("登录于");
+    expect(sessionsGroup(view).textContent).toContain("上次使用");
+    expect(
+      sessionsGroup(view).querySelector("#settings-account-other-sessions")?.textContent?.trim(),
+    ).toBe("其他会话 1");
+    flush(() => setLocale("en-US"));
     flush(() =>
       fireEvent.click(within(row).getByRole("button", { name: "Session actions for laptop" })),
     );

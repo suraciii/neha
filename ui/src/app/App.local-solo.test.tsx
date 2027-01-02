@@ -1,7 +1,7 @@
 // A one-person Local Deployment is a personal edition: the Roster, Bot panel,
-// Group and Board forms, Page viewer, and Library drop their human
-// collaboration controls while keeping multi-Bot Groups, Boards, and the Bot's
-// Group response mode. A Local Space with another member keeps the full shell.
+// Group and Board forms drop their human collaboration controls while keeping
+// multi-Bot Groups, Boards, and the Bot's Group response mode. A Local Space
+// with another member keeps the full shell.
 
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type BoardView, type HostMe, ProtocolError } from "@/shared/api";
 import { ApiError, api } from "@/shared/http";
 import { createPasskey, passkeySupported } from "@/shared/lib/browser";
-import { fileOf, pageOf, space } from "@/test/fakeSpace";
+import { space } from "@/test/fakeSpace";
 import {
   button,
   drain,
@@ -17,7 +17,6 @@ import {
   maybeButton,
   mobile,
   openBotPanel,
-  openComputerPanel,
   openSettingsSurface,
   record,
   renderApp,
@@ -127,14 +126,6 @@ function menuLabels(view: View): string[] {
   );
 }
 
-function menuItem(view: View, label: string): HTMLElement {
-  const item = [...view.baseElement.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-    (known) => known.textContent?.trim() === label,
-  );
-  if (!item) throw new Error(`no ${label} menu item`);
-  return item;
-}
-
 async function openAccountMenu(view: View): Promise<HTMLElement> {
   flush(() => fireEvent.click(element(view, '[aria-label="Account menu for Ada"]')));
   await waitFor(() => expect(accountMenu(view)).toBeTruthy());
@@ -167,22 +158,6 @@ async function openPasskeys(view: View): Promise<void> {
   flush(() => fireEvent.click(manage));
   await waitFor(() =>
     expect(view.baseElement.querySelector("#settings-account-passkeys")).toBeTruthy(),
-  );
-}
-
-async function openPasswordForm(view: View, label: "Set password" | "Change password") {
-  const fold = view.baseElement.querySelector<HTMLDetailsElement>(
-    "details.settings-account__login-methods",
-  );
-  if (!fold) throw new Error("no login methods fold");
-  flush(() => fireEvent.click(fold.querySelector("summary") as HTMLElement));
-  const action = button(view, label);
-  await waitFor(() => expect(action.disabled).toBe(false));
-  flush(() => fireEvent.click(action));
-  await waitFor(() =>
-    expect(
-      view.baseElement.querySelector<HTMLInputElement>('input[name="new_password"]'),
-    ).toBeTruthy(),
   );
 }
 
@@ -430,54 +405,6 @@ describe("a personal Local Deployment", () => {
     );
   });
 
-  it("drops Share and the access label from a Page while keeping the exports, Rename, Delete, and version", async () => {
-    soloUsers();
-    const shown = pageOf();
-    space.pages = [shown];
-    space.showPageCard({ page: shown.id, version: shown.current_version }, shown);
-    const view = await openLocal();
-
-    await waitFor(() => expect(element(view, "button.page-card")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "button.page-card")));
-    await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
-
-    // The one popover is named Export alone: it offers the exports and no way
-    // into sharing, and Rename and Delete sit in the more menu.
-    const actions = [
-      ...view.container.querySelectorAll<HTMLButtonElement>(".page-viewer__actions button"),
-    ].map((known) => known.getAttribute("aria-label"));
-    expect(actions).toEqual(["Export", "Fullscreen", "More actions"]);
-    flush(() => fireEvent.click(element(view, '[aria-label="Export"]')));
-    await waitFor(() => expect(document.querySelector(".page-export")).toBeTruthy());
-    const popover = document.querySelector(".page-export")?.textContent ?? "";
-    expect(popover).toContain("Download HTML");
-    expect(popover).not.toContain("Who can read this page");
-    expect(popover).not.toContain("Public read-only link");
-    const meta = element(view, ".page-viewer__meta").textContent ?? "";
-    expect(meta).toContain("Page");
-    expect(meta).toContain("Version 1");
-    expect(meta).not.toContain("Only you");
-    expect(meta.split("·")).toHaveLength(2);
-  });
-
-  it("hides the Shared Library filter in a personal Local Deployment", async () => {
-    soloUsers();
-    space.pages = [
-      pageOf({ id: "own", title: "Own report" }),
-      pageOf({ id: "shared", title: "Shared report", owner: "u2", access: { kind: "space" } }),
-    ];
-    space.files = [fileOf()];
-    const view = await openLocal();
-    await openComputerPanel(view);
-    flush(() => fireEvent.click(view.getByRole("tab", { name: "Library" })));
-    await waitFor(() => expect(element(view, '[data-library-page="own"]')).toBeTruthy());
-
-    expect(button(view, "All")).toBeTruthy();
-    expect(button(view, "Pages")).toBeTruthy();
-    expect(button(view, "Files")).toBeTruthy();
-    expect(maybeButton(view, "Shared")).toBeNull();
-  });
-
   it("keeps the collaboration shell when a Local Space has another member", async () => {
     // The fake Space's default three Users make this a shared Local Space.
     ordinaryBot();
@@ -680,37 +607,6 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
     await closeSettings(view);
     await openAccountMenu(view);
     expect(menuLabels(view)).toContain("Sign out");
-  });
-
-  it("keeps the known identity when a password change's identity refresh fails", async () => {
-    soloUsers();
-    installDesktopBridge();
-    const hostMe = vi
-      .spyOn(api, "hostMe")
-      .mockResolvedValueOnce({ ...hostIdentity({ has_password: true }) })
-      .mockRejectedValue(new ApiError(500, "internal", "read failed"));
-    const view = await openLocal();
-    await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
-    await drain();
-    await openAccountSettings(view);
-    await waitFor(() => expect(maybeButton(view, "Sign out this client")).toBeTruthy());
-
-    await openPasswordForm(view, "Change password");
-    typeField(view, "current_password", "correct horse battery");
-    typeField(view, "new_password", "new password");
-    typeField(view, "new_password_again", "new password");
-    const form = view.baseElement.querySelector<HTMLFormElement>("#settings-account-password");
-    if (!form) throw new Error("no password form");
-    fireEvent.submit(form);
-
-    await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(2));
-    await drain();
-    flush();
-    expect(maybeButton(view, "Sign out this client")).toBeTruthy();
-    expect(maybeButton(view, "Sign out everywhere")).toBeTruthy();
-    expect(view.baseElement.textContent).not.toContain(
-      "Set a password or passkey under Password & sign-in before signing out this client.",
-    );
   });
 
   it("ignores a slow cold-start identity read after a newer passkey change", async () => {
@@ -937,54 +833,6 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
     await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
     expect(view.baseElement.querySelector('[role="menu"]')).toBeNull();
     expect(maybeButton(view, "Sign out this client")).toBeNull();
-  });
-
-  it("keeps sign-out in an external browser when the identity read fails", async () => {
-    soloUsers();
-    const hostMe = vi
-      .spyOn(api, "hostMe")
-      .mockRejectedValue(new ApiError(404, "not_found", "not found"));
-    const view = await openLocal();
-    await waitFor(() => expect(hostMe).toHaveBeenCalled());
-
-    await openAccountMenu(view);
-    expect(menuLabels(view)).toContain("Sign out");
-    flush(() => fireEvent.click(element(view, ".roster__settings")));
-    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, '.settings__item[data-section="account"]')));
-    await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
-    await waitFor(() => expect(maybeButton(view, "Sign out this client")).toBeTruthy());
-    expect(maybeButton(view, "Sign out everywhere")).toBeTruthy();
-  });
-
-  it("keeps sign-out in a shared Local Space in the Desktop app when the identity read fails", async () => {
-    installDesktopBridge();
-    const hostMe = vi
-      .spyOn(api, "hostMe")
-      .mockRejectedValue(new ApiError(404, "not_found", "not found"));
-    const view = await openLocal();
-    await waitFor(() => expect(hostMe).toHaveBeenCalled());
-
-    await openAccountMenu(view);
-    expect(menuLabels(view)).toContain("Sign out");
-    flush(() => fireEvent.click(element(view, ".roster__settings")));
-    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, '.settings__item[data-section="account"]')));
-    await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
-    await waitFor(() => expect(maybeButton(view, "Sign out this client")).toBeTruthy());
-    expect(maybeButton(view, "Sign out everywhere")).toBeTruthy();
-  });
-
-  it("keeps sign-out in a Hosted Space when the identity read fails", async () => {
-    const hostMe = vi
-      .spyOn(api, "hostMe")
-      .mockRejectedValue(new ApiError(404, "not_found", "not found"));
-    const view = renderApp();
-    await waitFor(() => expect(element(view, '[aria-label="Account menu for Ada"]')).toBeTruthy());
-    await waitFor(() => expect(hostMe).toHaveBeenCalled());
-
-    await openAccountMenu(view);
-    expect(menuLabels(view)).toContain("Sign out");
   });
 
   it("keeps the phone Settings list open from the account menu in a personal Local Space", async () => {

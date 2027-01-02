@@ -569,9 +569,20 @@ describe("ApprovalCard", () => {
     ).toBeTruthy();
     generic.unmount();
 
-    const ambiguous = card({ ...ghost, ambiguous: true });
-    expect(ambiguous.getByText("This action has a form no rule can judge.")).toBeTruthy();
-    ambiguous.unmount();
+    // Ambiguous outranks a non-empty rule, while first-use still outranks both.
+    const ambiguousRule = card({ ...byRule, ambiguous: true });
+    expect(ambiguousRule.getByText("This action has a form no rule can judge.")).toBeTruthy();
+    expect(ambiguousRule.queryByText("A rule you set asks before this action.")).toBeNull();
+    ambiguousRule.unmount();
+
+    const ambiguousFirstUse = card({ ...firstUse, ambiguous: true });
+    expect(
+      ambiguousFirstUse.getByText(
+        "Scout will read and write files and run commands directly on this computer. This applies once.",
+      ),
+    ).toBeTruthy();
+    expect(ambiguousFirstUse.queryByText("This action has a form no rule can judge.")).toBeNull();
+    ambiguousFirstUse.unmount();
 
     flush(() => setLocale("zh-CN"));
     const chineseAskEvery = card(ghost, false, undefined, [askEvery]);
