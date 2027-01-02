@@ -10,7 +10,7 @@ import "./DetailRow.css";
 // native browser tooltip.
 export default function DetailRow(props: {
   label: string;
-  note?: string;
+  note?: JSX.Element;
   labelId?: string;
   class?: string;
   href?: string;

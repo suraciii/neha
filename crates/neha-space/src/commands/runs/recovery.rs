@@ -1061,15 +1061,25 @@ pub(crate) async fn prepare_resume(
             &input.snapshot,
         ))
         .await;
-        if !prior_tool_traces.is_empty() {
-            neha_bot::run::insert_prior_tool_traces(
+        let inserted_taint = if !prior_tool_traces.is_empty() {
+            let state_guard = state
+                .read()
+                .map_err(|_| ApiError::internal("state lock poisoned"))?;
+            let taint = neha_bot::run::insert_prior_tool_traces(
                 &mut input.history,
                 &input.history_cursors,
                 memory_window.is_some_and(|window| window.has_summary),
                 &input.snapshot,
                 &prior_tool_traces,
+                &state_guard,
+                mcp,
             );
-        }
+            drop(state_guard);
+            taint
+        } else {
+            neha_record::state::taint::RunTaint::default()
+        };
+        neha_bot::run::inherit_run_taint(state, run.id, inserted_taint);
     }
     let state_guard = state
         .read()

@@ -160,6 +160,24 @@ pub(crate) async fn append_in_tx(
         None => auxiliary::read_last_seq(exec).await?,
     };
 
+    // A deferred wake fires in the same transaction as its `RunQueued` event:
+    // a claim that lost a race with a cancel, reschedule, or another claim
+    // rolls back the whole append instead of queueing a duplicate Run.
+    if let Some(claim) = request.deferred_wake_claim.take() {
+        let claimed = super::deferred_wake::claim_due_deferred_wake(
+            exec,
+            claim.bot,
+            claim.chat,
+            claim.thread,
+            claim.expected_due_at,
+            claim.now,
+        )
+        .await?;
+        if claimed.is_none() {
+            return Err(StoreError::DeferredWakeUnavailable);
+        }
+    }
+
     let at = request.at.unwrap_or_else(Timestamp::now);
     let finished_runs = append_rules::finished_runs(&request.events);
     let events = append_rules::event_batch(&request, expected_seq.as_i64(), at)?;

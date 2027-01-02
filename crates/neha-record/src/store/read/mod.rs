@@ -488,6 +488,10 @@ pub enum RunReadRequest {
     /// One Run of any status with only its most recent action rows, for
     /// bounded cross-Run trace reads.
     Trace { run: Id, action_limit: usize },
+    /// Several Runs of any status, each with only its most recent action
+    /// rows, for bounded cross-Run trace reads in one round trip. Each Run is
+    /// projected from the summary columns only: `steps` and `plan` are empty.
+    Traces { runs: Vec<Id>, action_limit: usize },
     /// The terminal page and active markers for one authorized list scope.
     List(RunListQuery),
     /// The Subagent Runs one parent trace lists.
@@ -505,6 +509,9 @@ pub enum RunReadRequest {
     /// Prior terminal User Runs in one Conversation/Thread for stopped-Run
     /// isolation and conditional failed-Run handoff.
     ConversationUserHistory(ConversationUserRunsQuery),
+    /// Prior terminal Runs in one Conversation/Thread for bounded tool-trace
+    /// replay, without the failed-Run handoff's action-tool summaries.
+    ConversationUserHistoryForTrace(ConversationUserRunsQuery),
 }
 
 #[derive(Debug)]

@@ -28,11 +28,12 @@ use sad_web_push::{
     ContentEncoding, SubscriptionInfo, VapidSignatureBuilder, WebPushMessageBuilder,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::task::JoinHandle;
 
 use crate::presence::NoticeKind;
+use crate::record_follower::{FollowerInput, FollowerMode, RecordFollower, RecordFollowerSink};
 use crate::secrets::Secrets;
+use neha_record::state::waits::{ActiveWait, WaitSlots};
 use neha_record::state::{ContainerKind, HasGrants, SharedState, State, StateAccess};
 use neha_record_sql::store::ProjectedStore;
 #[cfg(test)]
@@ -56,6 +57,10 @@ pub(crate) trait PushHost: Send + Sync {
         conversation: Id,
         thread: Option<Id>,
     ) -> bool;
+    /// Marks the push follower as holding buffered storm windows at start.
+    fn begin_push_flush(&self) {}
+    /// Marks the push follower as drained, releasing a graceful stop waiter.
+    fn mark_push_flushed(&self) {}
 }
 
 /// Narrow handles the Web Push follower task owns.
@@ -65,6 +70,7 @@ pub(crate) struct PushContext {
     pub(crate) state: SharedState,
     pub(crate) events: tokio::sync::broadcast::Sender<Arc<Event>>,
     pub(crate) host: Arc<dyn PushHost>,
+    pub(crate) clock: Arc<dyn neha::clock::Clock>,
 }
 
 /// The largest number of push devices one Account may register in one Space.
@@ -72,6 +78,8 @@ const MAX_ACCOUNT_SUBSCRIPTIONS: usize = 10;
 /// The largest number of push devices one Space may hold across its Members.
 const MAX_SPACE_SUBSCRIPTIONS: usize = 200;
 const MAX_ENDPOINT_BYTES: usize = 2_048;
+/// The name of the Web Push follower's persisted cursor in `meta`.
+const FOLLOWER_NAME: &str = "push";
 const PUSH_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const BACKOFF_FAILURES: u32 = 3;
 const BACKOFF_MINUTES: [u64; 3] = [1, 5, 15];
@@ -206,6 +214,19 @@ impl Storm {
             .filter(|(_, window)| window.deadline <= now)
             .map(|(account, _)| *account)
             .collect();
+        accounts
+            .into_iter()
+            .filter_map(|account| {
+                let window = self.windows.remove(&account)?;
+                (!window.pending.is_empty()).then_some((account, window.pending))
+            })
+            .collect()
+    }
+
+    /// Removes and returns every open window with pending notices, so a
+    /// stopping Space flushes folded T1 notices instead of dropping them.
+    fn drain_all(&mut self) -> Vec<(Id, Vec<Notice>)> {
+        let accounts: Vec<Id> = self.windows.keys().copied().collect();
         accounts
             .into_iter()
             .filter_map(|account| {
@@ -1608,17 +1629,75 @@ fn check_public_addresses(
     }
 }
 
+/// Marks the push follower drained when its task ends for any reason.
+struct PushFlushGuard(Arc<dyn PushHost>);
+
+impl Drop for PushFlushGuard {
+    fn drop(&mut self) {
+        self.0.mark_push_flushed();
+    }
+}
+
+/// A sink that turns batches into Web Push notices and owns the storm windows.
+struct PushSink<'a> {
+    context: &'a PushContext,
+    storm: &'a mut Storm,
+}
+
+impl RecordFollowerSink for PushSink<'_> {
+    fn process_batch<'a>(
+        &'a mut self,
+        events: Vec<Arc<Event>>,
+        mode: FollowerMode,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            process_push_batch(self.context, events, self.storm, mode).await;
+        })
+    }
+}
+
 /// Starts the task that turns new record events into notifications.
 ///
 /// `cursor` is the last sequence the caller counted before starting work the
-/// task must see. The task subscribes first, then catches up through the store,
-/// because an event recorded between the capture and the subscription is in
-/// neither the channel nor before the cursor.
-pub(crate) fn spawn(context: PushContext, mut cursor: Seq) -> JoinHandle<()> {
+/// task must see; on the first run it initializes the persisted cursor, while
+/// a restart resumes from the persisted cursor and replays only recent
+/// still-pending T1 waits.
+pub(crate) fn spawn(
+    context: PushContext,
+    cursor: Seq,
+    stopping: tokio::sync::broadcast::Receiver<()>,
+) -> JoinHandle<()> {
+    context.host.begin_push_flush();
+    let flush_guard = PushFlushGuard(Arc::clone(&context.host));
     tokio::spawn(async move {
-        let mut receiver = context.events.subscribe();
+        let _flush_guard = flush_guard;
+        let start = RecordFollower::resolve_cursor(&context.store, FOLLOWER_NAME, cursor).await;
+        let resume_tail = cursor.max(start.cursor);
+        let mut follower = RecordFollower::new(
+            Arc::clone(&context.store),
+            &context.events,
+            &start,
+            resume_tail,
+            FOLLOWER_NAME,
+            "push.cursor_expired",
+        );
         let mut storm = Storm::default();
-        catch_up(&context, &mut cursor, &mut storm).await;
+        if start.resumed {
+            let mut sink = PushSink {
+                context: &context,
+                storm: &mut storm,
+            };
+            follower
+                .catch_up_on_restart(&mut sink, context.clock.now())
+                .await;
+        } else {
+            let mut sink = PushSink {
+                context: &context,
+                storm: &mut storm,
+            };
+            follower.catch_up(&mut sink, FollowerMode::Normal).await;
+        }
+        let mut stopping = stopping;
         loop {
             let deadline = storm.next_deadline();
             let timer = async move {
@@ -1627,53 +1706,56 @@ pub(crate) fn spawn(context: PushContext, mut cursor: Seq) -> JoinHandle<()> {
                     None => std::future::pending::<()>().await,
                 }
             };
-            tokio::select! {
-                message = receiver.recv() => {
-                    match message {
-                        Ok(event) => {
-                            if event.seq <= cursor {
-                                continue;
-                            }
-                            // Publishers append and then broadcast independently, so a
-                            // later sequence may arrive first. Drain the ordered record
-                            // instead of advancing the cursor over the missing event.
-                            if cursor.next() != Some(event.seq) {
-                                catch_up(&context, &mut cursor, &mut storm).await;
-                                continue;
-                            }
-                            let mut batch = vec![event];
-                            let mut recover = false;
-                            while batch.len() < 256 {
-                                match receiver.try_recv() {
-                                    Ok(next) if next.seq <= cursor => {}
-                                    Ok(next) => {
-                                        if batch.last().and_then(|last| last.seq.next()) == Some(next.seq) {
-                                            batch.push(next);
-                                        } else {
-                                            // This buffered event stays in the record;
-                                            // catch-up reads it after the contiguous batch.
-                                            recover = true;
-                                            break;
-                                        }
-                                    }
-                                    Err(TryRecvError::Lagged(_)) => {
-                                        recover = true;
-                                        break;
-                                    }
-                                    Err(TryRecvError::Empty | TryRecvError::Closed) => break,
-                                }
-                            }
-                            process_batch(&context, batch, &mut cursor, &mut storm).await;
-                            if recover {
-                                catch_up(&context, &mut cursor, &mut storm).await;
-                            }
-                        }
-                        Err(RecvError::Lagged(_)) => catch_up(&context, &mut cursor, &mut storm).await,
-                        Err(RecvError::Closed) => break,
-                    }
+            enum Wake {
+                Input(FollowerInput),
+                Timer,
+                Stopping,
+            }
+            let wake = tokio::select! {
+                input = follower.next() => Wake::Input(input),
+                _ = timer => Wake::Timer,
+                _ = stopping.recv() => Wake::Stopping,
+            };
+            match wake {
+                Wake::Input(FollowerInput::Batch(events)) => {
+                    let mut sink = PushSink {
+                        context: &context,
+                        storm: &mut storm,
+                    };
+                    follower
+                        .process_batch(&mut sink, events, FollowerMode::Normal)
+                        .await;
                 }
-                _ = timer => {
-                    flush_storm(&context, &mut storm).await;
+                Wake::Input(FollowerInput::BatchThenCatchUp(events)) => {
+                    let mut sink = PushSink {
+                        context: &context,
+                        storm: &mut storm,
+                    };
+                    follower
+                        .process_batch(&mut sink, events, FollowerMode::Normal)
+                        .await;
+                    follower.catch_up(&mut sink, FollowerMode::Normal).await;
+                }
+                Wake::Input(FollowerInput::CatchUp) => {
+                    let mut sink = PushSink {
+                        context: &context,
+                        storm: &mut storm,
+                    };
+                    follower.catch_up(&mut sink, FollowerMode::Normal).await;
+                }
+                Wake::Input(FollowerInput::Closed) => {
+                    follower.persist().await;
+                    break;
+                }
+                Wake::Timer => flush_storm(&context, &mut storm).await,
+                Wake::Stopping => {
+                    let _ = tokio::time::timeout(
+                        crate::record_follower::SHUTDOWN_FLUSH_TIMEOUT,
+                        flush_storm_on_shutdown(&context, &mut storm),
+                    )
+                    .await;
+                    follower.persist().await;
+                    break;
                 }
             }
         }
@@ -1681,7 +1763,17 @@ pub(crate) fn spawn(context: PushContext, mut cursor: Seq) -> JoinHandle<()> {
 }
 
 async fn flush_storm(context: &PushContext, storm: &mut Storm) {
-    for (account, pending) in storm.flush_due(tokio::time::Instant::now()) {
+    let due = storm.flush_due(tokio::time::Instant::now());
+    flush_storm_windows(context, due).await;
+}
+
+async fn flush_storm_on_shutdown(context: &PushContext, storm: &mut Storm) {
+    let pending = storm.drain_all();
+    flush_storm_windows(context, pending).await;
+}
+
+async fn flush_storm_windows(context: &PushContext, windows: Vec<(Id, Vec<Notice>)>) {
+    for (account, pending) in windows {
         let remaining: Vec<Notice> = match context.state.read() {
             Ok(state) => pending
                 .into_iter()
@@ -1704,40 +1796,130 @@ async fn flush_storm(context: &PushContext, storm: &mut Storm) {
     }
 }
 
-async fn process_batch(
+async fn process_push_batch(
     context: &PushContext,
     events: Vec<Arc<Event>>,
-    cursor: &mut Seq,
     storm: &mut Storm,
+    mode: FollowerMode,
 ) {
     let Some(last) = events.last().map(|event| event.seq) else {
         return;
     };
-    if last <= *cursor {
-        return;
-    }
-    *cursor = last;
-    let notices = context.push.notices_batch(context, &events).await;
-    for notice in notices {
-        if notice.tier == NoticeTier::T1 {
-            if storm.has_window(notice.account) {
-                storm.push_pending(notice);
-            } else {
-                let delivered = process_notice(context, &notice).await;
-                if delivered {
-                    let window =
-                        Duration::from_millis(context.push.storm_window_ms.load(Ordering::Relaxed));
-                    storm.open_window(notice.account, tokio::time::Instant::now(), window);
+    let events = match mode {
+        FollowerMode::Normal => events,
+        FollowerMode::RestartReplay => {
+            let mut eligible = Vec::new();
+            for event in events {
+                if restart_replay_event_pending(context, &event).await {
+                    eligible.push(event);
                 }
             }
-        } else {
-            process_notice(context, &notice).await;
+            eligible
+        }
+    };
+    if !events.is_empty() {
+        let notices = context.push.notices_batch(context, &events).await;
+        for notice in notices {
+            if notice.tier == NoticeTier::T1 {
+                if storm.has_window(notice.account) {
+                    storm.push_pending(notice);
+                } else {
+                    let delivered = process_notice(context, &notice).await;
+                    if delivered {
+                        let window = Duration::from_millis(
+                            context.push.storm_window_ms.load(Ordering::Relaxed),
+                        );
+                        storm.open_window(notice.account, tokio::time::Instant::now(), window);
+                    }
+                }
+            } else {
+                process_notice(context, &notice).await;
+            }
         }
     }
     context
         .push
         .processed
         .store(last.as_i64() as u64, Ordering::SeqCst);
+}
+
+/// Whether one event names a T1 waiting card that is still pending now.
+///
+/// Restart replay only re-sends these unresolved waits; old notifications,
+/// decided cards, and finished Runs never replay.
+async fn restart_replay_event_pending(context: &PushContext, event: &Event) -> bool {
+    match event.kind {
+        EventKind::ApprovalRequested => {
+            let Ok(data) = serde_json::from_value::<ApprovalRequested>(event.data.clone()) else {
+                return false;
+            };
+            context
+                .store
+                .reader()
+                .approval_by_id(data.approval)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|view| view.decided.is_none() && !view.expired)
+        }
+        EventKind::QuestionRequested => {
+            let Ok(data) = serde_json::from_value::<QuestionRequested>(event.data.clone()) else {
+                return false;
+            };
+            context.state.read().ok().is_some_and(|state| {
+                state.questions.get(&data.question).is_some_and(|view| {
+                    view.pending()
+                        && state.runs.get(&view.run).is_some_and(|run| {
+                            run.status == RunStatus::Waiting && run.question == Some(view.question)
+                        })
+                })
+            })
+        }
+        EventKind::VaultRequested => {
+            let Ok(data) = serde_json::from_value::<VaultRequested>(event.data.clone()) else {
+                return false;
+            };
+            let pending = context
+                .store
+                .reader()
+                .vault_request(data.request)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|view| view.pending());
+            pending
+                && context.state.read().ok().is_some_and(|state| {
+                    state.runs.get(&data.run).is_some_and(|run| {
+                        run.active_wait() == Some(ActiveWait::VaultRequest(data.request))
+                    })
+                })
+        }
+        EventKind::RunWaiting => {
+            let Ok(data) = serde_json::from_value::<neha::record::RunWaiting>(event.data.clone())
+            else {
+                return false;
+            };
+            if data.reason != neha::record::RunWaitReason::ControlRequest || data.answer.is_some() {
+                return false;
+            }
+            let Some(request) = data.request else {
+                return false;
+            };
+            context.state.read().ok().is_some_and(|state| {
+                state.runs.get(&data.run).is_some_and(|run| {
+                    run.status == RunStatus::Waiting
+                        && !run.quiet
+                        && run.subagent.is_none()
+                        && run.waiting.as_ref().is_some_and(|wait| {
+                            wait.reason == neha::record::RunWaitReason::ControlRequest
+                                && wait.answer.is_none()
+                                && wait.request == Some(request)
+                        })
+                })
+            })
+        }
+        _ => false,
+    }
 }
 
 /// Whether one notice is suppressed by the account's mutes or an active
@@ -1846,44 +2028,6 @@ async fn process_notice(context: &PushContext, notice: &Notice) -> bool {
         }
     }
     delivered
-}
-
-async fn catch_up(context: &PushContext, cursor: &mut Seq, storm: &mut Storm) {
-    let reader = context.store.reader();
-    loop {
-        let before = *cursor;
-        let page = match reader.events_from(before, 256).await {
-            Ok(page) => page,
-            Err(neha_record_sql::store::StoreError::CursorExpired { floor_seq, .. }) => {
-                if floor_seq <= before {
-                    return;
-                }
-                tracing::warn!(
-                    target: "neha::push",
-                    event = "push.cursor_expired",
-                    cursor = before.as_i64(),
-                    floor_seq = floor_seq.as_i64(),
-                    "push follower cursor fell behind pruned events floor; advancing to floor_seq"
-                );
-                *cursor = floor_seq;
-                continue;
-            }
-            Err(_) => return,
-        };
-        if !page.events.is_empty() {
-            process_batch(
-                context,
-                page.events.into_iter().map(Arc::new).collect(),
-                cursor,
-                storm,
-            )
-            .await;
-        }
-        if page.next <= before {
-            return;
-        }
-        *cursor = page.next;
-    }
 }
 
 fn event_notices(event: &Event, state: &State, projections: &PushNotifications) -> Vec<Notice> {

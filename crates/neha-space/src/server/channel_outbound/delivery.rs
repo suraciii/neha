@@ -1028,11 +1028,43 @@ pub(super) fn caution_text(caution: Caution) -> &'static str {
 pub(crate) fn lasting_scope_display_for(
     data: &ApprovalRequested,
 ) -> Option<neha::record::ApprovalScope> {
-    data.lasting_scope.as_ref()?;
-    let display = data.lasting_scope_display.as_ref()?;
-    data.path_style?;
-    if data.reason == ApprovalReason::SpaceManagement {
-        let offers = neha_loop::tools::space_management_call(&data.tool, &data.arguments)
+    lasting_scope_display_parts(
+        data.reason,
+        &data.tool,
+        &data.arguments,
+        data.lasting_scope.as_ref(),
+        data.lasting_scope_display.as_ref(),
+        data.path_style,
+    )
+}
+
+/// Returns the structured lasting scope one pending Approval view offers.
+pub(crate) fn lasting_scope_display_for_view(
+    view: &neha_record::state::ApprovalView,
+) -> Option<neha::record::ApprovalScope> {
+    lasting_scope_display_parts(
+        view.reason,
+        &view.tool,
+        &view.arguments,
+        view.lasting_scope.as_ref(),
+        view.lasting_scope_display.as_ref(),
+        view.path_style,
+    )
+}
+
+fn lasting_scope_display_parts(
+    reason: ApprovalReason,
+    tool: &str,
+    arguments: &serde_json::Value,
+    lasting_scope: Option<&neha::record::ApprovalScope>,
+    lasting_scope_display: Option<&neha::record::ApprovalScope>,
+    path_style: Option<neha::folder::PathStyle>,
+) -> Option<neha::record::ApprovalScope> {
+    lasting_scope?;
+    let display = lasting_scope_display?;
+    path_style?;
+    if reason == ApprovalReason::SpaceManagement {
+        let offers = neha_loop::tools::space_management_call(tool, arguments)
             .ok()
             .and_then(|call| neha_loop::tools::space_management_lasting_scope(&call))
             .is_some();

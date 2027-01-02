@@ -724,7 +724,8 @@ fn is_base64_body_byte(byte: u8) -> bool {
 }
 
 /// Replaces each Workspace directory in a tool result with the redaction
-/// marker, so a non-owner acting on a Local Computer never reads its path.
+/// marker, so a non-owner or shared-container Run on a Local Computer never
+/// reads its path.
 pub(super) fn hide_workspace_paths(text: &str, prefixes: &[String]) -> String {
     let mut hidden = text.to_owned();
     for prefix in prefixes {
@@ -1214,18 +1215,23 @@ impl RedactingRuntime<'_> {
         redacted_result(result, &scrubber)
     }
 
-    /// Returns the Local Computer Workspace directories a non-owner acting for
-    /// this Run must not see in a tool result.
+    /// Returns the Local Computer Workspace directories a non-owner or
+    /// shared-container Run must not see in a tool result.
     pub(super) fn hidden_workspace_prefixes(&self, target: Id) -> Vec<String> {
-        let computer = self
-            .state
-            .read()
-            .ok()
-            .and_then(|state| state.computers.get(&target).cloned());
+        let (computer, shared_container) = match self.state.read() {
+            Ok(state) => {
+                let computer = state.computers.get(&target).cloned();
+                let shared_container = state.runs.get(&self.run).is_some_and(|run| {
+                    neha_record::state::StateAccess::is_threaded_container(&*state, run.chat)
+                });
+                (computer, shared_container)
+            }
+            Err(_) => return Vec::new(),
+        };
         let Some(computer) = computer else {
             return Vec::new();
         };
-        if computer.kind != "local" || computer.owner == self.acting {
+        if computer.kind != "local" || (computer.owner == self.acting && !shared_container) {
             return Vec::new();
         }
         let mut prefixes = Vec::new();

@@ -27,7 +27,6 @@ use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha_channel::telegram::{InlineButton, InlineKeyboard};
 use neha_channel::{ChannelError, ChannelKind, MediaKind, OutboundMedia};
-use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::task::JoinHandle;
 
 use super::SpaceServer;
@@ -45,6 +44,7 @@ use crate::channel::{
 use crate::channel::{one_line, short_field, truncate_chars};
 use crate::error::ApiError;
 use crate::presence::NoticeKind;
+use crate::record_follower::{FollowerInput, FollowerMode, RecordFollower, RecordFollowerSink};
 use neha_blob::blobs::BlobStream;
 use neha_record::state::waits::{ActiveWait, WaitSlots};
 use neha_record::state::{ContainerKind, FileView, MessageView, RunView, State, StateAccess};
@@ -71,8 +71,8 @@ pub(crate) use self::waiting::{container_source, control_request_wait_pending};
 
 use self::delivery::{
     BatchCard, Delivery, DeliveryInput, DeliveryKind, WaitingCard, batch_waiting_text_for,
-    delivery_decision, lasting_scope_display_for, outgoing_draft_text_for, truncate_summary,
-    typing_due, waiting_text_for,
+    delivery_decision, lasting_scope_display_for, lasting_scope_display_for_view,
+    outgoing_draft_text_for, truncate_summary, typing_due, waiting_text_for,
 };
 use self::keepalive::{TypingState, keepalive_tick, typing_tick};
 use self::media::{
@@ -80,7 +80,8 @@ use self::media::{
     deep_link_origin, deliver_file, deliver_invitation, deliver_page, finished_run_cards,
     skip_reason, view_card_is_interactive,
 };
-use self::outbound::{send_telegram_card_inner, send_text_inner};
+use self::outbound::send_telegram_card_inner;
+pub(crate) use self::outbound::send_text_inner;
 #[cfg(feature = "test-support")]
 use self::run_result::finished_run;
 use self::run_result::{
@@ -91,8 +92,8 @@ use self::terminal::{
     TerminalEntry, deliver_terminal_connection_waited, enqueue_terminal, flush_terminal,
 };
 use self::waiting::{
-    WaitingEntry, deliver_waiting_connection_waited, enqueue_waiting, flush_escalating,
-    flush_waiting, is_pending_skill_save_event,
+    WaitingEntry, deliver_waiting_connection_waited, enqueue_pending_cards, enqueue_waiting,
+    flush_escalating, flush_waiting, is_pending_skill_save_event,
 };
 
 /// The largest File body one WeChat channel message carries.
@@ -142,8 +143,19 @@ const PAGE_PREVIEW_LIMIT: u64 = 2 * 1024 * 1024;
 /// How often the outbound loop flushes due batches.
 const BATCH_TICK: Duration = Duration::from_millis(500);
 
-/// How long a stopping Space keeps flushing buffered cards.
-const SHUTDOWN_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+/// The name of the channel outbound follower's persisted cursor in `meta`.
+pub(crate) const FOLLOWER_NAME: &str = "channel_outbound";
+
+pub(crate) use crate::record_follower::SHUTDOWN_FLUSH_TIMEOUT;
+
+const _: () =
+    assert!(SHUTDOWN_FLUSH_TIMEOUT.as_secs() >= crate::assist_llm::ASSIST_TIMEOUT.as_secs() + 2);
+
+/// How long a stopping Space waits for both outbound followers to flush before
+/// aborting their tasks.
+pub(crate) const OUTBOUND_FLUSH_WAIT: Duration = Duration::from_secs(7);
+
+const _: () = assert!(OUTBOUND_FLUSH_WAIT.as_secs() > SHUTDOWN_FLUSH_TIMEOUT.as_secs());
 
 /// The most outbound delivery tasks one loop keeps in flight at once.
 const MAX_IN_FLIGHT_DELIVERIES: usize = 64;

@@ -84,7 +84,7 @@ impl Process {
         let log_file = File::create(&log).context("create serve log")?;
         let stdout_log = log_file.try_clone().context("clone serve log")?;
         let (sender, receiver) = mpsc::channel();
-        std::thread::spawn(move || {
+        let stderr_thread = std::thread::spawn(move || {
             let mut output = log_file;
             let mut reader = BufReader::new(stderr);
             let _ = std::io::copy(&mut reader, &mut output);
@@ -97,6 +97,8 @@ impl Process {
                 line.clear();
                 match reader.read_line(&mut line) {
                     Ok(0) => {
+                        // Let the stderr copier finish before callers read the log.
+                        let _ = stderr_thread.join();
                         let _ = sender.send(Err("neha serve exited before readiness".to_owned()));
                         return;
                     }
@@ -155,7 +157,7 @@ impl Process {
         let stderr = child.stderr.take().context("command stderr")?;
         let log_file = File::create(&log).context("create command log")?;
         let stdout_log = log_file.try_clone().context("clone command log")?;
-        std::thread::spawn(move || {
+        let stderr_thread = std::thread::spawn(move || {
             let mut output = log_file;
             let mut reader = BufReader::new(stderr);
             let _ = std::io::copy(&mut reader, &mut output);
@@ -169,6 +171,8 @@ impl Process {
                 line.clear();
                 match reader.read_line(&mut line) {
                     Ok(0) => {
+                        // Let the stderr copier finish before callers read the log.
+                        let _ = stderr_thread.join();
                         let _ = sender.send(Err("neha command exited before readiness".to_owned()));
                         return;
                     }

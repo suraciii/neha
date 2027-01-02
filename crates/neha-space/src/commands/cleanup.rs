@@ -155,16 +155,21 @@ pub(crate) async fn stop_end_events_with_cause(
     .await
     .map_err(store_error)?
     .remove(&run.id);
+    // Resolve the taint from the record before building the end so a stop
+    // after a restart keeps an inherited prior-trace taint instead of writing
+    // a clean flag from an unresolved Hot scan.
+    let taint = neha_bot::run::auto_review::run_taint(context.store, context.state, run.id).await;
     let drafts = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        neha_bot::run::drafts::stop_run_drafts_with_cause(
+        neha_bot::run::drafts::stop_run_drafts_with_cause_and_taint(
             &state,
             run,
             pending_approval.as_ref(),
             stop_cause,
+            taint,
         )
     };
 
