@@ -220,13 +220,16 @@ pub async fn handle(server: &Arc<SpaceServer>, inbound: ChannelInbound) -> Resul
     }
     let account = server.plane.acting_account(connection.user_id)?;
     let locale = server.channels.resolve_locale(&connection, None).await;
-    if connection.kind == ChannelKind::Weixin {
-        let missed = server.channels.take_missed_notices(connection.id).await;
-        if !missed.is_empty() {
-            let summaries: Vec<String> = missed.into_iter().map(|m| m.summary).collect();
-            let digest = copy::missed_notices_digest(locale, &summaries);
-            reply(server, &connection, &digest).await;
-        }
+    if connection.kind == ChannelKind::Weixin
+        && let Err(error) = deliver_missed_notices(server, &connection, locale).await
+    {
+        tracing::warn!(
+            target: "neha::channel",
+            event = "channel.missed_notices.delivery_failed",
+            connection = %connection.id,
+            error = %error,
+            "a missed-notice digest could not be delivered; it stays queued for the next message"
+        );
     }
     let now = crate::channel::now_micros();
     let session = Session {
@@ -501,12 +504,49 @@ async fn execute(
     Ok(outcome)
 }
 
+/// Sends the missed-notice digest and removes only the rows it included after
+/// the send succeeds, so a failed reply retries on the next inbound message.
+async fn deliver_missed_notices(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    locale: ChannelLocale,
+) -> Result<(), ApiError> {
+    if connection.kind != ChannelKind::Weixin {
+        return Ok(());
+    }
+    // Hold the per-connection send guard across read, send, and delete so two
+    // concurrent inbound deliveries cannot both send the same digest.
+    let _send = server.channels.lock_send(connection.id).await;
+    let missed = server.channels.missed_notices(connection.id).await;
+    if missed.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<Id> = missed.iter().map(|notice| notice.id).collect();
+    let summaries: Vec<String> = missed.into_iter().map(|notice| notice.summary).collect();
+    let digest = copy::missed_notices_digest(locale, &summaries);
+    outbound::send_text_inner(server, connection, &digest).await?;
+    server
+        .channels
+        .delete_missed_notices(connection.id, &ids)
+        .await;
+    Ok(())
+}
+
+/// Sends one reply, returning the delivery error to callers that retry.
+async fn send_channel_text(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    text: &str,
+) -> Result<(), ApiError> {
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+    outbound::send_text(server, connection, text).await
+}
+
 /// Delivers one reply, logging a delivery failure instead of failing the input.
 async fn reply(server: &Arc<SpaceServer>, connection: &ChannelConnection, text: &str) {
-    if text.trim().is_empty() {
-        return;
-    }
-    if let Err(error) = outbound::send_text(server, connection, text).await {
+    if let Err(error) = send_channel_text(server, connection, text).await {
         tracing::warn!(
             target: "neha::channel",
             event = "channel.reply_failed",
@@ -4022,5 +4062,111 @@ mod tests {
             reply,
             BareReply::TargetChat(Pending::Vault { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn missed_notices_survive_a_failed_digest_send_and_clear_after_success() {
+        use std::time::Duration;
+
+        use crate::server::test_support::channel_mock::MockChannel;
+        use crate::server::test_support::{
+            seed_channel_connection_for_test, server_for_test, start_with_clock,
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let clock = Arc::new(neha::clock::ManualClock::default());
+        let running = start_with_clock(home, 0, clock).await.unwrap();
+        let (mock, base, mock_task) = MockChannel::start().await;
+        let server = server_for_test(&running);
+        let connection = seed_channel_connection_for_test(
+            &running,
+            Id::new(),
+            "weixin",
+            None,
+            base,
+            "wx-user",
+            "token-1",
+        )
+        .await;
+        server
+            .channels
+            .record_inbound(connection, "ctx", crate::channel::now_micros())
+            .await
+            .unwrap();
+        let connection = server.channels.connection(connection).unwrap();
+        server
+            .channels
+            .record_missed_notice(connection.id, "result", "First update".to_owned())
+            .await;
+        server
+            .channels
+            .record_missed_notice(connection.id, "task", "Second update".to_owned())
+            .await;
+
+        mock.fail_weixin_send(true);
+        assert!(
+            deliver_missed_notices(server, &connection, ChannelLocale::En)
+                .await
+                .is_err(),
+            "a failed send reports the error to the caller"
+        );
+        assert_eq!(
+            server.channels.missed_notices(connection.id).await.len(),
+            2,
+            "a failed send keeps every missed notice"
+        );
+        assert!(mock.sent_texts().is_empty());
+
+        mock.fail_weixin_send(false);
+        deliver_missed_notices(server, &connection, ChannelLocale::En)
+            .await
+            .unwrap();
+        let sent = mock
+            .wait_for_text(Duration::from_secs(2), |text| {
+                text.contains("2 updates arrived")
+            })
+            .await;
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].contains("First update"), "{sent:?}");
+        assert!(sent[0].contains("Second update"), "{sent:?}");
+        assert!(
+            server
+                .channels
+                .missed_notices(connection.id)
+                .await
+                .is_empty(),
+            "a successful digest clears exactly the delivered notices"
+        );
+
+        // A card-keyed missed notice records once even when a restart rescan
+        // sees the same still-pending card again.
+        let card = Id::new();
+        server
+            .channels
+            .record_missed_notice_for_card(
+                connection.id,
+                card,
+                "approval",
+                "Approval waiting".to_owned(),
+            )
+            .await;
+        server
+            .channels
+            .record_missed_notice_for_card(
+                connection.id,
+                card,
+                "approval",
+                "Approval waiting".to_owned(),
+            )
+            .await;
+        assert_eq!(
+            server.channels.missed_notices(connection.id).await.len(),
+            1,
+            "a repeated startup rescan updates the same card's missed notice"
+        );
+
+        mock_task.abort();
+        running.shutdown().await;
     }
 }

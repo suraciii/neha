@@ -367,6 +367,68 @@ pub async fn clear_rebuild_cursor(exec: &mut DbExec<'_>) -> Result<(), StoreErro
     Ok(())
 }
 
+/// Returns the `meta` key holding one named outbound follower's cursor.
+fn follower_cursor_key(name: &str) -> String {
+    format!("follower_cursor:{name}")
+}
+
+/// Reads one named outbound follower's persisted cursor (`meta` key
+/// `follower_cursor:<name>`), or `None` when it has never persisted one.
+pub async fn read_follower_cursor(
+    exec: &mut DbExec<'_>,
+    name: &str,
+) -> Result<Option<Seq>, StoreError> {
+    let key = follower_cursor_key(name);
+    let mut q = exec.sql();
+    q.push("SELECT value FROM meta WHERE ")
+        .where_space()
+        .push("key = ")
+        .bind(key.as_str());
+    let Some(text) = exec.fetch_opt_str(q).await? else {
+        return Ok(None);
+    };
+    parse_meta_seq(&text, &key).map(Some)
+}
+
+/// Persists one named outbound follower's cursor inside an active write
+/// transaction. The stored cursor is forward-only: a stale writer can never
+/// rewind it and make the next restart replay already consumed events.
+pub async fn write_follower_cursor(
+    exec: &mut DbExec<'_>,
+    name: &str,
+    seq: Seq,
+) -> Result<(), StoreError> {
+    if let Some(existing) = read_follower_cursor(exec, name).await?
+        && existing >= seq
+    {
+        return Ok(());
+    }
+    let key = follower_cursor_key(name);
+    let seq_text = seq.as_i64().to_string();
+    let mut q = exec.sql();
+    q.push("INSERT INTO meta (")
+        .push_space_col()
+        .push("key, value) VALUES (")
+        .bind_space_col()
+        .bind(key.as_str())
+        .push(", ")
+        .bind(seq_text.as_str())
+        .push(")")
+        .on_conflict(&["key"])
+        .push(" DO UPDATE SET value = excluded.value WHERE ");
+    // Tier A runs without the append write lock on PostgreSQL, so a concurrent
+    // writer may advance the cursor between the read above and this upsert.
+    // The numeric guard keeps the persisted cursor forward-only even then.
+    if exec.dialect().is_postgres() {
+        q.push("CAST(meta.value AS BIGINT) < ");
+    } else {
+        q.push("CAST(meta.value AS INTEGER) < ");
+    }
+    q.bind(seq.as_i64());
+    exec.execute(q).await?;
+    Ok(())
+}
+
 fn parse_meta_seq(text: &str, key: &str) -> Result<Seq, StoreError> {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(corrupt(format!("{key} is not a valid cursor")));

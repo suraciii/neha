@@ -26,6 +26,7 @@ pub mod postgres;
 #[doc(hidden)]
 pub mod presence;
 pub(crate) mod push;
+pub(crate) mod record_follower;
 pub mod seam;
 pub mod secrets;
 #[doc(hidden)]

@@ -242,6 +242,17 @@ impl ProjectedStore {
         self.inner.record.last_seq().await
     }
 
+    /// Reads one named outbound follower's persisted Record cursor.
+    pub async fn follower_cursor(&self, name: &str) -> Result<Option<Seq>, StoreError> {
+        self.inner.record.follower_cursor(name).await
+    }
+
+    /// Persists one named outbound follower's Record cursor; the stored cursor
+    /// never moves backwards.
+    pub async fn set_follower_cursor(&self, name: &str, seq: Seq) -> Result<(), StoreError> {
+        self.inner.record.set_follower_cursor(name, seq).await
+    }
+
     pub async fn record_bytes(&self) -> Result<Option<u64>, StoreError> {
         self.inner.record.record_bytes().await
     }
@@ -657,6 +668,19 @@ impl ProjectedStore {
         self.inner
             .record
             .prune_expired_commands(ttl_days, now)
+            .await
+    }
+
+    /// Deletes external-channel inbound message receipts older than
+    /// `ttl_days` before `now`.
+    pub async fn prune_expired_channel_inbound(
+        &self,
+        ttl_days: u32,
+        now: neha::time::Timestamp,
+    ) -> Result<u64, StoreError> {
+        self.inner
+            .record
+            .prune_expired_channel_inbound(ttl_days, now)
             .await
     }
 
