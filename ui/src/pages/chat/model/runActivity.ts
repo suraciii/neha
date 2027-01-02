@@ -109,9 +109,10 @@ export function createRunActivity(deps: RunActivityDeps) {
   const [threadStoppedActivities, setThreadStoppedActivities] = createSignal<
     Record<string, RunActivity>
   >({});
-  // The newest plan the record named for each Run, by Run. A plan belongs to one
-  // Run and a Chat's row shows how much of its plan is done, so the page keeps
-  // it for every Run it hears about, not only the one it follows.
+  // The newest plan the page knows for each Run, by Run. Work progress now
+  // belongs to the work surface and persists across Runs; until the surface UI
+  // replaces this map, the existing Activity card and PlanPeek read the plan
+  // of the active Run through it.
   const [plans, setPlans] = createSignal<Record<string, PlanEntry[]>>({});
   // Intents from an ActionStarted the page saw before it followed the Run.
   // A reopened Chat can replay that event before its Run is selected, so the
@@ -666,6 +667,60 @@ export function createRunActivity(deps: RunActivityDeps) {
     updateGroupActivity(run, (current) => (current ? { ...current, plan: entries } : current));
   }
 
+  // A human cleared one work surface's progress. The clear event names no Run,
+  // so every Run the page knows for that Chat (and Thread, when named) drops
+  // its cached plan and its live card's plan.
+  function clearChatPlan(chat: string, thread: string | null = null) {
+    const matches = (run: string, row?: RunActivity | null) =>
+      deps.runChatOf(run) === chat &&
+      (thread === null || (row?.threadId ?? deps.runThreadOf?.(run)) === thread);
+    for (const run of Object.keys(planWords)) {
+      if (matches(run)) {
+        delete planWords[run];
+        delete planReads[run];
+      }
+    }
+    for (const run of Object.keys(planReads)) {
+      if (matches(run)) delete planReads[run];
+    }
+    setPlans((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const run of Object.keys(next)) {
+        if (!matches(run)) continue;
+        delete next[run];
+        changed = true;
+      }
+      return changed ? next : current;
+    });
+    const clearRow = (row: RunActivity | null): RunActivity | null => {
+      if (!row || !matches(row.run, row) || row.plan.length === 0) return row;
+      return withRunState(row.run, { ...row, plan: [] });
+    };
+    setActivity(clearRow);
+    setStoppedActivity(clearRow);
+    setGroupActivities((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const [run, row] of Object.entries(current)) {
+        if (!matches(run, row) || row.plan.length === 0) continue;
+        next[run] = withRunState(run, { ...row, plan: [] }) ?? row;
+        changed = true;
+      }
+      return changed ? next : current;
+    });
+    setThreadStoppedActivities((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const [key, row] of Object.entries(current)) {
+        if (!matches(row.run, row) || row.plan.length === 0) continue;
+        next[key] = withRunState(row.run, { ...row, plan: [] }) ?? row;
+        changed = true;
+      }
+      return changed ? next : current;
+    });
+  }
+
   // How many plan words the record gave one Run, and the newest read the page
   // sent about it. A read's answer adopts its plan only when no newer word and
   // no newer read landed while it was on its way, so a list the record already
@@ -964,6 +1019,7 @@ export function createRunActivity(deps: RunActivityDeps) {
     windowPreviewRevision,
     planOf,
     notePlan,
+    clearChatPlan,
     beginPlanRead,
     applyPlanRead,
     forgetPlan,

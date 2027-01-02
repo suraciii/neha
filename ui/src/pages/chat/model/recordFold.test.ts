@@ -1,3 +1,4 @@
+import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Bot, RecordEvent } from "@/shared/api";
 import { createAttentionRuntime } from "./attentionRuntime";
@@ -2321,5 +2322,97 @@ describe("Summon attention refreshes", () => {
       data: { entry: "e1" },
     } as unknown as RecordEvent);
     expect(world.queueAttentionRefresh).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("work progress events", () => {
+  it("updates the active Run's plan and clears the surface's plan", () => {
+    const activity = createRunActivity({
+      activeId: () => "h1",
+      runChatOf: (run) => (run === "r1" ? "h1" : "h2"),
+      runThreadOf: () => undefined,
+      botOf: () => "b1",
+      usageOf: () => null,
+    });
+    activity.setActivity({
+      run: "r1",
+      bot: "b1",
+      step: 0,
+      actions: [],
+      plan: [],
+      files: [],
+      error: null,
+      usage: null,
+    });
+    const setRunEvents = vi.fn();
+    const stub = {
+      notifications: { applyEvent: () => false },
+      desktop: { notify: vi.fn() },
+      accountId: () => "u1",
+      activeId: () => "h1",
+      registry: {
+        isSubagent: () => false,
+        chatOf: (run: string) => (run === "r1" ? "h1" : "h2"),
+        noteActing: vi.fn(),
+      },
+      run: {
+        keepsRun: (run: string) => run === "r1",
+        isQuiet: () => false,
+      },
+      activity,
+      setRunEvents,
+    } as unknown as RecordHost;
+    const workPlan = (data: Record<string, unknown>): RecordEvent =>
+      ({
+        seq: "10",
+        kind: "neha.work_plan.updated",
+        version: 1,
+        at: "2026-01-02T10:00:00.000Z",
+        author: { kind: "bot", id: "b1" },
+        acting: "u1",
+        data: { chat: "h1", ...data },
+      }) as unknown as RecordEvent;
+
+    handleRecordEvent(
+      stub,
+      workPlan({
+        run: "r1",
+        step: 1,
+        call: "call-1",
+        entries: [{ title: "Ship the fix", state: "doing", note: "tests green" }],
+      }),
+    );
+    flush();
+    expect(activity.planOf("r1")).toEqual([
+      { title: "Ship the fix", state: "doing", note: "tests green" },
+    ]);
+    expect(activity.activity()?.plan).toEqual([
+      { title: "Ship the fix", state: "doing", note: "tests green" },
+    ]);
+    expect(setRunEvents).toHaveBeenCalled();
+
+    // Another Chat's Run is not the active Run of the open Chat.
+    handleRecordEvent(
+      stub,
+      workPlan({
+        chat: "h2",
+        run: "r2",
+        step: 1,
+        call: "call-2",
+        entries: [{ title: "Other work", state: "pending" }],
+      }),
+    );
+    flush();
+    expect(activity.planOf("r2")).toEqual([]);
+
+    // A surface clear names no Run and drops the open Chat's plan.
+    handleRecordEvent(stub, {
+      ...workPlan({ entries: [] }),
+      author: { kind: "user", id: "u1" },
+      acting: null,
+    } as unknown as RecordEvent);
+    flush();
+    expect(activity.planOf("r1")).toEqual([]);
+    expect(activity.activity()?.plan).toEqual([]);
   });
 });

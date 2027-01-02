@@ -1463,7 +1463,15 @@ thread: string,
 /**
  * True to archive, false to restore.
  */
-archived: boolean, } } | { "name": "group_member_add", "args": {
+archived: boolean, } } | { "name": "work_plan_clear", "args": {
+/**
+ * The 1:1 Chat or the Group or standalone Board.
+ */
+chat: string,
+/**
+ * The Group or Board Thread; absent for a 1:1 Chat.
+ */
+thread?: string, } } | { "name": "group_member_add", "args": {
 /**
  * The Group.
  */
