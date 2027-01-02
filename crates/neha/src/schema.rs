@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 85;
+pub const SCHEMA_VERSION: i64 = 86;
 
 /// The Control Plane Host schema version this build writes.
 ///
@@ -252,6 +252,19 @@ pub const THREAD_ARCHIVE_SCHEMA_VERSION: i64 = 84;
 /// and only once `min_reader_version` reaches this version, so a rolling
 /// upgrade never hands them to an N-1 reader.
 pub const PAUSED_TASK_SCHEMA_VERSION: i64 = 85;
+
+/// Space schema version that added the nullable
+/// `mcps.user_oauth_clients_json` column.
+///
+/// The column holds the public half of each member's personal OAuth client
+/// override on a Space server, keyed by User id, as one JSON map. `NULL` reads
+/// as an empty map. The column is additive and nullable, so a schema 85 reader
+/// keeps its explicit column lists during a mixed-version rollout and never
+/// decodes the new map; the existing `mcps.oauth_client_json` shape is
+/// unchanged. Writers emit `McpOAuthClientSet`/`McpOAuthClientCleared` with
+/// `user` only once `min_reader_version` reaches this version, because a
+/// schema 85 reader carries `#[serde(deny_unknown_fields)]` on those events.
+pub const MCP_USER_OAUTH_CLIENTS_SCHEMA_VERSION: i64 = 86;
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -276,6 +289,7 @@ const _: () = assert!(COMPUTER_APP_POLICY_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DEFERRED_WAKES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(THREAD_ARCHIVE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(PAUSED_TASK_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(MCP_USER_OAUTH_CLIENTS_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

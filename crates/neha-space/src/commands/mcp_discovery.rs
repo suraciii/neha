@@ -280,6 +280,7 @@ pub(crate) async fn discover_server_tools(
                 && crate::mcp::anonymous_requires_sign_in(
                     server,
                     capabilities.deployment_oauth_clients(),
+                    Some(acting),
                 )
             {
                 return Err(McpDiscoveryFailure::AuthRequired);
@@ -409,7 +410,7 @@ pub(crate) async fn mcp_connected(
     oauth_clients: Option<&[OAuthClientConfig]>,
 ) -> Result<bool, ApiError> {
     if let Some(oauth_clients) = oauth_clients
-        && !crate::mcp::anonymous_requires_sign_in(server, oauth_clients)
+        && !crate::mcp::anonymous_requires_sign_in(server, oauth_clients, Some(acting))
     {
         return Ok(true);
     }

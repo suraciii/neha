@@ -2024,6 +2024,16 @@ fn hydrate_hot_projections(
                 })
             })
             .transpose()?;
+        let user_oauth_clients = match row.user_oauth_clients_json.as_deref() {
+            Some(text) => serde_json::from_str(text).map_err(|error| {
+                invalid(
+                    "mcps",
+                    &row.server_id,
+                    format!("user_oauth_clients_json: {error}"),
+                )
+            })?,
+            None => std::collections::BTreeMap::new(),
+        };
         let seq = check_seq("mcps", &row.server_id, "seq", row.seq)?;
         let ordinal = parse_u32("mcps", &row.server_id, "ordinal", row.ordinal)?;
         mcps.push((
@@ -2043,6 +2053,7 @@ fn hydrate_hot_projections(
                 plugin,
                 headers,
                 oauth_client,
+                user_oauth_clients,
                 auth_required: parse_bool(
                     "mcps",
                     &row.server_id,

@@ -2895,6 +2895,10 @@ scopes?: string,
  */
 source?: McpOAuthClientSource,
 /**
+ * Which client slot the command targeted.
+ */
+client_scope: McpScope,
+/**
  * Whether the command removed the configuration instead of setting one.
  */
 cleared?: boolean,
@@ -2946,6 +2950,11 @@ scopes_supported: Array<string>,
  * The client a sign-in would use; absent when discovery must register one.
  */
 oauth_client?: McpOAuthClientView,
+/**
+ * The underlying Space or Deployment client, when one is configured,
+ * regardless of the caller's personal override.
+ */
+space_oauth_client?: McpOAuthClientView,
 /**
  * Whether a sign-in can start now.
  */
@@ -3065,7 +3074,12 @@ reason?: McpConnectionReason,
  * The OAuth client this server would sign in with, when one is
  * configured for it; the secret is never part of it.
  */
-oauth_client?: McpOAuthClientView, };
+oauth_client?: McpOAuthClientView,
+/**
+ * The underlying Space or Deployment client, when one is configured,
+ * regardless of the caller's personal override.
+ */
+space_oauth_client?: McpOAuthClientView, };
 
 /**
  * The sign-in a `mcp_sign_in_start` opened.

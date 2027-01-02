@@ -43,7 +43,7 @@ pub(crate) struct TestSpace {
     /// The plane's Hot state, for tests that inspect projections directly.
     pub(crate) state: neha_record::state::SharedState,
     /// The narrow handles a Run pump holds; they share the plane above.
-    deps: Option<RunDeps>,
+    deps: Option<Arc<RunDeps>>,
     /// The configuration a command sees. The plane's copy stays the default so
     /// a Run pump's handles stay immutable; a test that changes the config
     /// changes this copy before invoking a handler through [`Self::context`].
@@ -320,12 +320,12 @@ impl TestSpaceBuilder {
         plane
             .automation
             .install_host(crate::commands::bot_ports::weak_plane_host(&plane));
-        let deps = crate::commands::bot_ports::run_deps(
+        let deps = Arc::new(crate::commands::bot_ports::run_deps(
             &plane,
             model,
             home_lock,
             neha_computer::local::DEFAULT_TIMEOUT,
-        );
+        ));
         TestSpace {
             home,
             record,
@@ -369,7 +369,15 @@ impl TestSpace {
 
     /// The narrow handles a Run pump holds.
     pub(crate) fn deps(&self) -> &RunDeps {
-        self.deps.as_ref().expect("the test Space has run handles")
+        self.deps
+            .as_ref()
+            .expect("the test Space has run handles")
+            .as_ref()
+    }
+
+    /// The shared handles a Run pump holds, for member-leave cleanup.
+    pub(crate) fn run_deps_arc(&self) -> Arc<RunDeps> {
+        Arc::clone(self.deps.as_ref().expect("the test Space has run handles"))
     }
 
     /// Starts this Space's context with the fixture's configuration, so a

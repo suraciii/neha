@@ -1444,6 +1444,7 @@ define_state_access! {
     vec mcps : Mcps, Id => super::McpServerView {
         get mcp; mut mcp_mut; iter mcps;
         push push_mcp; remove remove_mcp; retain retain_mcps;
+        update_where mcps_update_where;
     };
     vec plugins : Plugins, Id => super::PluginView {
         get plugin; mut plugin_mut; iter plugins;

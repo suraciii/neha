@@ -291,21 +291,6 @@ impl Secrets {
         ])
     }
 
-    /// Builds the write that drops every OAuth credential of one server.
-    ///
-    /// Changing or removing the server's preconfigured client changes the
-    /// identity its tokens were issued to, so every stored envelope for the
-    /// server must require a fresh sign-in. The prefix names only OAuth token
-    /// rows; the client secret row and the static bearer rows stay.
-    pub fn delete_mcp_oauth_credentials_write(
-        &self,
-        server: Id,
-    ) -> Result<SecretWrite, SecretsError> {
-        Ok(SecretWrite::DeletePrefix {
-            prefix: format!("mcp:{server}:oauth-token-"),
-        })
-    }
-
     /// Builds the writes that remove both credential kinds for one slot.
     pub fn delete_mcp_credential_writes(
         &self,
@@ -331,17 +316,20 @@ impl Secrets {
 
     /// Seals one preconfigured OAuth client secret into an atomic [`SecretWrite`].
     ///
-    /// The slot is `mcp:{server}:oauth-client`, so removing the server (or the
-    /// package that brought it) deletes this secret with every user token in the
-    /// same `delete_mcp_server_write` prefix deletion.
+    /// `user` is `None` for the server-level client (`mcp:{server}:oauth-client`)
+    /// and `Some(user)` for a member's personal override
+    /// (`mcp:{server}:oauth-client-{user}`). Removing the server (or the package
+    /// that brought it) deletes either slot with every user token in the same
+    /// `delete_mcp_server_write` prefix deletion.
     pub fn seal_mcp_oauth_client_write(
         &self,
         server: Id,
+        user: Option<Id>,
         client_id: &str,
         auth_method: OAuthTokenAuthMethod,
         client_secret: &str,
     ) -> Result<SecretWrite, SecretsError> {
-        let name = mcp_oauth_client_name(server);
+        let name = mcp_oauth_client_name(server, user);
         let value = OAuthClientSecret {
             v: 1,
             client_id: client_id.to_owned(),
@@ -352,11 +340,50 @@ impl Secrets {
         Ok(SecretWrite::Upsert { name, ciphertext })
     }
 
-    /// Builds an atomic [`SecretWrite`] that deletes one server's OAuth client secret.
-    pub fn delete_mcp_oauth_client_write(&self, server: Id) -> Result<SecretWrite, SecretsError> {
+    /// Builds an atomic [`SecretWrite`] that deletes one OAuth client secret.
+    pub fn delete_mcp_oauth_client_write(
+        &self,
+        server: Id,
+        user: Option<Id>,
+    ) -> Result<SecretWrite, SecretsError> {
         Ok(SecretWrite::Delete {
-            name: mcp_oauth_client_name(server),
+            name: mcp_oauth_client_name(server, user),
         })
+    }
+
+    /// Builds the writes that drop OAuth credentials issued to a server's
+    /// Space-level configured client.
+    ///
+    /// Every candidate slot (the Space slot and each member's slot) is read:
+    /// only an OAuth envelope whose `client_source` is
+    /// [`OAuthClientSource::Space`] is deleted. A member's personal override
+    /// credential, a Deployment client's credential, a dynamically registered
+    /// credential, and a static bearer token all stay untouched. The caller
+    /// holds the library lock so no sign-in can land between the read and the
+    /// append.
+    pub(crate) async fn space_oauth_credential_writes(
+        &self,
+        server: Id,
+        users: &[Id],
+    ) -> Result<Vec<SecretWrite>, SecretsError> {
+        let mut writes = Vec::new();
+        for slot in std::iter::once(None).chain(users.iter().copied().map(Some)) {
+            let stored = match self.stored_mcp_credential_slot(server, slot).await {
+                Ok(stored) => stored,
+                // One member's damaged token slot must not block an Admin from
+                // rotating or clearing the Space client for everyone else.
+                Err(SecretsError::Corrupt) => continue,
+                Err(error) => return Err(error),
+            };
+            if let Some((StoredMcpCredential::OAuth(credential), _)) = stored
+                && credential.client_source == OAuthClientSource::Space
+            {
+                writes.push(SecretWrite::Delete {
+                    name: mcp_oauth_token_name(server, slot),
+                });
+            }
+        }
+        Ok(writes)
     }
 
     /// Builds an atomic [`SecretWrite`] that deletes one Hosted Computer's Worker token.
@@ -588,9 +615,10 @@ impl Secrets {
     pub async fn store_raw_mcp_oauth_client_secret(
         &self,
         server: Id,
+        user: Option<Id>,
         value: &str,
     ) -> Result<(), SecretsError> {
-        let name = mcp_oauth_client_name(server);
+        let name = mcp_oauth_client_name(server, user);
         let sealed = self.seal_named(&name, value.as_bytes())?;
         self.store.put_secret(name, sealed).await?;
         Ok(())
@@ -631,8 +659,9 @@ impl Secrets {
     pub async fn mcp_oauth_client_secret(
         &self,
         server: Id,
+        user: Option<Id>,
     ) -> Result<Option<OAuthClientSecret>, SecretsError> {
-        let name = mcp_oauth_client_name(server);
+        let name = mcp_oauth_client_name(server, user);
         let Some(sealed) = self.store.secret(&name).await? else {
             return Ok(None);
         };
@@ -646,11 +675,12 @@ impl Secrets {
     pub async fn store_mcp_oauth_client_secret(
         &self,
         server: Id,
+        user: Option<Id>,
         client_id: &str,
         auth_method: OAuthTokenAuthMethod,
         client_secret: &str,
     ) -> Result<(), SecretsError> {
-        let name = mcp_oauth_client_name(server);
+        let name = mcp_oauth_client_name(server, user);
         let value = OAuthClientSecret {
             v: 1,
             client_id: client_id.to_owned(),
@@ -1157,8 +1187,11 @@ pub(crate) fn mcp_name(server: Id, user: Option<Id>) -> String {
     }
 }
 
-pub(crate) fn mcp_oauth_client_name(server: Id) -> String {
-    format!("mcp:{server}:oauth-client")
+pub(crate) fn mcp_oauth_client_name(server: Id, user: Option<Id>) -> String {
+    match user {
+        Some(user) => format!("mcp:{server}:oauth-client-{user}"),
+        None => format!("mcp:{server}:oauth-client"),
+    }
 }
 
 /// The row one OAuth envelope occupies for a server and credential scope.
@@ -2082,6 +2115,7 @@ mod tests {
         secrets
             .store_mcp_oauth_client_secret(
                 server,
+                None,
                 "client",
                 OAuthTokenAuthMethod::ClientSecretBasic,
                 "client-secret",
@@ -2089,7 +2123,7 @@ mod tests {
             .await
             .unwrap();
         let stored = secrets
-            .mcp_oauth_client_secret(server)
+            .mcp_oauth_client_secret(server, None)
             .await
             .unwrap()
             .unwrap();
@@ -2098,7 +2132,10 @@ mod tests {
 
         secrets.discard_mcp_server(server).await.unwrap();
         assert_eq!(secrets.mcp_credential(server, None).await.unwrap(), None);
-        assert_eq!(secrets.mcp_oauth_client_secret(server).await.unwrap(), None);
+        assert_eq!(
+            secrets.mcp_oauth_client_secret(server, None).await.unwrap(),
+            None
+        );
     }
 
     #[tokio::test]

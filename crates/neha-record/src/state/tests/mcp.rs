@@ -529,3 +529,264 @@ fn an_oauth_client_event_does_not_move_the_servers_scope() {
     assert_eq!(view.scope, McpScope::User);
     assert_eq!(view.user, Some(owner));
 }
+
+#[test]
+fn a_personal_oauth_client_override_projects_per_member_and_clears_alone() {
+    let admin = Id::new();
+    let alice = Id::new();
+    let bob = Id::new();
+    let server = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::McpServerAdded,
+            Author::User(admin),
+            serde_json::json!({
+                "server": server,
+                "name": "gmail",
+                "url": "https://gmail.example.com/mcp",
+                "scope": "space",
+                "by": admin,
+            }),
+            1,
+        ))
+        .unwrap();
+    for (seq, user, client_id) in [(2, alice, "alice-client"), (3, bob, "bob-client")] {
+        state
+            .apply(&event(
+                EventKind::McpOAuthClientSet,
+                Author::User(user),
+                serde_json::json!({
+                    "server": server,
+                    "client_id": client_id,
+                    "has_secret": false,
+                    "auth_method": "none",
+                    "by": user,
+                    "scope": "user",
+                    "user": user,
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    let view = state.mcp(server).unwrap();
+    assert_eq!(view.oauth_client, None);
+    assert_eq!(view.user_oauth_clients.len(), 2);
+    let alice_view = view.user_oauth_clients.get(&alice).unwrap();
+    assert_eq!(alice_view.client_id, "alice-client");
+    assert_eq!(alice_view.source, McpOAuthClientSource::User);
+    assert_eq!(
+        view.user_oauth_clients.get(&bob).unwrap().client_id,
+        "bob-client"
+    );
+
+    state
+        .apply(&event(
+            EventKind::McpOAuthClientCleared,
+            Author::User(alice),
+            serde_json::json!({
+                "server": server,
+                "by": alice,
+                "scope": "user",
+                "user": alice,
+            }),
+            4,
+        ))
+        .unwrap();
+    let view = state.mcp(server).unwrap();
+    assert!(!view.user_oauth_clients.contains_key(&alice));
+    assert!(view.user_oauth_clients.contains_key(&bob));
+}
+
+#[test]
+fn a_personal_oauth_client_override_is_refused_on_a_personal_server_or_for_another_account() {
+    let owner = Id::new();
+    let other = Id::new();
+    let server = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::McpServerAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "server": server,
+                "name": "mine",
+                "url": "https://gmail.example.com/mcp",
+                "scope": "user",
+                "user": owner,
+                "by": owner,
+            }),
+            1,
+        ))
+        .unwrap();
+    // The event names another account than its author: decoding refuses it.
+    assert!(
+        state
+            .apply(&event(
+                EventKind::McpOAuthClientSet,
+                Author::User(owner),
+                serde_json::json!({
+                    "server": server,
+                    "client_id": "client-1",
+                    "has_secret": false,
+                    "auth_method": "none",
+                    "by": owner,
+                    "scope": "user",
+                    "user": other,
+                }),
+                2,
+            ))
+            .is_err()
+    );
+    // A personal server has no separate per-member override layer.
+    assert!(
+        state
+            .apply(&event(
+                EventKind::McpOAuthClientSet,
+                Author::User(owner),
+                serde_json::json!({
+                    "server": server,
+                    "client_id": "client-1",
+                    "has_secret": false,
+                    "auth_method": "none",
+                    "by": owner,
+                    "scope": "user",
+                    "user": owner,
+                }),
+                3,
+            ))
+            .is_err()
+    );
+    assert!(state.mcp(server).unwrap().user_oauth_clients.is_empty());
+}
+
+#[test]
+fn a_personal_oauth_client_clear_must_be_authored_by_its_account() {
+    let admin = Id::new();
+    let alice = Id::new();
+    let bob = Id::new();
+    let server = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::McpServerAdded,
+            Author::User(admin),
+            serde_json::json!({
+                "server": server,
+                "name": "gmail",
+                "url": "https://gmail.example.com/mcp",
+                "scope": "space",
+                "by": admin,
+            }),
+            1,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::McpOAuthClientSet,
+            Author::User(alice),
+            serde_json::json!({
+                "server": server,
+                "client_id": "alice-client",
+                "has_secret": false,
+                "auth_method": "none",
+                "by": alice,
+                "scope": "user",
+                "user": alice,
+            }),
+            2,
+        ))
+        .unwrap();
+    assert!(
+        state
+            .apply(&event(
+                EventKind::McpOAuthClientCleared,
+                Author::User(bob),
+                serde_json::json!({
+                    "server": server,
+                    "by": alice,
+                    "scope": "user",
+                    "user": alice,
+                }),
+                3,
+            ))
+            .is_err()
+    );
+    assert!(
+        state
+            .mcp(server)
+            .unwrap()
+            .user_oauth_clients
+            .contains_key(&alice)
+    );
+}
+
+#[test]
+fn a_departing_member_removes_their_personal_oauth_client_override() {
+    let owner = Id::new();
+    let alice = Id::new();
+    let bob = Id::new();
+    let server = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Owner", "is_admin": true}),
+            1,
+        ))
+        .unwrap();
+    for (seq, user, name) in [(2, alice, "Alice"), (3, bob, "Bob")] {
+        state
+            .apply(&event(
+                EventKind::UserJoined,
+                Author::User(user),
+                serde_json::json!({"display_name": name, "is_admin": false}),
+                seq,
+            ))
+            .unwrap();
+    }
+    state
+        .apply(&event(
+            EventKind::McpServerAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "server": server,
+                "name": "gmail",
+                "url": "https://gmail.example.com/mcp",
+                "scope": "space",
+                "by": owner,
+            }),
+            4,
+        ))
+        .unwrap();
+    for (seq, user, client_id) in [(5, alice, "alice-client"), (6, bob, "bob-client")] {
+        state
+            .apply(&event(
+                EventKind::McpOAuthClientSet,
+                Author::User(user),
+                serde_json::json!({
+                    "server": server,
+                    "client_id": client_id,
+                    "has_secret": false,
+                    "auth_method": "none",
+                    "by": user,
+                    "scope": "user",
+                    "user": user,
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    state
+        .apply(&event(
+            EventKind::UserRemoved,
+            Author::User(alice),
+            serde_json::json!({"user": alice, "owner": owner}),
+            7,
+        ))
+        .unwrap();
+    let view = state.mcp(server).unwrap();
+    assert!(!view.user_oauth_clients.contains_key(&alice));
+    assert!(view.user_oauth_clients.contains_key(&bob));
+}

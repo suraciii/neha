@@ -198,7 +198,7 @@ pub(crate) async fn resolve_mcp_bearer(
         .await
     }
     .await?;
-    with_connection_redactions(secrets, server, resolved, deployment).await
+    with_connection_redactions(secrets, server, acting, resolved, deployment).await
 }
 
 /// Adds the connection secrets one answer must be scrubbed of.
@@ -209,6 +209,7 @@ pub(crate) async fn resolve_mcp_bearer(
 async fn with_connection_redactions(
     secrets: &Secrets,
     server: Id,
+    acting: Id,
     mut resolved: ResolvedMcpCredential,
     deployment: &[OAuthClientConfig],
 ) -> Result<ResolvedMcpCredential, McpCredentialError> {
@@ -217,12 +218,20 @@ async fn with_connection_redactions(
             resolved.redactions.push(secret.clone());
         }
     }
-    // Every credential path scrubs the server's Space client secret too: a
-    // later configuration may be echoed by a server that never received it.
-    // A row that cannot be read refuses the call rather than leaving a secret
-    // unscrubbed.
-    if let Some(client) = client_secret(secrets, server).await? {
-        resolved.redactions.push(client.secret);
+    // Every credential path scrubs the server's Space client secret and the
+    // acting member's personal override secret too: a later configuration may
+    // be echoed by a server that never received it. A row that cannot be read
+    // refuses the call rather than leaving a secret unscrubbed.
+    let mut slots = vec![None, Some(acting)];
+    if let Some(owner) = resolved.owner()
+        && owner != acting
+    {
+        slots.push(Some(owner));
+    }
+    for slot in slots {
+        if let Some(client) = client_secret(secrets, server, slot).await? {
+            resolved.redactions.push(client.secret);
+        }
     }
     Ok(resolved)
 }
@@ -300,7 +309,7 @@ pub(crate) async fn refresh_after_rejection(
     resolved
         .redactions
         .extend(stale.redactions().iter().cloned());
-    with_connection_redactions(secrets, server, resolved, deployment).await
+    with_connection_redactions(secrets, server, acting, resolved, deployment).await
 }
 
 /// Reads the credential slot a call by `acting` selects: the User's own first,
@@ -346,8 +355,14 @@ async fn resolve_stored(
     deployment: &[OAuthClientConfig],
 ) -> Result<ResolvedMcpCredential, McpCredentialError> {
     let mut redactions = stored.secret_values();
+    let client_slot = match stored.oauth() {
+        Some(credential) if credential.client_source == crate::secrets::OAuthClientSource::User => {
+            owner
+        }
+        _ => None,
+    };
     redactions.extend(
-        client_secret(secrets, server)
+        client_secret(secrets, server, client_slot)
             .await?
             .map(|client| client.secret),
     );
@@ -375,8 +390,9 @@ async fn resolve_stored(
 async fn client_secret(
     secrets: &Secrets,
     server: Id,
+    user: Option<Id>,
 ) -> Result<Option<OAuthClientSecret>, McpCredentialError> {
-    match secrets.mcp_oauth_client_secret(server).await {
+    match secrets.mcp_oauth_client_secret(server, user).await {
         Ok(secret) => Ok(secret),
         Err(error) => Err(slot_error(error)),
     }
@@ -474,7 +490,7 @@ async fn refresh_locked(
     let secret = match credential.client_source {
         crate::secrets::OAuthClientSource::Dynamic => None,
         crate::secrets::OAuthClientSource::Space => {
-            match client_secret(secrets, server).await? {
+            match client_secret(secrets, server, None).await? {
                 // A secret whose identity is not the envelope's client must
                 // never be sent: `set` may have replaced the row between reads.
                 Some(client)
@@ -491,6 +507,28 @@ async fn refresh_locked(
                     return Err(McpCredentialError::Failed);
                 }
                 None => None,
+            }
+        }
+        crate::secrets::OAuthClientSource::User => {
+            let Some(user) = owner else {
+                return Err(McpCredentialError::Failed);
+            };
+            if credential.auth_method.presents_secret() {
+                match client_secret(secrets, server, Some(user)).await? {
+                    // A secret whose identity is not the envelope's client must
+                    // never be sent: `set` may have replaced the row between reads.
+                    Some(client)
+                        if client.client_id == credential.client_id
+                            && client.auth_method == credential.auth_method =>
+                    {
+                        Some(client.secret)
+                    }
+                    _ => return Err(McpCredentialError::Failed),
+                }
+            } else {
+                // A public client such as X's Native App presents no secret; the
+                // stored envelope already carries its client id and auth method.
+                None
             }
         }
         crate::secrets::OAuthClientSource::Deployment => {
@@ -1377,6 +1415,7 @@ mod tests {
         secrets
             .store_mcp_oauth_client_secret(
                 server,
+                None,
                 "client-1",
                 OAuthTokenAuthMethod::ClientSecretBasic,
                 "client-secret",
@@ -1520,6 +1559,7 @@ mod tests {
         secrets
             .store_mcp_oauth_client_secret(
                 server,
+                None,
                 "client-2",
                 OAuthTokenAuthMethod::ClientSecretBasic,
                 "new-secret",
@@ -1554,6 +1594,7 @@ mod tests {
         secrets
             .store_mcp_oauth_client_secret(
                 server,
+                None,
                 "space-client",
                 OAuthTokenAuthMethod::ClientSecretBasic,
                 "space-secret",
@@ -1644,7 +1685,7 @@ mod tests {
         let (_directory, secrets) = space().await;
         let server = Id::new();
         secrets
-            .store_raw_mcp_oauth_client_secret(server, "not-an-envelope")
+            .store_raw_mcp_oauth_client_secret(server, None, "not-an-envelope")
             .await
             .unwrap();
 
@@ -1683,6 +1724,7 @@ mod tests {
         secrets
             .store_mcp_oauth_client_secret(
                 server,
+                None,
                 "space-client",
                 OAuthTokenAuthMethod::ClientSecretBasic,
                 "space-secret",
@@ -1734,6 +1776,7 @@ mod tests {
         secrets
             .store_mcp_oauth_client_secret(
                 server,
+                None,
                 "space-client",
                 OAuthTokenAuthMethod::ClientSecretBasic,
                 "space-secret",
@@ -1817,6 +1860,7 @@ mod tests {
         secrets
             .store_mcp_oauth_client_secret(
                 server,
+                None,
                 "space-client",
                 OAuthTokenAuthMethod::ClientSecretBasic,
                 "space-secret",

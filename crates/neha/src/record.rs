@@ -1071,7 +1071,11 @@ impl EventKind {
                 data.validate()?;
                 EventData::McpOAuthClientSet(data)
             }
-            Self::McpOAuthClientCleared => EventData::McpOAuthClientCleared(decode(data)?),
+            Self::McpOAuthClientCleared => {
+                let data: McpOAuthClientCleared = decode(data)?;
+                data.validate()?;
+                EventData::McpOAuthClientCleared(data)
+            }
             Self::BotMcpEnabled => EventData::BotMcpEnabled(decode(data)?),
             Self::BotMcpDisabled => EventData::BotMcpDisabled(decode(data)?),
             Self::PluginInstalled => {
