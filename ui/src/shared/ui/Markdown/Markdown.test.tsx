@@ -35,6 +35,12 @@ function view(text: string) {
   return render(() => <Markdown text={text} />);
 }
 
+function decodeDiagramSrc(src: string): string {
+  const prefix = "data:image/svg+xml;charset=utf-8,";
+  expect(src.startsWith(prefix)).toBe(true);
+  return decodeURIComponent(src.slice(prefix.length));
+}
+
 describe("Message Markdown", () => {
   it("leaves a plain paragraph on the existing pre-wrap text path", () => {
     const screen = view("first line\nsecond line");
@@ -493,6 +499,198 @@ echo hi
       expect(darkSvg?.innerHTML).toContain("#f5f5f5");
       expect(screen.container.querySelectorAll(".md-visual__chart svg")).toHaveLength(1);
     });
+  });
+
+  it("offers vega-lite expansion with a fresh opaque SVG data URI and hides it without a viewer", async () => {
+    const spec = JSON.stringify({
+      title: "Monthly Revenue",
+      data: {
+        values: [
+          { month: "Jan", revenue: 120 },
+          { month: "Feb", revenue: 185 },
+        ],
+      },
+      mark: "bar",
+      encoding: {
+        x: { field: "month", type: "nominal" },
+        y: { field: "revenue", type: "quantitative" },
+      },
+    });
+    const text = `\`\`\`vega-lite\n${spec}\n\`\`\``;
+
+    const withoutViewer = view(text);
+    await waitFor(() =>
+      expect(withoutViewer.container.querySelector("svg[width][height]")).toBeTruthy(),
+    );
+    expect(withoutViewer.queryByRole("button", { name: "View diagram larger" })).toBeNull();
+
+    const onExpand = vi.fn();
+    const screen = render(() => <Markdown text={text} onExpandDiagram={onExpand} />);
+    await waitFor(() => expect(screen.container.querySelector("svg[width][height]")).toBeTruthy());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const buttons = screen.getAllByRole("button", { name: "View diagram larger" });
+    expect(buttons).toHaveLength(2);
+    const expand = buttons[0];
+    if (!expand) throw new Error("missing expand button");
+    const liveSvg = screen.container.querySelector<SVGSVGElement>("svg[width][height]");
+    if (!liveSvg) throw new Error("missing live svg");
+    const liveBefore = liveSvg.outerHTML;
+    flush(() => fireEvent.click(expand));
+    expect(onExpand).toHaveBeenCalledTimes(1);
+    const diagram = onExpand.mock.calls[0]?.[0];
+    expect(diagram).toMatchObject({ title: "Monthly Revenue" });
+    expect(diagram.src.startsWith("data:image/svg+xml;charset=utf-8,")).toBe(true);
+    const decodedLight = decodeDiagramSrc(diagram.src);
+    expect(decodedLight).toContain("<svg");
+    expect(decodedLight).toContain('fill="#ffffff"');
+    expect(liveSvg.outerHTML).toBe(liveBefore);
+    expect(diagram.width).toBeGreaterThan(0);
+    expect(diagram.height).toBeGreaterThan(0);
+
+    // Theme changes re-serialize the latest SVG with the dark surface rather
+    // than a cached string.
+    setTheme("dark");
+    await waitFor(() => {
+      const svg = screen.container.querySelector("svg[width][height]");
+      expect(svg?.innerHTML).toContain("#f5f5f5");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const darkExpand = screen.getAllByRole("button", { name: "View diagram larger" })[1];
+    if (!darkExpand) throw new Error("missing expand button");
+    flush(() => fireEvent.click(darkExpand));
+    expect(onExpand).toHaveBeenCalledTimes(2);
+    const decodedDark = decodeDiagramSrc(onExpand.mock.calls[1]?.[0].src);
+    expect(decodedDark).toContain("#f5f5f5");
+    expect(decodedDark).toContain('fill="#1a1a1a"');
+  });
+
+  it("serializes vega-lite expansion as XML so non-breaking spaces stay valid SVG", async () => {
+    const spec = JSON.stringify({
+      title: "Monthly Revenue",
+      data: {
+        values: [
+          { month: "Jan", revenue: 120 },
+          { month: "Feb", revenue: 185 },
+        ],
+      },
+      mark: "bar",
+      encoding: {
+        x: { field: "month", type: "nominal" },
+        y: { field: "revenue", type: "quantitative" },
+      },
+    });
+    const onExpand = vi.fn();
+    const screen = render(() => (
+      <Markdown text={`\`\`\`vega-lite\n${spec}\n\`\`\``} onExpandDiagram={onExpand} />
+    ));
+    const svg = await waitFor(() => {
+      const node = screen.container.querySelector<SVGSVGElement>("svg[width][height]");
+      expect(node).toBeTruthy();
+      return node as SVGSVGElement;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const label = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    label.textContent = "100\u00a0ms";
+    svg.appendChild(label);
+    const expand = screen.getAllByRole("button", { name: "View diagram larger" })[0];
+    if (!expand) throw new Error("missing expand button");
+    flush(() => fireEvent.click(expand));
+    expect(onExpand).toHaveBeenCalledTimes(1);
+    const decoded = decodeDiagramSrc(onExpand.mock.calls[0]?.[0].src);
+    expect(decoded).not.toContain("&nbsp;");
+    expect(decoded.includes("\u00a0") || decoded.includes("&#160;")).toBe(true);
+    expect(decoded).toContain("100");
+  });
+
+  it("drives touch tooltips on coarse pointers without swallowing stage taps or sticking open", async () => {
+    const previousMatchMedia = Object.getOwnPropertyDescriptor(window, "matchMedia");
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: (query: string) => ({
+        matches: query === "(pointer: coarse)",
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }),
+    });
+    try {
+      const spec = JSON.stringify({
+        data: {
+          values: [
+            { month: "Jan", revenue: 120 },
+            { month: "Feb", revenue: 185 },
+          ],
+        },
+        mark: "bar",
+        encoding: {
+          x: { field: "month", type: "nominal" },
+          y: { field: "revenue", type: "quantitative" },
+        },
+      });
+      const onExpand = vi.fn();
+      const screen = render(() => (
+        <Markdown text={`\`\`\`vega-lite\n${spec}\n\`\`\``} onExpandDiagram={onExpand} />
+      ));
+      const svg = await waitFor(() => {
+        const node = screen.container.querySelector<SVGSVGElement>("svg[width][height]");
+        expect(node).toBeTruthy();
+        return node as SVGSVGElement;
+      });
+      const chart = svg.parentElement?.parentElement;
+      if (!chart) throw new Error("missing chart");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await waitFor(() => {
+        expect(
+          [...svg.querySelectorAll<SVGElement>("path, rect")].some(
+            (el) =>
+              (el as SVGElement & { __data__?: { tooltip?: unknown } }).__data__?.tooltip != null,
+          ),
+        ).toBe(true);
+      });
+      const marks = [...svg.querySelectorAll<SVGElement>("path, rect")].filter((el) => {
+        const item = (el as SVGElement & { __data__?: { tooltip?: unknown } }).__data__;
+        return item?.tooltip != null;
+      });
+      const mark = marks[0];
+      if (!mark) throw new Error("missing tooltip mark");
+
+      // A blank tap with no open tooltip falls through to the stage expand button.
+      fireEvent.click(chart);
+      expect(onExpand).toHaveBeenCalledTimes(1);
+
+      // Tapping a mark opens the tooltip without triggering the stage expand.
+      fireEvent.click(mark, { clientX: 20, clientY: 20 });
+      await waitFor(() => expect(screen.container.querySelector('[role="tooltip"]')).toBeTruthy());
+      expect(onExpand).toHaveBeenCalledTimes(1);
+      expect(screen.container.querySelector('[role="tooltip"]')?.textContent).toContain("Jan");
+
+      // A second tap on the same point closes it.
+      fireEvent.click(mark, { clientX: 20, clientY: 20 });
+      await waitFor(() => expect(screen.container.querySelector('[role="tooltip"]')).toBeNull());
+
+      // Reopen, then a Vega mouseout resets the active tap so one tap reopens.
+      fireEvent.click(mark, { clientX: 20, clientY: 20 });
+      await waitFor(() => expect(screen.container.querySelector('[role="tooltip"]')).toBeTruthy());
+      fireEvent.mouseOut(mark);
+      await waitFor(() => expect(screen.container.querySelector('[role="tooltip"]')).toBeNull());
+      fireEvent.click(mark, { clientX: 20, clientY: 20 });
+      await waitFor(() => expect(screen.container.querySelector('[role="tooltip"]')).toBeTruthy());
+      // Another point on the same element stays open instead of toggling closed
+      // (line and area marks share one <path> for all data points).
+      fireEvent.click(mark, { clientX: 80, clientY: 80 });
+      await waitFor(() => expect(screen.container.querySelector('[role="tooltip"]')).toBeTruthy());
+
+      // A pointerdown outside the chart dismisses the tooltip.
+      fireEvent.pointerDown(document.body);
+      await waitFor(() => expect(screen.container.querySelector('[role="tooltip"]')).toBeNull());
+    } finally {
+      if (previousMatchMedia) Object.defineProperty(window, "matchMedia", previousMatchMedia);
+      else Reflect.deleteProperty(window, "matchMedia");
+    }
   });
 
   it("falls back to a code block when a vega-lite fence is malformed, requests an external URL, or attempts DOM binding", () => {
