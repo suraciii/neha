@@ -38,6 +38,8 @@ pub struct PromptCapabilities {
     pub screens: crate::run::ScreenOffer,
     /// Whether the built-in `web_fetch` tool is offered to this Run.
     pub offers_web_fetch: bool,
+    /// Whether the built-in `present_task_status` tool is offered to this Run.
+    pub offers_task_status: bool,
     /// Present when web search is enabled (not Off) but no search source
     /// resolved for this Run.
     pub web_search_unavailable: Option<WebSearchUnavailable>,
@@ -63,6 +65,7 @@ impl Default for PromptCapabilities {
             reads_images: true,
             screens: crate::run::ScreenOffer::NONE,
             offers_web_fetch: false,
+            offers_task_status: false,
             web_search_unavailable: None,
             channel_plain_text: false,
             interactive_widgets: false,
@@ -77,6 +80,13 @@ impl PromptCapabilities {
     #[must_use]
     pub const fn with_channel_plain_text(mut self, channel_plain_text: bool) -> Self {
         self.channel_plain_text = channel_plain_text;
+        self
+    }
+
+    /// Marks whether the built-in `present_task_status` tool is offered to this Run.
+    #[must_use]
+    pub const fn with_offers_task_status(mut self, offers_task_status: bool) -> Self {
+        self.offers_task_status = offers_task_status;
         self
     }
 
@@ -117,6 +127,7 @@ pub fn prompt_capabilities(
         reads_images: pending.model.reads_images,
         screens,
         offers_web_fetch: pending.web_search.offer_web_fetch,
+        offers_task_status: false,
         web_search_unavailable: pending.web_search.unavailable,
         channel_plain_text: false,
         interactive_widgets: false,
@@ -203,23 +214,34 @@ pub(super) fn web_search_unavailable_prompt(
 /// Visual-presentation guidance for Main Runs on rich Neha clients (omitted on
 /// plain-text external channels and Subagents). SSH hosts omit `neha file put`
 /// and Page delivery because they have no `neha` CLI.
-pub(super) fn presentation_prompt(ssh_home: bool, interactive_widgets: bool) -> String {
+pub(super) fn presentation_prompt(
+    ssh_home: bool,
+    interactive_widgets: bool,
+    offers_task_status: bool,
+) -> String {
     let (examples, page_sentence) = if ssh_home {
         (
-            "a multi-field lookup (weather, travel, quotes), metrics, comparisons, \
-             or link lists",
+            "a multi-field lookup, metrics, comparisons, or link lists",
             "",
         )
     } else {
         (
-            "a multi-field lookup (weather, travel, quotes), metrics, comparisons, \
-             link lists, or screenshots (`neha file put`)",
+            "a multi-field lookup, metrics, comparisons, link lists, or screenshots \
+             (`neha file put`)",
             " Save reports as a Page.",
         )
     };
     let widget_sentence = if interactive_widgets {
         " For interactive tools, calculators, live charts, or custom SVG visuals, read \
          `neha:doc` `visual-page` and call `present_widget`."
+    } else {
+        ""
+    };
+    let task_status_sentence = if offers_task_status {
+        " When available, use `present_task_status`: `ref` for one Task; `list` for 2+ \
+         cross-container tasks; `detail` for 2+ facts or failure on any readable Task; prefer \
+         `ask_user` for one choice; never with active waits, one item, routine changes, or \
+         `present_card` lists."
     } else {
         ""
     };
@@ -232,11 +254,8 @@ pub(super) fn presentation_prompt(ssh_home: bool, interactive_widgets: bool) -> 
          do not repeat the Card's details in prose—add one short line or end with no \
          extra prose if the Card stands alone.{widget_sentence} Use \
          fenced ```mermaid (`flowchart`, `sequence`, `state`, `class`, `er`) or ```vega-lite \
-         (inline `data.values`, never external `url`/`image`) for diagrams.{page_sentence} \
-         When available, use `present_task_status`: `list` for 2+ cross-container tasks, `ref` \
-         for one report without an active wait, `detail` in a bound Task Thread for 2+ facts or \
-         failure; prefer `ask_user` for one choice; never with active waits, one item, routine \
-         changes, archives, plain Threads, or `present_card` lists."
+         (inline `data.values`, never external `url`/`image`) for diagrams.{page_sentence}\
+         {task_status_sentence}"
     )
 }
 
@@ -327,15 +346,26 @@ pub(super) fn ui_tool_priority_prompt(
 /// Shared File and Page guidance body (single source of truth across vision
 /// and non-vision Models).
 pub(super) const FILE_SKILL_BODY: &str = "Use `library_search` for the Library, `list_files`/`read_file` for Workspace files, and the shell only for Files/Pages (`neha library list`, `neha file get/put`, `neha audio transcribe`, `neha page get/save`, `neha chat export`, `neha chat send --file`; see `neha:doc` reference `collaboration`). A Page is durable HTML (`neha page save --file <path> --title <title>`, update in place with `--page <id>`); verify interactive scripts before saving. Keep drafts, check screenshots, and helper scripts in Workspace (`present_card` + `neha file put` for confirmation images), and deliver only verified finals via `neha chat send --file <path>` or `neha page save`, not Workspace paths; write into a directory only when asked, then name it.";
+const FILE_SKILL_RICH_IMAGE_EXAMPLE: &str =
+    "(`present_card` + `neha file put` for confirmation images)";
+const FILE_SKILL_PLAIN_TEXT_IMAGE_EXAMPLE: &str = "(`neha file put` for confirmation images)";
 
 /// Inline-image visibility sentence included only for vision-capable Models.
 pub(super) const INLINE_IMAGE_VISIBILITY_SENTENCE: &str = "images attached to this Message (marked `[inline image attached]` on their `[File id=<uuid> ...]` line) are directly visible. ";
 
-pub(super) fn file_skill_prompt(reads_images: bool) -> String {
-    if reads_images {
-        format!("\n\nFiles and Pages: {INLINE_IMAGE_VISIBILITY_SENTENCE}{FILE_SKILL_BODY}")
+pub(super) fn file_skill_prompt(reads_images: bool, channel_plain_text: bool) -> String {
+    let body = if channel_plain_text {
+        FILE_SKILL_BODY.replace(
+            FILE_SKILL_RICH_IMAGE_EXAMPLE,
+            FILE_SKILL_PLAIN_TEXT_IMAGE_EXAMPLE,
+        )
     } else {
-        format!("\n\nFiles and Pages: {FILE_SKILL_BODY}")
+        FILE_SKILL_BODY.to_owned()
+    };
+    if reads_images {
+        format!("\n\nFiles and Pages: {INLINE_IMAGE_VISIBILITY_SENTENCE}{body}")
+    } else {
+        format!("\n\nFiles and Pages: {body}")
     }
 }
 
@@ -375,10 +405,9 @@ pub(super) fn tool_language_prompt(locale: Option<&str>) -> String {
 pub(super) fn threaded_context_prompt(container: &str, subagent: bool) -> String {
     if subagent {
         format!(
-            "\n\n{container} context: use `canvas_read` for the {container}'s shared Markdown \
-             Canvas (goals, specs, repo links, live notes), `group_read` to inspect recent \
-             Threads or a specific Thread/Task, and `group_search` to search {container} history. \
-             You read the Canvas but cannot edit it."
+            "\n\n{container} context: use `canvas_read` for the {container}'s Canvas, \
+             `group_read` for Threads, and `group_search` for history. You read the Canvas but \
+             cannot edit it."
         )
     } else {
         let cadence = if container == "Board" {
@@ -396,12 +425,11 @@ pub(super) fn threaded_context_prompt(container: &str, subagent: bool) -> String
         };
         format!(
             "\n\n{container} context: use `canvas_read` / `canvas_edit` for the {container}'s \
-             shared Markdown Canvas (goals, specs, repo links, live notes), `group_read` to \
-             inspect recent Threads or a specific Thread/Task, and `group_search` to search \
-             {container} history. {cadence} When this Message does not address you and you have \
-             not produced a visible action, reply with exactly `NO_REPLY` (no punctuation, no \
-             explanation, and no tool calls) to stay silent; if you were addressed, received a \
-             follow-up Message, or already produced a visible action, answer normally."
+             Canvas, `group_read` for Threads, and `group_search` for history. {cadence} When \
+             this Message does not address you and you have not produced a visible action, reply \
+             with exactly `NO_REPLY` (no punctuation, no explanation, and no tool calls) to stay \
+             silent; if you were addressed, received a follow-up Message, or already produced a \
+             visible action, answer normally."
         )
     }
 }
@@ -491,9 +519,8 @@ pub(super) fn vault_prompt(screens: crate::run::ScreenOffer, ssh_home: bool) -> 
     if !ssh_home {
         if screens.hosted_browser {
             let mut method = String::from(
-                "`browser_act` with a `fill_secret` action naming the `target` control ref \
-                 from `browser_snapshot`, `entry`, and optional `field` on an HTTPS page or an \
-                 approved non-card HTTP page (one-time confirmation; payment cards stay HTTPS-only",
+                "`browser_act` `fill_secret` on an HTTPS page or an approved non-card HTTP page \
+                 (one-time confirmation; payment cards stay HTTPS-only",
             );
             if screens.hosted_images {
                 method.push_str("; never use `screen_act` `type_secret` to bypass an HTTP refusal");
@@ -502,20 +529,16 @@ pub(super) fn vault_prompt(screens: crate::run::ScreenOffer, ssh_home: bool) -> 
             hosted_methods.push(method);
         }
         if screens.hosted_images {
-            hosted_methods.push(
-                "`screen_act` with `{\"kind\": \"type_secret\", \"entry\": \"<name>\", \
-                 \"field\": \"<key>\"}`"
-                    .to_owned(),
-            );
+            hosted_methods.push("`screen_act` `type_secret`".to_owned());
         }
     }
     if !hosted_methods.is_empty() && screens.app_tools {
         text.push_str(" To fill a secret field without seeing it, use ");
         text.push_str(&hosted_methods.join(" or "));
         text.push_str(
-            ", or `app_act` with a `type_secret` action for a Local desktop app, rather than \
-             reading or printing it, batching a payment card's fields into one call where \
-             possible, and never reveal password inputs before a screenshot.",
+            ", or `app_act` `type_secret` for a Local desktop app, rather than reading or \
+             printing it, batching a payment card's fields into one call where possible, and \
+             never reveal password inputs before a screenshot.",
         );
     } else if !hosted_methods.is_empty() {
         text.push_str(" To fill a secret field without seeing it, use ");
@@ -527,8 +550,8 @@ pub(super) fn vault_prompt(screens: crate::run::ScreenOffer, ssh_home: bool) -> 
     } else if screens.app_tools {
         text.push_str(
             " To fill a secret field into an app input without seeing it, use `app_act` \
-             with a `type_secret` action rather than reading or printing it, and never \
-             reveal password inputs before a screenshot.",
+             `type_secret` rather than reading or printing it, and never reveal password \
+             inputs before a screenshot.",
         );
     }
     if !ssh_home && screens.takeover {
@@ -575,11 +598,9 @@ pub(super) const TOKEN_SECRET_PROMPT: &str = "\n\nNeha CLI auth: `neha` shell co
 pub(super) fn handoff_guidance(container: &str) -> String {
     format!(
         "\n\nHandoffs: in this {container}, ordinary final text posts in the current Thread and \
-         naming another Bot does not wake it. To hand the next stage to exactly one Bot, call \
-         `handoff_to_bot` with {{\"to\":\"<bot id or exact Bot name>\",\"text\":\"...\"}}; after \
-         a successful handoff, end your turn. For parallel or multi-stage work use Tasks \
-         (`task_create` or `task_attach`) rather than handoff chains. Read the `neha:doc` reference \
-         `collaboration` for the loop limit and handoff rules."
+         naming another Bot does not wake it. Call `handoff_to_bot` to hand off and end your \
+         turn; read the `neha:doc` reference `collaboration` for the loop limit and handoff \
+         rules."
     )
 }
 
@@ -861,7 +882,7 @@ pub(super) fn hosted_computer_scope_prompt(
         return None;
     }
     Some(if manages_space {
-        "\n\nHosted Computer: you run in an isolated cloud workspace, not on the User's own machine. If they need local files or desktop apps and no Local Computer is available, explain this and call `present_action` (`kind: \"settings\", section: \"computers\", add: true`)."
+        "\n\nHosted Computer: you run in an isolated cloud workspace, not on the User's own machine. If they need local files or desktop apps and no Local Computer is available, explain this, then load `present_action` from the `neha` group via `load_tools` and call it with target {\"kind\":\"settings\",\"section\":\"computers\",\"add\":true}."
     } else {
         "\n\nHosted Computer: you run in an isolated cloud workspace, not on the User's own machine. If they need local files or desktop apps, explain this and direct them to Settings → Computers (or their Primary Bot)."
     })

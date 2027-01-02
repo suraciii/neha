@@ -291,3 +291,21 @@ fn reads_target(state: &State, target: Id, bot: Id, acting: Id) -> bool {
     state.reads_container(target, acting)
         && (state.manages_space(bot, acting) || state.bot_container_role(target, bot).is_some())
 }
+
+/// Returns whether the acting User and the Bot may both read at least one
+/// Group or Board.
+///
+/// A 1:1 Chat offers cross-container read tools only while such a readable
+/// container exists; the Primary Bot's Space management still requires the
+/// acting User to read the container too.
+#[must_use]
+pub fn has_readable_container(state: &State, bot: Id, acting: Id) -> bool {
+    state
+        .groups
+        .keys()
+        .any(|&id| reads_target(state, id, bot, acting))
+        || state
+            .boards
+            .keys()
+            .any(|&id| reads_target(state, id, bot, acting))
+}

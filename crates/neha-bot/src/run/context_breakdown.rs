@@ -14,7 +14,7 @@ use neha::computer::Picture;
 use neha::seq::Seq;
 use neha::usage::ProviderScope;
 use neha_loop::model::{Message as LoopMessage, ToolCall};
-use neha_record::state::{MemoryView, ModelView, RunView, State, StateRef};
+use neha_record::state::{MemoryView, ModelView, RunView, State, StateRef, has_readable_container};
 use neha_record::store::read::{HistoryRequest, HistorySnapshot};
 use neha_record::store::{ProjectedStore, StoredRunMetadata};
 
@@ -22,7 +22,8 @@ use super::prompt::{
     MAX_TURN_PICTURES, PromptCapabilities, history_messages_from_snapshot, is_vision_image,
     memory_prompt_for_entries,
     prompt_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view,
-    run_tools_and_skills_with_budget_for_run_view, subagent_history_from_snapshot,
+    retain_channel_plain_text_tools, run_tools_and_skills_with_budget_for_run_view,
+    subagent_history_from_snapshot, task_status_visible_for_run,
 };
 
 /// The four unscaled estimates, in tokens, for one Run's current context.
@@ -277,7 +278,14 @@ pub async fn estimate_context_parts(
     } else {
         main_conversation_tokens(store, state, run, reads_images).await?
     };
-    let fixed = estimate_fixed(state, run, limit, reads_images);
+    let channel_plain_text = store
+        .channels()
+        .channel_run_origin(run.id)
+        .await
+        .ok()
+        .flatten()
+        .is_some();
+    let fixed = estimate_fixed(state, run, limit, reads_images, channel_plain_text);
     let memory = estimate_memory(state, run, &memories);
     let actions = estimate_actions(run, step, reads_images);
     let estimates = ContextEstimates {
@@ -323,7 +331,13 @@ fn fallback_picture_tokens(count: usize) -> u64 {
 
 /// Estimates the fixed system prompt and offered tool schemas, without the
 /// memory block (memory is estimated separately).
-fn estimate_fixed(state: StateRef<'_>, run: &RunView, limit: u32, reads_images: bool) -> u64 {
+fn estimate_fixed(
+    state: StateRef<'_>,
+    run: &RunView,
+    limit: u32,
+    reads_images: bool,
+    channel_plain_text: bool,
+) -> u64 {
     let bot_name = state
         .read()
         .ok()
@@ -342,12 +356,13 @@ fn estimate_fixed(state: StateRef<'_>, run: &RunView, limit: u32, reads_images: 
         limit,
         false,
     );
-    let (in_group, cross_container_read, manages_space, has_granted) = state
+    let (in_group, cross_container_read, manages_space, has_granted, task_status_visible) = state
         .read()
         .map(|state| {
             let in_group =
                 neha_record::state::StateAccess::is_threaded_container(&*state, run.chat);
             let cross_container_read = !in_group
+                && has_readable_container(&state, run.bot, run.acting)
                 && neha_record::state::cross_container_read_allowed(
                     &state, run.bot, run.acting, run.chat, run,
                 );
@@ -355,9 +370,20 @@ fn estimate_fixed(state: StateRef<'_>, run: &RunView, limit: u32, reads_images: 
             let has_granted = state.bots.get(&run.bot).is_some_and(|bot| {
                 !crate::computer_access::eligible_granted_computers(&state, run, bot).is_empty()
             });
-            (in_group, cross_container_read, manages_space, has_granted)
+            let task_status_visible =
+                task_status_visible_for_run(&state, run.bot, run.acting, Some(run.chat));
+            (
+                in_group,
+                cross_container_read,
+                manages_space,
+                has_granted,
+                task_status_visible,
+            )
         })
-        .unwrap_or((false, false, false, false));
+        .unwrap_or((false, false, false, false, false));
+    if !task_status_visible {
+        tools.retain(|tool| tool.name != neha_loop::tools::PRESENT_TASK_STATUS);
+    }
     if run.subagent.is_some() {
         tools.retain(|tool| neha_loop::tools::offered_to_subagent(&tool.name));
     } else {
@@ -397,6 +423,12 @@ fn estimate_fixed(state: StateRef<'_>, run: &RunView, limit: u32, reads_images: 
             tools.extend(neha_loop::tools::multi_computer_specs());
         }
     }
+    if channel_plain_text {
+        retain_channel_plain_text_tools(&mut tools);
+    }
+    let offers_task_status = tools
+        .iter()
+        .any(|tool| tool.name == neha_loop::tools::PRESENT_TASK_STATUS);
     let system = prompt_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view(
         state,
         &bot_name,
@@ -412,6 +444,8 @@ fn estimate_fixed(state: StateRef<'_>, run: &RunView, limit: u32, reads_images: 
         run.locale.as_deref(),
         PromptCapabilities {
             reads_images,
+            channel_plain_text,
+            offers_task_status,
             ..Default::default()
         },
     );
