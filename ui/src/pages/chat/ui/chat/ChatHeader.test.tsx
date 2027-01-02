@@ -743,6 +743,38 @@ describe("ChatHeader unified control geometry", () => {
     expect(canvas.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("keeps the waiting or unread dot on More only when the view switch cannot carry it", () => {
+    const noSwitch = header({ group, hasWaitingThread: true });
+    expect(
+      noSwitch.container.querySelector(".chat__group-more .chat__group-view-dot--waiting"),
+    ).toBeTruthy();
+
+    const unreadOnly = header({ group, unreadThreadCount: 2 });
+    const unreadDot = unreadOnly.container.querySelector(".chat__group-more .chat__group-view-dot");
+    expect(unreadDot).toBeTruthy();
+    expect(unreadDot?.classList.contains("chat__group-view-dot--waiting")).toBe(false);
+
+    const withSwitch = header({
+      group,
+      hasThreads: true,
+      hasWaitingThread: true,
+      unreadThreadCount: 2,
+    });
+    expect(
+      withSwitch.container.querySelector(".chat__group-more .chat__group-view-dot"),
+    ).toBeNull();
+    expect(withSwitch.getByRole("button", { name: /Threads — Waiting on you/ })).toBeTruthy();
+
+    const inThreads = header({
+      group,
+      hasThreads: true,
+      groupView: "threads",
+      hasWaitingThread: true,
+      unreadThreadCount: 2,
+    });
+    expect(inThreads.container.querySelector(".chat__group-more .chat__group-view-dot")).toBeNull();
+  });
+
   it("keeps the Screen control in the header and leaves a single Chat's Stop to the jobline", () => {
     const single = header({
       computer: screenComputer,
@@ -793,6 +825,22 @@ describe("ChatHeader unified control geometry", () => {
     const pill = element(wrap, ".state-pill--failed");
     expect(pill.classList.contains("chat__state--failed")).toBe(true);
     expect(pill.textContent).toBe("Failed");
+  });
+
+  it("leaves failure to the Group stream and root row instead of the Group header", () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }],
+      status: "failed",
+      active_runs: [],
+    };
+    const view = header({ group, status: "failed", busy: false });
+    expect(view.container.querySelector(".chat__state--failed")).toBeNull();
+    expect(view.container.querySelector(".chat__state-wrap")).toBeNull();
+    expect(view.container.querySelector(".chat__group-more")).toBeTruthy();
   });
 
   it("renders the warm jump capsule only while a direct card is off-screen", () => {

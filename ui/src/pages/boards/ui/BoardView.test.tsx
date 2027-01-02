@@ -319,6 +319,40 @@ describe("BoardView archived entry", () => {
       threads: ["m-archived"],
     });
   });
+
+  it("keeps standalone archive focus at baseline and never steals an external focus", async () => {
+    const archivedTask: TaskView = {
+      ...taskFixture("archived-1", "m-archived", []),
+      state: "completed",
+      archived_at: "2026-01-02T00:00:00.000Z",
+    };
+    const { view } = renderBoard(false, account, {
+      board: { ...board, has_archived_tasks: true },
+      archivedTasks: [archivedTask],
+    });
+    const entry = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: "View archived" }),
+    );
+    const outside = document.createElement("button");
+    outside.type = "button";
+    outside.textContent = "Outside";
+    document.body.append(outside);
+    try {
+      outside.focus();
+      flush(() => fireEvent.click(entry));
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-archived-task="archived-1"]')).toBeTruthy(),
+      );
+      expect(document.activeElement).toBe(outside);
+      const back = view.getByRole<HTMLButtonElement>("button", { name: "Back to Tasks" });
+      expect(document.activeElement).not.toBe(back);
+      flush(() => fireEvent.click(back));
+      await waitFor(() => expect(back.isConnected).toBe(false));
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      outside.remove();
+    }
+  });
 });
 
 describe("BoardView filter and reader information", () => {

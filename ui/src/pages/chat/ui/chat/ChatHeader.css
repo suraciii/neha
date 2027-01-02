@@ -148,6 +148,50 @@
     display: contents;
   }
 
+  .chat__head-filter {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+  }
+
+  .chat__head :is(.group-reading__filter, .board-lanes__filter-button) {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    min-width: var(--h-ctl-sm);
+    min-height: var(--h-ctl-sm);
+    padding: 0;
+    gap: 0;
+    border: 0;
+    border-radius: var(--r-pill);
+    background: transparent;
+    color: var(--ink-2);
+  }
+
+  .chat__head :is(.group-reading__filter, .board-lanes__filter-button):hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .chat__head .board-lanes__filter-button[data-filter-active="true"],
+  .chat__group-views .board-lanes__filter-button[data-filter-active="true"] {
+    background: var(--accent-wash);
+    color: var(--ink);
+  }
+
+  .chat__head .group-reading__filter .group-reading__filter-label {
+    display: none;
+  }
+
+  @media (forced-colors: none) {
+    .chat__head :is(.group-reading__filter, .board-lanes__filter-button):focus-visible {
+      outline: none;
+    }
+  }
+
   .chat__back {
     display: none;
   }
@@ -691,16 +735,16 @@
 
   @media (max-width: 900px) {
     /* R5: the Group header is a transparent 60px rail whose controls float as
-       individual raised circles. The centre identity and the right action
-       track reserve their width so Stop never moves the name when it appears. */
+       individual raised circles. The two end rails are symmetric so the name
+       stays centred; conditional prompts live outside the 44px rails. */
     .chat--group .chat__head.chat__head--group {
       display: grid;
       align-items: center;
       z-index: var(--z-sticky);
       grid-template-columns:
-        minmax(var(--h-ctl-lg), 1fr)
-        minmax(0, max-content)
-        minmax(calc(2 * var(--h-ctl-lg) + var(--gap-cluster)), 1fr);
+        var(--h-ctl-lg)
+        minmax(0, 1fr)
+        var(--h-ctl-lg);
       min-height: calc(var(--h-ctl-lg) + 2 * var(--sp-2));
       gap: var(--gap-item);
       padding: var(--sp-2) var(--gutter-page);
@@ -724,6 +768,7 @@
       justify-self: center;
       min-width: 0;
       max-width: 100%;
+      width: fit-content;
       height: auto;
       padding: 0;
       border: 0;
@@ -735,16 +780,18 @@
     .chat--group .chat__head .chat__titles {
       display: flex;
       align-items: center;
-      width: 100%;
+      width: fit-content;
       min-width: 0;
+      max-width: 100%;
     }
 
     .chat--group .chat__head .chat__titles h1 {
       display: flex;
-      flex: 1 1 auto;
+      flex: 0 1 auto;
       align-items: center;
       min-width: 0;
       max-width: 100%;
+      width: fit-content;
       font-size: var(--text-title);
       font-weight: 600;
     }
@@ -796,8 +843,8 @@
       margin-left: 0;
     }
 
-    .chat--group .chat__head :is(.chat__back, .chat__stop, .chat__group-more),
-    .chat__group-views .group-reading__filter {
+    .chat--group .chat__head :is(.chat__back, .chat__group-more),
+    .chat__group-views :is(.group-reading__filter, .board-lanes__filter-button) {
       flex: none;
       width: var(--h-ctl-lg);
       height: var(--h-ctl-lg);
@@ -807,8 +854,8 @@
       margin: 0;
     }
 
-    .chat--group .chat__head :is(.chat__back, .chat__stop, .chat__group-more, .chat__name--group),
-    .chat__group-views .group-reading__filter {
+    .chat--group .chat__head :is(.chat__back, .chat__group-more, .chat__name--group),
+    .chat__group-views :is(.group-reading__filter, .board-lanes__filter-button) {
       border: 0;
       border-radius: var(--r-pill);
       background: var(--raised);
@@ -821,25 +868,17 @@
         transform var(--dur-fast) var(--ease-soft);
     }
 
-    .chat--group .chat__head :is(.chat__back, .chat__stop, .chat__group-more) .icon,
-    .chat__group-views .group-reading__filter .icon {
+    .chat--group .chat__head :is(.chat__back, .chat__group-more) .icon,
+    .chat__group-views :is(.group-reading__filter, .board-lanes__filter-button) .icon {
       width: 24px;
       height: 24px;
     }
 
-    .chat--group .chat__head :is(.chat__back, .chat__stop, .chat__group-more):active:not(:disabled),
-    .chat__group-views .group-reading__filter:active:not(:disabled) {
+    .chat--group .chat__head :is(.chat__back, .chat__group-more):active:not(:disabled),
+    .chat__group-views
+      :is(.group-reading__filter, .board-lanes__filter-button):active:not(:disabled) {
       background: var(--sunken);
       transform: translateY(1px);
-    }
-
-    .chat--group .chat__head .chat__stop:disabled {
-      color: var(--ink-3);
-    }
-
-    .chat--group .chat__head .chat__stop .spinner {
-      width: var(--sp-4);
-      height: var(--sp-4);
     }
 
     .chat--group .chat__head .chat__back,
@@ -854,31 +893,65 @@
       display: none;
     }
 
-    /* The phone's view band holds the shared segmented track and a separate
-       action column for the Threads filter. The action column keeps its width
-       on every view so the segment labels never shift when the filter leaves. */
+    /* The phone's view band holds the text view switch and a separate action
+       column for the Threads filter. The action column keeps its width on
+       every view so the segment labels never shift when the filter leaves. */
     .chat__group-views {
       display: grid;
       flex: none;
       grid-template-columns: minmax(0, 1fr) var(--h-ctl-lg);
       align-items: center;
       gap: var(--gap-item);
-      padding: 0 var(--gutter-page) var(--sp-2);
+      padding: 0 var(--gutter-page);
       background: var(--bg);
     }
 
-    .chat__group-views .segmented {
+    .chat__group-views .segmented--group {
       display: flex;
-      width: 100%;
+      width: fit-content;
       min-width: 0;
       height: var(--h-ctl-lg);
+      gap: var(--gap-cluster);
+      margin-inline-start: calc(-1 * var(--sp-2));
+      padding: 0;
+      border: 0;
+      background: transparent;
     }
 
     .chat__group-views .segmented__item {
-      flex: 1 1 0;
-      min-width: 0;
-      padding-inline: 0;
-      font-size: var(--text-md);
+      flex: none;
+      min-width: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
+      padding-inline: var(--sp-2);
+      font-size: var(--text-lg);
+      line-height: var(--sp-6);
+      color: var(--ink-3);
+      font-weight: 500;
+    }
+
+    .chat__group-views:lang(en) .segmented__item[data-value="stream"] {
+      min-width: calc(var(--h-ctl-lg) + var(--sp-3));
+    }
+
+    .chat__group-views:lang(en) .segmented__item[data-value="threads"] {
+      min-width: calc(var(--h-ctl-lg) + var(--sp-8));
+    }
+
+    .chat__group-views:lang(en) .segmented__item[data-value="board"] {
+      min-width: calc(var(--h-ctl-lg) + var(--sp-5));
+    }
+
+    .chat__group-views .segmented__item[aria-pressed="true"],
+    .chat__group-views .segmented__item[aria-selected="true"] {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .chat__group-views .segmented__item[aria-pressed="true"]::after,
+    .chat__group-views .segmented__item[aria-selected="true"]::after {
+      width: var(--sp-6);
+      height: 2px;
+      bottom: var(--sp-1);
     }
 
     .chat__group-views-actions {
@@ -888,7 +961,7 @@
       height: var(--h-ctl-lg);
     }
 
-    .chat__group-views .group-reading__filter {
+    .chat__group-views :is(.group-reading__filter, .board-lanes__filter-button) {
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -907,10 +980,10 @@
       :where(html:not([data-input-modality="pointer"]))
         .chat--group
         .chat__head
-        :is(.chat__back, .chat__stop, .chat__group-more, .chat__name--group):focus-visible,
+        :is(.chat__back, .chat__group-more, .chat__name--group):focus-visible,
       :where(html:not([data-input-modality="pointer"]))
         .chat__group-views
-        .group-reading__filter:focus-visible {
+        :is(.group-reading__filter, .board-lanes__filter-button):focus-visible {
         box-shadow: var(--focus-ring);
       }
     }
@@ -928,8 +1001,8 @@
   }
 
   @media (max-width: 900px) and (prefers-contrast: more) and (forced-colors: none) {
-    .chat--group .chat__head :is(.chat__back, .chat__stop, .chat__group-more, .chat__name--group),
-    .chat__group-views .group-reading__filter {
+    .chat--group .chat__head :is(.chat__back, .chat__group-more, .chat__name--group),
+    .chat__group-views :is(.group-reading__filter, .board-lanes__filter-button) {
       box-shadow: none;
       outline: 1px solid var(--control-line);
     }
@@ -937,23 +1010,24 @@
     :where(html:not([data-input-modality="pointer"]))
       .chat--group
       .chat__head
-      :is(.chat__back, .chat__stop, .chat__group-more, .chat__name--group):focus-visible,
+      :is(.chat__back, .chat__group-more, .chat__name--group):focus-visible,
     :where(html:not([data-input-modality="pointer"]))
       .chat__group-views
-      .group-reading__filter:focus-visible {
+      :is(.group-reading__filter, .board-lanes__filter-button):focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .chat--group .chat__head :is(.chat__back, .chat__stop, .chat__group-more, .chat__name--group),
-    .chat__group-views .group-reading__filter {
+    .chat--group .chat__head :is(.chat__back, .chat__group-more, .chat__name--group),
+    .chat__group-views :is(.group-reading__filter, .board-lanes__filter-button) {
       transition: none;
     }
 
-    .chat--group .chat__head :is(.chat__back, .chat__stop, .chat__group-more):active:not(:disabled),
-    .chat__group-views .group-reading__filter:active:not(:disabled) {
+    .chat--group .chat__head :is(.chat__back, .chat__group-more):active:not(:disabled),
+    .chat__group-views
+      :is(.group-reading__filter, .board-lanes__filter-button):active:not(:disabled) {
       transform: none;
     }
   }
@@ -961,16 +1035,15 @@
   @media (max-width: 900px) and (forced-colors: active) {
     .chat--group
       .chat__head
-      :is(.chat__back, .chat__stop, .chat__group-more, .chat__name--group):not(:focus-visible),
-    .chat__group-views .group-reading__filter:not(:focus-visible) {
+      :is(.chat__back, .chat__group-more, .chat__name--group):not(:focus-visible),
+    .chat__group-views
+      :is(.group-reading__filter, .board-lanes__filter-button):not(:focus-visible) {
       outline: 1px solid ButtonText;
       box-shadow: none;
     }
 
-    .chat--group
-      .chat__head
-      :is(.chat__back, .chat__stop, .chat__group-more, .chat__name--group):focus-visible,
-    .chat__group-views .group-reading__filter:focus-visible {
+    .chat--group .chat__head :is(.chat__back, .chat__group-more, .chat__name--group):focus-visible,
+    .chat__group-views :is(.group-reading__filter, .board-lanes__filter-button):focus-visible {
       outline: 2px solid Highlight;
       outline-offset: 2px;
       box-shadow: none;
@@ -979,9 +1052,12 @@
     .chat--group .chat__identity {
       outline: none;
     }
+  }
 
-    .chat--group .chat__head .chat__stop:disabled .spinner__arc {
-      stroke: GrayText;
+  @media (max-width: 360px) {
+    .chat__group-views,
+    .chat__group-views .segmented--group {
+      gap: var(--gap-detail);
     }
   }
 }

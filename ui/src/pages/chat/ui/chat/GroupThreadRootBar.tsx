@@ -114,7 +114,6 @@ export function GroupThreadRootBar(props: GroupThreadRootBarProps) {
   const uncertain = () => props.connectionUncertain === true;
   const waiting = () => (uncertain() ? undefined : props.waiting);
   const liveCoding = () => (uncertain() ? null : props.liveCoding);
-  const runningCoding = () => liveCoding()?.running ?? 0;
   const rootState = createMemo(() => groupThreadRootState(props, props.message.id));
   const state = () => rootState().state;
   const showRow = () => rootState().showRow;
@@ -135,7 +134,7 @@ export function GroupThreadRootBar(props: GroupThreadRootBarProps) {
   };
   const rowCountLabel = () => {
     if (replyCount() === 0 && !props.draft && state() === "running") {
-      return t("chat.working");
+      return t("group.threads.view");
     }
     if (!summary() && state() === "waiting") {
       const kind = waiting()?.kind;
@@ -183,21 +182,14 @@ export function GroupThreadRootBar(props: GroupThreadRootBarProps) {
     if (state() === "failed") parts.push(t("chat.failed"));
     const count = rowCountLabel();
     if (!parts.includes(count)) parts.push(count);
-    if (state() === "running") {
-      if (count !== t("chat.working")) parts.push(t("chat.working"));
-      if (runningCoding() > 0) {
-        parts.push(t("chat.coding.count", { count: runningCoding() }));
-      }
-    }
     parts.push(openRow);
     return parts.join(" · ");
   };
-  // A zero-reply working or failed topic already carries its state word; do
-  // not print it a second time beside the state mark.
+  // A zero-reply failed topic already carries its state word; do not print it
+  // a second time beside the state mark.
   const rowCountLabelVisible = () => {
     const label = rowCountLabel();
     if (state() === "failed" && label === t("chat.failed")) return false;
-    if (state() === "running" && label === t("chat.working")) return false;
     return true;
   };
 
@@ -253,35 +245,13 @@ export function GroupThreadRootBar(props: GroupThreadRootBarProps) {
                     <Show when={state() === "failed"}>
                       <span class="group-thread-root__failed">{t("chat.failed")}</span>
                     </Show>
-                    <Show when={props.phone || rowCountLabelVisible()}>
+                    <Show when={rowCountLabelVisible()}>
                       <span class="group-thread-root__count">{rowCountLabel()}</span>
                     </Show>
                     <Show when={props.phone ? summary() : summary() && state() !== "running"}>
                       <span class="group-thread-root__time">· {rowTime()}</span>
                     </Show>
                   </span>
-                  <Show when={state() === "running"}>
-                    <span class="group-thread-root__live">
-                      <span class="thread-pulse" aria-hidden="true" />
-                      <Show when={!props.phone}>
-                        <span class="group-thread-root__work">{t("chat.working")}</span>
-                      </Show>
-                      <Show when={runningCoding() > 0}>
-                        <Show
-                          when={props.phone}
-                          fallback={
-                            <span class="group-thread-root__qty">
-                              <Icon name="coding" size="sm" />
-                              <span>×{runningCoding()}</span>
-                            </span>
-                          }
-                        >
-                          <Icon name="coding" size="sm" />
-                          <span>×{runningCoding()}</span>
-                        </Show>
-                      </Show>
-                    </span>
-                  </Show>
                   <Icon name="chevron-right" size="sm" class="group-thread-root__chev" />
                 </>
               }

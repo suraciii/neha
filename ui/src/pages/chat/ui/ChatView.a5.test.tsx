@@ -219,10 +219,11 @@ describe("A5 phone chat", () => {
       busy: true,
       canStop: true,
     });
-    const stop = await waitFor(() =>
-      grouped.getByRole("button", { name: t("chat.work.stopChatAria") }),
-    );
-    expect(stop.closest("[data-chat-live]")).toBeTruthy();
+    await waitFor(() => expect(grouped.container.querySelector("header")).toBeTruthy());
+    await waitFor(() => expect(grouped.container.querySelector("[data-chat-stream]")).toBeTruthy());
+    flush();
+    expect(grouped.queryByRole("button", { name: t("chat.work.stopChatAria") })).toBeNull();
+    expect(grouped.container.querySelector("[data-chat-live]")).toBeNull();
     expect(grouped.queryByRole("button", { name: t("chat.composer.tools") })).toBeNull();
     expect(
       grouped.container.querySelector("header [aria-label='Stop work in this chat']"),

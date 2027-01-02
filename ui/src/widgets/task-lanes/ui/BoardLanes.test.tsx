@@ -55,6 +55,7 @@ function titlesFor(rows: TaskView[]): Record<string, string> {
 }
 
 interface HarnessProps {
+  containerKey?: string;
   tasks: TaskView[] | (() => TaskView[]);
   titles?: Record<string, string>;
   bots?: Bot[];
@@ -80,6 +81,13 @@ interface HarnessProps {
   account?: Account;
   commands?: Commands;
   permissionsOf?: (task: TaskView) => TaskPermissions | null;
+  archivedTasks?: TaskView[];
+  archivedTasksLoaded?: boolean;
+  archivedTasksLoading?: boolean;
+  archivedTasksError?: string | null;
+  onLoadArchived?: (force?: boolean) => void | Promise<void>;
+  onCreateTask?: () => void;
+  archiveReturnFallback?: () => HTMLElement | undefined;
 }
 
 function Harness(props: HarnessProps) {
@@ -116,6 +124,7 @@ function Harness(props: HarnessProps) {
       />
       <div data-test-scroll style={{ "overflow-y": "auto" }}>
         <BoardTaskLanes
+          containerKey={props.containerKey}
           tasks={rows()}
           titles={props.titles ?? titlesFor(rows())}
           bots={props.bots ?? []}
@@ -140,6 +149,13 @@ function Harness(props: HarnessProps) {
           account={props.account}
           commands={props.commands}
           permissionsOf={props.permissionsOf}
+          archivedTasks={props.archivedTasks}
+          archivedTasksLoaded={props.archivedTasksLoaded}
+          archivedTasksLoading={props.archivedTasksLoading}
+          archivedTasksError={props.archivedTasksError}
+          onLoadArchived={props.onLoadArchived}
+          onCreateTask={props.onCreateTask}
+          archiveReturnFallback={props.archiveReturnFallback}
         />
       </div>
     </div>
@@ -460,7 +476,7 @@ describe("BoardTaskLanes cards", () => {
         }
       />
     ));
-    const details = view.container.querySelector<HTMLDetailsElement>(".board-lanes__canceled");
+    const details = view.container.querySelector<HTMLDetailsElement>("details");
     if (!details) throw new Error("no canceled section");
     expect(details.open).toBe(false);
 
@@ -520,8 +536,7 @@ describe("BoardTaskLanes cards", () => {
       task("canceled-a", "canceled", { tags: ["dim"] }),
     ]);
     const view = render(() => <Harness tasks={rows} filtersOpen />);
-    const details = () =>
-      view.container.querySelector<HTMLDetailsElement>(".board-lanes__canceled");
+    const details = () => view.container.querySelector<HTMLDetailsElement>("details");
     const toggle = () => {
       const summary = details()?.querySelector<HTMLElement>("summary");
       if (!summary) throw new Error("no canceled summary");
@@ -825,7 +840,7 @@ describe("BoardTaskLanes stacked current group", () => {
     // Wide columns are read together: no current bar, mark, or initial focus.
     expect(document.activeElement).toBe(document.body);
     expect(view.container.querySelector(".board-lanes__current")).toBeNull();
-    expect(view.container.querySelector(".board-lanes__jump-control")).toBeNull();
+    expect(view.queryByRole("button", { name: /^Jump to group/ })).toBeNull();
     for (const title of view.container.querySelectorAll(".board-lanes__lane-title")) {
       expect(title.classList.contains("is-current")).toBe(false);
       expect(title.classList.contains("sr-only")).toBe(false);
@@ -871,7 +886,7 @@ describe("BoardTaskLanes stacked current group", () => {
     expect(current?.textContent).toContain("1");
     expect(current?.querySelector("button")).toBeNull();
     expect(current?.querySelector('use[href$="i-chevron-down"]')).toBeNull();
-    expect(view.container.querySelector(".board-lanes__jump-control")).toBeNull();
+    expect(view.queryByRole("button", { name: /Jump to group/ })).toBeNull();
     expect(document.querySelector('[role="menu"]')).toBeNull();
   });
 
@@ -906,11 +921,11 @@ describe("BoardTaskLanes stacked current group", () => {
     installNarrow();
     installLayout({ width: 700, boxes: { canceled: { top: 0, bottom: 190 } } });
     const view = render(() => <Harness tasks={[task("canceled-1", "canceled")]} />);
-    const details = view.container.querySelector<HTMLDetailsElement>(".board-lanes__canceled");
+    const details = view.container.querySelector<HTMLDetailsElement>("details");
     await waitFor(() => expect(details?.open).toBe(true));
     expect(view.container.querySelectorAll(".board-lanes__lane")).toHaveLength(0);
     expect(view.container.querySelector(".board-lanes__current")).toBeNull();
-    expect(view.container.querySelector(".board-lanes__jump-control")).toBeNull();
+    expect(view.queryByRole("button", { name: /Jump to group/ })).toBeNull();
     expect(document.querySelector('[role="menu"]')).toBeNull();
     expect(details?.querySelector("summary")?.textContent).toContain("Canceled");
     expect(details?.querySelector("summary")?.textContent).toContain("1");
@@ -930,16 +945,14 @@ describe("BoardTaskLanes stacked current group", () => {
     const view = render(() => (
       <Harness tasks={[task("todo-1", "ready"), task("canceled-1", "canceled")]} />
     ));
-    const details = view.container.querySelector<HTMLDetailsElement>(".board-lanes__canceled");
+    const details = view.container.querySelector<HTMLDetailsElement>("details");
     await waitFor(() => expect(details).toBeTruthy());
-    expect(view.container.querySelector(".board-lanes__jump-control")).toBeNull();
+    expect(view.queryByRole("button", { name: /Jump to group/ })).toBeNull();
 
     const summary = details?.querySelector<HTMLElement>("summary");
     if (!summary) throw new Error("no canceled summary");
     flush(() => fireEvent.click(summary));
-    await waitFor(() =>
-      expect(view.container.querySelector(".board-lanes__jump-control")).toBeTruthy(),
-    );
+    await waitFor(() => expect(view.queryByRole("button", { name: /Jump to group/ })).toBeTruthy());
     const trigger = await openJumpMenu(view.container);
     expect(
       [...document.querySelectorAll<HTMLButtonElement>("[data-lane-jump]")].map(
@@ -1072,9 +1085,7 @@ describe("BoardTaskLanes stacked current group", () => {
     expect(document.querySelector('[role="menu"]')?.contains(document.activeElement)).toBe(true);
 
     flush(() => setRows([task("todo-1", "ready")]));
-    await waitFor(() =>
-      expect(view.container.querySelector(".board-lanes__jump-control")).toBeNull(),
-    );
+    await waitFor(() => expect(view.queryByRole("button", { name: /Jump to group/ })).toBeNull());
     await waitFor(() =>
       expect(document.activeElement).toBe(view.container.querySelector(".board-lanes")),
     );
@@ -1090,7 +1101,7 @@ describe("BoardTaskLanes stacked current group", () => {
     jumpControl(view.container).focus();
 
     flush(() => setRows([task("canceled-1", "canceled")]));
-    const summary = view.container.querySelector<HTMLElement>(".board-lanes__canceled summary");
+    const summary = view.container.querySelector<HTMLElement>("details summary");
     await waitFor(() => expect(document.activeElement).toBe(summary));
     expect(view.container.querySelector(".board-lanes__current")).toBeNull();
   });
@@ -1106,7 +1117,7 @@ describe("BoardTaskLanes stacked current group", () => {
     expect(view.container.querySelector(".empty-state")).toBeTruthy();
     expect(view.container.querySelector(".board-lanes__reading")).toBeNull();
     expect(view.container.querySelector(".board-lanes__current")).toBeNull();
-    expect(view.container.querySelector(".board-lanes__jump-control")).toBeNull();
+    expect(view.queryByRole("button", { name: /Jump to group/ })).toBeNull();
     expect(document.querySelector('[role="menu"]')).toBeNull();
   });
 
@@ -1672,6 +1683,610 @@ describe("BoardTaskLanes archive controls", () => {
     expect(onTaskChanged).toHaveBeenCalled();
   });
 
+  it("shows archived loading, empty, and retryable error states", async () => {
+    const [loading, setLoading] = createSignal(true);
+    const [loaded, setLoaded] = createSignal(false);
+    const [error, setError] = createSignal<string | null>(null);
+    const [archived, setArchived] = createSignal<TaskView[]>([]);
+    const onLoadArchived = vi.fn(async (force?: boolean) => {
+      if (!force) return;
+      setError(null);
+      setArchived([]);
+      setLoaded(true);
+      setLoading(false);
+    });
+    const view = render(() => (
+      <Harness
+        tasks={[]}
+        groupReading
+        archivedTasks={archived()}
+        archivedTasksLoaded={loaded()}
+        archivedTasksLoading={loading()}
+        archivedTasksError={error()}
+        onLoadArchived={onLoadArchived}
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "View archived" })));
+    await waitFor(() => expect(view.getByText("Loading…")).toBeTruthy());
+    flush(() => {
+      setError("Could not load archived Tasks.");
+      setLoading(false);
+    });
+    await waitFor(() => expect(view.getByText("Could not load archived Tasks.")).toBeTruthy());
+    const retry = view.getByRole<HTMLButtonElement>("button", { name: "Try again" });
+    retry.focus();
+    flush(() => fireEvent.click(retry));
+    await waitFor(() => expect(view.getByText("No archived Tasks yet.")).toBeTruthy());
+    expect(onLoadArchived).toHaveBeenCalledWith(true);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Back to Tasks" })),
+    );
+  });
+
+  it("returns focus to the first archived row after retrying a failed read", async () => {
+    const [loading, setLoading] = createSignal(false);
+    const [loaded, setLoaded] = createSignal(false);
+    const [error, setError] = createSignal<string | null>("Could not load archived Tasks.");
+    const [archived, setArchived] = createSignal<TaskView[]>([]);
+    const onLoadArchived = vi.fn(async (force?: boolean) => {
+      if (!force) return;
+      setError(null);
+      setArchived([
+        task("archived-a", "completed", {
+          title: "Archive the old rollout plan",
+          archived_at: "2026-12-30T12:34:00.000Z",
+        }),
+      ]);
+      setLoaded(true);
+      setLoading(false);
+    });
+    const view = render(() => (
+      <Harness
+        tasks={[]}
+        groupReading
+        archivedTasks={archived()}
+        archivedTasksLoaded={loaded()}
+        archivedTasksLoading={loading()}
+        archivedTasksError={error()}
+        onLoadArchived={onLoadArchived}
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "View archived" })));
+    await waitFor(() => expect(view.getByText("Could not load archived Tasks.")).toBeTruthy());
+    const retry = view.getByRole<HTMLButtonElement>("button", { name: "Try again" });
+    retry.focus();
+    flush(() => fireEvent.click(retry));
+    await waitFor(() => expect(view.getByText("Archive the old rollout plan")).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.container.querySelector('[data-archived-task="archived-a"]'),
+      ),
+    );
+  });
+
+  it("keeps focus in the archived list or Back after restoring a Task", async () => {
+    const [archived, setArchived] = createSignal<TaskView[]>([
+      task("archived-a", "completed", {
+        title: "Archive the old rollout plan",
+        archived_at: "2026-12-30T12:34:00.000Z",
+      }),
+      task("archived-b", "completed", {
+        title: "Export feedback screenshots",
+        archived_at: "2026-12-29T08:05:00.000Z",
+      }),
+    ]);
+    const { commands } = commandSpy((name, args) => {
+      if (name === "task_archive") {
+        setArchived((rows) => rows.filter((row) => row.task !== args.task));
+      }
+      return {};
+    });
+    const view = render(() => (
+      <Harness
+        tasks={[]}
+        archivedTasks={archived()}
+        archivedTasksLoaded
+        onLoadArchived={vi.fn(async () => {})}
+        commands={commands}
+        permissionsOf={() => ({ canUnarchive: true }) as TaskPermissions}
+        account={owner}
+        groupReading
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "View archived" })));
+    await waitFor(() => expect(view.getAllByRole("button", { name: "Restore" })).toHaveLength(2));
+    const restores = view.getAllByRole<HTMLButtonElement>("button", { name: "Restore" });
+    restores[0]?.focus();
+    flush(() => fireEvent.click(restores[0]!));
+    await waitFor(() => expect(view.getAllByRole("button", { name: "Restore" })).toHaveLength(1));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.container.querySelector('[data-archived-task="archived-b"]'),
+      ),
+    );
+    const last = view.getByRole<HTMLButtonElement>("button", { name: "Restore" });
+    last.focus();
+    flush(() => fireEvent.click(last));
+    await waitFor(() => expect(view.queryByRole("button", { name: "Restore" })).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Back to Tasks" })),
+    );
+  });
+
+  it("does not steal focus moved outside the board while restoring a Task", async () => {
+    let releaseArchive: (() => void) | undefined;
+    const commands = {
+      command: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseArchive = resolve;
+          }),
+      ),
+    } as unknown as Commands;
+    const archived = task("archived-a", "completed", {
+      title: "Archive the old rollout plan",
+      archived_at: "2026-12-30T12:34:00.000Z",
+    });
+    const view = render(() => (
+      <Harness
+        tasks={[]}
+        archivedTasks={[archived]}
+        archivedTasksLoaded
+        onLoadArchived={vi.fn(async () => {})}
+        commands={commands}
+        permissionsOf={() => ({ canUnarchive: true }) as TaskPermissions}
+        account={owner}
+        groupReading
+      />
+    ));
+    const outside = document.createElement("button");
+    outside.type = "button";
+    outside.textContent = "Outside";
+    document.body.append(outside);
+    try {
+      flush(() => fireEvent.click(view.getByRole("button", { name: "View archived" })));
+      await waitFor(() => expect(view.getByRole("button", { name: "Restore" })).toBeTruthy());
+      const scrollHost = view.container.querySelector<HTMLElement>("[data-test-scroll]");
+      if (scrollHost) scrollHost.scrollTop = 120;
+      const restore = view.getByRole<HTMLButtonElement>("button", { name: "Restore" });
+      restore.focus();
+      flush(() => fireEvent.click(restore));
+      outside.focus();
+      if (scrollHost) scrollHost.scrollTop = 0;
+      releaseArchive?.();
+      await waitFor(() => expect(commands.command).toHaveBeenCalledTimes(1));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(document.activeElement).toBe(outside);
+      expect(scrollHost?.scrollTop).toBe(0);
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it("keeps Back focused and leaves scroll at the top when a pending restore returns", async () => {
+    let releaseArchive: (() => void) | undefined;
+    const [archived, setArchived] = createSignal<TaskView[]>([
+      task("archived-a", "completed", {
+        title: "Archive the old rollout plan",
+        archived_at: "2026-12-30T12:34:00.000Z",
+      }),
+      task("archived-b", "completed", {
+        title: "Export feedback screenshots",
+        archived_at: "2026-12-29T08:05:00.000Z",
+      }),
+    ]);
+    const commands = {
+      command: vi.fn(async () => {
+        await new Promise<void>((resolve) => {
+          releaseArchive = resolve;
+        });
+        setArchived((rows) => rows.slice(1));
+        return {};
+      }),
+    } as unknown as Commands;
+    const view = render(() => (
+      <Harness
+        tasks={[]}
+        archivedTasks={archived()}
+        archivedTasksLoaded
+        onLoadArchived={vi.fn(async () => {})}
+        commands={commands}
+        permissionsOf={() => ({ canUnarchive: true }) as TaskPermissions}
+        account={owner}
+        groupReading
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "View archived" })));
+    await waitFor(() => expect(view.getAllByRole("button", { name: "Restore" })).toHaveLength(2));
+    const scrollHost = view.container.querySelector<HTMLElement>("[data-test-scroll]");
+    if (scrollHost) scrollHost.scrollTop = 120;
+    const restore = view.getAllByRole<HTMLButtonElement>("button", { name: "Restore" })[0]!;
+    restore.focus();
+    flush(() => fireEvent.click(restore));
+    const back = view.getByRole<HTMLButtonElement>("button", { name: "Back to Tasks" });
+    back.focus();
+    if (scrollHost) scrollHost.scrollTop = 0;
+    releaseArchive?.();
+    await waitFor(() => expect(view.getAllByRole("button", { name: "Restore" })).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(document.activeElement).toBe(back);
+    expect(scrollHost?.scrollTop).toBe(0);
+  });
+
+  it("leaves the task view alone when Back closes Archived while a restore is pending", async () => {
+    let releaseArchive: (() => void) | undefined;
+    const commands = {
+      command: vi.fn(async () => {
+        await new Promise<void>((resolve) => {
+          releaseArchive = resolve;
+        });
+        return {};
+      }),
+    } as unknown as Commands;
+    const archived = task("archived-a", "completed", {
+      title: "Archive the old rollout plan",
+      archived_at: "2026-12-30T12:34:00.000Z",
+    });
+    const view = render(() => (
+      <Harness
+        tasks={[]}
+        archivedTasks={[archived]}
+        archivedTasksLoaded
+        onLoadArchived={vi.fn(async () => {})}
+        commands={commands}
+        permissionsOf={() => ({ canUnarchive: true }) as TaskPermissions}
+        account={owner}
+        groupReading
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "View archived" })));
+    await waitFor(() => expect(view.getByRole("button", { name: "Restore" })).toBeTruthy());
+    const scrollHost = view.container.querySelector<HTMLElement>("[data-test-scroll]");
+    if (scrollHost) scrollHost.scrollTop = 120;
+    const restore = view.getByRole<HTMLButtonElement>("button", { name: "Restore" });
+    restore.focus();
+    flush(() => fireEvent.click(restore));
+    const back = view.getByRole<HTMLButtonElement>("button", { name: "Back to Tasks" });
+    flush(() => fireEvent.click(back));
+    await waitFor(() => expect(view.queryByRole("heading", { name: "Archived" })).toBeNull());
+    if (scrollHost) scrollHost.scrollTop = 0;
+    releaseArchive?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(document.activeElement).toBe(view.getByRole("button", { name: "View archived" }));
+    expect(scrollHost?.scrollTop).toBe(0);
+  });
+
+  it("keeps a tall restored row anchored at its title when scrollIntoView is unavailable", async () => {
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const [archived, setArchived] = createSignal<TaskView[]>([
+      task("archived-a", "completed", {
+        title: "Archive the old rollout plan",
+        archived_at: "2026-12-30T12:34:00.000Z",
+      }),
+      task("archived-b", "completed", {
+        title: "Export feedback screenshots",
+        archived_at: "2026-12-29T08:05:00.000Z",
+      }),
+    ]);
+    const { commands } = commandSpy((name, args) => {
+      if (name === "task_archive") {
+        setArchived((rows) => rows.filter((row) => row.task !== args.task));
+      }
+      return {};
+    });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.matches("[data-test-scroll]")) {
+        return {
+          top: 100,
+          bottom: 400,
+          left: 0,
+          right: 320,
+          width: 320,
+          height: 300,
+          x: 0,
+          y: 100,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      if (this.matches(".board-lanes__archived-open")) {
+        return {
+          top: 500,
+          bottom: 900,
+          left: 16,
+          right: 304,
+          width: 288,
+          height: 400,
+          x: 16,
+          y: 500,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return originalRect.call(this);
+    });
+    const view = render(() => (
+      <Harness
+        tasks={[]}
+        archivedTasks={archived()}
+        archivedTasksLoaded
+        onLoadArchived={vi.fn(async () => {})}
+        commands={commands}
+        permissionsOf={() => ({ canUnarchive: true }) as TaskPermissions}
+        account={owner}
+        groupReading
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "View archived" })));
+    await waitFor(() => expect(view.getAllByRole("button", { name: "Restore" })).toHaveLength(2));
+    const restore = view.getAllByRole<HTMLButtonElement>("button", { name: "Restore" })[0]!;
+    restore.focus();
+    flush(() => fireEvent.click(restore));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.container.querySelector('[data-archived-task="archived-b"]'),
+      ),
+    );
+    const scrollHost = view.container.querySelector<HTMLElement>("[data-test-scroll]");
+    expect(scrollHost?.scrollTop).toBe(396);
+  });
+
+  it("keeps the selected archived row and updates its fields when a refresh returns new objects", async () => {
+    let releaseArchive: (() => void) | undefined;
+    const [archived, setArchived] = createSignal<TaskView[]>([
+      task("archived-a", "completed", {
+        title: "Archive the old rollout plan",
+        archived_at: "2026-12-30T12:34:00.000Z",
+      }),
+      task("archived-b", "completed", {
+        title: "Export feedback screenshots",
+        archived_at: "2026-12-29T08:05:00.000Z",
+      }),
+      task("archived-c", "completed", {
+        title: "Old third title",
+        archived_at: "2026-12-28T09:15:00.000Z",
+      }),
+    ]);
+    const commands = {
+      command: vi.fn(async () => {
+        await new Promise<void>((resolve) => {
+          releaseArchive = resolve;
+        });
+        setArchived([
+          task("archived-b", "completed", {
+            title: "Updated second title",
+            archived_at: "2026-12-29T08:05:00.000Z",
+          }),
+          task("archived-c", "completed", {
+            title: "Updated third title",
+            archived_at: "2026-12-27T10:20:00.000Z",
+          }),
+        ]);
+        return {};
+      }),
+    } as unknown as Commands;
+    const view = render(() => (
+      <Harness
+        tasks={[]}
+        archivedTasks={archived()}
+        archivedTasksLoaded
+        onLoadArchived={vi.fn(async () => {})}
+        commands={commands}
+        permissionsOf={(row) =>
+          row.task === "archived-c" && row.archived_at === "2026-12-27T10:20:00.000Z"
+            ? ({ canUnarchive: false } as TaskPermissions)
+            : ({ canUnarchive: true } as TaskPermissions)
+        }
+        account={owner}
+        groupReading
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "View archived" })));
+    await waitFor(() => expect(view.getAllByRole("button", { name: "Restore" })).toHaveLength(3));
+    const scrollHost = view.container.querySelector<HTMLElement>("[data-test-scroll]");
+    if (scrollHost) scrollHost.scrollTop = 120;
+    const restore = view.getAllByRole<HTMLButtonElement>("button", { name: "Restore" })[0]!;
+    restore.focus();
+    flush(() => fireEvent.click(restore));
+    const thirdOpen = view.container.querySelector<HTMLButtonElement>(
+      '[data-archived-task="archived-c"]',
+    );
+    if (!thirdOpen) throw new Error("no third archived row");
+    const thirdRow = thirdOpen.closest("li");
+    if (!thirdRow) throw new Error("no third archived row container");
+    thirdOpen.focus();
+    if (scrollHost) scrollHost.scrollTop = 40;
+    releaseArchive?.();
+    await waitFor(() => expect(view.getAllByRole("button", { name: "Restore" })).toHaveLength(1));
+    await waitFor(() => expect(view.getByText("Updated third title")).toBeTruthy());
+    expect(document.activeElement).toBe(thirdOpen);
+    expect(thirdOpen.isConnected).toBe(true);
+    expect(
+      view.container.querySelector('[data-archived-task="archived-b"]')?.textContent,
+    ).toContain("Updated second title");
+    expect(thirdOpen.textContent).toContain("Updated third title");
+    expect(thirdOpen.querySelector("time")?.getAttribute("datetime")).toBe(
+      "2026-12-27T10:20:00.000Z",
+    );
+    expect(within(thirdRow).queryByRole("button", { name: "Restore" })).toBeNull();
+    expect(scrollHost?.scrollTop).toBe(40);
+  });
+
+  it("keeps the empty-board class off a short archive opened from a blank board", async () => {
+    const [archived, setArchived] = createSignal<TaskView[]>([
+      task("archived-a", "completed", {
+        title: "Archive the old rollout plan",
+        archived_at: "2026-12-30T12:34:00.000Z",
+      }),
+      task("archived-b", "completed", {
+        title: "Export feedback screenshots",
+        archived_at: "2026-12-29T08:05:00.000Z",
+      }),
+    ]);
+    const { commands } = commandSpy((name, args) => {
+      if (name === "task_archive") {
+        setArchived((rows) => rows.filter((row) => row.task !== args.task));
+      }
+      return {};
+    });
+    const view = render(() => (
+      <Harness
+        tasks={[]}
+        archivedTasks={archived()}
+        archivedTasksLoaded
+        onLoadArchived={vi.fn(async () => {})}
+        commands={commands}
+        permissionsOf={() => ({ canUnarchive: true }) as TaskPermissions}
+        account={owner}
+        groupReading
+      />
+    ));
+    await waitFor(() => expect(view.getByText("No Tasks yet.")).toBeTruthy());
+    const root = view.container.querySelector(".board-lanes");
+    expect(root?.classList.contains("board-lanes--empty")).toBe(true);
+    flush(() => fireEvent.click(view.getByRole("button", { name: "View archived" })));
+    await waitFor(() => expect(view.getByRole("heading", { name: "Archived" })).toBeTruthy());
+    expect(root?.classList.contains("board-lanes--empty")).toBe(false);
+    flush(() =>
+      fireEvent.click(view.getAllByRole<HTMLButtonElement>("button", { name: "Restore" })[0]!),
+    );
+    await waitFor(() => expect(view.getAllByRole("button", { name: "Restore" })).toHaveLength(1));
+    expect(root?.classList.contains("board-lanes--empty")).toBe(false);
+  });
+
+  it("keeps the non-group canceled summary without the group word space", async () => {
+    const view = render(() => (
+      <Harness tasks={[task("canceled-a", "canceled"), task("canceled-b", "canceled")]} />
+    ));
+    const summary = view.container.querySelector(".board-lanes__canceled > summary");
+    expect(summary?.textContent).toBe("Canceled2");
+  });
+
+  it("scrolls a clipped restored row into view and leaves a visible target alone", async () => {
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const scrolling = stubScrollIntoView();
+    const [archived, setArchived] = createSignal<TaskView[]>([
+      task("archived-a", "completed", {
+        title: "Archive the old rollout plan",
+        archived_at: "2026-12-30T12:34:00.000Z",
+      }),
+      task("archived-b", "completed", {
+        title: "Export feedback screenshots",
+        archived_at: "2026-12-29T08:05:00.000Z",
+      }),
+    ]);
+    const { commands } = commandSpy((name, args) => {
+      if (name === "task_archive") {
+        setArchived((rows) => rows.filter((row) => row.task !== args.task));
+      }
+      return {};
+    });
+    let clipped = true;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.matches("[data-test-scroll]")) {
+        return {
+          top: 100,
+          bottom: 400,
+          left: 0,
+          right: 320,
+          width: 320,
+          height: 300,
+          x: 0,
+          y: 100,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      if (this.matches(".board-lanes__archived-open")) {
+        const top = clipped ? 40 : 120;
+        return {
+          top,
+          bottom: top + 50,
+          left: 16,
+          right: 304,
+          width: 288,
+          height: 50,
+          x: 16,
+          y: top,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return originalRect.call(this);
+    });
+    const view = render(() => (
+      <Harness
+        tasks={[]}
+        archivedTasks={archived()}
+        archivedTasksLoaded
+        onLoadArchived={vi.fn(async () => {})}
+        commands={commands}
+        permissionsOf={() => ({ canUnarchive: true }) as TaskPermissions}
+        account={owner}
+        groupReading
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "View archived" })));
+    await waitFor(() => expect(view.getAllByRole("button", { name: "Restore" })).toHaveLength(2));
+    const scrollHost = view.container.querySelector<HTMLElement>("[data-test-scroll]");
+    if (scrollHost) scrollHost.scrollTop = 120;
+    const restore = view.getAllByRole<HTMLButtonElement>("button", { name: "Restore" })[0]!;
+    restore.focus();
+    flush(() => fireEvent.click(restore));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.container.querySelector('[data-archived-task="archived-b"]'),
+      ),
+    );
+    expect(scrolling.targets.at(-1)).toBe(document.activeElement);
+    expect(scrolling.mock.mock.calls.at(-1)?.[0]).toEqual({
+      block: "nearest",
+      inline: "nearest",
+    });
+    expect(scrollHost?.scrollTop).toBeGreaterThan(0);
+    expect(scrollHost?.scrollTop).toBeLessThan(120);
+    cleanup();
+    clipped = false;
+    scrolling.mock.mockClear();
+    setArchived([
+      task("archived-a", "completed", {
+        title: "Archive the old rollout plan",
+        archived_at: "2026-12-30T12:34:00.000Z",
+      }),
+      task("archived-b", "completed", {
+        title: "Export feedback screenshots",
+        archived_at: "2026-12-29T08:05:00.000Z",
+      }),
+    ]);
+    const visibleView = render(() => (
+      <Harness
+        tasks={[]}
+        archivedTasks={archived()}
+        archivedTasksLoaded
+        onLoadArchived={vi.fn(async () => {})}
+        commands={commands}
+        permissionsOf={() => ({ canUnarchive: true }) as TaskPermissions}
+        account={owner}
+        groupReading
+      />
+    ));
+    flush(() => fireEvent.click(visibleView.getByRole("button", { name: "View archived" })));
+    await waitFor(() =>
+      expect(visibleView.getAllByRole("button", { name: "Restore" })).toHaveLength(2),
+    );
+    const visibleRestore = visibleView.getAllByRole<HTMLButtonElement>("button", {
+      name: "Restore",
+    })[0]!;
+    visibleRestore.focus();
+    flush(() => fireEvent.click(visibleRestore));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        visibleView.container.querySelector('[data-archived-task="archived-b"]'),
+      ),
+    );
+    expect(scrolling.mock).not.toHaveBeenCalled();
+  });
+
   it("resets archived and expanded done views when the container changes", async () => {
     const rows = Array.from({ length: 12 }, (_, index) =>
       task(`done-${index}`, "completed", { changed_seq: String(index + 1) }),
@@ -2152,6 +2767,46 @@ describe("BoardTaskLanes Group reading variant", () => {
     const direct = cardOf(view.container, "direct");
     expect(direct.textContent).toContain("Needs approval");
     expect(direct.textContent).not.toContain("Affects");
+  });
+
+  it("shows paused attention cards with the paused label and warning cue", async () => {
+    installNarrow();
+    mockWidth(700);
+    const rows = [
+      task("paused", "paused", {
+        title: "Wait for the next instruction",
+        state_reason: "Stopped by owner",
+      }),
+      task("blocked", "blocked", {
+        title: "Collect test results",
+        state_reason: "Missing test report.",
+      }),
+    ];
+    const view = render(() => <Harness tasks={rows} groupReading />);
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(rows.length),
+    );
+
+    expect(cardsIn(view.container, "attention")).toEqual(["paused", "blocked"]);
+    const paused = cardOf(view.container, "paused");
+    expect(within(paused).getByText("Paused")).toBeTruthy();
+    expect(paused.textContent).toContain("Stopped by owner");
+    expect(paused.textContent).toContain("Wait for the next instruction");
+    expect(paused.textContent).not.toContain("Blocked");
+    expect(paused.textContent).not.toContain("Status unavailable");
+    expect(within(paused).getByText("Paused").parentElement?.className).toContain(
+      "board-lanes__cue--warning",
+    );
+    expect(paused.querySelector("use")?.getAttribute("href")).toContain("i-pause");
+    expect(paused.getAttribute("aria-label")).toBe(
+      "Needs attention · Paused · Stopped by owner · Wait for the next instruction",
+    );
+
+    const blocked = cardOf(view.container, "blocked");
+    expect(within(blocked).getByText("Blocked")).toBeTruthy();
+    expect(within(blocked).getByText("Blocked").parentElement?.className).toContain(
+      "board-lanes__cue--danger",
+    );
   });
 
   it("keeps doing status on the left and leaves the time slot empty", async () => {
@@ -2763,13 +3418,17 @@ describe("BoardTaskLanes Group reading variant", () => {
     expect(attentionHeadings[0]?.getAttribute("aria-label")).toBe("Waiting on you 1");
   });
 
-  it("keeps current-group bar actions reachable on an empty Group Board", async () => {
+  it("keeps a blank Group Board to its single create action and text archive entry", async () => {
     installNarrow();
     mockWidth(700);
+    const onCreateTask = vi.fn();
+    const onLoadArchived = vi.fn();
     const view = render(() => (
       <Harness
         tasks={[]}
         groupReading
+        onCreateTask={onCreateTask}
+        onLoadArchived={onLoadArchived}
         barActions={
           <button type="button" data-test-bar-action>
             Filter
@@ -2777,11 +3436,21 @@ describe("BoardTaskLanes Group reading variant", () => {
         }
       />
     ));
-    await waitFor(() => expect(view.container.querySelector("[data-current]")).toBeTruthy());
-    const current = view.container.querySelector<HTMLElement>("[data-current]");
-    expect(current?.querySelector("[data-test-bar-action]")).toBeTruthy();
-    expect(current?.textContent).toContain("Tasks");
+    await waitFor(() => expect(view.getByText("No Tasks yet.")).toBeTruthy());
+    expect(
+      view.container.querySelector(".board-lanes")?.classList.contains("board-lanes--empty"),
+    ).toBe(true);
+    expect(view.container.querySelector("[data-current]")).toBeNull();
+    expect(view.container.querySelector("[data-group-bar]")).toBeNull();
+    expect(view.container.querySelector("[data-test-bar-action]")).toBeNull();
+    expect(view.queryByRole("button", { name: /Jump to group/ })).toBeNull();
     expect(view.container.textContent).toContain("No Tasks yet.");
+    const creates = view.getAllByRole("button", { name: "New Task" });
+    expect(creates).toHaveLength(1);
+    const archives = view.getAllByRole("button", { name: "View archived" });
+    expect(archives).toHaveLength(1);
+    flush(() => fireEvent.click(creates[0]!));
+    expect(onCreateTask).toHaveBeenCalledTimes(1);
   });
 
   it("keeps bar actions and a static Canceled label when only canceled tasks match the filter", async () => {
@@ -2809,12 +3478,35 @@ describe("BoardTaskLanes Group reading variant", () => {
     expect(view.container.querySelector('[data-task="gone"]')).toBeTruthy();
   });
 
-  it("keeps wide bar actions on an empty Board and never collapses a Group Board to sparse", async () => {
+  it("keeps wide bar actions off an empty Group Board and never collapses it to sparse", async () => {
     installWide();
     mockWidth(900);
+    const onCreateTask = vi.fn();
+    const onLoadArchived = vi.fn();
     const empty = render(() => (
       <Harness
         tasks={[]}
+        groupReading
+        onCreateTask={onCreateTask}
+        onLoadArchived={onLoadArchived}
+        barActions={
+          <button type="button" data-test-bar-action>
+            Filter
+          </button>
+        }
+      />
+    ));
+    await waitFor(() => expect(empty.getByText("No Tasks yet.")).toBeTruthy());
+    expect(empty.container.querySelector("[data-group-bar]")).toBeNull();
+    expect(empty.container.querySelector("[data-test-bar-action]")).toBeNull();
+    expect(empty.queryByRole("button", { name: /Jump to group/ })).toBeNull();
+    expect(empty.getAllByRole("button", { name: "New Task" })).toHaveLength(1);
+    expect(empty.getAllByRole("button", { name: "View archived" })).toHaveLength(1);
+    empty.unmount();
+
+    const single = render(() => (
+      <Harness
+        tasks={[task("only", "ready")]}
         groupReading
         barActions={
           <button type="button" data-test-bar-action>
@@ -2823,12 +3515,8 @@ describe("BoardTaskLanes Group reading variant", () => {
         }
       />
     ));
-    await waitFor(() => expect(empty.container.querySelector("[data-group-bar]")).toBeTruthy());
-    expect(empty.container.querySelector("[data-group-bar] [data-test-bar-action]")).toBeTruthy();
-    empty.unmount();
-
-    const single = render(() => <Harness tasks={[task("only", "ready")]} groupReading />);
     await waitFor(() => expect(single.container.querySelector("[data-group-bar]")).toBeTruthy());
+    expect(single.container.querySelector("[data-group-bar] [data-test-bar-action]")).toBeTruthy();
     expect(single.container.querySelector("[class~='board-lanes--sparse']")).toBeNull();
   });
 
@@ -2912,5 +3600,712 @@ describe("BoardTaskLanes Group reading variant", () => {
     flush(() => setRestore("b"));
     await waitFor(() => expect(document.activeElement?.getAttribute("data-task")).toBe("a"));
     expect(restored).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers archive in the jump menu for a single group and lazy-loads it", async () => {
+    installNarrow();
+    mockWidth(700);
+    const onLoadArchived = vi.fn();
+    const archived = task("archived-1", "completed", {
+      archived_at: "2026-01-02T00:00:00.000Z",
+    });
+    const view = render(() => (
+      <Harness
+        tasks={[task("todo-1", "ready")]}
+        archivedTasks={[archived]}
+        archivedTasksLoaded
+        onLoadArchived={onLoadArchived}
+        groupReading
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector("[data-current]")).toBeTruthy());
+    const jump = view.getByRole("button", { name: /^Jump to group ·/ });
+    flush(() => fireEvent.click(jump));
+    const menu = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="menu"]');
+      if (!found) throw new Error("no jump menu");
+      return found;
+    });
+    expect([...menu.querySelectorAll("[data-lane-jump]")]).toHaveLength(1);
+    expect(within(menu).getByRole("separator")).toBeTruthy();
+    const archive = within(menu).getByRole("menuitem", { name: "View archived" });
+    flush(() => fireEvent.click(archive));
+    await waitFor(() => expect(onLoadArchived).toHaveBeenCalledTimes(1));
+    expect(view.getByRole("heading", { name: "Archived" })).toBeTruthy();
+    const back = view.getByRole("button", { name: "Back to Tasks" });
+    await waitFor(() => expect(document.activeElement).toBe(back));
+    flush(() => fireEvent.click(back));
+    await waitFor(() => expect(view.queryByRole("heading", { name: "Archived" })).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: /Jump to group/ })),
+    );
+  });
+
+  it("keeps the empty board's View archived text entry and hides the body archive entry", async () => {
+    installNarrow();
+    mockWidth(700);
+    const onLoadArchived = vi.fn();
+    const view = render(() => <Harness tasks={[]} groupReading onLoadArchived={onLoadArchived} />);
+    await waitFor(() => expect(view.getByText("No Tasks yet.")).toBeTruthy());
+    expect(view.container.querySelector("[data-current]")).toBeNull();
+    expect(view.container.textContent).toContain("No Tasks yet.");
+    expect(view.queryByRole("button", { name: /Jump to group/ })).toBeNull();
+    const entries = view.getAllByRole("button", { name: "View archived" });
+    expect(entries).toHaveLength(1);
+    flush(() => fireEvent.click(entries[0]!));
+    await waitFor(() => expect(onLoadArchived).toHaveBeenCalledTimes(1));
+    expect(view.getByRole("heading", { name: "Archived" })).toBeTruthy();
+    const back = view.getByRole("button", { name: "Back to Tasks" });
+    await waitFor(() => expect(document.activeElement).toBe(back));
+    flush(() => fireEvent.click(back));
+    await waitFor(() => expect(view.queryByRole("heading", { name: "Archived" })).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "View archived" })),
+    );
+  });
+
+  it("puts the jump control and archive in the wide group board bar", async () => {
+    installWide();
+    mockWidth(900);
+    const onLoadArchived = vi.fn();
+    const view = render(() => (
+      <Harness tasks={[task("todo-1", "ready")]} groupReading onLoadArchived={onLoadArchived} />
+    ));
+    const bar = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>("[data-group-bar]");
+      if (!found) throw new Error("no group bar");
+      return found;
+    });
+    const jump = within(bar).getByRole("button", { name: "Jump to group" });
+    flush(() => fireEvent.click(jump));
+    const menu = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="menu"]');
+      if (!found) throw new Error("no jump menu");
+      return found;
+    });
+    const archive = within(menu).getByRole("menuitem", { name: "View archived" });
+    flush(() => fireEvent.click(archive));
+    await waitFor(() => expect(onLoadArchived).toHaveBeenCalledTimes(1));
+    expect(view.getByRole("heading", { name: "Archived" })).toBeTruthy();
+    const back = view.getByRole("button", { name: "Back to Tasks" });
+    await waitFor(() => expect(document.activeElement).toBe(back));
+    flush(() => fireEvent.click(back));
+    await waitFor(() => expect(view.queryByRole("heading", { name: "Archived" })).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: /Jump to group/ })),
+    );
+  });
+
+  it("keeps the wide lane icons without a play glyph", async () => {
+    installWide();
+    mockWidth(900);
+    const view = render(() => (
+      <Harness
+        tasks={[
+          task("doing-1", "claimed", { claimed_by: "bot-a" }),
+          task("attention-1", "blocked"),
+          task("done-1", "completed"),
+        ]}
+        bots={[botOf("bot-a", "Assigned")]}
+        groupReading
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector("[data-group-bar]")).toBeTruthy());
+    const hrefs = [...view.container.querySelectorAll("[data-lane] h2 use")].map((use) =>
+      use.getAttribute("href"),
+    );
+    expect(hrefs).not.toContain("/sprite.svg#i-play");
+    expect(hrefs).toContain("/sprite.svg#i-clock");
+    expect(hrefs).toContain("/sprite.svg#i-alert");
+    expect(hrefs).toContain("/sprite.svg#i-check");
+  });
+
+  it("offers a quiet archive entry when only canceled Tasks remain on a narrow board", async () => {
+    installNarrow();
+    mockWidth(700);
+    const onLoadArchived = vi.fn();
+    const view = render(() => (
+      <Harness
+        tasks={[task("canceled-1", "canceled")]}
+        groupReading
+        onLoadArchived={onLoadArchived}
+      />
+    ));
+    const details = view.container.querySelector<HTMLDetailsElement>("details");
+    await waitFor(() => expect(details?.open).toBe(true));
+    expect(view.container.querySelector(".board-lanes__current-visual")).toBeNull();
+    expect(view.container.querySelector("[data-current]")?.textContent).toContain("View archived");
+    expect(details?.querySelector("summary")?.textContent).toContain("Canceled");
+    expect(details?.querySelector("summary")?.textContent).toContain("1");
+    expect(view.queryByRole("button", { name: /Jump to group/ })).toBeNull();
+    const entry = view.getByRole("button", { name: "View archived" });
+    expect(entry.classList.contains("board-lanes__archive-link")).toBe(true);
+    flush(() => fireEvent.click(entry));
+    await waitFor(() => expect(onLoadArchived).toHaveBeenCalledTimes(1));
+    const back = view.getByRole("button", { name: "Back to Tasks" });
+    await waitFor(() => expect(document.activeElement).toBe(back));
+    flush(() => fireEvent.click(back));
+    await waitFor(() => expect(view.queryByRole("heading", { name: "Archived" })).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "View archived" })),
+    );
+
+    const currentDetails = view.container.querySelector<HTMLDetailsElement>("details");
+    const summary = currentDetails?.querySelector<HTMLElement>("summary");
+    if (!summary) throw new Error("no canceled summary");
+    await waitFor(() => expect(currentDetails?.open).toBe(true));
+    flush(() => fireEvent.click(summary));
+    await waitFor(() => expect(currentDetails?.open).toBe(false));
+    expect(view.getByRole("button", { name: "View archived" })).toBeTruthy();
+  });
+
+  it("keeps archive reachable for a wide canceled-only board whether expanded or collapsed", async () => {
+    installWide();
+    mockWidth(900);
+    const onLoadArchived = vi.fn();
+    const view = render(() => (
+      <Harness
+        tasks={[task("canceled-1", "canceled")]}
+        groupReading
+        onLoadArchived={onLoadArchived}
+      />
+    ));
+    const details = view.container.querySelector<HTMLDetailsElement>("details");
+    await waitFor(() => expect(details?.open).toBe(true));
+    const bar = view.container.querySelector<HTMLElement>("[data-group-bar]");
+    if (!bar) throw new Error("no wide bar");
+    const jump = within(bar).getByRole("button", { name: "Jump to group" });
+    flush(() => fireEvent.click(jump));
+    const menu = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="menu"]');
+      if (!found) throw new Error("no jump menu");
+      return found;
+    });
+    expect(
+      [...menu.querySelectorAll<HTMLButtonElement>("[data-lane-jump]")].map(
+        (item) => item.dataset.laneJump,
+      ),
+    ).toEqual(["canceled"]);
+    flush(() => fireEvent.click(within(menu).getByRole("menuitem", { name: "View archived" })));
+    await waitFor(() => expect(onLoadArchived).toHaveBeenCalledTimes(1));
+    const back = view.getByRole("button", { name: "Back to Tasks" });
+    await waitFor(() => expect(document.activeElement).toBe(back));
+    flush(() => fireEvent.click(back));
+    await waitFor(() => expect(view.queryByRole("heading", { name: "Archived" })).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: /Jump to group/ })),
+    );
+
+    const currentDetails = view.container.querySelector<HTMLDetailsElement>("details");
+    const summary = currentDetails?.querySelector<HTMLElement>("summary");
+    if (!summary) throw new Error("no canceled summary");
+    await waitFor(() => expect(currentDetails?.open).toBe(true));
+    flush(() => fireEvent.click(summary));
+    await waitFor(() => expect(currentDetails?.open).toBe(false));
+    expect(view.queryByRole("button", { name: /Jump to group/ })).toBeNull();
+    const entry = view.getByRole("button", { name: "View archived" });
+    flush(() => fireEvent.click(entry));
+    await waitFor(() => expect(onLoadArchived).toHaveBeenCalledTimes(2));
+    const backAgain = view.getByRole("button", { name: "Back to Tasks" });
+    await waitFor(() => expect(document.activeElement).toBe(backAgain));
+    flush(() => fireEvent.click(backAgain));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "View archived" })),
+    );
+  });
+
+  it("does not mount a triggerless menu or archive entry without archive access", async () => {
+    installNarrow();
+    mockWidth(700);
+    const view = render(() => <Harness tasks={[task("canceled-1", "canceled")]} groupReading />);
+    const details = view.container.querySelector<HTMLDetailsElement>("details");
+    await waitFor(() => expect(details?.open).toBe(true));
+    expect(view.queryByRole("button", { name: /Jump to group/ })).toBeNull();
+    expect(view.queryByRole("button", { name: "View archived" })).toBeNull();
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it("lists a direct request group on the wide board menu without an empty attention item", async () => {
+    installWide();
+    mockWidth(900);
+    const scrolling = stubScrollIntoView();
+    const onLoadArchived = vi.fn();
+    const view = render(() => (
+      <Harness
+        tasks={[task("direct", "in_progress")]}
+        requestEntries={{ direct: [{ id: "a1", kind: "approval", summary: "Use the browser" }] }}
+        groupReading
+        onLoadArchived={onLoadArchived}
+      />
+    ));
+    const bar = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>("[data-group-bar]");
+      if (!found) throw new Error("no wide bar");
+      return found;
+    });
+    expect(bar.textContent).not.toContain("Needs attention");
+    const jump = within(bar).getByRole("button", { name: "Jump to group" });
+    jump.focus();
+    flush(() => fireEvent.click(jump));
+    const menu = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="menu"]');
+      if (!found) throw new Error("no jump menu");
+      return found;
+    });
+    const items = [...menu.querySelectorAll<HTMLButtonElement>("[data-lane-jump]")];
+    expect(items.map((item) => item.dataset.laneJump)).toEqual(["direct"]);
+    expect(items[0]?.textContent).toContain("Waiting on you");
+    expect(items[0]?.textContent).toContain("1");
+    expect(menu.textContent).not.toContain("Needs attention");
+    expect(within(menu).getByRole("separator")).toBeTruthy();
+    expect(within(menu).getAllByRole("menuitem").at(-1)?.textContent).toContain("View archived");
+    flush(() => fireEvent.click(items[0]!));
+    await waitFor(() => expect(document.activeElement).toBe(cardOf(view.container, "direct")));
+    expect(scrolling.mock).toHaveBeenCalledWith({ block: "start", behavior: "smooth" });
+    expect((scrolling.targets[0] as HTMLElement | undefined)?.id).toBe("board-lane-direct");
+  });
+
+  it("splits direct requests and other attention work into separate wide menu items", async () => {
+    installWide();
+    mockWidth(900);
+    const scrolling = stubScrollIntoView();
+    const view = render(() => (
+      <Harness
+        tasks={[task("direct", "in_progress"), task("attention", "blocked")]}
+        requestEntries={{ direct: [{ id: "a1", kind: "approval", summary: "Use the browser" }] }}
+        groupReading
+      />
+    ));
+    const bar = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>("[data-group-bar]");
+      if (!found) throw new Error("no wide bar");
+      return found;
+    });
+    expect(
+      [...view.container.querySelectorAll<HTMLElement>('[data-lane="attention"] h2')].map(
+        (heading) => heading.getAttribute("aria-label"),
+      ),
+    ).toEqual(["Waiting on you 1", "Needs attention 1"]);
+    const jump = within(bar).getByRole("button", { name: "Jump to group" });
+    flush(() => fireEvent.click(jump));
+    const menu = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="menu"]');
+      if (!found) throw new Error("no jump menu");
+      return found;
+    });
+    const items = [...menu.querySelectorAll<HTMLButtonElement>("[data-lane-jump]")];
+    expect(items.map((item) => item.dataset.laneJump)).toEqual(["direct", "attention"]);
+    expect(items.map((item) => item.textContent)).toEqual(["Waiting on you1", "Needs attention1"]);
+    flush(() => fireEvent.click(items[1]!));
+    await waitFor(() => expect(document.activeElement).toBe(cardOf(view.container, "attention")));
+    expect(scrolling.targets[0]).toBe(view.container.querySelector("#board-lane-attention"));
+  });
+
+  it("jumps from the wide menu with the keyboard and focuses the first Task", async () => {
+    installWide();
+    mockWidth(900);
+    const scrolling = stubScrollIntoView();
+    const view = render(() => (
+      <Harness
+        tasks={[task("todo-1", "ready"), task("doing-1", "claimed", { claimed_by: "bot-a" })]}
+        bots={[botOf("bot-a", "Assigned")]}
+        groupReading
+      />
+    ));
+    const bar = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>("[data-group-bar]");
+      if (!found) throw new Error("no wide bar");
+      return found;
+    });
+    const jump = within(bar).getByRole("button", { name: "Jump to group" });
+    jump.focus();
+    flush(() => fireEvent.click(jump));
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-lane-jump")).toBe("todo"),
+    );
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    expect(document.activeElement?.getAttribute("data-lane-jump")).toBe("doing");
+    flush(() => fireEvent.click(document.activeElement!));
+    await waitFor(() => expect(document.activeElement).toBe(cardOf(view.container, "doing-1")));
+    expect(scrolling.targets[0]).toBe(view.container.querySelector('[data-lane="doing"]'));
+  });
+
+  it("jumps by keyboard from a long direct column to the first attention card", async () => {
+    installWide();
+    mockWidth(900);
+    const scrolling = stubScrollIntoView();
+    const directRows = Array.from({ length: 12 }, (_, index) =>
+      task(`direct-${index + 1}`, "in_progress"),
+    );
+    const attentionRows = [task("attention-1", "blocked"), task("attention-2", "blocked")];
+    const requestEntries = Object.fromEntries(
+      directRows.map((row) => [
+        row.task,
+        [{ id: `q-${row.task}`, kind: "question" as const, summary: "Pick one" }],
+      ]),
+    );
+    const view = render(() => (
+      <Harness
+        tasks={[...directRows, ...attentionRows]}
+        requestEntries={requestEntries}
+        groupReading
+      />
+    ));
+    const bar = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>("[data-group-bar]");
+      if (!found) throw new Error("no wide bar");
+      return found;
+    });
+    const jump = within(bar).getByRole("button", { name: "Jump to group" });
+    jump.focus();
+    flush(() => fireEvent.click(jump));
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-lane-jump")).toBe("direct"),
+    );
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    expect(document.activeElement?.getAttribute("data-lane-jump")).toBe("attention");
+    flush(() => fireEvent.click(document.activeElement!));
+    await waitFor(() => expect(document.activeElement).toBe(cardOf(view.container, "attention-1")));
+    expect(scrolling.targets[0]).toBe(view.container.querySelector("#board-lane-attention"));
+  });
+
+  it("keeps filter no-match clear on the Group Board instead of treating it as blank", async () => {
+    installNarrow();
+    mockWidth(700);
+    const view = render(() => (
+      <Harness
+        tasks={[task("todo-1", "ready", { tags: ["design"] })]}
+        initialFilter={{ tags: ["release"], assignee: null }}
+        groupReading
+        onLoadArchived={vi.fn()}
+      />
+    ));
+    expect(view.getByText("No Tasks match these filters.")).toBeTruthy();
+    expect(
+      view.container.querySelector(".board-lanes")?.classList.contains("board-lanes--empty"),
+    ).toBe(false);
+    expect(view.queryByRole("button", { name: "New Task" })).toBeNull();
+    const empty = view.container.querySelector<HTMLElement>(".board-lanes__empty");
+    if (!empty) throw new Error("no filtered empty state");
+    const clear = within(empty).getByRole("button", { name: "Clear filters" });
+    flush(() => fireEvent.click(clear));
+    await waitFor(() => expect(view.container.querySelectorAll("[data-task]")).toHaveLength(1));
+    expect(view.container.querySelector("[data-current]")).toBeTruthy();
+  });
+
+  it("keeps archived titles, full dates, and independent open/restore controls per row", async () => {
+    installNarrow();
+    mockWidth(700);
+    const archivedA = task("archived-a", "completed", {
+      title: "Archive the old rollout plan",
+      archived_at: "2026-12-30T12:34:00.000Z",
+    });
+    const archivedB = task("archived-b", "completed", {
+      title: "Export feedback screenshots",
+      archived_at: "2026-12-29T08:05:00.000Z",
+    });
+    const commands = { command: vi.fn(async () => ({})) } as unknown as Commands;
+    const permissionsOf = (row: TaskView) =>
+      ({ canUnarchive: row.task === "archived-a" }) as TaskPermissions;
+    const onOpen = vi.fn();
+    const view = render(() => (
+      <Harness
+        tasks={[]}
+        archivedTasks={[archivedA, archivedB]}
+        archivedTasksLoaded
+        onLoadArchived={vi.fn()}
+        commands={commands}
+        permissionsOf={permissionsOf}
+        account={ownerAccount}
+        onOpen={onOpen}
+        groupReading
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "View archived" })));
+    await waitFor(() => expect(view.getByRole("heading", { name: "Archived" })).toBeTruthy());
+    const rows = [...view.container.querySelectorAll<HTMLLIElement>(".board-lanes__archived-row")];
+    expect(rows).toHaveLength(2);
+    const opens = rows.map((row) =>
+      row.querySelector<HTMLButtonElement>(".board-lanes__archived-open"),
+    );
+    expect(
+      opens.map((open) => open?.querySelector(".board-lanes__archived-name")?.textContent),
+    ).toEqual(["Archive the old rollout plan", "Export feedback screenshots"]);
+    expect(opens.map((open) => open?.querySelector("time")?.getAttribute("datetime"))).toEqual([
+      "2026-12-30T12:34:00.000Z",
+      "2026-12-29T08:05:00.000Z",
+    ]);
+    for (const open of opens) {
+      expect(open?.querySelector("time")?.textContent).toMatch(/2026/);
+    }
+    const restores = [
+      ...view.container.querySelectorAll<HTMLButtonElement>(".board-lanes__archived-row > .btn"),
+    ];
+    expect(restores).toHaveLength(1);
+    expect(restores[0]?.closest(".board-lanes__archived-row")).toBe(rows[0]);
+    opens[0]?.focus();
+    expect(document.activeElement).toBe(opens[0]);
+    restores[0]?.focus();
+    expect(document.activeElement).toBe(restores[0]);
+    opens[1]?.focus();
+    expect(document.activeElement).toBe(opens[1]);
+    flush(() => fireEvent.click(opens[1]!));
+    expect(onOpen).toHaveBeenCalledWith(archivedB);
+  });
+
+  it("keeps only-canceled counts complete for 1/12/123 tasks with and without create", async () => {
+    installNarrow();
+    mockWidth(700);
+    for (const count of [1, 12, 123]) {
+      const rows = Array.from({ length: count }, (_, index) =>
+        task(`canceled-${index + 1}`, "canceled", {
+          title: index === 0 ? "Old rollout draft" : `Old rollout draft ${index + 1}`,
+        }),
+      );
+      const view = render(() => (
+        <Harness
+          tasks={rows}
+          groupReading
+          onLoadArchived={vi.fn()}
+          barActions={
+            <button type="button" data-test-bar-action>
+              Create Task
+            </button>
+          }
+        />
+      ));
+      const details = view.container.querySelector<HTMLDetailsElement>("details");
+      await waitFor(() => expect(details?.open).toBe(true));
+      const summary = details?.querySelector("summary");
+      expect(summary?.textContent).toContain("Canceled");
+      expect(summary?.textContent).toContain(String(count));
+      expect(summary?.textContent?.replace(/\s+/g, " ").trim()).toBe(`Canceled ${count}`);
+      expect(view.container.querySelector(".board-lanes__current-visual")).toBeNull();
+      expect(view.getByRole("button", { name: "View archived" })).toBeTruthy();
+      expect(view.container.querySelector("[data-test-bar-action]")).toBeTruthy();
+      flush(() => fireEvent.click(summary!));
+      await waitFor(() => expect(details?.open).toBe(false));
+      expect(summary?.textContent).toContain(String(count));
+      flush(() => fireEvent.click(summary!));
+      await waitFor(() => expect(details?.open).toBe(true));
+      cleanup();
+    }
+    const readonly = render(() => (
+      <Harness
+        tasks={Array.from({ length: 12 }, (_, index) =>
+          task(`canceled-ro-${index + 1}`, "canceled"),
+        )}
+        groupReading
+        onLoadArchived={vi.fn()}
+      />
+    ));
+    const details = readonly.container.querySelector<HTMLDetailsElement>("details");
+    await waitFor(() => expect(details?.open).toBe(true));
+    expect(details?.querySelector("summary")?.textContent).toContain("12");
+    expect(readonly.getByRole("button", { name: "View archived" })).toBeTruthy();
+    expect(readonly.container.querySelector("[data-test-bar-action]")).toBeNull();
+  });
+
+  it("keeps the canceled fold and actions reachable without archive access on narrow and wide boards", async () => {
+    for (const wide of [false, true]) {
+      if (wide) {
+        installWide();
+        mockWidth(900);
+      } else {
+        installNarrow();
+        mockWidth(700);
+      }
+      for (const collapsed of [false, true]) {
+        const view = render(() => (
+          <Harness tasks={[task("canceled-only", "canceled")]} groupReading />
+        ));
+        const details = view.container.querySelector<HTMLDetailsElement>("details");
+        await waitFor(() => expect(details?.open).toBe(true));
+        if (collapsed) {
+          flush(() => fireEvent.click(details!.querySelector("summary")!));
+          await waitFor(() => expect(details?.open).toBe(false));
+        }
+        expect(view.queryByRole("button", { name: "View archived" })).toBeNull();
+        expect(view.queryByRole("button", { name: /Jump to group/ })).toBeNull();
+        expect(document.querySelector('[role="menu"]')).toBeNull();
+        expect(view.container.querySelector(".board-lanes__archive-link")).toBeNull();
+        cleanup();
+      }
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("keeps the non-Group lane icons on the shared play/clock/alert/check set", async () => {
+    installWide();
+    mockWidth(900);
+    const view = render(() => (
+      <Harness
+        tasks={[
+          task("todo-1", "ready"),
+          task("doing-1", "claimed"),
+          task("attention-1", "blocked"),
+          task("done-1", "completed"),
+        ]}
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelectorAll("[data-lane]")).toHaveLength(4));
+    const hrefs = [...view.container.querySelectorAll("[data-lane] h2 use")].map((use) =>
+      use.getAttribute("href"),
+    );
+    expect(hrefs).toContain("/sprite.svg#i-clock");
+    expect(hrefs).toContain("/sprite.svg#i-play");
+    expect(hrefs).toContain("/sprite.svg#i-alert");
+    expect(hrefs).toContain("/sprite.svg#i-check");
+    expect(hrefs).not.toContain("/sprite.svg#i-inbox");
+  });
+
+  it("keeps focus outside the board when a container reset closes Archived", async () => {
+    installWide();
+    mockWidth(900);
+    const onLoadArchived = vi.fn();
+    const [containerKey, setContainerKey] = createSignal("g1");
+    const view = render(() => (
+      <Harness
+        containerKey={containerKey()}
+        tasks={[task("todo-1", "ready")]}
+        groupReading
+        onLoadArchived={onLoadArchived}
+      />
+    ));
+    const bar = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>("[data-group-bar]");
+      if (!found) throw new Error("no wide bar");
+      return found;
+    });
+    const jump = within(bar).getByRole("button", { name: "Jump to group" });
+    flush(() => fireEvent.click(jump));
+    const menu = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="menu"]');
+      if (!found) throw new Error("no jump menu");
+      return found;
+    });
+    flush(() => fireEvent.click(within(menu).getByRole("menuitem", { name: "View archived" })));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Back to Tasks" })),
+    );
+    const outside = document.createElement("button");
+    outside.type = "button";
+    outside.textContent = "Outside";
+    document.body.append(outside);
+    try {
+      outside.focus();
+      flush(() => setContainerKey("g2"));
+      await waitFor(() => expect(view.queryByRole("heading", { name: "Archived" })).toBeNull());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it("keeps focus outside the board when the reader moved it before returning", async () => {
+    installNarrow();
+    mockWidth(700);
+    const view = render(() => (
+      <Harness tasks={[task("canceled-1", "canceled")]} groupReading onLoadArchived={vi.fn()} />
+    ));
+    const entry = await waitFor(() => view.getByRole("button", { name: "View archived" }));
+    flush(() => fireEvent.click(entry));
+    const back = await waitFor(() => view.getByRole("button", { name: "Back to Tasks" }));
+    const outside = document.createElement("button");
+    outside.type = "button";
+    outside.textContent = "Outside";
+    document.body.append(outside);
+    try {
+      outside.focus();
+      flush(() => fireEvent.click(back));
+      await waitFor(() => expect(view.queryByRole("heading", { name: "Archived" })).toBeNull());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it("keeps standalone Board archive focus at baseline without moving it", async () => {
+    installWide();
+    mockWidth(900);
+    const view = render(() => (
+      <Harness tasks={[task("todo-1", "ready")]} onLoadArchived={vi.fn()} />
+    ));
+    const entry = await waitFor(() => view.getByRole("button", { name: "View archived" }));
+    entry.focus();
+    flush(() => fireEvent.click(entry));
+    await waitFor(() => expect(view.getByRole("heading", { name: "Archived" })).toBeTruthy());
+    const back = view.getByRole("button", { name: "Back to Tasks" });
+    expect(document.activeElement).not.toBe(back);
+    const outside = document.createElement("button");
+    outside.type = "button";
+    outside.textContent = "Outside";
+    document.body.append(outside);
+    try {
+      outside.focus();
+      flush(() => fireEvent.click(back));
+      await waitFor(() => expect(view.queryByRole("heading", { name: "Archived" })).toBeNull());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it("falls back to the view switch when the archive entry disappears on return", async () => {
+    installWide();
+    mockWidth(900);
+    const onLoadArchived = vi.fn();
+    const [hasArchive, setHasArchive] = createSignal(true);
+    const unrelated = document.createElement("div");
+    unrelated.className = "chat__group-views";
+    const unrelatedTab = document.createElement("button");
+    unrelatedTab.type = "button";
+    unrelatedTab.className = "segmented__item";
+    unrelatedTab.tabIndex = 0;
+    unrelatedTab.textContent = "Unrelated";
+    unrelated.append(unrelatedTab);
+    document.body.append(unrelated);
+    const fallbackTab = document.createElement("button");
+    fallbackTab.type = "button";
+    fallbackTab.tabIndex = 0;
+    fallbackTab.textContent = "Fallback";
+    document.body.append(fallbackTab);
+    try {
+      const view = render(() => (
+        <Harness
+          tasks={[task("todo-1", "ready")]}
+          groupReading
+          onLoadArchived={hasArchive() ? onLoadArchived : undefined}
+          archiveReturnFallback={() => fallbackTab}
+        />
+      ));
+      const bar = await waitFor(() => {
+        const found = view.container.querySelector<HTMLElement>("[data-group-bar]");
+        if (!found) throw new Error("no wide bar");
+        return found;
+      });
+      const jump = within(bar).getByRole("button", { name: "Jump to group" });
+      flush(() => fireEvent.click(jump));
+      const menu = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[role="menu"]');
+        if (!found) throw new Error("no jump menu");
+        return found;
+      });
+      flush(() => fireEvent.click(within(menu).getByRole("menuitem", { name: "View archived" })));
+      await waitFor(() => expect(onLoadArchived).toHaveBeenCalledTimes(1));
+      const back = view.getByRole("button", { name: "Back to Tasks" });
+      await waitFor(() => expect(document.activeElement).toBe(back));
+      flush(() => setHasArchive(false));
+      flush(() => fireEvent.click(back));
+      await waitFor(() => expect(view.queryByRole("heading", { name: "Archived" })).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(fallbackTab));
+      expect(document.activeElement).not.toBe(unrelatedTab);
+    } finally {
+      unrelated.remove();
+      fallbackTab.remove();
+    }
   });
 });
