@@ -69,6 +69,11 @@ export interface ChatThreadRequest {
   waitFocus?: { id: string; kind: AttentionEntry["kind"] };
 }
 
+// One direct inspection target opened from an activity row or its Usage
+// shortcut: the non-modal sheet shows one action or the Run's usage without
+// opening the full Run reader.
+export type DirectInspectTarget = { kind: "usage" } | { kind: "action"; action: string };
+
 export interface ChatPaneLayout {
   readonly viewport: number;
   readonly roster: number;
@@ -163,6 +168,7 @@ export interface ChatShellPorts {
     // Opens a Group's Board tab from a Task Status Card footer.
     onOpenGroupBoard?: (group: string) => Promise<string | null> | string | null;
     onOpenRun: (run: string, trigger: HTMLElement) => void;
+    onInspect?: (run: string, target: DirectInspectTarget, trigger: HTMLElement) => void;
     // Opens the Conversation, Thread, or Board Task an active work row names.
     onOpenActiveRun?: (run: RunListItem) => void;
     // Opens Settings → Preferences at the Bot concurrency limit.

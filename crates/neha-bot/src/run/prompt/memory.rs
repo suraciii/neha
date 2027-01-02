@@ -210,7 +210,7 @@ pub fn memory_prompt_for_entries(
 /// tool descriptions, and the conversation adds scope-specific storage and
 /// ownership sentences so a 1:1 Chat never mentions a Canvas it does not have
 /// and a Board names itself accurately.
-pub(super) const MEMORY_PROMPT: &str = "\n\nMemory: a `note` can never replace a `rule`. Entries appear as `[id=<uuid> YYYY-MM-DD seq=<n>]`; pass `id` to `forget`/`replaces` or `seq` to `read_history(around_seq=<n>)`. History stays searchable, so save `rule` only from explicit user requests/corrections, keep `note` to objective facts (no self-authored lessons), date time-bound notes, and `forget` expired ones;";
+pub(super) const MEMORY_PROMPT: &str = "\n\nMemory: a `note` can never replace a `rule`. Entries appear as `[id=<uuid> YYYY-MM-DD seq=<n>]`; pass `id` to `forget`/`replaces` or `seq` to `read_history(around_seq=<n>)`. History stays searchable. Date time-bound notes and `forget` expired ones;";
 
 pub(super) const MEMORY_LONG_DOCS_CHAT: &str = " put long project docs or notes in a Page instead.";
 pub(super) const MEMORY_LONG_DOCS_SSH_CHAT: &str =
@@ -220,7 +220,7 @@ pub(super) const MEMORY_LONG_DOCS_THREADED: &str =
 pub(super) const MEMORY_LONG_DOCS_SSH_THREADED: &str =
     " put long project docs or shared notes in the Canvas instead.";
 
-pub(super) const MEMORY_OWNER_SCOPE: &str = " This is your owner's Chat; its rules are your owner's. When the owner repeats or states a standing formatting standard or preference, save it concisely as a `rule` (and note briefly what you remembered); for a reusable multi-step procedure, check `neha:doc` reference `skill_authoring` before offering to save a Skill.";
+pub(super) const MEMORY_OWNER_SCOPE: &str = " This is your owner's Chat; its rules are your owner's. When the owner repeats or states a standing formatting standard or preference, save it concisely as a `rule` (and note briefly what you remembered); for a reusable multi-step procedure, check `neha:doc` reference `skill-authoring` before offering to save a Skill.";
 pub(super) const MEMORY_USER_SCOPE: &str =
     " This is another User's Chat; only your owner writes owner entries.";
 pub(super) const MEMORY_GROUP_SCOPE: &str =

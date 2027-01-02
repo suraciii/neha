@@ -60,9 +60,8 @@ pub struct SkillSaveCall {
 #[must_use]
 pub fn skill_save_spec() -> ToolSpec {
     let description = "Save or update a reusable Skill for this Bot from a repeatable routine. \
-                       Load it with `load_tools` first. Scripts, content read from outside the \
-                       conversation, or a Skill shared with the Space ask the owner to confirm \
-                       before saving.";
+                       Scripts, content read from outside the conversation, or a Skill shared with \
+                       the Space ask the owner to confirm before saving.";
     debug_assert!(description.chars().count() <= MAX_DESCRIPTION_CHARS);
     ToolSpec {
         name: SKILL_SAVE.to_owned(),
@@ -331,7 +330,11 @@ mod tests {
             "description is {} chars",
             spec.description.chars().count()
         );
-        assert!(spec.description.contains("load_tools"));
+        assert!(
+            !spec.description.contains("load_tools"),
+            "the model already loaded this schema: {}",
+            spec.description
+        );
         assert!(spec.description.contains("confirm"));
         assert_eq!(spec.parameters["type"], "object");
         assert_eq!(spec.parameters["additionalProperties"], false);

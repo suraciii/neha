@@ -1946,13 +1946,22 @@ fn only_broad_tools_advertise_an_optional_summary() {
     let summary = shell.parameters["properties"]["summary"]["description"]
         .as_str()
         .expect("the shell summary description");
-    assert!(summary.contains("progress bar"), "{summary}");
-    assert!(summary.contains("approval cards"), "{summary}");
-    assert!(summary.contains("user's current language"), "{summary}");
     assert!(
-        summary.contains("never include a raw command or secret"),
-        "{summary}"
+        summary.chars().count() <= 120,
+        "summary description stays short: {summary}"
     );
+    for duplicated in [
+        "current language",
+        "raw command",
+        "secret",
+        "progress bar",
+        "approval cards",
+    ] {
+        assert!(
+            !summary.contains(duplicated),
+            "summary description duplicates the prompt rule ({duplicated}): {summary}"
+        );
+    }
     assert!(!summary.contains("2-8"), "{summary}");
     assert_eq!(
         spec(SCREEN_ACT).parameters["required"],
@@ -1979,14 +1988,23 @@ fn only_broad_tools_advertise_an_optional_summary() {
         .as_str()
         .expect("the process_start label description");
     assert_eq!(start.parameters["properties"]["label"]["type"], "string");
-    assert!(label.contains("progress bar"), "{label}");
-    assert!(label.contains("process list"), "{label}");
-    assert!(label.contains("approval cards"), "{label}");
-    assert!(label.contains("user's current language"), "{label}");
     assert!(
-        label.contains("never include a raw command or secret"),
-        "{label}"
+        label.chars().count() <= 120,
+        "process_start label description stays short: {label}"
     );
+    for duplicated in [
+        "current language",
+        "raw command",
+        "secret",
+        "progress bar",
+        "process list",
+        "approval cards",
+    ] {
+        assert!(
+            !label.contains(duplicated),
+            "process_start label duplicates the prompt rule ({duplicated}): {label}"
+        );
+    }
     assert_eq!(start.parameters["required"], serde_json::json!(["command"]));
 }
 

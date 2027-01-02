@@ -556,6 +556,13 @@ async fn resume_run_inner(
             .plane
             .flags
             .is_enabled(neha::flags::FeatureFlag::WebhookTriggers, run.acting);
+        let channel_plain_text = store
+            .channels()
+            .channel_run_origin(run.id)
+            .await
+            .ok()
+            .flatten()
+            .is_some();
         let mut offered = offered_tools_with(
             state,
             store.backend(),
@@ -576,6 +583,7 @@ async fn resume_run_inner(
             pending.model.context_limit,
             interactive_widgets,
             webhook_triggers,
+            Some(channel_plain_text),
         )
         .await;
         super::execution::offer_subagent_tools(&mut offered, run.subagent, run.origin);
@@ -652,7 +660,7 @@ async fn resume_run_inner(
                 attempted: std::sync::Arc::new(AtomicBool::new(false)),
                 offered,
                 meter: None,
-                channel_plain_text: None,
+                channel_plain_text,
                 memory_cutoff_seq: None,
                 yielded_run,
             },
@@ -703,6 +711,13 @@ async fn resume_run_inner(
         .plane
         .flags
         .is_enabled(neha::flags::FeatureFlag::WebhookTriggers, run.acting);
+    let channel_plain_text = store
+        .channels()
+        .channel_run_origin(run.id)
+        .await
+        .ok()
+        .flatten()
+        .is_some();
     let mut recovered_offered = offered_tools_with(
         state,
         store.backend(),
@@ -725,6 +740,7 @@ async fn resume_run_inner(
             .map_or(0, |pending| pending.model.context_limit),
         interactive_widgets,
         webhook_triggers,
+        Some(channel_plain_text),
     )
     .await;
     super::execution::offer_subagent_tools(&mut recovered_offered, run.subagent, run.origin);
@@ -931,7 +947,7 @@ async fn resume_run_inner(
                         // again.
                         offered: recovered_offered,
                         meter: None,
-                        channel_plain_text: None,
+                        channel_plain_text,
                         memory_cutoff_seq: None,
                         yielded_run: None,
                     },

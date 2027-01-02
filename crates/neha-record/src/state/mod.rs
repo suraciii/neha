@@ -153,8 +153,8 @@ pub use cross_container::{
     CROSS_CONTAINER_GROUP_GUIDANCE, CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
     CROSS_CONTAINER_WRITE_GROUP_GUIDANCE, NO_SUCH_READABLE_CONTAINER, POST_ROLE_REQUIRED_REFUSAL,
     SHARED_CROSS_CONTAINER_REFUSAL, SOLO_CROSS_CONTAINER_REFUSAL, WritableTarget, can_post_target,
-    cross_container_read_allowed, cross_container_write_allowed, resolve_readable_target_container,
-    resolve_writable_target_container,
+    cross_container_read_allowed, cross_container_write_allowed, has_readable_container,
+    resolve_readable_target_container, resolve_writable_target_container,
 };
 pub mod automation;
 pub mod computers;
