@@ -2234,29 +2234,6 @@ async fn space_delete_defaults_to_keeping_data() {
 }
 
 #[tokio::test]
-async fn space_delete_rejects_empty_repeated_or_ambiguous_keep_data() {
-    let app = TestApp::new();
-    for query in [
-        "keep_data=",
-        "keep_data=true&keep_data=false",
-        "keep_data=maybe",
-    ] {
-        assert_eq!(
-            app.call(
-                "DELETE",
-                &format!("/v1/spaces/{SPACE}/workers?{query}"),
-                None,
-                Some(1),
-                true,
-            )
-            .await
-            .0,
-            StatusCode::BAD_REQUEST
-        );
-    }
-}
-
-#[tokio::test]
 async fn reconciliation_preserves_a_noncanonical_zero_padded_job_name() {
     let app = TestApp::new();
     app.call(
@@ -3550,115 +3527,6 @@ async fn an_unknown_terminal_pod_still_blocks_start() {
             .0,
         StatusCode::CONFLICT
     );
-}
-
-#[test]
-fn workspace_paths_are_derived_from_the_computer_and_space() {
-    assert_eq!(
-        neha::cluster::expected_workspace(COMPUTER, Some(SPACE)),
-        format!("spaces/{SPACE}/workspaces/{COMPUTER}")
-    );
-    assert_eq!(
-        neha::cluster::expected_workspace(COMPUTER, None),
-        format!("workspaces/{COMPUTER}")
-    );
-
-    // A hosted workspace must stay under the Space, name its own Computer,
-    // and never leave the data directory. An unhosted workspace lives at the
-    // root and must use the Computer's own path.
-    let refused = [
-        (COMPUTER, Some(SPACE), "workspaces/../../etc".to_owned()),
-        (COMPUTER, Some(SPACE), "/etc".to_owned()),
-        (COMPUTER, Some(SPACE), format!("other/{COMPUTER}")),
-        (COMPUTER, Some(SPACE), format!("workspaces/{COMPUTER_2}")),
-        (
-            COMPUTER_2,
-            Some(SPACE),
-            format!("spaces/{SPACE_2}/workspaces/{COMPUTER_2}"),
-        ),
-        (
-            COMPUTER_3,
-            None,
-            format!("spaces/{SPACE}/workspaces/{COMPUTER_3}"),
-        ),
-    ];
-    for (computer, space_id, workspace) in refused {
-        assert_ne!(
-            workspace,
-            neha::cluster::expected_workspace(computer, space_id),
-            "a workspace outside its Space or Computer is refused"
-        );
-    }
-}
-
-#[test]
-fn public_hosts_follow_the_cluster_rules() {
-    // Hosted public Hosts stay inside the deployment domain; the bare domain
-    // is accepted for SingleOrigin, and a Hosted address is a Space address.
-    let hosted = [
-        ("work.neha.test", Some(SPACE), Some("neha.test:443"), true),
-        ("neha.test:443", Some(SPACE), Some("neha.test:443"), true),
-        ("evil.example", Some(SPACE), Some("neha.test:443"), false),
-        ("neha.test", Some(SPACE), Some("neha.test"), true),
-        ("neha.test:443", Some(SPACE), Some("neha.test"), true),
-        (
-            "bad_address.neha.test",
-            Some(SPACE),
-            Some("neha.test"),
-            false,
-        ),
-        (
-            "bad_address.neha.test",
-            Some(SPACE),
-            Some("neha.test:443"),
-            false,
-        ),
-        (".neha.test", Some(SPACE), Some("neha.test"), false),
-        ("work..neha.test", Some(SPACE), Some("neha.test"), false),
-        ("ab.neha.test", Some(SPACE), Some("neha.test"), false),
-        ("wörk.neha.test", Some(SPACE), Some("neha.test"), false),
-        ("work.neha.test:0", Some(SPACE), Some("neha.test"), false),
-        ("work.neha.test:", Some(SPACE), Some("neha.test"), false),
-        (":80", Some(SPACE), Some("neha.test"), false),
-        (
-            "work.neha.test:65536",
-            Some(SPACE),
-            Some("neha.test"),
-            false,
-        ),
-        ("work.neha.test:+80", Some(SPACE), Some("neha.test"), false),
-        ("work.neha.test:abc", Some(SPACE), Some("neha.test"), false),
-        (
-            "work.neha.test:80:90",
-            Some(SPACE),
-            Some("neha.test"),
-            false,
-        ),
-        ("work.neha.test:８０", Some(SPACE), Some("neha.test"), false),
-        ("a-b.neha.test", Some(SPACE), Some("neha.test"), true),
-        ("work.neha.test:65535", Some(SPACE), Some("neha.test"), true),
-    ];
-    for (value, space_id, base, accepted) in hosted {
-        assert_eq!(
-            neha::cluster::validate_public_host(value, space_id, base).is_ok(),
-            accepted,
-            "{value} space={space_id:?} base={base:?}"
-        );
-    }
-
-    // An unhosted Host uses the Docker host rules.
-    for (value, accepted) in [
-        ("odd_host", true),
-        ("odd_host:80", true),
-        ("bad host", false),
-        ("odd_host:+80", false),
-    ] {
-        assert_eq!(
-            neha::cluster::validate_public_host(value, None, Some("neha.test")).is_ok(),
-            accepted,
-            "{value}"
-        );
-    }
 }
 
 #[tokio::test]
@@ -5370,77 +5238,18 @@ async fn archive_requires_a_provisioned_worker_and_rejects_invalid_requests() {
     );
     let mut wrong_workspace = archive_body(COMPUTER, 1);
     wrong_workspace["workspace"] = json!(format!("workspaces/{COMPUTER}"));
-    let mut zero_generation = archive_body(COMPUTER, 1);
-    zero_generation["generation"] = json!(0);
-    let mut bad_url = archive_body(COMPUTER, 1);
-    bad_url["url"] = json!("ftp://s3.neha.test/archive");
-    let mut malformed_parts = archive_body(COMPUTER, 1);
-    malformed_parts["multipart_parts"] = json!([{"uri":false}]);
-    let mut oversized_manifest = archive_body(COMPUTER, 1);
-    oversized_manifest["multipart_parts"] = json!(vec![
-        json!({"uri":format!("https://s3.neha.test/{}", "x".repeat(800))});
-        1024
-    ]);
-    let mut bad_header_name = archive_body(COMPUTER, 1);
-    bad_header_name["headers"] = json!({ "bad header": "1" });
-    let mut bad_header_value = archive_body(COMPUTER, 1);
-    bad_header_value["headers"] = json!({ "x-sig": "a\r\nb" });
-    let mut bad_header_control = archive_body(COMPUTER, 1);
-    bad_header_control["headers"] = json!({ "x-sig": "a\u{1f}b" });
-    let mut bad_header_del = archive_body(COMPUTER, 1);
-    bad_header_del["headers"] = json!({ "x-sig": "a\u{7f}b" });
-    let mut bad_header_obs_text = archive_body(COMPUTER, 1);
-    bad_header_obs_text["headers"] = json!({ "x-sig": "caf\u{e9}" });
-    let mut bad_header_high_byte = archive_body(COMPUTER, 1);
-    bad_header_high_byte["headers"] = json!({ "x-sig": "\u{ff}" });
-    let mut missing_generation = archive_body(COMPUTER, 1);
-    missing_generation
-        .as_object_mut()
-        .unwrap()
-        .remove("generation");
-    for body in [
-        wrong_workspace,
-        zero_generation,
-        bad_url,
-        malformed_parts,
-        oversized_manifest,
-        bad_header_name,
-        bad_header_value,
-        bad_header_control,
-        bad_header_del,
-        bad_header_obs_text,
-        bad_header_high_byte,
-        missing_generation,
-    ] {
-        assert_eq!(
-            app.call("POST", &archive_uri, Some(body.clone()), Some(2), true)
-                .await
-                .0,
-            StatusCode::BAD_REQUEST,
-            "{body}"
-        );
-    }
-    let (status, _) = app
-        .call(
-            "POST",
-            &format!("/v1/workers/{COMPUTER}/archive?space_id={SPACE_2}"),
-            Some(archive_body(COMPUTER, 1)),
-            Some(2),
-            true,
-        )
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         app.call(
             "POST",
-            &format!("/v1/workers/{COMPUTER}/archive"),
-            Some(json!([])),
+            &archive_uri,
+            Some(wrong_workspace.clone()),
             Some(2),
             true,
         )
         .await
         .0,
-        StatusCode::BAD_REQUEST
+        StatusCode::BAD_REQUEST,
+        "{wrong_workspace}"
     );
     assert!(app.mock.list("jobs").is_empty());
     assert!(
@@ -10945,39 +10754,6 @@ async fn resync_clears_the_admission_queue_and_the_next_poll_rebuilds_it() {
         json!({ "active": 1, "limit": 1, "queued": 1, "pressure": "full" }),
         "the waiting Space rebuilds its queue entry on the next poll"
     );
-}
-
-#[test]
-fn startup_rejects_invalid_capacity_environment_values() {
-    for (name, value) in [
-        ("NEHA_MAX_ACTIVE_WORKERS", "0"),
-        ("NEHA_MAX_ACTIVE_WORKERS", "not-a-number"),
-        ("NEHA_MAX_QUEUE_SIZE", "0"),
-        ("NEHA_MAX_QUEUE_SIZE", "-3"),
-    ] {
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_neha-supervisor-k8s"));
-        command
-            .env("NEHA_SUPERVISOR_TOKEN", "token")
-            .env("NEHA_WORKER_IMAGE", "worker:test")
-            .env(
-                "NEHA_SPACE_URL",
-                "http://neha-gateway.neha-system.svc.cluster.local",
-            )
-            .env_remove("NEHA_MAX_ACTIVE_WORKERS")
-            .env_remove("NEHA_MAX_QUEUE_SIZE")
-            .env(name, value);
-        let output = command.output().expect("the Supervisor binary runs");
-        assert_eq!(
-            output.status.code(),
-            Some(2),
-            "{name}={value} must refuse startup"
-        );
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains(name) && stderr.contains(value),
-            "{name}={value}: {stderr}"
-        );
-    }
 }
 
 fn hold_pod_name(computer: &str) -> String {

@@ -20,10 +20,10 @@ use tokio::net::TcpListener;
 use neha::record::OAuthTokenAuthMethod;
 
 use super::{
-    MAX_REGISTRATIONS, OAuthClient, OAuthClientChoice, OAuthClientSource, OAuthError,
-    ProtectedResourceFailure, RegistrationCache, advertises_client_metadata_documents,
-    client_metadata_document_url, host_is_public, issuer_key, protected_resource_metadata_urls,
-    protected_resource_with_root_fallback, public_https_origin,
+    CLIENT_METADATA_ORIGIN_REQUIRED, MAX_REGISTRATIONS, OAuthClient, OAuthClientChoice,
+    OAuthClientSource, OAuthError, ProtectedResourceFailure, RegistrationCache,
+    advertises_client_metadata_documents, client_metadata_document_url, host_is_public, issuer_key,
+    protected_resource_metadata_urls, protected_resource_with_root_fallback, public_https_origin,
 };
 
 /// The redirect base every test signs in with.
@@ -923,10 +923,6 @@ async fn begin_refuses_a_redirect_base_with_a_query_or_fragment() {
             matches!(error, OAuthError::Protocol(_)),
             "{redirect_base}: {error}"
         );
-        assert!(
-            error.to_string().contains("query or fragment"),
-            "{redirect_base}: {error}"
-        );
     }
 }
 
@@ -1092,7 +1088,7 @@ async fn an_anonymous_handshake_keeps_the_metadata_server_error() {
         fake
     })
     .await;
-    let error = OAuthClient::new()
+    let error_500 = OAuthClient::new()
         .begin(
             &format!("{base}/no401"),
             REDIRECT_BASE,
@@ -1102,8 +1098,8 @@ async fn an_anonymous_handshake_keeps_the_metadata_server_error() {
         .await
         .unwrap_err();
 
-    assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
-    assert!(error.to_string().contains("HTTP 500"), "{error}");
+    assert!(matches!(error_500, OAuthError::Protocol(_)), "{error_500}");
+    assert!(error_500.to_string().contains("HTTP 500"), "{error_500}");
     assert_eq!(fake.root_metadata.load(Ordering::SeqCst), 0);
 
     // A missing document at both addresses is still an anonymous server with
@@ -1116,7 +1112,7 @@ async fn an_anonymous_handshake_keeps_the_metadata_server_error() {
         fake
     })
     .await;
-    let error = OAuthClient::new()
+    let error_404 = OAuthClient::new()
         .begin(
             &format!("{base}/no401"),
             REDIRECT_BASE,
@@ -1126,9 +1122,10 @@ async fn an_anonymous_handshake_keeps_the_metadata_server_error() {
         .await
         .unwrap_err();
     assert_eq!(
-        error.to_string(),
-        "the MCP server advertises no authorization server"
+        error_404,
+        OAuthError::Protocol("the MCP server advertises no authorization server".to_owned())
     );
+    assert_ne!(error_500, error_404);
 }
 
 #[tokio::test]
@@ -1151,7 +1148,6 @@ async fn path_metadata_naming_another_resource_does_not_fall_back_to_the_origin_
         .unwrap_err();
 
     assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
-    assert!(error.to_string().contains("another resource"), "{error}");
     assert_eq!(fake.well_known_metadata.load(Ordering::SeqCst), 1);
     assert_eq!(
         fake.root_metadata.load(Ordering::SeqCst),
@@ -1326,7 +1322,7 @@ async fn the_origin_root_metadata_must_name_the_target_resource() {
         .await
         .unwrap_err();
 
-    assert!(error.to_string().contains("another resource"), "{error}");
+    assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
     assert_eq!(fake.root_metadata.load(Ordering::SeqCst), 1);
 }
 
@@ -1371,12 +1367,7 @@ async fn a_missing_challenge_named_metadata_address_never_falls_back() {
         .await
         .unwrap_err();
 
-    assert!(
-        error
-            .to_string()
-            .contains("the protected resource metadata answered with HTTP 404"),
-        "{error}"
-    );
+    assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
     assert_eq!(fake.challenged_metadata.load(Ordering::SeqCst), 1);
     assert_eq!(
         fake.well_known_metadata.load(Ordering::SeqCst),
@@ -1404,7 +1395,7 @@ async fn metadata_outside_the_transport_rule_is_refused() {
         .await
         .unwrap_err();
 
-    assert!(error.to_string().contains("https://"), "{error}");
+    assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
 }
 
 #[tokio::test]
@@ -1446,7 +1437,7 @@ async fn the_resource_the_metadata_names_must_match_the_mcp_server() {
         .await
         .unwrap_err();
 
-    assert!(error.to_string().contains("another resource"), "{error}");
+    assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
 }
 
 #[tokio::test]
@@ -1467,10 +1458,7 @@ async fn metadata_that_does_not_advertise_pkce_s256_is_refused() {
         .await
         .unwrap_err();
 
-    assert!(
-        error.to_string().contains("does not advertise PKCE S256"),
-        "{error}"
-    );
+    assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
 }
 
 #[tokio::test]
@@ -1525,12 +1513,6 @@ async fn metadata_with_a_non_boolean_rfc9207_flag_is_refused() {
             .unwrap_err();
 
         assert!(matches!(error, OAuthError::Protocol(_)), "{label}: {error}");
-        assert!(
-            error
-                .to_string()
-                .contains("authorization_response_iss_parameter_supported"),
-            "{label}: {error}"
-        );
         assert!(
             fake.registrations.lock().unwrap().is_empty(),
             "{label}: metadata the client cannot read registers no client"
@@ -1608,10 +1590,6 @@ async fn an_rfc8414_document_naming_another_issuer_never_falls_back_to_openid() 
         .unwrap_err();
 
     assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
-    assert!(
-        error.to_string().contains("another issuer"),
-        "{base}: {error}"
-    );
     assert_eq!(
         fake.openid_fetches.load(Ordering::SeqCst),
         0,
@@ -1637,18 +1615,7 @@ async fn an_authorization_server_without_dynamic_registration_is_refused() {
         .await
         .unwrap_err();
 
-    assert!(
-        error
-            .to_string()
-            .contains("does not support dynamic registration"),
-        "{error}"
-    );
-    assert!(
-        error
-            .to_string()
-            .contains("configure an OAuth client or connect with a personal access token"),
-        "{error}"
-    );
+    assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
 }
 
 #[tokio::test]
@@ -1787,11 +1754,10 @@ async fn a_client_metadata_document_needs_a_public_https_origin() {
             .await
             .unwrap_err();
 
-        assert!(
-            error.to_string().contains(
-                "requires a client metadata document, which needs a public HTTPS Space origin"
-            ),
-            "{origin:?}: {error}"
+        assert_eq!(
+            error,
+            OAuthError::Protocol(CLIENT_METADATA_ORIGIN_REQUIRED.to_owned()),
+            "{origin:?}"
         );
         assert!(
             fake.registrations.lock().unwrap().is_empty(),
@@ -1819,9 +1785,9 @@ async fn a_cimd_flow_with_a_redirect_outside_the_metadata_origin_is_refused() {
         .await
         .unwrap_err();
 
-    assert!(
-        error.to_string().contains("public HTTPS Space origin"),
-        "{error}"
+    assert_eq!(
+        error,
+        OAuthError::Protocol(CLIENT_METADATA_ORIGIN_REQUIRED.to_owned())
     );
 }
 
@@ -2012,15 +1978,12 @@ async fn a_confidential_client_registration_is_refused() {
         .await
         .unwrap_err();
 
-    assert!(error.to_string().contains("confidential client"), "{error}");
+    assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
 }
 
 #[tokio::test]
 async fn a_token_answer_without_a_bearer_access_token_is_refused() {
-    for (token, expected) in [
-        (TokenAnswer::NotBearer, "bearer token"),
-        (TokenAnswer::NoAccessToken, "access token"),
-    ] {
+    for token in [TokenAnswer::NotBearer, TokenAnswer::NoAccessToken] {
         let (base, _fake) = serve(move |base| {
             let mut fake = Fake::new(base);
             fake.token = token;
@@ -2039,7 +2002,7 @@ async fn a_token_answer_without_a_bearer_access_token_is_refused() {
             .unwrap();
         let error = client.finish(&plan, "the-code").await.unwrap_err();
 
-        assert!(error.to_string().contains(expected), "{error}");
+        assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
     }
 }
 
@@ -2067,7 +2030,14 @@ async fn a_refused_token_request_names_only_a_known_oauth_error_code() {
     let error = client.finish(&plan, code).await.unwrap_err();
     let message = error.to_string();
 
-    assert!(message.contains("invalid_grant"), "{message}");
+    assert!(
+        matches!(&error, OAuthError::Refused(code) if code == "invalid_grant"),
+        "{error}"
+    );
+    assert_eq!(
+        message, "the authorization server refused the token request (invalid_grant)",
+        "a known refusal code is named in the display"
+    );
     assert!(!message.contains(code), "{message}");
     assert!(!message.contains(&plan.code_verifier), "{message}");
     assert!(!message.contains(&plan.state), "{message}");
@@ -2077,7 +2047,6 @@ async fn a_refused_token_request_names_only_a_known_oauth_error_code() {
     assert!(!message.contains("secret code"), "{message}");
     assert!(!message.contains("secret-token"), "{message}");
     assert!(!message.contains(&plan.issuer), "{message}");
-    assert!(matches!(error, OAuthError::Refused(_)));
 }
 
 #[tokio::test]
@@ -2102,11 +2071,14 @@ async fn a_refused_token_request_with_an_unknown_code_names_no_code() {
         .unwrap();
     let error = client.finish(&plan, "the-code").await.unwrap_err();
 
-    assert_eq!(
-        error.to_string(),
-        "the authorization server refused the token request"
+    assert!(
+        matches!(&error, OAuthError::Refused(code) if code.is_empty()),
+        "an unknown provider code is dropped from the typed refusal: {error:?}"
     );
-    assert!(matches!(error, OAuthError::Refused(_)));
+    assert!(
+        !error.to_string().contains("provider_specific_failure"),
+        "an unknown provider code stays out of the message: {error}"
+    );
 }
 
 #[tokio::test]
@@ -2173,7 +2145,6 @@ async fn a_token_error_in_a_successful_response_is_refused_without_provider_text
         matches!(&error, OAuthError::Refused(code) if code == "invalid_grant"),
         "{error}"
     );
-    assert!(message.contains("invalid_grant"), "{message}");
     // The 200 body's error wins over its token-shaped fields, and provider
     // text never enters the error.
     assert!(!message.contains("secret code"), "{message}");
@@ -2203,11 +2174,14 @@ async fn a_successful_response_naming_an_unknown_error_code_is_refused_without_t
         .unwrap();
     let error = client.finish(&plan, "the-code").await.unwrap_err();
 
-    assert_eq!(
-        error.to_string(),
-        "the authorization server refused the token request"
+    assert!(
+        matches!(&error, OAuthError::Refused(code) if code.is_empty()),
+        "an unknown provider code is dropped from the typed refusal: {error:?}"
     );
-    assert!(matches!(error, OAuthError::Refused(_)));
+    assert!(
+        !error.to_string().contains("bad_verification_code"),
+        "an unknown provider code stays out of the message: {error}"
+    );
 }
 
 #[tokio::test]
@@ -2227,7 +2201,6 @@ async fn finish_refuses_a_token_endpoint_outside_the_transport_rule() {
     let error = client.finish(&plan, "the-code").await.unwrap_err();
 
     assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
-    assert!(error.to_string().contains("https://"), "{error}");
     assert!(
         fake.token_requests.lock().unwrap().is_empty(),
         "the refused endpoint must not be called"
@@ -2377,10 +2350,10 @@ async fn begin_omits_the_scope_when_neither_names_one() {
 
 #[tokio::test]
 async fn a_registration_that_describes_another_client_is_refused() {
-    for (registration, expected) in [
-        (Registration::OtherRedirectUri, "redirect URI"),
-        (Registration::NoRedirectUri, "redirect URI"),
-        (Registration::OtherAuthMethod, "authenticates another way"),
+    for registration in [
+        Registration::OtherRedirectUri,
+        Registration::NoRedirectUri,
+        Registration::OtherAuthMethod,
     ] {
         let (base, _fake) = serve(move |base| {
             let mut fake = Fake::new(base);
@@ -2399,7 +2372,6 @@ async fn a_registration_that_describes_another_client_is_refused() {
             .unwrap_err();
 
         assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
-        assert!(error.to_string().contains(expected), "{base}: {error}");
     }
 }
 

@@ -331,6 +331,15 @@ impl RecordTail {
             }
             EventKind::QuestionRequested if in_chat => {
                 let run = run?;
+                // A background Run's Question is not a voice wait: the Card
+                // stays on screen while the listener keeps talking.
+                if let Some(server) = self.server.as_ref() {
+                    let state = server.state.read().ok()?;
+                    let run_view = state.runs.get(&run)?;
+                    if !question_answerable_by_voice(&state, run_view) {
+                        return None;
+                    }
+                }
                 let summary = str_at(&event.data["input"], "text")
                     .unwrap_or_else(|| "The Bot asks a question.".to_owned());
                 let options = event.data["input"]["options"]
@@ -567,6 +576,10 @@ pub(super) fn waiting_from_active(
             ))
         }
         ActiveWait::Question(question) => {
+            let run_view = state.runs.get(&run)?;
+            if !question_answerable_by_voice(state, run_view) {
+                return None;
+            }
             let (summary, options, multi) = state
                 .question(question)
                 .map(|view| {
@@ -787,6 +800,71 @@ mod tests {
     fn an_empty_state_has_no_waits() {
         let state = State::default();
         assert!(waits_from_state(&state, Id::new()).is_empty());
+    }
+
+    #[test]
+    fn background_questions_are_not_voice_waits() {
+        use crate::commands::fixtures::run_view;
+        use neha::record::{QuestionInput, RunOrigin};
+        use neha_record::state::{QuestionView, RunStatus};
+
+        let cases = [
+            (RunOrigin::User, None, false, true),
+            (RunOrigin::User, Some(Id::new()), false, false),
+            (RunOrigin::User, None, true, false),
+            (RunOrigin::Automation, None, false, false),
+            (RunOrigin::ProcessEvent, None, false, false),
+            (RunOrigin::BoardTask, None, false, false),
+        ];
+        for (origin, subagent, quiet, expected) in cases {
+            let chat = Id::new();
+            let run = Id::new();
+            let question = Id::new();
+            let mut state = State::default();
+            let mut view = run_view(None);
+            view.id = run;
+            view.chat = chat;
+            view.origin = origin;
+            view.subagent = subagent;
+            view.quiet = quiet;
+            view.status = RunStatus::Waiting;
+            view.question = Some(question);
+            state.runs.insert(run, view);
+            state.questions.insert(
+                question,
+                QuestionView {
+                    question,
+                    message: Id::new(),
+                    run,
+                    chat,
+                    bot: Id::new(),
+                    acting: Id::new(),
+                    step: 1,
+                    index: 0,
+                    call: "ask".to_owned(),
+                    input: QuestionInput {
+                        text: "Pick one".to_owned(),
+                        options: None,
+                        multi: None,
+                        fields: None,
+                        detail: None,
+                    },
+                    decision: None,
+                    answer: None,
+                    expired: false,
+                    closed: false,
+                    expires_at: None,
+                    seq: Seq::from_i64(3).unwrap(),
+                },
+            );
+            let waits = waits_from_state(&state, chat);
+            assert_eq!(
+                waits.only_question(),
+                expected,
+                "{origin:?} subagent={subagent:?} quiet={quiet} voice answerability"
+            );
+            assert_eq!(waits.is_empty(), !expected);
+        }
     }
 
     #[tokio::test]

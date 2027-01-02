@@ -283,6 +283,8 @@ export interface ChatPageSurface {
     clearControlRequestIntent: () => void;
     noteThreads: ChatRuntime["noteThreads"];
     threadOf: ChatRuntime["runThreadOf"];
+    runOriginOf: ChatRuntime["runOriginOf"];
+    isSubagentRun: ChatRuntime["isSubagentRun"];
     workStopping: ChatRuntime["workStop"]["stopping"];
     workStopError: ChatRuntime["workStop"]["error"];
     retryWorkStop: ChatRuntime["workStop"]["retry"];
@@ -470,6 +472,8 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       clearControlRequestIntent: runtime.clearControlRequestIntent,
       noteThreads: runtime.noteThreads,
       threadOf: runtime.runThreadOf,
+      runOriginOf: runtime.runOriginOf,
+      isSubagentRun: runtime.isSubagentRun,
       workStopping: runtime.workStop.stopping,
       workStopError: runtime.workStop.error,
       retryWorkStop: runtime.workStop.retry,

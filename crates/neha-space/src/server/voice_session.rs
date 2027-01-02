@@ -83,6 +83,7 @@ use self::tts::{
 };
 use self::tts_turn::{TtsTurn, TtsTurnConfig, spawn_tts_turn};
 use crate::commands::Outcome;
+use crate::commands::authority::question_answerable_by_voice;
 use crate::commands::plane::{VoiceRegistration, VoiceSink};
 use crate::identity::{Account, Session as Credential};
 

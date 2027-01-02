@@ -1624,6 +1624,46 @@ describe("ChatView", () => {
     expect(waiting.container.querySelector("[data-chat-live]")).toBeNull();
   });
 
+  it("turns the Chat send control into Answer only for a foreground User Run's Question", () => {
+    const question: QuestionView = {
+      question: "q1",
+      answer: null,
+      message: "m1",
+      run: "r1",
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      step: 1,
+      index: 0,
+      call: "ask",
+      input: { text: "Pick one", options: ["One", "Two"] },
+      decision: null,
+      expired: false,
+      expires_at: null,
+      closed: false,
+      seq: "1",
+    };
+    const background = view({
+      questions: { q1: question },
+      runOriginOf: () => "automation",
+    });
+    expect(
+      background.getByRole("textbox", { name: t("chat.placeholder", { name: bot.name }) }),
+    ).toBeTruthy();
+    expect(background.getByRole("button", { name: t("chat.send") })).toBeTruthy();
+
+    const foreground = view({
+      questions: { q1: question },
+      runOriginOf: () => "user",
+    });
+    expect(
+      foreground.getByRole("textbox", {
+        name: t("chat.placeholder.question", { name: bot.name }),
+      }),
+    ).toBeTruthy();
+    expect(foreground.getByRole("button", { name: t("chat.composer.answer") })).toBeTruthy();
+  });
+
   it("shows a work row without Stop when the reader cannot stop, and a retryable stop alert", async () => {
     const retry = vi.fn();
     const blocked = view({

@@ -113,12 +113,8 @@
     min-height: 0;
   }
 
-  .thread-view__composer--hidden {
-    display: none;
-  }
-
   /* A waiting Question this reader cannot settle (or whose answerability the
-     Space has not confirmed) takes the composer's place so no ordinary reply
+     Space has not confirmed) stands above the composer so no ordinary reply
      looks like it can answer it. */
   .thread-view__question-wait {
     display: flex;
@@ -1198,8 +1194,8 @@
 
     .thread-view > .dock > .question-dock {
       width: 100%;
-      max-height: min(58dvh, 460px);
-      margin: 0;
+      max-height: min(42dvh, 360px);
+      margin: 0 0 var(--sp-2);
     }
 
     .thread-view > .dock > .chat__offscreen-threads.wait-slot {
@@ -1218,7 +1214,7 @@
 
     .thread-view > .dock > .thread-view__question-wait {
       width: 100%;
-      margin: 0;
+      margin: 0 0 var(--sp-2);
       padding: var(--sp-2) 0;
     }
 

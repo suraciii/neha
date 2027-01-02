@@ -2656,23 +2656,38 @@ async fn validate_client_directory(
     home_root: &Path,
     ticket_configuration: Option<&Path>,
 ) -> Result<(), ServerError> {
-    let Some(dir) = &server.ui else {
+    validate_client_paths(
+        server.ui.as_deref(),
+        home_root,
+        ticket_configuration,
+        &server.protected_ui_paths,
+    )
+    .await
+}
+
+async fn validate_client_paths(
+    ui: Option<&Path>,
+    home_root: &Path,
+    ticket_configuration: Option<&Path>,
+    protected_ui_paths: &[PathBuf],
+) -> Result<(), ServerError> {
+    let Some(dir) = ui else {
         return Ok(());
     };
     let root = tokio::fs::canonicalize(dir)
         .await
-        .map_err(|_| ServerError::Ui(dir.clone()))?;
+        .map_err(|_| ServerError::Ui(dir.to_path_buf()))?;
     let index = tokio::fs::canonicalize(root.join("index.html"))
         .await
-        .map_err(|_| ServerError::Ui(dir.clone()))?;
+        .map_err(|_| ServerError::Ui(dir.to_path_buf()))?;
     if !index.starts_with(&root) || !index.is_file() {
-        return Err(ServerError::Ui(dir.clone()));
+        return Err(ServerError::Ui(dir.to_path_buf()));
     }
     let home = tokio::fs::canonicalize(home_root)
         .await
-        .map_err(|_| ServerError::Ui(dir.clone()))?;
+        .map_err(|_| ServerError::Ui(dir.to_path_buf()))?;
     if root.starts_with(&home) || home.starts_with(&root) {
-        return Err(ServerError::UiOverlapsHome(dir.clone()));
+        return Err(ServerError::UiOverlapsHome(dir.to_path_buf()));
     }
     // The standard configuration directory holds the plaintext local ticket
     // (and the saved Computer credential). A static root that can reach it
@@ -2682,20 +2697,20 @@ async fn validate_client_directory(
     if let Some(config) = ticket_configuration {
         let config = resolve_path(config)
             .await
-            .map_err(|_| ServerError::Ui(dir.clone()))?;
+            .map_err(|_| ServerError::Ui(dir.to_path_buf()))?;
         if root.starts_with(&config) || config.starts_with(&root) {
-            return Err(ServerError::UiOverlapsConfiguration(dir.clone()));
+            return Err(ServerError::UiOverlapsConfiguration(dir.to_path_buf()));
         }
     }
     // Any credential file (`NEHA_CREDENTIAL`) or daemon machine configuration
     // directory (`NEHA_COMPUTER_HOME`) configured at startup is hidden from
     // static UI serving so an unauthenticated caller can never read it.
-    for protected in &server.protected_ui_paths {
+    for protected in protected_ui_paths {
         let resolved = resolve_path(protected)
             .await
-            .map_err(|_| ServerError::Ui(dir.clone()))?;
+            .map_err(|_| ServerError::Ui(dir.to_path_buf()))?;
         if root.starts_with(&resolved) || resolved.starts_with(&root) {
-            return Err(ServerError::UiOverlapsConfiguration(dir.clone()));
+            return Err(ServerError::UiOverlapsConfiguration(dir.to_path_buf()));
         }
         // If a symlinked credential file resolved into another directory,
         // protect its resolved parent directory too.
@@ -2705,7 +2720,7 @@ async fn validate_client_directory(
             && let Some(parent) = resolved.parent()
             && (root.starts_with(parent) || parent.starts_with(&root))
         {
-            return Err(ServerError::UiOverlapsConfiguration(dir.clone()));
+            return Err(ServerError::UiOverlapsConfiguration(dir.to_path_buf()));
         }
     }
 
@@ -7570,5 +7585,135 @@ mod restart_recovery_tests {
             Some(RESTART_UNKNOWN_TIER2_MARKER),
             "the attended set still allows an old snapshot without origin_attended"
         );
+    }
+}
+
+#[cfg(test)]
+mod client_directory_tests {
+    use super::*;
+
+    fn write_ui(ui: &Path) {
+        std::fs::create_dir_all(ui).unwrap();
+        std::fs::write(ui.join("index.html"), "<!doctype html><title>Neha</title>").unwrap();
+    }
+
+    fn protected_paths(entries: &[(&str, &Path)]) -> Vec<PathBuf> {
+        protected_ui_paths_from_lookup(|name| {
+            entries
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.as_os_str().to_os_string())
+        })
+    }
+
+    #[tokio::test]
+    async fn a_ui_root_overlapping_the_configuration_directory_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let space = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+
+        // The UI root contains the configuration directory.
+        write_ui(dir.path());
+        let error = validate_client_paths(Some(dir.path()), space.path(), Some(&config), &[])
+            .await
+            .expect_err("a UI root holding the configuration directory is refused");
+        assert!(
+            matches!(&error, ServerError::UiOverlapsConfiguration(path) if path.as_path() == dir.path()),
+            "the wrong refusal: {error:?}"
+        );
+
+        // The UI root is inside or equal to the configuration directory.
+        for (case, equals) in [("inside", false), ("equal", true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = dir.path().join("config");
+            let ui = if equals {
+                config.clone()
+            } else {
+                config.join("ui")
+            };
+            write_ui(&ui);
+            let home = dir.path().join("space");
+            std::fs::create_dir_all(&home).unwrap();
+            let error = validate_client_paths(Some(&ui), &home, Some(&config), &[])
+                .await
+                .expect_err("a UI root inside the configuration directory is refused");
+            assert!(
+                matches!(&error, ServerError::UiOverlapsConfiguration(path) if path == &ui),
+                "the wrong refusal for {case}: {error:?}"
+            );
+        }
+
+        // An independent UI root and a start without a configuration directory both succeed.
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let ui = dir.path().join("ui");
+        write_ui(&ui);
+        let home = dir.path().join("space");
+        std::fs::create_dir_all(&home).unwrap();
+        validate_client_paths(Some(&ui), &home, Some(&config), &[])
+            .await
+            .expect("an independent UI root does not overlap the configuration directory");
+        validate_client_paths(Some(&ui), &home, None, &[])
+            .await
+            .expect("a start without a configuration directory has nothing to overlap");
+    }
+
+    #[tokio::test]
+    async fn a_credential_or_computer_home_named_in_the_environment_is_hidden_from_the_ui() {
+        let root = tempfile::tempdir().unwrap();
+        let credential = root.path().join("cred_dir/credential.json");
+        let protected = protected_paths(&[("NEHA_CREDENTIAL", credential.as_path())]);
+        let ui_containing_cred = root.path().join("cred_dir");
+        let ui_inside_cred = root.path().join("cred_dir/ui");
+        for (case, ui) in [
+            ("containing", &ui_containing_cred),
+            ("enclosed", &ui_inside_cred),
+        ] {
+            write_ui(ui);
+            let home = root.path().join(format!("home_{case}"));
+            std::fs::create_dir_all(&home).unwrap();
+            let error = validate_client_paths(Some(ui), &home, None, &protected)
+                .await
+                .expect_err("a credential overlap is refused");
+            assert!(
+                matches!(&error, ServerError::UiOverlapsConfiguration(path) if path == ui),
+                "the wrong refusal for {case}: {error:?}"
+            );
+        }
+        let ui_independent = root.path().join("independent/ui");
+        write_ui(&ui_independent);
+        let home = root.path().join("home_independent");
+        std::fs::create_dir_all(&home).unwrap();
+        validate_client_paths(Some(&ui_independent), &home, None, &protected)
+            .await
+            .expect("an independent UI root starts");
+
+        let root = tempfile::tempdir().unwrap();
+        let machine = root.path().join("wrap/machine");
+        let protected = protected_paths(&[("NEHA_COMPUTER_HOME", machine.as_path())]);
+        let ui_containing_machine = root.path().join("wrap");
+        let ui_inside_machine = root.path().join("wrap/machine/ui");
+        for (case, ui) in [
+            ("containing", &ui_containing_machine),
+            ("inside", &ui_inside_machine),
+        ] {
+            write_ui(ui);
+            let home = root.path().join(format!("home_{case}"));
+            std::fs::create_dir_all(&home).unwrap();
+            let error = validate_client_paths(Some(ui), &home, None, &protected)
+                .await
+                .expect_err("a computer-home overlap is refused");
+            assert!(
+                matches!(&error, ServerError::UiOverlapsConfiguration(path) if path == ui),
+                "the wrong refusal for {case}: {error:?}"
+            );
+        }
+        let ui_independent = root.path().join("independent/ui");
+        write_ui(&ui_independent);
+        let home = root.path().join("home_independent");
+        std::fs::create_dir_all(&home).unwrap();
+        validate_client_paths(Some(&ui_independent), &home, None, &protected)
+            .await
+            .expect("an independent UI root starts");
     }
 }

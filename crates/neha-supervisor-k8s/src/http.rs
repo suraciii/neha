@@ -1662,4 +1662,30 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn space_workers_keep_data_query_rejects_empty_repeated_or_ambiguous_values() {
+        use axum::http::Uri;
+
+        for query in [
+            "/v1/spaces/space/workers?keep_data=",
+            "/v1/spaces/space/workers?keep_data=true&keep_data=false",
+            "/v1/spaces/space/workers?keep_data=maybe",
+        ] {
+            assert!(
+                Query::<SpaceWorkersQuery>::try_from_uri(&query.parse::<Uri>().unwrap()).is_err(),
+                "{query}"
+            );
+        }
+        for (query, expected) in [
+            ("/v1/spaces/space/workers", None),
+            ("/v1/spaces/space/workers?keep_data=true", Some(true)),
+            ("/v1/spaces/space/workers?keep_data=false", Some(false)),
+        ] {
+            let Query(parsed) =
+                Query::<SpaceWorkersQuery>::try_from_uri(&query.parse::<Uri>().unwrap())
+                    .unwrap_or_else(|error| panic!("{query}: {error}"));
+            assert_eq!(parsed.keep_data, expected, "{query}");
+        }
+    }
 }

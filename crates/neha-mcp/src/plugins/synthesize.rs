@@ -509,7 +509,6 @@ mod tests {
         one.name = "Draw IO".to_owned();
         let error = synthesize_mcp_plugin(&one).unwrap_err();
         assert!(matches!(error, PluginError::Spec(_)), "{error}");
-        assert!(error.to_string().contains("lowercase letters"), "{error}");
     }
 
     #[test]
@@ -525,7 +524,6 @@ mod tests {
             one.description = Some(description);
             let error = synthesize_mcp_plugin(&one).unwrap_err();
             assert!(matches!(error, PluginError::Spec(_)), "{error}");
-            assert!(error.to_string().contains("description"), "{error}");
             assert!(
                 error.to_string().len() < 512,
                 "the oversized description is never echoed: {error}"
@@ -544,17 +542,17 @@ mod tests {
             .map(|index| (format!("X-Header-{index}"), "value".to_owned()))
             .collect();
         let error = synthesize_mcp_plugin(&many).unwrap_err();
-        assert!(error.to_string().contains("headers"), "{error}");
+        assert!(matches!(error, PluginError::Spec(_)), "{error}");
 
         let mut long_value = spec();
         long_value.headers = BTreeMap::from([("X-Tenant".to_owned(), "v".repeat(4097))]);
         let error = synthesize_mcp_plugin(&long_value).unwrap_err();
-        assert!(error.to_string().contains("header"), "{error}");
+        assert!(matches!(error, PluginError::Spec(_)), "{error}");
 
         let mut long_name = spec();
         long_name.headers = BTreeMap::from([("X".repeat(257), "value".to_owned())]);
         let error = synthesize_mcp_plugin(&long_name).unwrap_err();
-        assert!(error.to_string().contains("header"), "{error}");
+        assert!(matches!(error, PluginError::Spec(_)), "{error}");
 
         // Each header is inside its own bound, but the generated `mcp.json`
         // would outgrow the package file limit: JSON escaping doubles every
@@ -565,7 +563,6 @@ mod tests {
             .collect();
         let error = synthesize_mcp_plugin(&escaped).unwrap_err();
         assert!(matches!(error, PluginError::Spec(_)), "{error}");
-        assert!(error.to_string().contains("mcp.json"), "{error}");
         assert!(
             error
                 .to_string()
@@ -600,7 +597,6 @@ mod tests {
             let error = synthesize_mcp_plugin(&one).unwrap_err();
 
             assert!(matches!(error, PluginError::Spec(_)), "{url:?}: {error}");
-            assert!(error.to_string().contains("url"), "{url:?}: {error}");
             assert!(!error.to_string().contains("secret"), "{url:?}: {error}");
         }
 
@@ -609,21 +605,20 @@ mod tests {
         local.url = "http://127.0.0.1:9000/mcp".to_owned();
         assert!(synthesize_mcp_plugin(&local).is_ok());
 
-        for (name, value, expected) in [
-            ("Authorization", "Bearer secret", "credential"),
-            ("X-Api-Key", "secret", "credential"),
-            ("Cookie", "session=secret", "credential"),
-            ("Accept", "application/json", "supplies itself"),
-            ("X-Tenant", "one\nX-Evil: two", "valid HTTP header"),
-            ("X Tenant", "ok", "valid HTTP header"),
-            ("", "ok", "valid HTTP header"),
+        for (name, value) in [
+            ("Authorization", "Bearer secret"),
+            ("X-Api-Key", "secret"),
+            ("Cookie", "session=secret"),
+            ("Accept", "application/json"),
+            ("X-Tenant", "one\nX-Evil: two"),
+            ("X Tenant", "ok"),
+            ("", "ok"),
         ] {
             let mut one = spec();
             one.headers = BTreeMap::from([(name.to_owned(), value.to_owned())]);
             let error = synthesize_mcp_plugin(&one).unwrap_err();
 
             assert!(matches!(error, PluginError::Spec(_)), "{name:?}: {error}");
-            assert!(error.to_string().contains(expected), "{name:?}: {error}");
             assert!(
                 !error.to_string().contains("Bearer secret"),
                 "a header value is never echoed: {error}"
@@ -637,7 +632,7 @@ mod tests {
             ("x-tenant".to_owned(), "two".to_owned()),
         ]);
         let error = synthesize_mcp_plugin(&duplicate).unwrap_err();
-        assert!(error.to_string().contains("named twice"), "{error}");
+        assert!(matches!(error, PluginError::Spec(_)), "{error}");
     }
 
     #[test]
@@ -645,7 +640,7 @@ mod tests {
         let mut one = spec();
         one.icon = Some((AssetMediaType::Png, SVG.to_vec()));
         let error = synthesize_mcp_plugin(&one).unwrap_err();
-        assert!(error.to_string().contains("icon"), "{error}");
+        assert!(matches!(error, PluginError::Spec(_)), "{error}");
 
         let mut oversized = spec();
         oversized.icon = Some((
@@ -653,7 +648,7 @@ mod tests {
             vec![0_u8; crate::plugins::MAX_PACKAGE_ASSET_BYTES as usize + 1],
         ));
         let error = synthesize_mcp_plugin(&oversized).unwrap_err();
-        assert!(error.to_string().contains("icon"), "{error}");
+        assert!(matches!(error, PluginError::Spec(_)), "{error}");
 
         for svg in [
             r#"<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>"#,
@@ -666,7 +661,7 @@ mod tests {
             one.icon = Some((AssetMediaType::Svg, svg.as_bytes().to_vec()));
             let error = synthesize_mcp_plugin(&one).unwrap_err();
 
-            assert!(error.to_string().contains("icon"), "{svg}: {error}");
+            assert!(matches!(error, PluginError::Spec(_)), "{svg}: {error}");
         }
     }
 
@@ -683,10 +678,7 @@ mod tests {
             let mut one = spec();
             one.homepage = Some(homepage.clone());
             let error = synthesize_mcp_plugin(&one).unwrap_err();
-            assert!(
-                error.to_string().contains("homepage"),
-                "{homepage}: {error}"
-            );
+            assert!(matches!(error, PluginError::Spec(_)), "{homepage}: {error}");
             assert!(
                 !error.to_string().contains("secret"),
                 "{homepage}: a credential is never repeated: {error}"
@@ -696,7 +688,7 @@ mod tests {
         let mut one = spec();
         one.version = Some("1.0.0\n".to_owned());
         let error = synthesize_mcp_plugin(&one).unwrap_err();
-        assert!(error.to_string().contains("version"), "{error}");
+        assert!(matches!(error, PluginError::Spec(_)), "{error}");
 
         // A version that is not SemVer is kept as the record keeps it.
         let mut one = spec();

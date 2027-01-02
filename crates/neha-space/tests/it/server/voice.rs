@@ -869,6 +869,27 @@ async fn voice_endpoints_require_authentication() {
         .await
         .unwrap();
     assert_eq!(config.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let speech = http_client()
+        .post(format!("{}/api/voice/speech", running.url()))
+        .json(&json!({"text": "hello"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(speech.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let speech_body: Value = speech.json().await.unwrap();
+    assert_eq!(speech_body["code"], json!("unauthorized"));
+
+    let request = format!("ws://{}/api/voice/dictate", running.addr)
+        .into_client_request()
+        .unwrap();
+    match tokio_tungstenite::connect_async(request).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(refusal)) => {
+            assert_eq!(refusal.status().as_u16(), 401);
+        }
+        Err(error) => panic!("unexpected handshake failure: {error}"),
+        Ok(_) => panic!("a dictation socket without a sign-in must be refused"),
+    }
     running.shutdown().await;
 }
 
@@ -2793,21 +2814,6 @@ fn speech_rows(rows: &[UsageRecordRow]) -> Vec<&UsageRecordRow> {
     rows.iter()
         .filter(|row| row.call_kind == UsageCallKind::Speech)
         .collect()
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn speech_endpoint_requires_authentication() {
-    let (_directory, running, _invite) = running().await;
-    let response = http_client()
-        .post(format!("{}/api/voice/speech", running.url()))
-        .json(&json!({"text": "hello"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
-    let body: Value = response.json().await.unwrap();
-    assert_eq!(body["code"], json!("unauthorized"));
-    running.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5280,23 +5286,6 @@ async fn audio_sent_before_the_realtime_session_opens_is_buffered_and_forwarded(
     assert_eq!(transcribe_rows(&running, owner).await.len(), 1);
 
     socket.close(None).await.unwrap();
-    running.shutdown().await;
-    drop(_directory);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn dictation_requires_authentication() {
-    let (_directory, running, _socket, _token, _owner) = owner_setup().await;
-    let request = format!("ws://{}/api/voice/dictate", running.addr)
-        .into_client_request()
-        .unwrap();
-    match tokio_tungstenite::connect_async(request).await {
-        Err(tokio_tungstenite::tungstenite::Error::Http(refusal)) => {
-            assert_eq!(refusal.status().as_u16(), 401);
-        }
-        Err(error) => panic!("unexpected handshake failure: {error}"),
-        Ok(_) => panic!("a dictation socket without a sign-in must be refused"),
-    }
     running.shutdown().await;
     drop(_directory);
 }

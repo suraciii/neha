@@ -797,6 +797,12 @@ export default function ChatView(props: ChatViewProps) {
     get questions() {
       return ports.session.questions();
     },
+    get runOriginOf() {
+      return ports.session.runOriginOf;
+    },
+    get isSubagentRun() {
+      return ports.session.isSubagentRun;
+    },
     get status() {
       return ports.session.status();
     },
