@@ -111,10 +111,31 @@ function OAuthClientFacts(props: { client: OAuthClientView }) {
   );
 }
 
+interface OAuthDraftState {
+  clientId: string;
+  secret: string;
+  scopes: string;
+  authMethod: OAuthAuthMethod;
+  sendResource: boolean;
+  interacted: boolean;
+  clearArmed: boolean;
+}
+
+function initialOAuthDraft(client: OAuthClientView | undefined): OAuthDraftState {
+  return {
+    clientId: client?.client_id ?? "",
+    secret: "",
+    scopes: client?.scopes ?? "",
+    authMethod: client?.auth_method ?? "client_secret_basic",
+    sendResource: client?.send_resource ?? true,
+    interacted: false,
+    clearArmed: false,
+  };
+}
+
 interface OAuthClientEditorProps {
   server: McpServer;
   target: OAuthClientTarget;
-  client: OAuthClientView | undefined;
   busy: boolean;
   namePrefix: string;
   saveLabel: string;
@@ -122,23 +143,25 @@ interface OAuthClientEditorProps {
   clearAriaLabel: string;
   clearHint: string;
   showClear: boolean;
+  draft: () => OAuthDraftState;
+  onDraft: (patch: Partial<OAuthDraftState>) => void;
+  onResetDraft: () => void;
   onOAuthClientSet: PluginConnectionProps["onOAuthClientSet"];
   onOAuthClientClear: PluginConnectionProps["onOAuthClientClear"];
   onSaved: () => void;
 }
 
 function OAuthClientEditor(props: OAuthClientEditorProps) {
-  const [clientId, setClientId] = createSignal(props.client?.client_id ?? "");
-  const [secret, setSecret] = createSignal("");
-  const [scopes, setScopes] = createSignal(props.client?.scopes ?? "");
-  const [authMethod, setAuthMethod] = createSignal<OAuthAuthMethod>(
-    props.client?.auth_method ?? "client_secret_basic",
-  );
-  const [sendResource, setSendResource] = createSignal(props.client?.send_resource ?? true);
+  const draft = () => props.draft();
+  const clientId = () => draft().clientId;
+  const secret = () => draft().secret;
+  const scopes = () => draft().scopes;
+  const authMethod = () => draft().authMethod;
+  const sendResource = () => draft().sendResource;
   // A fresh form keeps its hint neutral until the reader edits or submits it:
   // the default confidential method must not read as an error before they act.
-  const [interacted, setInteracted] = createSignal(false);
-  const [clearArmed, setClearArmed] = createSignal(false);
+  const interacted = () => draft().interacted;
+  const clearArmed = () => draft().clearArmed;
   // A confidential client needs its secret submitted with every save: the
   // Space stores the whole configuration at once, so an empty field is a
   // public client, never "keep the stored secret".
@@ -152,15 +175,17 @@ function OAuthClientEditor(props: OAuthClientEditorProps) {
       : t("plugins.connection.oauth.clientSecretHint");
 
   function chooseAuthMethod(method: OAuthAuthMethod) {
-    setInteracted(true);
-    setAuthMethod(method);
-    if (method === "none") setSecret("");
+    props.onDraft({
+      interacted: true,
+      authMethod: method,
+      ...(method === "none" ? { secret: "" } : {}),
+    });
   }
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (props.busy) return;
-    setInteracted(true);
+    props.onDraft({ interacted: true });
     const value = clientId().trim();
     if (value === "" || needsSecret()) return;
     const clientSecret = secret();
@@ -169,7 +194,7 @@ function OAuthClientEditor(props: OAuthClientEditorProps) {
     const send = sendResource();
     // The secret never outlives the submit: no signal keeps it, so no retry,
     // re-render, or later read can show it again.
-    setSecret("");
+    props.onDraft({ secret: "" });
     const saved = await props.onOAuthClientSet(
       props.server.server,
       props.target,
@@ -180,11 +205,7 @@ function OAuthClientEditor(props: OAuthClientEditorProps) {
       send,
     );
     if (!saved) return;
-    setInteracted(false);
-    setClientId("");
-    setScopes("");
-    setAuthMethod("client_secret_basic");
-    setSendResource(true);
+    props.onResetDraft();
     props.onSaved();
   }
 
@@ -192,13 +213,7 @@ function OAuthClientEditor(props: OAuthClientEditorProps) {
     if (props.busy) return;
     const cleared = await props.onOAuthClientClear(props.server.server, props.target);
     if (!cleared) return;
-    setInteracted(false);
-    setClearArmed(false);
-    setSecret("");
-    setClientId("");
-    setScopes("");
-    setAuthMethod("client_secret_basic");
-    setSendResource(true);
+    props.onResetDraft();
     props.onSaved();
   }
 
@@ -215,8 +230,7 @@ function OAuthClientEditor(props: OAuthClientEditorProps) {
             autocomplete="off"
             value={clientId()}
             onInput={(event) => {
-              setInteracted(true);
-              setClientId(event.currentTarget.value);
+              props.onDraft({ interacted: true, clientId: event.currentTarget.value });
             }}
           />
         </Field>
@@ -231,8 +245,7 @@ function OAuthClientEditor(props: OAuthClientEditorProps) {
             disabled={authMethod() === "none"}
             value={secret()}
             onInput={(event) => {
-              setInteracted(true);
-              setSecret(event.currentTarget.value);
+              props.onDraft({ interacted: true, secret: event.currentTarget.value });
             }}
             showLabel={t("common.showSecret")}
             hideLabel={t("common.hideSecret")}
@@ -271,8 +284,7 @@ function OAuthClientEditor(props: OAuthClientEditorProps) {
           disabled={props.busy}
           ariaLabel={t("plugins.connection.oauth.sendResource")}
           onChange={(checked) => {
-            setInteracted(true);
-            setSendResource(checked);
+            props.onDraft({ interacted: true, sendResource: checked });
           }}
         >
           <span>{t("plugins.connection.oauth.sendResource")}</span>
@@ -287,8 +299,7 @@ function OAuthClientEditor(props: OAuthClientEditorProps) {
           autocomplete="off"
           value={scopes()}
           onInput={(event) => {
-            setInteracted(true);
-            setScopes(event.currentTarget.value);
+            props.onDraft({ interacted: true, scopes: event.currentTarget.value });
           }}
         />
       </Field>
@@ -310,8 +321,8 @@ function OAuthClientEditor(props: OAuthClientEditorProps) {
             hint={props.clearHint}
             disabled={props.busy}
             actionSize="sm"
-            onArm={() => setClearArmed(true)}
-            onCancel={() => setClearArmed(false)}
+            onArm={() => props.onDraft({ clearArmed: true })}
+            onCancel={() => props.onDraft({ clearArmed: false })}
             onConfirm={async () => {
               await clear();
             }}
@@ -359,6 +370,8 @@ export default function PluginConnection(props: PluginConnectionProps) {
   const [connecting, setConnecting] = createSignal<string | null>(null);
   const [token, setToken] = createSignal("");
   const [oauthOpen, setOAuthOpen] = createSignal<string | null>(null);
+  const [adminOAuthOpen, setAdminOAuthOpen] = createSignal<Record<string, boolean>>({});
+  const [oauthDrafts, setOAuthDrafts] = createSignal<Record<string, OAuthDraftState>>({});
   const [oauthInfo, setOAuthInfo] = createSignal<ServerOAuthInfo | null>(null);
   const [oauthLoading, setOAuthLoading] = createSignal(false);
   // Cached OAuth capability answers for unconnected auth_required servers so a
@@ -428,6 +441,27 @@ export default function PluginConnection(props: PluginConnectionProps) {
       info.reason === "client_required"
     );
   };
+  const draftKey = (prefix: string, server: McpServer) => `${prefix}:${server.server}`;
+  const draftFor = (key: string, client: OAuthClientView | undefined): OAuthDraftState =>
+    oauthDrafts()[key] ?? initialOAuthDraft(client);
+  const updateDraft = (
+    key: string,
+    client: OAuthClientView | undefined,
+    patch: Partial<OAuthDraftState>,
+  ) => {
+    setOAuthDrafts((current) => ({
+      ...current,
+      [key]: { ...(current[key] ?? initialOAuthDraft(client)), ...patch },
+    }));
+  };
+  const resetDraft = (key: string) => {
+    setOAuthDrafts((current) => {
+      if (!(key in current)) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  };
 
   let lastResetSignature: string | undefined;
   createEffect(
@@ -478,6 +512,17 @@ export default function PluginConnection(props: PluginConnectionProps) {
             });
         }
       });
+    },
+  );
+
+  let lastOAuthAccount: string | undefined;
+  createEffect(
+    () => `${props.accountId}|${props.isAdmin}`,
+    (key) => {
+      if (key === lastOAuthAccount) return;
+      lastOAuthAccount = key;
+      setAdminOAuthOpen({});
+      setOAuthDrafts({});
     },
   );
 
@@ -601,9 +646,9 @@ export default function PluginConnection(props: PluginConnectionProps) {
                 <Show when={!server.connected}>
                   <p class="library__description">
                     {tokenPreferred(server)
-                      ? oauthSettings(server)
-                        ? t("plugins.connection.tokenPreferredHint")
-                        : t("plugins.connection.tokenPreferredMemberHint")
+                      ? !props.isAdmin && server.scope === "space"
+                        ? t("plugins.connection.tokenPreferredMemberHint")
+                        : t("plugins.connection.tokenPreferredHint")
                       : server.reason === "auth_required"
                         ? !props.isAdmin && server.scope === "space"
                           ? t("plugins.connection.memberAuthHint")
@@ -852,9 +897,13 @@ export default function PluginConnection(props: PluginConnectionProps) {
                   <OAuthClientEditor
                     server={server}
                     target="user"
-                    client={personalOAuthClient(server)}
                     busy={props.busy}
                     namePrefix="oauth"
+                    draft={() => draftFor(draftKey("oauth", server), personalOAuthClient(server))}
+                    onDraft={(patch) =>
+                      updateDraft(draftKey("oauth", server), personalOAuthClient(server), patch)
+                    }
+                    onResetDraft={() => resetDraft(draftKey("oauth", server))}
                     saveLabel={t("plugins.connection.oauth.save")}
                     clearLabel={
                       server.scope === "space"
@@ -886,6 +935,10 @@ export default function PluginConnection(props: PluginConnectionProps) {
                     title={t("plugins.connection.oauth.adminTitle")}
                     class="plugin-connections__oauth-admin"
                     data-oauth-admin={server.server}
+                    open={adminOAuthOpen()[server.server] ?? false}
+                    onToggle={(open) =>
+                      setAdminOAuthOpen((current) => ({ ...current, [server.server]: open }))
+                    }
                   >
                     <p class="field__hint field__hint--warn">
                       {t("plugins.connection.oauth.adminHint")}
@@ -902,9 +955,19 @@ export default function PluginConnection(props: PluginConnectionProps) {
                     <OAuthClientEditor
                       server={server}
                       target="space"
-                      client={spaceOAuthClient(server)}
                       busy={props.busy}
                       namePrefix="oauth_admin"
+                      draft={() =>
+                        draftFor(draftKey("oauth_admin", server), spaceOAuthClient(server))
+                      }
+                      onDraft={(patch) =>
+                        updateDraft(
+                          draftKey("oauth_admin", server),
+                          spaceOAuthClient(server),
+                          patch,
+                        )
+                      }
+                      onResetDraft={() => resetDraft(draftKey("oauth_admin", server))}
                       saveLabel={t("plugins.connection.oauth.save")}
                       clearLabel={t("plugins.connection.oauth.clear")}
                       clearAriaLabel={t("plugins.connection.oauth.clearNamed", {

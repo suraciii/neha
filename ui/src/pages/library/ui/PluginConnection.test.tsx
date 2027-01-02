@@ -290,10 +290,18 @@ describe("PluginConnection OAuth client form", () => {
       servers: [{ ...server, oauth_client: spaceClient, space_oauth_client: spaceClient }],
     });
     const panel = await openOAuth(view);
-    expect(panel.textContent).toContain("Your sign-in currently uses This Space");
+    expect(panel.textContent).toContain(
+      "Your sign-in currently uses the app configured by This Space.",
+    );
     const admin = element<HTMLElement>(view, '[data-oauth-admin="s1"]');
+    const summary = element<HTMLElement>(view, '[data-oauth-admin="s1"] summary');
+    expect((admin as HTMLDetailsElement).open).toBe(false);
+    expect(summary.getAttribute("aria-expanded")).toBe("false");
     expect(admin.textContent).toContain("Admin settings (Space OAuth app)");
     expect(admin.textContent).toContain("space-client");
+    flush(() => fireEvent.click(summary));
+    expect((admin as HTMLDetailsElement).open).toBe(true);
+    expect(summary.getAttribute("aria-expanded")).toBe("true");
     typeInto(view, "oauth_admin_client_id_s1", "new-space-client");
     const form = element<HTMLFormElement>(view, '[data-form="oauth_admin-client-s1"]');
     const none = Array.from(form.querySelectorAll("button")).find(
@@ -311,10 +319,110 @@ describe("PluginConnection OAuth client form", () => {
       "none",
       true,
     ]);
+    expect((admin as HTMLDetailsElement).open).toBe(true);
     flush(() => fireEvent.click(button(view, "Clear client")));
     await waitFor(() => expect(button(view, "Clear client").disabled).toBe(false));
     flush(() => fireEvent.click(button(view, "Clear client")));
     await waitFor(() => expect(onOAuthClientClear).toHaveBeenCalledWith("s1", "space"));
+    expect((admin as HTMLDetailsElement).open).toBe(true);
+  });
+
+  it("keeps the Admin disclosure open and its draft across a background refresh", async () => {
+    const [servers, setServers] = createSignal<McpServer[]>([{ ...server }]);
+    const onOAuthInfo = vi.fn(async () => oauthInfo());
+    const view = render(() => (
+      <PluginConnection
+        servers={servers()}
+        accountId="u1"
+        isAdmin={true}
+        members={3}
+        busy={false}
+        scope="space"
+        onScopeChange={vi.fn()}
+        onSignIn={vi.fn(async () => {})}
+        onConnect={vi.fn(async () => {})}
+        onRetry={vi.fn(async () => {})}
+        onOAuthInfo={onOAuthInfo}
+        onOAuthClientSet={vi.fn(async () => true)}
+        onOAuthClientClear={vi.fn(async () => true)}
+      />
+    ));
+    flush();
+    await openOAuth(view);
+    const details = element<HTMLDetailsElement>(view, '[data-oauth-admin="s1"]');
+    const summary = element<HTMLElement>(view, '[data-oauth-admin="s1"] summary');
+    expect(details.open).toBe(false);
+    flush(() => fireEvent.click(summary));
+    expect(details.open).toBe(true);
+    typeInto(view, "oauth_admin_client_id_s1", "draft-space-client");
+
+    // A background mcp_list refresh replaces every server object.
+    flush(() => setServers([{ ...server }]));
+    const refreshed = element<HTMLDetailsElement>(view, '[data-oauth-admin="s1"]');
+    expect(refreshed.open).toBe(true);
+    expect(element<HTMLInputElement>(view, 'input[name="oauth_admin_client_id_s1"]').value).toBe(
+      "draft-space-client",
+    );
+  });
+
+  it("lets a personal server's owner save and clear its OAuth app without an Admin section", async () => {
+    const onOAuthClientSet = vi.fn(async () => true);
+    const onOAuthClientClear = vi.fn(async () => true);
+    const personal: McpServer = {
+      ...server,
+      scope: "user",
+      user: "u1",
+      by: "u1",
+    };
+    const { view } = renderConnection({
+      servers: [personal],
+      isAdmin: true,
+      onOAuthClientSet,
+      onOAuthClientClear,
+    });
+    const panel = await openOAuth(view);
+    expect(panel.querySelector("h4")).toBeNull();
+    expect(panel.textContent).not.toContain("My OAuth app");
+    expect(panel.textContent).toContain("No OAuth client is configured yet.");
+    expect(view.container.querySelector('[data-oauth-admin="s1"]')).toBeNull();
+    typeInto(view, "oauth_client_id_s1", "personal-client");
+    flush(() => fireEvent.click(button(view, "No secret")));
+    flush(() => fireEvent.submit(element<HTMLFormElement>(view, '[data-form="oauth-client-s1"]')));
+    await waitFor(() => expect(onOAuthClientSet).toHaveBeenCalled());
+    expect(onOAuthClientSet.mock.calls[0]).toEqual([
+      "s1",
+      "user",
+      "personal-client",
+      null,
+      null,
+      "none",
+      true,
+    ]);
+    cleanup();
+
+    const configured = renderConnection({
+      servers: [
+        {
+          ...personal,
+          oauth_client: {
+            client_id: "personal-client",
+            has_secret: false,
+            auth_method: "none",
+            send_resource: true,
+            source: "space",
+          },
+        },
+      ],
+      isAdmin: true,
+      onOAuthClientClear,
+    });
+    const configuredPanel = await openOAuth(configured.view);
+    expect(configuredPanel.textContent).toContain("personal-client");
+    expect(configured.view.container.querySelector('[data-oauth-admin="s1"]')).toBeNull();
+    flush(() => fireEvent.click(button(configured.view, "Clear client")));
+    await waitFor(() => expect(button(configured.view, "Clear client").disabled).toBe(false));
+    flush(() => fireEvent.click(button(configured.view, "Clear client")));
+    await waitFor(() => expect(onOAuthClientClear).toHaveBeenCalledWith("s1", "user"));
   });
 });
 

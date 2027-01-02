@@ -2916,7 +2916,7 @@ const app = {
   "plugins.connection.oauth.deploymentNote":
     "The deployment provides this client. Saving one here overrides it in this Space.",
   "plugins.connection.oauth.fallbackHint":
-    "Your sign-in currently uses {source}. Save your own app below to override it for yourself.",
+    "Your sign-in currently uses the app configured by {source}. Save your own app below to override it for yourself.",
   "plugins.connection.oauth.githubGuide":
     "Create a GitHub OAuth App under GitHub Settings → Developers → OAuth Apps → New OAuth App, then paste the Redirect URI above into its Authorization callback URL.",
   "plugins.connection.oauth.githubGuideLink": "Open GitHub developer settings",

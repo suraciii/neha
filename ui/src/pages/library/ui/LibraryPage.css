@@ -383,6 +383,17 @@
     background: var(--sunken);
   }
 
+  .plugin-connections__oauth-personal,
+  .plugin-connections__oauth-admin .disclosure__content {
+    display: grid;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
+  .plugin-connections__oauth-admin {
+    min-width: 0;
+  }
+
   .plugin-connections__oauth-form {
     display: grid;
     gap: var(--sp-3);
@@ -392,6 +403,12 @@
     display: grid;
     gap: var(--sp-1);
     min-width: 0;
+  }
+
+  .plugin-connections__oauth-redirect > * {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
 
   .plugin-connections__oauth-guide {
