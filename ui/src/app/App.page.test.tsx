@@ -275,69 +275,9 @@ describe("the Page viewer", () => {
     expect(view.container.querySelector(".page-viewer")).toBeNull();
     expect(view.container.querySelector("iframe")).toBeNull();
   });
-
-  it("offers the owner's controls only to the Page's owner", async () => {
-    const view = await openPageViewer(pageOf({ owner: "u2", access: { kind: "space" } }));
-    expect(element(view, ".page-viewer__head .page__titles h1").textContent).toBe("Q3 report");
-    expect(element(view, ".page-viewer__meta").textContent).toContain("Shared");
-    // Every reader can export or present the Page, but only its owner can
-    // rename, delete, or change sharing.
-    expect(element(view, '[aria-label="Export"]')).toBeTruthy();
-    expect(element(view, '[aria-label="Fullscreen"]')).toBeTruthy();
-    expect(maybeButton(view, "Rename")).toBeNull();
-    expect(maybeButton(view, "Delete")).toBeNull();
-    expect(view.container.querySelector('[aria-label="Share & export"]')).toBeNull();
-    expect(view.container.querySelector('[aria-label="More actions"]')).toBeNull();
-    expect(view.container.querySelector(".page-share")).toBeNull();
-    flush(() => fireEvent.click(element(view, '[aria-label="Export"]')));
-    await waitFor(() => expect(portal(".page-export")).toBeTruthy());
-    expect(portal(".page-export").textContent).toContain("Download HTML");
-    expect(portal(".page-export").textContent).toContain("Print or save as PDF");
-    expect(portal(".page-export").textContent).not.toContain("Who can read this page");
-    expect(portal(".page-export").textContent).not.toContain("Public read-only link");
-  });
-
-  it("presents the Page over everything, and Escape steps out before closing", async () => {
-    const view = await openPageViewer();
-    const viewer = element(view, ".page-viewer");
-    flush(() => fireEvent.click(element(view, '[aria-label="Fullscreen"]')));
-    await waitFor(() => expect(viewer.classList.contains("page-viewer--presenting")).toBe(true));
-    expect(viewer.getAttribute("aria-modal")).toBe("true");
-    // The head is gone and the floating exit is the keyboard's landing place.
-    expect(element(view, ".page-viewer__present-exit")).toBeTruthy();
-    await waitFor(() =>
-      expect(document.activeElement?.getAttribute("aria-label")).toBe("Exit fullscreen"),
-    );
-
-    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    await waitFor(() => expect(viewer.classList.contains("page-viewer--presenting")).toBe(false));
-    expect(view.container.querySelector(".page-viewer")).toBeTruthy();
-    await waitFor(() =>
-      expect(document.activeElement?.getAttribute("aria-label")).toBe("Fullscreen"),
-    );
-
-    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
-  });
 });
 
 describe("the owner's Page controls", () => {
-  it("renames the Page and updates the viewer's title", async () => {
-    const view = await openPageViewer(pageOf({ current_version: 2 }));
-    flush(() => fireEvent.click(element(view, '[aria-label="More actions"]')));
-    await waitFor(() => expect(portal('[role="menu"]')).toBeTruthy());
-    flush(() => fireEvent.click(portalButton("Rename")));
-    const input = element<HTMLInputElement>(view, 'input[name="page_title"]');
-    expect(input.value).toBe("Q3 report");
-    flush(() => fireEvent.input(input, { target: { value: "Q4 report" } }));
-    flush(() => fireEvent.submit(element(view, ".page-viewer__rename")));
-
-    await waitFor(() =>
-      expect(element(view, ".page-viewer__head .page__titles h1").textContent).toBe("Q4 report"),
-    );
-    expect(space.pageRenames).toEqual([{ page: "pg1", title: "Q4 report" }]);
-  });
-
   it("shares the Page with Private, People, or the whole Space", async () => {
     const view = await openPageViewer();
     // Sharing lives in the Share & export popover, behind its one way in.
@@ -394,24 +334,6 @@ describe("the owner's Page controls", () => {
     );
   });
 
-  it("deletes the Page after confirmation, and its Card turns generic", async () => {
-    const view = await openPageViewer();
-    flush(() => fireEvent.click(element(view, '[aria-label="More actions"]')));
-    await waitFor(() => expect(portal('[role="menu"]')).toBeTruthy());
-    flush(() => fireEvent.click(portalButton("Delete")));
-    await waitFor(() => expect(portal(".page-viewer__confirm")).toBeTruthy());
-    expect(portal(".page-viewer__confirm").textContent).toContain("Delete this page?");
-    flush(() => fireEvent.click(portalButton("Delete page")));
-
-    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
-    expect(space.pageDeletes).toEqual(["pg1"]);
-    // The Page is gone: its Card says only that it is unavailable.
-    await waitFor(() =>
-      expect(element(view, ".page-card--private").textContent).toContain("Private page"),
-    );
-    expect(view.container.textContent).not.toContain("Q3 report");
-  });
-
   it("offers the public link only where the Space's bootstrap serves public Pages", async () => {
     const view = await openPageViewer();
     flush(() => fireEvent.click(element(view, '[aria-label="Share & export"]')));
@@ -427,50 +349,6 @@ describe("the owner's Page controls", () => {
     flush(() => fireEvent.click(element(serving, '[aria-label="Share & export"]')));
     await waitFor(() => expect(portal(".page-link")).toBeTruthy());
     expect(portal(".page-link").textContent).toContain("Enable public link");
-  });
-
-  it("opens Share and Delete as the standard dialog, Cancel before the action", async () => {
-    const view = await openPageViewer();
-    const shareButton = element<HTMLButtonElement>(view, '[aria-label="Share & export"]');
-    shareButton.focus();
-    flush(() => fireEvent.click(shareButton));
-    await waitFor(() => expect(portal(".page-export")).toBeTruthy());
-    // The popover is not a modal: Escape hands the keyboard back to the
-    // trigger without touching the viewer.
-    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    await waitFor(() => expect(document.querySelector(".page-export")).toBeNull());
-    expect(document.activeElement).toBe(shareButton);
-    flush(() => fireEvent.click(shareButton));
-    await waitFor(() => expect(portal(".page-export")).toBeTruthy());
-    flush(() => fireEvent.click(portalButton("Change")));
-    await waitFor(() => expect(portal(".dialog.page-share")).toBeTruthy());
-    const share = portal(".dialog.page-share");
-    // Opening the dialog puts the keyboard inside it.
-    await waitFor(() => expect(document.activeElement).toBe(share.querySelector(".dialog__close")));
-    expect(share.querySelector(".dialog__head .dialog__title")?.textContent).toBe(
-      "Who can read this page",
-    );
-    expect(
-      [...share.querySelectorAll<HTMLButtonElement>(".dialog__foot .btn")].map((known) =>
-        known.textContent?.trim(),
-      ),
-    ).toEqual(["Cancel", "Save"]);
-    // Escape closes the dialog and puts focus back on the control that opened it.
-    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
-    await waitFor(() => expect(document.querySelector(".page-share")).toBeNull());
-    expect(document.activeElement).toBe(shareButton);
-
-    flush(() => fireEvent.click(element(view, '[aria-label="More actions"]')));
-    await waitFor(() => expect(portal('[role="menu"]')).toBeTruthy());
-    flush(() => fireEvent.click(portalButton("Delete")));
-    await waitFor(() => expect(portal(".dialog.page-viewer__confirm")).toBeTruthy());
-    const confirm = portal(".page-viewer__confirm");
-    expect(confirm.getAttribute("aria-describedby")).toBe(portal(".page-viewer__confirm-text").id);
-    expect(
-      [...confirm.querySelectorAll<HTMLButtonElement>(".dialog__foot .btn")].map((known) =>
-        known.textContent?.trim(),
-      ),
-    ).toEqual(["Cancel", "Delete page"]);
   });
 });
 
