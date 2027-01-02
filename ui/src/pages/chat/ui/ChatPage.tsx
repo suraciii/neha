@@ -125,6 +125,8 @@ export default function ChatPage(props: ChatPageProps) {
     busy: busyChat,
     activity,
     stopped: stoppedActivity,
+    threadStopped,
+    retireThreadStoppedForBot,
     shown: shownActivity,
     waiting: waitingOf,
     waitingRun: waitingRunOf,
@@ -935,6 +937,8 @@ export default function ChatPage(props: ChatPageProps) {
               stopping: () => stopping() || (!group() && workStoppingSignal()),
               activity,
               stopped,
+              threadStopped,
+              retireThreadStoppedForBot,
               focus: paneFocus,
               focusMessage: paneMessage,
               composerFocusRequest: () => {

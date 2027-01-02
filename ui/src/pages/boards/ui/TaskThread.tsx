@@ -1417,7 +1417,9 @@ export default function TaskThread(props: TaskThreadProps) {
     dependents().length > 0 ||
     props.tasksError !== null;
 
-  function stateIcon(state: TaskView["state"]): "clock" | "play" | "alert" | "check" | "x" {
+  function stateIcon(
+    state: TaskView["state"],
+  ): "clock" | "play" | "pause" | "alert" | "check" | "x" {
     switch (state) {
       case "draft":
       case "ready":
@@ -1426,6 +1428,8 @@ export default function TaskThread(props: TaskThreadProps) {
       case "claimed":
       case "in_progress":
         return "play";
+      case "paused":
+        return "pause";
       case "blocked":
       case "failed":
         return "alert";

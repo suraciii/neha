@@ -362,6 +362,14 @@ export default function TaskDialog(props: TaskDialogProps) {
   };
   const taskRecovery = createMemo(() => {
     const current = shownTask();
+    if (current !== null && current.state === "paused") {
+      return {
+        icon: "pause" as const,
+        label: t("task.state.paused"),
+        tone: "normal" as const,
+        actionTone: "quiet" as const,
+      };
+    }
     if (current === null || current.state !== "in_progress") return null;
     const live = taskLive();
     if (live === null) return null;
@@ -522,6 +530,8 @@ export default function TaskDialog(props: TaskDialogProps) {
         return "connected";
       case "danger":
         return state === "blocked" ? "attention" : "failed";
+      case "warning":
+        return "attention";
       default:
         return "idle";
     }

@@ -2089,7 +2089,9 @@ fn task_list_bucket(
         return Some(TaskListBucket::Running);
     }
     match state {
-        TaskState::Waiting | TaskState::Ready | TaskState::Draft => Some(TaskListBucket::Backlog),
+        TaskState::Waiting | TaskState::Ready | TaskState::Draft | TaskState::Paused => {
+            Some(TaskListBucket::Backlog)
+        }
         TaskState::Completed => Some(TaskListBucket::Completed),
         TaskState::Canceled
         | TaskState::Claimed

@@ -18,6 +18,7 @@ import { isRestartRecoveredError } from "@/shared/lib/errors";
 interface RunActivityDeps {
   activeId: Accessor<string | null>;
   runChatOf: (run: string) => string | undefined;
+  runThreadOf?: (run: string) => string | undefined;
   botOf: (run: string) => string | undefined;
   usageOf: (run: string) => Usage | null;
 }
@@ -100,6 +101,12 @@ export function createRunActivity(deps: RunActivityDeps) {
   // the follow: the end it shows is the only trace the stream keeps of the
   // work, and a new Run may take the live row beside it.
   const [stoppedActivity, setStoppedActivity] = createSignal<RunActivity | null>(null);
+  // A Group or Board Thread's quiet stopped row, keyed by Conversation and
+  // Thread. The 1:1 Chat keeps `stoppedActivity`; this map keeps sibling
+  // Threads and Bots from leaking a row into one another.
+  const [threadStoppedActivities, setThreadStoppedActivities] = createSignal<
+    Record<string, RunActivity>
+  >({});
   // The newest plan the record named for each Run, by Run. A plan belongs to one
   // Run and a Chat's row shows how much of its plan is done, so the page keeps
   // it for every Run it hears about, not only the one it follows.
@@ -162,6 +169,60 @@ export function createRunActivity(deps: RunActivityDeps) {
 
   function startedAtOf(run: string): string | null {
     return startedAtByRun.get(run) ?? null;
+  }
+
+  function threadStoppedKey(chat: string, thread: string | null): string {
+    return `${chat}\u0000${thread ?? ""}`;
+  }
+
+  // Records one User-stopped Group/Board Run's quiet row. A newer stop in the
+  // same Thread replaces the row; another Thread or Bot keeps its own.
+  function noteThreadStopped(run: string, activity: RunActivity) {
+    const chat = deps.runChatOf(run);
+    const thread = deps.runThreadOf?.(run) ?? activity.threadId ?? null;
+    if (chat === undefined || thread === null) return;
+    const bot = activity.bot ?? deps.botOf(run) ?? null;
+    const stamped: RunActivity = {
+      ...activity,
+      ...(bot === null ? {} : { bot }),
+      threadId: thread,
+    };
+    setThreadStoppedActivities((current) => ({
+      ...current,
+      [threadStoppedKey(chat, thread)]: withRunState(run, stamped) ?? stamped,
+    }));
+  }
+
+  // Retires the Thread's stopped row when a new Run of the same Bot finishes
+  // or the User sends that Bot another Message.
+  function retireThreadStopped(run: string) {
+    const chat = deps.runChatOf(run);
+    const thread = deps.runThreadOf?.(run);
+    if (chat === undefined || thread === undefined) return;
+    const bot = deps.botOf(run);
+    setThreadStoppedActivities((current) => {
+      const key = threadStoppedKey(chat, thread);
+      const entry = current[key];
+      if (entry === undefined || (bot !== undefined && entry.bot !== bot)) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  }
+
+  function retireThreadStoppedForBot(chat: string, thread: string, bot: string) {
+    setThreadStoppedActivities((current) => {
+      const key = threadStoppedKey(chat, thread);
+      const entry = current[key];
+      if (entry === undefined || entry.bot !== bot) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  }
+
+  function threadStopped(chat: string, thread: string): RunActivity | null {
+    return threadStoppedActivities()[threadStoppedKey(chat, thread)] ?? null;
   }
 
   // The active milliseconds banked for one Run before its current segment.
@@ -860,12 +921,17 @@ export function createRunActivity(deps: RunActivityDeps) {
     setActivity(null);
     setStoppedActivity(null);
     setGroupActivities({});
+    setThreadStoppedActivities({});
   }
 
   return {
     activity,
     groupActivities,
     stoppedActivity,
+    threadStopped,
+    noteThreadStopped,
+    retireThreadStopped,
+    retireThreadStoppedForBot,
     plans,
     setActivity,
     setGroupActivities,

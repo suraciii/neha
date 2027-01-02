@@ -39,7 +39,7 @@ pub(super) const MAX_TASK_LIST_LIMIT: u32 = 50;
 pub(super) const MAX_TASK_LIST_COMPLETED_SINCE_HOURS: u32 = 720;
 
 /// The most lifecycle states one `task_list` call filters by.
-pub(super) const MAX_TASK_LIST_STATES: usize = 9;
+pub(super) const MAX_TASK_LIST_STATES: usize = 10;
 
 /// Every Task lifecycle state in wire order, for the `task_list` schema.
 const TASK_STATE_NAMES: [&str; MAX_TASK_LIST_STATES] = [
@@ -49,6 +49,7 @@ const TASK_STATE_NAMES: [&str; MAX_TASK_LIST_STATES] = [
     "claimed",
     "in_progress",
     "blocked",
+    "paused",
     "completed",
     "failed",
     "canceled",

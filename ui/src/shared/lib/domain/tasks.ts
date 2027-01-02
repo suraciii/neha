@@ -11,6 +11,7 @@ export const TASK_STATES: TaskState[] = [
   "claimed",
   "in_progress",
   "blocked",
+  "paused",
   "completed",
   "failed",
   "canceled",
@@ -39,6 +40,7 @@ export function boardTaskLane(state: TaskState): BoardTaskLane {
     case "in_progress":
       return "doing";
     case "blocked":
+    case "paused":
     case "failed":
       return "attention";
     case "completed":
@@ -51,7 +53,7 @@ export function boardTaskLane(state: TaskState): BoardTaskLane {
 // One authoritative state-to-label and tone mapping for every Task surface:
 // Thread badges, Board cards, Task dialogs, and the state-history timeline.
 // `claimed` and `in_progress` intentionally share one user-facing label.
-export type TaskStateTone = "neutral" | "danger" | "success";
+export type TaskStateTone = "neutral" | "danger" | "success" | "warning";
 
 const TASK_STATE_LABEL_KEYS: Record<TaskState, MessageKey> = {
   draft: "task.state.draft",
@@ -60,6 +62,7 @@ const TASK_STATE_LABEL_KEYS: Record<TaskState, MessageKey> = {
   claimed: "task.state.claimed",
   in_progress: "task.state.in_progress",
   blocked: "task.state.blocked",
+  paused: "task.state.paused",
   completed: "task.state.completed",
   failed: "task.state.failed",
   canceled: "task.state.canceled",
@@ -74,6 +77,8 @@ export function taskStateTone(state: TaskState): TaskStateTone {
     case "blocked":
     case "failed":
       return "danger";
+    case "paused":
+      return "warning";
     case "completed":
       return "success";
     default:

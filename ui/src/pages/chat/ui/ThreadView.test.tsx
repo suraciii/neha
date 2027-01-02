@@ -12,6 +12,7 @@ import type {
   Group,
   GroupApproval,
   Message,
+  MessageRoute,
   QuestionView,
   RunActivity,
   SummonAttentionItem,
@@ -216,6 +217,9 @@ function threadView(
     onOpenActiveWork?: ChatFlatProps["onOpenActiveWork"];
     taskEvents?: number;
     onTaskStatusRefresh?: (args?: Record<string, unknown>) => unknown;
+    onOpenRun?: ChatFlatProps["onOpenRun"];
+    threadStopped?: ChatFlatProps["threadStopped"];
+    retireThreadStoppedForBot?: ChatFlatProps["retireThreadStoppedForBot"];
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
@@ -382,6 +386,9 @@ function threadView(
     onBack: () => {},
     onBot: () => {},
     onOpenActiveWork: options.onOpenActiveWork,
+    onOpenRun: options.onOpenRun,
+    threadStopped: options.threadStopped,
+    retireThreadStoppedForBot: options.retireThreadStoppedForBot,
   };
   const flat = {
     ...base,
@@ -647,6 +654,79 @@ describe("ThreadView work row and approvals", () => {
     const jump = view.getByRole("button", { name: "1 more pending" });
     expect(jump.textContent).toContain("1 more pending");
     expect(view.container.textContent).not.toContain("Waiting");
+  });
+});
+
+describe("ThreadView stopped Thread row", () => {
+  const stoppedActivity: RunActivity = {
+    run: "r-stop",
+    bot: "b1",
+    step: 3,
+    actions: [],
+    plan: [],
+    files: [],
+    error: null,
+    usage: null,
+  };
+  const actingMessage: Message = {
+    ...root,
+    id: "m-stop",
+    seq: "t1-stop",
+    text: "Stop this",
+    run: "r-stop",
+  };
+  const stoppedTitle = () =>
+    `${t("chat.activity.stopped.title")} · ${t("chat.activity.stopped.kept")}`;
+
+  it("shows the Thread's stopped Run and offers Continue to its Acting User", async () => {
+    const onSend = vi.fn(
+      async (_text: string, _files: File[], _route?: MessageRoute) => "sent" as const,
+    );
+    const retire = vi.fn();
+    const view = threadView({
+      messages: [root, actingMessage],
+      threadStopped: (chat, thread) => (chat === "g1" && thread === "t1" ? stoppedActivity : null),
+      onSend,
+      retireThreadStoppedForBot: retire,
+    });
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: t("chat.activity.continue") })).toBeTruthy(),
+    );
+    const button = view.getByRole("button", { name: t("chat.activity.continue") });
+    const row = button.closest("article");
+    expect(row?.textContent).toContain(stoppedTitle());
+    flush(() => fireEvent.click(button));
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+    expect(onSend.mock.calls[0]?.[0]).toBe(`@Scout ${t("chat.activity.continuePrompt")}`);
+    expect(onSend.mock.calls[0]?.[2]).toEqual({
+      mentions: ["b1"],
+      replyTo: "t1",
+      thread: "t1",
+    });
+    await waitFor(() => expect(retire).toHaveBeenCalledWith("g1", "t1", "b1"));
+  });
+
+  it("keeps the row out of a sibling Thread", async () => {
+    const view = threadView({
+      messages: [root, actingMessage],
+      threadStopped: (chat, thread) => (chat === "g1" && thread === "t1" ? stoppedActivity : null),
+    });
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: t("chat.activity.continue") })).toBeTruthy(),
+    );
+    view.setThread("t2");
+    await waitFor(() =>
+      expect(view.queryByRole("button", { name: t("chat.activity.continue") })).toBeNull(),
+    );
+  });
+
+  it("shows the row to an observer without offering Continue", async () => {
+    const view = threadView({
+      messages: [root],
+      threadStopped: (chat, thread) => (chat === "g1" && thread === "t1" ? stoppedActivity : null),
+    });
+    await waitFor(() => expect(view.container.textContent).toContain(stoppedTitle()));
+    expect(view.queryByRole("button", { name: t("chat.activity.continue") })).toBeNull();
   });
 });
 

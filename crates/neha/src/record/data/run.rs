@@ -65,6 +65,19 @@ impl RunStatus {
     }
 }
 
+/// Why a Run was stopped before it answered or failed.
+///
+/// A User Stop is a deliberate end of a Run by a User. Other cancellations
+/// (queue yield, a Task or archive cascade, a deleted Bot) are not User Stops
+/// and leave the cause absent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum RunStopCause {
+    /// A User ended the Run by stopping it.
+    UserStop,
+}
+
 /// Where a run came from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -683,6 +696,13 @@ pub struct RunFinished {
     /// then reads the failure text alone. A successful Run carries none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
+    /// Why the Run was stopped, when a User stopped it.
+    ///
+    /// `None` for every other end and for a record written before the field
+    /// existed. A reader must not infer a User Stop from `status: cancelled`
+    /// alone: queue yields, claim cascades, and deletions also cancel Runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_cause: Option<RunStopCause>,
     /// Whether the Run read text it did not write (the aggregate level).
     ///
     /// `true` covers both its own Computer's shell, file, screen, and Computer
