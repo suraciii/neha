@@ -62,6 +62,27 @@ describe("view Card parser", () => {
     ]);
   });
 
+  it("accepts and preserves the warning tone on metric, detail, and meter nodes", () => {
+    const parsed = viewCardReference(
+      cardOf({
+        title: "Quota",
+        body: [
+          { kind: "metric", label: "Remaining", value: "5%", tone: "warning" },
+          { kind: "detail", label: "Limit", value: "5%", tone: "warning" },
+          { kind: "meter", label: "Used", value: 95, max: 100, tone: "warning" },
+          { kind: "detail", label: "No value", tone: "warning" },
+        ],
+      }),
+    );
+
+    expect(parsed?.body).toEqual([
+      { kind: "metric", label: "Remaining", value: "5%", tone: "warning" },
+      { kind: "detail", label: "Limit", value: "5%", tone: "warning" },
+      { kind: "meter", label: "Used", value: 95, max: 100, tone: "warning" },
+      { kind: "detail", label: "No value" },
+    ]);
+  });
+
   it("counts at most four valid UUID images across rows, tabs, and folds", () => {
     const parsed = viewCardReference(
       cardOf({

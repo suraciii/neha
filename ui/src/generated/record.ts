@@ -5612,7 +5612,7 @@ actions?: Array<ViewCardAction>, };
 /**
  * Semantic tone for a linear meter, matching the client `Meter` primitive.
  */
-export type ViewCardMeterTone = "accent" | "success" | "danger";
+export type ViewCardMeterTone = "accent" | "success" | "warning" | "danger";
 
 /**
  * One declarative node inside a view Card.
@@ -5739,7 +5739,7 @@ body: Array<ViewCardNode>, };
 /**
  * Semantic tone for a metric highlight, strictly within Neha's paper-ink rules.
  */
-export type ViewCardTone = "neutral" | "success" | "danger";
+export type ViewCardTone = "neutral" | "success" | "warning" | "danger";
 
 /**
  * Which web activity produced one recorded result.
