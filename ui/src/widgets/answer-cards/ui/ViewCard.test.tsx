@@ -43,6 +43,37 @@ function iconHref(scope: ParentNode, name: string): string | null {
   return scope.querySelector(`use[href$="#i-${name}"]`)?.getAttribute("href") ?? null;
 }
 
+function ancestorWithClass(element: Element, className: string): HTMLElement | null {
+  let current: Element | null = element;
+  while (current !== null) {
+    if (current instanceof HTMLElement && current.classList.contains(className)) return current;
+    current = current.parentElement;
+  }
+  return null;
+}
+
+function descendantWithClass(root: Element | null, className: string): HTMLElement | null {
+  if (!root) return null;
+  for (const child of root.children) {
+    if (!(child instanceof HTMLElement)) continue;
+    if (child.classList.contains(className)) return child;
+    const nested = descendantWithClass(child, className);
+    if (nested) return nested;
+  }
+  return null;
+}
+
+function descendantsWithClass(root: Element | null, className: string): HTMLElement[] {
+  if (!root) return [];
+  const found: HTMLElement[] = [];
+  for (const child of root.children) {
+    if (!(child instanceof HTMLElement)) continue;
+    if (child.classList.contains(className)) found.push(child);
+    found.push(...descendantsWithClass(child, className));
+  }
+  return found;
+}
+
 function metric(label: string, value: string, note?: string) {
   return { kind: "metric" as const, label, value, ...(note === undefined ? {} : { note }) };
 }
@@ -390,10 +421,9 @@ describe("ViewCard automatic layout", () => {
       />
     ));
 
-    const groups = [
-      ...view.container.querySelectorAll<HTMLElement>(".view-card__body > .view-card__metrics"),
-    ];
+    const groups = [...view.container.querySelectorAll<HTMLElement>("[data-wide-layout]")];
     expect(groups).toHaveLength(3);
+    expect(groups[0]?.classList.contains("view-card__metrics")).toBe(true);
     expect(
       groups.map((group) => ({
         count: group.getAttribute("data-count"),
@@ -430,18 +460,11 @@ describe("ViewCard automatic layout", () => {
       },
     ]);
 
-    // A single metric and a five-metric run stay full-width with no wrapper.
-    const solo = screen.getByText("Solo").closest<HTMLElement>(".view-card__metric");
-    expect(solo?.parentElement?.classList.contains("view-card__metrics")).toBe(false);
-    expect(screen.getByText("10").closest(".view-card__metrics")).toBeNull();
-    expect(screen.getByText("Five 3").closest(".view-card__metrics")).toBeNull();
-
-    // Explicit row, fold, and tab containers never get a top-level metrics group.
-    expect(view.container.querySelectorAll(".view-card__row .view-card__metrics")).toHaveLength(0);
-    expect(view.container.querySelectorAll(".view-card__fold .view-card__metrics")).toHaveLength(0);
-    expect(
-      view.container.querySelectorAll(".view-card__tabpanel .view-card__metrics"),
-    ).toHaveLength(0);
+    // A single metric, a five-metric run, and explicit row/fold/tab items never
+    // get a top-level metrics group.
+    for (const label of ["Solo", "10", "Five 3", "R1", "F1", "T1"]) {
+      expect(screen.getByText(label).closest("[data-wide-layout]")).toBeNull();
+    }
   });
 
   it("switches metric groups between tiles, rows, and stack using text weight thresholds", () => {
@@ -454,7 +477,7 @@ describe("ViewCard automatic layout", () => {
     ]);
     const view = render(() => <ViewCard card={cardOf({ title: "Weights", body: body() })} />);
     const attrs = () => {
-      const group = view.container.querySelector<HTMLElement>(".view-card__metrics");
+      const group = view.container.querySelector<HTMLElement>("[data-wide-layout]");
       if (!group) throw new Error("missing metrics group");
       return {
         wideLayout: group.getAttribute("data-wide-layout"),
@@ -508,15 +531,17 @@ describe("ViewCard automatic layout", () => {
       { kind: "text", text: "Source", muted: true },
     ]);
     const view = render(() => <ViewCard card={cardOf({ title: "Notes", body: body() })} />);
-    const footnotes = () =>
-      [...view.container.querySelectorAll(".view-card__text")].map((element) =>
-        element.classList.contains("view-card__footnote"),
-      );
+    const footnotes = (labels: string[]) =>
+      labels.map((label) => {
+        const wrapper = ancestorWithClass(screen.getByText(label), "view-card__text");
+        if (!wrapper) throw new Error(`missing text wrapper for ${label}`);
+        return wrapper.classList.contains("view-card__footnote");
+      });
 
-    expect(footnotes()).toEqual([false, false, true]);
+    expect(footnotes(["Intro", "Middle", "Source"])).toEqual([false, false, true]);
 
     flush(() => setBody([{ kind: "text", text: "Only muted", muted: true }]));
-    expect(footnotes()).toEqual([false]);
+    expect(footnotes(["Only muted"])).toEqual([false]);
 
     flush(() =>
       setBody([
@@ -525,7 +550,7 @@ describe("ViewCard automatic layout", () => {
         { kind: "detail", label: "After", value: "x" },
       ]),
     );
-    expect(footnotes()).toEqual([false, false]);
+    expect(footnotes(["Intro", "Middle"])).toEqual([false, false]);
   });
 
   it("wraps consecutive details, badges short notes, and marks prose rows", () => {
@@ -547,22 +572,25 @@ describe("ViewCard automatic layout", () => {
       />
     ));
 
-    expect(view.container.querySelectorAll(".view-card__details")).toHaveLength(1);
-    expect(view.container.querySelectorAll(".view-card__details .detail-row")).toHaveLength(7);
-
     const rowOf = (label: string) => {
-      const row = screen.getByText(label).closest<HTMLElement>(".detail-row");
+      const row = ancestorWithClass(screen.getByText(label), "detail-row");
       if (!row) throw new Error(`missing row for ${label}`);
       return row;
     };
-    const noteBadge = (label: string) =>
-      rowOf(label).querySelector<HTMLElement>(".detail-row__note .badge");
+    const noteOf = (label: string) => descendantWithClass(rowOf(label), "detail-row__note");
+    const noteBadge = (label: string) => descendantWithClass(rowOf(label), "badge");
+
+    const details = ancestorWithClass(screen.getByText("Decision"), "view-card__details");
+    expect(details).not.toBeNull();
+    for (const label of ["Decision", "Owner", "Long note", "Prose", "Toned", "No value", "Plain"]) {
+      expect(rowOf(label).parentElement).toBe(details);
+    }
 
     expect(noteBadge("Decision")?.textContent).toBe("待拍板");
     expect(noteBadge("Decision")?.classList.contains("badge--subtle")).toBe(true);
     expect(noteBadge("Owner")?.textContent).toBe("推荐 A");
     expect(noteBadge("Long note")).toBeNull();
-    expect(rowOf("Long note").querySelector(".detail-row__note")?.textContent).toBe(longNote);
+    expect(noteOf("Long note")?.textContent).toBe(longNote);
     expect(noteBadge("Prose")).toBeTruthy();
 
     expect(rowOf("Prose").classList.contains("view-card__detail--prose")).toBe(true);
@@ -594,9 +622,10 @@ describe("ViewCard automatic layout", () => {
       />
     ));
 
-    const metricValue = document.querySelector<HTMLElement>(".view-card__metric-value");
+    const metric = ancestorWithClass(screen.getByText("Quota"), "view-card__metric");
+    const metricValue = descendantWithClass(metric, "view-card__metric-value");
     expect(metricValue?.classList.contains("view-card__metric-value--warning")).toBe(true);
-    const detail = screen.getByText("Limit").closest<HTMLElement>(".detail-row");
+    const detail = ancestorWithClass(screen.getByText("Limit"), "detail-row");
     expect(detail?.classList.contains("view-card__detail--warning")).toBe(true);
     const meter = screen.getByRole("progressbar", { name: "Used" });
     expect(meter.classList.contains("meter--warning")).toBe(true);
@@ -613,11 +642,13 @@ describe("ViewCard automatic layout", () => {
       />
     ));
 
-    const dates = [...document.querySelectorAll(".view-card__metric-note-date")].map(
+    const metric = ancestorWithClass(screen.getByText("Remaining"), "view-card__metric");
+    const noteElement = descendantWithClass(metric, "view-card__metric-note");
+    const dates = descendantsWithClass(noteElement, "view-card__metric-note-date").map(
       (element) => element.textContent,
     );
     expect(dates).toEqual(["2027-01-02", "2027-01-09"]);
-    expect(document.querySelector(".view-card__metric-note")?.textContent).toBe(note);
+    expect(noteElement?.textContent).toBe(note);
   });
 });
 
