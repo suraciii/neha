@@ -182,6 +182,13 @@ export function CredentialDialog(props: CredentialDialogProps) {
 
   let dialogPanel: HTMLDivElement | undefined;
   let disposed = false;
+  // Every control the form has shown this session, so a field subtree that is
+  // unmounted before a mode/schema switch is still scrubbed through its real
+  // element reference rather than only through the last mounted panel.
+  const seenControls = new Set<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>();
+  let panelObserver: MutationObserver | undefined;
+  let observedPanel: HTMLDivElement | undefined;
+  let panelTrackListener: ((event: Event) => void) | undefined;
 
   // The chosen entry, or the best compatible match until the User picks
   // another one. The dialog does not copy the choice into state when entries
@@ -239,24 +246,40 @@ export function CredentialDialog(props: CredentialDialogProps) {
     props.request.template !== "card" &&
     props.request.template !== "contact";
 
-  // Scrub the actual form controls before they detach: clearing only the
-  // signals can leave the old value on a detached input node that a reference
-  // still holds.
-  function scrubDomControls(): void {
-    if (dialogPanel === undefined) return;
-    for (const control of dialogPanel.querySelectorAll<
+  function scrubControl(control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): void {
+    if (
+      control instanceof HTMLInputElement &&
+      (control.type === "checkbox" || control.type === "radio")
+    ) {
+      control.checked = false;
+    } else {
+      control.value = "";
+      if (control instanceof HTMLInputElement) control.removeAttribute("value");
+    }
+  }
+
+  function scrubTree(node: Node): void {
+    if (!(node instanceof Element)) return;
+    if (
+      node instanceof HTMLInputElement ||
+      node instanceof HTMLTextAreaElement ||
+      node instanceof HTMLSelectElement
+    ) {
+      scrubControl(node);
+    }
+    for (const control of node.querySelectorAll<
       HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
     >("input, textarea, select")) {
-      if (
-        control instanceof HTMLInputElement &&
-        (control.type === "checkbox" || control.type === "radio")
-      ) {
-        control.checked = false;
-      } else {
-        control.value = "";
-        if (control instanceof HTMLInputElement) control.removeAttribute("value");
-      }
+      scrubControl(control);
     }
+  }
+
+  // Scrub the actual form controls before they detach: clearing only the
+  // signals can leave the old value on a detached input node that a reference
+  // still holds. Seen controls cover subtrees that unmounted earlier.
+  function scrubDomControls(): void {
+    if (dialogPanel !== undefined) scrubTree(dialogPanel);
+    for (const control of seenControls) scrubControl(control);
   }
 
   function clearDraftSecrets(): void {
@@ -288,6 +311,15 @@ export function CredentialDialog(props: CredentialDialogProps) {
   onCleanup(() => {
     disposed = true;
     scrubDomControls();
+    panelObserver?.disconnect();
+    panelObserver = undefined;
+    if (observedPanel !== undefined && panelTrackListener !== undefined) {
+      observedPanel.removeEventListener("input", panelTrackListener, true);
+      observedPanel.removeEventListener("change", panelTrackListener, true);
+      observedPanel.removeEventListener("focusin", panelTrackListener, true);
+    }
+    observedPanel = undefined;
+    panelTrackListener = undefined;
     setValues({});
     setSecrets({});
     setValue("");
@@ -495,6 +527,39 @@ export function CredentialDialog(props: CredentialDialogProps) {
       busy={props.pending && props.offline !== true}
       panelRef={(element) => {
         dialogPanel = element;
+        if (observedPanel !== element) {
+          panelObserver?.disconnect();
+          if (observedPanel !== undefined && panelTrackListener !== undefined) {
+            observedPanel.removeEventListener("input", panelTrackListener, true);
+            observedPanel.removeEventListener("change", panelTrackListener, true);
+            observedPanel.removeEventListener("focusin", panelTrackListener, true);
+          }
+          observedPanel = element;
+          panelObserver = undefined;
+          panelTrackListener = undefined;
+          if (element !== undefined && typeof MutationObserver !== "undefined") {
+            const track = (event: Event) => {
+              const target = event.target;
+              if (
+                target instanceof HTMLInputElement ||
+                target instanceof HTMLTextAreaElement ||
+                target instanceof HTMLSelectElement
+              ) {
+                seenControls.add(target);
+              }
+            };
+            panelTrackListener = track;
+            element.addEventListener("input", track, true);
+            element.addEventListener("change", track, true);
+            element.addEventListener("focusin", track, true);
+            panelObserver = new MutationObserver((records) => {
+              for (const record of records) {
+                for (const removed of Array.from(record.removedNodes)) scrubTree(removed);
+              }
+            });
+            panelObserver.observe(element, { childList: true, subtree: true });
+          }
+        }
       }}
       initialFocus={findInitialFocus}
       restoreFocus={props.restoreFocus}
@@ -586,6 +651,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
             { value: "existing", label: t("chat.credential.tab.existing") },
           ]}
           onChange={(nextMode) => {
+            if (nextMode !== activeMode()) scrubDomControls();
             setMode(nextMode);
             setSubmitError(null);
           }}

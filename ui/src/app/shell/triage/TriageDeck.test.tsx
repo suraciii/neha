@@ -4581,6 +4581,163 @@ describe("the triage deck", () => {
     expect(world.calls.filter((call) => call.name === "vault_submit")).toHaveLength(0);
   });
 
+  for (const terminal of ["grant", "expired", "loss", "close"] as const) {
+    it(`AE5 scrubs a detached field subtree after switching fill mode (${terminal})`, async () => {
+      const request = credentialEntry({
+        template: "login",
+        schema: VAULT_LOGIN_SCHEMA,
+        defaults: {},
+        name: "login-request",
+        label: "Site login",
+      });
+      const saved = {
+        entry: "e2",
+        kind: "secret",
+        name: "saved-login",
+        label: "Saved login",
+        hint: "",
+        template: "login",
+        schema: VAULT_LOGIN_SCHEMA,
+        bots: { chosen: ["b1"] },
+        readable: true,
+        last_used: null,
+        owner: "u1",
+        values: { username: "ada" },
+        variables: [],
+      } as VaultEntry;
+      const [entries, setEntries] = createSignal([request]);
+      const world = makeCommands(
+        terminal === "expired" ? { vault_submit_scoped: () => ({ status: "expired" }) } : {},
+      );
+      const handled: string[] = [];
+      render(() => (
+        <BoardRequestsSheet
+          entries={entries()}
+          vaultEntries={[saved]}
+          outcomes={[]}
+          boards={[]}
+          chats={[{ id: "h1", bot: "b1" } as never]}
+          account={account}
+          commands={world.commands}
+          onWaitingHandled={(key) => handled.push(key)}
+          onOpen={vi.fn()}
+          onOpenOutcome={vi.fn()}
+          onChanged={vi.fn()}
+          onClose={vi.fn()}
+        />
+      ));
+      await waitFor(() => expect(document.querySelector('[data-triage-card="v1"]')).toBeTruthy());
+      flush(() =>
+        fireEvent.click(
+          within(deckDialog()).getByRole("button", {
+            name: t("chat.credential.openFor", { label: "Site login" }),
+          }),
+        ),
+      );
+      const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Site login" }));
+      const password = dialog.querySelector<HTMLInputElement>('input[type="password"]')!;
+      const url = dialog.querySelector<HTMLInputElement>('input[name="credential-v1-url"]')!;
+      flush(() => fireEvent.input(password, { target: { value: "S3cret-pass" } }));
+      flush(() => fireEvent.input(url, { target: { value: "https://secret.example" } }));
+      expect(password.value).toBe("S3cret-pass");
+      expect(url.value).toBe("https://secret.example");
+      flush(() =>
+        fireEvent.click(
+          within(dialog).getByRole("button", { name: t("chat.credential.tab.existing") }),
+        ),
+      );
+      expect(password.isConnected).toBe(false);
+      expect(url.isConnected).toBe(false);
+      expect(password.value).toBe("");
+      expect(url.value).toBe("");
+      expect(document.body.textContent).not.toContain("S3cret-pass");
+      expect(document.body.textContent).not.toContain("secret.example");
+      if (terminal === "grant") {
+        flush(() =>
+          fireEvent.click(
+            within(dialog).getByRole("button", { name: t("chat.credential.grant.once.action") }),
+          ),
+        );
+        await waitFor(() =>
+          expect(screen.queryByRole("dialog", { name: "Site login" })).toBeNull(),
+        );
+        expect(password.value).toBe("");
+        expect(url.value).toBe("");
+      } else if (terminal === "expired") {
+        flush(() =>
+          fireEvent.click(
+            within(dialog).getByRole("button", { name: t("chat.credential.grant.once.action") }),
+          ),
+        );
+        await waitFor(() =>
+          expect(screen.queryByRole("dialog", { name: "Site login" })).toBeNull(),
+        );
+        expect(document.body.textContent).toContain(t("chat.credential.invalidated"));
+        expect(password.value).toBe("");
+        expect(url.value).toBe("");
+        expect(handled).toEqual([]);
+      } else if (terminal === "loss") {
+        flush(() => setEntries([]));
+        await waitFor(() =>
+          expect(screen.queryByRole("dialog", { name: "Site login" })).toBeNull(),
+        );
+        expect(document.body.textContent).toContain(t("chat.credential.invalidated"));
+        expect(password.value).toBe("");
+        expect(url.value).toBe("");
+        expect(handled).toEqual([]);
+      } else {
+        flush(() =>
+          fireEvent.click(
+            within(dialog).getByRole("button", { name: t("chat.credential.decline") }),
+          ),
+        );
+        await waitFor(() =>
+          expect(screen.queryByRole("dialog", { name: "Site login" })).toBeNull(),
+        );
+        expect(password.value).toBe("");
+        expect(url.value).toBe("");
+      }
+    });
+  }
+
+  it("AE10 removing an open credential externally keeps the specific clear notice", async () => {
+    const [entries, setEntries] = createSignal([credentialEntry()]);
+    const world = makeCommands();
+    const handled: string[] = [];
+    render(() => (
+      <BoardRequestsSheet
+        entries={entries()}
+        outcomes={[]}
+        boards={[]}
+        chats={[{ id: "h1", bot: "b1" } as never]}
+        account={account}
+        commands={world.commands}
+        onWaitingHandled={(key) => handled.push(key)}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="v1"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        within(deckDialog()).getByRole("button", {
+          name: t("chat.credential.openFor", { label: "Site login" }),
+        }),
+      ),
+    );
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Site login" }));
+    const secret = dialog.querySelector<HTMLInputElement>('input[name="vault_value"]')!;
+    flush(() => fireEvent.input(secret, { target: { value: "s3cret" } }));
+    flush(() => setEntries([]));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Site login" })).toBeNull());
+    expect(secret.value).toBe("");
+    expect(document.body.textContent).toContain(t("chat.credential.invalidated"));
+    expect(document.body.textContent).not.toContain(t("triage.status.elsewhere"));
+    expect(handled).toEqual([]);
+  });
+
   it("keeps the phone directory open when the settling card itself is chosen during the receipt", async () => {
     stubMatchMedia({ width: 390, theme: "light" });
     const entries = [questionEntry("g", "h2"), questionEntry("z", "h2"), questionEntry("zz", "h2")];
@@ -4736,6 +4893,172 @@ describe("the triage deck", () => {
       )?.value,
     ).toBe("");
   });
+
+  it("AE4 directly swapping a Task round clears the old draft and shows the new round", async () => {
+    const [requests, setRequests] = createSignal([
+      taskItem({
+        task: "t-round",
+        thread: "th-round",
+        kind: "blocked",
+        state: "blocked",
+        reason: "First blocked reason",
+        title: "First round",
+        seq: "10",
+        created_at: "2026-01-01T09:00:00.000Z",
+      }),
+    ]);
+    const world = makeCommands();
+    render(() => (
+      <BoardRequestsSheet
+        entries={[]}
+        summons={[]}
+        taskRequests={requests()}
+        outcomes={[]}
+        boards={[]}
+        groups={[]}
+        chats={[]}
+        account={account}
+        commands={world.commands}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="task:t-round"]')).toBeTruthy(),
+    );
+    const reply = () =>
+      document.querySelector<HTMLTextAreaElement>(
+        '[data-triage-card="task:t-round"] textarea[name="triage_reply"]',
+      )!;
+    flush(() => fireEvent.input(reply(), { target: { value: "1234567890123" } }));
+    expect(reply().value).toBe("1234567890123");
+    // No empty-list gap: the same Task key immediately reports a new round.
+    flush(() =>
+      setRequests([
+        taskItem({
+          task: "t-round",
+          thread: "th-round",
+          kind: "blocked",
+          state: "blocked",
+          reason: "Second blocked reason",
+          title: "Second round",
+          seq: "11",
+          created_at: "2026-01-01T09:05:00.000Z",
+        }),
+      ]),
+    );
+    await waitFor(() => expect(deckDialog().textContent).toContain("Second blocked reason"));
+    expect(deckDialog().textContent).not.toContain("First blocked reason");
+    expect(
+      document.querySelector<HTMLTextAreaElement>(
+        '[data-triage-card="task:t-round"] textarea[name="triage_reply"]',
+      )?.value,
+    ).toBe("");
+  });
+
+  for (const timing of ["in-flight", "during-receipt", "after-receipt"] as const) {
+    it(`AE4 a new Task round stays reachable when it arrives ${timing}`, async () => {
+      const [requests, setRequests] = createSignal([
+        taskItem({
+          task: "t-reach",
+          thread: "th-reach",
+          kind: "blocked",
+          state: "blocked",
+          reason: "Old round reason",
+          title: "Old round",
+          seq: "20",
+          created_at: "2026-01-01T09:00:00.000Z",
+        }),
+      ]);
+      const releaseWrite: Array<() => void> = [];
+      const world = makeCommands(
+        timing === "in-flight"
+          ? {
+              summon_dismiss: (args: { summon: string }) =>
+                new Promise((resolve) => {
+                  releaseWrite.push(() => resolve({ dismissed: args.summon }));
+                }),
+            }
+          : {},
+      );
+      render(() => (
+        <BoardRequestsSheet
+          entries={[]}
+          summons={[]}
+          taskRequests={requests()}
+          outcomes={[]}
+          boards={[]}
+          groups={[]}
+          chats={[]}
+          account={account}
+          commands={world.commands}
+          waitingRequests={1}
+          waitingRequestsAuthoritative={true}
+          waitingRequestsGeneration={1}
+          onOpen={vi.fn()}
+          onOpenOutcome={vi.fn()}
+          onChanged={vi.fn()}
+          onClose={vi.fn()}
+        />
+      ));
+      await waitFor(() =>
+        expect(document.querySelector('[data-triage-card="task:t-reach"]')).toBeTruthy(),
+      );
+      const reply = () =>
+        document.querySelector<HTMLTextAreaElement>(
+          '[data-triage-card="task:t-reach"] textarea[name="triage_reply"]',
+        )!;
+      flush(() => fireEvent.input(reply(), { target: { value: "1234567890123" } }));
+      flush(() =>
+        fireEvent.click(within(deckDialog()).getByRole("button", { name: t("triage.ack") })),
+      );
+      await waitFor(() =>
+        expect(world.calls.filter((call) => call.name === "summon_dismiss")).toHaveLength(1),
+      );
+      if (timing === "in-flight") {
+        expect(releaseWrite).toHaveLength(1);
+      } else if (timing === "during-receipt") {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 790));
+      }
+      flush(() =>
+        setRequests([
+          taskItem({
+            task: "t-reach",
+            thread: "th-reach",
+            kind: "blocked",
+            state: "blocked",
+            reason: "New round reason",
+            title: "New round",
+            seq: "21",
+            created_at: "2026-01-01T09:05:00.000Z",
+          }),
+        ]),
+      );
+      await waitFor(() => expect(deckDialog().textContent).toContain("New round reason"), {
+        timeout: 2_000,
+      });
+      expect(deckDialog().textContent).not.toContain("Old round reason");
+      expect(
+        document.querySelector<HTMLTextAreaElement>(
+          '[data-triage-card="task:t-reach"] textarea[name="triage_reply"]',
+        )?.value,
+      ).toBe("");
+      releaseWrite[0]?.();
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      expect(document.querySelector('[data-triage-card="task:t-reach"]')).toBeTruthy();
+      expect(deckDialog().textContent).toContain("New round reason");
+      expect(
+        document.querySelector<HTMLTextAreaElement>(
+          '[data-triage-card="task:t-reach"] textarea[name="triage_reply"]',
+        )?.value,
+      ).toBe("");
+      expect(document.querySelector("[data-triage-finish-mark]")).toBeNull();
+    });
+  }
 
   it("drops a task-key draft when the task leaves the queue and returns", async () => {
     const [summons, setSummons] = createSignal([

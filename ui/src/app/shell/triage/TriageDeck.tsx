@@ -111,10 +111,10 @@ import {
   partitionQueue,
   reconcileTriageOrder,
   machineOwnerFirstUse as sharedMachineOwnerFirstUse,
-  summarizeHandled,
   type TriageConversationTarget,
   type TriageItem,
   triageProgress,
+  triageRoundKey,
   unconfirmedAttentionCount,
 } from "./triageQueue";
 import { createTriageSliceReader } from "./useTriageSlice";
@@ -275,13 +275,25 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       now: now(),
     }),
   );
-  const [expiredKeys, setExpiredKeys] = createSignal<Set<string>>(new Set(), {
+  // The request identities currently named by the projection, shared by the
+  // local handled context, expiry pruning, and round-aware focus checks.
+  const memberIdentities = createMemo(() =>
+    attentionMemberIdentities({
+      entries: props.entries,
+      summons: props.summons,
+      taskRequests: props.taskRequests,
+      attentionItems: props.attentionItems,
+    }),
+  );
+  const [expiredRounds, setExpiredRounds] = createSignal<Set<string>>(new Set(), {
     ownedWrite: true,
   });
   const items = createMemo(() =>
-    queueProjection().items.filter((item) => !expiredKeys().has(item.key)),
+    queueProjection().items.filter((item) => !expiredRounds().has(triageRoundKey(item))),
   );
-  const withheld = createMemo(() => queueProjection().withheld);
+  const withheld = createMemo(() =>
+    queueProjection().withheld.filter((item) => !expiredRounds().has(triageRoundKey(item))),
+  );
   const mutedKeys = createMemo(() => new Set(queueProjection().mutedKeys));
   const unconfirmed = createMemo(() =>
     unconfirmedAttentionCount({
@@ -354,13 +366,25 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       return focus !== null && knownKeys().includes(focus) ? focus : null;
     }),
   );
-  const [handledKeys, setHandledKeys] = createSignal<Set<string>>(new Set());
+  // Handled marks are round identities, not bare keys: a Task's next blocked
+  // round under the same key must remain reachable after the previous round
+  // was handled.
+  const [handledRounds, setHandledRounds] = createSignal<Set<string>>(new Set());
+  const handledSnapshots = new Map<string, TriageItem>();
   const [handledCount, setHandledCount] = createSignal(0);
   const [itemSnapshots, setItemSnapshots] = createSignal<Map<string, TriageItem>>(new Map());
   const [initialized, setInitialized] = createSignal(false);
   const [busyKey, setBusyKey] = createSignal<string | null>(null);
-  const [settling, setSettling] = createSignal<{ key: string; label: string } | null>(null);
-  const [error, setError] = createSignal<{ key: string; message: string } | null>(null);
+  const [settling, setSettling] = createSignal<{
+    key: string;
+    identity: string;
+    label: string;
+  } | null>(null);
+  const [error, setError] = createSignal<{
+    key: string;
+    identity: string;
+    message: string;
+  } | null>(null);
   const [removedNotice, setRemovedNotice] = createSignal<
     { key: "triage.status.expired" | "triage.status.elsewhere" } | { text: string } | null
   >(null);
@@ -403,11 +427,17 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   let credentialCommandKey: string | null = null;
   const [drag, setDrag] = createSignal<{ dx: number; dy: number } | null>(null);
 
+  const roundKeyForItemKey = (key: string): string => {
+    const item = itemsByKey().get(key) ?? withheldByKey().get(key) ?? itemSnapshots().get(key);
+    return item === undefined ? key : triageRoundKey(item);
+  };
+  const isHandledRound = (key: string): boolean => handledRounds().has(roundKeyForItemKey(key));
+
   createEffect(
     () => props.focusAttentionId,
     (focus) => {
       if (focus === null || focus === undefined) return;
-      if (untrack(() => knownKeys()).includes(focus) && !untrack(() => handledKeys()).has(focus)) {
+      if (untrack(() => knownKeys()).includes(focus) && !untrack(() => isHandledRound(focus))) {
         setCurrentKey(focus);
         setFinishPreview(false);
         setDirectoryOpen(false);
@@ -420,6 +450,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   let lastPanelFocus: HTMLElement | null = null;
   let advanceTimer: number | undefined;
   let noticeTimer: number | undefined;
+  let noticeTarget: string | null = null;
+  let credentialLossNoticeKey: string | null = null;
   let flashTimer: number | undefined;
   let motionTimer: number | undefined;
   let suspendedKey: string | null = null;
@@ -495,7 +527,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   });
   const focusedKey = createMemo(() => {
     const focus = props.focusAttentionId ?? null;
-    if (focus === null || handledKeys().has(focus)) return null;
+    if (focus === null || isHandledRound(focus)) return null;
     return liveKeys().includes(focus) ? focus : null;
   });
   const queueGroups = createMemo(() => {
@@ -571,13 +603,11 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     }
     return Math.max(visibleKeys.length, Math.min(authoritative, orderKeys.length), retainedUnknown);
   });
+  function roundOfHandled(key: string, context: AttentionLocalHandled): string {
+    return key.startsWith("task:") ? context.identity : key;
+  }
   function localHandledContext(key: string): AttentionLocalHandled {
-    const identities = attentionMemberIdentities({
-      entries: props.entries,
-      summons: props.summons,
-      taskRequests: props.taskRequests,
-      attentionItems: props.attentionItems,
-    });
+    const identities = memberIdentities();
     return {
       generation: props.waitingRequestsGeneration ?? 0,
       identity: identities.get(key) ?? key,
@@ -589,12 +619,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (props.waitingRequestsAuthoritative !== true) return authoritative;
     if (props.waitingRequestsReconciled === true) return authoritative;
     const generation = props.waitingRequestsGeneration ?? 0;
-    const identities = attentionMemberIdentities({
-      entries: props.entries,
-      summons: props.summons,
-      taskRequests: props.taskRequests,
-      attentionItems: props.attentionItems,
-    });
+    const identities = memberIdentities();
     const handled = localHandledCounts(Object.fromEntries(localHandledGeneration()), {
       generation,
       identities,
@@ -618,16 +643,35 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   const settledLabel = () => {
     const state = settling();
     const item = currentItem();
-    return state !== null && item !== null && state.key === item.key ? state.label : null;
+    return state !== null &&
+      item !== null &&
+      state.key === item.key &&
+      state.identity === triageRoundKey(item)
+      ? state.label
+      : null;
   };
   const currentError = () => {
     const state = error();
     const item = currentItem();
-    return state !== null && item !== null && state.key === item.key ? state.message : null;
+    return state !== null &&
+      item !== null &&
+      state.key === item.key &&
+      state.identity === triageRoundKey(item)
+      ? state.message
+      : null;
   };
   const pending = () => {
     const key = currentKey();
-    return key !== null && (busyKey() === key || settling()?.key === key);
+    if (key === null) return false;
+    const item = currentItem();
+    const state = settling();
+    return (
+      busyKey() === key ||
+      (state !== null &&
+        item !== null &&
+        state.key === item.key &&
+        state.identity === triageRoundKey(item))
+    );
   };
 
   const done = () => projection().done;
@@ -676,7 +720,14 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (done().length > 0) return t("attention.section.done");
     return t("attention.sheet.title");
   };
-  const handledSummary = () => summarizeHandled(handledKeys(), itemSnapshots());
+  const handledSummary = () => {
+    const bots = new Set<string>();
+    for (const identity of handledRounds()) {
+      const botId = handledSnapshots.get(identity)?.botId;
+      if (botId !== null && botId !== undefined) bots.add(botId);
+    }
+    return { handled: handledRounds().size, bots: bots.size };
+  };
 
   function clearAdvanceTimer() {
     if (advanceTimer !== undefined) {
@@ -702,31 +753,76 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (questionId !== null) questionDrafts.delete(questionId);
   }
 
-  function rememberReplyDraft(key: string, text: string): void {
-    if (text === "") replyDrafts.delete(key);
-    else replyDrafts.set(key, text);
+  function rememberReplyDraft(round: string, text: string): void {
+    if (text === "") replyDrafts.delete(round);
+    else replyDrafts.set(round, text);
   }
 
-  function clearReplyDraft(key: string): void {
-    replyDrafts.delete(key);
+  function rememberOutgoingDraft(round: string, values: OutgoingDraftValues): void {
+    outgoingDrafts.set(round, values);
   }
 
-  function rememberOutgoingDraft(key: string, values: OutgoingDraftValues): void {
-    outgoingDrafts.set(key, values);
+  function clearRoundDrafts(round: string): void {
+    replyDrafts.delete(round);
+    outgoingDrafts.delete(round);
   }
 
-  function clearOutgoingDraft(key: string): void {
-    outgoingDrafts.delete(key);
+  function clearKeyDrafts(key: string): void {
+    for (const round of [...replyDrafts.keys()]) {
+      if (round === key || round.startsWith(`${key}|`)) replyDrafts.delete(round);
+    }
+    for (const round of [...outgoingDrafts.keys()]) {
+      if (round === key || round.startsWith(`${key}|`)) outgoingDrafts.delete(round);
+    }
   }
 
-  function flashNotice(message: string | null) {
-    setRemovedNotice(message === null ? null : { text: message });
+  function clearNotice(): void {
+    if (noticeTimer !== undefined) {
+      window.clearTimeout(noticeTimer);
+      noticeTimer = undefined;
+    }
+    noticeTarget = null;
+    credentialLossNoticeKey = null;
+    setRemovedNotice(null);
+  }
+
+  function showKeyNotice(
+    key: "triage.status.expired" | "triage.status.elsewhere",
+    targetKey: string,
+  ): void {
+    credentialLossNoticeKey = null;
+    setRemovedNotice({ key });
+    noticeTarget = targetKey;
     if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
+    noticeTimer = window.setTimeout(() => {
+      noticeTimer = undefined;
+      noticeTarget = null;
+      credentialLossNoticeKey = null;
+      setRemovedNotice(null);
+    }, NOTICE_MS);
+  }
+
+  function flashNotice(message: string | null, targetKey: string | null = null) {
+    credentialLossNoticeKey = null;
+    setRemovedNotice(message === null ? null : { text: message });
+    noticeTarget = message === null ? null : targetKey;
+    if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
+    noticeTimer = undefined;
     if (message === null) return;
     noticeTimer = window.setTimeout(() => {
       noticeTimer = undefined;
+      noticeTarget = null;
+      credentialLossNoticeKey = null;
       setRemovedNotice(null);
     }, NOTICE_MS);
+  }
+
+  function flashCredentialInvalidated(key: string): void {
+    flashNotice(
+      untrack(() => t("chat.credential.invalidated")),
+      key,
+    );
+    credentialLossNoticeKey = key;
   }
 
   // A credential editor lives above the card queue so a temporarily unknown
@@ -800,26 +896,23 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         return;
       }
       setCredentialEdit(null);
-      flashNotice(untrack(() => t("chat.credential.invalidated")));
+      flashCredentialInvalidated(value.session.key);
     },
   );
 
-  // Forget a local expiry once the Space's projection no longer names the key,
-  // so a later round that reuses the same Task key can appear normally.
+  // Forget a local expiry once the Space's projection no longer names that
+  // request round, so a later round that reuses the same Task key can appear
+  // normally while an unchanged round stays hidden.
   createEffect(
-    () => [
-      ...props.entries.map(attentionId),
-      ...(props.summons ?? []).map((summon) => `summon:${summon.summon}`),
-      ...(props.taskRequests ?? []).map((request) => `task:${request.task}`),
-    ],
-    (keys) => {
-      const present = new Set(keys);
-      setExpiredKeys((current) => {
+    () => [...queueProjection().items, ...queueProjection().withheld].map(triageRoundKey),
+    (rounds) => {
+      const present = new Set(rounds);
+      setExpiredRounds((current) => {
         let changed = false;
         const next = new Set(current);
-        for (const key of current) {
-          if (!present.has(key)) {
-            next.delete(key);
+        for (const round of current) {
+          if (!present.has(round)) {
+            next.delete(round);
             changed = true;
           }
         }
@@ -828,15 +921,14 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     },
   );
 
-  function markExpired(key: string): void {
-    setExpiredKeys((current) => {
+  function markExpired(key: string, round: string = roundKeyForItemKey(key)): void {
+    setExpiredRounds((current) => {
       const next = new Set(current);
-      next.add(key);
+      next.add(round);
       return next;
     });
     clearQuestionDraft(key);
-    clearReplyDraft(key);
-    clearOutgoingDraft(key);
+    clearRoundDrafts(round);
   }
 
   const noticeText = createMemo(() => {
@@ -845,8 +937,12 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     return "key" in current ? t(current.key) : current.text;
   });
 
-  function fail(key: string, reason: unknown) {
-    setError({ key, message: messageFor(reason) });
+  function fail(key: string, reason: unknown, round?: string) {
+    setError({
+      key,
+      identity: round ?? roundKeyForItemKey(key),
+      message: messageFor(reason),
+    });
     setOrder((current) => (current.includes(key) ? current : [...current, key]));
     setCurrentKey(key);
   }
@@ -863,11 +959,55 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       return next;
     });
     props.onWaitingHandled?.(key, context);
-    setSettling({ key, label });
+    const pendingNotice = untrack(removedNotice);
+    if (noticeTarget === key && pendingNotice !== null && "key" in pendingNotice) {
+      clearNotice();
+    }
+    const isTaskKey = key.startsWith("task:");
+    const round = isTaskKey ? context.identity : key;
+    const liveItem = itemsByKey().get(key) ?? null;
+    if (liveItem !== null && triageRoundKey(liveItem) !== round) {
+      // The command belonged to an earlier Task round that was already
+      // replaced while it was in flight. Settle only that old round; the new
+      // round keeps its card, draft, and reachability.
+      const oldSnapshot = itemSnapshots().get(key);
+      if (oldSnapshot !== undefined) handledSnapshots.set(round, oldSnapshot);
+      clearRoundDrafts(round);
+      setHandledRounds((known) => {
+        if (known.has(round)) return known;
+        const next = new Set(known);
+        next.add(round);
+        return next;
+      });
+      setHandledCount((count) => count + 1);
+      if (untrack(settling)?.identity === round) setSettling(null);
+      if (untrack(busyKey) === key) setBusyKey(null);
+      return;
+    }
+    setSettling({ key, identity: round, label });
     setError(null);
     setMoved(null);
     advanceTimer = window.setTimeout(() => {
       advanceTimer = undefined;
+      const live = untrack(itemsByKey).get(key) ?? null;
+      const sameRound = live === null || triageRoundKey(live) === round;
+      const snapshot = untrack(itemSnapshots).get(key) ?? live ?? undefined;
+      if (snapshot !== undefined) handledSnapshots.set(round, snapshot);
+      if (!sameRound) {
+        // A new round of the same Task took this key while the receipt was on
+        // screen. The old receipt settles only its own round; the new round
+        // stays in the queue and on screen.
+        clearRoundDrafts(round);
+        setHandledRounds((known) => {
+          const next = new Set(known);
+          next.add(round);
+          return next;
+        });
+        setHandledCount((count) => count + 1);
+        if (untrack(settling)?.identity === round) setSettling(null);
+        if (untrack(busyKey) === key) setBusyKey(null);
+        return;
+      }
       const currentOrder = untrack(order);
       const nextOrder = currentOrder.filter((known) => known !== key);
       const active = untrack(currentKey);
@@ -896,11 +1036,10 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         nextKey = nearestVisibleKey(currentOrder, key, visible);
       }
       clearQuestionDraft(key);
-      clearReplyDraft(key);
-      clearOutgoingDraft(key);
-      setHandledKeys((known) => {
+      clearRoundDrafts(round);
+      setHandledRounds((known) => {
         const next = new Set(known);
-        next.add(key);
+        next.add(round);
         return next;
       });
       setHandledCount((count) => count + 1);
@@ -910,7 +1049,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       if (untrack(() => props.suspended) === true && suspendedKey === key) {
         setSuspendedHandled(true);
       }
-      setSettling(null);
+      if (untrack(settling)?.identity === round) setSettling(null);
       setBusyKey(null);
     }, ADVANCE_MS);
   }
@@ -925,9 +1064,43 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       withheldMap: withheldByKey(),
       hidden: hiddenKeys(),
       busy: busyKey(),
-      expired: [...expiredKeys()],
+      expired: [...expiredRounds()],
     }),
     ({ keys, map, withheldMap, hidden, busy, expired }) => {
+      const previousSnapshots = untrack(itemSnapshots);
+      const previousCurrent = untrack(currentKey);
+      const previousSnapshot =
+        previousCurrent === null ? undefined : previousSnapshots.get(previousCurrent);
+      const previousRound =
+        previousCurrent === null
+          ? null
+          : previousSnapshot === undefined
+            ? previousCurrent
+            : triageRoundKey(previousSnapshot);
+      // A new round of the same key clears the old round's drafts and settles
+      // any receipt that belonged to it without touching the new round.
+      for (const [key, item] of map) {
+        const old = previousSnapshots.get(key);
+        if (old === undefined) continue;
+        const oldRound = triageRoundKey(old);
+        const newRound = triageRoundKey(item);
+        if (oldRound === newRound) continue;
+        clearRoundDrafts(oldRound);
+        const state = untrack(settling);
+        if (state?.key === key && state.identity === oldRound) {
+          clearAdvanceTimer();
+          handledSnapshots.set(oldRound, old);
+          setHandledRounds((known) => {
+            if (known.has(oldRound)) return known;
+            const next = new Set(known);
+            next.add(oldRound);
+            return next;
+          });
+          setSettling(null);
+          setHandledCount((count) => count + 1);
+          if (untrack(busyKey) === key) setBusyKey(null);
+        }
+      }
       setItemSnapshots((current) => {
         const next = new Map(current);
         for (const [key, item] of withheldMap) next.set(key, item);
@@ -935,7 +1108,6 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         return next;
       });
       const wasInitialized = untrack(initialized);
-      const previousCurrent = untrack(currentKey);
       const previousOrder = untrack(order);
       const previousRestore = untrack(restoreKeys);
       const previousHidden = lastHiddenKeys;
@@ -955,22 +1127,33 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         previousOrder,
         liveKeys: keys,
         currentKey: previousCurrent,
-        handledKeys: untrack(handledKeys),
+        handledKeys: untrack(handledRounds),
+        handledRounds: untrack(handledRounds),
+        liveIdentities: new Map(
+          keys.map((key) => {
+            const item = map.get(key) ?? withheldMap.get(key);
+            return [key, item === undefined ? key : triageRoundKey(item)];
+          }),
+        ),
         settlingKey: untrack(settling)?.key ?? null,
         initialized: wasInitialized,
       });
       for (const removedKey of result.removed) {
-        replyDrafts.delete(removedKey);
-        outgoingDrafts.delete(removedKey);
+        clearKeyDrafts(removedKey);
       }
       const known = new Set(keys);
-      const settlingKey = untrack(settling)?.key ?? null;
+      const settlingState = untrack(settling);
+      const settlingKey = settlingState?.key ?? null;
+      const settlingIdentity = settlingState?.identity ?? null;
       const visible = new Set(map.keys());
       if (
         settlingKey !== null &&
         result.order.includes(settlingKey) &&
         !hidden.has(settlingKey) &&
-        untrack(itemSnapshots).has(settlingKey)
+        ((map.get(settlingKey) !== undefined &&
+          triageRoundKey(map.get(settlingKey)!) === settlingIdentity) ||
+          (untrack(itemSnapshots).get(settlingKey) !== undefined &&
+            triageRoundKey(untrack(itemSnapshots).get(settlingKey)!) === settlingIdentity))
       ) {
         visible.add(settlingKey);
       }
@@ -1020,16 +1203,21 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
           setPlusFlash(0);
         }, FLASH_MS);
       }
-      if (result.currentRemoved && previousCurrent !== null && !expired.includes(previousCurrent)) {
+      if (
+        result.currentRemoved &&
+        previousCurrent !== null &&
+        previousRound !== null &&
+        !expired.includes(previousRound)
+      ) {
         let showedFailureNotice = false;
         const failedError = untrack(error);
-        if (failedError?.key === previousCurrent) {
+        if (failedError?.key === previousCurrent && failedError.identity === previousRound) {
           showedFailureNotice = true;
           if (result.order.length === 0) setFinishError(failedError.message);
-          else flashNotice(failedError.message);
+          else flashNotice(failedError.message, previousCurrent);
           setError(null);
         }
-        const snapshot = untrack(itemSnapshots).get(previousCurrent) ?? map.get(previousCurrent);
+        const snapshot = previousSnapshots.get(previousCurrent) ?? map.get(previousCurrent);
         const deadline = parseTime(snapshot?.expiresAt ?? null);
         const expired = deadline !== null && deadline <= Date.now();
         const suspendedCurrent =
@@ -1037,11 +1225,12 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         if (suspendedCurrent) {
           setSuspendedHandled(true);
           if (!expired) {
-            const already = untrack(handledKeys).has(previousCurrent);
+            const already = untrack(handledRounds).has(previousRound);
             if (!already) {
-              setHandledKeys((known) => {
+              if (snapshot !== undefined) handledSnapshots.set(previousRound, snapshot);
+              setHandledRounds((known) => {
                 const next = new Set(known);
-                next.add(previousCurrent);
+                next.add(previousRound);
                 return next;
               });
               setHandledCount((count) => count + 1);
@@ -1049,14 +1238,25 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
           }
         }
         if ((!suspendedCurrent || expired) && !showedFailureNotice) {
-          setRemovedNotice({
-            key: expired ? "triage.status.expired" : "triage.status.elsewhere",
-          });
-          if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
-          noticeTimer = window.setTimeout(() => {
-            noticeTimer = undefined;
-            setRemovedNotice(null);
-          }, NOTICE_MS);
+          // Keep a credential clear notice that the credential effect already
+          // issued for this request; the generic "elsewhere" line must not
+          // overwrite the specific loss receipt.
+          const currentNotice = untrack(removedNotice);
+          const invalidatedText = untrack(() => t("chat.credential.invalidated"));
+          const keepCredentialNotice =
+            credentialLossNoticeKey === previousCurrent ||
+            (noticeTarget === previousCurrent &&
+              currentNotice !== null &&
+              "text" in currentNotice) ||
+            (currentNotice !== null &&
+              "text" in currentNotice &&
+              currentNotice.text === invalidatedText);
+          if (!keepCredentialNotice) {
+            showKeyNotice(
+              expired ? "triage.status.expired" : "triage.status.elsewhere",
+              previousCurrent,
+            );
+          }
         }
       }
       if (untrack(() => props.suspended) === true && suspendedKey !== null) {
@@ -1072,25 +1272,29 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         !previousHidden.has(suspendedKey);
       if (suspendedRemoved && suspendedKey !== null) {
         const removedKey = suspendedKey;
-        const snapshot = untrack(itemSnapshots).get(removedKey);
+        const snapshot = previousSnapshots.get(removedKey);
+        const removedRound = snapshot === undefined ? removedKey : triageRoundKey(snapshot);
         const deadline = parseTime(snapshot?.expiresAt ?? null);
         const expired = deadline !== null && deadline <= Date.now();
         setSuspendedHandled(true);
-        if (!expired && !untrack(handledKeys).has(removedKey)) {
-          setHandledKeys((knownKeys) => {
+        if (!expired && !untrack(handledRounds).has(removedRound)) {
+          if (snapshot !== undefined) handledSnapshots.set(removedRound, snapshot);
+          setHandledRounds((knownKeys) => {
             const next = new Set(knownKeys);
-            next.add(removedKey);
+            next.add(removedRound);
             return next;
           });
           setHandledCount((count) => count + 1);
         }
         if (expired) {
-          setRemovedNotice({ key: "triage.status.expired" });
-          if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
-          noticeTimer = window.setTimeout(() => {
-            noticeTimer = undefined;
-            setRemovedNotice(null);
-          }, NOTICE_MS);
+          const currentNotice = untrack(removedNotice);
+          const invalidatedText = untrack(() => t("chat.credential.invalidated"));
+          const keepCredentialNotice =
+            credentialLossNoticeKey === removedKey ||
+            (currentNotice !== null &&
+              "text" in currentNotice &&
+              currentNotice.text === invalidatedText);
+          if (!keepCredentialNotice) showKeyNotice("triage.status.expired", removedKey);
         }
       }
     },
@@ -1366,7 +1570,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         ...(values !== undefined ? { outgoing_draft: values } : {}),
       });
       if (decision.status === "expired") {
-        markExpired(key);
+        markExpired(key, roundOfHandled(key, handled));
         flashNotice(t("triage.status.expired"));
         props.onChanged();
         return;
@@ -1374,7 +1578,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       settleSuccess(key, allow ? t("triage.allowed") : t("triage.denied"), handled);
       props.onChanged();
     } catch (reason) {
-      fail(key, reason);
+      fail(key, reason, roundOfHandled(key, handled));
     } finally {
       setBusyKey(null);
     }
@@ -1399,7 +1603,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         decision,
       });
       if (result.status === "expired") {
-        markExpired(key);
+        markExpired(key, roundOfHandled(key, handled));
         flashNotice(t("triage.status.expired"));
         props.onChanged();
         return;
@@ -1407,7 +1611,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       settleSuccess(key, t("triage.answered"), handled);
       props.onChanged();
     } catch (reason) {
-      fail(key, reason);
+      fail(key, reason, roundOfHandled(key, handled));
     } finally {
       setBusyKey(null);
     }
@@ -1423,6 +1627,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (offline()) return t("triage.offline");
     if (busyKey() === key || settling()?.key === key) return null;
     const handled = localHandledContext(key);
+    const hadDialog = untrack(credentialEdit)?.key === key;
     credentialCommandKey = key;
     setBusyKey(key);
     setError(null);
@@ -1430,8 +1635,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       const result = await run();
       if (result?.status === "expired") {
         setCredentialEdit((current) => (current?.key === key ? null : current));
-        markExpired(key);
-        flashNotice(untrack(() => t("chat.credential.invalidated")));
+        markExpired(key, roundOfHandled(key, handled));
+        flashCredentialInvalidated(key);
         props.onChanged();
         return null;
       }
@@ -1440,7 +1645,15 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       props.onChanged();
       return null;
     } catch (reason) {
-      return messageFor(reason);
+      const message = messageFor(reason);
+      if (hadDialog && untrack(credentialEdit)?.key !== key) {
+        // The dialog already closed (for example the request left the
+        // projection while the command was in flight): surface the accurate
+        // failure notice instead of leaving a stale generic removal line.
+        flashNotice(message, key);
+        return null;
+      }
+      return message;
     } finally {
       if (credentialCommandKey === key) credentialCommandKey = null;
       setBusyKey(null);
@@ -1492,7 +1705,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       settleSuccess(key, takeControl ? t("triage.handled") : t("triage.denied"), handled);
       props.onChanged();
     } catch (reason) {
-      fail(key, reason);
+      fail(key, reason, roundOfHandled(key, handled));
       if (takeControl) props.onChanged();
     } finally {
       setBusyKey(null);
@@ -1511,7 +1724,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       settleSuccess(item.key, t("triage.done"), handled);
       props.onChanged();
     } catch (reason) {
-      fail(item.key, reason);
+      fail(item.key, reason, roundOfHandled(item.key, handled));
     } finally {
       setBusyKey(null);
     }
@@ -1533,7 +1746,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       settleSuccess(item.key, t("triage.accepted"), handled);
       props.onChanged();
     } catch (reason) {
-      fail(item.key, reason);
+      fail(item.key, reason, roundOfHandled(item.key, handled));
     } finally {
       setBusyKey(null);
     }
@@ -1551,7 +1764,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       settleSuccess(item.key, t("triage.done"), handled);
       props.onChanged();
     } catch (reason) {
-      fail(item.key, reason);
+      fail(item.key, reason, roundOfHandled(item.key, handled));
     } finally {
       setBusyKey(null);
     }
@@ -1579,7 +1792,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       settleSuccess(item.key, t("triage.handled"), handled);
       props.onChanged();
     } catch (reason) {
-      fail(item.key, reason);
+      fail(item.key, reason, roundOfHandled(item.key, handled));
     } finally {
       setBusyKey(null);
     }
@@ -1604,7 +1817,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       settleSuccess(item.key, t("triage.sent"), handled);
       props.onChanged();
     } catch (reason) {
-      fail(item.key, reason);
+      fail(item.key, reason, roundOfHandled(item.key, handled));
       throw reason;
     } finally {
       setBusyKey(null);
@@ -2586,64 +2799,68 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     return (
       <Show when={item()}>
         {(resolved) => (
-          <div class={`triage__slide-host${options.class ? ` ${options.class}` : ""}`}>
-            <ConversationSlice
-              item={resolved()}
-              reader={reader}
-              commands={props.commands}
-              account={props.account}
-              users={props.users}
-              bots={props.bots}
-              computers={computers()}
-              groups={props.groups}
-              boards={props.boards}
-              vaultEntries={props.vaultEntries}
-              tasks={props.tasks}
-              pageEvents={props.pageEvents}
-              active={
-                options.active !== false &&
-                props.suspended !== true &&
-                !helpOpen() &&
-                !directoryOpen() &&
-                previewPage() === null
-              }
-              pending={options.pending === true || pending()}
-              offline={offline()}
-              localComputer={localComputer()}
-              now={now()}
-              settledLabel={options.active !== false ? settledLabel() : null}
-              error={options.active !== false ? currentError() : null}
-              focusReplyToken={options.active !== false ? replyFocusToken() : 0}
-              questionDraft={(questionId) => questionDrafts.get(questionId)}
-              onQuestionDraftChange={(questionId, draft) =>
-                rememberQuestionDraft(questionId, draft)
-              }
-              replyDraft={(itemKey) => replyDrafts.get(itemKey)}
-              onReplyDraftChange={(itemKey, text) => rememberReplyDraft(itemKey, text)}
-              outgoingDraft={(itemKey) => outgoingDrafts.get(itemKey)}
-              onOutgoingDraftChange={(itemKey, values) => rememberOutgoingDraft(itemKey, values)}
-              onOpenCredential={openCredentialEditor}
-              shortcutsEnabled={
-                options.active !== false
-                  ? () =>
-                      props.suspended !== true &&
-                      !helpOpen() &&
-                      !directoryOpen() &&
-                      previewPage() === null &&
-                      !isModalOpen() &&
-                      isTopShortcutLayer("triage")
-                  : undefined
-              }
-              onTakeOver={options.active !== false ? takeOver : undefined}
-              onReplyBusyChange={(busy) => {
-                if (options.active !== false) setReplyBusy(busy);
-              }}
-              onReplyFocusChange={(focused) => {
-                if (options.active !== false) setReplyFocused(focused);
-              }}
-              actions={actions}
-            />
-          </div>
+          <Show when={triageRoundKey(resolved())} keyed>
+            {(_round) => (
+              <div class={`triage__slide-host${options.class ? ` ${options.class}` : ""}`}>
+                <ConversationSlice
+                  item={resolved()}
+                  reader={reader}
+                  commands={props.commands}
+                  account={props.account}
+                  users={props.users}
+                  bots={props.bots}
+                  computers={computers()}
+                  groups={props.groups}
+                  boards={props.boards}
+                  vaultEntries={props.vaultEntries}
+                  tasks={props.tasks}
+                  pageEvents={props.pageEvents}
+                  active={
+                    options.active !== false &&
+                    props.suspended !== true &&
+                    !helpOpen() &&
+                    !directoryOpen() &&
+                    previewPage() === null
+                  }
+                  pending={options.pending === true || pending()}
+                  offline={offline()}
+                  localComputer={localComputer()}
+                  now={now()}
+                  settledLabel={options.active !== false ? settledLabel() : null}
+                  error={options.active !== false ? currentError() : null}
+                  focusReplyToken={options.active !== false ? replyFocusToken() : 0}
+                  questionDraft={(questionId) => questionDrafts.get(questionId)}
+                  onQuestionDraftChange={(questionId, draft) =>
+                    rememberQuestionDraft(questionId, draft)
+                  }
+                  replyDraft={(round) => replyDrafts.get(round)}
+                  onReplyDraftChange={(round, text) => rememberReplyDraft(round, text)}
+                  outgoingDraft={(round) => outgoingDrafts.get(round)}
+                  onOutgoingDraftChange={(round, values) => rememberOutgoingDraft(round, values)}
+                  onOpenCredential={openCredentialEditor}
+                  shortcutsEnabled={
+                    options.active !== false
+                      ? () =>
+                          props.suspended !== true &&
+                          !helpOpen() &&
+                          !directoryOpen() &&
+                          previewPage() === null &&
+                          !isModalOpen() &&
+                          isTopShortcutLayer("triage")
+                      : undefined
+                  }
+                  onTakeOver={options.active !== false ? takeOver : undefined}
+                  onReplyBusyChange={(busy) => {
+                    if (options.active !== false) setReplyBusy(busy);
+                  }}
+                  onReplyFocusChange={(focused) => {
+                    if (options.active !== false) setReplyFocused(focused);
+                  }}
+                  actions={actions}
+                />
+              </div>
+            )}
+          </Show>
         )}
       </Show>
     );

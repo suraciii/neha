@@ -3,6 +3,7 @@ import {
   coveringShortcutLayerCount,
   isModalOpen,
   isTopCoveringShortcutLayer,
+  shortcutLayerOwningTarget,
   topCoveringShortcutLayer,
 } from "@/shared/lib/interaction";
 
@@ -48,14 +49,23 @@ const registrations = new Map<symbol, QuestionShortcutRegistration>();
 let listening = false;
 
 const [handoffActive, setHandoffActive] = createSignal(false, { ownedWrite: true });
+// Every handoff is a new generation: an engagement made before it (or in an
+// earlier handoff) cannot authorize a key after the next one begins.
+let handoffGeneration = 0;
 
 /** Whether a suspended triage deck has handed the stage back to the Chat. */
 export function questionShortcutHandoffActive(): boolean {
   return handoffActive();
 }
 
+/** The current handoff generation, compared against explicit engagements. */
+export function questionShortcutHandoffGeneration(): number {
+  return handoffGeneration;
+}
+
 /** Called when the triage deck suspends or resumes. */
 export function setQuestionShortcutHandoff(active: boolean): void {
+  if (active) handoffGeneration += 1;
   setHandoffActive(active);
 }
 
@@ -112,9 +122,11 @@ function onDocumentKeyDown(event: KeyboardEvent): void {
     const element = registration.element();
     if (element === undefined || !isQuestionForeground(element)) continue;
     const inside = target instanceof Node && element.contains(target);
-    // A handoff revokes the outer fallback for every card the reader has not
-    // explicitly re-entered; direct keys inside the card still belong to it.
-    if (!inside && handoff && registration.engaged?.() !== true) continue;
+    // A handoff revokes every key — including one whose target is the card root
+    // a route focused — for every card the reader has not explicitly re-entered
+    // in this handoff generation. Only a completed click, keyboard entry into a
+    // real control, or typing counts as that engagement.
+    if (handoff && registration.engaged?.() !== true) continue;
     candidates.push({ registration, inside });
   }
   if (candidates.length === 0) return;
@@ -134,6 +146,11 @@ function onDocumentKeyDown(event: KeyboardEvent): void {
   if (candidates.length !== 1) return;
   const chosen = candidates[0];
   if (chosen === undefined) return;
+  // A key that started in another surface's owner (for example a docked Page's
+  // own button) belongs to that surface, not to the Chat card beside it. Only
+  // a key from the same surface domain reaches the single-card fallback.
+  const chosenElement = chosen.registration.element() ?? null;
+  if (shortcutLayerOwningTarget(target) !== shortcutLayerOwningTarget(chosenElement)) return;
   chosen.registration.handle(event, {
     inside: false,
     token: chosen.registration.token,

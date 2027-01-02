@@ -37,6 +37,7 @@ import {
   isQuestionForeground,
   type QuestionShortcutContext,
   questionShortcutHandoffActive,
+  questionShortcutHandoffGeneration,
   registerQuestionShortcut,
 } from "./questionShortcuts";
 import "./ApprovalCard.css";
@@ -120,13 +121,32 @@ export default function QuestionCard(props: QuestionCardProps) {
   const [owned, setOwned] = createSignal(false, { ownedWrite: true });
   const [engaged, setEngaged] = createSignal(false, { ownedWrite: true });
   const [mounted, setMounted] = createSignal(false, { ownedWrite: true });
+  // The explicit engagement belongs to this instance, this Question, and this
+  // handoff generation. A route focus on the card root never sets it, and a
+  // new Question, a new handoff, or unmounting invalidates it.
+  let engagedQuestion: string | null = null;
+  let engagedHandoff = -1;
   let commitFallback: ReturnType<typeof setTimeout> | undefined;
   let textField: HTMLTextAreaElement | undefined;
   let cardEl: HTMLElement | undefined;
   const token = Symbol("question-card");
   const ownershipRequired = () => props.onTakeOver !== undefined;
-  const takeOver = () => {
+  const markEngaged = () => {
+    engagedQuestion = props.question.question;
+    engagedHandoff = questionShortcutHandoffGeneration();
     setEngaged(true);
+  };
+  const isEngaged = () =>
+    engaged() &&
+    engagedQuestion === props.question.question &&
+    engagedHandoff === questionShortcutHandoffGeneration();
+  const clearEngagement = () => {
+    engagedQuestion = null;
+    engagedHandoff = -1;
+    setEngaged(false);
+  };
+  const takeOver = () => {
+    markEngaged();
     setOwned(true);
     props.onTakeOver?.();
   };
@@ -138,13 +158,17 @@ export default function QuestionCard(props: QuestionCardProps) {
   createEffect(
     () => questionShortcutHandoffActive(),
     () => {
-      setEngaged(false);
+      clearEngagement();
     },
   );
+  let renderedQuestion = untrack(() => props.question.question);
   createEffect(
     () => props.question.question,
-    () => {
-      setEngaged(false);
+    (next) => {
+      if (next === renderedQuestion) return;
+      renderedQuestion = next;
+      clearEngagement();
+      setOwned(false);
     },
   );
 
@@ -193,7 +217,8 @@ export default function QuestionCard(props: QuestionCardProps) {
     mine() &&
     !busy() &&
     (props.shortcutsEnabled === undefined || props.shortcutsEnabled()) &&
-    isQuestionForeground(cardEl);
+    isQuestionForeground(cardEl) &&
+    (!questionShortcutHandoffActive() || isEngaged());
   // The Card's head names the Question. A Message that carries no words of its
   // own falls back to the Question's recorded input; with neither, the head
   // renders no empty heading.
@@ -395,7 +420,7 @@ export default function QuestionCard(props: QuestionCardProps) {
     if (!dispatchable()) return;
     if (context.token !== token) return;
     if (context.question !== props.question.question) return;
-    if (!context.inside && questionShortcutHandoffActive() && !engaged()) return;
+    if (questionShortcutHandoffActive() && !isEngaged()) return;
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat)
       return;
     const target = event.target;
@@ -529,9 +554,25 @@ export default function QuestionCard(props: QuestionCardProps) {
   // the action the current Question shape actually accepts instead of saying
   // "tap this card" (the card body does not take over by itself).
   const restoreHintKey = () => {
-    if (isForm()) return "chat.question.restoreHint.form";
-    if (mode() === "multi") return "chat.question.restoreHint.multi";
-    if (hasOptions()) return "chat.question.restoreHint.choice";
+    if (isForm()) {
+      const kinds = fields().map((field) => field.kind);
+      const hasText = kinds.includes("text");
+      const hasChoice = kinds.some(
+        (kind) => kind === "choice" || kind === "multi_choice" || kind === "boolean",
+      );
+      if (hasText && hasChoice) return "chat.question.restoreHint.form.mixed";
+      if (hasText) return "chat.question.restoreHint.form.text";
+      return "chat.question.restoreHint.form.choice";
+    }
+    const folded = !showText();
+    if (mode() === "multi") {
+      return folded ? "chat.question.restoreHint.multi.folded" : "chat.question.restoreHint.multi";
+    }
+    if (hasOptions()) {
+      return folded
+        ? "chat.question.restoreHint.choice.folded"
+        : "chat.question.restoreHint.choice";
+    }
     return "chat.question.restoreHint.text";
   };
 
@@ -571,16 +612,18 @@ export default function QuestionCard(props: QuestionCardProps) {
     question: () => props.question.question,
     element: () => cardEl,
     active: dispatchable,
-    engaged: () => engaged(),
+    engaged: () => isEngaged(),
     handle: onShortcut,
   });
   onCleanup(() => {
     setMounted(false);
+    clearEngagement();
     unregisterShortcut();
     clearTimeout(commitFallback);
   });
 
   return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: the card root only records a completed pointer click for handoff takeover; keyboard entry is handled by focusin on real controls and the document shortcut dispatcher.
     <article
       ref={(element) => {
         cardEl = element;
@@ -591,7 +634,20 @@ export default function QuestionCard(props: QuestionCardProps) {
       data-question={props.question.question}
       data-wait-card={props.question.question}
       tabindex={-1}
-      onPointerDown={() => setEngaged(true)}
+      onClick={(event) => {
+        if (event.button === 0) markEngaged();
+      }}
+      onFocusIn={(event) => {
+        const target = event.target;
+        if (!(target instanceof HTMLElement) || target === cardEl) return;
+        if (
+          target.closest(
+            "input, textarea, select, button, a, [role='button'], [contenteditable]:not([contenteditable='false'])",
+          ) !== null
+        ) {
+          markEngaged();
+        }
+      }}
     >
       <Show when={!props.embedded}>
         <header class="approval__head">
@@ -667,7 +723,8 @@ export default function QuestionCard(props: QuestionCardProps) {
             {t(restoreHintKey())}
           </p>
         </Show>
-        <form class="question__form" onSubmit={send}>
+        {/* biome-ignore lint/a11y/useKeyWithClickEvents: a completed pointer click anywhere in the form records handoff takeover; keyboard entry is handled by focusin and the document shortcut dispatcher. */}
+        <form class="question__form" onClick={() => markEngaged()} onSubmit={send}>
           <Show when={isForm()}>
             <p class="question__hint">{t("chat.question.partialHint")}</p>
             <div class="question__fields">

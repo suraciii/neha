@@ -851,15 +851,31 @@ describe("QuestionCard keyboard", () => {
   });
 
   it("names the actual takeover action in the restore hint for each Question shape", () => {
-    const choice = view({}, { initialDraft: { option: 0 }, onTakeOver: () => {} });
-    expect(choice.container.textContent).toContain(t("chat.question.restoreHint.choice"));
+    const choiceTakeOver = vi.fn();
+    const choice = view({}, { initialDraft: { option: 0 }, onTakeOver: choiceTakeOver });
+    expect(choice.container.textContent).toContain(t("chat.question.restoreHint.choice.folded"));
+    expect(choice.container.textContent).toContain(t("chat.question.addNote"));
+    expect(choice.container.textContent).not.toContain(t("chat.question.restoreHint.choice"));
+    flush(() => fireEvent.click(choice.getByRole("button", { name: t("chat.question.addNote") })));
+    expect(choiceTakeOver).toHaveBeenCalledTimes(1);
+    expect(choice.decide).not.toHaveBeenCalled();
+    expect(choice.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" })).toBeTruthy();
     cleanup();
 
+    const multiTakeOver = vi.fn();
     const multi = view(
       { input: multiInput },
-      { text: "Which regions?", initialDraft: { options: [0] }, onTakeOver: () => {} },
+      {
+        text: "Which regions?",
+        initialDraft: { options: [0] },
+        onTakeOver: multiTakeOver,
+      },
     );
-    expect(multi.container.textContent).toContain(t("chat.question.restoreHint.multi"));
+    expect(multi.container.textContent).toContain(t("chat.question.restoreHint.multi.folded"));
+    expect(multi.container.textContent).toContain(t("chat.question.addNote"));
+    flush(() => fireEvent.click(multi.getByRole("button", { name: t("chat.question.addNote") })));
+    expect(multiTakeOver).toHaveBeenCalledTimes(1);
+    expect(multi.decide).not.toHaveBeenCalled();
     cleanup();
 
     const form = view(
@@ -870,15 +886,70 @@ describe("QuestionCard keyboard", () => {
         onTakeOver: () => {},
       },
     );
-    expect(form.container.textContent).toContain(t("chat.question.restoreHint.form"));
+    expect(form.container.textContent).toContain(t("chat.question.restoreHint.form.mixed"));
     cleanup();
 
+    const choiceForm = view(
+      {
+        input: {
+          text: "Pick a target",
+          fields: [
+            {
+              id: "env",
+              label: "Environment",
+              kind: "choice",
+              options: ["Staging", "Production"],
+            },
+          ],
+        },
+      },
+      {
+        text: "Pick a target",
+        initialDraft: { answers: { env: { option: 0 } } },
+        onTakeOver: () => {},
+      },
+    );
+    expect(choiceForm.container.textContent).toContain(t("chat.question.restoreHint.form.choice"));
+    expect(choiceForm.container.textContent).not.toContain(
+      t("chat.question.restoreHint.form.text"),
+    );
+    cleanup();
+
+    const textForm = view(
+      {
+        input: {
+          text: "Name the release",
+          fields: [{ id: "name", label: "Release name", kind: "text" }],
+        },
+      },
+      {
+        text: "Name the release",
+        initialDraft: { answers: { name: { text: "Spring" } } },
+        onTakeOver: () => {},
+      },
+    );
+    expect(textForm.container.textContent).toContain(t("chat.question.restoreHint.form.text"));
+    expect(textForm.container.textContent).not.toContain(
+      t("chat.question.restoreHint.form.choice"),
+    );
+    cleanup();
+
+    const textTakeOver = vi.fn();
     const textOnly = view(
       { input: { text: "What happened?" } },
-      { text: "What happened?", initialDraft: { text: "Old words" }, onTakeOver: () => {} },
+      {
+        text: "What happened?",
+        initialDraft: { text: "Old words" },
+        onTakeOver: textTakeOver,
+      },
     );
     expect(textOnly.container.textContent).toContain(t("chat.question.restoreHint.text"));
-    expect(textOnly.container.textContent).not.toContain("restore this card");
+    expect(textOnly.container.textContent).not.toContain(t("chat.question.restoreHint.choice"));
+    const answer = textOnly.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
+    expect(answer.value).toBe("Old words");
+    flush(() => answer.focus());
+    expect(textTakeOver).toHaveBeenCalledTimes(1);
+    expect(textOnly.decide).not.toHaveBeenCalled();
   });
 
   it("toggles multi-select checkboxes with A–F and skips typing targets", () => {

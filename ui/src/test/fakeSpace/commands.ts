@@ -626,7 +626,15 @@ export class FakeCommands {
           user: account.id,
           chat: item?.conversation ?? task?.board ?? "",
         });
-        return { dismissed: asked.summon } satisfies CommandResultMap["summon_dismiss"];
+        const result = { dismissed: asked.summon } satisfies CommandResultMap["summon_dismiss"];
+        const resultGate = space.resultHolds.summon_dismiss?.shift();
+        if (resultGate) {
+          return Promise.resolve(result).then(async (value) => {
+            await resultGate;
+            return value;
+          });
+        }
+        return result;
       }
       case "computer_list":
       case "computer_capabilities":

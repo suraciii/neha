@@ -9,7 +9,12 @@
 // and generates the summary; a page that is signed in and active stays quiet.
 
 import { untrack } from "solid-js";
-import type { Commands, Conversation, DigestSnapshotResult } from "@/shared/api";
+import type {
+  Commands,
+  ComputerUpdateNotice,
+  Conversation,
+  DigestSnapshotResult,
+} from "@/shared/api";
 import { isGroup } from "@/shared/api";
 import { locale } from "@/shared/i18n";
 import { compareSeq } from "@/shared/lib/primitives";
@@ -167,6 +172,9 @@ export interface DigestRuntime {
   // Whether unconfirmed candidates can still change the opening threshold or
   // the keep-last decision for the current projection.
   isUncertain(): boolean;
+  // Updates the shown keep-last card's device row from the current projection
+  // without issuing a snapshot read.
+  syncKeepLastDevices(devices: readonly ComputerUpdateNotice[]): void;
 }
 
 // The Primary Bot's own Chat for this account, when the page knows it. A card
@@ -261,6 +269,10 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   // on the wire across a disconnect is stale even if a fresh same-member
   // projection cleared `projectionStale` before its answer landed.
   let connectionEpoch = 0;
+  // A background refresh request that arrived while an explicit read with the
+  // same projection signature was on the wire; a successful explicit read
+  // covers it and only a failed one queues the follow-up.
+  let absorbedBackgroundRefresh = false;
   // The qualification of the first-open read currently on the wire: its
   // trigger, original projection members, and generation. A complete
   // calibration that replaces every original member revokes it before commit.
@@ -406,6 +418,33 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     if (pendingCardTrigger !== null) keepCard("refresh");
   }
 
+  function syncKeepLastDevices(devices: readonly ComputerUpdateNotice[]): void {
+    untrack(() => {
+      const card = deps.chat.digest;
+      if (card === null) return;
+      const plain = { ...card };
+      if (digestBatchReplaced(plain.members, deps.batchMembers())) return;
+      if (!keepLast(plain)) return;
+      const currentKey = (plain.computerUpdates ?? [])
+        .map((notice) => `${notice.computer_id}:${notice.status}`)
+        .join(",");
+      const nextKey = devices.map((notice) => `${notice.computer_id}:${notice.status}`).join(",");
+      if (currentKey === nextKey) return;
+      deps.updateChat({
+        digest: { ...plain, computerUpdates: devices.map((notice) => ({ ...notice })) },
+      });
+    });
+  }
+
+  function explicitAskPending(): boolean {
+    return (
+      pendingFirstTrigger === "asked" ||
+      pendingQualification?.trigger === "asked" ||
+      nextTrigger?.trigger === "asked" ||
+      pendingCardTrigger === "asked"
+    );
+  }
+
   function refreshKey(): string {
     return untrack(() => {
       if (deps.backgroundRefreshKey !== undefined) return deps.backgroundRefreshKey();
@@ -497,6 +536,10 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
         { certainOnFrameError: true },
       );
     } catch {
+      if (absorbedBackgroundRefresh) {
+        pendingBackgroundRefresh = true;
+        absorbedBackgroundRefresh = false;
+      }
       if (requestEpoch !== epoch) return;
       // An older Space or a transient failure stays quiet: no card, no error.
       // An away return keeps its marker so a reconnect can try once more.
@@ -653,6 +696,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
           ? "asked"
           : (current?.trigger ?? "away")
         : trigger;
+    const resolvedTrigger: DigestTrigger = explicitAskPending() ? "asked" : opened;
     const next: DigestCardState = {
       fingerprint: snapshot.fingerprint,
       summary: snapshot.summary,
@@ -661,7 +705,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       unreadOutcomes: snapshot.unread_outcomes,
       backlog: snapshot.backlog,
       collapsed: current?.collapsed ?? false,
-      trigger: opened,
+      trigger: resolvedTrigger,
       computerUpdates: snapshot.computer_updates ?? [],
       members: [...deps.batchMembers()],
     };
@@ -697,10 +741,13 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
         deps.updateChat({ digest: null });
         clearedForTrigger = true;
       }
-      if (trigger === "asked" && pendingQualification?.trigger === "away") {
+      if (trigger === "asked") {
         // A newer explicit progress ask outranks an older parked automatic
-        // return for the same batch.
-        pendingQualification = null;
+        // return for the same batch and any return waiting for a reconnect.
+        if (pendingQualification?.trigger === "away") pendingQualification = null;
+        pendingAwayRefresh = false;
+        pendingAwayQualification = null;
+        awaitingGeneration = null;
       }
     }
     if (trigger !== "refresh") {
@@ -712,6 +759,16 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
           pendingFirstTrigger = trigger;
         }
         return;
+      }
+      if (trigger === "away" && pendingFirstTrigger === "asked") return;
+      if (trigger === "asked") {
+        const stale = untrack(() => projectionStale || deps.commands.isConnected?.() === false);
+        if (stale) {
+          // The reconnect's fresh projection has not landed yet: bind the ask
+          // to the new connection instead of reading the stale batch.
+          pendingFirstTrigger = "asked";
+          return;
+        }
       }
     }
     if (trigger === "away") {
@@ -785,10 +842,16 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       // opened by the trigger that waited behind the first read. A newer
       // explicit progress ask outranks an automatic away queued before it.
       if (trigger === "refresh") {
+        if (inflightRefreshKey !== null && refreshKey() === inflightRefreshKey) {
+          // Any same-signature read in flight absorbs a background follow-up.
+          // If it was an explicit read and it fails, the catch queues the
+          // background retry; a successful explicit read already covers it.
+          if (!inflightBackgroundRefresh) absorbedBackgroundRefresh = true;
+          return;
+        }
         if (inflightBackgroundRefresh) {
-          // Same projection signature while another background read is in
-          // flight is a duplicate; a changed signature is a real follow-up.
-          if (refreshKey() === inflightRefreshKey) return;
+          // A changed signature while another background read is in flight is
+          // a real follow-up.
           pendingBackgroundRefresh = true;
           return;
         }
@@ -823,12 +886,13 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     }
     inflight = true;
     inflightBackgroundRefresh = trigger === "refresh";
-    inflightRefreshKey = trigger === "refresh" ? refreshKey() : null;
+    inflightRefreshKey = refreshKey();
     try {
       await runRefresh(trigger);
     } finally {
       inflight = false;
       inflightBackgroundRefresh = false;
+      absorbedBackgroundRefresh = false;
       inflightQualification = null;
       inflightRefreshKey = null;
       const queued = nextTrigger;
@@ -1067,42 +1131,55 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   }
 
   function recheckQualification(): void {
-    const generation = deps.attentionGeneration();
-    if (projectionStale && staleGeneration !== null && generation !== staleGeneration) {
-      projectionStale = false;
-      staleGeneration = null;
-    }
-    // While the held projection predates a disconnect, a parked trigger must
-    // wait for the fresh projection instead of re-reading the stale batch.
-    if (projectionStale) return;
-    if (pendingFirstTrigger !== null && deps.chat.attentionLoaded) {
-      const trigger = pendingFirstTrigger;
-      pendingFirstTrigger = null;
-      // An explicit trigger reads the fresh snapshot once and also covers the
-      // background follow-up waiting for the same projection.
-      pendingBackgroundRefresh = false;
-      void refresh(trigger);
-      return;
-    }
-    if (pendingAwayRefresh) {
-      const qualification = pendingAwayQualification;
-      if (qualification !== null) {
-        if (
-          qualification.revoked ||
-          qualification.epoch !== epoch ||
-          (qualificationReplaced(qualification) && deps.unknownWaitingCount() === 0)
-        ) {
-          pendingAwayRefresh = false;
-          pendingAwayQualification = null;
-          awaitingGeneration = null;
-        } else if (
-          qualificationReplaced(qualification) ||
-          qualificationUncertainGeneration(qualification)
-        ) {
-          pendingAwayRefresh = false;
-          pendingAwayQualification = null;
-          awaitingGeneration = null;
-          parkQualification(qualification.trigger, qualification.members);
+    untrack(() => {
+      const generation = deps.attentionGeneration();
+      if (projectionStale && staleGeneration !== null && generation !== staleGeneration) {
+        projectionStale = false;
+        staleGeneration = null;
+      }
+      // While the held projection predates a disconnect, a parked trigger must
+      // wait for the fresh projection instead of re-reading the stale batch.
+      if (projectionStale) return;
+      if (pendingFirstTrigger !== null && deps.chat.attentionLoaded) {
+        const trigger = pendingFirstTrigger;
+        pendingFirstTrigger = null;
+        // An explicit trigger reads the fresh snapshot once and also covers the
+        // background follow-up waiting for the same projection.
+        pendingBackgroundRefresh = false;
+        void refresh(trigger);
+        return;
+      }
+      if (pendingAwayRefresh) {
+        const qualification = pendingAwayQualification;
+        if (qualification !== null) {
+          if (
+            qualification.revoked ||
+            qualification.epoch !== epoch ||
+            (qualificationReplaced(qualification) && deps.unknownWaitingCount() === 0)
+          ) {
+            pendingAwayRefresh = false;
+            pendingAwayQualification = null;
+            awaitingGeneration = null;
+          } else if (
+            qualificationReplaced(qualification) ||
+            qualificationUncertainGeneration(qualification)
+          ) {
+            pendingAwayRefresh = false;
+            pendingAwayQualification = null;
+            awaitingGeneration = null;
+            parkQualification(qualification.trigger, qualification.members);
+          } else if (
+            awaitingGeneration !== null &&
+            deps.chat.attentionLoaded &&
+            generation !== awaitingGeneration
+          ) {
+            awaitingGeneration = null;
+            pendingAwayRefresh = false;
+            pendingAwayQualification = null;
+            pendingBackgroundRefresh = false;
+            void refresh("away");
+            return;
+          }
         } else if (
           awaitingGeneration !== null &&
           deps.chat.attentionLoaded &&
@@ -1110,70 +1187,79 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
         ) {
           awaitingGeneration = null;
           pendingAwayRefresh = false;
-          pendingAwayQualification = null;
           pendingBackgroundRefresh = false;
           void refresh("away");
           return;
         }
-      } else if (
-        awaitingGeneration !== null &&
-        deps.chat.attentionLoaded &&
-        generation !== awaitingGeneration
-      ) {
-        awaitingGeneration = null;
-        pendingAwayRefresh = false;
+      }
+      if (pendingBackgroundRefresh) {
         pendingBackgroundRefresh = false;
-        void refresh("away");
-        return;
+        const current = untrack(() => deps.chat.digest);
+        if (current !== null && !digestBatchReplaced(current.members, deps.batchMembers())) {
+          void refresh("refresh");
+        }
       }
-    }
-    if (pendingBackgroundRefresh) {
-      pendingBackgroundRefresh = false;
-      const current = untrack(() => deps.chat.digest);
-      if (current !== null && !digestBatchReplaced(current.members, deps.batchMembers())) {
-        void refresh("refresh");
+      // Each trigger keeps its own members and revocation: a full replacement
+      // observed on any complete projection permanently revokes it, without
+      // borrowing the in-flight read's conclusion for a newer queued trigger.
+      if (inflightQualification !== null) {
+        if (qualificationReplaced(inflightQualification) && deps.unknownWaitingCount() === 0) {
+          inflightQualification.revoked = true;
+          inflightQualification = null;
+        }
       }
-    }
-    // Each trigger keeps its own members and revocation: a full replacement
-    // observed on any complete projection permanently revokes it, without
-    // borrowing the in-flight read's conclusion for a newer queued trigger.
-    if (inflightQualification !== null) {
-      if (qualificationReplaced(inflightQualification) && deps.unknownWaitingCount() === 0) {
-        inflightQualification.revoked = true;
-        inflightQualification = null;
+      if (nextTrigger !== null && nextTrigger.trigger !== "refresh" && !nextTrigger.revoked) {
+        if (
+          nextTrigger.epoch !== epoch ||
+          (qualificationReplaced(nextTrigger) && deps.unknownWaitingCount() === 0)
+        ) {
+          nextTrigger.revoked = true;
+        }
       }
-    }
-    if (nextTrigger !== null && nextTrigger.trigger !== "refresh" && !nextTrigger.revoked) {
-      if (
-        nextTrigger.epoch !== epoch ||
-        (qualificationReplaced(nextTrigger) && deps.unknownWaitingCount() === 0)
-      ) {
-        nextTrigger.revoked = true;
+      if (pendingQualification !== null) {
+        if (unknownAffectsThreshold()) return;
+        const pending = pendingQualification;
+        pendingQualification = null;
+        if (pending.revoked || pending.epoch !== epoch || qualificationReplaced(pending)) {
+          pendingCardTrigger = null;
+        } else if (localBacklog() >= 2) {
+          pendingCardTrigger = null;
+          void refresh(pending.trigger);
+          return;
+        } else {
+          // The same batch is still shown with its last actionable item: apply
+          // the newer explicit title in place and clean both intent channels
+          // without a new read or a new fingerprint. A first open or replaced
+          // batch is never widened here.
+          const card = untrack(() => deps.chat.digest);
+          if (
+            card !== null &&
+            keepLast(card) &&
+            !digestBatchReplaced(card.members, deps.batchMembers())
+          ) {
+            keepCard(pending.trigger);
+          } else {
+            pendingCardTrigger = null;
+          }
+        }
       }
-    }
-    if (pendingQualification === null) return;
-    if (unknownAffectsThreshold()) return;
-    const pending = pendingQualification;
-    pendingQualification = null;
-    if (pending.revoked || pending.epoch !== epoch || qualificationReplaced(pending)) return;
-    if (localBacklog() >= 2) {
-      void refresh(pending.trigger);
-      return;
-    }
-    // The same batch is still shown with its last actionable item: apply the
-    // newer explicit title in place and clean both intent channels without a
-    // new read or a new fingerprint. A first open or replaced batch is never
-    // widened here.
-    const card = untrack(() => deps.chat.digest);
-    if (
-      card !== null &&
-      keepLast(card) &&
-      !digestBatchReplaced(card.members, deps.batchMembers())
-    ) {
-      keepCard(pending.trigger);
-    }
+      if (pendingCardTrigger !== null) {
+        if (unknownAffectsThreshold()) return;
+        const trigger = pendingCardTrigger;
+        const card = untrack(() => deps.chat.digest);
+        if (
+          card === null ||
+          keepLast(card) === false ||
+          digestBatchReplaced(card.members, deps.batchMembers())
+        ) {
+          pendingCardTrigger = null;
+          return;
+        }
+        keepCard(trigger);
+        pendingCardTrigger = null;
+      }
+    });
   }
-
   function isUncertain(): boolean {
     return unknownAffectsThreshold();
   }
@@ -1193,5 +1279,6 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     recheckQualification,
     confirmKeepLast,
     isUncertain,
+    syncKeepLastDevices,
   };
 }

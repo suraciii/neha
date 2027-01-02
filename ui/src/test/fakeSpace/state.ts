@@ -296,6 +296,7 @@ function createFakeSpaceState(
         | "attention_list"
         | "digest_snapshot"
         | "question_decide"
+        | "summon_dismiss"
         | "vault_submit"
         | "vault_submit_scoped"
         | "vault_decline",

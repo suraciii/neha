@@ -68,6 +68,7 @@ import {
   EXPIRY_SOON_MS,
   machineOwnerFirstUse as sharedMachineOwnerFirstUse,
   type TriageItem,
+  triageRoundKey,
 } from "./triageQueue";
 import { type TriageSliceReader, triageRefOfItem, useTriageSlice } from "./useTriageSlice";
 import "@/pages/chat/ui/ThreadView.css";
@@ -1012,9 +1013,9 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                         offline={props.offline === true}
                         draftEditable={draftEditable()}
                         draftEditableCheck={draftEditable}
-                        initialDraft={props.outgoingDraft?.(props.item.key)}
+                        initialDraft={props.outgoingDraft?.(triageRoundKey(props.item))}
                         onDraftChange={(values) =>
-                          props.onOutgoingDraftChange?.(props.item.key, values)
+                          props.onOutgoingDraftChange?.(triageRoundKey(props.item), values)
                         }
                         onTakeOver={props.onTakeOver}
                         onDecide={(decided, allow, lasting, outgoingDraft) => {
@@ -1046,9 +1047,9 @@ export default function ConversationSlice(props: ConversationSliceProps) {
                     offline={props.offline === true}
                     draftEditable={draftEditable()}
                     draftEditableCheck={draftEditable}
-                    initialDraft={props.outgoingDraft?.(props.item.key)}
+                    initialDraft={props.outgoingDraft?.(triageRoundKey(props.item))}
                     onDraftChange={(values) =>
-                      props.onOutgoingDraftChange?.(props.item.key, values)
+                      props.onOutgoingDraftChange?.(triageRoundKey(props.item), values)
                     }
                     onTakeOver={props.onTakeOver}
                     computers={props.computers}
@@ -1244,8 +1245,8 @@ export default function ConversationSlice(props: ConversationSliceProps) {
               commands={props.commands}
               offline={props.offline === true}
               focusToken={props.focusReplyToken ?? 0}
-              initialDraft={props.replyDraft?.(props.item.key)}
-              onDraftChange={(text) => props.onReplyDraftChange?.(props.item.key, text)}
+              initialDraft={props.replyDraft?.(triageRoundKey(props.item))}
+              onDraftChange={(text) => props.onReplyDraftChange?.(triageRoundKey(props.item), text)}
               onTakeOver={props.onTakeOver}
               onBusyChange={props.onReplyBusyChange}
               onFocusChange={props.onReplyFocusChange}

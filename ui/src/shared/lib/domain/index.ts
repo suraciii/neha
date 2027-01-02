@@ -24,12 +24,14 @@ export {
   resolveAttentionScope,
 } from "./attentionGroups";
 export {
+  type AttentionHandledReconciliation,
   type AttentionHandledScope,
   type AttentionIdentityInput,
   type AttentionLocalHandled,
   attentionMemberIdentities,
   localHandledCounts,
   migrateLocalHandled,
+  reconcileLocalHandled,
 } from "./attentionRemainder";
 export {
   attentionId,

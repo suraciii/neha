@@ -2579,7 +2579,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const outcomes = chatState.recentOutcomes;
       const current = chatState.digest;
       if (current === null || !loaded) {
-        digestRuntime?.recheckQualification();
         return null;
       }
       const entries = attentionEntries();
@@ -2587,13 +2586,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const backlog = waiting + outcomes.length;
       const batchMembers = digestBatchMembers();
       const replaced = digestBatchReplaced(current.members, batchMembers);
-      if (!replaced) digestRuntime?.recheckQualification();
       const keep = waiting > 0 || retryable > 0;
       const uncertain = digestRuntime?.isUncertain() ?? false;
       return {
         current,
         fingerprint: current.fingerprint,
         backlog,
+        devices: chatState.computerUpdates.map((notice) => ({ ...notice })),
+        currentDevices: (current.computerUpdates ?? []).map((notice) => ({ ...notice })),
         shown: current.waiting + current.unreadOutcomes,
         keepLast: keep && !replaced,
         replaced,
@@ -2627,11 +2627,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       };
     },
     (value) => {
+      // Consume parked qualifications only in the effect's side-effect phase:
+      // the tracking computation above must stay read-only so a keep-last title
+      // update never writes into an owned reactive scope.
       if (value === null) {
+        digestRuntime?.recheckQualification();
         digestSignature = "";
         setDigestShownFingerprint(null);
         return;
       }
+      if (!value.replaced) digestRuntime?.recheckQualification();
       const shown = value.shownFingerprint;
       if (shown !== null && shown !== value.fingerprint) {
         setDigestShownFingerprint(null);
@@ -2678,6 +2683,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       }
       if (value.backlog < 2) {
         digestSignature = value.signature;
+        digestRuntime?.syncKeepLastDevices(value.devices);
         digestRuntime?.confirmKeepLast();
         return;
       }

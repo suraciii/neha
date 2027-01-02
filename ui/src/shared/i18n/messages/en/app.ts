@@ -2016,9 +2016,18 @@ const app = {
   "chat.question.remaining": "Expires in {minutes} min",
   "chat.question.restoreHint.choice":
     "Choose an option again or focus the answer field to edit it, then send your answer.",
+  "chat.question.restoreHint.choice.folded":
+    "Choose an option again or use Add a note to write one, then send your answer.",
   "chat.question.restoreHint.form": "Focus a field you want to edit, then send your answer.",
+  "chat.question.restoreHint.form.choice":
+    "Choose the option you want to change, then send your answer.",
+  "chat.question.restoreHint.form.mixed":
+    "Choose an option or focus a field to edit what you need, then send your answer.",
+  "chat.question.restoreHint.form.text": "Focus the field you want to edit, then send your answer.",
   "chat.question.restoreHint.multi":
     "Select the options again or focus the answer field to edit it, then send your answer.",
+  "chat.question.restoreHint.multi.folded":
+    "Select the options again or use Add a note to write one, then send your answer.",
   "chat.question.restoreHint.text": "Focus the answer field to edit it, then send your answer.",
   "chat.question.send": "Send",
   "chat.question.skip": "Skip",

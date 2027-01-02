@@ -14,6 +14,7 @@ import type {
   PageView,
   QuestionView,
   RecordEvent,
+  TaskRequestAttentionItem,
   TaskView,
   VaultRequest,
 } from "@/shared/api";
@@ -177,6 +178,29 @@ function taskFixture(task: string, overrides: Partial<TaskView> = {}): TaskView 
     changed_seq: "10",
     ...overrides,
   };
+}
+
+function taskRequestRound(
+  seq: string,
+  created_at: string,
+  reason: string,
+  title: string,
+): TaskRequestAttentionItem {
+  return {
+    task: "t1",
+    board: "board1",
+    conversation_kind: "board",
+    board_name: "Launch Board",
+    thread: "th1",
+    title,
+    kind: "blocked",
+    state: "blocked",
+    reason,
+    bot: "b2",
+    waiting_on: "u1",
+    created_at,
+    seq,
+  } as TaskRequestAttentionItem;
 }
 
 function pageFixture(): PageView {
@@ -3505,12 +3529,24 @@ describe("App triage coordination", () => {
     const withinCard = () => within(card());
     flush(() => fireEvent.click(withinCard().getByRole("button", { name: /Staging/ })));
     flush(() => fireEvent.click(withinCard().getByRole("button", { name: "Skip" })));
+    flush(() =>
+      fireEvent.click(
+        withinCard().getByRole("button", {
+          name: new RegExp(`${t("chat.question.addNote")}|${t("chat.question.writeAnswer")}`),
+        }),
+      ),
+    );
+    const note = card().querySelector<HTMLTextAreaElement>('textarea[name="question_answer"]')!;
+    flush(() => fireEvent.input(note, { target: { value: "Covered note" } }));
+    flush(() => fireEvent.click(withinCard().getByRole("button", { name: "Send" })));
     const production = withinCard().getByRole<HTMLButtonElement>("button", {
       name: /Production/,
     });
     flush(() => production.focus());
     flush(() => fireEvent.keyDown(production, { key: "b" }));
     flush(() => fireEvent.keyDown(production, { key: "Enter", ctrlKey: true }));
+    flush(() => note.focus());
+    flush(() => fireEvent.keyDown(note, { key: "Enter", ctrlKey: true }));
     flush(() => fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true }));
     await drain();
     expect(space.questionDecisions).toHaveLength(0);
@@ -3518,6 +3554,13 @@ describe("App triage coordination", () => {
 
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
     await waitFor(() => expect(view.baseElement.querySelector("[data-page-viewer]")).toBeNull());
+    // Clear the blocked note and fold it so the restored one-tap row can answer.
+    flush(() => fireEvent.input(note, { target: { value: "" } }));
+    flush(() =>
+      fireEvent.click(
+        withinCard().getByRole("button", { name: new RegExp(t("chat.question.collapse")) }),
+      ),
+    );
     flush(() => fireEvent.click(withinCard().getByRole("button", { name: /Staging/ })));
     await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
   });
@@ -3538,13 +3581,121 @@ describe("App triage coordination", () => {
     await waitFor(() => expect(card()).toBeTruthy());
     await openImageLightbox(view);
     flush(() => fireEvent.click(within(card()).getByRole("button", { name: /Staging/ })));
+    flush(() => fireEvent.click(within(card()).getByRole("button", { name: "Skip" })));
+    flush(() =>
+      fireEvent.click(
+        within(card()).getByRole("button", {
+          name: new RegExp(`${t("chat.question.addNote")}|${t("chat.question.writeAnswer")}`),
+        }),
+      ),
+    );
+    const note = card().querySelector<HTMLTextAreaElement>('textarea[name="question_answer"]')!;
+    flush(() => fireEvent.input(note, { target: { value: "Modal note" } }));
+    flush(() => fireEvent.click(within(card()).getByRole("button", { name: "Send" })));
+    const production = within(card()).getByRole<HTMLButtonElement>("button", {
+      name: /Production/,
+    });
+    flush(() => production.focus());
+    flush(() => fireEvent.keyDown(production, { key: "b" }));
+    flush(() => fireEvent.keyDown(production, { key: "Enter", ctrlKey: true }));
+    flush(() => note.focus());
+    flush(() => fireEvent.keyDown(note, { key: "Enter", ctrlKey: true }));
     flush(() => fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true }));
     await drain();
     expect(space.questionDecisions).toHaveLength(0);
 
     await closeImageLightbox();
+    flush(() => fireEvent.input(note, { target: { value: "" } }));
+    flush(() =>
+      fireEvent.click(
+        within(card()).getByRole("button", { name: new RegExp(t("chat.question.collapse")) }),
+      ),
+    );
     flush(() => fireEvent.click(within(card()).getByRole("button", { name: /Staging/ })));
     await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+  });
+
+  it("AE2 a docked Page's own button never submits the main-chat question", async () => {
+    desktop();
+    seedPageCard();
+    pushMainQuestion("z", "h1", "Live question");
+    away();
+    const view = await openChat();
+    const card = () => view.container.querySelector<HTMLElement>('[data-question="z"]')!;
+    await waitFor(() => expect(card()).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        within(card()).getByRole("button", {
+          name: new RegExp(`${t("chat.question.addNote")}|${t("chat.question.writeAnswer")}`),
+        }),
+      ),
+    );
+    const note = card().querySelector<HTMLTextAreaElement>('textarea[name="question_answer"]')!;
+    const draft = "Private page draft 42";
+    flush(() => fireEvent.input(note, { target: { value: draft } }));
+    await openPageViewer(view);
+    await waitFor(() =>
+      expect(element(view, "[data-page-viewer]").classList.contains("page-viewer--docked")).toBe(
+        true,
+      ),
+    );
+    expect(modalStackDepth()).toBe(0);
+    const pageButton = within(element(view, "[data-page-viewer]")).getByRole<HTMLButtonElement>(
+      "button",
+      { name: t("page.shareExport") },
+    );
+    flush(() => pageButton.focus());
+    expect(document.activeElement).toBe(pageButton);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    await drain();
+    const framesBefore = space.frames.length;
+    // An empty-draft letter key and submit on the Page's own button never reach
+    // the Chat card beside it.
+    flush(() => fireEvent.keyDown(pageButton, { key: "b" }));
+    flush(() => fireEvent.keyDown(pageButton, { key: "Enter", ctrlKey: true }));
+    flush(() => fireEvent.keyDown(pageButton, { key: "Enter", metaKey: true }));
+    await drain();
+    expect(space.questionDecisions).toHaveLength(0);
+    expect(framesNamed("question_decide")).toHaveLength(0);
+    expect(space.frames.length).toBe(framesBefore);
+    expect(
+      within(card())
+        .getByRole("button", { name: /Staging/ })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
+    expect(
+      within(card())
+        .getByRole("button", { name: /Production/ })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
+    expect(note.value).toBe(draft);
+    expect(element(view, "[data-page-viewer]").classList.contains("page-viewer--docked")).toBe(
+      true,
+    );
+
+    // The Chat card's own controls beside the same docked Page still write.
+    flush(() => fireEvent.click(within(card()).getByRole("button", { name: "Send" })));
+    await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+    expect(space.questionDecisions[0]).toEqual({
+      question: "z",
+      decision: { kind: "answered", text: draft },
+    });
+  });
+
+  it("AE2 a single no-layer question still answers through the outer fallback", async () => {
+    desktop();
+    pushMainQuestion("z", "h1", "Live question");
+    const view = await openChat();
+    const card = () => view.container.querySelector<HTMLElement>('[data-question="z"]')!;
+    await waitFor(() => expect(card()).toBeTruthy());
+    expect(modalStackDepth()).toBe(0);
+    flush(() => fireEvent.keyDown(document.body, { key: "b" }));
+    flush(() => fireEvent.keyDown(document.body, { key: "Enter", ctrlKey: true }));
+    await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+    expect(space.questionDecisions[0]).toEqual({
+      question: "z",
+      decision: { kind: "answered", text: "Production", option: 1 },
+    });
   });
 
   it("AD1 a suspended deck return bar and body never submit the main-chat draft", async () => {
@@ -3644,8 +3795,9 @@ describe("App triage coordination", () => {
     await drain();
     expect(space.questionDecisions).toHaveLength(0);
     expect(framesNamed("question_decide")).toHaveLength(0);
-    // Explicit takeover then submits the preset from the main instance once.
-    flush(() => mainCard().focus());
+    // Explicit takeover (a completed click on the card) then submits the
+    // preset from the main instance once.
+    flush(() => fireEvent.click(mainCard()));
     flush(() => fireEvent.keyDown(mainCard(), { key: "Enter", ctrlKey: true }));
     await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
     expect(space.questionDecisions[0]).toEqual({
@@ -3653,6 +3805,213 @@ describe("App triage coordination", () => {
       decision: { kind: "answered", text: "Staging", option: 0 },
     });
   });
+
+  for (const layout of ["mobile", "desktop"] as const) {
+    it(`AE1 a route focus on the main question card never submits its draft after O (${layout})`, async () => {
+      history.replaceState(null, "");
+      if (layout === "desktop") desktop();
+      else mobile();
+      space.groups = [groupOf("g1", "Launch")];
+      space.questions = [question("a", "g1", "Group question")];
+      pushMainQuestion("z", "h1", "Live question");
+      away();
+      let view: View;
+      if (layout === "desktop") {
+        view = await openChat();
+      } else {
+        view = renderApp();
+        await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+        flush(() => fireEvent.click(rosterRow(view, "Scout")));
+        await waitFor(() => expect(view.container.querySelector("form")).toBeTruthy());
+      }
+      await waitFor(() => expect(view.container.querySelector('[data-question="z"]')).toBeTruthy());
+      const mainCard = () =>
+        view.container.querySelector<HTMLElement>('[data-question="z"]') as HTMLElement;
+      const mainNote = () =>
+        mainCard().querySelector<HTMLTextAreaElement>('textarea[name="question_answer"]')!;
+      flush(() =>
+        fireEvent.click(
+          within(mainCard()).getByRole("button", {
+            name: new RegExp(`${t("chat.question.addNote")}|${t("chat.question.writeAnswer")}`),
+          }),
+        ),
+      );
+      const draft = "Private text not sent";
+      flush(() => fireEvent.input(mainNote(), { target: { value: draft } }));
+      await waitFor(() => expect(element(view, "[data-digest-waiting]")).toBeTruthy());
+      flush(() => fireEvent.click(element(view, "[data-digest-waiting]")));
+      await waitFor(() => expect(deckDialog()).toBeTruthy());
+      await waitFor(() => expect(document.querySelector('[data-triage-card="a"]')).toBeTruthy());
+      flush(() => fireEvent.keyDown(document.body, { key: "j" }));
+      await waitFor(() => expect(document.querySelector('[data-triage-card="z"]')).toBeTruthy());
+      // The deck instance picks Production while the main instance keeps the
+      // untouched draft.
+      flush(() => fireEvent.keyDown(document.body, { key: "b" }));
+      await waitFor(() =>
+        expect(
+          within(document.querySelector<HTMLElement>('[data-triage-card="z"]')!)
+            .getByRole("button", { name: /Production/ })
+            .getAttribute("aria-pressed"),
+        ).toBe("true"),
+      );
+      const mainReads = () =>
+        space.asked.filter((name) => name === "digest_snapshot" || name === "attention_list")
+          .length;
+      flush(() => fireEvent.keyDown(document.body, { key: "o" }));
+      await waitFor(() => expect(returnBar(view)).toBeTruthy());
+      // The real route focuses the main card root. Do not move focus manually.
+      await waitFor(() => expect(document.activeElement).toBe(mainCard()));
+      expect(mainCard().tagName).toBe("ARTICLE");
+      await drain();
+      const framesBefore = space.frames.length;
+      const readsBefore = mainReads();
+      const send = (target: Element, init: KeyboardEventInit) =>
+        flush(() => fireEvent.keyDown(target, init));
+
+      // No focus operation at all: Ctrl+Enter and b+Ctrl+Enter do nothing.
+      send(document.activeElement!, { key: "Enter", ctrlKey: true });
+      send(document.activeElement!, { key: "b" });
+      send(document.activeElement!, { key: "Enter", ctrlKey: true });
+      await drain();
+      expect(space.questionDecisions).toHaveLength(0);
+      expect(framesNamed("question_decide")).toHaveLength(0);
+      expect(space.frames.length).toBe(framesBefore);
+      expect(mainReads()).toBe(readsBefore);
+      expect(mainNote().value).toBe(draft);
+
+      // Explicit return button and BODY are still not a takeover.
+      const returnButton = within(returnBar(view)!).getByRole<HTMLButtonElement>("button");
+      flush(() => returnButton.focus());
+      expect(document.activeElement).toBe(returnButton);
+      send(returnButton, { key: "Enter", ctrlKey: true });
+      send(returnButton, { key: "b" });
+      send(returnButton, { key: "Enter", metaKey: true });
+      flush(() => returnButton.blur());
+      expect(document.activeElement).toBe(document.body);
+      send(document.body, { key: "Enter", ctrlKey: true });
+      send(document.body, { key: "b" });
+      send(document.body, { key: "Enter", ctrlKey: true });
+      await drain();
+      expect(space.questionDecisions).toHaveLength(0);
+      expect(framesNamed("question_decide")).toHaveLength(0);
+      expect(space.frames.length).toBe(framesBefore);
+      expect(mainNote().value).toBe(draft);
+
+      // A touch slide that cancels (pointerdown then pointercancel, no click)
+      // is not a completed interaction either.
+      flush(() => {
+        fireEvent.pointerDown(mainCard(), { pointerId: 7, isPrimary: true, button: 0 });
+        fireEvent.pointerCancel(mainCard(), { pointerId: 7, isPrimary: true });
+      });
+      flush(() => returnButton.focus());
+      send(returnButton, { key: "Enter", ctrlKey: true });
+      await drain();
+      expect(space.questionDecisions).toHaveLength(0);
+      expect(framesNamed("question_decide")).toHaveLength(0);
+      expect(space.frames.length).toBe(framesBefore);
+      expect(mainNote().value).toBe(draft);
+
+      // A right-button press never engages either.
+      flush(() => fireEvent.contextMenu(mainCard(), { button: 2 }));
+      flush(() => returnButton.focus());
+      send(returnButton, { key: "Enter", ctrlKey: true });
+      await drain();
+      expect(space.questionDecisions).toHaveLength(0);
+      expect(mainNote().value).toBe(draft);
+
+      // Explicitly re-entering the main instance (a real control) writes only
+      // that instance once; the deck's own B choice remains untouched.
+      flush(() => mainNote().focus());
+      send(mainNote(), { key: "Enter", ctrlKey: true });
+      await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+      expect(space.questionDecisions[0]).toEqual({
+        question: "z",
+        decision: { kind: "answered", text: draft },
+      });
+      expect(framesNamed("question_decide")).toHaveLength(1);
+      // The suspended deck is still behind the return bar; resuming it does
+      // not replay or duplicate the answer.
+      expect(returnBar(view)).toBeTruthy();
+      flush(() => fireEvent.click(within(returnBar(view)!).getByRole("button")));
+      await waitFor(() => expect(deckDialog()).toBeTruthy());
+      await drain();
+      expect(space.questionDecisions).toHaveLength(1);
+      expect(framesNamed("question_decide")).toHaveLength(1);
+    });
+  }
+
+  for (const layout of ["mobile", "desktop"] as const) {
+    it(`AE1 an empty draft and a preset choice still do not submit from the route focus (${layout})`, async () => {
+      history.replaceState(null, "");
+      if (layout === "desktop") desktop();
+      else mobile();
+      space.groups = [groupOf("g1", "Launch")];
+      space.questions = [question("a", "g1", "Group question")];
+      pushMainQuestion("z", "h1", "Live question");
+      away();
+      let view: View;
+      if (layout === "desktop") {
+        view = await openChat();
+      } else {
+        view = renderApp();
+        await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+        flush(() => fireEvent.click(rosterRow(view, "Scout")));
+        await waitFor(() => expect(view.container.querySelector("form")).toBeTruthy());
+      }
+      await waitFor(() => expect(view.container.querySelector('[data-question="z"]')).toBeTruthy());
+      const mainCard = () =>
+        view.container.querySelector<HTMLElement>('[data-question="z"]') as HTMLElement;
+      // Preset A on the main instance before the handoff (the letter key
+      // selects without sending; a click in one-tap mode would answer).
+      flush(() => mainCard().focus());
+      flush(() => fireEvent.keyDown(mainCard(), { key: "a" }));
+      expect(
+        within(mainCard())
+          .getByRole("button", { name: /Staging/ })
+          .getAttribute("aria-pressed"),
+      ).toBe("true");
+      expect(space.questionDecisions).toHaveLength(0);
+      await waitFor(() => expect(element(view, "[data-digest-waiting]")).toBeTruthy());
+      flush(() => fireEvent.click(element(view, "[data-digest-waiting]")));
+      await waitFor(() => expect(deckDialog()).toBeTruthy());
+      await waitFor(() => expect(document.querySelector('[data-triage-card="a"]')).toBeTruthy());
+      flush(() => fireEvent.keyDown(document.body, { key: "j" }));
+      await waitFor(() => expect(document.querySelector('[data-triage-card="z"]')).toBeTruthy());
+      flush(() => fireEvent.keyDown(document.body, { key: "b" }));
+      flush(() => fireEvent.keyDown(document.body, { key: "o" }));
+      await waitFor(() => expect(returnBar(view)).toBeTruthy());
+      await waitFor(() => expect(document.activeElement).toBe(mainCard()));
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      await drain();
+      const framesBefore = space.frames.length;
+      flush(() => fireEvent.keyDown(document.activeElement!, { key: "Enter", ctrlKey: true }));
+      flush(() => fireEvent.keyDown(document.activeElement!, { key: "b" }));
+      flush(() => fireEvent.keyDown(document.activeElement!, { key: "Enter", ctrlKey: true }));
+      await drain();
+      expect(space.questionDecisions).toHaveLength(0);
+      expect(framesNamed("question_decide")).toHaveLength(0);
+      expect(space.frames.length).toBe(framesBefore);
+      expect(
+        within(mainCard())
+          .getByRole("button", { name: /Staging/ })
+          .getAttribute("aria-pressed"),
+      ).toBe("true");
+      expect(
+        within(mainCard())
+          .getByRole("button", { name: /Production/ })
+          .getAttribute("aria-pressed"),
+      ).toBe("false");
+      // Clicking the card root is a completed interaction and submits the
+      // preset once.
+      flush(() => fireEvent.click(mainCard()));
+      flush(() => fireEvent.keyDown(mainCard(), { key: "Enter", ctrlKey: true }));
+      await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+      expect(space.questionDecisions[0]).toEqual({
+        question: "z",
+        decision: { kind: "answered", text: "Staging", option: 0 },
+      });
+    });
+  }
 
   it("does not qualify a digest batch behind a fullscreen AppCard and clears it when it falls to one", async () => {
     desktop();
@@ -5020,6 +5379,490 @@ describe("App triage coordination", () => {
     expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("3");
   });
 
+  for (const scenario of [
+    {
+      name: "two hydrated rows with one already excluded from an explicit three",
+      questions: ["a", "z"],
+      before: 4,
+      after: 3,
+      expected: "3",
+      finishPreview: false,
+    },
+    {
+      name: "only a raw row already excluded from an explicit one",
+      questions: ["a"],
+      before: 2,
+      after: 1,
+      expected: "1",
+      finishPreview: true,
+    },
+  ]) {
+    it(`AE3 a raw row excluded by the explicit total is not deducted again after the receipt (${scenario.name})`, async () => {
+      history.replaceState(null, "");
+      mobile();
+      space.groups = [groupOf("g1", "Launch")];
+      space.questions = scenario.questions.map((id) =>
+        question(id, id === "a" ? "g1" : "h1", `${id} question`),
+      );
+      space.waitingRequestsOverride = scenario.before;
+      away();
+      const view = renderApp();
+      await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+      flush(() => fireEvent.click(rosterRow(view, "Scout")));
+      await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+      await waitFor(() =>
+        expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe(
+          String(scenario.before),
+        ),
+      );
+      flush(() => fireEvent.click(inbox(view)));
+      await waitFor(() => expect(deckDialog()).toBeTruthy());
+      await waitFor(() => expect(document.querySelector('[data-triage-card="a"]')).toBeTruthy());
+      const releaseWrite = space.holdCommand("question_decide");
+      flush(() =>
+        fireEvent.click(
+          within(document.querySelector<HTMLElement>('[data-triage-card="a"]')!).getByRole(
+            "button",
+            { name: /Production/ },
+          ),
+        ),
+      );
+      flush(() =>
+        fireEvent.click(
+          within(document.querySelector<HTMLElement>('[data-triage-card="a"]')!).getByRole(
+            "button",
+            { name: "Send" },
+          ),
+        ),
+      );
+      // The Space already muted the Group; its explicit total excludes a even
+      // though the raw list still names both rows. Confirm the table and
+      // deliver the new list while the write receipt is still held.
+      space.storedNotificationMutes = [{ scope: { kind: "group", group: "g1" }, muted: true }];
+      space.waitingRequestsOverride = scenario.after;
+      const releaseList = space.holdCommandResult("attention_list");
+      const tableReads = () => space.asked.filter((name) => name === "notification_list").length;
+      const tableBefore = tableReads();
+      space.handlers?.onSnapshot?.([], "32", true);
+      await waitFor(() => expect(tableReads()).toBeGreaterThan(tableBefore));
+      await drain();
+      await drain();
+      releaseList();
+      await waitFor(() =>
+        expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe(
+          scenario.expected,
+        ),
+      );
+      await drain();
+      if (!scenario.finishPreview) {
+        await waitFor(() => expect(document.querySelector('[data-triage-card="z"]')).toBeTruthy());
+        flush(() => fireEvent.keyDown(document.body, { key: "o" }));
+        await waitFor(() => expect(returnBar(view)).toBeTruthy());
+        expect(returnBar(view)?.textContent).toContain(
+          `Back to triage (${scenario.expected} left)`,
+        );
+        await waitFor(() =>
+          expect(element(view, "[data-digest-waiting]").textContent).toContain(
+            `${scenario.expected} waiting for you`,
+          ),
+        );
+      } else {
+        await waitFor(() =>
+          expect(document.querySelector<HTMLElement>("[data-triage-finish]")).toBeTruthy(),
+        );
+        expect(
+          document
+            .querySelector<HTMLElement>("[data-triage-finish]")
+            ?.getAttribute("data-triage-finish-state"),
+        ).toBe("preview");
+        expect(document.querySelector("[data-triage-finish-mark]")).toBeNull();
+        expect(deckDialog().textContent).not.toContain("All done");
+      }
+
+      // Release the write receipt: it settles its own round, but the already
+      // excluded raw row cannot be deducted a second time from the total.
+      const releaseAfterList = space.holdCommandResult("attention_list");
+      releaseWrite();
+      await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 690));
+      await drain();
+      await drain();
+      expect(space.questionDecisions).toHaveLength(1);
+      expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe(
+        scenario.expected,
+      );
+      // Unmuting the Group after the projection excluded it does not turn the
+      // old receipt into a deduction either: the projection stays muted-at-
+      // projection until the next explicit list arrives.
+      emitMute({ kind: "group", group: "g1" }, false);
+      await drain();
+      await drain();
+      expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe(
+        scenario.expected,
+      );
+      releaseAfterList();
+      await drain();
+      await drain();
+      expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe(
+        scenario.expected,
+      );
+      if (scenario.finishPreview) {
+        expect(
+          document
+            .querySelector<HTMLElement>("[data-triage-finish]")
+            ?.getAttribute("data-triage-finish-state"),
+        ).toBe("preview");
+        expect(document.querySelector("[data-triage-finish-mark]")).toBeNull();
+        expect(deckDialog().textContent).not.toContain("All done");
+      } else {
+        expect(returnBar(view)?.textContent).toContain(
+          `Back to triage (${scenario.expected} left)`,
+        );
+        expect(element(view, "[data-digest-waiting]").textContent).toContain(
+          `${scenario.expected} waiting for you`,
+        );
+      }
+      // A later calibration keeps the same explicit total.
+      space.handlers?.onSnapshot?.([], "33", true);
+      await drain();
+      await drain();
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      await drain();
+      expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe(
+        scenario.expected,
+      );
+    });
+  }
+
+  it("AE3 a held mute table never turns a cross-generation receipt into a cleared check", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.groups = [groupOf("g1", "Launch")];
+    space.questions = [question("a", "g1", "Group question"), question("z", "h1", "Live question")];
+    away();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    await waitFor(() =>
+      expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("2"),
+    );
+    await waitFor(() => expect(element(view, "[data-digest-waiting]")).toBeTruthy());
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="a"]')).toBeTruthy());
+    const releaseWrite = space.holdCommand("question_decide");
+    flush(() =>
+      fireEvent.click(
+        within(document.querySelector<HTMLElement>('[data-triage-card="a"]')!).getByRole("button", {
+          name: /Production/,
+        }),
+      ),
+    );
+    flush(() =>
+      fireEvent.click(
+        within(document.querySelector<HTMLElement>('[data-triage-card="a"]')!).getByRole("button", {
+          name: "Send",
+        }),
+      ),
+    );
+    // Another device muted the Group; the new list drops the explicit total to
+    // one, but the mute table read is still held, so the projection cannot
+    // prove which raw row it counted.
+    space.storedNotificationMutes = [{ scope: { kind: "group", group: "g1" }, muted: true }];
+    const releaseTable = space.holdCommand("notification_list");
+    space.handlers?.onSnapshot?.([], "32", true);
+    await waitFor(() =>
+      expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("1"),
+    );
+    await drain();
+    releaseWrite();
+    await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 690));
+    await drain();
+    await drain();
+    expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("1");
+    expect(element(view, "[data-digest-waiting]").textContent).toContain("1 waiting for you");
+    expect(
+      document
+        .querySelector<HTMLElement>("[data-triage-finish]")
+        ?.getAttribute("data-triage-finish-state"),
+    ).not.toBe("cleared");
+    expect(document.querySelector("[data-triage-finish-mark]")).toBeNull();
+    // Confirming the table now resolves the uncertainty: z remains the one
+    // wait, and the card/inbox agree without a double deduction.
+    releaseTable();
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z"]')).toBeTruthy());
+    await drain();
+    expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("1");
+    expect(element(view, "[data-digest-waiting]").textContent).toContain("1 waiting for you");
+  });
+
+  it("AE3 a refused mute table keeps the explicit total and converges on the next list", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.groups = [groupOf("g1", "Launch")];
+    space.questions = [question("a", "g1", "Group question"), question("z", "h1", "Live question")];
+    away();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    await waitFor(() =>
+      expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("2"),
+    );
+    await waitFor(() => expect(element(view, "[data-digest-waiting]")).toBeTruthy());
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="a"]')).toBeTruthy());
+    const releaseWrite = space.holdCommand("question_decide");
+    flush(() =>
+      fireEvent.click(
+        within(document.querySelector<HTMLElement>('[data-triage-card="a"]')!).getByRole("button", {
+          name: /Production/,
+        }),
+      ),
+    );
+    flush(() =>
+      fireEvent.click(
+        within(document.querySelector<HTMLElement>('[data-triage-card="a"]')!).getByRole("button", {
+          name: "Send",
+        }),
+      ),
+    );
+    space.storedNotificationMutes = [{ scope: { kind: "group", group: "g1" }, muted: true }];
+    const releaseTable = space.holdCommand("notification_list");
+    space.handlers?.onSnapshot?.([], "32", true);
+    await waitFor(() =>
+      expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("1"),
+    );
+    await drain();
+    releaseWrite();
+    await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 690));
+    await drain();
+    await drain();
+    expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("1");
+    expect(element(view, "[data-digest-waiting]").textContent).toContain("1 waiting for you");
+    // The table read is refused: the unproven inclusion stays unproven and the
+    // count does not drop or show a cleared round.
+    space.refuse.notification_list = new Error("notification_list unavailable");
+    const tableReadsBeforeRefuse = space.asked.filter(
+      (name) => name === "notification_list",
+    ).length;
+    releaseTable();
+    await waitFor(() =>
+      expect(space.asked.filter((name) => name === "notification_list").length).toBeGreaterThan(
+        tableReadsBeforeRefuse,
+      ),
+    );
+    await drain();
+    await drain();
+    expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("1");
+    expect(element(view, "[data-digest-waiting]").textContent).toContain("1 waiting for you");
+    expect(document.querySelector("[data-triage-finish-mark]")).toBeNull();
+    expect(deckDialog().textContent).not.toContain("All done");
+    // A later successful table/list confirms the mute and keeps the one wait.
+    delete space.refuse.notification_list;
+    space.handlers?.onSnapshot?.([], "33", true);
+    await waitFor(() => expect(document.querySelector('[data-triage-card="z"]')).toBeTruthy());
+    await drain();
+    await drain();
+    expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("1");
+    expect(element(view, "[data-digest-waiting]").textContent).toContain("1 waiting for you");
+  });
+
+  it("AE4 a real Task round swap without an empty list clears the old reply draft", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.boards = [boardFixture()];
+    space.attentionTaskRequests = [
+      taskRequestRound("10", "2026-01-01T09:00:00.000Z", "First round reason", "First round"),
+    ];
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+    await waitFor(() =>
+      expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("1"),
+    );
+    flush(() => fireEvent.click(inbox(view)));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-card="task:t1"]')).toBeTruthy(),
+    );
+    const reply = () =>
+      document.querySelector<HTMLTextAreaElement>(
+        '[data-triage-card="task:t1"] textarea[name="triage_reply"]',
+      )!;
+    flush(() => fireEvent.input(reply(), { target: { value: "1234567890123" } }));
+    expect(reply().value).toBe("1234567890123");
+    // No empty-list gap: the same Task key immediately reports a new round.
+    space.attentionTaskRequests = [
+      taskRequestRound("11", "2026-01-01T09:05:00.000Z", "Second round reason", "Second round"),
+    ];
+    const attentionReads = () => space.asked.filter((name) => name === "attention_list").length;
+    const readsBefore = attentionReads();
+    space.handlers?.onSnapshot?.([], "32", true);
+    await waitFor(() => expect(attentionReads()).toBeGreaterThan(readsBefore));
+    await drain();
+    await waitFor(() => expect(deckDialog().textContent).toContain("Second round reason"));
+    expect(deckDialog().textContent).not.toContain("First round reason");
+    expect(
+      document.querySelector<HTMLTextAreaElement>(
+        '[data-triage-card="task:t1"] textarea[name="triage_reply"]',
+      )?.value,
+    ).toBe("");
+    flush(() =>
+      fireEvent.click(
+        within(deckDialog()).getByRole("button", {
+          name: /Queue \d+ \/ \d+|队列目录/,
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(document.querySelector('[data-triage-queue-item="task:t1"]')).toBeTruthy(),
+    );
+  });
+
+  for (const timing of ["in-flight", "during-receipt", "after-receipt"] as const) {
+    it(`AE4 a real Task round stays reachable when the next round arrives ${timing}`, async () => {
+      history.replaceState(null, "");
+      mobile();
+      space.boards = [boardFixture()];
+      space.attentionTaskRequests = [
+        taskRequestRound("20", "2026-01-01T09:00:00.000Z", "Old round reason", "Old round"),
+      ];
+      const view = renderApp();
+      await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+      flush(() => fireEvent.click(rosterRow(view, "Scout")));
+      await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+      await waitFor(() =>
+        expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("1"),
+      );
+      flush(() => fireEvent.click(inbox(view)));
+      await waitFor(() => expect(deckDialog()).toBeTruthy());
+      await waitFor(() =>
+        expect(document.querySelector('[data-triage-card="task:t1"]')).toBeTruthy(),
+      );
+      const reply = () =>
+        document.querySelector<HTMLTextAreaElement>(
+          '[data-triage-card="task:t1"] textarea[name="triage_reply"]',
+        )!;
+      flush(() => fireEvent.input(reply(), { target: { value: "1234567890123" } }));
+      const releaseWrite =
+        timing === "in-flight" ? space.holdCommandResult("summon_dismiss") : null;
+      flush(() =>
+        fireEvent.click(within(deckDialog()).getByRole("button", { name: t("triage.ack") })),
+      );
+      await waitFor(() =>
+        expect(space.asked.filter((name) => name === "summon_dismiss")).toHaveLength(1),
+      );
+      if (timing === "during-receipt") {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      } else if (timing === "after-receipt") {
+        await new Promise((resolve) => setTimeout(resolve, 790));
+      }
+      space.attentionTaskRequests = [
+        taskRequestRound("21", "2026-01-01T09:05:00.000Z", "New round reason", "New round"),
+      ];
+      const attentionReads = () => space.asked.filter((name) => name === "attention_list").length;
+      const readsBefore = attentionReads();
+      space.handlers?.onSnapshot?.([], "33", true);
+      await waitFor(() => expect(attentionReads()).toBeGreaterThan(readsBefore));
+      await drain();
+      await waitFor(() => expect(deckDialog().textContent).toContain("New round reason"), {
+        timeout: 2_000,
+      });
+      expect(deckDialog().textContent).not.toContain("Old round reason");
+      expect(
+        document.querySelector<HTMLTextAreaElement>(
+          '[data-triage-card="task:t1"] textarea[name="triage_reply"]',
+        )?.value,
+      ).toBe("");
+      releaseWrite?.();
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      await drain();
+      expect(inbox(view).querySelector("[data-attention-count]")?.textContent).toBe("1");
+      expect(document.querySelector('[data-triage-card="task:t1"]')).toBeTruthy();
+      expect(deckDialog().textContent).toContain("New round reason");
+      expect(
+        document.querySelector<HTMLTextAreaElement>(
+          '[data-triage-card="task:t1"] textarea[name="triage_reply"]',
+        )?.value,
+      ).toBe("");
+      expect(document.querySelector("[data-triage-finish-mark]")).toBeNull();
+    });
+  }
+
+  for (const answerFirst of [true, false]) {
+    it(`AE6 a held mute table on the answer-first path still renames the last-item card with two reads and no diagnostic (${answerFirst ? "answer-first" : "table-first"})`, async () => {
+      desktop();
+      space.legacyAttention = true;
+      space.questions = [
+        question("q1", "h1", "First question"),
+        question("q2", "h1", "Second question"),
+      ];
+      away();
+      const view = await openChat();
+      await waitFor(() =>
+        expect(element(view, "[data-digest-waiting]").textContent).toContain("First question"),
+      );
+      expect(snapshotReads()).toBe(1);
+      expect(element(view, "[data-digest-card]").getAttribute("data-digest-fingerprint")).toBe(
+        "fake-2-",
+      );
+      expect(element(view, "[data-digest-card]").textContent).toContain("While you were away");
+      // Hold only the mute table; the recovery page starts a new list read.
+      const releaseTable = space.holdCommand("notification_list");
+      space.handlers?.onSnapshot?.([], "32", true);
+      const listReads = () => space.asked.filter((name) => name === "attention_list").length;
+      const listBefore = listReads();
+      await waitFor(() => expect(listReads()).toBeGreaterThan(listBefore));
+      await drain();
+      // The real composer ask holds its computed second snapshot while q2 is
+      // removed and an unrelated event calibrates the list.
+      const releaseAsk = space.holdCommandResult("digest_snapshot");
+      submitProgressAsk(view);
+      await waitFor(() => expect(snapshotReads()).toBe(2));
+      await waitFor(() => expect(space.resultHolds.digest_snapshot?.length ?? 0).toBe(0));
+      space.questions = [question("q1", "h1", "First question")];
+      const listAfterDelete = listReads();
+      emitSummonDismissed();
+      await waitFor(() => expect(listReads()).toBeGreaterThan(listAfterDelete));
+      await drain();
+      await drain();
+      if (answerFirst) {
+        releaseAsk();
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        releaseTable();
+      } else {
+        releaseTable();
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        releaseAsk();
+      }
+      await waitFor(() =>
+        expect(element(view, "[data-digest-card]").textContent).toContain("Latest updates"),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      await drain();
+      await drain();
+      emitSummonDismissed();
+      await new Promise((resolve) => setTimeout(resolve, 180));
+      await drain();
+      await drain();
+      expect(snapshotReads()).toBe(2);
+      expect(element(view, "[data-digest-card]").getAttribute("data-digest-fingerprint")).toBe(
+        "fake-2-",
+      );
+      expect(element(view, "[data-digest-waiting]").textContent).toContain("First question");
+      expect(element(view, "[data-digest-card]").textContent).toContain("Latest updates");
+      expect(element(view, "[data-digest-card]").textContent).not.toContain("While you were away");
+    });
+  }
+
   for (const answerFirst of [true, false]) {
     it(`AD5 a legacy same-batch ask whose q2 disappears in flight keeps the newer title with two reads (${answerFirst ? "answer-first" : "table-first"})`, async () => {
       desktop();
@@ -5080,6 +5923,377 @@ describe("App triage coordination", () => {
       expect(element(view, "[data-digest-card]").textContent).not.toContain("While you were away");
     });
   }
+
+  for (const fullReplacement of [true, false]) {
+    it(`AE7 an ask before the first fresh reconnect list binds the new connection (${fullReplacement ? "full replacement" : "same members"})`, async () => {
+      desktop();
+      space.questions = [
+        question("q1", "h1", "First question"),
+        question("q2", "h1", "Second question"),
+      ];
+      away();
+      const view = await openChat();
+      await waitFor(() =>
+        expect(element(view, "[data-digest-waiting]").textContent).toContain("First question"),
+      );
+      expect(snapshotReads()).toBe(1);
+      const handlers = space.handlers;
+      const commands = FakeCommands.current;
+      if (!handlers || !commands) throw new Error("missing fake connection");
+      await commands.close();
+      if (fullReplacement) {
+        space.questions = [
+          question("x1", "h1", "Replacement one"),
+          question("x2", "h1", "Replacement two"),
+        ];
+      }
+      const releaseAttention = space.holdCommand("attention_list");
+      space.deferSubscribeSnapshot = true;
+      await commands.subscribe(handlers);
+      await drain();
+      space.handlers?.onSnapshot?.([], "32", true);
+      await waitFor(() => expect(space.holds.attention_list?.length ?? 0).toBe(0));
+      // The ask arrives after reconnect but before the first fresh list lands:
+      // it waits for that projection instead of reading the stale batch.
+      submitProgressAsk(view);
+      await drain();
+      await drain();
+      expect(snapshotReads()).toBe(1);
+      releaseAttention();
+      await waitFor(() =>
+        expect(element(view, "[data-digest-waiting]").textContent).toContain(
+          fullReplacement ? "Replacement one" : "First question",
+        ),
+      );
+      await waitFor(() =>
+        expect(element(view, "[data-digest-card]").textContent).toContain("Latest updates"),
+      );
+      expect(element(view, "[data-digest-card]").textContent).not.toContain("While you were away");
+      expect(snapshotReads()).toBe(2);
+    });
+  }
+
+  it("AE7 a reconnect ask outranks an earlier real return on the fresh batch", async () => {
+    desktop();
+    space.questions = [
+      question("q1", "h1", "First question"),
+      question("q2", "h1", "Second question"),
+    ];
+    away();
+    const view = await openChat();
+    await waitFor(() =>
+      expect(element(view, "[data-digest-waiting]").textContent).toContain("First question"),
+    );
+    expect(snapshotReads()).toBe(1);
+    const handlers = space.handlers;
+    const commands = FakeCommands.current;
+    if (!handlers || !commands) throw new Error("missing fake connection");
+    await commands.close();
+    space.questions = [
+      question("x1", "h1", "Replacement one"),
+      question("x2", "h1", "Replacement two"),
+    ];
+    const releaseAttention = space.holdCommand("attention_list");
+    space.deferSubscribeSnapshot = true;
+    await commands.subscribe(handlers);
+    await drain();
+    space.handlers?.onSnapshot?.([], "32", true);
+    await waitFor(() => expect(space.holds.attention_list?.length ?? 0).toBe(0));
+    const realNow = Date.now;
+    const spy = vi.spyOn(Date, "now").mockReturnValue(realNow());
+    try {
+      flush(() => window.dispatchEvent(new Event("blur")));
+      spy.mockReturnValue(realNow() + 16 * 60_000);
+      flush(() => window.dispatchEvent(new Event("focus")));
+    } finally {
+      spy.mockRestore();
+    }
+    await drain();
+    submitProgressAsk(view);
+    await drain();
+    await drain();
+    expect(snapshotReads()).toBe(1);
+    releaseAttention();
+    await waitFor(() =>
+      expect(element(view, "[data-digest-waiting]").textContent).toContain("Replacement one"),
+    );
+    expect(element(view, "[data-digest-card]").textContent).toContain("Latest updates");
+    expect(element(view, "[data-digest-card]").textContent).not.toContain("While you were away");
+    expect(snapshotReads()).toBe(2);
+  });
+
+  it("AE7/N6 a keep-last card updates its device row from the current projection without another read", async () => {
+    desktop();
+    space.questions = [
+      question("q1", "h1", "First question"),
+      question("q2", "h1", "Second question"),
+    ];
+    away();
+    const view = await openChat();
+    await waitFor(() =>
+      expect(element(view, "[data-digest-waiting]").textContent).toContain("First question"),
+    );
+    expect(snapshotReads()).toBe(1);
+    space.questions = [space.questions[0]!];
+    emitSummonDismissed();
+    await waitFor(() =>
+      expect(element(view, "[data-digest-waiting]").textContent).toContain("1 waiting for you"),
+    );
+    expect(snapshotReads()).toBe(1);
+    const notice = {
+      computer_id: "c1",
+      name: "Workstation",
+      status: "update_required",
+      target_version: "2099.12.99",
+      target_build_id: "build-keep",
+      missing_capabilities: ["computer_mcp"],
+      update_capability: { kind: "manual_only", reason: "legacy_daemon" },
+    };
+    space.computerUpdateNotices = [notice as never];
+    emitSummonDismissed();
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-digest-group="computers"]')).toBeTruthy(),
+    );
+    expect(snapshotReads()).toBe(1);
+    space.computerUpdateNotices = [];
+    emitSummonDismissed();
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-digest-group="computers"]')).toBeNull(),
+    );
+    expect(snapshotReads()).toBe(1);
+    expect(element(view, "[data-digest-waiting]").textContent).toContain("1 waiting for you");
+  });
+
+  for (const blockedFirst of [true, false]) {
+    it(`AE7 a reconnect return then ask keeps the newer ask title (${blockedFirst ? "blocked-first" : "blocked-last"})`, async () => {
+      desktop();
+      const notice = {
+        computer_id: "c1",
+        name: "Workstation",
+        status: "update_required",
+        target_version: "2099.12.99",
+        target_build_id: "build-ae7",
+        missing_capabilities: ["computer_mcp"],
+        update_capability: { kind: "manual_only", reason: "legacy_daemon" },
+      };
+      space.questions = [
+        question("q1", "h1", "First question"),
+        question("q2", "h1", "Second question"),
+      ];
+      if (blockedFirst) space.computerUpdateNotices = [notice as never];
+      away();
+      const view = await openChat();
+      await waitFor(() =>
+        expect(element(view, "[data-digest-waiting]").textContent).toContain("First question"),
+      );
+      expect(snapshotReads()).toBe(1);
+      // A background refresh B is in flight while the card is shown.
+      const releaseB = space.holdCommandResult("digest_snapshot");
+      space.computerUpdateNotices = blockedFirst
+        ? [
+            notice as never,
+            {
+              ...notice,
+              computer_id: "c2",
+              name: "Laptop",
+            } as never,
+          ]
+        : [notice as never];
+      emitSummonDismissed();
+      await waitFor(() => expect(snapshotReads()).toBe(2));
+      await waitFor(() => expect(space.resultHolds.digest_snapshot?.length ?? 0).toBe(0));
+      // Disconnect, remove the blocking update, and reconnect with the fresh
+      // list held.
+      const handlers = space.handlers;
+      const commands = FakeCommands.current;
+      if (!handlers || !commands) throw new Error("missing fake connection");
+      await commands.close();
+      space.computerUpdateNotices = [];
+      const releaseAttention = space.holdCommand("attention_list");
+      space.deferSubscribeSnapshot = true;
+      await commands.subscribe(handlers);
+      await drain();
+      space.handlers?.onSnapshot?.([], "32", true);
+      await waitFor(() => expect(space.holds.attention_list?.length ?? 0).toBe(0));
+      await drain();
+      // A real return followed by a real progress ask.
+      const realNow = Date.now;
+      const spy = vi.spyOn(Date, "now").mockReturnValue(realNow());
+      try {
+        flush(() => window.dispatchEvent(new Event("blur")));
+        spy.mockReturnValue(realNow() + 16 * 60_000);
+        flush(() => window.dispatchEvent(new Event("focus")));
+      } finally {
+        spy.mockRestore();
+      }
+      await drain();
+      submitProgressAsk(view);
+      await drain();
+      await drain();
+      releaseB();
+      await new Promise((resolve) => setTimeout(resolve, 180));
+      releaseAttention();
+      await new Promise((resolve) => setTimeout(resolve, 180));
+      await drain();
+      await drain();
+      await waitFor(() =>
+        expect(element(view, "[data-digest-card]").textContent).toContain("Latest updates"),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      await drain();
+      await drain();
+      expect(element(view, "[data-digest-card]").textContent).not.toContain("While you were away");
+      expect(element(view, "[data-digest-card]").getAttribute("data-digest-fingerprint")).toBe(
+        "fake-2-",
+      );
+      expect(view.baseElement.querySelector('[data-digest-group="computers"]')).toBeNull();
+    });
+  }
+
+  for (const answerFirst of [true, false]) {
+    it(`AE7 a fully replaced batch withdraws the shown card in both release orders (${answerFirst ? "answer-first" : "table-first"})`, async () => {
+      desktop();
+      space.questions = [
+        question("q1", "h1", "First question"),
+        question("q2", "h1", "Second question"),
+      ];
+      away();
+      const view = await openChat();
+      await waitFor(() =>
+        expect(element(view, "[data-digest-waiting]").textContent).toContain("First question"),
+      );
+      expect(snapshotReads()).toBe(1);
+      const releaseTable = space.holdCommand("notification_list");
+      space.handlers?.onSnapshot?.([], "32", true);
+      await waitFor(() => expect(space.holds.notification_list?.length ?? 0).toBe(0));
+      await drain();
+      const releaseAsk = space.holdCommandResult("digest_snapshot");
+      submitProgressAsk(view);
+      await waitFor(() => expect(snapshotReads()).toBe(2));
+      await waitFor(() => expect(space.resultHolds.digest_snapshot?.length ?? 0).toBe(0));
+      space.questions = [
+        question("x1", "h1", "Replacement one"),
+        question("x2", "h1", "Replacement two"),
+      ];
+      const listReads = () => space.asked.filter((name) => name === "attention_list").length;
+      const before = listReads();
+      emitSummonDismissed();
+      await waitFor(() => expect(listReads()).toBeGreaterThan(before));
+      await drain();
+      await drain();
+      if (answerFirst) {
+        releaseAsk();
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        releaseTable();
+      } else {
+        releaseTable();
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        releaseAsk();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      await drain();
+      await drain();
+      expect(snapshotReads()).toBe(2);
+      expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull();
+    });
+  }
+
+  for (const answerFirst of [true, false]) {
+    it(`AE7 an unseen first open that falls to one never inserts a card (${answerFirst ? "answer-first" : "projection-first"})`, async () => {
+      desktop();
+      serveFiles();
+      space.showAppCard(appCard, appHtml);
+      space.questions = [
+        question("q1", "h1", "First question"),
+        question("q2", "h1", "Second question"),
+      ];
+      const releaseSnapshot = space.holdCommand("digest_snapshot");
+      away();
+      const view = await openChat();
+      await waitFor(() => expect(view.container.querySelector("textarea")).toBeTruthy());
+      const expand = await waitFor(() =>
+        within(view.container).getByRole<HTMLButtonElement>("button", {
+          name: t("chat.card.fullscreen.enter"),
+        }),
+      );
+      flush(() => fireEvent.click(expand));
+      const exit = await waitFor(() =>
+        within(view.container).getByRole<HTMLButtonElement>("button", {
+          name: t("chat.card.fullscreen.exit"),
+        }),
+      );
+      await waitFor(() => expect(modalStackDepth()).toBe(1));
+      const dropToLast = async () => {
+        space.questions = [space.questions[0]!];
+        const listReads = () => space.asked.filter((name) => name === "attention_list").length;
+        const before = listReads();
+        emitSummonDismissed();
+        await waitFor(() => expect(listReads()).toBeGreaterThan(before));
+        await drain();
+        await drain();
+      };
+      if (answerFirst) {
+        flush(() => releaseSnapshot());
+        await waitFor(() =>
+          expect(view.baseElement.querySelector("[data-digest-card]")).toBeTruthy(),
+        );
+        await dropToLast();
+      } else {
+        await dropToLast();
+        flush(() => releaseSnapshot());
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        await drain();
+      }
+      await waitFor(() => expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull());
+      flush(() => fireEvent.click(exit));
+      await waitFor(() => expect(modalStackDepth()).toBe(0));
+      await drain();
+      expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull();
+      expect(snapshotReads()).toBe(1);
+    });
+  }
+
+  it("AE7 dismissing after the table lands keeps a late old answer from reviving the card", async () => {
+    desktop();
+    space.questions = [
+      question("q1", "h1", "First question"),
+      question("q2", "h1", "Second question"),
+    ];
+    away();
+    const view = await openChat();
+    await waitFor(() =>
+      expect(element(view, "[data-digest-waiting]").textContent).toContain("First question"),
+    );
+    expect(snapshotReads()).toBe(1);
+    const releaseTable = space.holdCommand("notification_list");
+    space.handlers?.onSnapshot?.([], "32", true);
+    await waitFor(() => expect(space.holds.notification_list?.length ?? 0).toBe(0));
+    await drain();
+    const releaseAsk = space.holdCommandResult("digest_snapshot");
+    submitProgressAsk(view);
+    await waitFor(() => expect(snapshotReads()).toBe(2));
+    await waitFor(() => expect(space.resultHolds.digest_snapshot?.length ?? 0).toBe(0));
+    releaseTable();
+    await waitFor(() =>
+      expect(space.asked.filter((name) => name === "notification_list").length).toBeGreaterThan(1),
+    );
+    await drain();
+    await drain();
+    flush(() =>
+      fireEvent.click(
+        within(element(view, "[data-digest-card]")).getByRole("button", {
+          name: t("digest.dismiss"),
+        }),
+      ),
+    );
+    await waitFor(() => expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull());
+    releaseAsk();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await drain();
+    await drain();
+    expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull();
+    expect(snapshotReads()).toBe(2);
+  });
 
   it("AD7 an identical unrelated calibration during a background refresh does not add a third read", async () => {
     desktop();
@@ -5571,6 +6785,59 @@ describe("App triage coordination", () => {
     const finish = document.querySelector<HTMLElement>("[data-triage-finish]");
     expect(finish?.getAttribute("data-triage-finish-state")).toBe("preview");
     expect(document.querySelector("[data-triage-finish-mark]")).toBeNull();
+  });
+
+  it("AE10 an externally removed credential keeps the specific cleared notice", async () => {
+    desktop();
+    space.waitingRequestsOverride = 1;
+    siteLoginWait();
+    const view = await openChat();
+    const dialog = await openSiteLoginFromDeck(view);
+    const secret = dialog.querySelector<HTMLInputElement>('input[name="vault_value"]')!;
+    flush(() => fireEvent.input(secret, { target: { value: "fixture-pass-remove" } }));
+    space.vaultRequests = [];
+    const attentionReads = () => space.asked.filter((name) => name === "attention_list").length;
+    const before = attentionReads();
+    space.handlers?.onSnapshot?.([], "32", true);
+    await waitFor(() => expect(attentionReads()).toBeGreaterThan(before));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Site login" })).toBeNull());
+    await drain();
+    expect(secret.value).toBe("");
+    expect(document.body.textContent).toContain(t("chat.credential.invalidated"));
+    expect(document.body.textContent).not.toContain(t("triage.status.elsewhere"));
+    expect(document.body.textContent).not.toContain("fixture-pass-remove");
+  });
+
+  it("AE10 a credential command that fails after its request left reports the failure", async () => {
+    desktop();
+    space.waitingRequestsOverride = 1;
+    siteLoginWait();
+    const view = await openChat();
+    const dialog = await openSiteLoginFromDeck(view);
+    const secret = dialog.querySelector<HTMLInputElement>('input[name="vault_value"]')!;
+    flush(() => fireEvent.input(secret, { target: { value: "fixture-pass-fail" } }));
+    const releaseWrite = space.holdCommand("vault_submit");
+    flush(() =>
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: t("chat.credential.saveAndProvide") }),
+      ),
+    );
+    await waitFor(() => expect(space.holds.vault_submit?.length ?? 0).toBe(0));
+    // The request is withdrawn while the command is still on the wire.
+    space.vaultRequests = [];
+    const attentionReads = () => space.asked.filter((name) => name === "attention_list").length;
+    const before = attentionReads();
+    space.handlers?.onSnapshot?.([], "32", true);
+    await waitFor(() => expect(attentionReads()).toBeGreaterThan(before));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Site login" })).toBeNull());
+    await drain();
+    space.refuse.vault_submit = new Error("vault write failed");
+    releaseWrite();
+    await waitFor(() => expect(document.body.textContent).toContain(t("error.generic")));
+    await drain();
+    expect(secret.value).toBe("");
+    expect(document.body.textContent).not.toContain(t("triage.status.elsewhere"));
+    expect(document.body.textContent).not.toContain("fixture-pass-fail");
   });
 
   it("keeps an unhydrated explicit remainder after a local answer instead of reporting zero", async () => {

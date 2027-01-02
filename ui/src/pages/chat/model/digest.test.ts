@@ -2218,6 +2218,181 @@ describe("keeping the last actionable item", () => {
     });
   }
 
+  it("absorbs a same-signature background refresh into an explicit in-flight read and retries it after failure", async () => {
+    let attempts = 0;
+    let release!: (value: DigestSnapshotResult) => void;
+    let reject!: (reason: unknown) => void;
+    let failFirst = false;
+    const chat = state({
+      digest: openDigest({ waiting: 2, members: ["q1", "q2"], trigger: "away" }),
+      attentionLoaded: true,
+    });
+    const { runtime } = setup({
+      chat,
+      waitingCount: () => 2,
+      batchMembers: () => ["q1", "q2"],
+      backgroundRefreshKey: () => "same-signature",
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        if (attempts === 1) {
+          return new Promise<DigestSnapshotResult>((resolve, rejectFirst) => {
+            release = resolve;
+            reject = rejectFirst;
+          });
+        }
+        return snapshot({
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          fingerprint: "fp-bg",
+        });
+      },
+    });
+    const first = runtime.refresh("asked");
+    await Promise.resolve();
+    expect(attempts).toBe(1);
+    void runtime.refresh("refresh");
+    await Promise.resolve();
+    release(
+      snapshot({
+        waiting: 2,
+        unread_outcomes: 0,
+        backlog: 2,
+        fingerprint: "fp-asked",
+      }),
+    );
+    await first;
+    await settle();
+    expect(attempts).toBe(1);
+    expect(chat.digest?.fingerprint).toBe("fp-asked");
+    expect(chat.digest?.trigger).toBe("asked");
+
+    // A failed explicit read that had absorbed the same-signature background
+    // refresh queues that background retry once.
+    attempts = 0;
+    failFirst = true;
+    const second = runtime.refresh("asked");
+    await Promise.resolve();
+    expect(attempts).toBe(1);
+    void runtime.refresh("refresh");
+    await Promise.resolve();
+    expect(attempts).toBe(1);
+    reject(new Error("snapshot failed"));
+    await second;
+    await settle();
+    expect(attempts).toBe(2);
+    expect(chat.digest?.fingerprint).toBe("fp-bg");
+    expect(failFirst).toBe(true);
+  });
+
+  it("rechecks a parked qualification after the table confirms and renames the last-item card in place (N2)", async () => {
+    let waiting = 1;
+    let unknown = 1;
+    let generation = 0;
+    let attempts = 0;
+    let release!: (value: DigestSnapshotResult) => void;
+    const chat = state({
+      digest: openDigest({ waiting: 2, members: ["q1", "q2"], trigger: "away" }),
+      attentionLoaded: true,
+    });
+    const { runtime } = setup({
+      chat,
+      waitingCount: () => waiting,
+      unknownWaitingCount: () => unknown,
+      batchMembers: () => ["q1"],
+      attentionGeneration: () => generation,
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        return new Promise<DigestSnapshotResult>((resolve) => {
+          release = resolve;
+        });
+      },
+    });
+    const asked = runtime.refresh("asked");
+    await Promise.resolve();
+    expect(attempts).toBe(1);
+    // The generation changes while the table is unconfirmed: the answer parks
+    // the qualification instead of committing or dropping it.
+    generation = 1;
+    unknown = 1;
+    waiting = 1;
+    release(
+      snapshot({ waiting: 1, unread_outcomes: 0, backlog: 1, summary: null, fingerprint: null }),
+    );
+    await asked;
+    await settle();
+    expect(chat.digest?.trigger).toBe("away");
+    expect(attempts).toBe(1);
+    // The table confirms: the parked ask revalidates, keeps the last item's
+    // card, and applies the newer explicit title without another read.
+    unknown = 0;
+    generation = 2;
+    runtime.recheckQualification();
+    await settle();
+    expect(attempts).toBe(1);
+    expect(chat.digest?.trigger).toBe("asked");
+    expect(chat.digest?.fingerprint).toBe("fp-open");
+  });
+
+  it("includes computerUpdates in the default background refresh key (N3)", async () => {
+    let attempts = 0;
+    let release!: (value: DigestSnapshotResult) => void;
+    const notice = {
+      computer_id: "c1",
+      name: "Workstation",
+      status: "update_required",
+      target_version: "2099.12.99",
+      target_build_id: "build-n3",
+      missing_capabilities: ["computer_mcp"],
+      update_capability: { kind: "manual_only", reason: "legacy_daemon" },
+    } as never;
+    const chat = state({
+      digest: openDigest({ waiting: 2, backlog: 2, members: ["q1", "q2"], computerUpdates: [] }),
+      attentionLoaded: true,
+    });
+    const { runtime } = setup({
+      chat,
+      waitingCount: () => 2,
+      batchMembers: () => ["q1", "q2"],
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        if (attempts === 1) {
+          return new Promise<DigestSnapshotResult>((resolve) => {
+            release = resolve;
+          });
+        }
+        return snapshot({
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          fingerprint: "fp-n3-new",
+          computer_updates: [notice],
+        });
+      },
+    });
+    const refresh = runtime.refresh("refresh");
+    await Promise.resolve();
+    expect(attempts).toBe(1);
+    chat.computerUpdates = [notice] as never;
+    release(
+      snapshot({
+        waiting: 2,
+        unread_outcomes: 0,
+        backlog: 2,
+        fingerprint: "fp-n3-stale",
+        computer_updates: [],
+      }),
+    );
+    await refresh;
+    await settle();
+    expect(attempts).toBe(2);
+    expect(chat.digest?.fingerprint).toBe("fp-n3-new");
+    expect(chat.digest?.computerUpdates).toEqual([notice]);
+  });
+
   for (const answerFirst of [true, false]) {
     it(`applies the newer explicit title when keep-last is confirmed for the last item (${answerFirst ? "answer-first" : "table-first"})`, async () => {
       let waiting = 1;

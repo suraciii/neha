@@ -175,6 +175,23 @@ export function isTopCoveringShortcutLayer(id: string): boolean {
 }
 
 /**
+ * The open surface that owns the element a key event started on, when a
+ * surface registered a DOM owner. A docked pane owns its own controls without
+ * covering the Chat beside it; a fallback shortcut from one surface never
+ * borrows a key that started in another surface's owner.
+ */
+export function shortcutLayerOwningTarget(target: EventTarget | null): ShortcutLayer | null {
+  if (!(target instanceof Node)) return null;
+  for (let index = layers.length - 1; index >= 0; index -= 1) {
+    const layer = layers[index];
+    if (layer === undefined) continue;
+    const owner = layer.owner?.() ?? null;
+    if (owner !== null && owner.contains(target)) return layer;
+  }
+  return null;
+}
+
+/**
  * Registers the surface Escape closes next; returns the registration's remover.
  *
  * A surface registers while it is open and removes the layer when it closes:

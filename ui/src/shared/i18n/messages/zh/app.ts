@@ -1916,8 +1916,16 @@ const app: Record<AppKey, string> = {
   "chat.question.partialHint": "可以只回答一部分。",
   "chat.question.remaining": "还有 {minutes} 分钟过期",
   "chat.question.restoreHint.choice": "请重新选择选项，或点按回答输入框编辑，再发送回答。",
+  "chat.question.restoreHint.choice.folded":
+    "请重新选择选项，或点按「添加说明」写说明，再发送回答。",
   "chat.question.restoreHint.form": "请点按要修改的字段或输入框，再发送回答。",
+  "chat.question.restoreHint.form.choice": "请重新选择要修改的选项，再发送回答。",
+  "chat.question.restoreHint.form.mixed":
+    "请重新选择选项或点按输入框编辑要修改的字段，再发送回答。",
+  "chat.question.restoreHint.form.text": "请点按要修改的输入框编辑，再发送回答。",
   "chat.question.restoreHint.multi": "请重新勾选选项，或点按回答输入框编辑，再发送回答。",
+  "chat.question.restoreHint.multi.folded":
+    "请重新勾选选项，或点按「添加说明」写说明，再发送回答。",
   "chat.question.restoreHint.text": "请点按回答输入框编辑，再发送回答。",
   "chat.question.send": "发送回答",
   "chat.question.skip": "跳过",

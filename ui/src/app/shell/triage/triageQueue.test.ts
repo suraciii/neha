@@ -157,6 +157,7 @@ function taskRequest(
 function item(overrides: Partial<TriageItem>): TriageItem {
   return {
     key: "k1",
+    identity: "k1",
     source: "wait",
     kind: "summon",
     conversationId: "g1",

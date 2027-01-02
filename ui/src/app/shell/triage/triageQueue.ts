@@ -24,6 +24,7 @@ import {
   attentionEntryBotId,
   attentionEntryConversationId,
   attentionId,
+  attentionMemberIdentities,
   attentionScopeMuteState,
   isSoloOwnerBoard,
   isSoloOwnerContainer,
@@ -66,6 +67,10 @@ export interface TriageConversationTarget {
 
 export interface TriageItem {
   key: string;
+  // The request round identity for this item. It stays stable across an
+  // ordinary refresh of the same request and changes when the same Task
+  // re-enters a new blocked/failed round.
+  identity: string;
   source: TriageItemSource;
   kind: TriageItemKind;
   entry?: AttentionEntry;
@@ -85,6 +90,13 @@ export interface TriageItem {
   containerKey: string;
   quick: boolean;
   bucket: TriageBucket;
+}
+
+// The internal round key for handled/settling/draft state. Task requests use
+// their request-round identity; every other item key already names one unique
+// request.
+export function triageRoundKey(item: Pick<TriageItem, "key" | "source" | "identity">): string {
+  return item.source === "task_request" ? item.identity : item.key;
 }
 
 export interface TriageQueueInput {
@@ -356,6 +368,13 @@ export interface TriageProjection {
 
 export function buildTriageProjection(input: TriageQueueInput): TriageProjection {
   const raw = rawItemMap(input.attentionItems);
+  const identities = attentionMemberIdentities({
+    entries: input.entries,
+    summons: input.summons,
+    taskRequests: input.taskRequests,
+    attentionItems: input.attentionItems,
+  });
+  const identityOf = (key: string): string => identities.get(key) ?? key;
   const waitItems: TriageItem[] = [];
   const withheldWaitItems: TriageItem[] = [];
   const mutedKeys: string[] = [];
@@ -392,6 +411,7 @@ export function buildTriageProjection(input: TriageQueueInput): TriageProjection
     const expiresAt = meta?.expires_at ?? expiresAtOfEntry(entry);
     const item: TriageItem = {
       key,
+      identity: identityOf(key),
       source: "wait",
       kind: entry.kind,
       entry,
@@ -465,6 +485,7 @@ export function buildTriageProjection(input: TriageQueueInput): TriageProjection
     const title = conversationKind === "chat" ? reason || conversationName : conversationName;
     const item: TriageItem = {
       key,
+      identity: identityOf(key),
       source: "summon",
       kind,
       summon,
@@ -536,6 +557,7 @@ export function buildTriageProjection(input: TriageQueueInput): TriageProjection
     const title = request.title?.trim() || conversationName;
     const item: TriageItem = {
       key,
+      identity: identityOf(key),
       source: "task_request",
       kind,
       taskRequest: request,
@@ -677,6 +699,11 @@ export interface TriageOrderReconcileInput {
   liveKeys: readonly string[];
   currentKey: string | null;
   handledKeys: ReadonlySet<string>;
+  // When provided, handledKeys are round identities and liveIdentities maps
+  // each live item key to its current round identity. A new round of the same
+  // Task key is then no longer suppressed by an earlier round's handled mark.
+  handledRounds?: ReadonlySet<string>;
+  liveIdentities?: ReadonlyMap<string, string>;
   // A key in its short success receipt stays on screen until the receipt ends.
   settlingKey?: string | null;
   initialized: boolean;
@@ -697,8 +724,14 @@ export interface TriageOrderReconcileResult {
 export function reconcileTriageOrder(input: TriageOrderReconcileInput): TriageOrderReconcileResult {
   const liveSet = new Set(input.liveKeys);
   const settled = input.settlingKey ?? null;
+  const isHandled = (key: string): boolean => {
+    if (input.handledRounds !== undefined && input.liveIdentities !== undefined) {
+      return input.handledRounds.has(input.liveIdentities.get(key) ?? key);
+    }
+    return input.handledKeys.has(key);
+  };
   if (!input.initialized) {
-    const order = input.liveKeys.filter((key) => !input.handledKeys.has(key));
+    const order = input.liveKeys.filter((key) => !isHandled(key));
     const currentKey =
       input.currentKey !== null && order.includes(input.currentKey)
         ? input.currentKey
@@ -717,7 +750,7 @@ export function reconcileTriageOrder(input: TriageOrderReconcileInput): TriageOr
   const order = previous.filter((key) => liveSet.has(key) || key === settled);
   const kept = new Set(order);
   const added = input.liveKeys.filter(
-    (key) => !previousSet.has(key) && !input.handledKeys.has(key) && !kept.has(key),
+    (key) => !previousSet.has(key) && !isHandled(key) && !kept.has(key),
   );
   order.push(...added);
   const removed = previous.filter((key) => !liveSet.has(key) && key !== settled);

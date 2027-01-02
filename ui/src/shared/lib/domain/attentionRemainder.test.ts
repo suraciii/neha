@@ -5,6 +5,7 @@ import {
   attentionMemberIdentities,
   localHandledCounts,
   migrateLocalHandled,
+  reconcileLocalHandled,
 } from "./attentionRemainder";
 
 function taskRequest(seq: string): TaskRequestAttentionItem {
@@ -109,5 +110,50 @@ describe("attention remainder reconciliation", () => {
         trustedKeys: new Set(["task:t1"]),
       }),
     ).toEqual({ active: 0, trusted: 0 });
+  });
+
+  it("never deducts a raw row the projection already excluded or an unproven cross-generation receipt", () => {
+    const identity = "a|question|2026-01-01T00:00:00.000Z||r1|g1";
+    const handled: Record<string, AttentionLocalHandled> = {
+      a: { generation: 1, identity, members: ["a", "z"] },
+    };
+    const identities = new Map([
+      ["a", identity],
+      ["z", "z|question|2026-01-01T00:00:00.000Z||r2|h1"],
+    ]);
+    // The projection was taken while the scope was already muted: the explicit
+    // total excluded a, so the old receipt must not subtract it again.
+    expect(
+      reconcileLocalHandled(handled, {
+        generation: 2,
+        identities,
+        excludedKeys: new Set(["a"]),
+        trustedKeys: new Set(),
+      }),
+    ).toEqual({ active: 0, trusted: 0, handledKeys: new Set(["a"]) });
+    // A projection taken while the mute table was unknown proves nothing
+    // across generations; the same-generation answer still deducts.
+    expect(
+      reconcileLocalHandled(handled, {
+        generation: 2,
+        identities,
+        uncertainKeys: new Set(["a"]),
+      }).active,
+    ).toBe(0);
+    expect(
+      reconcileLocalHandled(handled, {
+        generation: 1,
+        identities,
+        uncertainKeys: new Set(["a"]),
+      }).active,
+    ).toBe(1);
+    // Once the confirmed projection proves the request was counted, the
+    // receipt converges and deducts exactly once.
+    expect(
+      reconcileLocalHandled(handled, {
+        generation: 2,
+        identities,
+      }).active,
+    ).toBe(1);
   });
 });

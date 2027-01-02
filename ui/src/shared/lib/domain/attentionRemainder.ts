@@ -32,6 +32,13 @@ export interface AttentionHandledScope {
   identities: ReadonlyMap<string, string>;
   mutedKeys?: ReadonlySet<string>;
   trustedKeys?: ReadonlySet<string>;
+  // Keys the current explicit projection already excluded (muted when the
+  // projection was taken) and keys whose inclusion in that total is not
+  // proven (unconfirmed table or a projection taken while the table was
+  // unknown). An excluded key never deducts; an uncertain key deducts only
+  // within the same projection generation, never across a receipt.
+  excludedKeys?: ReadonlySet<string>;
+  uncertainKeys?: ReadonlySet<string>;
 }
 
 function rawIdentity(key: string, raw: AttentionItem): string {
@@ -98,29 +105,60 @@ export function attentionMemberIdentities(input: AttentionIdentityInput): Map<st
   return identities;
 }
 
-// How many recorded local successes still belong to the current projection.
-// `active` is subtracted from an explicit authoritative total; `trusted` is
-// subtracted from the trusted local fallback for an older Space.
-export function localHandledCounts(
+export interface AttentionHandledReconciliation {
+  // Subtract from an explicit authoritative total.
+  active: number;
+  // Subtract from the trusted local fallback for an older Space.
+  trusted: number;
+  // Keys still represented by the current projection whose preview must skip
+  // because the reader answered them locally.
+  handledKeys: ReadonlySet<string>;
+}
+
+// One identity-based reconciliation for counts and previews. A recorded local
+// success still belongs to the current projection only when its identity
+// matches; a projection that already excluded the key never deducts again,
+// and an unproven cross-generation receipt waits for confirmation instead of
+// guessing from a raw row that still lists a muted request.
+export function reconcileLocalHandled(
   handled: Readonly<Record<string, AttentionLocalHandled>> | undefined,
   scope: AttentionHandledScope,
-): { active: number; trusted: number } {
+): AttentionHandledReconciliation {
   let active = 0;
   let trusted = 0;
+  const handledKeys = new Set<string>();
   for (const [key, entry] of Object.entries(handled ?? {})) {
     if (scope.mutedKeys?.has(key) === true) continue;
     const current = scope.identities.get(key);
     const sameGeneration = entry.generation === scope.generation;
-    let contained = false;
     if (current !== undefined) {
-      contained = current === entry.identity;
-      if (!contained) continue;
+      if (current !== entry.identity) continue;
+      handledKeys.add(key);
+      const trustedHere = scope.trustedKeys?.has(key) === true;
+      if (scope.excludedKeys?.has(key) === true) {
+        // The Space already excluded this request from the explicit total;
+        // only the older Space's local trusted floor still counts it.
+        if (trustedHere) trusted += 1;
+        continue;
+      }
+      const uncertain = scope.uncertainKeys?.has(key) === true;
+      if (!uncertain || sameGeneration) active += 1;
+      if (trustedHere) trusted += 1;
     } else if (!sameGeneration || !entry.members.includes(key)) {
-      continue;
+    } else {
+      handledKeys.add(key);
+      if (scope.excludedKeys?.has(key) !== true) active += 1;
     }
-    active += 1;
-    if (scope.trustedKeys?.has(key) === true && contained) trusted += 1;
   }
+  return { active, trusted, handledKeys };
+}
+
+// How many recorded local successes still belong to the current projection.
+export function localHandledCounts(
+  handled: Readonly<Record<string, AttentionLocalHandled>> | undefined,
+  scope: AttentionHandledScope,
+): { active: number; trusted: number } {
+  const { active, trusted } = reconcileLocalHandled(handled, scope);
   return { active, trusted };
 }
 
