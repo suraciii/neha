@@ -2,6 +2,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createTrackedEffect,
   For,
   Loading,
   onCleanup,
@@ -25,6 +26,7 @@ import type {
 } from "@/shared/api";
 import { unpackMessagePage } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import type { WorkPlanStore } from "@/shared/lib/chat";
 import { loadTaskThreadSummaries } from "@/shared/lib/chat";
 import { createProcessList, runningProcessCountsByThread } from "@/shared/lib/computers";
 import {
@@ -114,6 +116,7 @@ interface BoardViewProps {
   // Unread Task Threads inside this Board, keyed by Thread root id.
   unreadThreads?: Record<string, UnreadThreadSummary>;
   commands: Commands;
+  workPlans?: WorkPlanStore;
   // The Boards store's Board detail snapshots; absent in isolated view tests.
   detailCache?: BoardDetailCache;
   // The Boards store's Tasks and whether they answered, used to seed a cold open.
@@ -153,6 +156,12 @@ export default function BoardView(props: BoardViewProps) {
   const [replyCounts, setReplyCounts] = createSignal<Record<string, number>>({});
   const [threadSummaries, setThreadSummaries] = createSignal<Record<string, ThreadSummary>>({});
   const [threadsLoaded, setThreadsLoaded] = createSignal(false);
+  createTrackedEffect(() => {
+    const store = props.workPlans;
+    if (!store) return;
+    store.seedTasks([...tasks(), ...archivedTasks()]);
+    store.seedThreads(Object.values(threadSummaries()));
+  });
   const [files, setFiles] = createSignal<Record<string, FileSummary>>({});
   const [threadHints, setThreadHints] = createSignal<
     Record<string, { file?: string; page?: boolean }>
@@ -1520,6 +1529,13 @@ export default function BoardView(props: BoardViewProps) {
                         )
                       }
                       liveOf={boardTaskLiveOf}
+                      workPlanOf={(task) => {
+                        const store = props.workPlans;
+                        if (store?.hasSurface(task.group, task.thread)) {
+                          return store.summaryOf(task.group, task.thread);
+                        }
+                        return task.work_plan_summary ?? null;
+                      }}
                       attachmentOf={(task) => attachmentByTask()[task.task] ?? null}
                       account={props.account}
                       commands={props.commands}

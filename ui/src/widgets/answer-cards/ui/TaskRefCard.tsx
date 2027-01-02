@@ -1,8 +1,15 @@
 import { createMemo, createSignal, onCleanup, Show } from "solid-js";
-import type { Card, TaskStatusEntryHydration } from "@/shared/api";
+import type { Card, TaskStatusEntryHydration, WorkPlanSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import {
+  isTerminalTaskState,
+  type WorkProgressState,
+  workProgressEntryVisible,
+  workProgressStateOf,
+} from "@/shared/lib/chat";
 import { CardPlaceholder } from "@/shared/ui/CardPlaceholder";
 import Icon from "@/shared/ui/Icon";
+import { WorkProgressInline } from "@/shared/ui/WorkProgress";
 import {
   activeWaitPointer,
   deriveTaskStatusPresentation,
@@ -24,6 +31,7 @@ export interface TaskOpenWaitFocus {
 export interface TaskRefCardProps {
   card: Card;
   hydration?: TaskStatusEntryHydration | null;
+  workPlanOf?: (group: string, thread: string, task?: string) => WorkPlanSummary | null;
   currentChatBotId?: string | null;
   inSameGroup?: boolean;
   groupName?: string;
@@ -80,6 +88,44 @@ export default function TaskRefCard(props: TaskRefCardProps) {
     const current = entry();
     return current ? deriveTaskStatusPresentation(current, "compact") : null;
   });
+  const progressSummary = () => {
+    const ref = reference();
+    const current = entry();
+    if (!ref || !current) return null;
+    return (
+      props.workPlanOf?.(current.group || ref.group, current.thread || ref.thread, ref.task) ?? null
+    );
+  };
+  const progressState = (): WorkProgressState => {
+    const current = entry();
+    if (!current) return "idle";
+    return workProgressStateOf({
+      surface: "task",
+      taskState: current.state ?? null,
+      archived: current.archived === true,
+      chatStatus:
+        current.activity === "waiting"
+          ? "waiting"
+          : current.activity === "failed"
+            ? "failed"
+            : current.activity === "running"
+              ? "working"
+              : undefined,
+      activeRun: current.activity === "running",
+      waitingOn: current.waiting_on_count ?? 0,
+    });
+  };
+  const progressVisible = () => {
+    const summary = progressSummary();
+    const current = entry();
+    if (!summary || !current) return false;
+    return workProgressEntryVisible({
+      summary,
+      state: progressState(),
+      terminal: current.archived === true || isTerminalTaskState(current.state),
+      waitingOn: current.waiting_on_count ?? 0,
+    });
+  };
 
   async function open(): Promise<void> {
     const ref = reference();
@@ -158,6 +204,11 @@ export default function TaskRefCard(props: TaskRefCardProps) {
                     >
                       {taskStatusWord(state())}
                     </span>
+                    <Show when={progressVisible() && progressSummary()}>
+                      {(summary) => (
+                        <WorkProgressInline summary={summary()} state={progressState()} />
+                      )}
+                    </Show>
                     <Show when={showAssignee() && shownEntry().assignee_name}>
                       {(name) => <span class="task-status-card__meta">{name()}</span>}
                     </Show>

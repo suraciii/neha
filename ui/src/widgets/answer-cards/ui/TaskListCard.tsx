@@ -7,16 +7,27 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
-import type { Card, TaskStatusEntryHydration, TaskStatusHydration } from "@/shared/api";
+import type {
+  Card,
+  TaskStatusEntryHydration,
+  TaskStatusHydration,
+  WorkPlanSummary,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
+import {
+  isTerminalTaskState,
+  type WorkProgressState,
+  workProgressEntryVisible,
+  workProgressStateOf,
+} from "@/shared/lib/chat";
 import { timeOfDay } from "@/shared/lib/format";
 import { CardPlaceholder } from "@/shared/ui/CardPlaceholder";
 import Icon, { type IconName } from "@/shared/ui/Icon";
+import { WorkProgressInline } from "@/shared/ui/WorkProgress";
 import {
   activeWaitPointer,
   deriveTaskStatusPresentation,
   fallbackListItemEntry,
-  isTerminalTaskState,
   listVisibleCount,
   parseTaskListCardInput,
   projectTaskSummary,
@@ -43,6 +54,7 @@ import "./TaskStatusCard.css";
 export interface TaskListCardProps {
   card: Card;
   hydration?: TaskStatusHydration | null;
+  workPlanOf?: (group: string, thread: string, task?: string) => WorkPlanSummary | null;
   // The parent Message's own time, used by the summary scope line.
   messageAt?: string;
   // Whether a wait pointer can be answered in place in this Chat (1:1 only).
@@ -74,6 +86,49 @@ function entryKey(entry: TaskStatusEntryHydration) {
     : `thread:${entry.group}:${entry.thread}`;
 }
 
+function rowProgressState(entry: TaskStatusEntryHydration): WorkProgressState {
+  return workProgressStateOf({
+    surface: "task",
+    taskState: entry.state ?? null,
+    archived: entry.archived === true,
+    chatStatus:
+      entry.activity === "waiting"
+        ? "waiting"
+        : entry.activity === "failed"
+          ? "failed"
+          : entry.activity === "running"
+            ? "working"
+            : undefined,
+    activeRun: entry.activity === "running",
+    waitingOn: entry.waiting_on_count ?? 0,
+  });
+}
+
+function rowProgressSummary(
+  workPlanOf: TaskListCardProps["workPlanOf"],
+  row: ListRow,
+): WorkPlanSummary | null {
+  return (
+    workPlanOf?.(row.item.group, row.item.thread, row.item.task) ??
+    (row.entry as TaskStatusEntryHydration & { work_plan_summary?: WorkPlanSummary })
+      .work_plan_summary ??
+    null
+  );
+}
+
+function rowProgressVisible(workPlanOf: TaskListCardProps["workPlanOf"], row: ListRow): boolean {
+  const summary = rowProgressSummary(workPlanOf, row);
+  return (
+    summary !== null &&
+    workProgressEntryVisible({
+      summary,
+      state: rowProgressState(row.entry),
+      terminal: row.entry.archived === true || isTerminalTaskState(row.entry.state),
+      waitingOn: row.entry.waiting_on_count ?? 0,
+    })
+  );
+}
+
 function summaryBucketLabel(bucket: TaskSummaryBucket): string {
   switch (bucket) {
     case "needs_you":
@@ -99,6 +154,7 @@ const SUMMARY_BUCKET_ICONS: Record<TaskSummaryBucket, IconName> = {
 
 function TaskSummaryRow(props: {
   row: ListRow;
+  workPlanOf?: TaskListCardProps["workPlanOf"];
   openingKey: string | null;
   multiGroup: boolean;
   sameGroupAssigneeIds: readonly string[];
@@ -171,6 +227,12 @@ function TaskSummaryRow(props: {
           <span class={`tsc-sum-state tsc-sum-state--${stateTone()}`}>
             {taskStatusWord(derived())}
           </span>
+          <Show when={rowProgressVisible(props.workPlanOf, props.row)}>
+            <WorkProgressInline
+              summary={rowProgressSummary(props.workPlanOf, props.row)!}
+              state={rowProgressState(props.row.entry)}
+            />
+          </Show>
           <Show when={completedTime()}>
             {(label) => (
               <time class="tsc-sum-time" datetime={props.row.entry.last_activity}>
@@ -399,6 +461,7 @@ export default function TaskListCard(props: TaskListCardProps) {
     <li class="tsc-sum-item">
       <TaskSummaryRow
         row={row}
+        workPlanOf={props.workPlanOf}
         openingKey={opening()}
         multiGroup={groups().size > 1}
         sameGroupAssigneeIds={summaryAssigneeIds().get(row.entry.group) ?? []}
@@ -469,6 +532,12 @@ export default function TaskListCard(props: TaskListCardProps) {
                                     <TaskStatusIcon icon={derived().icon} />
                                     {taskStatusWord(derived())}
                                   </span>
+                                  <Show when={rowProgressVisible(props.workPlanOf, row)}>
+                                    <WorkProgressInline
+                                      summary={rowProgressSummary(props.workPlanOf, row)!}
+                                      state={rowProgressState(row.entry)}
+                                    />
+                                  </Show>
                                   <Show when={showAssignee() && row.entry.assignee_name}>
                                     {(name) => <span class="task-status-card__meta">{name()}</span>}
                                   </Show>

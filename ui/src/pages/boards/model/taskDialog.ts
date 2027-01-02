@@ -12,6 +12,7 @@ import type {
   VaultEntry,
   VaultRequest,
 } from "@/shared/api";
+import type { WorkPlanStore } from "@/shared/lib/chat";
 import type { TaskTarget } from "@/shared/lib/domain";
 import type { ActionTarget } from "@/shared/lib/navigation";
 import type { TaskOpenWaitFocus, TaskRefCardReference } from "@/widgets/answer-cards";
@@ -85,6 +86,8 @@ export interface TaskDialogProps {
   onActiveThreadChange?: (threadId: string | null) => void;
   // The Chat runtime's Thread snapshots, reused for a Task's discussion.
   threadCache?: TaskThreadCache;
+  // The persistent work-progress store shared by every surface.
+  workPlans?: WorkPlanStore;
   // True while the Space connection is uncertain; live Task state hides until
   // the next authoritative read, matching BoardView and AllTasksView.
   connectionUncertain?: boolean;
@@ -107,6 +110,7 @@ export interface AllTasksViewProps {
   users: User[];
   bots: Bot[];
   commands: Commands;
+  workPlans?: WorkPlanStore;
   attention: () => import("@/shared/api").AttentionEntry[];
   events: () => number;
   openings: () => number;

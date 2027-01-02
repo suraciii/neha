@@ -36,6 +36,7 @@ import type {
   User,
   VaultEntry,
   VaultRequest,
+  WorkPlanSummary,
 } from "@/shared/api";
 import { unpackMessagePage } from "@/shared/api";
 import { localSpacePage, localComputerId as readLocalComputerId } from "@/shared/desktop";
@@ -217,6 +218,8 @@ export interface TaskThreadProps {
     reference: TaskRefCardReference,
     waitFocus?: TaskOpenWaitFocus,
   ) => Promise<string | null> | string | null;
+  // Optional live work-progress lookup for Task Cards inside the discussion.
+  workPlanOf?: (group: string, thread: string, task?: string) => WorkPlanSummary | null;
   groups?: Group[];
   boards?: BoardView[];
   onOpenPage: (page: string, trigger?: HTMLElement) => void;
@@ -254,6 +257,13 @@ export interface TaskThreadProps {
 // full work log or discussion. It reads the container's own record, never
 // another Task's discussion.
 export default function TaskThread(props: TaskThreadProps) {
+  const workPlanOf = (group: string, thread: string, task?: string): WorkPlanSummary | null => {
+    if (props.workPlanOf !== undefined) return props.workPlanOf(group, thread, task);
+    const known = task
+      ? props.tasks.find((entry) => entry.task === task)
+      : props.tasks.find((entry) => entry.thread === thread || entry.root_message === thread);
+    return known?.work_plan_summary ?? null;
+  };
   const initialCached = untrack(() =>
     props.threadCache?.getThread(props.containerId, props.task.thread),
   );
@@ -2063,6 +2073,7 @@ export default function TaskThread(props: TaskThreadProps) {
                                   currentGroupId={props.task.group}
                                   currentThreadId={props.task.thread}
                                   onOpenTaskDetail={props.onOpenTaskRef}
+                                  workPlanOf={workPlanOf}
                                   onOpenPage={props.onOpenPage}
                                   onOpenAction={props.onOpenAction}
                                   peopleEvents={props.peopleEvents}
