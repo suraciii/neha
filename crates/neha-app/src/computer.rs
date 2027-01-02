@@ -176,6 +176,7 @@ pub async fn run(
     let work = Arc::new(daemon::WorkTracker::default());
     let stdin_control = stdin_control_loop();
     let desktop_inbound = stdin_control.inbound.clone();
+    let desktop_power = stdin_control.power.clone();
     for config in configs {
         let work = Arc::clone(&work);
         let hidden = hidden.clone();
@@ -184,6 +185,7 @@ pub async fn run(
         let machine = machine_controls.clone();
         let store = workspace_store(&pairing_directory, &config.space_key);
         let desktop_inbound = desktop_inbound.clone();
+        let desktop_power = desktop_power.clone();
         // A multi-Space daemon restarts one Space in place; reload a changed
         // working directory before each attempt unless --working-dir overrides it.
         let refresh = (!explicit_workspace).then(|| pairing_directory.clone());
@@ -199,6 +201,7 @@ pub async fn run(
                     Some(store),
                     work,
                     desktop_inbound,
+                    Some(desktop_power),
                 )
                 .await
             });
@@ -213,6 +216,7 @@ pub async fn run(
                 refresh,
                 work,
                 desktop_inbound,
+                desktop_power,
             ));
         }
     }
@@ -342,6 +346,7 @@ async fn serve_space_with_restarts(
     pairing_directory: Option<PathBuf>,
     work: Arc<daemon::WorkTracker>,
     desktop_inbound: Option<tokio::sync::broadcast::Sender<daemon::DesktopInboundEvent>>,
+    desktop_power: daemon::DesktopPowerCell,
 ) -> Result<()> {
     let attempt_stopped = stopped.clone();
     serve_with_restarts(stopped, Arc::new(neha_net::clock::SystemClock), move || {
@@ -377,6 +382,7 @@ async fn serve_space_with_restarts(
         let store = Arc::clone(&store);
         let work = Arc::clone(&work);
         let desktop_inbound = desktop_inbound.clone();
+        let desktop_power = desktop_power.clone();
         async move {
             daemon::serve_space_with_work(
                 config,
@@ -388,6 +394,7 @@ async fn serve_space_with_restarts(
                 Some(store),
                 work,
                 desktop_inbound,
+                Some(desktop_power),
             )
             .await
         }
@@ -1014,6 +1021,8 @@ struct DesktopStdin {
     inbound: Option<tokio::sync::broadcast::Sender<daemon::DesktopInboundEvent>>,
     /// Closed when the shell closes stdin and `NEHA_DESKTOP_STOP_ON_EOF=1`.
     closed: Option<tokio::sync::oneshot::Receiver<()>>,
+    /// The newest desktop power fact the stdin reader observed.
+    power: daemon::DesktopPowerCell,
 }
 
 /// Whether this process must read the Desktop shell's stdin control pipe.
@@ -1062,21 +1071,25 @@ fn stdin_control_loop() -> DesktopStdin {
         return DesktopStdin {
             inbound: None,
             closed: None,
+            power: daemon::DesktopPowerCell::default(),
         };
     }
     let (inbound, _) = tokio::sync::broadcast::channel(DESKTOP_INBOUND_CAPACITY);
     let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
     let sender = inbound.clone();
+    let power = daemon::DesktopPowerCell::from_environment(managed);
+    let reader_power = power.clone();
     // A dedicated blocking read can outlive an OS signal. Keeping it off
     // Tokio's blocking pool lets the process exit even if stdin stays open.
     std::thread::spawn(move || {
-        read_desktop_stdin(std::io::stdin().lock(), sender, closed_tx);
+        read_desktop_stdin(std::io::stdin().lock(), sender, closed_tx, reader_power);
     });
     DesktopStdin {
         // Without `NEHA_DESKTOP_MANAGED` nothing reads the inbound pipe, so
         // only a managed Desktop daemon exposes the sender.
         inbound: managed.then_some(inbound),
         closed: stop_on_eof.then_some(closed_rx),
+        power,
     }
 }
 
@@ -1089,6 +1102,7 @@ fn read_desktop_stdin<R: std::io::Read>(
     input: R,
     inbound: tokio::sync::broadcast::Sender<daemon::DesktopInboundEvent>,
     closed: tokio::sync::oneshot::Sender<()>,
+    power: daemon::DesktopPowerCell,
 ) {
     use std::io::{BufRead as _, Read as _};
 
@@ -1132,6 +1146,7 @@ fn read_desktop_stdin<R: std::io::Read>(
         if !text.is_empty() {
             match serde_json::from_slice::<daemon::DesktopInboundEvent>(text) {
                 Ok(event) => {
+                    power.observe(&event);
                     let _ = inbound.send(event);
                 }
                 Err(error) => {
@@ -2154,7 +2169,12 @@ mod tests {
 
         let (inbound, mut received) = tokio::sync::broadcast::channel(8);
         let (closed, closed_rx) = tokio::sync::oneshot::channel();
-        read_desktop_stdin(std::io::Cursor::new(input), inbound, closed);
+        read_desktop_stdin(
+            std::io::Cursor::new(input),
+            inbound,
+            closed,
+            daemon::DesktopPowerCell::default(),
+        );
 
         assert!(
             closed_rx.blocking_recv().is_ok(),
@@ -2175,6 +2195,32 @@ mod tests {
         assert!(
             received.try_recv().is_err(),
             "overlong lines are discarded, not parsed"
+        );
+    }
+    #[test]
+    fn desktop_power_events_update_the_shared_power_fact_without_a_subscriber() {
+        use neha::computer::DesktopPowerState;
+
+        use super::read_desktop_stdin;
+
+        let (inbound, receiver) = tokio::sync::broadcast::channel(8);
+        drop(receiver);
+        let power = daemon::DesktopPowerCell::new(Some(DesktopPowerState::default()));
+        let (closed, _closed_rx) = tokio::sync::oneshot::channel();
+        read_desktop_stdin(
+            std::io::Cursor::new(
+                br#"{"event":"desktop_power","keep_awake":true,"prevent_auto_lock":true}"#,
+            ),
+            inbound,
+            closed,
+            power.clone(),
+        );
+        assert_eq!(
+            power.get(),
+            Some(DesktopPowerState {
+                keep_awake: true,
+                prevent_auto_lock: true,
+            })
         );
     }
 

@@ -11,7 +11,6 @@ const { CHANNELS } = require("./ipc-channels");
 const { messages: desktopMessages } = require("./i18n");
 const { keepsRunningOnClose } = require("./lifecycle");
 const { relayBlocksPhonePairing } = require("./menu");
-const { createSleepBlocker } = require("./power");
 
 /** How long one probe may take before it reports a timeout. */
 const HEALTHZ_TIMEOUT_MS = 5_000;
@@ -282,13 +281,8 @@ async function probeRemoteAccess(origin, options = {}) {
  * @typedef {import("./shell-context").ShellContext} ShellContext
  * @param {import("./shell-context").ShellDeps} deps
  */
-function createRemoteAccessShell({ ctx, electron, lib }) {
-  const { powerSaveBlocker } = electron;
+function createRemoteAccessShell({ ctx, lib }) {
   const { fs, path, randomBytes, process, AbortController, AbortSignal } = lib;
-  ctx.sleepBlocker = createSleepBlocker({
-    powerSaveBlocker,
-    log: (message) => ctx.log?.(message),
-  });
 
   /** @param {unknown} error */
   function errorCode(error) {
@@ -614,16 +608,6 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
     const contents = ctx.launcherView?.webContents;
     if (!contents || contents.isDestroyed()) return;
     contents.send(CHANNELS.remoteAccessChanged, view);
-  }
-
-  /** Starts or stops the sleep blocker from the three rules it owns. */
-  function updateSleepPrevention() {
-    const config = selection.remoteAccessConfig(ctx.model);
-    ctx.sleepBlocker.apply({
-      remoteEnabled: config.enabled,
-      preventSleep: config.preventSleep,
-      spaceRunning: Boolean(ctx.server),
-    });
   }
 
   /**
@@ -1027,7 +1011,6 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
     setRemoteAccess,
     testRemoteAccess,
     turnOffRemoteAccess,
-    updateSleepPrevention,
     writeRelayToken,
   };
 }

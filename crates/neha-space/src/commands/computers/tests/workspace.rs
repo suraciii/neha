@@ -182,6 +182,7 @@ async fn a_local_background_limit_change_reaches_the_daemon_without_recording_ev
             max_background_processes: Some(20),
             max_background_processes_pinned: Some(false),
             desktop_auto_install: None,
+            desktop_power: None,
             ..Default::default()
         },
     );

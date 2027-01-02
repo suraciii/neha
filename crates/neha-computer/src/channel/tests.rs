@@ -6,7 +6,7 @@ use super::{
     WirePicture,
 };
 use crate::action::{Action, ActionStatus, ToolOutput};
-use neha::computer::{DocumentOperation, WindowPreview};
+use neha::computer::{DesktopPowerState, DocumentOperation, WindowPreview};
 use neha::record::ScreenGeometry;
 
 fn output() -> ToolOutput {
@@ -306,11 +306,17 @@ fn background_limit_frames_round_trip_and_old_greetings_omit_the_limit() {
         max_background_processes: Some(25),
         max_background_processes_pinned: Some(false),
         desktop_auto_install: Some(true),
+        desktop_power: Some(DesktopPowerState {
+            keep_awake: true,
+            prevent_auto_lock: false,
+        }),
     };
     let wire = serde_json::to_value(&greeting).unwrap();
     assert_eq!(wire["max_background_processes"], 25);
     assert_eq!(wire["max_background_processes_pinned"], false);
     assert_eq!(wire["desktop_auto_install"], true);
+    assert_eq!(wire["desktop_power"]["keep_awake"], true);
+    assert_eq!(wire["desktop_power"]["prevent_auto_lock"], false);
     assert_eq!(
         serde_json::from_value::<DeviceFrame>(wire).unwrap(),
         greeting
@@ -334,12 +340,14 @@ fn background_limit_frames_round_trip_and_old_greetings_omit_the_limit() {
         max_background_processes,
         max_background_processes_pinned,
         desktop_auto_install,
+        desktop_power,
         ..
     } = &mut absent
     {
         *max_background_processes = None;
         *max_background_processes_pinned = None;
         *desktop_auto_install = None;
+        *desktop_power = None;
     }
     let wire = serde_json::to_value(&absent).unwrap();
     assert!(wire.get("max_background_processes").is_none(), "{wire}");
@@ -348,6 +356,7 @@ fn background_limit_frames_round_trip_and_old_greetings_omit_the_limit() {
         "{wire}"
     );
     assert!(wire.get("desktop_auto_install").is_none(), "{wire}");
+    assert!(wire.get("desktop_power").is_none(), "{wire}");
 
     // A greeting from an older daemon omits these fields and still decodes.
     let old: DeviceFrame = serde_json::from_value(json!({
@@ -363,6 +372,7 @@ fn background_limit_frames_round_trip_and_old_greetings_omit_the_limit() {
         max_background_processes,
         max_background_processes_pinned,
         desktop_auto_install,
+        desktop_power,
         ..
     } = old
     else {
@@ -371,6 +381,7 @@ fn background_limit_frames_round_trip_and_old_greetings_omit_the_limit() {
     assert_eq!(max_background_processes, None);
     assert_eq!(max_background_processes_pinned, None);
     assert_eq!(desktop_auto_install, None);
+    assert_eq!(desktop_power, None);
 }
 
 #[test]
@@ -1659,6 +1670,7 @@ fn every_device_frame_round_trips_as_its_pinned_json() {
                 max_background_processes: None,
                 max_background_processes_pinned: None,
                 desktop_auto_install: None,
+                desktop_power: None,
             },
             json!({
                 "type": "hello",
@@ -1899,6 +1911,7 @@ fn every_device_frame_round_trips_as_its_pinned_json() {
         (
             DeviceFrame::Permissions {
                 permissions: vec![],
+                desktop_power: None,
             },
             json!({"type":"permissions", "permissions":[]}),
         ),
@@ -2144,6 +2157,7 @@ fn a_greeting_declares_text_input_horizontal_wheel_and_its_platform() {
         max_background_processes: None,
         max_background_processes_pinned: None,
         desktop_auto_install: None,
+        desktop_power: None,
     };
     let json = serde_json::to_value(&hello).unwrap();
     assert_eq!(json["supports_text_input"], true);

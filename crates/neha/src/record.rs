@@ -62,12 +62,13 @@ mod data {
         QuestionFieldAnswer, QuestionFieldKind, QuestionInput, QuestionRequested,
     };
     pub use run::{
-        ActionFinished, ActionStarted, ActionStatus, ControlAnswer, MAX_CONTROL_REQUEST_TEXT_BYTES,
-        MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, PlanEntry, PlanState,
-        RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned,
-        RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered,
-        RunStep, RunStopCause, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction,
-        ShellOutput, SkippedCall, SubagentAnswered,
+        ActionFinished, ActionRefusalReason, ActionStarted, ActionStatus, ControlAnswer,
+        MAX_CONTROL_REQUEST_TEXT_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
+        MAX_RESUME_INSTRUCTION_BYTES, PlanEntry, PlanState, RecordedCall, RunAccess,
+        RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned, RunQueued, RunReply,
+        RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep, RunStopCause,
+        RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall,
+        SubagentAnswered,
     };
     pub use summon::{
         MAX_SUMMON_REASON_CHARS, MAX_SUMMON_TARGETS, SummonAdded, SummonDismissed, SummonKind,
@@ -82,16 +83,16 @@ mod data {
 
 use data::decode_approval_requested;
 pub use data::{
-    ActionFinished, ActionStarted, ActionStatus, ApprovalApp, ApprovalDecided, ApprovalExpired,
-    ApprovalReason, ApprovalRequested, ApprovalScope, AutomationAdded, AutomationAutoPaused,
-    AutomationDaily, AutomationFingerprint, AutomationFired, AutomationMonthly, AutomationOutcome,
-    AutomationRemoved, AutomationSchedule, AutomationSkipReason, AutomationStopped,
-    AutomationTrigger, AutomationUpdate, AutomationWatch, AutomationWebhook, AutomationWeekday,
-    AutomationWeekly, AutomationWorkdays, BoardArchived, BoardCanvasSaved, BoardCreated,
-    BoardDeleted, BoardGrantRevoked, BoardGrantSet, BoardUpdated, Caution, ControlAnswer,
-    CredentialExpired, GroupArchived, GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet,
-    GroupCanvasSaved, GroupCreated, GroupDeleted, GroupGrantRevoked, GroupGrantSet,
-    GroupMemberAdded, GroupMemberRef, GroupMemberRemoved, GroupPrincipal, GroupRole,
+    ActionFinished, ActionRefusalReason, ActionStarted, ActionStatus, ApprovalApp, ApprovalDecided,
+    ApprovalExpired, ApprovalReason, ApprovalRequested, ApprovalScope, AutomationAdded,
+    AutomationAutoPaused, AutomationDaily, AutomationFingerprint, AutomationFired,
+    AutomationMonthly, AutomationOutcome, AutomationRemoved, AutomationSchedule,
+    AutomationSkipReason, AutomationStopped, AutomationTrigger, AutomationUpdate, AutomationWatch,
+    AutomationWebhook, AutomationWeekday, AutomationWeekly, AutomationWorkdays, BoardArchived,
+    BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked, BoardGrantSet, BoardUpdated,
+    Caution, ControlAnswer, CredentialExpired, GroupArchived, GroupBoardSet, GroupBotSubscription,
+    GroupBotSubscriptionSet, GroupCanvasSaved, GroupCreated, GroupDeleted, GroupGrantRevoked,
+    GroupGrantSet, GroupMemberAdded, GroupMemberRef, GroupMemberRemoved, GroupPrincipal, GroupRole,
     GroupStateChanged, GroupUpdated, MAX_AUTOMATION_NAME_BYTES, MAX_AUTOMATION_PROMPT_BYTES,
     MAX_BOARD_CANVAS_BYTES, MAX_CONTROL_REQUEST_TEXT_BYTES, MAX_GROUP_CANVAS_BYTES,
     MAX_OUTGOING_DRAFT_BODY_BYTES, MAX_OUTGOING_DRAFT_LINK_BYTES, MAX_OUTGOING_DRAFT_SUBJECT_BYTES,

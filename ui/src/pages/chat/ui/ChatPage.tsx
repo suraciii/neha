@@ -909,6 +909,7 @@ export default function ChatPage(props: ChatPageProps) {
               onRetryQuestions: refreshQuestions,
               groupApprovals,
               activities,
+              desktopRefusals: props.deps.runtime.desktopRefusals,
               submitting,
               status,
               connectionUncertain: () => connectionUncertain(),

@@ -8688,6 +8688,8 @@ fn trace_action(
         omitted_bytes: 0,
         error: error.map(str::to_owned),
         image: None,
+        refused_reason: None,
+        refused_computer: None,
     }
 }
 

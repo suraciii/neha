@@ -501,6 +501,7 @@ fn a_greeting_reports_configured_mcp_servers_without_credentials() {
         max_background_processes: None,
         max_background_processes_pinned: None,
         desktop_auto_install: None,
+        desktop_power: None,
     };
     let text = serde_json::to_string(&hello).unwrap();
     assert!(text.contains("\"mcp_servers\""), "{text}");
@@ -560,6 +561,7 @@ fn a_greeting_round_trips_a_managed_office_python_and_omits_it_when_absent() {
         max_background_processes: None,
         max_background_processes_pinned: None,
         desktop_auto_install: None,
+        desktop_power: None,
     };
     let json = serde_json::to_value(&hello).unwrap();
     assert_eq!(

@@ -725,6 +725,8 @@ mod tests {
                     omitted_bytes: 0,
                     error: None,
                     image: None,
+                    refused_reason: None,
+                    refused_computer: None,
                 });
         }
         let state = harness.space.plane.state.read().unwrap();

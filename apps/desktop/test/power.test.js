@@ -2,26 +2,62 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 
-const { createSleepBlocker, shouldPreventSleep } = require("../src/power");
+const {
+  createSleepBlocker,
+  shouldPreventDisplaySleep,
+  shouldPreventSleep,
+} = require("../src/power");
 
-test("sleep prevention needs Remote Access on, its switch on, and the Space running", () => {
-  for (const remoteEnabled of [false, true]) {
-    for (const preventSleep of [false, true]) {
-      for (const spaceRunning of [false, true]) {
-        assert.equal(
-          shouldPreventSleep({ remoteEnabled, preventSleep, spaceRunning }),
-          remoteEnabled === true && preventSleep === true && spaceRunning === true,
-          JSON.stringify({ remoteEnabled, preventSleep, spaceRunning }),
-        );
+test("keep awake needs the switch on, power connected, and a paired Space or Remote Access", () => {
+  for (const keepAwake of [false, true]) {
+    for (const onAc of [false, true]) {
+      for (const remoteEnabled of [false, true]) {
+        for (const spaceRunning of [false, true]) {
+          for (const hasConnectedPairedSpace of [false, true]) {
+            assert.equal(
+              shouldPreventSleep({
+                remoteEnabled,
+                spaceRunning,
+                hasConnectedPairedSpace,
+                keepAwake,
+                onAc,
+              }),
+              keepAwake === true &&
+                onAc === true &&
+                ((remoteEnabled === true && spaceRunning === true) ||
+                  hasConnectedPairedSpace === true),
+              JSON.stringify({
+                remoteEnabled,
+                spaceRunning,
+                hasConnectedPairedSpace,
+                keepAwake,
+                onAc,
+              }),
+            );
+          }
+        }
       }
     }
   }
   // A missing or non-boolean field never blocks sleep.
   assert.equal(shouldPreventSleep(), false);
   assert.equal(
-    shouldPreventSleep({ remoteEnabled: "true", preventSleep: 1, spaceRunning: "yes" }),
+    shouldPreventSleep({ remoteEnabled: "true", spaceRunning: "yes", keepAwake: 1 }),
     false,
   );
+});
+
+test("prevent auto-lock needs its own switch and power connected", () => {
+  for (const preventAutoLock of [false, true]) {
+    for (const onAc of [false, true]) {
+      assert.equal(
+        shouldPreventDisplaySleep({ preventAutoLock, onAc }),
+        preventAutoLock === true && onAc === true,
+        JSON.stringify({ preventAutoLock, onAc }),
+      );
+    }
+  }
+  assert.equal(shouldPreventDisplaySleep(), false);
 });
 
 test("the blocker starts once, stops when a rule turns false, and releases", () => {
@@ -39,33 +75,21 @@ test("the blocker starts once, stops when a rule turns false, and releases", () 
     },
   };
   const blocker = createSleepBlocker({ powerSaveBlocker });
-  assert.equal(
-    blocker.apply({ remoteEnabled: true, preventSleep: true, spaceRunning: false }),
-    false,
-  );
+  assert.equal(blocker.apply({ remoteEnabled: true, keepAwake: true, spaceRunning: false }), false);
   assert.deepEqual(calls, []);
 
-  assert.equal(
-    blocker.apply({ remoteEnabled: true, preventSleep: true, spaceRunning: true }),
-    true,
-  );
-  assert.equal(
-    blocker.apply({ remoteEnabled: true, preventSleep: true, spaceRunning: true }),
-    true,
-  );
+  assert.equal(blocker.apply({ remoteEnabled: true, keepAwake: true, spaceRunning: true }), true);
+  assert.equal(blocker.apply({ remoteEnabled: true, keepAwake: true, spaceRunning: true }), true);
   assert.deepEqual(calls, [["start", "prevent-app-suspension"]]);
   assert.equal(blocker.id(), 7);
 
-  assert.equal(
-    blocker.apply({ remoteEnabled: true, preventSleep: false, spaceRunning: true }),
-    false,
-  );
+  assert.equal(blocker.apply({ remoteEnabled: true, keepAwake: false, spaceRunning: true }), false);
   assert.deepEqual(calls, [
     ["start", "prevent-app-suspension"],
     ["stop", 7],
   ]);
 
-  blocker.apply({ remoteEnabled: true, preventSleep: true, spaceRunning: true });
+  blocker.apply({ remoteEnabled: true, keepAwake: true, spaceRunning: true });
   blocker.release();
   assert.deepEqual(calls.at(-1), ["stop", 7]);
   assert.equal(blocker.active(), false);
@@ -76,10 +100,7 @@ test("the blocker starts once, stops when a rule turns false, and releases", () 
 
 test("a shell without Electron's powerSaveBlocker is a safe no-op", () => {
   const blocker = createSleepBlocker({});
-  assert.equal(
-    blocker.apply({ remoteEnabled: true, preventSleep: true, spaceRunning: true }),
-    false,
-  );
+  assert.equal(blocker.apply({ remoteEnabled: true, keepAwake: true, spaceRunning: true }), false);
   assert.equal(blocker.active(), false);
   assert.doesNotThrow(() => blocker.release());
 });
@@ -112,7 +133,7 @@ test("independent blockers start, stop, and release without touching each other"
     log: (line) => logs.push(line),
   });
 
-  remote.apply({ remoteEnabled: true, preventSleep: true, spaceRunning: true });
+  remote.apply({ remoteEnabled: true, keepAwake: true, spaceRunning: true });
   voice.applyActive(true);
   voice.applyActive(true);
   assert.equal(remote.active(), true);

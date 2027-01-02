@@ -111,7 +111,8 @@ export interface RemoteAccessConfig {
   relayUrl: string;
   externalOrigin: string;
   port: number;
-  preventSleep: boolean;
+  // Optional on save: omitting it keeps the saved local keep-awake tier.
+  preventSleep?: boolean;
   trustedProxies: string;
   // Write-only: sent only when the User entered a new invite token. Never
   // returned in a view or echoed back to the page.
@@ -124,7 +125,9 @@ export interface RemoteAccessConfig {
 
 /** Remote Access as the shell has it now, with the state only the shell knows. */
 export interface RemoteAccessView
-  extends Omit<RemoteAccessConfig, "relayToken" | "clearRelayToken"> {
+  extends Omit<RemoteAccessConfig, "relayToken" | "clearRelayToken" | "preventSleep"> {
+  // The saved local keep-awake tier, mirrored from the desktop power block.
+  preventSleep: boolean;
   // The loopback origin the Local Space answers on, when it is running.
   localOrigin: string | null;
   // Whether the Local Space behind Remote Access is running.
@@ -148,6 +151,24 @@ export interface RemoteAccessView
   relayProbeStatus?: RelayProbeStatus | null;
   relayProbeReason?: RelayProbeReason | null;
 }
+
+/** The device-local desktop power switches and their live state. */
+export interface DesktopPowerView {
+  keepAwake: boolean;
+  preventAutoLock: boolean;
+  onAc: boolean;
+  keepAwakeActive: boolean;
+  preventAutoLockActive: boolean;
+  batteryPaused: boolean;
+}
+
+export interface DesktopPowerPatch {
+  keepAwake?: boolean;
+  preventAutoLock?: boolean;
+}
+
+export type DesktopPowerSave =
+  { ok: true; view: DesktopPowerView } | { ok: false; code?: string; message?: string };
 
 /** Why a Remote Access probe did not reach the Local Space. */
 export type RemoteAccessTest =
@@ -270,6 +291,11 @@ export interface LauncherBridge {
   // "Turn off Remote Access", so an open launcher updates without a reload.
   // An older shell omits the method.
   onRemoteAccessChanged?(callback: (view: RemoteAccessView) => void): () => void;
+  // Device-local power switches, readable and writable only from this trusted
+  // launcher. An older shell omits all three methods.
+  desktopPower?(): Promise<DesktopPowerView>;
+  setDesktopPower?(patch: DesktopPowerPatch): Promise<DesktopPowerSave>;
+  onDesktopPowerChanged?(callback: (view: DesktopPowerView) => void): () => void;
   // Opens the shell's phone pairing dialog from the relay-connected view. An
   // older shell omits the method.
   showPhonePairing?(): Promise<PhonePairingResult>;

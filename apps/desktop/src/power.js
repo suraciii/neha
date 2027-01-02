@@ -1,26 +1,43 @@
-// Keeping this computer awake for Remote Access and live voice calls.
+// Keeping this computer awake for paired Spaces and live voice calls, and
+// keeping the desktop from auto-locking when its owner asks.
 //
-// A phone reaches the Local Space through a proxy on this machine. If the
-// computer suspends, the proxy target disappears and the phone cannot
-// reconnect until someone wakes it. The blocker is owned here, behind a pure
-// truth table and a small manager, so the lifecycle rules are tested without
-// stopping a real machine from sleeping.
+// A phone reaches this computer through a Space while the machine stays
+// online. If the computer suspends, the connection disappears until someone
+// wakes it. The blockers are owned here, behind pure truth tables and a small
+// manager, so the lifecycle rules are tested without stopping a real machine
+// from sleeping or locking.
 
 /**
- * Whether Remote Access needs the operating system kept awake.
+ * Whether the keep-awake tier should prevent app suspension right now.
  *
- * All three must hold: the User enabled Remote Access, left the sleep
- * prevention on, and the Local Space the proxy fronts is running.
+ * The owner's keep-awake switch must be on, the machine must be plugged in,
+ * and either Remote Access is serving a running Local Space or any paired
+ * Space is online here.
  *
- * @param {{ remoteEnabled?: boolean, preventSleep?: boolean, spaceRunning?: boolean }} state
+ * @param {{ remoteEnabled?: boolean, spaceRunning?: boolean, hasConnectedPairedSpace?: boolean, keepAwake?: boolean, onAc?: boolean }} state
  * @returns {boolean}
  */
 function shouldPreventSleep({
   remoteEnabled = false,
-  preventSleep = false,
   spaceRunning = false,
+  hasConnectedPairedSpace = false,
+  keepAwake = true,
+  onAc = true,
 } = {}) {
-  return remoteEnabled === true && preventSleep === true && spaceRunning === true;
+  if (keepAwake !== true || onAc !== true) return false;
+  return (remoteEnabled === true && spaceRunning === true) || hasConnectedPairedSpace === true;
+}
+
+/**
+ * Whether the keep-desktop-unlocked tier should prevent display sleep now.
+ *
+ * It is one explicit local switch, active only while plugged in.
+ *
+ * @param {{ preventAutoLock?: boolean, onAc?: boolean }} state
+ * @returns {boolean}
+ */
+function shouldPreventDisplaySleep({ preventAutoLock = false, onAc = true } = {}) {
+  return preventAutoLock === true && onAc === true;
 }
 
 /**
@@ -76,7 +93,7 @@ function createSleepBlocker({
     return false;
   }
 
-  /** @param {{ remoteEnabled?: boolean, preventSleep?: boolean, spaceRunning?: boolean }} state */
+  /** @param {{ remoteEnabled?: boolean, spaceRunning?: boolean, hasConnectedPairedSpace?: boolean, keepAwake?: boolean, onAc?: boolean }} state */
   function apply(state) {
     if (!shouldPreventSleep(state)) {
       stop();
@@ -105,4 +122,4 @@ function createSleepBlocker({
   };
 }
 
-module.exports = { createSleepBlocker, shouldPreventSleep };
+module.exports = { createSleepBlocker, shouldPreventDisplaySleep, shouldPreventSleep };

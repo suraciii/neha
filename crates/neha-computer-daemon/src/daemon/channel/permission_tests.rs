@@ -86,6 +86,7 @@ fn only_a_successful_local_permission_request_refreshes_permissions() {
     };
     let snapshot = DeviceFrame::Permissions {
         permissions: permissions("denied"),
+        desktop_power: None,
     };
     assert!(permission_refresh_due(true, false, &succeeded));
     assert!(!permission_refresh_due(true, false, &failed));
@@ -136,7 +137,8 @@ async fn a_local_permission_request_queues_its_result_then_fresh_permissions() {
     assert_eq!(
         next_frame(&mut queued).await,
         DeviceFrame::Permissions {
-            permissions: denied
+            permissions: denied,
+            desktop_power: None,
         }
     );
 
@@ -145,7 +147,8 @@ async fn a_local_permission_request_queues_its_result_then_fresh_permissions() {
     assert_eq!(
         next_frame(&mut queued).await,
         DeviceFrame::Permissions {
-            permissions: granted
+            permissions: granted,
+            desktop_power: None,
         }
     );
 
@@ -217,7 +220,8 @@ async fn stopping_the_channel_ends_the_permission_reprobes() {
     assert_eq!(
         next_frame(&mut queued).await,
         DeviceFrame::Permissions {
-            permissions: permissions("denied")
+            permissions: permissions("denied"),
+            desktop_power: None,
         }
     );
     stop_tx.send_replace(true);

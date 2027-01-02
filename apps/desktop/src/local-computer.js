@@ -1038,6 +1038,36 @@ function sendDesktopUpdateProgress(child, requestId, update, log = () => {}) {
 }
 
 /**
+ * Writes one generic NDJSON control event to a daemon's stdin control pipe.
+ *
+ * The shell uses this for session and power facts the daemon turns into fresh
+ * Space observations. A closed, destroyed, or unwritable pipe is skipped
+ * silently: the daemon may be exiting or reconnecting, and losing one notice
+ * must never fail the caller.
+ * @param {{ stdin?: { writable?: boolean, destroyed?: boolean, write?: (chunk: string) => unknown } | null } | null | undefined} child
+ * @param {Record<string, unknown>} event
+ * @param {(message: string, detail?: unknown) => void} [log]
+ * @returns {boolean}
+ */
+function sendDesktopInboundEvent(child, event, log = () => {}) {
+  const stdin = child?.stdin;
+  if (!stdin?.writable || stdin.destroyed || typeof stdin.write !== "function") {
+    return false;
+  }
+  if (!event || typeof event !== "object" || typeof event.event !== "string") return false;
+  try {
+    stdin.write(`${JSON.stringify(event)}\n`);
+    return true;
+  } catch (error) {
+    log(
+      "could not send a Desktop control event:",
+      /** @type {{ message?: unknown }} */ (error)?.message ?? String(error),
+    );
+    return false;
+  }
+}
+
+/**
  * The controller status one control event reports, or null when the event
  * does not change the connection status.
  * @param {NonNullable<ReturnType<typeof parseDesktopControlEvent>>} event
@@ -1200,6 +1230,7 @@ module.exports = {
   redactLocalComputerLogLine,
   refreshPairing,
   removePairing,
+  sendDesktopInboundEvent,
   sendDesktopUpdateProgress,
   shortDigest,
   spaceKey,

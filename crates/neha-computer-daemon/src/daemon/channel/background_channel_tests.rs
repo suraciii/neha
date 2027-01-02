@@ -112,6 +112,7 @@ async fn serve_with_state(
         computer_home: None,
         desktop_managed: false,
         desktop_inbound: None,
+        desktop_power: super::DesktopPowerCell::default(),
     })
     .await
 }
@@ -3021,6 +3022,7 @@ async fn run_reader_with_initial_signals(
         computer_home: None,
         desktop_managed: false,
         desktop_inbound: None,
+        desktop_power: super::DesktopPowerCell::default(),
     });
 
     let reader = super::spawn_reader(

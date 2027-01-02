@@ -55,6 +55,9 @@ function connectPhoneItem(copy, remoteAccess, onClick) {
  *   activeComputer?: { status: string } | null,
  *   showComputerSummary?: boolean,
  *   remoteAccess?: { enabled?: boolean, mode?: string, port: number, hasLocalSpace?: boolean, relayStatus?: string | null },
+ *   desktopPower?: { keepAwake?: boolean, preventAutoLock?: boolean, onAc?: boolean, keepAwakeActive?: boolean, preventAutoLockActive?: boolean, batteryPaused?: boolean } | null,
+ *   onToggleKeepAwake?: (checked: boolean) => void,
+ *   onTogglePreventAutoLock?: (checked: boolean) => void,
  *   onOpenSpaces?: () => void,
  *   onAddSpace?: () => void,
  *   onReload?: () => void,
@@ -95,6 +98,9 @@ function buildMenuTemplate({
     enabled: false,
     port: 7337,
   }),
+  desktopPower = null,
+  onToggleKeepAwake,
+  onTogglePreventAutoLock,
   onOpenSpaces,
   onAddSpace,
   onReload,
@@ -141,10 +147,47 @@ function buildMenuTemplate({
   const formattedActiveStatus = active ? formatComputerStatus(active.status, activeLocale) : null;
   // Running state is read-only: Spaces stay online until the user quits, so
   // the Local Computer menu never offers Start, Stop, or Connect controls.
+  const desktopPowerItems = desktopPower
+    ? [
+        ...(desktopPower.preventAutoLockActive === true
+          ? [{ label: copy.preventingAutoLock, enabled: false }]
+          : []),
+        ...(desktopPower.batteryPaused === true
+          ? [{ label: copy.batteryPausedAutoLock, enabled: false }]
+          : []),
+        {
+          label: copy.keepComputerAwake,
+          type: /** @type {"checkbox"} */ ("checkbox"),
+          checked: desktopPower.keepAwake === true,
+          click: (/** @type {{ checked?: boolean }} */ item) =>
+            onToggleKeepAwake?.(item.checked === true),
+        },
+        { label: copy.keepComputerAwakeNote, enabled: false },
+        {
+          label: copy.keepDesktopUnlocked,
+          type: /** @type {"checkbox"} */ ("checkbox"),
+          checked: desktopPower.preventAutoLock === true,
+          click: (/** @type {{ checked?: boolean }} */ item) =>
+            onTogglePreventAutoLock?.(item.checked === true),
+        },
+        { label: copy.keepDesktopUnlockedNote, enabled: false },
+      ]
+    : [];
   /** @type {import("electron").MenuItemConstructorOptions[]} */
-  const computerItems = [{ label: formattedActiveStatus ?? formattedStatus, enabled: false }];
+  const computerItems = [
+    ...(desktopPower?.preventAutoLockActive === true
+      ? [{ label: copy.preventingAutoLock, enabled: false }]
+      : []),
+    ...(desktopPower?.batteryPaused === true
+      ? [{ label: copy.batteryPausedAutoLock, enabled: false }]
+      : []),
+    { label: formattedActiveStatus ?? formattedStatus, enabled: false },
+  ];
   if (showComputerSummary && active && computerStatus !== active.status) {
     computerItems.push({ label: copy.menuAllSpacesStatus(formattedStatus), enabled: false });
+  }
+  if (desktopPowerItems.length > 0) {
+    computerItems.push({ type: "separator" }, ...desktopPowerItems);
   }
   // Opening the Local Space in the system browser is a Local Space action;
   // only a shell that knows the Local Space exists offers it.

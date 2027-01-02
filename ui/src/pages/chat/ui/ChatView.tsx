@@ -145,6 +145,7 @@ import { exportConversation } from "./exportConversation";
 import type { GroupAction } from "./GroupActionDialog";
 import GroupBoardFilter from "./GroupBoardFilter";
 import type { DirectoryFilter } from "./GroupThreads";
+import UnlockHintBar from "./UnlockHintBar";
 import "./ChatView.css";
 
 const GroupCanvas = lazy(() => import("./GroupCanvas"));
@@ -3407,6 +3408,18 @@ export default function ChatView(props: ChatViewProps) {
                       {(chat) => (
                         <DeferredWakeBar chatId={chat().id} commands={ports.workspace.commands} />
                       )}
+                    </Show>
+                    <Show when={!ports.team.group()}>
+                      <UnlockHintBar
+                        messages={ports.session.messages}
+                        computers={ports.session.computers}
+                        refusals={ports.session.desktopRefusals}
+                        submitting={ports.session.submitting}
+                        onContinue={(text) => {
+                          if (ports.session.submitting()) return;
+                          void sendFromView(text, []);
+                        }}
+                      />
                     </Show>
                     <Composer
                       identity={identity}

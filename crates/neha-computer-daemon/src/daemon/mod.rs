@@ -55,7 +55,7 @@ pub use config::{
     normalized_worker_url, resolve_localhost_subdomain, same_origin, space_key_for, space_key_of,
     standard_config_directory, usable_workspace,
 };
-pub use desktop_events::DesktopInboundEvent;
+pub use desktop_events::{DesktopInboundEvent, DesktopPowerCell};
 pub use lock::{DaemonLock, any_daemon_is_serving, daemon_is_serving};
 pub use screen::{MachineControl, MachineControls};
 pub use update::{
@@ -396,6 +396,7 @@ pub async fn serve_space(
         workspace_store,
         Arc::new(work::WorkTracker::default()),
         None,
+        None,
     )
     .await
 }
@@ -407,6 +408,7 @@ struct ServeSpaceOptions {
     computer_home: Option<PathBuf>,
     desktop_managed: Option<bool>,
     desktop_inbound: Option<tokio::sync::broadcast::Sender<DesktopInboundEvent>>,
+    desktop_power: Option<DesktopPowerCell>,
 }
 
 impl Default for ServeSpaceOptions {
@@ -417,6 +419,7 @@ impl Default for ServeSpaceOptions {
             computer_home: None,
             desktop_managed: None,
             desktop_inbound: None,
+            desktop_power: None,
         }
     }
 }
@@ -434,6 +437,7 @@ pub async fn serve_space_with_work(
     workspace_store: Option<WorkspaceStore>,
     work: Arc<work::WorkTracker>,
     desktop_inbound: Option<tokio::sync::broadcast::Sender<DesktopInboundEvent>>,
+    desktop_power: Option<DesktopPowerCell>,
 ) -> Result<()> {
     serve_space_with_options(
         config,
@@ -446,6 +450,7 @@ pub async fn serve_space_with_work(
         work,
         ServeSpaceOptions {
             desktop_inbound,
+            desktop_power,
             ..ServeSpaceOptions::default()
         },
     )
@@ -470,9 +475,12 @@ async fn serve_space_with_options(
         computer_home,
         desktop_managed,
         desktop_inbound,
+        desktop_power,
     } = options;
     let desktop_managed =
         desktop_managed.unwrap_or_else(|| !worker && desktop_events::desktop_managed());
+    let desktop_power =
+        desktop_power.unwrap_or_else(|| DesktopPowerCell::from_environment(desktop_managed));
     // Refuse a saved Space URL this build cannot serve before opening
     // anything: a Local Computer keeps the origin it paired with (loopback or
     // a remote https Space); a worker must reach the public origin its
@@ -579,6 +587,7 @@ async fn serve_space_with_options(
             computer_home.as_deref(),
             desktop_managed,
             desktop_inbound.clone(),
+            desktop_power.clone(),
         ));
         let (served, stop_asked) = tokio::select! {
             () = stop_requested(&mut stopped) => {
@@ -866,6 +875,7 @@ mod tests {
         next_reconnect_delay, orphaned, parse_orphan_disconnect, proxy_refusal_delay,
     };
     use neha::clock::{Clock as _, ManualClock};
+    use neha::computer::DesktopPowerState;
 
     /// A Worker whose Space went away for good must not sit in its container
     /// forever, and a background process must not pin it past its own limit.
@@ -1194,6 +1204,7 @@ mod tests {
                 computer_home,
                 desktop_managed: None,
                 desktop_inbound: None,
+                desktop_power: None,
             },
         )
         .await
@@ -1551,6 +1562,101 @@ mod tests {
         let ordinary = anyhow::anyhow!("the Space could not be reached");
         assert_eq!(super::channel::version_rejection_reason(&ordinary), None);
         assert!(!super::channel::maintenance_ended(&ordinary));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reconnect_greets_with_the_latest_desktop_power_state() {
+        let home = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let config = space_config(address, directory.path().to_path_buf());
+        let (stop, stopped) = watch::channel(false);
+        let (dropped_tx, dropped_rx) = oneshot::channel();
+        let (connected_tx, connected_rx) = oneshot::channel();
+        let clock = Arc::new(ManualClock::default());
+        let power = super::DesktopPowerCell::new(Some(DesktopPowerState::default()));
+        let mock_power = power.clone();
+        let mock = tokio::spawn(async move {
+            let mut first = upgrade(&listener).await;
+            let DeviceFrame::Hello { desktop_power, .. } =
+                serde_json::from_str::<DeviceFrame>(&next_text(&mut first).await)
+                    .expect("a device Hello")
+            else {
+                panic!("the daemon greets with a Hello");
+            };
+            assert_eq!(desktop_power, Some(DesktopPowerState::default()));
+            send_host(&mut first, &legacy_welcome()).await;
+            drop(first);
+            // The stdin reader records the switch while no channel is subscribed.
+            mock_power.observe(&super::DesktopInboundEvent::DesktopPower {
+                keep_awake: true,
+                prevent_auto_lock: true,
+            });
+            let _ = dropped_tx.send(());
+            let mut second = upgrade(&listener).await;
+            let DeviceFrame::Hello { desktop_power, .. } =
+                serde_json::from_str::<DeviceFrame>(&next_text(&mut second).await)
+                    .expect("a device Hello")
+            else {
+                panic!("the daemon greets with a Hello");
+            };
+            assert_eq!(
+                desktop_power,
+                Some(DesktopPowerState {
+                    keep_awake: true,
+                    prevent_auto_lock: true,
+                })
+            );
+            send_host(&mut second, &legacy_welcome()).await;
+            let _ = connected_tx.send(());
+            keep_channel_alive(second).await;
+        });
+        let (inbound, inbound_rx) = broadcast::channel(8);
+        drop(inbound_rx);
+        let daemon = tokio::spawn({
+            let clock = Arc::clone(&clock);
+            let home_path = home.path().to_path_buf();
+            async move {
+                super::serve_space_with_options(
+                    config,
+                    false,
+                    Vec::new(),
+                    Vec::new(),
+                    stopped,
+                    None,
+                    None,
+                    Arc::new(super::work::WorkTracker::default()),
+                    ServeSpaceOptions {
+                        clock,
+                        timings: ChannelTimings::default(),
+                        computer_home: Some(home_path),
+                        desktop_managed: Some(true),
+                        desktop_inbound: Some(inbound),
+                        desktop_power: Some(power),
+                    },
+                )
+                .await
+            }
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), dropped_rx)
+            .await
+            .expect("the first channel ends")
+            .expect("the mock records the power fact");
+        advance_reconnect_backoff(&clock, 1, RECONNECT_MIN).await;
+
+        tokio::time::timeout(Duration::from_secs(5), connected_rx)
+            .await
+            .expect("the daemon reconnects")
+            .expect("the mock Space keeps serving");
+        stop.send_replace(true);
+        let outcome = tokio::time::timeout(Duration::from_secs(5), daemon)
+            .await
+            .expect("the daemon stops")
+            .expect("the daemon task ends");
+        assert_normal_stop(outcome);
+        mock.abort();
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2091,6 +2197,7 @@ mod tests {
                         computer_home: Some(home_path),
                         desktop_managed: Some(true),
                         desktop_inbound: Some(inbound_tx),
+                        desktop_power: None,
                     },
                 )
                 .await

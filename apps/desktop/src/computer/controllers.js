@@ -59,6 +59,7 @@ function createComputerControllers({ ctx, electron, lib, scheduleOfficeInstalls 
       await ctx.stopController(controller, { force: true });
       await ctx.forgetOwnedPairing(controller, key);
       ctx.computerControllers.delete(key);
+      ctx.updateSleepPrevention?.();
     } finally {
       ctx.removingSpaces.delete(key);
     }
@@ -414,6 +415,7 @@ function createComputerControllers({ ctx, electron, lib, scheduleOfficeInstalls 
       if (controller.phase !== "pairing") {
         controller.phase = status === "Offline" ? "offline" : "online";
       }
+      ctx.updateSleepPrevention?.();
       ctx.installMenu();
       ctx.refreshSpaceLists?.();
     } else if (clearedActivity) {
@@ -473,6 +475,7 @@ function createComputerControllers({ ctx, electron, lib, scheduleOfficeInstalls 
       controller.status = "Offline";
       controller.activeActions = 0;
       clearRemoteAction(controller);
+      ctx.updateSleepPrevention?.();
       ctx.installMenu();
     });
   }

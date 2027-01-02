@@ -17,7 +17,7 @@ use zeroize::Zeroize;
 
 use crate::action::{Action, ActionStatus, ToolOutput};
 use neha::coding_conversation::CodingAgentKind;
-use neha::computer::DocumentOperation;
+use neha::computer::{DesktopPowerState, DocumentOperation};
 use neha::folder::PathStyle;
 use neha::record::ScreenGeometry;
 
@@ -1197,11 +1197,20 @@ pub enum DeviceFrame {
         /// Absent for a CLI Local Computer or an older Desktop that does not report it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         desktop_auto_install: Option<bool>,
+        /// The device-local desktop power tiers this Desktop reported.
+        ///
+        /// Absent for a CLI Local Computer, a Hosted Worker, or an older
+        /// Desktop that does not report them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        desktop_power: Option<DesktopPowerState>,
     },
     /// Replaces this channel's permission observations after a query.
     Permissions {
         /// The complete current list, including an empty list.
         permissions: Vec<PlatformPermission>,
+        /// The Desktop's current device-local power tiers, when it reports them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        desktop_power: Option<DesktopPowerState>,
     },
     /// Returns the result of an action.
     Result {

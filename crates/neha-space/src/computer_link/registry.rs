@@ -50,6 +50,7 @@ pub(super) struct RegistryState {
     pub(super) max_background_processes: HashMap<Id, usize>,
     pub(super) max_background_processes_pinned: HashMap<Id, bool>,
     pub(super) desktop_auto_install: HashMap<Id, bool>,
+    pub(super) desktop_power: HashMap<Id, neha::computer::DesktopPowerState>,
     pub(super) last_rejection: HashMap<Id, ComputerRejection>,
     pub(super) update_notices: UpdateNotices,
     pub(super) updates: HashMap<Id, TrackedUpdate>,
@@ -68,6 +69,7 @@ impl RegistryState {
         self.max_background_processes.remove(&computer);
         self.max_background_processes_pinned.remove(&computer);
         self.desktop_auto_install.remove(&computer);
+        self.desktop_power.remove(&computer);
         self.last_rejection.remove(&computer);
         self.update_notices.remove_computer(computer);
         self.updates.remove(&computer);
@@ -172,6 +174,22 @@ fn store_desktop_auto_install_metadata(
         }
         None => {
             state.desktop_auto_install.remove(&computer);
+        }
+    }
+}
+
+/// Stores or clears the Desktop power tiers a greeting declared.
+fn store_desktop_power_metadata(
+    state: &mut RegistryState,
+    computer: Id,
+    desktop_power: Option<neha::computer::DesktopPowerState>,
+) {
+    match desktop_power {
+        Some(power) => {
+            state.desktop_power.insert(computer, power);
+        }
+        None => {
+            state.desktop_power.remove(&computer);
         }
     }
 }
@@ -564,12 +582,31 @@ impl ComputerLinks {
         &self,
         link: &Arc<ComputerLink>,
         permissions: Vec<neha_computer::channel::PlatformPermission>,
+        desktop_power: Option<neha::computer::DesktopPowerState>,
     ) {
-        if link.update_permissions(permissions)
-            && self
-                .link(link.computer)
-                .is_some_and(|current| Arc::ptr_eq(&current, link))
-        {
+        let permissions_changed = link.update_permissions(permissions);
+        let current = self
+            .link(link.computer)
+            .is_some_and(|current| Arc::ptr_eq(&current, link));
+        if !current {
+            return;
+        }
+        let power_changed = match desktop_power {
+            Some(power) => {
+                let mut state = self.state.lock().expect("computer links lock");
+                if state.desktop_power.get(&link.computer) == Some(&power) {
+                    false
+                } else {
+                    state.desktop_power.insert(link.computer, power);
+                    true
+                }
+            }
+            None => {
+                let mut state = self.state.lock().expect("computer links lock");
+                state.desktop_power.remove(&link.computer).is_some()
+            }
+        };
+        if permissions_changed || power_changed {
             self.notify_change(link.computer);
         }
     }
@@ -923,6 +960,21 @@ impl ComputerLinks {
             .copied()
     }
 
+    /// Returns the Desktop power tiers one Computer last declared.
+    ///
+    /// A transient disconnect preserves the last declared value; a revoked or
+    /// deleted Computer clears it, and a CLI Local Computer or an older
+    /// Desktop that never reported it answers `None`.
+    #[must_use]
+    pub fn desktop_power(&self, computer: Id) -> Option<neha::computer::DesktopPowerState> {
+        self.state
+            .lock()
+            .expect("computer links lock")
+            .desktop_power
+            .get(&computer)
+            .copied()
+    }
+
     /// Records a background-process limit the Computer acknowledged.
     pub(crate) fn set_max_background_processes(&self, computer: Id, limit: usize) {
         self.state
@@ -959,6 +1011,7 @@ impl ComputerLinks {
         let declared_limit = metadata.max_background_processes;
         let declared_pinned = metadata.max_background_processes_pinned;
         let declared_auto_install = metadata.desktop_auto_install;
+        let declared_desktop_power = metadata.desktop_power;
         let link = Arc::new(MaintenanceLink::new(computer, version, metadata, frames));
         let info = update_required_info(&link.metadata, link.capabilities());
         let previous = {
@@ -969,6 +1022,7 @@ impl ComputerLinks {
             let previous = state.maintenance_links.insert(computer, Arc::clone(&link));
             store_background_limit_metadata(&mut state, computer, declared_limit, declared_pinned);
             store_desktop_auto_install_metadata(&mut state, computer, declared_auto_install);
+            store_desktop_power_metadata(&mut state, computer, declared_desktop_power);
             // A live maintenance channel supersedes any older recorded refusal and
             // reconciles an in-flight update that restarted back onto this version.
             state.last_rejection.remove(&computer);
@@ -1448,6 +1502,7 @@ impl ComputerLinks {
         let declared_limit = metadata.max_background_processes;
         let declared_pinned = metadata.max_background_processes_pinned;
         let declared_auto_install = metadata.desktop_auto_install;
+        let declared_desktop_power = metadata.desktop_power;
         let link = Arc::new(ComputerLink::new(
             computer,
             version,
@@ -1466,6 +1521,7 @@ impl ComputerLinks {
             state.access.insert(computer, access);
             store_background_limit_metadata(&mut state, computer, declared_limit, declared_pinned);
             store_desktop_auto_install_metadata(&mut state, computer, declared_auto_install);
+            store_desktop_power_metadata(&mut state, computer, declared_desktop_power);
             match origin {
                 Some(origin) => {
                     state.origins.insert(computer, origin);

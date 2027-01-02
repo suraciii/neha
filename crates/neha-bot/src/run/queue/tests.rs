@@ -1848,6 +1848,8 @@ fn authorized_local_computer_is_a_reconnect_grace_target() {
         omitted_bytes: 0,
         error: Some(crate::run::RESTART_UNKNOWN_TIER2_MARKER.to_owned()),
         image: None,
+        refused_reason: None,
+        refused_computer: None,
     }];
     assert_eq!(
         super::pump::restart_grace_targets(&state, &run),
