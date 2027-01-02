@@ -176,6 +176,8 @@ function threadView(
     credentials?: VaultRequest[];
     processes?: CommandResultMap["background_process_list"]["sessions"];
     questions?: Record<string, QuestionView>;
+    runOriginOf?: (run: string) => string | undefined;
+    isSubagentRun?: (run: string) => boolean;
     messages?: Message[];
     decideQuestion?: ChatFlatProps["onDecideQuestion"];
     threadDrafts?: Record<string, string>;
@@ -310,6 +312,7 @@ function threadView(
   const [tasks, setTasks] = createSignal<TaskView[]>(options.tasks ?? []);
   const [liveGroup, setLiveGroup] = createSignal(options.group ?? group);
   const [threadBackground, setThreadBackground] = createSignal(options.background ?? background);
+  const [questions, setQuestions] = createSignal(options.questions ?? {});
   const [groupMessageVersion, setGroupMessageVersion] = createSignal(0);
   const [taskEvents, setTaskEvents] = createSignal(options.taskEvents ?? 0);
   const viewer = options.account ?? account;
@@ -339,6 +342,8 @@ function threadView(
     approvals: [],
     credentials: options.credentials ?? [],
     questions: options.questions ?? {},
+    runOriginOf: options.runOriginOf,
+    isSubagentRun: options.isSubagentRun,
     answerableQuestions: options.answerableQuestions,
     submitting: false,
     status: "idle" as const,
@@ -398,6 +403,9 @@ function threadView(
     get groupMessageVersion() {
       return groupMessageVersion();
     },
+    get questions() {
+      return questions();
+    },
     get taskEvents() {
       return taskEvents();
     },
@@ -441,6 +449,7 @@ function threadView(
     setTasks,
     setGroup: setLiveGroup,
     setThreadBackground,
+    setQuestions,
     setGroupMessageVersion,
     setTaskEvents,
     decideQuestion,
@@ -823,17 +832,22 @@ describe("ThreadView copy link feedback", () => {
 });
 
 describe("ThreadView question dock and editor", () => {
-  it("replaces the ordinary composer with one dock and submits a targeted Question decision", async () => {
+  it("keeps the ordinary composer visible beside one dock and submits a targeted Question decision", async () => {
     const view = threadView({
       messages: [root, questionMessage],
       questions: { q1: question },
     });
     await waitFor(() => expect(view.container.querySelector(".question-dock")).toBeTruthy());
+    const composerInput = view.getByRole<HTMLTextAreaElement>("combobox", {
+      name: t("group.threads.reply"),
+    });
+    expect(composerInput.disabled).toBe(false);
+    expect(composerInput.closest("[inert]")).toBeNull();
     expect(
       element(view.container, ".thread-view__composer").classList.contains(
         "thread-view__composer--hidden",
       ),
-    ).toBe(true);
+    ).toBe(false);
     expect(view.container.querySelector('.thread-view [data-message="r-question"]')).toBeNull();
 
     const dock = element<HTMLElement>(view.container, ".question-dock");
@@ -862,7 +876,7 @@ describe("ThreadView question dock and editor", () => {
     expect(view.command).not.toHaveBeenCalledWith("message_send", expect.anything());
   });
 
-  it("keeps the deferred wake bar visible outside the hidden composer while a question waits", async () => {
+  it("keeps the deferred wake bar and the composer visible while a question waits", async () => {
     const view = threadView({
       messages: [root, questionMessage],
       questions: { q1: question },
@@ -871,7 +885,37 @@ describe("ThreadView question dock and editor", () => {
     expect(await view.findByText("Check CI while waiting")).toBeTruthy();
     const bar = view.getByRole("status", { name: t("chat.deferredWake.title") });
     expect(bar.closest("[inert]")).toBeNull();
-    expect(view.container.querySelector("[inert]")).toBeTruthy();
+    expect(view.container.querySelector("[inert]")).toBeNull();
+    expect(view.getByRole("combobox", { name: t("group.threads.reply") })).toBeTruthy();
+  });
+
+  it("keeps the draft and the editable composer when a Question appears mid-typing", async () => {
+    const view = threadView({
+      messages: [root, questionMessage],
+      questions: {},
+    });
+    const input = await waitFor(() =>
+      view.getByRole<HTMLTextAreaElement>("combobox", { name: t("group.threads.reply") }),
+    );
+    input.focus();
+    flush(() => fireEvent.input(input, { target: { value: "half-written reply" } }));
+    expect(input.value).toBe("half-written reply");
+
+    flush(() => view.setQuestions({ q1: question }));
+    await waitFor(() => expect(view.getByRole("region", { name: "Pick a time" })).toBeTruthy());
+    const stillThere = view.getByRole<HTMLTextAreaElement>("combobox", {
+      name: t("group.threads.reply"),
+    });
+    expect(stillThere).toBe(input);
+    expect(stillThere.value).toBe("half-written reply");
+    expect(stillThere.disabled).toBe(false);
+    expect(stillThere.closest("[inert]")).toBeNull();
+    expect(document.activeElement).toBe(stillThere);
+
+    flush(() =>
+      fireEvent.input(stillThere, { target: { value: "half-written reply, continued" } }),
+    );
+    expect(stillThere.value).toBe("half-written reply, continued");
   });
 
   it("keeps the dock draft when folded and requires confirmation before skipping", async () => {
@@ -892,7 +936,10 @@ describe("ThreadView question dock and editor", () => {
       element(view.container, ".thread-view__composer").classList.contains(
         "thread-view__composer--hidden",
       ),
-    ).toBe(true);
+    ).toBe(false);
+    expect(
+      view.getByRole("combobox", { name: t("group.threads.reply") }).closest("[inert]"),
+    ).toBeNull();
 
     flush(() => fireEvent.click(head));
     expect(element<HTMLTextAreaElement>(dock, ".question__text").value).toBe("Draft answer");
@@ -937,7 +984,7 @@ describe("ThreadView question dock and editor", () => {
       element(view.container, ".thread-view__composer").classList.contains(
         "thread-view__composer--hidden",
       ),
-    ).toBe(true);
+    ).toBe(false);
     fireEvent.click(element<HTMLButtonElement>(waitState, "button"));
     expect(onRetryQuestions).toHaveBeenCalledTimes(1);
     expect(view.container.querySelector(".question-dock")).toBeNull();
@@ -986,7 +1033,7 @@ describe("ThreadView question dock and editor", () => {
       element(view.container, ".thread-view__composer").classList.contains(
         "thread-view__composer--hidden",
       ),
-    ).toBe(true);
+    ).toBe(false);
     release();
     await waitFor(() =>
       expect(view.container.querySelector('.thread-view [data-message="t1"]')).toBeTruthy(),
@@ -3236,7 +3283,8 @@ describe("ThreadView phone layout", () => {
     await waitFor(() => expect(view.getByRole("region", { name: "Pick a time" })).toBeTruthy());
     expect(view.queryByText(/This is the start of Team/)).toBeNull();
     const form = element<HTMLFormElement>(view.container, "form");
-    expect(form.closest("[inert]")).toBeTruthy();
+    expect(form.closest("[inert]")).toBeNull();
+    expect(view.getByRole("combobox", { name: t("group.threads.replyPlaceholder") })).toBeTruthy();
   });
 
   it("opens the bubble action sheet on a light tap and keeps the native long press", async () => {

@@ -339,6 +339,8 @@ export interface Overrides {
   onDecide?: ChatViewProps["onDecide"];
   credentials?: VaultRequest[];
   questions?: Record<string, QuestionView> | Accessor<Record<string, QuestionView>>;
+  runOriginOf?: (run: string) => string | undefined;
+  isSubagentRun?: (run: string) => boolean;
   attentionEntries?: AttentionEntry[];
   onDecideQuestion?: ChatViewProps["onDecideQuestion"];
   onSaveCredential?: ChatViewProps["onSaveCredential"];
@@ -432,6 +434,8 @@ export function view(overrides: Overrides = {}) {
     credentials: overrides.credentials ?? [],
     decidingQuestion: null,
     answering: null,
+    runOriginOf: overrides.runOriginOf,
+    isSubagentRun: overrides.isSubagentRun,
     onSaveCredential: overrides.onSaveCredential ?? (() => undefined),
     onGrantCredential: overrides.onGrantCredential ?? (() => undefined),
     onDeclineCredential: overrides.onDeclineCredential ?? (() => undefined),

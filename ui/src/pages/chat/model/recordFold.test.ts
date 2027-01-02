@@ -1754,13 +1754,22 @@ describe("Group Thread live message routing", () => {
     const registry = createRunRegistry();
     world.host.registry = registry;
 
-    const cases: Array<{ run: string; origin: string; expectRoot: boolean }> = [
+    const cases: Array<{ run: string; origin?: string; expectRoot: boolean }> = [
       { run: "r-user", origin: "user", expectRoot: true },
+      { run: "r-default", expectRoot: true },
       { run: "r-wake", origin: "process_event", expectRoot: false },
       { run: "r-sub", origin: "subagent_delivery", expectRoot: false },
       { run: "r-task", origin: "board_task", expectRoot: false },
     ];
     for (const [idx, item] of cases.entries()) {
+      const data: Record<string, unknown> = {
+        chat: "g1",
+        run: item.run,
+        bot: "b1",
+        message: "m-root",
+        thread_id: "m-root",
+      };
+      if (item.origin !== undefined) data.origin = item.origin;
       handleRecordEvent(world.host, {
         seq: String(40 + idx),
         kind: "neha.run.queued",
@@ -1768,17 +1777,11 @@ describe("Group Thread live message routing", () => {
         at: "2026-01-02T14:10:00.000Z",
         author: { kind: "bot", id: "b1" },
         acting: "u1",
-        data: {
-          chat: "g1",
-          run: item.run,
-          bot: "b1",
-          message: "m-root",
-          thread_id: "m-root",
-          origin: item.origin,
-        },
+        data,
       } as unknown as RecordEvent);
       expect(registry.threadOf(item.run)).toBe("m-root");
       expect(registry.isRootRun(item.run)).toBe(item.expectRoot);
+      expect(registry.originOf?.(item.run)).toBe(item.origin ?? "user");
     }
   });
 

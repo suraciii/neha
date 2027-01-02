@@ -73,6 +73,7 @@ export function createRunRegistry(): RunRegistry {
   const taskBoundRuns = new Set<string>();
   const seeded = new Set<string>();
   const [threadVersion, setThreadVersion] = createSignal(0);
+  const [originVersion, setOriginVersion] = createSignal(0);
   const bumpThreads = () => setThreadVersion((version) => version + 1);
 
   return {
@@ -82,7 +83,10 @@ export function createRunRegistry(): RunRegistry {
       if (typeof title === "string" && title.length > 0) runTitles.set(run, title);
     },
     noteRunContext: (run, origin, externalTaint) => {
-      if (typeof origin === "string") runOrigins.set(run, origin);
+      if (typeof origin === "string" && runOrigins.get(run) !== origin) {
+        runOrigins.set(run, origin);
+        setOriginVersion((version) => version + 1);
+      }
       const external = externalTaint === true;
       let context: ApprovalReviewContext | undefined;
       if (origin === "process_event") {
@@ -153,7 +157,10 @@ export function createRunRegistry(): RunRegistry {
 
     chatOf: (run) => runChats.get(run),
     botOf: (run) => runBots.get(run),
-    originOf: (run) => runOrigins.get(run),
+    originOf: (run) => {
+      originVersion();
+      return runOrigins.get(run);
+    },
     titleOf: (run) => runTitles.get(run),
     threadOf: (run) => {
       threadVersion();
@@ -215,7 +222,7 @@ export function createRunRegistry(): RunRegistry {
       const hadThread = runThreads.delete(run);
       const hadRoot = rootRuns.delete(run);
       runBots.delete(run);
-      runOrigins.delete(run);
+      if (runOrigins.delete(run)) setOriginVersion((version) => version + 1);
       runActors.delete(run);
       if (hadThread || hadRoot) bumpThreads();
     },

@@ -1421,6 +1421,12 @@ export default function ThreadView(props: ThreadViewProps) {
       get questions() {
         return threadQuestions();
       },
+      get runOriginOf() {
+        return view.session.runOriginOf;
+      },
+      get isSubagentRun() {
+        return view.session.isSubagentRun;
+      },
       get status() {
         return threadStatus();
       },
@@ -2994,29 +3000,6 @@ export default function ThreadView(props: ThreadViewProps) {
               </div>
             )}
           </Show>
-          <Show
-            when={
-              props.group.archived !== true && canPostGroup(props.group, view.workspace.account())
-            }
-          >
-            <div
-              class={`thread-view__composer${questionWait() ? " thread-view__composer--hidden" : ""}`}
-              inert={questionWait()}
-            >
-              <Composer
-                identity={identity}
-                status={status}
-                composer={composer}
-                submitting={busySubmitting()}
-                placeholder={t(
-                  view.chrome.mobile() ? "group.threads.replyPlaceholder" : "group.threads.reply",
-                )}
-                allowPersonalProviders={view.workspace.allowPersonalProviders()}
-                onComposerStopChange={(active) => setComposerStop(active)}
-                nextPrompt={nextPrompt}
-              />
-            </div>
-          </Show>
           <Show when={blockedQuestion()} keyed>
             {(question) => (
               <div class="thread-view__question-wait" role="status">
@@ -3078,6 +3061,26 @@ export default function ThreadView(props: ThreadViewProps) {
                 }
               />
             )}
+          </Show>
+          <Show
+            when={
+              props.group.archived !== true && canPostGroup(props.group, view.workspace.account())
+            }
+          >
+            <div class="thread-view__composer">
+              <Composer
+                identity={identity}
+                status={status}
+                composer={composer}
+                submitting={busySubmitting() || questionWait()}
+                placeholder={t(
+                  view.chrome.mobile() ? "group.threads.replyPlaceholder" : "group.threads.reply",
+                )}
+                allowPersonalProviders={view.workspace.allowPersonalProviders()}
+                onComposerStopChange={(active) => setComposerStop(active)}
+                nextPrompt={nextPrompt}
+              />
+            </div>
           </Show>
         </div>
         <CodingOverlays

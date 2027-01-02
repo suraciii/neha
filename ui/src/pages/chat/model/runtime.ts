@@ -2840,6 +2840,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     },
     noteThreads,
     runThreadOf: registry.threadOf,
+    runOriginOf: registry.originOf,
+    isSubagentRun,
     openBotChat,
     openControlRequest,
     openBotPanel,

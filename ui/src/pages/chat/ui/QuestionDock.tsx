@@ -26,9 +26,9 @@ interface QuestionDockProps {
   onDraftChange?: (draft: QuestionDraft) => void;
 }
 
-// A pending Group Question lives at the foot of its Thread and replaces the
-// ordinary reply composer. The Card keeps its own draft while folded, so
-// folding is only a reading aid: it neither skips nor sends the answer.
+// A pending Group Question lives at the foot of its Thread above the ordinary
+// reply composer. The Card keeps its own draft while folded, so folding is
+// only a reading aid: it neither skips nor sends the answer.
 export default function QuestionDock(props: QuestionDockProps) {
   const [folded, setFolded] = createSignal(false);
   const [confirmSkip, setConfirmSkip] = createSignal(false);

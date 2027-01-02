@@ -84,11 +84,13 @@ describe("RunRegistry thread tracking and bounds", () => {
     registry.noteRun("r-user", "c1", "b1");
     registry.noteRunContext?.("r-user", "user", false);
     expect(registry.reviewContextOf?.("r-user")).toBeUndefined();
+    expect(registry.originOf?.("r-user")).toBe("user");
     registry.markExternalTaint?.("r-user");
     expect(registry.reviewContextOf?.("r-user")).toBe("external_content");
 
     registry.forgetRun("r-wake");
     expect(registry.reviewContextOf?.("r-wake")).toBeUndefined();
+    expect(registry.originOf?.("r-wake")).toBeUndefined();
     registry.forgetConversation("c1");
     expect(registry.reviewContextOf?.("r-wake-ext")).toBeUndefined();
     expect(registry.reviewContextOf?.("r-auto")).toBeUndefined();
