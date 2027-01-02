@@ -513,6 +513,7 @@ const app = {
   "triage.accepted": "Accepted",
   "triage.sent": "Sent",
   "triage.return.resume": "Back to triage ({count} left)",
+  "triage.return.resumeZero": "Back to triage",
   "triage.return.handledNext": "Handled · Next ({count} left)",
   "triage.return.handledDone": "Handled · View wrap-up",
   "triage.shortcut.empty": "Nothing is waiting for you right now",

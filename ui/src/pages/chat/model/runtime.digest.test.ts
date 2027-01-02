@@ -285,25 +285,26 @@ describe("digest runtime effect", () => {
     await settle(() => expect(world.chatState.digest).toBeNull());
   });
 
-  it("does not keep a snapshot that landed before attention hydration", async () => {
+  it("defers an away trigger until attention hydration and never opens below the threshold", async () => {
     const command = vi.fn(async (name) => baseCommands(name));
     const world = runtimeWith(command);
-    // The snapshot arrives before attention_list; the runtime accepts it, but
-    // the page surface hides it while attention is not loaded.
+    // A cold-start away trigger must not read a snapshot with no bound
+    // projection members; it parks until the first attention projection.
     await world.value.digestRefresh("away");
-    await settle(() => expect(world.chatState.digest?.fingerprint).toBe("fp-open"));
     expect(world.chatState.attentionLoaded).toBe(false);
-    // A view report before hydration cannot mark the card shown.
-    world.value.digestReportShown("fp-open");
+    expect(world.chatState.digest).toBeNull();
+    expect(command.mock.calls.filter(([name]) => name === "digest_snapshot")).toHaveLength(0);
 
-    // Hydration arrives with one unmuted wait (backlog 1, keepLast true): the
-    // card was never shown, so it must clear instead of first-opening.
+    // Hydration arrives with one unmuted wait (backlog 1): the parked trigger
+    // is judged against the first projection and never opens.
     world.setChatState((draft) => {
       draft.attentionLoaded = true;
       draft.attentionWaitingRequests = 1;
       draft.recentOutcomes = [];
     });
+    await settle(() => expect(world.chatState.attentionLoaded).toBe(true));
     await settle(() => expect(world.chatState.digest).toBeNull());
+    expect(command.mock.calls.filter(([name]) => name === "digest_snapshot")).toHaveLength(0);
   });
 
   it("keeps the last waiting item only after the view reports the card shown", async () => {

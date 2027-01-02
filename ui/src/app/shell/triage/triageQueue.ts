@@ -348,12 +348,17 @@ export interface TriageProjection {
   // Items present in the projection but temporarily hidden because their mute
   // scope is unknown or muted. They keep their place/selection but never render.
   withheld: TriageItem[];
+  // Withheld keys whose mute is a current-generation confirmed fact. They stay
+  // in the order for an in-place restore on unmute, but they no longer count as
+  // work waiting for the User.
+  mutedKeys: string[];
 }
 
 export function buildTriageProjection(input: TriageQueueInput): TriageProjection {
   const raw = rawItemMap(input.attentionItems);
   const waitItems: TriageItem[] = [];
   const withheldWaitItems: TriageItem[] = [];
+  const mutedKeys: string[] = [];
   const seen = new Set<string>();
   const withheldSeen = new Set<string>();
   const hardContainers = new Set<string>();
@@ -409,6 +414,7 @@ export function buildTriageProjection(input: TriageQueueInput): TriageProjection
       withheldSeen.add(key);
       withheldHardContainers.add(suppressionKey(conversationId, threadId, botId));
       withheldWaitItems.push(item);
+      if (mute === "muted") mutedKeys.push(key);
       continue;
     }
     seen.add(key);
@@ -482,6 +488,7 @@ export function buildTriageProjection(input: TriageQueueInput): TriageProjection
       withheldSummonMessageKeys.add(messageKey);
       withheldSummonContainers.add(suppression);
       withheldSummonItems.push(item);
+      if (mute === "muted") mutedKeys.push(key);
       continue;
     }
     seen.add(key);
@@ -550,6 +557,7 @@ export function buildTriageProjection(input: TriageQueueInput): TriageProjection
     if (mute !== "unmuted") {
       withheldSeen.add(key);
       withheldTaskItems.push(item);
+      if (mute === "muted") mutedKeys.push(key);
       continue;
     }
     seen.add(key);
@@ -564,6 +572,7 @@ export function buildTriageProjection(input: TriageQueueInput): TriageProjection
       ),
       input.now,
     ),
+    mutedKeys,
   };
 }
 
@@ -750,6 +759,34 @@ export function reconcileTriageOrder(input: TriageOrderReconcileInput): TriageOr
 export function moveKeyToEnd(order: readonly string[], key: string): string[] {
   if (!order.includes(key)) return [...order];
   return [...order.filter((known) => known !== key), key];
+}
+
+// The nearest card the deck can actually show from `order`: the anchor itself
+// when it is visible, otherwise the next visible key after it, then the one
+// before it, then the first visible key. Hidden/withheld keys never win over a
+// visible neighbour, so a temporarily muted current card cannot strand the deck
+// on an empty preview while another card is still answerable.
+export function nearestVisibleKey(
+  order: readonly string[],
+  anchor: string | null,
+  visible: ReadonlySet<string>,
+): string | null {
+  if (anchor !== null && visible.has(anchor)) return anchor;
+  const index = anchor === null ? -1 : order.indexOf(anchor);
+  if (index >= 0) {
+    for (let cursor = index + 1; cursor < order.length; cursor += 1) {
+      const key = order[cursor];
+      if (key !== undefined && visible.has(key)) return key;
+    }
+    for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+      const key = order[cursor];
+      if (key !== undefined && visible.has(key)) return key;
+    }
+  }
+  for (const key of order) {
+    if (visible.has(key)) return key;
+  }
+  return null;
 }
 
 export interface VerticalSwipeInput {

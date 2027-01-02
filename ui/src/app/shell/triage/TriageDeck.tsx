@@ -96,6 +96,7 @@ import {
   EXPIRY_SOON_MS,
   evaluateVerticalSwipe,
   moveKeyToEnd,
+  nearestVisibleKey,
   partitionQueue,
   reconcileTriageOrder,
   machineOwnerFirstUse as sharedMachineOwnerFirstUse,
@@ -243,6 +244,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   );
   const items = createMemo(() => queueProjection().items);
   const withheld = createMemo(() => queueProjection().withheld);
+  const mutedKeys = createMemo(() => new Set(queueProjection().mutedKeys));
   const unconfirmed = createMemo(() =>
     unconfirmedAttentionCount({
       entries: props.entries,
@@ -302,6 +304,12 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
 
   const [order, setOrder] = createSignal<string[]>([]);
   const visibleOrder = createMemo(() => order().filter((key) => !hiddenKeys().has(key)));
+  // The key the reader was on before it was temporarily withheld. It is kept
+  // apart from currentKey (which is always an operable, visible card) so a
+  // confirmed mute can move the deck to the nearest visible card while the
+  // hidden card can still restore in place when the reader has not chosen
+  // another card since.
+  const [restoreKeys, setRestoreKeys] = createSignal<string[]>([]);
   const [currentKey, setCurrentKey] = createSignal<string | null>(
     untrack(() => {
       const focus = props.focusAttentionId ?? null;
@@ -356,11 +364,13 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
 
   let panel: HTMLDivElement | undefined;
   let finishTitle: HTMLElement | undefined;
+  let lastPanelFocus: HTMLElement | null = null;
   let advanceTimer: number | undefined;
   let noticeTimer: number | undefined;
   let flashTimer: number | undefined;
   let motionTimer: number | undefined;
   let suspendedKey: string | null = null;
+  let lastHiddenKeys = new Set<string>();
   let computersRequested = false;
   let disposed = false;
 
@@ -473,6 +483,13 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     return { outgoing: state.outgoing, incoming: state.incoming };
   });
   const progress = createMemo(() => triageProgress(visibleOrder(), currentKey(), handledCount()));
+  // The User's remaining work: confirmed mutes no longer count, while a scope
+  // that is only temporarily unconfirmed keeps its trusted place (it may still
+  // return), so a suspended return bar never drops two real waits to zero.
+  const remainingCount = createMemo(() => {
+    const muted = mutedKeys();
+    return order().filter((key) => !muted.has(key)).length;
+  });
   const showFinish = () => visibleOrder().length === 0 || finishPreview() || currentItem() === null;
   const canMoveEnd = () => {
     const list = visibleOrder();
@@ -587,15 +604,17 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     advanceTimer = window.setTimeout(() => {
       advanceTimer = undefined;
       const currentOrder = untrack(order);
-      const index = currentOrder.indexOf(key);
       const nextOrder = currentOrder.filter((known) => known !== key);
       const active = untrack(currentKey);
       let nextKey = active;
-      if (active === key || active === null || !nextOrder.includes(active)) {
-        nextKey =
-          index >= 0
-            ? (nextOrder[Math.min(index, nextOrder.length - 1)] ?? null)
-            : (nextOrder[0] ?? null);
+      if (
+        active === key ||
+        active === null ||
+        !nextOrder.includes(active) ||
+        untrack(hiddenKeys).has(active)
+      ) {
+        const visible = new Set(untrack(visibleOrder).filter((candidate) => candidate !== key));
+        nextKey = nearestVisibleKey(nextOrder, key, visible);
       }
       setHandledKeys((known) => {
         const next = new Set(known);
@@ -605,6 +624,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       setHandledCount((count) => count + 1);
       setOrder(nextOrder);
       setCurrentKey(nextKey);
+      setRestoreKeys([]);
       if (untrack(() => props.suspended) === true && suspendedKey === key) {
         setSuspendedHandled(true);
       }
@@ -633,6 +653,10 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       });
       const wasInitialized = untrack(initialized);
       const previousCurrent = untrack(currentKey);
+      const previousOrder = untrack(order);
+      const previousRestore = untrack(restoreKeys);
+      const previousHidden = lastHiddenKeys;
+      lastHiddenKeys = new Set(hidden);
       // A command in flight already owns the card it is settling; wait for its
       // own success/failure path instead of advancing under it when the live
       // list drops the item first.
@@ -645,25 +669,59 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         return;
       }
       const result = reconcileTriageOrder({
-        previousOrder: untrack(order),
+        previousOrder,
         liveKeys: keys,
         currentKey: previousCurrent,
         handledKeys: untrack(handledKeys),
         settlingKey: untrack(settling)?.key ?? null,
         initialized: wasInitialized,
       });
-      const visibleCandidate = result.order.find((key) => !hidden.has(key)) ?? null;
-      let nextCurrent = result.currentKey;
-      if (nextCurrent === null) {
-        nextCurrent = previousCurrent === null ? visibleCandidate : null;
-      } else if (hidden.has(nextCurrent) && previousCurrent === null) {
-        // No selection existed before the hidden key became known: land on a
-        // visible card instead of selecting a temporarily hidden item.
-        nextCurrent = visibleCandidate;
+      const known = new Set(keys);
+      const settlingKey = untrack(settling)?.key ?? null;
+      const visible = new Set(map.keys());
+      if (
+        settlingKey !== null &&
+        result.order.includes(settlingKey) &&
+        !hidden.has(settlingKey) &&
+        untrack(itemSnapshots).has(settlingKey)
+      ) {
+        visible.add(settlingKey);
+      }
+      // A withheld card keeps its restore slot only while it is still known and
+      // hidden. It restores in place once visible again unless the reader has
+      // explicitly selected another card in the meantime.
+      const restoreVisible =
+        previousRestore.find((key) => known.has(key) && !hidden.has(key) && visible.has(key)) ??
+        null;
+      let nextRestore = previousRestore.filter(
+        (key) => key !== restoreVisible && known.has(key) && hidden.has(key),
+      );
+      if (
+        previousCurrent !== null &&
+        hidden.has(previousCurrent) &&
+        !nextRestore.includes(previousCurrent)
+      ) {
+        nextRestore = [...nextRestore, previousCurrent];
+      }
+      let nextCurrent: string | null;
+      if (restoreVisible !== null) {
+        nextCurrent = restoreVisible;
+        nextRestore = nextRestore.filter((key) => key !== restoreVisible);
+      } else if (
+        previousCurrent !== null &&
+        !hidden.has(previousCurrent) &&
+        visible.has(previousCurrent)
+      ) {
+        nextCurrent = previousCurrent;
+      } else {
+        nextCurrent =
+          nearestVisibleKey(previousOrder, previousCurrent, visible) ??
+          nearestVisibleKey(result.order, null, visible);
       }
       setInitialized(result.initialized);
       setOrder(result.order);
       setCurrentKey(nextCurrent);
+      setRestoreKeys(nextRestore);
       const visibleAdded = result.added.filter((key) => map.has(key));
       if (wasInitialized && visibleAdded.length > 0) {
         setPlusFlash(visibleAdded.length);
@@ -707,6 +765,35 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
           setRemovedNotice({
             key: expired ? "triage.status.expired" : "triage.status.elsewhere",
           });
+          if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
+          noticeTimer = window.setTimeout(() => {
+            noticeTimer = undefined;
+            setRemovedNotice(null);
+          }, NOTICE_MS);
+        }
+      }
+      const suspendedRemoved =
+        untrack(() => props.suspended) === true &&
+        suspendedKey !== null &&
+        suspendedKey !== previousCurrent &&
+        !keys.includes(suspendedKey) &&
+        !previousHidden.has(suspendedKey);
+      if (suspendedRemoved && suspendedKey !== null) {
+        const removedKey = suspendedKey;
+        const snapshot = untrack(itemSnapshots).get(removedKey);
+        const deadline = parseTime(snapshot?.expiresAt ?? null);
+        const expired = deadline !== null && deadline <= Date.now();
+        setSuspendedHandled(true);
+        if (!expired && !untrack(handledKeys).has(removedKey)) {
+          setHandledKeys((knownKeys) => {
+            const next = new Set(knownKeys);
+            next.add(removedKey);
+            return next;
+          });
+          setHandledCount((count) => count + 1);
+        }
+        if (expired) {
+          setRemovedNotice({ key: "triage.status.expired" });
           if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
           noticeTimer = window.setTimeout(() => {
             noticeTimer = undefined;
@@ -817,6 +904,64 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       );
     });
   });
+  // The waiting card or a preview row can be removed by a reactive update while
+  // it holds focus, which drops the keyboard to BODY. Return focus to the
+  // surviving card, neutral finish heading, or the panel while this deck is
+  // still the top foreground layer; never steal focus from a later choice, a
+  // covering layer, or a suspended deck.
+  createEffect(
+    () => true,
+    () => {
+      const onFocus = (event: FocusEvent) => {
+        const target = event.target;
+        if (target instanceof HTMLElement && panel?.contains(target)) {
+          lastPanelFocus = target;
+        } else if (target instanceof HTMLElement && target !== document.body) {
+          lastPanelFocus = null;
+        }
+      };
+      document.addEventListener("focus", onFocus, true);
+      return () => document.removeEventListener("focus", onFocus, true);
+    },
+  );
+  const focusCurrentDeckTarget = () => {
+    if (showFinish()) {
+      focusTarget(
+        finishTitle ?? panel?.querySelector<HTMLElement>("[data-triage-finish]") ?? panel,
+      );
+      return;
+    }
+    focusTarget(panel?.querySelector<HTMLElement>("[data-triage-card]") ?? panel);
+  };
+  createTrackedEffect(() => {
+    const tracked = {
+      current: currentKey(),
+      visible: visibleOrder().length,
+      hidden: hiddenKeys().size,
+      finish: showFinish(),
+      preview: previewSection(),
+      settling: settling()?.key ?? null,
+      handled: handledCount(),
+      suspended: props.suspended === true,
+    };
+    if (tracked.suspended || disposed || !panel?.isConnected) return;
+    const held = lastPanelFocus;
+    if (held === null || held.isConnected) return;
+    queueMicrotask(() => {
+      if (disposed || props.suspended === true || !panel?.isConnected) return;
+      if (!isTopShortcutLayer("triage")) return;
+      const active = document.activeElement;
+      if (
+        active !== null &&
+        active !== document.body &&
+        active instanceof HTMLElement &&
+        active.isConnected
+      ) {
+        return;
+      }
+      focusCurrentDeckTarget();
+    });
+  });
   createTrackedEffect(() => {
     const target = props.targetSection ?? null;
     if (target === null) {
@@ -834,7 +979,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
 
   createEffect(
     () => ({
-      remaining: order().length,
+      remaining: remainingCount(),
       currentHandled: suspendedHandled(),
       suspended: props.suspended === true,
       report: props.onTriageState,
@@ -1177,8 +1322,12 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
 
   function selectKey(key: string | null): void {
     if (key === null || key === currentKey()) return;
+    if (hiddenKeys().has(key)) return;
     if (busyKey() !== null || settling() !== null || moving()) return;
     setCurrentKey(key);
+    // An explicit choice outranks a card that was withheld earlier: when it
+    // comes back it joins the queue without pulling the reader away.
+    setRestoreKeys([]);
     setError(null);
     setFinishPreview(false);
     setPreviewSection(null);
@@ -1189,6 +1338,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     const list = visibleOrder();
     const index = list.indexOf(currentKey() ?? "");
     if (index >= 0 && index < list.length - 1) selectKey(list[index + 1] ?? null);
+    else if (index < 0 && list.length > 0) selectKey(list[0] ?? null);
   }
 
   function goPrevious(): void {
@@ -1203,8 +1353,10 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (moving() || busyKey() !== null || settling() !== null) return;
     const currentOrder = order();
     const nextOrder = moveKeyToEnd(currentOrder, key);
-    const index = currentOrder.indexOf(key);
-    const nextKey = nextOrder[Math.min(index, nextOrder.length - 1)] ?? nextOrder[0] ?? null;
+    const visible = new Set(visibleOrder());
+    visible.delete(key);
+    const nextKey = nearestVisibleKey(currentOrder, key, visible) ?? key;
+    setRestoreKeys([]);
     setError(null);
     setMoved(null);
     if (reducedMotion() || nextKey === null) {
@@ -1226,9 +1378,9 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         return;
       }
       const latestOrder = moveKeyToEnd(currentOrder, key);
-      const latestIndex = currentOrder.indexOf(key);
-      const latestKey =
-        latestOrder[Math.min(latestIndex, latestOrder.length - 1)] ?? latestOrder[0] ?? null;
+      const visible = new Set(untrack(visibleOrder));
+      visible.delete(key);
+      const latestKey = nearestVisibleKey(currentOrder, key, visible) ?? key;
       setOrder(latestOrder);
       setCurrentKey(latestKey);
       setMoved({ key, previousOrder: currentOrder });
@@ -1241,7 +1393,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     const state = moved();
     if (state === null) return;
     if (busyKey() !== null || settling() !== null || moving()) return;
-    const live = new Set(liveKeys());
+    const live = new Set(knownKeys());
     const restored = state.previousOrder.filter((key) => live.has(key) && key !== state.key);
     for (const key of order()) {
       if (live.has(key) && key !== state.key && !restored.includes(key)) restored.push(key);
@@ -1251,8 +1403,16 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       const insertAt = Math.max(0, Math.min(originalIndex, restored.length));
       restored.splice(insertAt, 0, state.key);
     }
+    const visible = new Set(
+      restored.filter((key) => !hiddenKeys().has(key) && itemsByKey().has(key)),
+    );
     setOrder(restored);
-    setCurrentKey(live.has(state.key) ? state.key : (restored[0] ?? null));
+    setCurrentKey(
+      live.has(state.key) && visible.has(state.key)
+        ? state.key
+        : nearestVisibleKey(restored, null, visible),
+    );
+    setRestoreKeys([]);
     setMoved(null);
   }
 
@@ -2138,7 +2298,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
                 <Icon name="x" size="md" />
               </button>
               <Show
-                when={!showFinish() || order().length > 0}
+                when={!showFinish() || visibleOrder().length > 0}
                 fallback={<span class="triage__mtop-title">{t("triage.title")}</span>}
               >
                 <button

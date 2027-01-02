@@ -2512,14 +2512,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const waiting = digestWaiting();
       const unknown = digestWaitingUnknown();
       const outcomes = chatState.recentOutcomes;
-      digestRuntime?.recheckQualification();
       const current = chatState.digest;
-      if (current === null || !loaded) return null;
+      if (current === null || !loaded) {
+        digestRuntime?.recheckQualification();
+        return null;
+      }
       const entries = attentionEntries();
       const retryable = digestRetryable();
       const backlog = waiting + outcomes.length;
       const batchMembers = digestBatchMembers();
       const replaced = digestBatchReplaced(current.members, batchMembers);
+      if (!replaced) digestRuntime?.recheckQualification();
       const keep = waiting > 0 || retryable > 0;
       const uncertain = digestRuntime?.isUncertain() ?? false;
       return {
@@ -2576,8 +2579,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         // background replacement never becomes a new trigger by itself.
         if (value.unresolved) return;
         setDigestShownFingerprint(null);
-        digestRuntime?.retire();
+        // Retire the old card and its own reads first, then let the runtime
+        // dispatch any away trigger that was waiting for this new projection.
+        digestRuntime?.retireCard();
         updateChat({ digest: null });
+        queueMicrotask(() => {
+          digestRuntime?.recheckQualification();
+        });
         return;
       }
       if (
@@ -2595,6 +2603,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         setDigestShownFingerprint(null);
         digestRuntime?.retire();
         updateChat({ digest: null });
+        queueMicrotask(() => {
+          digestRuntime?.recheckQualification();
+        });
         return;
       }
       if (value.backlog < 2) {

@@ -173,7 +173,15 @@ describe("away detection", () => {
     vi.useFakeTimers();
     const start = new Date("2026-01-01T09:00:00Z").getTime();
     vi.setSystemTime(start);
-    const { runtime, chat, command } = setup({});
+    const chat = state({ attentionLoaded: true });
+    const {
+      runtime,
+      chat: current,
+      command,
+    } = setup({
+      chat,
+      waitingCount: () => 2,
+    });
     runtime.start();
     flush(() => window.dispatchEvent(new Event("blur")));
     vi.setSystemTime(start + DIGEST_AWAY_MS + 60_000);
@@ -186,7 +194,7 @@ describe("away detection", () => {
       undefined,
       expect.anything(),
     );
-    expect(chat.digest?.fingerprint).toBe("fp-1");
+    expect(current.digest?.fingerprint).toBe("fp-1");
   });
 
   it("does not treat a returning tab as away when another tab stayed active", async () => {
@@ -223,6 +231,7 @@ describe("away detection", () => {
     let attempts = 0;
     const { runtime, chat, command, setConnected } = setup({
       connected: false,
+      waitingCount: () => 2,
       reply: (name) => {
         if (name !== "digest_snapshot") return undefined;
         attempts += 1;
@@ -234,6 +243,11 @@ describe("away detection", () => {
     expect(command).not.toHaveBeenCalled();
     setConnected(true);
     runtime.connectionChanged(true);
+    await settle();
+    // The first projection binds the batch identity before the read leaves.
+    expect(command).not.toHaveBeenCalled();
+    chat.attentionLoaded = true;
+    runtime.recheckQualification();
     await settle();
     expect(attempts).toBe(1);
     expect(chat.digest?.fingerprint).toBe("fp-1");
@@ -291,6 +305,8 @@ describe("away detection", () => {
     );
     let attempts = 0;
     const { runtime, chat, command } = setup({
+      chat: state({ attentionLoaded: true }),
+      waitingCount: () => 2,
       reply: (name) => {
         if (name !== "digest_snapshot") return undefined;
         attempts += 1;
@@ -307,6 +323,224 @@ describe("away detection", () => {
     expect(attempts).toBe(2);
     expect(chat.digest?.fingerprint).toBe("fp-1");
     expect(command).toHaveBeenCalledTimes(2);
+  });
+
+  it("revokes a failed away retry when its original batch was fully replaced", async () => {
+    let members = ["q1", "q2"];
+    let generation = 0;
+    let reject!: (reason: Error) => void;
+    let attempts = 0;
+    const chat = state({ attentionLoaded: true });
+    const { runtime } = setup({
+      chat,
+      waitingCount: () => 2,
+      batchMembers: () => members,
+      attentionGeneration: () => generation,
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        return new Promise<DigestSnapshotResult>((_resolve, rejectFirst) => {
+          reject = rejectFirst;
+        });
+      },
+    });
+    const first = runtime.refresh("away");
+    await Promise.resolve();
+    // A complete replacement lands while the read is on the wire; the
+    // revoked qualification must not arm a retry for the new batch.
+    members = ["x1", "x2"];
+    generation = 1;
+    runtime.recheckQualification();
+    reject(new Error("closed"));
+    await first;
+    runtime.connectionChanged(true);
+    await settle();
+    expect(attempts).toBe(1);
+    expect(chat.digest).toBeNull();
+  });
+
+  it("revokes a failed away retry when a later projection replaces the batch", async () => {
+    let members = ["q1", "q2"];
+    let generation = 0;
+    let attempts = 0;
+    const chat = state({ attentionLoaded: true });
+    const { runtime } = setup({
+      chat,
+      waitingCount: () => 2,
+      batchMembers: () => members,
+      attentionGeneration: () => generation,
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        return Promise.reject(new Error("closed"));
+      },
+    });
+    await runtime.refresh("away");
+    expect(attempts).toBe(1);
+    // The failed retry is parked with its original members; the replacement
+    // revokes it before the reconnect tries again.
+    members = ["x1", "x2"];
+    generation = 1;
+    runtime.recheckQualification();
+    runtime.connectionChanged(true);
+    await settle();
+    expect(attempts).toBe(1);
+    expect(chat.digest).toBeNull();
+  });
+
+  it("retries a failed away read when the batch is unchanged", async () => {
+    let attempts = 0;
+    const chat = state({ attentionLoaded: true });
+    const { runtime } = setup({
+      chat,
+      waitingCount: () => 2,
+      batchMembers: () => ["q1", "q2"],
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        if (attempts === 1) throw new Error("closed");
+        return snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-retry" });
+      },
+    });
+    await runtime.refresh("away");
+    expect(attempts).toBe(1);
+    runtime.connectionChanged(true);
+    await settle();
+    expect(attempts).toBe(2);
+    expect(chat.digest?.fingerprint).toBe("fp-retry");
+  });
+
+  it("parks a same-batch answer across an unconfirmed generation and re-reads after confirmation", async () => {
+    const members = ["q1", "q2"];
+    let generation = 0;
+    let waiting = 2;
+    let unknown = 0;
+    let release!: (value: DigestSnapshotResult) => void;
+    let attempts = 0;
+    const chat = state({ attentionLoaded: true });
+    const { runtime } = setup({
+      chat,
+      waitingCount: () => waiting,
+      unknownWaitingCount: () => unknown,
+      batchMembers: () => members,
+      attentionGeneration: () => generation,
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        if (attempts === 1) {
+          return new Promise<DigestSnapshotResult>((resolve) => {
+            release = resolve;
+          });
+        }
+        return snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-b" });
+      },
+    });
+    const first = runtime.refresh("away");
+    await Promise.resolve();
+    // A new generation with the same members and an unconfirmed table: the
+    // stale answer is dropped, but the original trigger stays parked.
+    generation = 1;
+    waiting = 0;
+    unknown = 2;
+    release(snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-a" }));
+    await first;
+    await settle();
+    expect(attempts).toBe(1);
+    expect(chat.digest).toBeNull();
+    // The table confirms the same batch: the parked trigger reads once more.
+    generation = 2;
+    waiting = 2;
+    unknown = 0;
+    runtime.recheckQualification();
+    await settle();
+    expect(attempts).toBe(2);
+    expect(chat.digest?.fingerprint).toBe("fp-b");
+    expect(chat.digest?.members).toEqual(["q1", "q2"]);
+  });
+
+  it("parks a queued trigger across an unconfirmed generation and re-reads after confirmation", async () => {
+    const members = ["q1", "q2"];
+    let generation = 0;
+    let waiting = 2;
+    let unknown = 0;
+    let release!: (value: DigestSnapshotResult) => void;
+    let attempts = 0;
+    const chat = state({ attentionLoaded: true });
+    const { runtime } = setup({
+      chat,
+      waitingCount: () => waiting,
+      unknownWaitingCount: () => unknown,
+      batchMembers: () => members,
+      attentionGeneration: () => generation,
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        if (attempts === 1) {
+          return new Promise<DigestSnapshotResult>((resolve) => {
+            release = resolve;
+          });
+        }
+        return snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-q" });
+      },
+    });
+    const first = runtime.refresh("asked");
+    await Promise.resolve();
+    void runtime.refresh("asked");
+    generation = 1;
+    waiting = 0;
+    unknown = 2;
+    release(snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-a" }));
+    await first;
+    await settle();
+    expect(attempts).toBe(1);
+    expect(chat.digest).toBeNull();
+    generation = 2;
+    waiting = 2;
+    unknown = 0;
+    runtime.recheckQualification();
+    await settle();
+    expect(attempts).toBe(2);
+    expect(chat.digest?.fingerprint).toBe("fp-q");
+  });
+
+  it("revokes a queued trigger when the batch is replaced even if its members return", async () => {
+    let members = ["q1", "q2"];
+    let generation = 0;
+    let release!: (value: DigestSnapshotResult) => void;
+    let attempts = 0;
+    const chat = state({ attentionLoaded: true });
+    const { runtime } = setup({
+      chat,
+      waitingCount: () => 2,
+      batchMembers: () => members,
+      attentionGeneration: () => generation,
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        attempts += 1;
+        if (attempts === 1) {
+          return new Promise<DigestSnapshotResult>((resolve) => {
+            release = resolve;
+          });
+        }
+        return snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-n" });
+      },
+    });
+    const first = runtime.refresh("asked");
+    await Promise.resolve();
+    void runtime.refresh("asked");
+    // A full replacement is observed, then the original members return before
+    // the first answer lands: the queued trigger stays revoked.
+    members = ["x1", "x2"];
+    generation = 1;
+    runtime.recheckQualification();
+    members = ["q1", "q2"];
+    generation = 2;
+    runtime.recheckQualification();
+    release(snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-a" }));
+    await first;
+    await settle();
+    expect(attempts).toBe(1);
+    expect(chat.digest).toBeNull();
   });
 });
 
@@ -337,7 +571,7 @@ describe("acknowledging and language", () => {
   });
 
   it("passes the current UI locale with the snapshot request", async () => {
-    const { runtime, command } = setup({});
+    const { runtime, command } = setup({ chat: state({ attentionLoaded: true }) });
     await runtime.refresh("asked");
     expect(command).toHaveBeenLastCalledWith(
       "digest_snapshot",
@@ -424,6 +658,8 @@ describe("keeping the last actionable item", () => {
 
   it("does not open a card for a below-threshold initial snapshot", async () => {
     const { runtime, chat, command } = setup({
+      chat: state({ attentionLoaded: true }),
+      waitingCount: () => 2,
       reply: (name) =>
         name === "digest_snapshot"
           ? snapshot({

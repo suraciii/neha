@@ -11,9 +11,11 @@ import type {
 } from "@/shared/api";
 import {
   buildTriageItems,
+  buildTriageProjection,
   EXPIRY_SOON_MS,
   evaluateVerticalSwipe,
   moveKeyToEnd,
+  nearestVisibleKey,
   partitionQueue,
   reconcileTriageOrder,
   sortTriageItems,
@@ -283,6 +285,27 @@ describe("the triage queue model", () => {
     expect(triageProgress(["a", "b", "c"], "b", 2)).toEqual({ position: 4, total: 5 });
     expect(triageProgress(["a", "b"], null, 0)).toEqual({ position: 1, total: 2 });
     expect(triageProgress([], "a", 3)).toEqual({ position: 3, total: 3 });
+  });
+
+  it("picks the nearest visible neighbour and keeps confirmed mutes out of remaining", () => {
+    const visible = new Set(["b", "d"]);
+    expect(nearestVisibleKey(["a", "b", "c", "d"], "a", visible)).toBe("b");
+    expect(nearestVisibleKey(["a", "b", "c", "d"], "c", visible)).toBe("d");
+    expect(nearestVisibleKey(["a", "b", "c", "d"], "d", visible)).toBe("d");
+    expect(nearestVisibleKey(["a", "b", "c"], "x", visible)).toBe("b");
+    expect(nearestVisibleKey(["a"], "a", new Set(["a"]))).toBe("a");
+    expect(nearestVisibleKey([], "a", visible)).toBeNull();
+
+    const projection = buildTriageProjection({
+      entries: [questionEntry("g1", "g1")],
+      groups: [group("g1", "Work")],
+      notificationMuteState: (scope) =>
+        scope.kind === "group" && scope.group === "g1" ? "muted" : "unmuted",
+      notificationMuteCurrent: () => true,
+    });
+    expect(projection.items).toEqual([]);
+    expect(projection.withheld.map((item) => item.key)).toEqual(["g1"]);
+    expect(projection.mutedKeys).toEqual(["g1"]);
   });
 
   it("reconciles new, removed, settling, and handled keys without reordering the round", () => {

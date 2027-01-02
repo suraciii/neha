@@ -284,6 +284,9 @@ export function createNotificationMutes(deps: {
     if (scope === null) return;
     if (!event.muted) return;
     const key = notificationScopeKey(scope);
+    // A table that succeeded in this generation is newer than the historical
+    // page event, including an empty table that proved the scope unmuted.
+    if (tableLoadedGeneration === confirmationGeneration) return;
     const existing = confirmed.get(key);
     if (existing !== undefined && existing.generation === confirmationGeneration) return;
     writeDisplay(scope, true);

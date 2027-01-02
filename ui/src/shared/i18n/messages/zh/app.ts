@@ -500,6 +500,7 @@ const app: Record<AppKey, string> = {
   "triage.accepted": "已验收",
   "triage.sent": "已发送",
   "triage.return.resume": "返回继续处理（剩 {count} 项）",
+  "triage.return.resumeZero": "返回继续处理",
   "triage.return.handledNext": "已处理 · 下一条（剩 {count} 项）",
   "triage.return.handledDone": "已处理 · 查看收尾",
   "triage.shortcut.empty": "当前没有待处理事项",

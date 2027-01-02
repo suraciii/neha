@@ -148,6 +148,9 @@ export interface DigestRuntime {
   // Retires the current batch's in-flight reads and queued triggers without
   // acknowledging anything; a later independent trigger opens fresh.
   retire(): void;
+  // Retires the old card and its own reads/queued triggers after a complete
+  // replacement while preserving a pending return trigger for the new batch.
+  retireCard(): void;
   // Re-evaluates a deferred qualification after the mute table confirms.
   recheckQualification(): void;
   // Whether unconfirmed candidates can still change the opening threshold or
@@ -196,6 +199,13 @@ interface TriggerQualification {
   trigger: DigestTrigger | "refresh";
   members: string[];
   generation: number;
+  revoked: boolean;
+}
+
+interface PendingQualification {
+  trigger: DigestTrigger;
+  members: string[];
+  revoked: boolean;
 }
 
 export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
@@ -213,6 +223,12 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   // connection was down (or before the projection of the return landed); the
   // reconnect/calibration runs it once.
   let pendingAwayRefresh = false;
+  // The original qualification of a failed away read kept for a retry. A
+  // complete replacement revokes it instead of opening the new batch.
+  let pendingAwayQualification: TriggerQualification | null = null;
+  // A cold-start away/asked trigger parked until the first attention
+  // projection binds the batch identity.
+  let pendingFirstTrigger: DigestTrigger | null = null;
   // A projection from before a disconnect is stale: an away trigger waits for
   // the next applied attention projection instead of consuming the trigger
   // against the old cache.
@@ -227,13 +243,23 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   // unconfirmed on an older Space. It is not rendered or counted; once the
   // table confirms, the same trigger is judged once against the trusted count,
   // but only while at least one recorded member of the original batch remains.
-  let pendingQualification: { trigger: DigestTrigger; members: string[] } | null = null;
+  let pendingQualification: PendingQualification | null = null;
   let cleanup: (() => void) | null = null;
 
   function retireBatch(): void {
     epoch += 1;
     nextTrigger = null;
     pendingAwayRefresh = false;
+    pendingAwayQualification = null;
+    pendingFirstTrigger = null;
+    pendingQualification = null;
+    inflightQualification = null;
+  }
+
+  function retireCard(): void {
+    epoch += 1;
+    nextTrigger = null;
+    pendingAwayQualification = null;
     pendingQualification = null;
     inflightQualification = null;
   }
@@ -247,10 +273,29 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     return deps.waitingCount() > 0 || deps.retryableCount() > 0;
   }
 
-  function rememberQualification(trigger: DigestTrigger): void {
+  function parkQualification(trigger: DigestTrigger | "refresh", members: readonly string[]): void {
+    if (trigger === "refresh") return;
     if (pendingQualification === null || trigger === "asked") {
-      pendingQualification = { trigger, members: [...deps.batchMembers()] };
+      pendingQualification = { trigger, members: [...members], revoked: false };
     }
+  }
+
+  function rememberQualification(trigger: DigestTrigger): void {
+    parkQualification(trigger, deps.batchMembers());
+  }
+
+  function qualificationReplaced(
+    qualification: Pick<TriggerQualification | PendingQualification, "members">,
+  ): boolean {
+    return digestBatchReplaced(qualification.members, deps.batchMembers());
+  }
+
+  function qualificationUncertainGeneration(
+    qualification: Pick<TriggerQualification, "generation">,
+  ): boolean {
+    return (
+      deps.attentionGeneration() !== qualification.generation && deps.unknownWaitingCount() > 0
+    );
   }
 
   // Keep the open card for its last actionable item, but an explicit progress
@@ -297,6 +342,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
             trigger,
             members: [...deps.batchMembers()],
             generation: deps.attentionGeneration(),
+            revoked: false,
           };
     if (qualification !== null) inflightQualification = qualification;
     let snapshot: DigestSnapshotResult;
@@ -312,7 +358,22 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       if (requestEpoch !== epoch) return;
       // An older Space or a transient failure stays quiet: no card, no error.
       // An away return keeps its marker so a reconnect can try once more.
-      if (trigger === "away") pendingAwayRefresh = true;
+      if (trigger === "away") {
+        if (qualification === null) {
+          pendingAwayRefresh = true;
+        } else if (inflightQualification === qualification && !qualification.revoked) {
+          if (qualificationReplaced(qualification)) {
+            if (deps.unknownWaitingCount() > 0) {
+              parkQualification(qualification.trigger, qualification.members);
+            }
+          } else if (qualificationUncertainGeneration(qualification)) {
+            parkQualification(qualification.trigger, qualification.members);
+          } else {
+            pendingAwayRefresh = true;
+            pendingAwayQualification = qualification;
+          }
+        }
+      }
       return;
     }
     if (requestEpoch !== epoch) return;
@@ -327,15 +388,31 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       // calibration that replaced every member of the projection this read
       // described revokes the trigger; an unconfirmed replacement cannot be
       // painted under the old answer either.
-      if (
-        inflightQualification !== qualification ||
-        digestBatchReplaced(qualification.members, deps.batchMembers()) ||
-        (deps.attentionGeneration() !== qualification.generation && deps.unknownWaitingCount() > 0)
-      ) {
+      if (inflightQualification !== qualification || qualification.revoked) {
+        return;
+      }
+      if (projectionStale) {
+        // A first-open read that left before a disconnect cannot paint until a
+        // fresh projection proves the same batch.
+        parkQualification(qualification.trigger, qualification.members);
+        return;
+      }
+      if (qualificationReplaced(qualification)) {
+        return;
+      }
+      if (qualificationUncertainGeneration(qualification)) {
+        // The generation changed while the mute table is unconfirmed: the
+        // answer cannot be committed yet, but the original trigger stays
+        // parked with its original members and is re-read once the table
+        // confirms and the threshold still holds.
+        parkQualification(qualification.trigger, qualification.members);
         return;
       }
     }
-    if (trigger === "away") pendingAwayRefresh = false;
+    if (trigger === "away") {
+      pendingAwayRefresh = false;
+      pendingAwayQualification = null;
+    }
     if (
       (deps.chat.attentionLoaded && localBacklog() < 2) ||
       snapshot.backlog < 2 ||
@@ -346,7 +423,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     ) {
       if (unknownAffectsThreshold()) {
         if (deps.chat.digest === null && trigger !== "refresh") {
-          rememberQualification(trigger);
+          parkQualification(trigger, qualification?.members ?? deps.batchMembers());
         }
         return;
       }
@@ -379,6 +456,17 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   }
 
   async function refresh(trigger: DigestTrigger | "refresh"): Promise<void> {
+    if (trigger !== "refresh") {
+      const loaded = untrack(() => deps.chat.attentionLoaded);
+      if (!loaded) {
+        // The first projection binds the batch identity; a trigger that
+        // arrives before it must not read a snapshot with no members.
+        if (trigger === "asked" || pendingFirstTrigger === null) {
+          pendingFirstTrigger = trigger;
+        }
+        return;
+      }
+    }
     if (trigger === "away") {
       const loaded = untrack(() => deps.chat.attentionLoaded);
       const generation = untrack(() => deps.attentionGeneration());
@@ -391,6 +479,8 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
           staleGeneration = generation;
         }
         pendingAwayRefresh = true;
+        pendingAwayQualification = null;
+        pendingQualification = null;
         awaitingGeneration = staleGeneration ?? generation;
         return;
       }
@@ -405,6 +495,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
           return;
         }
         pendingAwayRefresh = false;
+        pendingAwayQualification = null;
         if (keepLast(deps.chat.digest)) {
           keepCard(trigger);
           return;
@@ -449,6 +540,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
           trigger,
           members: trigger === "refresh" ? [] : [...deps.batchMembers()],
           generation: deps.attentionGeneration(),
+          revoked: false,
         };
       }
       return;
@@ -462,13 +554,13 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       const queued = nextTrigger;
       nextTrigger = null;
       if (queued !== null) {
-        if (
-          queued.trigger !== "refresh" &&
-          (digestBatchReplaced(queued.members, deps.batchMembers()) ||
-            (deps.attentionGeneration() !== queued.generation && deps.unknownWaitingCount() > 0))
-        ) {
+        if (queued.trigger === "refresh") {
+          void refresh("refresh");
+        } else if (queued.revoked || qualificationReplaced(queued)) {
           // The queued trigger's original projection was replaced while it
           // waited; revoke it instead of opening a card for the new batch.
+        } else if (qualificationUncertainGeneration(queued)) {
+          parkQualification(queued.trigger, queued.members);
         } else {
           void refresh(queued.trigger);
         }
@@ -600,7 +692,27 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       awaitingGeneration = staleGeneration ?? untrack(() => deps.attentionGeneration());
       return;
     }
+    flushPendingAway();
+  }
+
+  function flushPendingAway(): void {
+    const qualification = pendingAwayQualification;
     pendingAwayRefresh = false;
+    pendingAwayQualification = null;
+    awaitingGeneration = null;
+    if (qualification !== null) {
+      if (qualification.revoked) return;
+      if (qualificationReplaced(qualification)) {
+        if (deps.unknownWaitingCount() > 0) {
+          parkQualification(qualification.trigger, qualification.members);
+        }
+        return;
+      }
+      if (qualificationUncertainGeneration(qualification)) {
+        parkQualification(qualification.trigger, qualification.members);
+        return;
+      }
+    }
     void refresh("away");
   }
 
@@ -663,31 +775,70 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       projectionStale = false;
       staleGeneration = null;
     }
-    if (
-      pendingAwayRefresh &&
-      awaitingGeneration !== null &&
-      deps.chat.attentionLoaded &&
-      generation !== awaitingGeneration
-    ) {
-      awaitingGeneration = null;
-      pendingAwayRefresh = false;
-      void refresh("away");
+    // While the held projection predates a disconnect, a parked trigger must
+    // wait for the fresh projection instead of re-reading the stale batch.
+    if (projectionStale) return;
+    if (pendingFirstTrigger !== null && deps.chat.attentionLoaded) {
+      const trigger = pendingFirstTrigger;
+      pendingFirstTrigger = null;
+      void refresh(trigger);
       return;
     }
-    if (inflightQualification !== null) {
-      if (
-        digestBatchReplaced(inflightQualification.members, deps.batchMembers()) &&
-        deps.unknownWaitingCount() === 0
+    if (pendingAwayRefresh) {
+      const qualification = pendingAwayQualification;
+      if (qualification !== null) {
+        if (
+          qualification.revoked ||
+          (qualificationReplaced(qualification) && deps.unknownWaitingCount() === 0)
+        ) {
+          pendingAwayRefresh = false;
+          pendingAwayQualification = null;
+          awaitingGeneration = null;
+        } else if (
+          qualificationReplaced(qualification) ||
+          qualificationUncertainGeneration(qualification)
+        ) {
+          pendingAwayRefresh = false;
+          pendingAwayQualification = null;
+          awaitingGeneration = null;
+          parkQualification(qualification.trigger, qualification.members);
+        } else if (
+          awaitingGeneration !== null &&
+          deps.chat.attentionLoaded &&
+          generation !== awaitingGeneration
+        ) {
+          awaitingGeneration = null;
+          pendingAwayRefresh = false;
+          pendingAwayQualification = null;
+          void refresh("away");
+          return;
+        }
+      } else if (
+        awaitingGeneration !== null &&
+        deps.chat.attentionLoaded &&
+        generation !== awaitingGeneration
       ) {
+        awaitingGeneration = null;
+        pendingAwayRefresh = false;
+        void refresh("away");
+        return;
+      }
+    }
+    if (inflightQualification !== null) {
+      if (qualificationReplaced(inflightQualification) && deps.unknownWaitingCount() === 0) {
+        inflightQualification.revoked = true;
         inflightQualification = null;
         pendingQualification = null;
+        if (nextTrigger !== null && nextTrigger.trigger !== "refresh") {
+          nextTrigger.revoked = true;
+        }
       }
     }
     if (pendingQualification === null) return;
     if (unknownAffectsThreshold()) return;
     const pending = pendingQualification;
     pendingQualification = null;
-    if (digestBatchReplaced(pending.members, deps.batchMembers())) return;
+    if (pending.revoked || qualificationReplaced(pending)) return;
     if (localBacklog() >= 2) void refresh(pending.trigger);
   }
 
@@ -706,6 +857,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     stop,
     dispose,
     retire,
+    retireCard,
     recheckQualification,
     isUncertain,
   };

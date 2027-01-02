@@ -17,7 +17,11 @@ export default function TriageReturnBar(props: {
         <span>
           <Show
             when={props.currentHandled}
-            fallback={t("triage.return.resume", { count: props.remaining })}
+            fallback={
+              props.remaining > 0
+                ? t("triage.return.resume", { count: props.remaining })
+                : t("triage.return.resumeZero")
+            }
           >
             {props.remaining > 0
               ? t("triage.return.handledNext", { count: props.remaining })

@@ -162,6 +162,29 @@ describe("notification mute restoration", () => {
     expect(mutes.muteState(bot)).toBe("unmuted");
   });
 
+  it("keeps a current-generation fact when a historical mute replays after the table", async () => {
+    const group = { kind: "group", group: "g1" } as const;
+    const unmuted = harness(async () => ({ mutes: [] }));
+    await unmuted.loadMutes();
+    expect(unmuted.muteFact(group)).toEqual({ state: "unmuted", revision: null });
+    expect(unmuted.muteIsCurrent(group)).toBe(true);
+    unmuted.applyEvent(mutedEvent(group, true), { historical: true });
+    expect(unmuted.muteFact(group)).toEqual({ state: "unmuted", revision: null });
+    expect(unmuted.muteIsCurrent(group)).toBe(true);
+    expect(unmuted.muteState(group)).toBe("unmuted");
+
+    const listed = harness(async () => ({
+      mutes: [{ scope: group, muted: true }],
+    }));
+    await listed.loadMutes();
+    const before = listed.muteFact(group);
+    expect(before.state).toBe("muted");
+    expect(listed.muteIsCurrent(group)).toBe(true);
+    listed.applyEvent(mutedEvent(group, true), { historical: true });
+    expect(listed.muteFact(group)).toEqual(before);
+    expect(listed.muteIsCurrent(group)).toBe(true);
+  });
+
   it("merges listed mutes and clears scopes the server omitted", async () => {
     const kept = { kind: "bot", bot: "b1" } as const;
     const stale = { kind: "bot", bot: "b2" } as const;
