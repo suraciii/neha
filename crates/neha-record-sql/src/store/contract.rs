@@ -17151,6 +17151,182 @@ async fn conversation_user_runs_and_run_input_messages<F: ContractFixture>() {
 
 /// The canonical tables hydrated at `last_seq` must reproduce the live Hot
 /// `State` after planned writes, without replaying `events`.
+async fn run_traces_batch_bounds_each_partition_and_keeps_order<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let first_message = Id::new();
+    let second_message = Id::new();
+    let first_run = Id::new();
+    let second_run = Id::new();
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/ws",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": first_message, "chat": chat, "text": "first"}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": second_message, "chat": chat, "text": "second"}),
+        ),
+    ];
+    for (run, message, tool) in [
+        (first_run, first_message, "read_file"),
+        (second_run, second_message, "shell"),
+    ] {
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": message,
+                }),
+            )
+            .acting(owner),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": message,
+                }),
+            )
+            .acting(owner),
+        );
+        for step in 1..=4u32 {
+            let action = Id::new();
+            drafts.push(
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": step,
+                        "action": action,
+                        "tool": tool,
+                        "arguments": {"path": format!("/ws/{step}.txt")},
+                    }),
+                )
+                .acting(owner),
+            );
+            drafts.push(
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": step,
+                        "action": action,
+                        "tool": tool,
+                        "status": "succeeded",
+                        "output": format!("output-{step}"),
+                    }),
+                )
+                .acting(owner),
+            );
+        }
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "status": "succeeded",
+                    "reply": null,
+                    "usage": null,
+                    "error": null,
+                }),
+            )
+            .acting(owner),
+        );
+    }
+    fixture
+        .store
+        .append(AppendRequest::new(Id::new(), "run-traces:setup", drafts))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+
+    let reader = fixture.store.reader();
+    assert!(
+        reader.run_traces(&[], 2).await.unwrap().runs.is_empty(),
+        "an empty Run slice reads nothing"
+    );
+    let traces = reader
+        .run_traces(&[first_run, Id::new(), second_run], 2)
+        .await
+        .unwrap();
+    assert_eq!(traces.runs.len(), 2, "unknown Run ids are ignored");
+    for (run, tool) in [(first_run, "read_file"), (second_run, "shell")] {
+        let trace = traces
+            .runs
+            .iter()
+            .find(|snapshot| snapshot.run.id == run)
+            .expect("the Run trace");
+        assert_eq!(
+            trace
+                .run
+                .actions
+                .iter()
+                .map(|action| action.step)
+                .collect::<Vec<_>>(),
+            vec![3, 4],
+            "each Run keeps only its newest action_limit actions in ascending order"
+        );
+        assert!(
+            trace.run.actions.iter().all(|action| action.tool == tool),
+            "the partition keeps each Run's actions separate"
+        );
+        assert!(
+            trace.run.steps.is_empty() && trace.run.plan.is_empty(),
+            "the batch trace read returns the Run summary columns"
+        );
+    }
+}
+
 async fn hydrate_matches_live_state_after_writes<F: ContractFixture>() {
     let fixture = F::open().await;
     let projected = crate::store::ProjectedStore::open_with_clock(
@@ -17808,6 +17984,7 @@ macro_rules! contract_tests {
             contract_case!(outcome_pages_chunk_groups_past_the_sqlite_in_chunk_bound);
 
             contract_case!(conversation_user_runs_and_run_input_messages);
+            contract_case!(run_traces_batch_bounds_each_partition_and_keeps_order);
 
             contract_case!(
                 in_progress_tasks_for_groups_filters_strictly_to_claimed_and_in_progress

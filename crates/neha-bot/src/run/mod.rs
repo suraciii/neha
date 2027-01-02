@@ -131,9 +131,8 @@ pub use prompt::{
 };
 pub use prompt::{
     MAX_PRIOR_TRACE_TOKEN_UPPER_BOUND, PRIOR_REDACTED_ACTION_NOTE, PRIOR_UNKNOWN_ACTION_NOTE,
-    PriorRunToolTrace, attach_span_prior_traces, inherit_run_taint,
-    insert_conversation_prior_traces, insert_prior_tool_traces, load_post_run_tool_traces,
-    load_prior_tool_traces, prior_trace_anchor_seq, prior_trace_taint,
+    PriorRunToolTrace, attach_span_prior_traces, inherit_run_taint, insert_prior_tool_traces,
+    load_post_run_tool_traces, load_prior_tool_traces, prior_trace_anchor_seq, prior_trace_taint,
 };
 pub use prompt::{
     apply_container_tool_policy, apply_multi_computer_tool_policy, apply_run_tool_policy,

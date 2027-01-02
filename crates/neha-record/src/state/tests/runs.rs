@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// Marks every active Run's prior-trace inheritance resolved, as the live Run
+/// start path does. These replay-only tests exercise action and reply taint
+/// without a record behind them.
+fn resolve_prior_traces(state: &mut ReplayState) {
+    for run in state.hot.runs.keys().copied().collect::<Vec<_>>() {
+        state.hot.prior_trace_taint_resolved.insert(run);
+    }
+}
+
 #[test]
 fn a_queued_run_waits_its_turn() {
     let owner = Id::new();
@@ -3088,6 +3097,7 @@ fn a_finished_subagent_is_delivered_to_its_parent_once() {
             .apply(&acted_event(EventKind::RunStarted, bot, owner, data, seq))
             .unwrap();
     }
+    resolve_prior_traces(&mut state);
 
     // A child Run works beside the Chat: it never becomes its Working run.
     let background = state.background_for_chat(chat, Some(owner));
@@ -3328,6 +3338,7 @@ fn space_reads_leave_a_run_clean_and_an_external_result_taints_it() {
             8,
         ))
         .unwrap();
+    resolve_prior_traces(&mut state);
     assert!(
         !crate::state::taint::run_tainted_hot(&state, chat_run),
         "1:1 list_memories answer text must not trigger substring taint"
@@ -3382,6 +3393,7 @@ fn space_reads_leave_a_run_clean_and_an_external_result_taints_it() {
             11,
         ))
         .unwrap();
+    resolve_prior_traces(&mut state);
     assert!(
         !crate::state::taint::run_tainted_hot(&state, group_run),
         "Group search_history reads trusted Space text and taints nothing"
@@ -3436,6 +3448,7 @@ fn space_reads_leave_a_run_clean_and_an_external_result_taints_it() {
             14,
         ))
         .unwrap();
+    resolve_prior_traces(&mut state);
     assert!(
         !crate::state::taint::run_tainted_hot(&state, read_run),
         "Group read_history reads trusted Space text and taints nothing"
@@ -3524,6 +3537,7 @@ fn a_home_computer_mcp_action_is_aggregate_taint_but_not_external() {
             .apply(&acted_event(kind, bot, owner, data, seq))
             .unwrap();
     }
+    resolve_prior_traces(&mut state);
     let server = neha::computer::computer_mcp_server_id(computer, "fake");
     let own = Id::new();
     state
@@ -3850,6 +3864,7 @@ fn a_resumed_run_rebuilds_its_taint_from_its_finished_actions() {
             5,
         ))
         .unwrap();
+    resolve_prior_traces(&mut state);
     let mut seq = 6;
 
     // The Run's own state — a plan write — never taints it; a shell result may
@@ -3919,6 +3934,7 @@ fn a_subagent_detail_refusal_is_not_external_text() {
             5,
         ))
         .unwrap();
+    resolve_prior_traces(&mut state);
     state
         .apply(&acted_event(
             EventKind::RunReply,
@@ -4013,6 +4029,7 @@ fn a_subagent_detail_answer_replays_its_children_taint() {
                 seq + 1,
             ))
             .unwrap();
+        resolve_prior_traces(&mut state);
         state
             .apply(&acted_event(
                 EventKind::RunReply,
@@ -4196,6 +4213,7 @@ fn an_own_computer_read_is_aggregate_taint_but_an_open_web_read_is_external() {
     state
         .apply(&acted_event(EventKind::RunStarted, bot, owner, data, 5))
         .unwrap();
+    resolve_prior_traces(&mut state);
     for (seq, tool) in [
         (6, "read_file"),
         (9, "app_observe"),
@@ -4327,6 +4345,7 @@ fn a_resumed_run_does_not_rebuild_canvas_taint() {
             5,
         ))
         .unwrap();
+    resolve_prior_traces(&mut state);
     // A Canvas read is trusted Space text. Even a refusal carries no external
     // text, so a restart rebuilds no taint.
     state
@@ -4385,6 +4404,7 @@ fn an_mcp_catalog_load_does_not_taint_the_resumed_run() {
             5,
         ))
         .unwrap();
+    resolve_prior_traces(&mut state);
     // The loader lists another party's tool descriptions. Their words are
     // data the Model reads, not text this Run wrote or read from a Group.
     state

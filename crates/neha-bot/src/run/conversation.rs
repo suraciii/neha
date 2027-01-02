@@ -82,8 +82,8 @@ pub fn decode_snapshot(json: &str) -> Option<CodingConversationTurn> {
 /// the tail. A prompt or failure reason still over the budget is trimmed the
 /// same way, and a session id is dropped entirely rather than shortened. Every
 /// change sets `truncated`.
-pub fn fit_turn(mut turn: CodingConversationTurn) -> CodingConversationTurn {
-    fit_conversation_turn(std::mem::take(&mut turn), MAX_CONVERSATION_SNAPSHOT_BYTES)
+pub fn fit_turn(turn: CodingConversationTurn) -> CodingConversationTurn {
+    fit_conversation_turn(turn, MAX_CONVERSATION_SNAPSHOT_BYTES)
 }
 
 /// Returns the byte length of one turn's JSON serialization.

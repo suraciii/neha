@@ -807,6 +807,13 @@ pub(super) async fn primary_bot_fixture(
     space
         .record(Id::new(), "primary-bot-fixture", drafts, json!({}))
         .await;
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .prior_trace_taint_resolved
+        .insert(run);
     (owner, bot, chat, run, member_ids)
 }
 
@@ -846,6 +853,13 @@ pub(super) async fn seed_run(space: &TestSpace, owner: Id, bot: Id, chat: Id) ->
             json!({}),
         )
         .await;
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .prior_trace_taint_resolved
+        .insert(run);
     run
 }
 

@@ -284,6 +284,7 @@ async fn sqlite_compaction_cut_and_recovery_follow_the_prompt_last_wins_set() {
         true,
         1,
         &[],
+        &neha_bot::run::journal::McpCatalog::default(),
     )
     .expect("a start-of-run span");
     assert_eq!(plan.up_to_seq, Seq::from_i64(7).unwrap());

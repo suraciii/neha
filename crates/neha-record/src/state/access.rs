@@ -754,6 +754,7 @@ pub trait StateAccess: StateCollections {
         self.remove_reply(&run);
         self.remove_run_steer(&run);
         self.remove_attended_run(&run);
+        self.remove_prior_trace_taint_resolved(&run);
         self.remove_handed_off_run(&run);
         self.remove_addressed_by_steer_run(&run);
         self.remove_run_app_context(&run);
@@ -812,6 +813,7 @@ pub trait StateAccess: StateCollections {
             self.remove_reply(run);
             self.remove_run_steer(run);
             self.remove_attended_run(run);
+            self.remove_prior_trace_taint_resolved(run);
             self.remove_handed_off_run(run);
             self.remove_addressed_by_steer_run(run);
             self.remove_run_app_context(run);
@@ -1499,6 +1501,11 @@ define_state_access! {
     set handoff_observed : HandoffObserved, Id { contains handoff_observed_contains; insert insert_handoff_observed; remove remove_handoff_observed; };
     set observation_required : ObservationRequired, Id { contains observation_required_contains; insert insert_observation_required; remove remove_observation_required; };
     set attended_runs : AttendedRuns, Id { contains attended_run_contains; insert insert_attended_run; remove remove_attended_run; };
+    set prior_trace_taint_resolved : PriorTraceTaintResolved, Id {
+        contains prior_trace_taint_resolved_contains;
+        insert insert_prior_trace_taint_resolved;
+        remove remove_prior_trace_taint_resolved;
+    };
     set handed_off_runs : HandedOffRuns, Id { contains handed_off_run_contains; insert insert_handed_off_run; remove remove_handed_off_run; };
     set addressed_by_steer_runs : AddressedBySteerRuns, Id { contains addressed_by_steer_run_contains; insert insert_addressed_by_steer_run; remove remove_addressed_by_steer_run; };
     set vault_run_grants : VaultRunGrants, (Id, Id) {

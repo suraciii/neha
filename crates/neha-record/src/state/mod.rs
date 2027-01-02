@@ -1126,6 +1126,12 @@ pub struct State {
     /// expiry does not require Hot Message history.
     #[serde(default)]
     pub attended_runs: HashSet<Id>,
+    /// Active Runs whose prior conversation tool traces were already resolved
+    /// for taint inheritance (clean or tainted). Process-local: a restart
+    /// clears it and the async taint path re-derives the answer from the
+    /// record.
+    #[serde(skip)]
+    pub prior_trace_taint_resolved: HashSet<Id>,
     /// Active Runs that emitted a Handoff Message and may end silently without
     /// scanning Hot Message history.
     #[serde(default)]

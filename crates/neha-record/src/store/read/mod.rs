@@ -489,7 +489,8 @@ pub enum RunReadRequest {
     /// bounded cross-Run trace reads.
     Trace { run: Id, action_limit: usize },
     /// Several Runs of any status, each with only its most recent action
-    /// rows, for bounded cross-Run trace reads in one round trip.
+    /// rows, for bounded cross-Run trace reads in one round trip. Each Run is
+    /// projected from the summary columns only: `steps` and `plan` are empty.
     Traces { runs: Vec<Id>, action_limit: usize },
     /// The terminal page and active markers for one authorized list scope.
     List(RunListQuery),

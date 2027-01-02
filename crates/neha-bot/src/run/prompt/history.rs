@@ -1035,6 +1035,7 @@ pub fn compaction_span_from_snapshot(
     bot_replied: bool,
     retain_tokens: u32,
     prior_tool_traces: &[PriorRunToolTrace],
+    mcp: &crate::run::journal::McpCatalog,
 ) -> Option<CompactionSpan> {
     let thread = run_message
         .and_then(|run_message| snapshot.message(run_message))
@@ -1060,7 +1061,8 @@ pub fn compaction_span_from_snapshot(
             .map(|message| model_message_from_snapshot(snapshot, state, message, snapshot.bot)),
     );
 
-    let trace_tokens = prior_trace_tokens_by_message(snapshot, &messages, prior_tool_traces, state);
+    let trace_tokens =
+        prior_trace_tokens_by_message(snapshot, &messages, prior_tool_traces, state, mcp);
     let mut kept = 0u32;
     let mut cut = projected.len();
     for index in (0..projected.len()).rev() {
@@ -1108,38 +1110,23 @@ fn prior_trace_tokens_by_message(
     messages: &[&neha_record::state::MessageView],
     traces: &[PriorRunToolTrace],
     state: &State,
+    mcp: &crate::run::journal::McpCatalog,
 ) -> HashMap<Seq, u32> {
     let mut by_seq: HashMap<Seq, u32> = HashMap::new();
     if traces.is_empty() || messages.is_empty() {
         return by_seq;
     }
-    let current = snapshot.run(snapshot.run);
     for trace in traces {
         let anchor = super::context::prior_trace_anchor_seq(trace, snapshot);
         let target = messages
             .iter()
             .find(|message| message.seq >= anchor)
             .map(|message| message.seq)
-            .or_else(|| {
-                let current = current?;
-                if current.origin != RunOrigin::User || current.input.is_some() {
-                    return None;
-                }
-                let seq = snapshot.message(current.message)?.seq;
-                messages
-                    .iter()
-                    .any(|message| message.seq == seq)
-                    .then_some(seq)
-            });
+            .or_else(|| messages.last().map(|message| message.seq));
         let Some(seq) = target else {
             continue;
         };
-        let rendered = super::context::prior_tool_trace_messages(
-            trace,
-            snapshot,
-            state,
-            &crate::run::journal::McpCatalog::default(),
-        );
+        let rendered = super::context::prior_tool_trace_messages(trace, snapshot, state, mcp);
         if rendered.is_empty() {
             continue;
         }
@@ -1191,6 +1178,7 @@ pub fn compaction_span(
         bot_replied,
         retain_tokens,
         &[],
+        &crate::run::journal::McpCatalog::default(),
     )
 }
 

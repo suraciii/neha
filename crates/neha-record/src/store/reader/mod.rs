@@ -583,7 +583,8 @@ impl StoreReader {
     }
 
     /// Reads several Runs of any status with only their most recent action
-    /// rows each, in one bounded read.
+    /// rows each, in one bounded read. Each Run comes from the summary columns
+    /// only: `steps` and `plan` are empty.
     pub async fn run_traces(
         &self,
         runs: &[Id],

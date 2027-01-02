@@ -434,13 +434,9 @@ pub async fn fail_queued_run(
         return Ok(());
     }
     let usage = neha::usage::Usage::default();
-    // The external level is recorded explicitly; a cold or missing answer
-    // fails closed to external.
-    let external_taint = state
-        .read()
-        .ok()
-        .and_then(|state| crate::run::auto_review::known_run_external_tainted(&state, run))
-        .unwrap_or(true);
+    // Rebuild both taint levels from the record so an inherited prior-trace
+    // taint is not lost on a restart; an unreadable record fails closed.
+    let taint = crate::run::auto_review::run_taint(store, state, run.id).await;
     // A quiet Watcher check and a Subagent post nothing: their failure is the
     // Run's end and data for the parent, not a User-facing Message.
     let (reply, text) = if run.quiet || run.subagent.is_some() {
@@ -458,8 +454,8 @@ pub async fn fail_queued_run(
         reply,
         usage,
         Some(reason.to_owned()),
-        run.tainted,
-        Some(external_taint),
+        Some(taint.tainted),
+        Some(taint.external),
         false,
     )
     .acting(run.acting);
@@ -525,11 +521,7 @@ pub async fn fail_denied_run(
         if !run_is_active(state, run.id)? {
             return Ok(Vec::new());
         }
-        let external_taint = state
-            .read()
-            .ok()
-            .and_then(|state| crate::run::auto_review::known_run_external_tainted(&state, run))
-            .unwrap_or(true);
+        let taint = crate::run::auto_review::run_taint(store, state, run.id).await;
         let drafts = vec![crate::run::finish_run(
             run.bot,
             run.acting,
@@ -538,8 +530,8 @@ pub async fn fail_denied_run(
             None,
             neha::usage::Usage::default(),
             Some(error.to_owned()),
-            run.tainted,
-            Some(external_taint),
+            Some(taint.tainted),
+            Some(taint.external),
             false,
         )];
         let appended = BotError::append(
@@ -669,6 +661,7 @@ async fn fail_run_locked_with_code(
     if !run_is_active(state, run.id)? {
         return Ok(Vec::new());
     }
+    let resolved_taint = crate::run::auto_review::run_taint(store, state, run.id).await;
     let (reply, text) = if run.quiet || run.subagent.is_some() {
         (None, None)
     } else {
@@ -698,23 +691,20 @@ async fn fail_run_locked_with_code(
     {
         drafts.push(expired);
     }
-    // Hot state is the authority for how the Run stands at its end. The
-    // caller's view may predate an Action that finished since, and an active
-    // Run's own taint is still unknown: its finished Actions decide it here.
-    // Evidence Hot cannot decide stays unknown, so a reader fails closed.
+    // Hot state is the authority for the Actions the Run left open. The taint
+    // was rebuilt from the record above so an inherited prior-trace taint
+    // survives a restart, and an unreadable record fails closed.
     // Every Action the Run left open gets its `unknown` end, as a stop gives
     // it, so the record keeps no started Action without a recorded end.
-    let (unfinished, tainted, external_taint) = state
+    let unfinished = state
         .read()
         .map(|state| {
             let live = state.runs.get(&run.id).unwrap_or(run);
-            (
-                crate::run::drafts::unfinished_action_drafts(&state, live),
-                crate::run::auto_review::known_run_tainted(&state, live),
-                crate::run::auto_review::known_run_external_tainted(&state, live),
-            )
+            crate::run::drafts::unfinished_action_drafts(&state, live)
         })
-        .unwrap_or((Vec::new(), run.tainted, None));
+        .unwrap_or_default();
+    let tainted = Some(resolved_taint.tainted);
+    let external_taint = Some(resolved_taint.external);
     drafts.extend(unfinished);
     if let Some(reply) = reply {
         drafts.push(
@@ -742,7 +732,7 @@ async fn fail_run_locked_with_code(
         Some(error.to_owned()),
         error_code,
         tainted,
-        Some(external_taint.unwrap_or(true)),
+        external_taint,
         false,
     ));
     let appended = BotError::append(

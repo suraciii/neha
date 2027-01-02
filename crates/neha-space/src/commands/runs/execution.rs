@@ -929,6 +929,16 @@ pub(crate) async fn finish_run(
     );
     neha_bot::run::append_task_context(&mut history, task_context.as_deref());
     neha_bot::run::append_referenced_threads_note(&mut history, referenced_threads.as_deref());
+    // The prior trace taint must reach Hot state before the tool offer and
+    // screen decision read it (OwnerSchedule multi-Computer access and the
+    // taint gates all read the Run's live flags).
+    let initial_prior_tool_traces = if pending.subagent.is_none() {
+        neha_bot::run::load_prior_tool_traces(store.backend(), &history_snapshot).await
+    } else {
+        Vec::new()
+    };
+    let mut inherited_taint = neha_bot::run::prior_trace_taint(&initial_prior_tool_traces);
+    neha_bot::run::inherit_run_taint(state, pending.run, inherited_taint);
     let deployment_oauth_clients =
         deployment_oauth_clients_for_run(plane, pending.bot.id, pending.acting).await?;
     let solo_local = plane.solo_local();
@@ -1050,15 +1060,8 @@ pub(crate) async fn finish_run(
         .with_usage_meter(meter.for_compaction())
         .with_cache_key(cache_key);
     // The pre-run summary must see the prior tool work it is about to replace.
-    // Load the traces before compaction; without a compaction they are the
-    // traces the Run will read.
-    let initial_prior_tool_traces = if pending.subagent.is_none() {
-        neha_bot::run::load_prior_tool_traces(store.backend(), &history_snapshot).await
-    } else {
-        Vec::new()
-    };
-    let mut inherited_taint = neha_bot::run::prior_trace_taint(&initial_prior_tool_traces);
-    neha_bot::run::inherit_run_taint(state, pending.run, inherited_taint);
+    // The traces were loaded before the tool offer so their taint is already
+    // on the Run; without a compaction they are the traces the Run will read.
     let (mut history, history_cursors, memory_window, compacted_snapshot) =
         Box::pin(compact_history(
             store,
@@ -1150,7 +1153,7 @@ pub(crate) async fn finish_run(
         let state_guard = state
             .read()
             .map_err(|_| ApiError::internal("state lock poisoned"))?;
-        neha_bot::run::insert_conversation_prior_traces(
+        neha_bot::run::insert_prior_tool_traces(
             &mut history,
             &history_cursors,
             memory_window.is_some_and(|window| window.has_summary),

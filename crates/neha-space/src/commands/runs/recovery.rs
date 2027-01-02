@@ -1075,7 +1075,7 @@ pub(crate) async fn prepare_resume(
             let state_guard = state
                 .read()
                 .map_err(|_| ApiError::internal("state lock poisoned"))?;
-            let taint = neha_bot::run::insert_conversation_prior_traces(
+            let taint = neha_bot::run::insert_prior_tool_traces(
                 &mut input.history,
                 &input.history_cursors,
                 memory_window.is_some_and(|window| window.has_summary),

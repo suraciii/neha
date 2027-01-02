@@ -7328,9 +7328,16 @@ fn unattended_run_excludes_later_queued_user_messages_and_caps_compaction_cursor
 
     // Even with retain_tokens = 1 (which would otherwise compact through m_bot_later at 102),
     // compaction must cap up_to_seq <= 100 so m_user_later (seq 101) is never erased.
-    let span =
-        compaction_span_from_snapshot(&snapshot, base.state.hot(), Some(m_old), true, 1, &[])
-            .expect("compaction span up to m_old");
+    let span = compaction_span_from_snapshot(
+        &snapshot,
+        base.state.hot(),
+        Some(m_old),
+        true,
+        1,
+        &[],
+        &crate::run::journal::McpCatalog::default(),
+    )
+    .expect("compaction span up to m_old");
     assert!(
         span.up_to_seq <= Seq::from_i64(100).unwrap(),
         "compaction cursor {} must not pass excluded User Message at seq 101",
@@ -9818,6 +9825,135 @@ fn personal_mcp_prior_actions_are_redacted_across_acting_users_and_shared_contai
             .iter()
             .any(|message| message.content.as_deref() == Some(PRIOR_REDACTED_ACTION_NOTE))
     );
+    assert!(
+        shared
+            .iter()
+            .flat_map(|message| &message.tool_calls)
+            .all(|call| !call.arguments.contains("private-mail-query"))
+    );
+}
+
+#[test]
+fn personal_mcp_redaction_fails_closed_for_unknown_servers_and_redacts_errors() {
+    let (chat, bot, owner, other) = (Id::new(), Id::new(), Id::new(), Id::new());
+    let personal = Id::new();
+    let space = Id::new();
+    let mut state = State::default();
+    state.mcps.push(
+        serde_json::from_value(json!({
+            "server": personal,
+            "name": "mail",
+            "scope": "user",
+            "user": owner,
+            "by": owner,
+            "seq": "1",
+        }))
+        .expect("a personal MCP server view"),
+    );
+    state.mcps.push(
+        serde_json::from_value(json!({
+            "server": space,
+            "name": "shared",
+            "scope": "space",
+            "user": null,
+            "by": owner,
+            "seq": "2",
+        }))
+        .expect("a Space MCP server view"),
+    );
+    let (prior_message, reply, current_message) = (Id::new(), Id::new(), Id::new());
+    let build = |server: Option<Id>, status: ActionStatus, error: Option<&str>| {
+        let mut prior = trace_run(chat, bot, owner, prior_message, 2, Some(reply), 4);
+        let mut action = trace_action(
+            Id::new(),
+            1,
+            "search_mail",
+            status,
+            "private-mail-body",
+            error,
+        );
+        action.server = server;
+        action.arguments = json!({"query": "private-mail-query"});
+        prior.actions = vec![action];
+        let current = trace_run(chat, bot, other, current_message, 7, None, 7);
+        let snapshot = trace_snapshot(
+            &current,
+            vec![prior.clone()],
+            vec![
+                message_view(prior_message, chat, Author::User(owner), "first", 1),
+                message_view(reply, chat, Author::Bot(bot), "done", 3),
+                message_view(current_message, chat, Author::User(other), "next", 5),
+            ],
+        );
+        (snapshot, prior)
+    };
+    let render = |snapshot: &HistorySnapshot, prior: &RunView| {
+        let cursors = history_cursors_from_snapshot(snapshot, Some(current_message));
+        let mut history = vec![
+            LoopMessage::user("first"),
+            LoopMessage::assistant("done"),
+            LoopMessage::user("next"),
+        ];
+        insert_prior_tool_traces(
+            &mut history,
+            &cursors,
+            false,
+            snapshot,
+            &[PriorRunToolTrace { run: prior.clone() }],
+            &state,
+            &crate::run::journal::McpCatalog::default(),
+        );
+        history
+    };
+
+    // An unknown or deleted server cannot prove itself Space-scoped, so it
+    // fails closed and redacts the action and its error.
+    let (snapshot, prior) = build(Some(Id::new()), ActionStatus::Failed, Some("private-error"));
+    let unknown = render(&snapshot, &prior);
+    assert!(unknown.iter().all(|message| {
+        let content = message.content.as_deref().unwrap_or_default();
+        content != "private-mail-body" && !content.contains("private-error")
+    }));
+    assert!(
+        unknown
+            .iter()
+            .any(|message| message.content.as_deref() == Some(PRIOR_REDACTED_ACTION_NOTE))
+    );
+    assert!(
+        unknown
+            .iter()
+            .flat_map(|message| &message.tool_calls)
+            .all(|call| !call.arguments.contains("private-mail-query"))
+    );
+
+    // A Space-scoped server is shared Space state, so the cross-Acting-User
+    // replay keeps its arguments and output.
+    let (snapshot, prior) = build(Some(space), ActionStatus::Succeeded, None);
+    let shared = render(&snapshot, &prior);
+    assert!(
+        shared
+            .iter()
+            .any(|message| message.content.as_deref() == Some("private-mail-body"))
+    );
+    assert!(
+        shared
+            .iter()
+            .flat_map(|message| &message.tool_calls)
+            .any(|call| call.arguments.contains("private-mail-query"))
+    );
+
+    // A failed personal action redacts both its output and its error text.
+    let (snapshot, prior) = build(Some(personal), ActionStatus::Failed, Some("private-error"));
+    let failed = render(&snapshot, &prior);
+    assert!(failed.iter().all(|message| {
+        let content = message.content.as_deref().unwrap_or_default();
+        !content.contains("private-mail-body") && !content.contains("private-error")
+    }));
+    assert!(
+        failed
+            .iter()
+            .any(|message| message.content.as_deref() == Some(PRIOR_REDACTED_ACTION_NOTE))
+    );
 }
 
 #[test]
@@ -9930,6 +10066,7 @@ fn compaction_span_counts_prior_traces_attached_to_retained_messages() {
         true,
         100,
         &traces,
+        &crate::run::journal::McpCatalog::default(),
     )
     .expect("the trace pushes the retained tail over retain_tokens");
     assert_eq!(span.up_to_seq, Seq::from_i64(1).unwrap());
@@ -9944,6 +10081,7 @@ fn compaction_span_counts_prior_traces_attached_to_retained_messages() {
             true,
             100,
             &[],
+            &crate::run::journal::McpCatalog::default(),
         )
         .is_none(),
         "without traces the short Chat has no span to cut"
@@ -9951,10 +10089,151 @@ fn compaction_span_counts_prior_traces_attached_to_retained_messages() {
 }
 
 #[test]
+fn trailing_replyless_prior_traces_are_counted_for_unattended_runs() {
+    let (chat, bot, owner) = (Id::new(), Id::new(), Id::new());
+    let (first_message, second_message, action) = (Id::new(), Id::new(), Id::new());
+    let mut prior = trace_run(chat, bot, owner, first_message, 8, None, 8);
+    prior.actions = vec![trace_action(
+        action,
+        1,
+        "read_file",
+        ActionStatus::Succeeded,
+        &"z".repeat(4_000),
+        None,
+    )];
+    let mut current = trace_run(chat, bot, owner, first_message, 10, None, 10);
+    current.origin = RunOrigin::ProcessEvent;
+    current.input = Some("wake input".to_owned());
+    let snapshot = trace_snapshot(
+        &current,
+        vec![prior.clone()],
+        vec![
+            message_view(first_message, chat, Author::User(owner), "first", 1),
+            message_view(second_message, chat, Author::User(owner), "second", 3),
+        ],
+    );
+    let traces = [PriorRunToolTrace { run: prior }];
+    let span = compaction_span_from_snapshot(
+        &snapshot,
+        &State::default(),
+        Some(first_message),
+        true,
+        100,
+        &traces,
+        &crate::run::journal::McpCatalog::default(),
+    )
+    .expect("the trailing trace is attributed to the last visible message");
+    assert_eq!(span.up_to_seq, Seq::from_i64(1).unwrap());
+    assert_eq!(span.span.len(), 1);
+    assert_eq!(span.span[0].content.as_deref(), Some("first"));
+    assert!(
+        compaction_span_from_snapshot(
+            &snapshot,
+            &State::default(),
+            Some(first_message),
+            true,
+            100,
+            &[],
+            &crate::run::journal::McpCatalog::default(),
+        )
+        .is_none(),
+        "without the trailing trace tokens the short Chat has no span"
+    );
+
+    // A single visible message is a boundary case: the fallback still
+    // attributes the trace to it, and the span rule keeps at least one Chat
+    // Message so no span is produced.
+    let single_snapshot = trace_snapshot(
+        &current,
+        vec![traces[0].run.clone()],
+        vec![message_view(
+            first_message,
+            chat,
+            Author::User(owner),
+            "only",
+            1,
+        )],
+    );
+    assert!(
+        compaction_span_from_snapshot(
+            &single_snapshot,
+            &State::default(),
+            Some(first_message),
+            true,
+            100,
+            &traces,
+            &crate::run::journal::McpCatalog::default(),
+        )
+        .is_none(),
+        "a single Chat Message is never compacted away"
+    );
+}
+
+#[test]
+fn zero_tail_compaction_inserts_prior_traces_before_the_wake_turn() {
+    let (chat, bot, owner) = (Id::new(), Id::new(), Id::new());
+    let (prior_message, reply, current_message, action) =
+        (Id::new(), Id::new(), Id::new(), Id::new());
+    let mut prior = trace_run(chat, bot, owner, prior_message, 2, Some(reply), 4);
+    prior.actions = vec![trace_action(
+        action,
+        1,
+        "read_file",
+        ActionStatus::Succeeded,
+        "tail-output",
+        None,
+    )];
+    let mut current = trace_run(chat, bot, owner, current_message, 10, None, 10);
+    current.origin = RunOrigin::ProcessEvent;
+    current.input = Some("wake input".to_owned());
+    let snapshot = trace_snapshot(
+        &current,
+        vec![prior.clone()],
+        vec![
+            message_view(prior_message, chat, Author::User(owner), "first", 1),
+            message_view(reply, chat, Author::Bot(bot), "done", 3),
+        ],
+    );
+    let mut history = vec![
+        LoopMessage::user("summary"),
+        LoopMessage::user("wake input"),
+    ];
+    insert_prior_tool_traces(
+        &mut history,
+        &[],
+        true,
+        &snapshot,
+        &[PriorRunToolTrace { run: prior.clone() }],
+        &State::default(),
+        &crate::run::journal::McpCatalog::default(),
+    );
+    assert_eq!(history.len(), 4);
+    assert_eq!(history[0].content.as_deref(), Some("summary"));
+    assert_eq!(history[1].tool_calls[0].id, action.to_string());
+    assert_eq!(history[2].content.as_deref(), Some("tail-output"));
+    assert_eq!(history[3].content.as_deref(), Some("wake input"));
+
+    // Without a summary a zero-cursor history still returns early so no trace
+    // lands before the first message at index 0.
+    let mut plain = vec![LoopMessage::user("only")];
+    let taint = insert_prior_tool_traces(
+        &mut plain,
+        &[],
+        false,
+        &snapshot,
+        &[PriorRunToolTrace { run: prior }],
+        &State::default(),
+        &crate::run::journal::McpCatalog::default(),
+    );
+    assert_eq!(plain.len(), 1);
+    assert!(!taint.tainted && !taint.external);
+}
+
+#[test]
 fn attach_span_prior_traces_annotates_stopped_messages_and_inserts_span_traces() {
     let (chat, bot, owner) = (Id::new(), Id::new(), Id::new());
-    let (first_message, reply, current_message, action) =
-        (Id::new(), Id::new(), Id::new(), Id::new());
+    let (first_message, reply, current_message, action, later_action) =
+        (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
     let mut prior = trace_run(chat, bot, owner, first_message, 2, Some(reply), 4);
     prior.actions = vec![trace_action(
         action,
@@ -9964,10 +10243,27 @@ fn attach_span_prior_traces_annotates_stopped_messages_and_inserts_span_traces()
         "span-output",
         None,
     )];
+    let mut later = trace_run(
+        chat,
+        bot,
+        owner,
+        current_message,
+        6,
+        Some(current_message),
+        8,
+    );
+    later.actions = vec![trace_action(
+        later_action,
+        1,
+        "read_file",
+        ActionStatus::Succeeded,
+        "later-output",
+        None,
+    )];
     let current = trace_run(chat, bot, owner, current_message, 7, None, 7);
     let snapshot = trace_snapshot(
         &current,
-        vec![prior.clone()],
+        vec![prior.clone(), later.clone()],
         vec![
             message_view(first_message, chat, Author::User(owner), "stopped", 1),
             message_view(reply, chat, Author::Bot(bot), "done", 3),
@@ -9975,7 +10271,7 @@ fn attach_span_prior_traces_annotates_stopped_messages_and_inserts_span_traces()
         ],
     );
     let cursors = history_cursors_from_snapshot(&snapshot, Some(current_message));
-    let mut span = vec![LoopMessage::user("stopped")];
+    let mut span = vec![LoopMessage::user("stopped"), LoopMessage::assistant("done")];
     let stopped = [Seq::from_i64(1).unwrap()];
     attach_span_prior_traces(
         &mut span,
@@ -9984,7 +10280,10 @@ fn attach_span_prior_traces_annotates_stopped_messages_and_inserts_span_traces()
         &snapshot,
         Seq::from_i64(3).unwrap(),
         &stopped,
-        &[PriorRunToolTrace { run: prior }],
+        &[
+            PriorRunToolTrace { run: prior },
+            PriorRunToolTrace { run: later },
+        ],
         &State::default(),
         &crate::run::journal::McpCatalog::default(),
     );
@@ -10004,6 +10303,16 @@ fn attach_span_prior_traces_annotates_stopped_messages_and_inserts_span_traces()
             .first()
             .is_some_and(|call| call.id == action.to_string())
     }));
+    assert!(
+        span.iter().all(|message| {
+            message
+                .tool_calls
+                .iter()
+                .all(|call| call.id != later_action.to_string())
+                && message.content.as_deref() != Some("later-output")
+        }),
+        "a trace anchored after up_to_seq stays out of the span"
+    );
 }
 
 #[test]
@@ -10094,5 +10403,94 @@ fn prior_trace_token_upper_bound_covers_the_largest_trimmed_trace() {
     assert!(
         tokens <= MAX_PRIOR_TRACE_TOKEN_UPPER_BOUND,
         "the fast-path upper bound covers the largest trimmed trace: {tokens}"
+    );
+}
+
+#[test]
+fn prior_trace_token_upper_bound_covers_a_redacted_personal_mcp_mix() {
+    let (chat, bot, owner, other) = (Id::new(), Id::new(), Id::new(), Id::new());
+    let (prior_message, current_message) = (Id::new(), Id::new());
+    let server = Id::new();
+    let mut state = State::default();
+    state.mcps.push(
+        serde_json::from_value(json!({
+            "server": server,
+            "name": "mail",
+            "scope": "user",
+            "user": owner,
+            "by": owner,
+            "seq": "1",
+        }))
+        .expect("a personal MCP server view"),
+    );
+    let catalog =
+        crate::run::journal::McpCatalog::build(vec![crate::run::journal::ExposedMcpTool {
+            model_name: "界".repeat(85),
+            server,
+            server_name: "mail".to_owned(),
+            tool: "search_mail".to_owned(),
+            description: String::new(),
+            input_schema: json!({"type": "object"}),
+            ui_resource: None,
+            read_only_hint: None,
+            destructive_hint: false,
+            computer: None,
+        }]);
+    let max_tool_name = "界".repeat(85);
+    let wide_output = "界".repeat(59);
+    let mut prior = trace_run(chat, bot, owner, prior_message, 2, None, 4);
+    let mut actions: Vec<ActionView> = (0..super::context::MAX_PRIOR_ACTIONS - 1)
+        .map(|_| {
+            let mut action = trace_action(
+                Id::new(),
+                1,
+                &max_tool_name,
+                ActionStatus::Succeeded,
+                &wide_output,
+                None,
+            );
+            action.arguments = json!({});
+            action
+        })
+        .collect();
+    let mut personal = trace_action(
+        Id::new(),
+        1,
+        "search_mail",
+        ActionStatus::Succeeded,
+        "private-mail-body",
+        None,
+    );
+    personal.server = Some(server);
+    personal.arguments = json!({"query": "private"});
+    actions.push(personal);
+    prior.actions = actions;
+    let current = trace_run(chat, bot, other, current_message, 7, None, 7);
+    let snapshot = trace_snapshot(
+        &current,
+        vec![prior.clone()],
+        vec![
+            message_view(prior_message, chat, Author::User(owner), "first", 1),
+            message_view(current_message, chat, Author::User(other), "next", 5),
+        ],
+    );
+    let trimmed = super::context::trim_prior_tool_traces(vec![PriorRunToolTrace { run: prior }]);
+    assert_eq!(
+        trimmed[0].run.actions.len(),
+        super::context::MAX_PRIOR_ACTIONS,
+        "the mixed trace keeps every action inside the character budget"
+    );
+    let rendered =
+        super::context::prior_tool_trace_messages(&trimmed[0], &snapshot, &state, &catalog);
+    assert!(
+        rendered
+            .iter()
+            .any(|message| message.content.as_deref() == Some(PRIOR_REDACTED_ACTION_NOTE)),
+        "the personal MCP action is redacted in the mixed worst shape"
+    );
+    let tokens = neha_loop::estimate_tokens(&rendered, &[]);
+    assert!(
+        tokens <= MAX_PRIOR_TRACE_TOKEN_UPPER_BOUND,
+        "the fast-path upper bound covers the redacted personal MCP worst shape: {tokens}"
     );
 }

@@ -829,6 +829,10 @@ async fn a_proactive_compaction_followed_by_context_too_large_still_recovers() {
         8,
         "2 seeds + proactive (flush+summary) + refused + overflow (flush+summary) + retried"
     );
+    assert_eq!(
+        requests[2]["messages"][0]["content"], requests[1]["messages"][0]["content"],
+        "the background silent note flush keeps the evicted Run's system prompt"
+    );
     let retried = requests[7]["messages"].as_array().unwrap();
     assert_eq!(
         retried.len(),

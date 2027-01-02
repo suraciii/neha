@@ -1200,22 +1200,7 @@ fn historical_refusal(
 /// yields its output, and a failed one yields its reason with any extra output
 /// after it.
 pub(crate) fn action_result_text(action: &neha_record::state::ActionView) -> String {
-    match action.status {
-        RecordedActionStatus::Succeeded => action.output.clone(),
-        RecordedActionStatus::Failed
-        | RecordedActionStatus::TimedOut
-        | RecordedActionStatus::Unknown => {
-            let reason = action
-                .error
-                .clone()
-                .unwrap_or_else(|| "the action failed".to_owned());
-            if action.output.trim() == reason.trim() {
-                reason
-            } else {
-                format!("{reason}\n{}", action.output)
-            }
-        }
-    }
+    neha_record::state::taint::action_result_text(action)
 }
 
 /// The name the Model used for one recorded call.
@@ -2464,7 +2449,7 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
         super::prompt::append_referenced_threads_note(&mut history, referenced_threads.as_deref());
         let inserted_taint = if !prior_tool_traces.is_empty() {
             let state_guard = state.read().map_err(|_| "state lock poisoned".to_owned())?;
-            let taint = super::prompt::insert_conversation_prior_traces(
+            let taint = super::prompt::insert_prior_tool_traces(
                 &mut history,
                 &history_cursors,
                 memory_window.is_some_and(|window| window.has_summary),

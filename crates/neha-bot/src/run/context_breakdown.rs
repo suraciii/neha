@@ -21,7 +21,7 @@ use neha_record::store::{ProjectedStore, StoredRunMetadata};
 use super::prompt::{
     MAX_TURN_PICTURES, PriorRunToolTrace, PromptCapabilities, apply_run_tool_policy,
     history_cursors_from_snapshot, history_memory_window, history_messages_from_snapshot,
-    insert_conversation_prior_traces, is_vision_image, memory_prompt_for_entries,
+    insert_prior_tool_traces, is_vision_image, memory_prompt_for_entries,
     prompt_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view,
     retain_channel_plain_text_tools, run_tools_and_skills_with_budget_for_run_view,
     subagent_history_from_snapshot,
@@ -482,7 +482,7 @@ fn conversation_history_with_prior_traces(
     let cursors = history_cursors_from_snapshot(snapshot, Some(run.message));
     let has_summary =
         history_memory_window(snapshot, Some(run.message)).is_some_and(|window| window.has_summary);
-    let _ = insert_conversation_prior_traces(
+    let _ = insert_prior_tool_traces(
         &mut history,
         &cursors,
         has_summary,

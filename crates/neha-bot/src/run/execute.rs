@@ -296,6 +296,7 @@ pub async fn compact_history(
             bot_replied,
             retain,
             prior_tool_traces,
+            &offered.mcp,
         )
     };
     let Some(mut plan) = plan else {
@@ -2393,6 +2394,7 @@ async fn background_compaction_inner(
             bot_replied,
             retain,
             &tool_traces,
+            &job.mcp,
         )
     };
     let Some(mut plan) = plan else {
@@ -2425,8 +2427,8 @@ async fn background_compaction_inner(
     // Annotate stopped Messages and cover the traces whose anchor falls
     // inside the span this summary replaces. Traces anchored after the cut
     // stay for the next prompt, so a Run is never both summarized and replayed.
-    let interrupted =
-        super::prompt::load_interrupted_context(store.backend(), &snapshot, None).await;
+    let stopped_message_seqs =
+        super::prompt::load_stopped_message_seqs(store.backend(), &snapshot, None).await;
     {
         let Ok(state_guard) = state.read() else {
             return Failed(None);
@@ -2437,7 +2439,7 @@ async fn background_compaction_inner(
             memory_window.is_some_and(|window| window.has_summary),
             &snapshot,
             plan.up_to_seq,
-            &interrupted.stopped_message_seqs,
+            &stopped_message_seqs,
             &tool_traces,
             &state_guard,
             &job.mcp,
@@ -2497,9 +2499,12 @@ async fn background_compaction_inner(
         history_cursors: Vec::new(),
     };
     if job.allow_note_flush {
-        let conversation = log
-            .flushed_conversation(&post_run_history, &job.mcp_catalog)
-            .await;
+        // Reuse the exact system prompt already built from the snapshot and
+        // job locale instead of rebuilding it from Hot state, which has
+        // already evicted this finished Run.
+        let mut conversation = Vec::with_capacity(post_run_history.len() + 1);
+        conversation.push(LoopMessage::system(system.clone()));
+        conversation.extend(post_run_history.iter().cloned());
         let tombstones = log.removed_memory_tombstones().await;
         let notes = compactor
             .flush_with_tombstones(&conversation, &job.web_tools, &tombstones)
