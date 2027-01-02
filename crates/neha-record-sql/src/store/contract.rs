@@ -17080,6 +17080,31 @@ async fn conversation_user_runs_and_run_input_messages<F: ContractFixture>() {
         with_handoffs.runs[0].action_tools[0].path.as_deref(),
         Some("/ws/board.md")
     );
+    let trace_runs = reader
+        .conversation_user_trace_runs(ConversationUserRunsQuery {
+            chat: group,
+            bot,
+            thread: Some(root_msg),
+            acting: None,
+            before_seq: handoff_max_seq,
+            limit: 10,
+            include_handoff_origins: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        trace_runs.runs.iter().map(|s| s.run.id).collect::<Vec<_>>(),
+        with_handoffs
+            .runs
+            .iter()
+            .map(|s| s.run.id)
+            .collect::<Vec<_>>(),
+        "the trace reader returns the same Runs"
+    );
+    assert!(
+        trace_runs.runs.iter().all(|s| s.action_tools.is_empty()),
+        "the trace reader skips the failed-Run handoff action summaries"
+    );
 
     // `RunInputMessages` returns both answered Question messages and steered
     // messages across multiple Runs in one read, ignoring skipped Questions and
