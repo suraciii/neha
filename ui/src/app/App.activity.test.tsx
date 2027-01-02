@@ -1,6 +1,6 @@
 // What the Chat shows while a Run works: one quiet L0 line, its inline L1
 // panel, the stream's failure and stop rows, and the reader an action opens.
-import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { PlanEntry } from "@/shared/api";
@@ -223,7 +223,7 @@ describe("App run activity", () => {
     );
   });
 
-  it("opens the focused action in its detail sheet without expanding the L1 list", async () => {
+  it("opens the focused action in the direct detail sheet without expanding the L1 list", async () => {
     workingChat();
     // The own Message names the Run, so the activity row belongs to this
     // reader and may open the reader on one of its actions.
@@ -290,18 +290,14 @@ describe("App run activity", () => {
     const row = element<HTMLButtonElement>(view, '.activity__flow [data-action="act1"]');
     row.focus();
     flush(() => fireEvent.click(row));
-    const page = await waitFor(() => screen.getByRole("dialog", { name: "Work details" }));
     const sheet = await waitFor(() => screen.getByRole("dialog", { name: /check deploy config/ }));
     await waitFor(() => expect(sheet.textContent).toContain("deployed"));
-    expect(page.textContent).not.toContain("deployed");
+    expect(screen.queryByRole("dialog", { name: "Work details" })).toBeNull();
     expect(space.frames.some((frame) => frame.name === "run_trace")).toBe(true);
     expect(space.frames.some((frame) => frame.name === "run_item_detail")).toBe(true);
-    const readerRow = page.querySelector<HTMLButtonElement>('[data-action="act1"] button');
-    expect(readerRow?.getAttribute("aria-expanded")).toBeNull();
-    const back = page.querySelector<HTMLButtonElement>(".run-details__close");
-    if (!back) throw new Error("no reader Close");
-    flush(() => fireEvent.click(back));
-    await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
+    const close = within(sheet).getByRole("button", { name: "Close" });
+    flush(() => fireEvent.click(close));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(field.value).toBe("My next question");
     await waitFor(() => expect(document.activeElement).toBe(row));
   });
@@ -454,7 +450,12 @@ describe("App run activity", () => {
     await waitFor(() =>
       expect(view.container.querySelector(".chat__live .activity--completed")).toBeTruthy(),
     );
-    expect(element(view, ".chat__live .activity__title").textContent).toBe("Completed · 1 action");
+    expect(element(view, ".chat__live .activity__title").textContent).toBe(
+      t("chat.activity.withCategories", {
+        completed: t("chat.activity.completed.one"),
+        categories: t("tool.shell"),
+      }),
+    );
     expect(view.container.querySelector(".chat__live .activity__panel")).toBeTruthy();
     expect(view.container.querySelector(".chat__live .activity__live")).toBeNull();
     const head = element<HTMLButtonElement>(view, ".chat__live .activity__head");

@@ -80,6 +80,7 @@ export type {
   ChatPageSurface,
   ChatShellPorts,
   ChatThreadRequest,
+  DirectInspectTarget,
 } from "./model/surface";
 export { createChatPageSurface } from "./model/surface";
 export {
@@ -105,6 +106,7 @@ export type { GroupAction } from "./ui/GroupActionDialog";
 export const GroupActionDialog = lazy(() => import("./ui/GroupActionDialog"));
 export const PlanPeekView = lazy(() => import("./ui/PlanPeekView"));
 export const RunDetailsView = lazy(() => import("./ui/RunDetailsView"));
+export const DirectRunDetailSheet = lazy(() => import("./ui/DirectRunDetailSheet"));
 export const BotTemplateDrawer = lazy(() => import("./ui/BotTemplateDrawer"));
 export type { BotTemplateImportReviewProps } from "./ui/BotTemplateImportReview";
 export const BotTemplateImportReview = lazy(() => import("./ui/BotTemplateImportReview"));

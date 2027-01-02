@@ -48,8 +48,8 @@ import {
   quotaFailureOffersSupport,
   quotaSupportLabelKey,
 } from "@/shared/lib/errors";
-import { cleanWorkTitle } from "@/shared/lib/format";
-import { createNarrowViewport } from "@/shared/lib/interaction";
+import { cacheHitPercent, cleanWorkTitle, compactTokens } from "@/shared/lib/format";
+import { createFinePointer, createNarrowViewport } from "@/shared/lib/interaction";
 import { toolDisplayName, webActivityTarget, webSourcesOf } from "@/shared/lib/tools";
 import Button from "@/shared/ui/Button";
 import CreditSupportLink from "@/shared/ui/CreditSupportLink";
@@ -70,6 +70,7 @@ import {
 import { isComputerTool } from "../model/computer";
 import { planStateOf } from "../model/planPeek";
 import { planProgress, runFailure } from "../model/runs";
+import type { DirectInspectTarget } from "../model/surface";
 import "./ActivityCard.css";
 
 export interface ActivityCardProps {
@@ -108,6 +109,8 @@ export interface ActivityCardProps {
   // without pretending the Run finished.
   paused?: boolean;
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
+  // Opens one action or the Run's usage in the direct inspection sheet.
+  onInspect?: (run: string, target: DirectInspectTarget, trigger: HTMLElement) => void;
   // The single Chat's live jobline with a real plan opens the plan quick look.
   // The original inline actions, Files, and Subagents stay reachable through a
   // separate control when the Run has them.
@@ -168,6 +171,8 @@ type FlowWebItem = {
   time: number | null;
 };
 type FlowItem = FlowActionItem | FlowSubagentItem | FlowWebItem;
+
+type TitleKind = "immediate" | "running";
 
 // How many sources a folded row names before the rest are counted. The run
 // details show the whole list.
@@ -275,6 +280,16 @@ function mergeIdentity(action: ToolAction): string {
 // the same user-facing intent (or, without one, the same app/probe step) read
 // as one row.
 const DESKTOP_APP_TOOLS = new Set(["app_windows", "app_observe", "app_act"]);
+
+// The built-in desktop-app calls that count as one completed category.
+const APP_ACT_CATEGORY_TOOLS = new Set([
+  "app_act",
+  "app_click",
+  "app_type",
+  "app_type_secret",
+  "app_set_value",
+  "app_scroll",
+]);
 
 function isDesktopAppAction(action: ToolAction): boolean {
   return action.server == null && DESKTOP_APP_TOOLS.has(action.tool);
@@ -653,9 +668,14 @@ function mergedText(label: string, count: number): string {
   return text.includes(`×${count}`) ? text : `${text} ×${count}`;
 }
 
+function percentLabel(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
 export default function ActivityCard(props: ActivityCardProps) {
   const panelId = createUniqueId();
   const narrow = createNarrowViewport();
+  const finePointer = createFinePointer();
   const plan = () => props.activity.plan;
   const progress = createMemo(() => planProgress(plan()));
   const done = () => progress().done;
@@ -862,56 +882,207 @@ export default function ActivityCard(props: ActivityCardProps) {
     return actionLabel(last);
   };
 
+  // The first three activity categories of a completed Run, counted before
+  // adjacent rows merge. Actions, native web activity, and Subagents keep
+  // separate namespaces, and an external tool never borrows a built-in name.
+  const categorySummary = createMemo<{ names: string[]; more: boolean } | null>(() => {
+    if (observer() || !props.activity.completed || props.failed || props.stopped) return null;
+    if (props.activity.actions.length === 0) return null;
+    const counts = new Map<string, { name: string; count: number; first: number }>();
+    let order = 0;
+    const add = (key: string, name: string) => {
+      const display = name.trim();
+      if (display === "") return;
+      const first = order;
+      order += 1;
+      const known = counts.get(key);
+      if (known) known.count += 1;
+      else counts.set(key, { name: display, count: 1, first });
+    };
+    const seenActions = new Set<string>();
+    for (const action of props.activity.actions) {
+      if (seenActions.has(action.action)) continue;
+      seenActions.add(action.action);
+      if (action.server == null && APP_ACT_CATEGORY_TOOLS.has(action.tool)) {
+        add("builtin:appAct", t("tool.appAct"));
+      } else if (action.server != null) {
+        add(`external:${action.server}\u0000${action.tool}`, toolDisplayName(action.tool, true));
+      } else {
+        add(`builtin:${action.tool}`, toolDisplayName(action.tool, false));
+      }
+    }
+    const seenWeb = new Set<string>();
+    for (const entry of props.activity.webActivities ?? []) {
+      (entry.activities ?? []).forEach((activity, index) => {
+        const key = `${entry.step}:${index}`;
+        if (seenWeb.has(key)) return;
+        seenWeb.add(key);
+        const tool = activity.kind === "search" ? "web_search" : "web_fetch";
+        add(`builtin:${tool}`, toolDisplayName(tool, false));
+      });
+    }
+    const seenSubagents = new Set<string>();
+    for (const node of props.activity.subagents ?? []) {
+      if (seenSubagents.has(node.run)) continue;
+      seenSubagents.add(node.run);
+      add("subagents", t("runDetails.subagents"));
+    }
+    if (counts.size === 0) return null;
+    const sorted = [...counts.values()].sort(
+      (left, right) => right.count - left.count || left.first - right.first,
+    );
+    const names: string[] = [];
+    for (const item of sorted) {
+      if (names.includes(item.name)) continue;
+      names.push(item.name);
+    }
+    if (names.length === 0) return null;
+    return { names: names.slice(0, 3), more: names.length > 3 };
+  });
+
+  const categoriesText = (): string => {
+    const summary = categorySummary();
+    if (!summary) return "";
+    const separator = locale() === "zh-CN" ? "、" : ", ";
+    const list = summary.names.join(separator);
+    return summary.more ? t("chat.activity.categoriesMore", { categories: list }) : list;
+  };
+
   const completedLabel = (): string => {
     const count = props.activity.actions.length;
     return count === 1 ? t("chat.activity.completed.one") : t("chat.activity.completed", { count });
   };
 
+  const completedFullTitle = (): string => {
+    const categories = categoriesText();
+    return categories === ""
+      ? completedLabel()
+      : t("chat.activity.withCategories", { completed: completedLabel(), categories });
+  };
+
+  // The hidden full sentence is the overflow probe's stable source: when the
+  // expanded title falls back to its count, the probe keeps the same width so
+  // the measurement cannot oscillate. ActivityTitle owns the DOM probe and
+  // reports whether the full sentence exceeds the title's available width.
+  const [overflowing, setOverflowing] = createSignal(false);
+  const completedVisualTitle = (): string =>
+    categorySummary() && props.expanded && overflowing() ? completedLabel() : completedFullTitle();
+
   // The quiet L0 line: one human phrase in strict priority order, never a
   // bare step number. A Group observer sees only the coarse state.
-  const title = createMemo(() => {
+  const rawTitle = createMemo<{ text: string; kind: TitleKind }>(() => {
     if (working()) {
       const waking = wakingLabel();
-      if (waking) return waking;
-      if (observer()) return t("chat.activity.thinking");
+      if (waking) return { text: waking, kind: "immediate" };
+      if (observer()) return { text: t("chat.activity.thinking"), kind: "immediate" };
       const running = lastRunningAction();
       if (running) {
         const summary = actionSummary(running);
         if (summary) {
           if (isFreeIntentSummary(running.tool, running.server, summary)) {
-            return t("chat.activity.workingIntent", { intent: normalizeFreeIntent(summary) });
+            return {
+              text: t("chat.activity.workingIntent", { intent: normalizeFreeIntent(summary) }),
+              kind: "running",
+            };
           }
           const target = workingTarget(running);
           if (target) {
-            return t("chat.activity.workingToolTarget", {
-              tool: actionToolName(running),
-              target,
-            });
+            return {
+              text: t("chat.activity.workingToolTarget", {
+                tool: actionToolName(running),
+                target,
+              }),
+              kind: "running",
+            };
           }
         }
-        return t("chat.activity.workingTool", { tool: actionToolName(running) });
+        return {
+          text: t("chat.activity.workingTool", { tool: actionToolName(running) }),
+          kind: "running",
+        };
       }
-      if (userActiveAction()) return userActiveLabel();
-      if (showingResumedAfterRestart()) return t("chat.activity.resumedAfterRestart");
+      if (userActiveAction()) return { text: userActiveLabel(), kind: "immediate" };
+      if (showingResumedAfterRestart()) {
+        return { text: t("chat.activity.resumedAfterRestart"), kind: "immediate" };
+      }
       const after = afterActionSummary();
       const doing = plan().find((entry) => entry.state === "doing");
       if (doing && done() > 0) {
-        return t("chat.activity.planDoing", {
-          title: doing.title,
-          done: done(),
-          total: total(),
-        });
+        return {
+          text: t("chat.activity.planDoing", {
+            title: doing.title,
+            done: done(),
+            total: total(),
+          }),
+          kind: "immediate",
+        };
       }
-      if (after) return t("chat.activity.afterAction", { summary: after });
-      if (doing) return doing.title;
-      return t("chat.activity.thinking");
+      if (after) {
+        return { text: t("chat.activity.afterAction", { summary: after }), kind: "immediate" };
+      }
+      if (doing) return { text: doing.title, kind: "immediate" };
+      return { text: t("chat.activity.thinking"), kind: "immediate" };
     }
     if (props.stopped) {
-      return `${t("chat.activity.stopped.title")} · ${t("chat.activity.stopped.kept")}`;
+      return {
+        text: `${t("chat.activity.stopped.title")} · ${t("chat.activity.stopped.kept")}`,
+        kind: "immediate",
+      };
     }
-    if (props.failed) return t("chat.failed");
-    if (props.activity.completed) return completedLabel();
-    return t("chat.working");
+    if (props.failed) return { text: t("chat.failed"), kind: "immediate" };
+    if (props.activity.completed) return { text: completedVisualTitle(), kind: "immediate" };
+    return { text: t("chat.working"), kind: "immediate" };
+  });
+  const title = () => rawTitle().text;
+
+  // Keep a running action title on screen for at least 150ms when it changes
+  // to another running title; plan, after-action, resumed, failure, stop,
+  // completion, waking, user-active, and locale changes replace it immediately.
+  const [shownTitle, setShownTitle] = createSignal(untrack(title));
+  let titleShownAt = Date.now();
+  let shownTitleKind: TitleKind = untrack(() => rawTitle().kind);
+  let shownLocale = untrack(locale);
+  let titleTimer: ReturnType<typeof setTimeout> | null = null;
+  const commitTitle = (next: string, kind: TitleKind) => {
+    setShownTitle(next);
+    titleShownAt = Date.now();
+    shownTitleKind = kind;
+  };
+  createEffect(
+    () => ({ next: rawTitle(), currentLocale: locale() }),
+    ({ next, currentLocale }) => {
+      const localeChanged = currentLocale !== shownLocale;
+      if (localeChanged) shownLocale = currentLocale;
+      if (next.text === untrack(shownTitle)) {
+        shownTitleKind = next.kind;
+        if (titleTimer !== null) {
+          clearTimeout(titleTimer);
+          titleTimer = null;
+        }
+        return;
+      }
+      const immediate = localeChanged || next.kind !== "running" || shownTitleKind !== "running";
+      const elapsed = Date.now() - titleShownAt;
+      if (immediate || elapsed >= 150) {
+        if (titleTimer !== null) {
+          clearTimeout(titleTimer);
+          titleTimer = null;
+        }
+        commitTitle(next.text, next.kind);
+        return;
+      }
+      if (titleTimer === null) {
+        titleTimer = setTimeout(() => {
+          titleTimer = null;
+          const latest = untrack(rawTitle);
+          commitTitle(latest.text, latest.kind);
+        }, 150 - elapsed);
+      }
+    },
+  );
+
+  onCleanup(() => {
+    if (titleTimer !== null) clearTimeout(titleTimer);
   });
 
   // A row with no real process details is text only: no chevron, no button,
@@ -1027,9 +1198,9 @@ export default function ActivityCard(props: ActivityCardProps) {
     return computerNameOf(target, props.computers, props.computerNames);
   };
 
-  // A new flow entry keeps the open panel at its newest line. Opening the
-  // earlier list does not change this signature, so it never pulls the reader
-  // back down.
+  // A new flow entry keeps the open panel pinned to the action flow's bottom
+  // edge. Opening the earlier list does not change this signature, and a
+  // reader who scrolled up or opened the earlier list is never pulled down.
   const streamSignature = () =>
     flow()
       .map((entry) =>
@@ -1041,17 +1212,101 @@ export default function ActivityCard(props: ActivityCardProps) {
       )
       .join("|");
   let panelElement: HTMLDivElement | undefined;
+  let flowElement: HTMLOListElement | undefined;
+  let boundScroller: HTMLElement | undefined;
+  let pinnedToFlow = true;
+  let programmaticScrollTop: number | null = null;
+  let lastScrollTop = 0;
+  let expandedOnce = false;
+  let expandedRun: string | undefined;
+  let lastStreamSignature: string | null = null;
+  const flowBottom = (scroller: HTMLElement): number | null => {
+    const flow = flowElement;
+    if (!flow) return null;
+    return (
+      flow.getBoundingClientRect().bottom -
+      scroller.getBoundingClientRect().top +
+      scroller.scrollTop
+    );
+  };
+  const nearFlowBottom = (scroller: HTMLElement): boolean => {
+    const bottom = flowBottom(scroller);
+    if (bottom === null) return true;
+    return scroller.scrollTop + scroller.clientHeight >= bottom - 4;
+  };
+  function onScrollerScroll() {
+    const scroller = boundScroller;
+    if (!scroller) return;
+    const top = scroller.scrollTop;
+    if (programmaticScrollTop !== null && Math.abs(top - programmaticScrollTop) < 1) {
+      programmaticScrollTop = null;
+      lastScrollTop = top;
+      return;
+    }
+    programmaticScrollTop = null;
+    if (top < lastScrollTop - 1) pinnedToFlow = false;
+    else pinnedToFlow = nearFlowBottom(scroller);
+    lastScrollTop = top;
+  }
+  function bindScroller(scroller: HTMLElement | undefined) {
+    if (boundScroller === scroller) return;
+    boundScroller?.removeEventListener("scroll", onScrollerScroll);
+    boundScroller = scroller;
+    if (scroller) {
+      lastScrollTop = scroller.scrollTop;
+      scroller.addEventListener("scroll", onScrollerScroll);
+    }
+  }
+  function alignToFlow() {
+    queueMicrotask(() => {
+      if (!panelElement?.isConnected || !flowElement?.isConnected) return;
+      const scroller = panelElement.closest<HTMLElement>(".chat__live");
+      if (!scroller) {
+        bindScroller(undefined);
+        return;
+      }
+      bindScroller(scroller);
+      const bottom = flowBottom(scroller);
+      if (bottom === null) return;
+      const next = Math.max(0, bottom - scroller.clientHeight + 4);
+      programmaticScrollTop = next;
+      scroller.scrollTop = next;
+      programmaticScrollTop = scroller.scrollTop;
+      lastScrollTop = scroller.scrollTop;
+    });
+  }
   createEffect(
-    () => (props.expanded ? streamSignature() : null),
-    (signature) => {
-      if (signature === null) return;
-      queueMicrotask(() => {
-        if (!panelElement) return;
-        const scroller = panelElement.closest<HTMLElement>(".chat__live") ?? panelElement;
-        scroller.scrollTop = scroller.scrollHeight;
-      });
+    () => {
+      const open = props.expanded && hasDetails();
+      return {
+        open,
+        signature: open ? streamSignature() : null,
+        run: props.activity.run,
+        earlier: earlierOpen(),
+      };
+    },
+    ({ open, signature, run, earlier }) => {
+      if (!open || signature === null) {
+        expandedOnce = false;
+        lastStreamSignature = null;
+        bindScroller(undefined);
+        return;
+      }
+      if (!expandedOnce || expandedRun !== run) {
+        expandedOnce = true;
+        expandedRun = run;
+        pinnedToFlow = true;
+        programmaticScrollTop = null;
+        lastStreamSignature = signature;
+        alignToFlow();
+        return;
+      }
+      if (signature === lastStreamSignature) return;
+      lastStreamSignature = signature;
+      if (pinnedToFlow && !earlier) alignToFlow();
     },
   );
+  onCleanup(() => bindScroller(undefined));
 
   const showLive = () =>
     working() &&
@@ -1070,7 +1325,8 @@ export default function ActivityCard(props: ActivityCardProps) {
     return working() ? "front" : "still";
   };
   const summaryTitle = () =>
-    props.voiceJobline && props.jobline && working() ? t("runDetails.viewProcess") : title();
+    props.voiceJobline && props.jobline && working() ? t("runDetails.viewProcess") : shownTitle();
+  const tooltipTitle = () => (categorySummary() ? completedFullTitle() : title());
 
   const Summary = () => (
     <>
@@ -1106,7 +1362,12 @@ export default function ActivityCard(props: ActivityCardProps) {
       <Show when={props.failed && !props.jobline}>
         <Icon name="alert" size="sm" />
       </Show>
-      <ActivityTitle summary={summaryTitle()} full={title()} />
+      <ActivityTitle
+        summary={summaryTitle()}
+        full={tooltipTitle()}
+        measure={categorySummary() ? completedFullTitle() : undefined}
+        onOverflow={(overflow) => setOverflowing(overflow)}
+      />
       {/* The quiet pace is visual only: aria-hidden keeps the step count and
           each second out of the polite live region while the phrase still
           announces. */}
@@ -1131,6 +1392,90 @@ export default function ActivityCard(props: ActivityCardProps) {
       </Disclosure>
     </Show>
   );
+
+  const usageTotal = (): number => {
+    const usage = props.activity.usage;
+    if (!usage) return 0;
+    return [usage.uncached_input, usage.cache_read, usage.cache_write, usage.output].reduce<number>(
+      (total, value) => total + (Number.isFinite(value) ? Math.max(0, value) : 0),
+      0,
+    );
+  };
+  const usageCacheHit = (): number | null => {
+    const usage = props.activity.usage;
+    if (!usage) return null;
+    const hit = cacheHitPercent(usage);
+    return hit !== null && hit > 0 ? hit : null;
+  };
+  const showUsage = () =>
+    props.activity.completed === true &&
+    !props.failed &&
+    !props.stopped &&
+    hasDetails() &&
+    props.onInspect !== undefined &&
+    usageTotal() > 0;
+  const UsageRow = () => {
+    const [narrowUsage, setNarrowUsage] = createSignal(untrack(() => narrow()));
+    let button: HTMLButtonElement | undefined;
+    let observer: ResizeObserver | undefined;
+    let disposed = false;
+    const measure = () => {
+      if (!button) return;
+      const panel = button.closest<HTMLElement>(".activity__panel");
+      const width = button.clientWidth > 0 ? button.clientWidth : (panel?.clientWidth ?? 0);
+      if (width <= 0) return;
+      setNarrowUsage(width <= 280);
+    };
+    createEffect(
+      () => props.activity.run,
+      () => {
+        if (button && typeof ResizeObserver !== "undefined") {
+          observer?.disconnect();
+          observer = new ResizeObserver(() => measure());
+          observer.observe(button);
+          const panel = button.closest<HTMLElement>(".activity__panel");
+          if (panel) observer.observe(panel);
+        }
+        queueMicrotask(() => {
+          if (!disposed) measure();
+        });
+      },
+    );
+    onCleanup(() => {
+      disposed = true;
+      observer?.disconnect();
+    });
+    const body = () => {
+      const tokens = t("chat.activity.usageTokens", { tokens: compactTokens(usageTotal()) });
+      const hit = usageCacheHit();
+      if (hit === null) return tokens;
+      return `${tokens} · ${t("runDetails.cachePercent", { percent: percentLabel(hit) })}`;
+    };
+    const label = () => `${t("runDetails.usage")} · ${body()}`;
+    const showPrefix = () => !(locale() === "en-US" && narrowUsage());
+    return (
+      <Button
+        variant="ghost"
+        class="activity__usage"
+        ariaHasPopup="dialog"
+        ariaLabel={label()}
+        ref={(element) => {
+          button = element;
+        }}
+        onClick={(event) =>
+          props.onInspect?.(props.activity.run, { kind: "usage" }, event.currentTarget)
+        }
+      >
+        <span class="activity__usage-text">
+          <Show when={showPrefix()}>
+            <span>{t("runDetails.usage")} · </span>
+          </Show>
+          {body()}
+        </span>
+        <Icon name="chevron-right" size="sm" />
+      </Button>
+    );
+  };
 
   const ActionRow = (row: { item: FlowActionItem }) => {
     const first = () => row.item.items[0];
@@ -1240,16 +1585,20 @@ export default function ActivityCard(props: ActivityCardProps) {
       const action = first();
       return action ? actionComputer(action) : null;
     };
-    const rowClass = () =>
+    const modifierClasses = () =>
       [
-        "activity__row",
-        "activity__row--action",
         yielded() ? "activity__row--user-active" : "",
         displayStatus() === "failed" ? "activity__row--failed" : "",
         displayStatus() === "running" ? "activity__row--running" : "",
       ]
         .filter((name) => name !== "")
         .join(" ");
+    const rowClass = () =>
+      ["activity__row", "activity__row--action", modifierClasses()].filter(Boolean).join(" ");
+    const buttonClass = () =>
+      ["activity__row-btn", "activity__row--action", modifierClasses()].filter(Boolean).join(" ");
+    const canInspect = () =>
+      finePointer() && (props.onInspect !== undefined || props.onOpenRun !== undefined);
     const body = () => (
       <>
         <Show
@@ -1286,7 +1635,7 @@ export default function ActivityCard(props: ActivityCardProps) {
     return (
       <>
         <Show
-          when={props.onOpenRun}
+          when={canInspect()}
           fallback={
             <div
               class={rowClass()}
@@ -1298,19 +1647,29 @@ export default function ActivityCard(props: ActivityCardProps) {
             </div>
           }
         >
-          {(open) => (
-            <Button
-              variant="ghost"
-              class={rowClass()}
-              data-action={first()?.action}
-              data-status={status()}
-              data-count={row.item.items.length > 1 ? String(row.item.items.length) : undefined}
-              onClick={(event) => open()(props.activity.run, event.currentTarget, focusAction())}
-            >
-              {body()}
-              <Icon name="chevron-down" size="sm" class="activity__row-chev" />
-            </Button>
-          )}
+          <Button
+            variant="ghost"
+            class={buttonClass()}
+            data-action={first()?.action}
+            data-status={status()}
+            data-count={row.item.items.length > 1 ? String(row.item.items.length) : undefined}
+            ariaHasPopup="dialog"
+            onClick={(event) => {
+              const action = focusAction();
+              if (props.onInspect && action !== undefined) {
+                props.onInspect(
+                  props.activity.run,
+                  { kind: "action", action },
+                  event.currentTarget,
+                );
+              } else {
+                props.onOpenRun?.(props.activity.run, event.currentTarget, action);
+              }
+            }}
+          >
+            {body()}
+            <Icon name="chevron-down" size="sm" class="activity__row-chev" />
+          </Button>
         </Show>
         <SourcesFold sources={sources()} />
       </>
@@ -1381,6 +1740,14 @@ export default function ActivityCard(props: ActivityCardProps) {
       ]
         .filter((name) => name !== "")
         .join(" ");
+    const buttonClass = () =>
+      [
+        "activity__row-btn",
+        "activity__row--subagent",
+        status() === "failed" ? "activity__row--failed" : "",
+      ]
+        .filter((name) => name !== "")
+        .join(" ");
     const body = () => (
       <>
         <span
@@ -1394,25 +1761,24 @@ export default function ActivityCard(props: ActivityCardProps) {
     );
     return (
       <Show
-        when={props.onOpenRun}
+        when={finePointer() && props.onOpenRun !== undefined}
         fallback={
           <div class={rowClass()} data-subagent={row.node.run} data-status={status()}>
             {body()}
           </div>
         }
       >
-        {(open) => (
-          <Button
-            variant="ghost"
-            class={rowClass()}
-            data-subagent={row.node.run}
-            data-status={status()}
-            onClick={(event) => open()(row.node.run, event.currentTarget)}
-          >
-            {body()}
-            <Icon name="chevron-down" size="sm" class="activity__row-chev" />
-          </Button>
-        )}
+        <Button
+          variant="ghost"
+          class={buttonClass()}
+          data-subagent={row.node.run}
+          data-status={status()}
+          ariaHasPopup="dialog"
+          onClick={(event) => props.onOpenRun?.(row.node.run, event.currentTarget)}
+        >
+          {body()}
+          <Icon name="chevron-down" size="sm" class="activity__row-chev" />
+        </Button>
       </Show>
     );
   };
@@ -1446,6 +1812,13 @@ export default function ActivityCard(props: ActivityCardProps) {
           <Button
             variant="ghost"
             class={planPeek() ? "activity__head activity__head--plan" : "activity__head"}
+            ariaLabel={
+              categorySummary()
+                ? props.showBot
+                  ? `${props.botName} · ${completedFullTitle()}`
+                  : completedFullTitle()
+                : undefined
+            }
             ariaHasPopup={planPeek() ? "dialog" : undefined}
             ariaExpanded={planPeek() ? undefined : props.expanded}
             ariaControls={planPeek() ? undefined : panelId}
@@ -1558,8 +1931,14 @@ export default function ActivityCard(props: ActivityCardProps) {
           class="activity__panel"
           ref={(element) => {
             panelElement = element;
+            bindScroller(element.closest<HTMLElement>(".chat__live") ?? undefined);
           }}
         >
+          <Show when={categorySummary() && overflowing() && props.expanded}>
+            <p class="activity__full-kinds" data-activity-full-kinds aria-hidden="true">
+              {categoriesText()}
+            </p>
+          </Show>
           <Show when={!planPeek() && plan().length > 0}>
             <p class="activity__label">
               <span>{t("chat.activity.plan")}</span>
@@ -1606,7 +1985,12 @@ export default function ActivityCard(props: ActivityCardProps) {
               </Button>
             </Show>
             <Show when={visibleEntries().length > 0}>
-              <ol class="activity__flow">
+              <ol
+                class="activity__flow"
+                ref={(element) => {
+                  flowElement = element;
+                }}
+              >
                 <For each={visibleEntries()}>
                   {(item) => (
                     <li class="activity__flow-item">
@@ -1636,10 +2020,14 @@ export default function ActivityCard(props: ActivityCardProps) {
               <span>{liveText()}</span>
             </p>
           </Show>
+          <Show when={showUsage()}>
+            <UsageRow />
+          </Show>
           <Show when={props.onOpenRun}>
             <Button
               variant="ghost"
               class="activity__view-full"
+              ariaHasPopup="dialog"
               onClick={(event) => props.onOpenRun?.(props.activity.run, event.currentTarget)}
             >
               {t("chat.activity.viewFull")}
@@ -1651,24 +2039,121 @@ export default function ActivityCard(props: ActivityCardProps) {
   );
 }
 
-function ActivityTitle(props: { summary: string; full: string }) {
+function ActivityTitle(props: {
+  summary: string;
+  full: string;
+  measure?: string;
+  onOverflow?: (overflow: boolean) => void;
+}) {
   const [anchor, setAnchor] = createSignal<HTMLSpanElement>();
   const tip = useTooltip({
     content: () => props.full,
     anchor,
     describe: () => false,
   });
+  let wrapElement: HTMLSpanElement | undefined;
+  let titleElement: HTMLSpanElement | undefined;
+  let measureElement: HTMLSpanElement | undefined;
+  let observer: ResizeObserver | undefined;
+  let disposed = false;
+  const measureOverflow = () => {
+    if (disposed) return;
+    const title = titleElement;
+    const measure = measureElement;
+    if (!title || !measure || !props.measure) {
+      props.onOverflow?.(false);
+      return;
+    }
+    const widthOf = (element: HTMLElement | null | undefined): number => {
+      if (!element) return 0;
+      const rect = element.getBoundingClientRect().width;
+      return rect > 0 ? rect : element.clientWidth;
+    };
+    const wrap = wrapElement;
+    const head = wrap?.parentElement ?? null;
+    const summary = head?.parentElement ?? null;
+    const titleWidth = widthOf(title);
+    const available = (widthOf(wrap) || titleWidth) + Math.max(0, widthOf(summary) - widthOf(head));
+    props.onOverflow?.(measure.scrollWidth > available + 1);
+  };
+  const observe = () => {
+    observer?.disconnect();
+    observer = undefined;
+    if (!props.measure || typeof ResizeObserver === "undefined") return;
+    observer = new ResizeObserver(() => measureOverflow());
+    const targets = [
+      wrapElement,
+      titleElement,
+      measureElement,
+      wrapElement?.parentElement,
+      wrapElement?.parentElement?.parentElement,
+    ];
+    for (const target of targets) {
+      if (target) observer.observe(target);
+    }
+  };
+  createEffect(
+    () => props.measure,
+    () => {
+      queueMicrotask(() => {
+        if (disposed) return;
+        observe();
+        measureOverflow();
+      });
+    },
+  );
+  if (typeof document !== "undefined" && document.fonts?.ready) {
+    void document.fonts.ready.then(() => {
+      if (!disposed) measureOverflow();
+    });
+  }
+  if (typeof window !== "undefined") {
+    window.addEventListener("resize", measureOverflow);
+  }
+  onCleanup(() => {
+    disposed = true;
+    observer?.disconnect();
+    if (typeof window !== "undefined") {
+      window.removeEventListener("resize", measureOverflow);
+    }
+  });
   return (
     <>
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: hover-only tooltip revealing the full activity title when shortened. */}
       <span
-        ref={setAnchor}
-        class="activity__title"
-        onMouseEnter={tip.onMouseEnter}
-        onMouseLeave={tip.onMouseLeave}
-        onPointerDown={tip.onPointerDown}
+        class="activity__title-wrap"
+        data-activity-title-wrap
+        ref={(element) => {
+          wrapElement = element;
+        }}
       >
-        {props.summary}
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: hover-only tooltip revealing the full activity title when shortened. */}
+        <span
+          ref={(element) => {
+            setAnchor(element);
+            titleElement = element;
+          }}
+          class="activity__title"
+          data-activity-title
+          onMouseEnter={tip.onMouseEnter}
+          onMouseLeave={tip.onMouseLeave}
+          onPointerDown={tip.onPointerDown}
+        >
+          {props.summary}
+        </span>
+        <Show when={props.measure}>
+          {(text) => (
+            <span
+              class="activity__title-measure"
+              data-activity-title-measure
+              aria-hidden="true"
+              ref={(element) => {
+                measureElement = element;
+              }}
+            >
+              {text()}
+            </span>
+          )}
+        </Show>
       </span>
       <TooltipPopover
         anchor={anchor()}
