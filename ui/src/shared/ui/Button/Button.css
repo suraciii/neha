@@ -89,18 +89,22 @@
     color: var(--ink-3);
   }
 
-  .btn--ghost:hover:not(:disabled) {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
+  @media (hover: hover) {
+    .btn--ghost:hover:not(:disabled) {
+      background: var(--ink-hover-soft);
+      color: var(--ink);
+    }
   }
 
   .btn--ghost-danger {
     color: var(--danger);
   }
 
-  .btn--ghost-danger:hover:not(:disabled) {
-    background: var(--danger-soft);
-    color: var(--danger);
+  @media (hover: hover) {
+    .btn--ghost-danger:hover:not(:disabled) {
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
   }
 
   /* A text-only action that reads as a quiet link but keeps the shared button

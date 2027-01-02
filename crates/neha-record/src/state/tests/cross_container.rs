@@ -6,7 +6,7 @@ use crate::state::{
     ChatView, GroupView, NO_SUCH_READABLE_CONTAINER, POST_ROLE_REQUIRED_REFUSAL, RunView,
     SHARED_CROSS_CONTAINER_REFUSAL, SOLO_CROSS_CONTAINER_REFUSAL, State, WritableTarget,
     can_post_target, cross_container_read_allowed, cross_container_write_allowed,
-    resolve_readable_target_container, resolve_writable_target_container,
+    has_readable_container, resolve_readable_target_container, resolve_writable_target_container,
 };
 use neha::record::{
     AutomationSchedule, AutomationTrigger, AutomationWatch, AutomationWebhook, BotAccess,
@@ -364,6 +364,82 @@ fn a_user_chat_allows_cross_container_read_only_for_its_attended_run() {
         bob_chat,
         &bob_run
     ));
+}
+
+#[test]
+fn has_readable_container_covers_groups_boards_and_the_acting_users_read() {
+    let owner = Id::new();
+    let other = Id::new();
+    let ordinary = Id::new();
+    let primary = Id::new();
+    let setup = || {
+        let mut state = State::default();
+        state
+            .bots
+            .insert(ordinary, bot_view(ordinary, owner, BotAccess::OwnerOnly));
+        state
+            .bots
+            .insert(primary, bot_view(primary, owner, BotAccess::OwnerOnly));
+        state.primary_bots.insert(owner, primary);
+        state
+    };
+
+    let empty = State::default();
+    assert!(!has_readable_container(&empty, ordinary, owner));
+    assert!(!has_readable_container(&empty, primary, owner));
+
+    // A readable Group alone enables the Group branch.
+    let mut group_state = setup();
+    let group = Id::new();
+    group_state.groups.insert(
+        group,
+        group_view(
+            group,
+            owner,
+            vec![
+                grant(GroupMemberRef::Bot { id: ordinary }, "read"),
+                grant(GroupMemberRef::User { id: owner }, "read"),
+            ],
+            false,
+        ),
+    );
+    assert!(has_readable_container(&group_state, ordinary, owner));
+    assert!(has_readable_container(&group_state, primary, owner));
+
+    // An owner's Group not granted to the ordinary Bot is reachable by the
+    // Primary Bot through Space management, but not by the ordinary Bot.
+    let mut ungranted = setup();
+    let group = Id::new();
+    ungranted
+        .groups
+        .insert(group, group_view(group, owner, Vec::new(), false));
+    assert!(!has_readable_container(&ungranted, ordinary, owner));
+    assert!(has_readable_container(&ungranted, primary, owner));
+
+    // A readable standalone Board enables the Board branch with no Group.
+    let mut board_state = setup();
+    let board = Id::new();
+    board_state.boards.insert(
+        board,
+        board_view(
+            board,
+            owner,
+            vec![grant(GroupMemberRef::Bot { id: ordinary }, "read")],
+            false,
+        ),
+    );
+    assert!(has_readable_container(&board_state, ordinary, owner));
+    assert!(has_readable_container(&board_state, primary, owner));
+
+    // Another User's private Group is unreadable by the acting User, so even
+    // the Primary Bot does not see it.
+    let mut private = setup();
+    let group = Id::new();
+    private
+        .groups
+        .insert(group, group_view(group, other, Vec::new(), false));
+    assert!(!has_readable_container(&private, ordinary, owner));
+    assert!(!has_readable_container(&private, primary, owner));
 }
 
 #[test]

@@ -14049,7 +14049,7 @@ async fn pre_run_compaction_carries_stopped_annotations_and_prior_traces() {
     );
     // The older span stays just below the pressure threshold; the retained
     // newest turn is large enough to make the cut land on it.
-    let filler = "padding context words ".repeat(93);
+    let filler = "padding context words ".repeat(97);
     let tail_filler = "padding context words ".repeat(181);
     space
         .record(

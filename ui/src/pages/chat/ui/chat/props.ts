@@ -63,7 +63,7 @@ import type { GroupMembersRequest } from "../../model/groupView";
 import type { ChatLocateRequest } from "../../model/libraryOrigin";
 import type { ScreenState } from "../../model/screen";
 import type { ConversationLoadState } from "../../model/store";
-import type { DigestCardView } from "../../model/surface";
+import type { DigestCardView, DirectInspectTarget } from "../../model/surface";
 import type { ThreadCache } from "../../model/threadCache";
 import type { BackgroundWorkItem } from "../../model/workStop";
 import type { GroupAction } from "../GroupActionDialog";
@@ -524,6 +524,8 @@ export interface ChatActionsPort {
   // Opens the app-level Run details reader over this mounted Chat. An action
   // row carries the action the reader should land on.
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
+  // Opens one action or the Run's usage in the direct inspection sheet.
+  onInspect?: (run: string, target: DirectInspectTarget, trigger: HTMLElement) => void;
   // Opens the current single-Chat Run's plan quick look. The page builds the
   // live plan and Stop permission from the Run this row showed.
   onOpenPlan: Accessor<((run: string, trigger: HTMLElement) => void) | undefined>;

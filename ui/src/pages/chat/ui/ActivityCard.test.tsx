@@ -13,9 +13,11 @@ import type {
 } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { computerDisplayName } from "@/shared/lib/computers";
-import { closeShortcutLayer } from "@/shared/lib/interaction";
+import { compactTokens } from "@/shared/lib/format";
+import { closeShortcutLayer, FINE_POINTER_QUERY } from "@/shared/lib/interaction";
 import { toolDisplayName } from "@/shared/lib/tools";
-import { stubMatchMedia } from "@/test/browserEnv";
+import { stubMatchMedia, stubResizeObserver } from "@/test/browserEnv";
+import type { DirectInspectTarget } from "../model/surface";
 import ActivityCard, {
   closeWindowPreview,
   visibleActionCount,
@@ -162,6 +164,7 @@ interface RenderOptions {
   jobline?: boolean;
   voiceJobline?: boolean;
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
+  onInspect?: (run: string, target: DirectInspectTarget, trigger: HTMLElement) => void;
   onOpenPlan?: (run: string, trigger: HTMLElement) => void;
   onOpenSettingsModels?: () => void;
   onContinue?: () => unknown;
@@ -205,6 +208,7 @@ function renderCard(activityValue: RunActivity, options: RenderOptions = {}) {
       jobline={options.jobline}
       voiceJobline={options.voiceJobline}
       onOpenRun={options.onOpenRun}
+      onInspect={options.onInspect}
       onOpenPlan={options.onOpenPlan}
       onOpenSettingsModels={options.onOpenSettingsModels}
       onContinue={options.onContinue}
@@ -231,6 +235,24 @@ function renderCard(activityValue: RunActivity, options: RenderOptions = {}) {
 
 function titleOf(view: ReturnType<typeof render>): string {
   return view.container.querySelector(".activity__title")?.textContent ?? "";
+}
+
+function usageButton(view: ReturnType<typeof render>): HTMLButtonElement {
+  return within(view.container).getByRole("button", {
+    name: new RegExp(`^${t("runDetails.usage")} · `),
+  });
+}
+
+function queryUsageButton(view: ReturnType<typeof render>): HTMLButtonElement | null {
+  return within(view.container).queryByRole("button", {
+    name: new RegExp(`^${t("runDetails.usage")} · `),
+  });
+}
+
+function panelOf(view: ReturnType<typeof render>): HTMLElement | null {
+  const head = view.container.querySelector<HTMLButtonElement>("button[aria-expanded]");
+  const id = head?.getAttribute("aria-controls");
+  return id ? document.getElementById(id) : null;
 }
 
 function cardText(view: ReturnType<typeof render>): string {
@@ -293,6 +315,1026 @@ describe("ActivityCard identity avatar motion", () => {
     expect(avatar?.querySelector("[data-vermilion-cue]")).toBeNull();
     view.unmount();
   });
+});
+
+function usageRecord(overrides: Partial<Usage> = {}): Usage {
+  return {
+    uncached_input: 0,
+    cache_read: 0,
+    cache_write: 0,
+    output: 0,
+    reasoning: 0,
+    web_search_requests: 0,
+    ...overrides,
+  };
+}
+
+function completedWithCategories(categories: string, count = 1): string {
+  const completed =
+    count === 1 ? t("chat.activity.completed.one") : t("chat.activity.completed", { count });
+  return t("chat.activity.withCategories", { completed, categories });
+}
+
+async function settle() {
+  await Promise.resolve();
+  await Promise.resolve();
+  flush();
+}
+
+describe("ActivityCard fine-pointer rows", () => {
+  it("renders read-only rows with no buttons or chevrons on a coarse pointer", () => {
+    stubMatchMedia({ queries: { [FINE_POINTER_QUERY]: false }, width: 1440 });
+    const onInspect = vi.fn();
+    const onOpenRun = vi.fn();
+    const value = activity({
+      actions: [toolAction({ action: "a1", status: "succeeded" })],
+      subagents: [subagent({ run: "sub-1", title: "Research", status: "running" })],
+    });
+    const { view } = renderCard(value, { expanded: true, onInspect, onOpenRun });
+    const flow = within(view.container).getByRole("list");
+    expect(flow.querySelectorAll("button")).toHaveLength(0);
+    expect(flow.querySelector("svg")).toBeNull();
+    const rows = flowRows(view);
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.tagName).toBe("DIV");
+      expect(row.classList.contains("activity__row")).toBe(true);
+      fireEvent.click(row);
+    }
+    expect(onInspect).not.toHaveBeenCalled();
+    expect(onOpenRun).not.toHaveBeenCalled();
+  });
+
+  it("renders compact row buttons on a fine pointer and opens the direct inspector", () => {
+    stubMatchMedia({ queries: { [FINE_POINTER_QUERY]: true }, width: 1440 });
+    const onInspect = vi.fn();
+    const onOpenRun = vi.fn();
+    const value = activity({
+      actions: [toolAction({ action: "a1", status: "succeeded" })],
+      subagents: [subagent({ run: "sub-1", title: "Research", status: "running" })],
+    });
+    const { view } = renderCard(value, { expanded: true, onInspect, onOpenRun });
+    const actionRow = view.container.querySelector<HTMLButtonElement>('[data-action="a1"]');
+    expect(actionRow).not.toBeNull();
+    expect(actionRow?.classList.contains("activity__row-btn")).toBe(true);
+    expect(actionRow?.classList.contains("activity__row")).toBe(false);
+    expect(actionRow?.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(actionRow?.querySelector("svg")).not.toBeNull();
+    fireEvent.click(actionRow as HTMLButtonElement);
+    expect(onInspect).toHaveBeenCalledWith("r1", { kind: "action", action: "a1" }, actionRow);
+    expect(onOpenRun).not.toHaveBeenCalled();
+
+    const subagentRow = view.container.querySelector<HTMLButtonElement>('[data-subagent="sub-1"]');
+    expect(subagentRow?.classList.contains("activity__row-btn")).toBe(true);
+    expect(subagentRow?.classList.contains("activity__row")).toBe(false);
+    fireEvent.click(subagentRow as HTMLButtonElement);
+    expect(onOpenRun).toHaveBeenCalledWith("sub-1", subagentRow);
+  });
+
+  it("keeps the full-record fallback when only onOpenRun is offered", () => {
+    stubMatchMedia({ queries: { [FINE_POINTER_QUERY]: true }, width: 1440 });
+    const onOpenRun = vi.fn();
+    const { view } = renderCard(
+      activity({ actions: [toolAction({ action: "a1", status: "succeeded" })] }),
+      { expanded: true, onOpenRun },
+    );
+    const row = view.container.querySelector<HTMLButtonElement>('[data-action="a1"]');
+    expect(row).not.toBeNull();
+    fireEvent.click(row as HTMLButtonElement);
+    expect(onOpenRun).toHaveBeenCalledWith("r1", row, "a1");
+  });
+
+  it("keeps native web rows read-only on a fine pointer", () => {
+    stubMatchMedia({ queries: { [FINE_POINTER_QUERY]: true }, width: 1440 });
+    const onInspect = vi.fn();
+    const value = activity({
+      webActivities: [
+        {
+          step: 1,
+          activities: [{ kind: "fetch", url: "https://example.com/guide" }],
+        },
+      ],
+    });
+    const { view } = renderCard(value, { expanded: true, onInspect });
+    const web = view.container.querySelector<HTMLElement>("[data-web-activity]");
+    expect(web?.tagName).toBe("DIV");
+    expect(web?.querySelectorAll("svg")).toHaveLength(1);
+  });
+});
+
+describe("ActivityCard completed activity categories", () => {
+  it("counts categories before merging, orders by count then first appearance, and caps at three", () => {
+    const value = activity({
+      completed: true,
+      actions: [
+        toolAction({ action: "a1", tool: "screenshot" }),
+        toolAction({ action: "a2", tool: "write_file", summary: "notes.md" }),
+        toolAction({ action: "a3", tool: "list_files" }),
+        toolAction({ action: "a4", tool: "shell", summary: "ls" }),
+        toolAction({ action: "a5", tool: "shell", summary: "ls" }),
+        toolAction({ action: "a6", tool: "shell", summary: "ls" }),
+        toolAction({ action: "a7", tool: "shell", summary: "ls" }),
+      ],
+    });
+    const { view } = renderCard(value, { expanded: true });
+    expect(titleOf(view)).toBe(
+      completedWithCategories(
+        t("chat.activity.categoriesMore", {
+          categories: [
+            toolDisplayName("shell"),
+            toolDisplayName("screenshot"),
+            toolDisplayName("write_file"),
+          ].join(", "),
+        }),
+        7,
+      ),
+    );
+  });
+
+  it("breaks equal counts by first appearance and adds and-more only past three", () => {
+    const two = renderCard(
+      activity({
+        completed: true,
+        actions: [
+          toolAction({ action: "a1", tool: "shell", summary: "one" }),
+          toolAction({ action: "a2", tool: "read_file", summary: "two" }),
+        ],
+      }),
+      { expanded: true },
+    );
+    expect(titleOf(two.view)).toBe(
+      completedWithCategories(
+        [toolDisplayName("shell"), toolDisplayName("read_file")].join(", "),
+        2,
+      ),
+    );
+
+    const four = renderCard(
+      activity({
+        completed: true,
+        actions: [
+          toolAction({ action: "a1", tool: "read_file", summary: "a" }),
+          toolAction({ action: "a2", tool: "shell", summary: "b" }),
+          toolAction({ action: "a3", tool: "screenshot" }),
+          toolAction({ action: "a4", tool: "write_file", summary: "c" }),
+        ],
+      }),
+      { expanded: true },
+    );
+    expect(titleOf(four.view)).toBe(
+      completedWithCategories(
+        t("chat.activity.categoriesMore", {
+          categories: [
+            toolDisplayName("read_file"),
+            toolDisplayName("shell"),
+            toolDisplayName("screenshot"),
+          ].join(", "),
+        }),
+        4,
+      ),
+    );
+  });
+
+  it("deduplicates actions, web activity, and subagents in their own namespaces", () => {
+    const value = activity({
+      completed: true,
+      actions: [
+        toolAction({ action: "a1", tool: "read_file", summary: "notes.md" }),
+        toolAction({ action: "a1", tool: "read_file", summary: "notes.md" }),
+      ],
+      webActivities: [
+        {
+          step: 1,
+          activities: [
+            { kind: "fetch", url: "https://example.com/a" },
+            { kind: "fetch", url: "https://example.com/b" },
+          ],
+        },
+        {
+          step: 1,
+          activities: [{ kind: "fetch", url: "https://example.com/c" }],
+        },
+      ],
+      subagents: [
+        subagent({ run: "sub-1", title: "Research", status: "succeeded" }),
+        subagent({ run: "sub-1", title: "Research", status: "succeeded" }),
+      ],
+    });
+    const { view } = renderCard(value, { expanded: true });
+    expect(titleOf(view)).toBe(
+      completedWithCategories(
+        [
+          toolDisplayName("web_fetch"),
+          toolDisplayName("read_file"),
+          t("runDetails.subagents"),
+        ].join(", "),
+        2,
+      ),
+    );
+  });
+
+  it("keeps an external tool named shell out of the built-in shell category", () => {
+    const value = activity({
+      completed: true,
+      actions: [
+        toolAction({ action: "a1", tool: "shell", server: "s1", summary: "one" }),
+        toolAction({ action: "a2", tool: "shell", summary: "builtin" }),
+        toolAction({ action: "a3", tool: "shell", server: "s1", summary: "two" }),
+      ],
+    });
+    const { view } = renderCard(value, { expanded: true });
+    expect(titleOf(view)).toBe(
+      completedWithCategories(
+        [toolDisplayName("shell", true), toolDisplayName("shell", false)].join(", "),
+        3,
+      ),
+    );
+  });
+
+  it("counts native web activity in the same bucket as its built-in web tool", () => {
+    const value = activity({
+      completed: true,
+      actions: [
+        toolAction({ action: "a1", tool: "shell", summary: "ls" }),
+        toolAction({ action: "a2", tool: "read_file", summary: "notes.md" }),
+        toolAction({ action: "a3", tool: "write_file", summary: "out.md" }),
+        toolAction({ action: "a4", tool: "web_search", summary: "query" }),
+      ],
+      webActivities: [
+        {
+          step: 1,
+          activities: [{ kind: "search", queries: ["docs"] }],
+        },
+      ],
+    });
+    const { view } = renderCard(value, { expanded: true });
+    expect(titleOf(view)).toBe(
+      completedWithCategories(
+        t("chat.activity.categoriesMore", {
+          categories: [
+            toolDisplayName("web_search"),
+            toolDisplayName("shell"),
+            toolDisplayName("read_file"),
+          ].join(", "),
+        }),
+        4,
+      ),
+    );
+  });
+
+  it("maps the built-in app action family to tool.appAct without folding app_windows", () => {
+    const family = [
+      "app_act",
+      "app_click",
+      "app_type",
+      "app_type_secret",
+      "app_set_value",
+      "app_scroll",
+    ];
+    const value = activity({
+      completed: true,
+      actions: family.map((tool, index) =>
+        toolAction({ action: `a${index + 1}`, tool, summary: `step ${index}` }),
+      ),
+    });
+    const { view } = renderCard(value, { expanded: true });
+    expect(titleOf(view)).toBe(completedWithCategories(t("tool.appAct"), family.length));
+
+    const windows = renderCard(
+      activity({
+        completed: true,
+        actions: [toolAction({ action: "w1", tool: "app_windows" })],
+      }),
+      { expanded: true },
+    );
+    expect(titleOf(windows.view)).toBe(completedWithCategories(toolDisplayName("app_windows"), 1));
+  });
+
+  it("falls back to the total title when there are no categories or on failed, stopped, and working runs", () => {
+    const empty = renderCard(activity({ completed: true }), { expanded: true });
+    expect(titleOf(empty.view)).toBe(t("chat.activity.completed", { count: 0 }));
+    const webOnly = renderCard(
+      activity({
+        completed: true,
+        webActivities: [{ step: 1, activities: [{ kind: "search", queries: ["docs"] }] }],
+        subagents: [subagent({ run: "sub-1", title: "Research", status: "succeeded" })],
+      }),
+      { expanded: true },
+    );
+    expect(titleOf(webOnly.view)).toBe(t("chat.activity.completed", { count: 0 }));
+    const working = renderCard(
+      activity({
+        actions: [
+          toolAction({ action: "a1", tool: "read_file", status: "running", summary: "notes.md" }),
+        ],
+      }),
+    );
+    expect(titleOf(working.view)).toBe(
+      t("chat.activity.workingToolTarget", {
+        tool: toolDisplayName("read_file"),
+        target: "notes.md",
+      }),
+    );
+    const failed = renderCard(
+      activity({ completed: true, actions: [toolAction({ action: "a1" })] }),
+      { failed: true, expanded: true },
+    );
+    expect(titleOf(failed.view)).toBe(t("chat.failed"));
+    const stopped = renderCard(
+      activity({ completed: true, actions: [toolAction({ action: "a1" })] }),
+      { stopped: true, expanded: true },
+    );
+    expect(titleOf(stopped.view)).toBe(
+      `${t("chat.activity.stopped.title")} · ${t("chat.activity.stopped.kept")}`,
+    );
+  });
+
+  it("keeps the Bot name in a completed Group title's accessible name", () => {
+    const value = activity({
+      completed: true,
+      actions: [toolAction({ action: "a1", tool: "read_file", summary: "notes.md" })],
+    });
+    const { view } = renderCard(value, {
+      expanded: true,
+      showBot: true,
+      botName: "Scout",
+      onOpenRun: vi.fn(),
+    });
+    const head = within(view.container).getByRole("button", { name: /^Scout · / });
+    expect(head.getAttribute("aria-label")).toBe(
+      `Scout · ${completedWithCategories(toolDisplayName("read_file"), 1)}`,
+    );
+  });
+
+  it("uses the Chinese category separator and vertical bar in the Chinese catalog", () => {
+    useLocale("zh-CN");
+    const value = activity({
+      completed: true,
+      actions: [
+        toolAction({ action: "a1", tool: "read_file", summary: "a" }),
+        toolAction({ action: "a2", tool: "shell", summary: "b" }),
+        toolAction({ action: "a3", tool: "screenshot" }),
+        toolAction({ action: "a4", tool: "write_file", summary: "c" }),
+      ],
+    });
+    const { view } = renderCard(value, { expanded: true });
+    expect(titleOf(view)).toBe(
+      completedWithCategories(
+        `${[
+          toolDisplayName("read_file"),
+          toolDisplayName("shell"),
+          toolDisplayName("screenshot"),
+        ].join("、")}等`,
+        4,
+      ),
+    );
+    expect(titleOf(view)).toContain("｜");
+  });
+
+  it("falls back to the count and adds full kinds when the expanded title overflows", async () => {
+    const resize = stubResizeObserver();
+    const value = activity({
+      completed: true,
+      actions: [
+        toolAction({ action: "a1", tool: "read_file", summary: "a" }),
+        toolAction({ action: "a2", tool: "shell", summary: "b" }),
+        toolAction({ action: "a3", tool: "screenshot" }),
+        toolAction({ action: "a4", tool: "write_file", summary: "c" }),
+      ],
+    });
+    const { view } = renderCard(value, { expanded: true });
+    await settle();
+    const title = view.container.querySelector<HTMLElement>("[data-activity-title]");
+    const measure = view.container.querySelector<HTMLElement>("[data-activity-title-measure]");
+    const wrap = view.container.querySelector<HTMLElement>("[data-activity-title-wrap]");
+    expect(title).not.toBeNull();
+    expect(measure).not.toBeNull();
+    Object.defineProperty(title as HTMLElement, "clientWidth", { configurable: true, value: 120 });
+    Object.defineProperty(measure as HTMLElement, "scrollWidth", {
+      configurable: true,
+      value: 121,
+    });
+    resize.trigger(wrap as HTMLElement);
+    flush();
+    await settle();
+    expect(titleOf(view)).toBe(
+      completedWithCategories(
+        t("chat.activity.categoriesMore", {
+          categories: [
+            toolDisplayName("read_file"),
+            toolDisplayName("shell"),
+            toolDisplayName("screenshot"),
+          ].join(", "),
+        }),
+        4,
+      ),
+    );
+    expect(view.container.querySelector("[data-activity-full-kinds]")).toBeNull();
+    Object.defineProperty(measure as HTMLElement, "scrollWidth", {
+      configurable: true,
+      value: 300,
+    });
+    resize.trigger(wrap as HTMLElement);
+    flush();
+    await settle();
+    expect(titleOf(view)).toBe(t("chat.activity.completed", { count: 4 }));
+    const head = view.container.querySelector<HTMLButtonElement>("button[aria-expanded]");
+    const panel = panelOf(view);
+    expect(panel?.firstElementChild?.hasAttribute("data-activity-full-kinds")).toBe(true);
+    const fullKinds = panel?.querySelector<HTMLElement>("[data-activity-full-kinds]");
+    expect(fullKinds?.getAttribute("aria-hidden")).toBe("true");
+    expect(fullKinds?.textContent).toBe(
+      t("chat.activity.categoriesMore", {
+        categories: [
+          toolDisplayName("read_file"),
+          toolDisplayName("shell"),
+          toolDisplayName("screenshot"),
+        ].join(", "),
+      }),
+    );
+    expect(head?.getAttribute("aria-label")).toBe(
+      completedWithCategories(
+        t("chat.activity.categoriesMore", {
+          categories: [
+            toolDisplayName("read_file"),
+            toolDisplayName("shell"),
+            toolDisplayName("screenshot"),
+          ].join(", "),
+        }),
+        4,
+      ),
+    );
+    // Re-measuring with the same full-sentence source keeps the overflow state stable.
+    resize.trigger(wrap as HTMLElement);
+    flush();
+    await settle();
+    expect(titleOf(view)).toBe(t("chat.activity.completed", { count: 4 }));
+    expect(view.container.querySelector("[data-activity-full-kinds]")).not.toBeNull();
+
+    const headElement = wrap?.parentElement as HTMLElement;
+    const summaryElement = headElement.parentElement as HTMLElement;
+    Object.defineProperty(headElement, "clientWidth", { configurable: true, value: 120 });
+    Object.defineProperty(summaryElement, "clientWidth", { configurable: true, value: 400 });
+    resize.trigger(wrap as HTMLElement);
+    flush();
+    await settle();
+    expect(titleOf(view)).toBe(
+      completedWithCategories(
+        t("chat.activity.categoriesMore", {
+          categories: [
+            toolDisplayName("read_file"),
+            toolDisplayName("shell"),
+            toolDisplayName("screenshot"),
+          ].join(", "),
+        }),
+        4,
+      ),
+    );
+    expect(view.container.querySelector("[data-activity-full-kinds]")).toBeNull();
+  });
+
+  it("keeps the full title collapsed when it overflows and adds no full-kinds paragraph", async () => {
+    const resize = stubResizeObserver();
+    const value = activity({
+      completed: true,
+      actions: [
+        toolAction({ action: "a1", tool: "read_file", summary: "a" }),
+        toolAction({ action: "a2", tool: "shell", summary: "b" }),
+      ],
+    });
+    const { view } = renderCard(value, { expanded: false });
+    await settle();
+    const title = view.container.querySelector<HTMLElement>("[data-activity-title]");
+    const measure = view.container.querySelector<HTMLElement>("[data-activity-title-measure]");
+    Object.defineProperty(title as HTMLElement, "clientWidth", { configurable: true, value: 80 });
+    Object.defineProperty(measure as HTMLElement, "scrollWidth", {
+      configurable: true,
+      value: 300,
+    });
+    resize.trigger(
+      view.container.querySelector<HTMLElement>("[data-activity-title-wrap]") as HTMLElement,
+    );
+    flush();
+    await settle();
+    expect(titleOf(view)).toBe(
+      completedWithCategories(
+        [toolDisplayName("read_file"), toolDisplayName("shell")].join(", "),
+        2,
+      ),
+    );
+    expect(view.container.querySelector("[data-activity-full-kinds]")).toBeNull();
+  });
+});
+
+describe("ActivityCard usage shortcut", () => {
+  const usage = usageRecord({
+    uncached_input: 3_000,
+    cache_read: 41_400,
+    cache_write: 600,
+    output: 3_200,
+  });
+  const body = `${t("chat.activity.usageTokens", { tokens: compactTokens(48_200) })} · ${t("runDetails.cachePercent", { percent: "92" })}`;
+
+  it("sits directly above View full process and opens the direct usage sheet", () => {
+    const onInspect = vi.fn();
+    const { view } = renderCard(
+      activity({ completed: true, usage, actions: [toolAction({ action: "a1" })] }),
+      { expanded: true, onInspect, onOpenRun: vi.fn() },
+    );
+    const button = usageButton(view);
+    expect(button.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(button.getAttribute("aria-label")).toBe(`${t("runDetails.usage")} · ${body}`);
+    expect(button.textContent).toContain(body);
+    const viewFull = within(view.container).getByRole("button", {
+      name: t("chat.activity.viewFull"),
+    });
+    expect(button.nextElementSibling).toBe(viewFull);
+    fireEvent.click(button);
+    expect(onInspect).toHaveBeenCalledWith("r1", { kind: "usage" }, button);
+  });
+
+  it("reports only the total when there is no positive cache hit", () => {
+    const onInspect = vi.fn();
+    const { view } = renderCard(
+      activity({
+        completed: true,
+        usage: usageRecord({ uncached_input: 100 }),
+        actions: [toolAction({ action: "a1" })],
+      }),
+      { expanded: true, onInspect },
+    );
+    const button = usageButton(view);
+    const tokens = t("chat.activity.usageTokens", { tokens: compactTokens(100) });
+    expect(button.getAttribute("aria-label")).toBe(`${t("runDetails.usage")} · ${tokens}`);
+    expect(button.textContent).not.toContain(t("runDetails.cachePercent", { percent: "0" }));
+  });
+
+  it("excludes reasoning tokens from the usage total", () => {
+    const onInspect = vi.fn();
+    const { view } = renderCard(
+      activity({
+        completed: true,
+        usage: usageRecord({
+          uncached_input: 100,
+          output: 20,
+          reasoning: 900_000,
+        }),
+        actions: [toolAction({ action: "a1" })],
+      }),
+      { expanded: true, onInspect },
+    );
+    const button = usageButton(view);
+    const tokens = t("chat.activity.usageTokens", { tokens: compactTokens(120) });
+    expect(button.getAttribute("aria-label")).toBe(`${t("runDetails.usage")} · ${tokens}`);
+    expect(button.textContent).not.toContain(compactTokens(900_120));
+  });
+
+  it("renders nothing without valid positive usage, details, permission, or a successful completion", () => {
+    const cases: Array<{ value: RunActivity; options?: RenderOptions }> = [
+      {
+        value: activity({ completed: true, usage: null, actions: [toolAction({ action: "a1" })] }),
+        options: { onInspect: vi.fn() },
+      },
+      {
+        value: activity({
+          completed: true,
+          usage: usageRecord(),
+          actions: [toolAction({ action: "a1" })],
+        }),
+        options: { onInspect: vi.fn() },
+      },
+      {
+        value: activity({
+          completed: true,
+          usage: usageRecord({ uncached_input: Number.NaN, output: -5 }),
+          actions: [toolAction({ action: "a1" })],
+        }),
+        options: { onInspect: vi.fn() },
+      },
+      {
+        value: activity({ completed: true, usage, actions: [toolAction({ action: "a1" })] }),
+        options: {},
+      },
+      {
+        value: activity({ completed: true, usage, actions: [toolAction({ action: "a1" })] }),
+        options: { onInspect: vi.fn(), failed: true },
+      },
+      {
+        value: activity({ completed: true, usage, actions: [toolAction({ action: "a1" })] }),
+        options: { onInspect: vi.fn(), stopped: true },
+      },
+      {
+        value: activity({
+          completed: false,
+          usage,
+          actions: [toolAction({ action: "a1", status: "running" })],
+        }),
+        options: { onInspect: vi.fn() },
+      },
+      {
+        value: activity({ completed: true, usage }),
+        options: { onInspect: vi.fn() },
+      },
+    ];
+    for (const entry of cases) {
+      const { view } = renderCard(entry.value, { expanded: true, ...entry.options });
+      expect(queryUsageButton(view)).toBeNull();
+    }
+  });
+
+  it("omits the visible Usage prefix in narrow English but keeps it in the accessible name and Chinese", () => {
+    stubMatchMedia({ width: 390 });
+    const onInspect = vi.fn();
+    const { view } = renderCard(
+      activity({ completed: true, usage, actions: [toolAction({ action: "a1" })] }),
+      { expanded: true, onInspect },
+    );
+    const button = usageButton(view);
+    expect(button.textContent).not.toContain(t("runDetails.usage"));
+    expect(button.getAttribute("aria-label")).toBe(`${t("runDetails.usage")} · ${body}`);
+
+    useLocale("zh-CN");
+    const zhBody = `${t("chat.activity.usageTokens", { tokens: compactTokens(48_200) })} · ${t("runDetails.cachePercent", { percent: "92" })}`;
+    const zh = renderCard(
+      activity({ completed: true, usage, actions: [toolAction({ action: "a1" })] }),
+      { expanded: true, onInspect },
+    );
+    const zhButton = usageButton(zh.view);
+    expect(zhButton.textContent).toContain(`${t("runDetails.usage")} · `);
+    expect(zhButton.textContent).toContain(zhBody);
+  });
+
+  it("shows the English prefix on a wide container and hides it at 280px", async () => {
+    const resize = stubResizeObserver();
+    const onInspect = vi.fn();
+    const { view } = renderCard(
+      activity({ completed: true, usage, actions: [toolAction({ action: "a1" })] }),
+      { expanded: true, onInspect },
+    );
+    const button = usageButton(view);
+    await settle();
+    Object.defineProperty(button as HTMLElement, "clientWidth", { configurable: true, value: 320 });
+    resize.trigger(button as HTMLElement);
+    flush();
+    expect(button.textContent).toContain(`${t("runDetails.usage")} · ${body}`);
+    Object.defineProperty(button as HTMLElement, "clientWidth", { configurable: true, value: 280 });
+    resize.trigger(button as HTMLElement);
+    flush();
+    expect(button.textContent).not.toContain(t("runDetails.usage"));
+    expect(button.getAttribute("aria-label")).toBe(`${t("runDetails.usage")} · ${body}`);
+  });
+});
+
+describe("ActivityCard running title dwell", () => {
+  function dynamicCard(initial: RunActivity, options: { computers?: Computer[] } = {}) {
+    const [value, setValue] = createSignal(initial);
+    const [failed, setFailed] = createSignal(false);
+    const [stopped, setStopped] = createSignal(false);
+    const [expanded, setExpanded] = createSignal(true);
+    const view = render(() => (
+      <ActivityCard
+        activity={value()}
+        expanded={expanded()}
+        onExpandChange={setExpanded}
+        botName="Scout"
+        files={{}}
+        failed={failed()}
+        stopped={stopped()}
+        computers={options.computers}
+        onInspect={vi.fn()}
+      />
+    ));
+    flush();
+    return { view, setValue, setFailed, setStopped };
+  }
+
+  const running = (action: string, summary: string): RunActivity =>
+    activity({
+      actions: [toolAction({ action, tool: "read_file", status: "running", summary })],
+    });
+
+  it("holds a same-kind running title for 150ms and shows the latest change after it", () => {
+    vi.useFakeTimers();
+    const h = dynamicCard(running("a1", "notes.md"));
+    const first = t("chat.activity.workingToolTarget", {
+      tool: toolDisplayName("read_file"),
+      target: "notes.md",
+    });
+    const second = t("chat.activity.workingToolTarget", {
+      tool: toolDisplayName("read_file"),
+      target: "other.md",
+    });
+    expect(titleOf(h.view)).toBe(first);
+    h.setValue(running("a2", "other.md"));
+    flush();
+    expect(titleOf(h.view)).toBe(first);
+    vi.advanceTimersByTime(149);
+    flush();
+    expect(titleOf(h.view)).toBe(first);
+    vi.advanceTimersByTime(1);
+    flush();
+    expect(titleOf(h.view)).toBe(second);
+  });
+
+  it("switches failed, stopped, completed, waking, and user-active titles without delay", () => {
+    vi.useFakeTimers();
+    const h = dynamicCard(running("a1", "notes.md"));
+    const first = titleOf(h.view);
+    h.setValue(running("a2", "other.md"));
+    flush();
+    expect(titleOf(h.view)).toBe(first);
+    h.setFailed(true);
+    flush();
+    expect(titleOf(h.view)).toBe(t("chat.failed"));
+
+    h.setFailed(false);
+    h.setStopped(true);
+    flush();
+    expect(titleOf(h.view)).toBe(
+      `${t("chat.activity.stopped.title")} · ${t("chat.activity.stopped.kept")}`,
+    );
+
+    h.setStopped(false);
+    h.setValue(
+      activity({
+        completed: true,
+        actions: [toolAction({ action: "a1", status: "succeeded" })],
+      }),
+    );
+    flush();
+    expect(titleOf(h.view)).toBe(completedWithCategories(toolDisplayName("shell"), 1));
+
+    const waking = dynamicCard(running("a1", "notes.md"), {
+      computers: [queuedComputer()],
+    });
+    waking.setValue(
+      activity({
+        actions: [
+          toolAction({
+            action: "a2",
+            tool: "read_file",
+            computer: "p5",
+            status: "running",
+            summary: "other.md",
+          }),
+        ],
+      }),
+    );
+    flush();
+    expect(titleOf(waking.view)).toBe(t("chat.activity.waking", { computer: "Default Computer" }));
+
+    const active = dynamicCard(running("a1", "notes.md"));
+    active.setValue(
+      activity({
+        actions: [
+          toolAction({
+            action: "a2",
+            tool: "app_act",
+            status: "failed",
+            error: "USER_ACTIVE: hands on keyboard",
+            summary: "Google Chrome · click",
+          }),
+        ],
+      }),
+    );
+    flush();
+    expect(titleOf(active.view)).toBe(t("chat.activity.userActive", { app: "Google Chrome" }));
+
+    const planned = dynamicCard(running("a1", "notes.md"));
+    planned.setValue(activity({ plan: [{ title: "Plan step", state: "doing" }] }));
+    flush();
+    expect(titleOf(planned.view)).toBe("Plan step");
+  });
+});
+
+describe("ActivityCard scroll anchoring", () => {
+  function withFlowMetrics(run: () => Promise<void>) {
+    return (async () => {
+      const proto = HTMLElement.prototype;
+      const original = new Map<string, PropertyDescriptor | undefined>();
+      for (const name of ["getBoundingClientRect", "clientHeight"]) {
+        original.set(name, Object.getOwnPropertyDescriptor(proto, name));
+      }
+      Object.defineProperty(proto, "getBoundingClientRect", {
+        configurable: true,
+        value(this: HTMLElement) {
+          const scrollerTop = 200;
+          if (this.classList?.contains("chat__live")) {
+            return {
+              x: 0,
+              y: scrollerTop,
+              top: scrollerTop,
+              left: 0,
+              right: 400,
+              bottom: scrollerTop + 152,
+              width: 400,
+              height: 152,
+              toJSON() {},
+            };
+          }
+          if (this.classList?.contains("activity__flow")) {
+            let scroller: HTMLElement | undefined;
+            let parent = this.parentElement;
+            while (parent) {
+              if (parent.classList.contains("chat__live")) {
+                scroller = parent;
+                break;
+              }
+              parent = parent.parentElement;
+            }
+            const scrollTop = scroller?.scrollTop ?? 0;
+            const count = this.querySelectorAll("li").length;
+            const flowHeight = 120 + Math.max(0, count - 1) * 30;
+            // The sticky summary occupies the first 48px of the live strip;
+            // the flow itself starts below it inside the panel.
+            const contentTop = 48 + 100;
+            const contentBottom = contentTop + flowHeight;
+            const top = scrollerTop + contentTop - scrollTop;
+            const bottom = scrollerTop + contentBottom - scrollTop;
+            return {
+              x: 0,
+              y: top,
+              top,
+              left: 0,
+              right: 300,
+              bottom,
+              width: 300,
+              height: flowHeight,
+              toJSON() {},
+            };
+          }
+          return {
+            x: 0,
+            y: 0,
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            width: 0,
+            height: 0,
+            toJSON() {},
+          };
+        },
+      });
+      Object.defineProperty(proto, "clientHeight", {
+        configurable: true,
+        get() {
+          return this.classList?.contains("chat__live") ? 152 : 0;
+        },
+      });
+      try {
+        await run();
+      } finally {
+        for (const [name, descriptor] of original) {
+          if (descriptor) Object.defineProperty(proto, name, descriptor);
+          else Reflect.deleteProperty(proto, name);
+        }
+      }
+    })();
+  }
+
+  it("aligns the flow bottom on first expand and follows new actions while pinned", () =>
+    withFlowMetrics(async () => {
+      const [expanded, setExpanded] = createSignal(false);
+      const [value, setValue] = createSignal(
+        activity({
+          actions: [toolAction({ action: "a1", tool: "read_file", summary: "a.md" })],
+        }),
+      );
+      let scrollerEl!: HTMLDivElement;
+      const view = render(() => (
+        <div
+          class="chat__live"
+          ref={(element) => {
+            scrollerEl = element;
+          }}
+        >
+          <ActivityCard
+            activity={value()}
+            expanded={expanded()}
+            onExpandChange={setExpanded}
+            botName="Scout"
+            files={{}}
+            failed={false}
+            stopped={false}
+            onInspect={vi.fn()}
+          />
+        </div>
+      ));
+      flush();
+      const head = view.container.querySelector<HTMLButtonElement>("button[aria-expanded]");
+      fireEvent.click(head as HTMLButtonElement);
+      flush();
+      await settle();
+      expect(scrollerEl.scrollTop).toBe(120);
+      setValue(
+        activity({
+          actions: [
+            toolAction({ action: "a1", tool: "read_file", summary: "a.md" }),
+            toolAction({ action: "a2", tool: "shell", summary: "ls" }),
+          ],
+        }),
+      );
+      flush();
+      await settle();
+      expect(scrollerEl.scrollTop).toBe(150);
+    }));
+
+  it("does not pull the reader back after a manual scroll up", () =>
+    withFlowMetrics(async () => {
+      const [value, setValue] = createSignal(
+        activity({
+          actions: [toolAction({ action: "a1", tool: "read_file", summary: "a.md" })],
+        }),
+      );
+      let scrollerEl!: HTMLDivElement;
+      const view = render(() => (
+        <div
+          class="chat__live"
+          ref={(element) => {
+            scrollerEl = element;
+          }}
+        >
+          <ActivityCard
+            activity={value()}
+            expanded={true}
+            onExpandChange={() => {}}
+            botName="Scout"
+            files={{}}
+            failed={false}
+            stopped={false}
+            onInspect={vi.fn()}
+          />
+        </div>
+      ));
+      flush();
+      await settle();
+      expect(scrollerEl.scrollTop).toBe(120);
+      // Scrolling up 30px leaves the viewport inside the old 48px sticky
+      // offset error, but is still above the true flow bottom.
+      scrollerEl.scrollTop = 90;
+      scrollerEl.dispatchEvent(new Event("scroll"));
+      setValue(
+        activity({
+          actions: [
+            toolAction({ action: "a1", tool: "read_file", summary: "a.md" }),
+            toolAction({ action: "a2", tool: "shell", summary: "ls" }),
+          ],
+        }),
+      );
+      flush();
+      await settle();
+      expect(scrollerEl.scrollTop).toBe(90);
+    }));
+
+  it("does not pull the reader back after opening the earlier list", () =>
+    withFlowMetrics(async () => {
+      const [value, setValue] = createSignal(activity({ actions: manyActions(7) }));
+      let scrollerEl!: HTMLDivElement;
+      const view = render(() => (
+        <div
+          class="chat__live"
+          ref={(element) => {
+            scrollerEl = element;
+          }}
+        >
+          <ActivityCard
+            activity={value()}
+            expanded={true}
+            onExpandChange={() => {}}
+            botName="Scout"
+            files={{}}
+            failed={false}
+            stopped={false}
+            onInspect={vi.fn()}
+          />
+        </div>
+      ));
+      flush();
+      await settle();
+      expect(scrollerEl.scrollTop).toBe(270);
+      fireEvent.click(
+        within(view.container).getByRole("button", {
+          name: t("chat.activity.earlier.one", { count: 1 }),
+        }),
+      );
+      flush();
+      expect(scrollerEl.scrollTop).toBe(270);
+      setValue(activity({ actions: manyActions(8) }));
+      flush();
+      await settle();
+      expect(scrollerEl.scrollTop).toBe(270);
+    }));
+
+  it("skips scroll binding for a frozen inline card without a live scroller", () =>
+    withFlowMetrics(async () => {
+      const { view } = renderCard(
+        activity({ actions: [toolAction({ action: "a1", tool: "read_file", summary: "a.md" })] }),
+        { expanded: true },
+      );
+      await settle();
+      expect(panelOf(view)).not.toBeNull();
+    }));
 });
 
 describe("ActivityCard L0 phrase", () => {
@@ -403,11 +1445,21 @@ describe("ActivityCard L0 phrase", () => {
       }),
       { expanded: true },
     );
-    expect(titleOf(completed.view)).toBe(t("chat.activity.completed", { count: 2 }));
+    expect(titleOf(completed.view)).toBe(
+      t("chat.activity.withCategories", {
+        completed: t("chat.activity.completed", { count: 2 }),
+        categories: toolDisplayName("shell"),
+      }),
+    );
     const one = renderCard(
       activity({ completed: true, actions: [toolAction({ action: "a1", status: "succeeded" })] }),
     );
-    expect(titleOf(one.view)).toBe(t("chat.activity.completed.one"));
+    expect(titleOf(one.view)).toBe(
+      t("chat.activity.withCategories", {
+        completed: t("chat.activity.completed.one"),
+        categories: toolDisplayName("shell"),
+      }),
+    );
 
     const stopped = renderCard(
       activity({
@@ -2644,7 +3696,7 @@ describe("ActivityCard live row and recovery", () => {
 
     const readOnly = renderCard(value, { expanded: true });
     expect(readOnly.view.container.querySelector(".activity__view-full")).toBeNull();
-    expect(readOnly.view.container.querySelector("button.activity__row")).toBeNull();
+    expect(readOnly.view.container.querySelectorAll("button.activity__row-btn")).toHaveLength(0);
     const row = readOnly.view.container.querySelector<HTMLElement>('[data-action="a1"]');
     expect(row?.tagName).toBe("DIV");
     fireEvent.click(row as HTMLElement);
@@ -2667,7 +3719,8 @@ describe("ActivityCard live row and recovery", () => {
     const working = renderCard(value, { expanded: true, showBot: true });
     expect(working.view.container.querySelector("button.activity__head")).toBeNull();
     expect(working.view.container.querySelector(".activity__panel")).toBeNull();
-    expect(working.view.container.querySelector("button.activity__row")).toBeNull();
+    expect(working.view.container.querySelectorAll("button.activity__row-btn")).toHaveLength(0);
+    expect(working.view.container.querySelectorAll("button")).toHaveLength(0);
     expect(titleOf(working.view)).toBe(t("chat.activity.thinking"));
     for (const secret of ["秘密意图", "秘密计划", "f-secret"]) {
       expect(cardText(working.view)).not.toContain(secret);

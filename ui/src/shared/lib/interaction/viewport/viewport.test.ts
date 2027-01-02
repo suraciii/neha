@@ -1,6 +1,8 @@
+import { createRoot, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { watchViewportHeight } from "./viewport";
+import { stubMatchMedia } from "@/test/browserEnv";
+import { createFinePointer, FINE_POINTER_QUERY, watchViewportHeight } from "./viewport";
 
 interface FakeViewport {
   height: number;
@@ -71,5 +73,51 @@ describe("the viewport height", () => {
     expect(document.documentElement.style.getPropertyValue("--viewport-top")).toBe("0px");
     stop();
     expect(document.documentElement.style.getPropertyValue("--viewport-top")).toBe("");
+  });
+});
+
+describe("the fine pointer query", () => {
+  it("subscribes to a fine, hovering pointer and follows its change event", () => {
+    const media = stubMatchMedia({ queries: { [FINE_POINTER_QUERY]: true } });
+    let fine!: () => boolean;
+    const dispose = createRoot((stop) => {
+      fine = createFinePointer();
+      return stop;
+    });
+    expect(FINE_POINTER_QUERY).toBe("(pointer: fine) and (hover: hover)");
+    expect(fine()).toBe(true);
+    flush(() => media.setQuery(FINE_POINTER_QUERY, false));
+    expect(fine()).toBe(false);
+    flush(() => media.setQuery(FINE_POINTER_QUERY, true));
+    expect(fine()).toBe(true);
+    dispose();
+    expect(media.listenerCount(FINE_POINTER_QUERY)).toBe(0);
+  });
+
+  it("starts coarse when the query does not match", () => {
+    stubMatchMedia({ queries: { [FINE_POINTER_QUERY]: false } });
+    let fine!: () => boolean;
+    const dispose = createRoot((stop) => {
+      fine = createFinePointer();
+      return stop;
+    });
+    expect(fine()).toBe(false);
+    dispose();
+  });
+
+  it("defaults to fine when matchMedia is unavailable, matching the desktop viewport", () => {
+    const original = Object.getOwnPropertyDescriptor(window, "matchMedia");
+    Reflect.deleteProperty(window, "matchMedia");
+    try {
+      let fine!: () => boolean;
+      const dispose = createRoot((stop) => {
+        fine = createFinePointer();
+        return stop;
+      });
+      expect(fine()).toBe(true);
+      dispose();
+    } finally {
+      if (original) Object.defineProperty(window, "matchMedia", original);
+    }
   });
 });
