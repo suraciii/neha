@@ -666,8 +666,8 @@ export default function ActivityCard(props: ActivityCardProps) {
   const panelId = createUniqueId();
   const narrow = createNarrowViewport();
   const finePointer = createFinePointer();
-  // A Group's non-acting viewer sees only coarse state: no plan, actions,
-  // Files, or failure details of someone else's Run.
+  // A Group's non-acting viewer sees only coarse state: no work progress,
+  // actions, Files, or failure details of someone else's Run.
   const observer = () => Boolean(props.showBot) && !props.onOpenRun;
   // Why the Run failed: its own reason, else the last action that failed. Only
   // a failed Run names a failure reason; an intermediate tool error during a
@@ -1010,7 +1010,7 @@ export default function ActivityCard(props: ActivityCardProps) {
   const title = () => rawTitle().text;
 
   // Keep a running action title on screen for at least 150ms when it changes
-  // to another running title; plan, after-action, resumed, failure, stop,
+  // to another running title; work progress, after-action, resumed, failure, stop,
   // completion, waking, user-active, and locale changes replace it immediately.
   const [shownTitle, setShownTitle] = createSignal(untrack(title));
   let titleShownAt = Date.now();

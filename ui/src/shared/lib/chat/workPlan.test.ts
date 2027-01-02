@@ -201,6 +201,9 @@ describe("workProgressBriefs", () => {
     expect(workProgressRemainingText(summary({ done: 3, total: 4 }), "run")).toBe("Last step");
     expect(workProgressRemainingText(summary({ done: 3, total: 4 }), "paused")).toBe("1 step left");
     expect(workProgressRemainingText(summary({ done: 1, total: 4 }), "run")).toBe("3 steps left");
+    expect(workProgressRemainingText(summary({ done: 4, total: 4, doing_count: 0 }), "run")).toBe(
+      "All done",
+    );
   });
 });
 
@@ -271,6 +274,15 @@ describe("workPlanDelta", () => {
     const duplicateDelta = workPlanDelta(duplicatePrevious, duplicateCurrent);
     expect(duplicateDelta.finishedCount).toBeNull();
     expect(duplicateDelta.changed).toHaveLength(2);
+
+    const duplicatedCurrent = workPlanDelta(
+      [{ title: "Check", state: "done" }],
+      [
+        { title: "Check", state: "done" },
+        { title: "Check", state: "done" },
+      ],
+    );
+    expect(duplicatedCurrent.changed).toHaveLength(2);
 
     const reordered: PlanEntry[] = [
       { title: "Send", state: "pending" },
@@ -355,6 +367,97 @@ describe("workPlanUpdateSummary", () => {
         }),
       ),
     ).toMatchObject({ summary: "All done", allDone: true });
+  });
+
+  it("never claims a finished step when zero steps finished", () => {
+    const allPending: PlanEntry[] = [
+      { title: "Read", state: "pending" },
+      { title: "Write", state: "pending" },
+    ];
+    const created = workPlanUpdateSummary(
+      update({
+        entries: allPending,
+        previousEntries: null,
+        previousDone: null,
+        previousTotal: null,
+        changed: [],
+        finishedCount: null,
+      }),
+    );
+    expect(created).toMatchObject({ summary: "Progress update", detail: "Progress update" });
+    expect(created.detail).not.toContain("finished");
+
+    const started = workPlanUpdateSummary(
+      update({
+        entries: [
+          { title: "Read", state: "done" },
+          { title: "Write", state: "doing" },
+          { title: "Send", state: "pending" },
+        ],
+        previousEntries: [
+          { title: "Read", state: "done" },
+          { title: "Write", state: "pending" },
+          { title: "Send", state: "pending" },
+        ],
+        changed: [{ title: "Write", state: "doing" }],
+        finishedCount: 0,
+      }),
+    );
+    expect(started).toMatchObject({ summary: "1 step updated", detail: "1 step updated" });
+
+    const reopened = workPlanUpdateSummary(
+      update({
+        entries: [
+          { title: "Read", state: "doing" },
+          { title: "Write", state: "doing" },
+          { title: "Send", state: "pending" },
+        ],
+        previousEntries: [
+          { title: "Read", state: "done" },
+          { title: "Write", state: "doing" },
+          { title: "Send", state: "pending" },
+        ],
+        changed: [{ title: "Read", state: "doing" }],
+        finishedCount: null,
+      }),
+    );
+    expect(reopened).toMatchObject({ summary: "1 step updated", detail: "1 step updated" });
+
+    const renamed = workPlanUpdateSummary(
+      update({
+        entries: [
+          { title: "Read", state: "done" },
+          { title: "Write", state: "doing" },
+          { title: "Deliver", state: "pending" },
+        ],
+        previousEntries: [
+          { title: "Read", state: "done" },
+          { title: "Write", state: "doing" },
+          { title: "Send", state: "pending" },
+        ],
+        changed: [{ title: "Deliver", state: "pending" }],
+        finishedCount: null,
+      }),
+    );
+    expect(renamed).toMatchObject({ summary: "1 step updated", detail: "1 step updated" });
+
+    const reordered = workPlanUpdateSummary(
+      update({
+        entries: [
+          { title: "Write", state: "doing" },
+          { title: "Read", state: "done" },
+          { title: "Send", state: "pending" },
+        ],
+        previousEntries: [
+          { title: "Read", state: "done" },
+          { title: "Write", state: "doing" },
+          { title: "Send", state: "pending" },
+        ],
+        changed: [],
+        finishedCount: null,
+      }),
+    );
+    expect(reordered).toMatchObject({ summary: "Progress update", detail: "Progress update" });
   });
 });
 

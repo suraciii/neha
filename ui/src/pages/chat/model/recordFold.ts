@@ -1530,7 +1530,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (!host.run.isSettled(run)) {
       host.run.settle(run);
       host.run.settleChat(host.registry.chatOf(run), run, outcome, usage);
-      // The Run's plan belongs to it and does not outlive it.
+      // The Run's row settles with it; work progress stays on the surface.
     }
     // A Run of this Bot ahead of ours may have ended and left a better place.
     const followed = host.run.followed();

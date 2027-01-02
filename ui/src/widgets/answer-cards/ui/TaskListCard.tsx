@@ -108,11 +108,16 @@ function rowProgressSummary(
   workPlanOf: TaskListCardProps["workPlanOf"],
   row: ListRow,
 ): WorkPlanSummary | null {
+  if (workPlanOf !== undefined) {
+    return workPlanOf(
+      row.entry.group || row.item.group,
+      row.entry.thread || row.item.thread,
+      row.entry.task ?? row.item.task,
+    );
+  }
   return (
-    workPlanOf?.(row.item.group, row.item.thread, row.item.task) ??
     (row.entry as TaskStatusEntryHydration & { work_plan_summary?: WorkPlanSummary })
-      .work_plan_summary ??
-    null
+      .work_plan_summary ?? null
   );
 }
 

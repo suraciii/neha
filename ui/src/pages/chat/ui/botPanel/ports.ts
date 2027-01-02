@@ -87,6 +87,7 @@ export interface BotPanelWorkspacePort {
   connectionUncertain?: Accessor<boolean>;
   current?: Accessor<ActiveWorkFocus | null>;
   workPlan?: Accessor<{ summary: WorkPlanSummary; entries: PlanEntry[] | null } | null>;
+  ensureWorkPlan?: (botId: string) => Promise<boolean>;
 }
 
 // The writes the page performs. The Chat runtime satisfies this port

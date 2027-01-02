@@ -155,6 +155,36 @@ describe("TaskListCard work progress", () => {
     );
     expect(rows[1]?.querySelector("[data-work-progress-inline]")).toBeNull();
   });
+
+  it("does not revive a cleared plan from the hydrated fallback summary", () => {
+    const row = entry() as TaskStatusEntryHydration & { work_plan_summary?: WorkPlanSummary };
+    row.work_plan_summary = summary();
+    const view = render(() => (
+      <TaskListCard card={listCard()} hydration={hydration([row])} workPlanOf={() => null} />
+    ));
+    expect(view.container.querySelector("[data-work-progress-inline]")).toBeNull();
+  });
+
+  it("looks up progress by the hydrated authoritative identity", () => {
+    const calls: Array<[string, string, string | undefined]> = [];
+    const row = entry({
+      task: TASK,
+      group: GROUP2,
+      thread: THREAD2,
+      title: "Hydrated task",
+    });
+    render(() => (
+      <TaskListCard
+        card={listCard()}
+        hydration={hydration([row])}
+        workPlanOf={(group, thread, task) => {
+          calls.push([group, thread, task]);
+          return null;
+        }}
+      />
+    ));
+    expect(calls).toContainEqual([GROUP2, THREAD2, TASK]);
+  });
 });
 
 describe("MessageCardRenderer work progress", () => {

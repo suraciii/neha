@@ -51,6 +51,10 @@
     .bot-activity:not([hidden]) {
       padding-top: var(--sp-4);
     }
+
+    .bot-activity__work {
+      margin-inline: calc(var(--sp-4) * -1);
+    }
   }
 
   /* Current work: compact key/value rows, a disclosure for the plan, and the

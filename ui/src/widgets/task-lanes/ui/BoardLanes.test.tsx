@@ -82,6 +82,29 @@ describe("BoardTaskLanes cards", () => {
     ).toBeNull();
   });
 
+  it("does not revive a cleared plan from the Task's fallback summary", async () => {
+    const rows = [
+      task("cleared", "in_progress", {
+        active_run: "run-1",
+        work_plan_summary: {
+          done: 2,
+          total: 4,
+          doing_count: 1,
+          updated_at: "2026-01-01T10:00:00.000Z",
+        },
+      }),
+    ];
+    const view = render(() => (
+      <Harness tasks={rows} liveOf={() => ({ activity: "running" })} workPlanOf={() => null} />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(1),
+    );
+    expect(
+      view.container.querySelector('[data-task="cleared"] [data-work-progress-card]'),
+    ).toBeNull();
+  });
+
   it("projects in_progress requests into Needs attention, shows blocked reasons, and keeps four lanes", async () => {
     const rows = [
       task("waiting-1", "waiting", { needs: ["done-1"] }),

@@ -1853,6 +1853,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // keeps the header readable.
   async function restoreActiveBot(chat: Chat) {
     const generation = epochs.run();
+    const workPlanRead = workPlans.beginRead(chat.id, null);
     try {
       const shown = await commands.command("bot_show", { bot: chat.bot });
       if (
@@ -1861,6 +1862,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         chatState.activeChat?.bot_usable === false
       ) {
         return;
+      }
+      if (shown.chat?.id === chat.id) {
+        workPlans.applyRead(workPlanRead, {
+          summary: shown.chat.work_plan_summary ?? null,
+        });
       }
       updateChat({
         activeBot: shown.bot,
@@ -2332,6 +2338,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (chat.bot_usable === false) return;
     const knownBeforeRead = new Set(Object.keys(chatState.runs[chat.id]?.active ?? {}));
     if (knownBeforeRead.size === 0) return;
+    const workPlanRead = workPlans.beginRead(chat.id, null);
     try {
       const shown = await commands.command("bot_show", { bot: chat.bot });
       if (epochs.session() !== session || epochs.run() !== generation) return;
@@ -2340,6 +2347,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const fresh = shown.chat;
       const current = chatState.activeChat;
       if (!fresh || fresh.id !== chat.id || !current) return;
+      workPlans.applyRead(workPlanRead, {
+        summary: fresh.work_plan_summary ?? null,
+      });
       const nextChat = { ...current, ...fresh } as Chat;
       const listed = chatState.chats.find((known) => known.id === fresh.id);
       updateChat({
@@ -2550,6 +2560,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     vault.reset();
     takeover.reset();
     runRuntime.resetSession();
+    workPlans.reset();
     workStop.reset();
     reset();
     vendorsRead = false;
@@ -2599,6 +2610,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     paneHandoff.dispose();
     conversationCache.reset();
     threadCache.reset();
+    workPlans.reset();
   }
 
   const recordHost: RecordHost = {

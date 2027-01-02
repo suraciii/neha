@@ -70,6 +70,7 @@ interface ActivityTabProps {
   onDrillChange?: (drilled: boolean) => void;
   // The Bot's Chat work-progress snapshot, when the store has one.
   workPlan?: Accessor<{ summary: WorkPlanSummary; entries: PlanEntry[] | null } | null>;
+  onNeedPlan?: () => Promise<boolean>;
 }
 
 // The Bot's Usage groups, in the contract's order. Every group opens to its
@@ -385,6 +386,47 @@ export default function ActivityTab(props: ActivityTabProps) {
     return t("bot.activity.status.idle");
   };
   const workPlan = () => props.workPlan?.() ?? null;
+  const [planFailed, setPlanFailed] = createSignal(false);
+  let planRequestKey: string | null = null;
+  let planGeneration = 0;
+  function requestWorkPlan() {
+    const current = workPlan();
+    if (!props.active || current === null || current.entries !== null) return;
+    if (props.onNeedPlan === undefined) return;
+    const key = `${props.botId()}\u0000${current.summary.updated_at}`;
+    if (planRequestKey === key) return;
+    planRequestKey = key;
+    const generation = ++planGeneration;
+    setPlanFailed(false);
+    void props.onNeedPlan().then(
+      (ok) => {
+        if (generation === planGeneration && !ok) setPlanFailed(true);
+      },
+      () => {
+        if (generation === planGeneration) setPlanFailed(true);
+      },
+    );
+  }
+  function retryWorkPlan() {
+    planRequestKey = null;
+    planGeneration += 1;
+    requestWorkPlan();
+  }
+  createTrackedEffect(() => {
+    const active = props.active;
+    const bot = props.botId();
+    const current = workPlan();
+    const entries = current?.entries ?? null;
+    const updatedAt = current?.summary.updated_at ?? null;
+    if (!active || bot === "" || current === null || entries !== null) {
+      planGeneration += 1;
+      planRequestKey = null;
+      setPlanFailed(false);
+      return;
+    }
+    void updatedAt;
+    requestWorkPlan();
+  });
   const workState = () =>
     workProgressStateOf({
       surface: "chat",
@@ -508,6 +550,8 @@ export default function ActivityTab(props: ActivityTabProps) {
                     embedded
                     showHeading
                     now={now()}
+                    entriesFailed={planFailed()}
+                    onRetryEntries={retryWorkPlan}
                   />
                 </div>
               )}

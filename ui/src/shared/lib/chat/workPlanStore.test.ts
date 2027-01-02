@@ -12,7 +12,8 @@ import type {
 } from "@/shared/api";
 import { createWorkPlanStore } from "./workPlanStore";
 
-const at = (minute: number) => `2026-01-01T10:${String(minute).padStart(2, "0")}:00.000Z`;
+const at = (minute: number) =>
+  new Date(Date.UTC(2026, 0, 1, 10, 0, 0, 0) + minute * 60_000).toISOString();
 
 const summary = (overrides: Partial<WorkPlanSummary> = {}): WorkPlanSummary => ({
   done: 1,
@@ -84,7 +85,7 @@ describe("createWorkPlanStore seeding", () => {
     expect(store.summaryOf("h1", null)).toMatchObject({ done: 2, updated_at: at(3) });
   });
 
-  it("seeds chats, groups, threads, and tasks, clearing when a summary disappears", () => {
+  it("seeds chats, groups, threads, and tasks without clearing live progress", () => {
     const store = createWorkPlanStore();
     const chat = {
       id: "h1",
@@ -96,7 +97,7 @@ describe("createWorkPlanStore seeding", () => {
     store.seedChat({ id: "h1" } as unknown as Chat);
     flush();
     expect(store.hasSurface("h1", null)).toBe(true);
-    expect(store.summaryOf("h1", null)).toBeNull();
+    expect(store.summaryOf("h1", null)).toEqual(summary());
 
     const group = {
       id: "g1",
@@ -109,6 +110,12 @@ describe("createWorkPlanStore seeding", () => {
     flush();
     expect(store.summaryOf("g1", "t1")?.updated_at).toBe(at(1));
     expect(store.hasSurface("g1", null)).toBe(false);
+    store.seedGroup({
+      id: "g1",
+      active_runs: [{ thread_id: "t1" }, { thread_id: null }],
+    } as unknown as Group);
+    flush();
+    expect(store.summaryOf("g1", "t1")?.updated_at).toBe(at(1));
 
     const thread = {
       thread: {
@@ -223,9 +230,11 @@ describe("createWorkPlanStore events and reads", () => {
     store.applyEvent(event({ seq: "t259", entries, at: at(259) }));
     flush();
     expect(store.updatesOf("h1", null).length).toBe(before);
+    expect(store.updatesOf("h1", null).at(-1)?.seq).toBe("t259");
     store.applyEvent(event({ seq: "t0", entries, at: at(300) }));
     flush();
     expect(store.updatesOf("h1", null).length).toBe(before);
+    expect(store.updatesOf("h1", null).at(-1)?.seq).toBe("t0");
   });
 
   it("keeps surfaces isolated and clears only the named one", () => {
@@ -295,5 +304,127 @@ describe("createWorkPlanStore events and reads", () => {
     flush();
     expect(store.summaryOf("h1", null)).toMatchObject({ done: 3, updated_at: at(5) });
     expect(second.read).toBe(2);
+  });
+
+  it("never revives a cleared surface from an older seed or event", () => {
+    const store = createWorkPlanStore();
+    store.applyEvent(event({ seq: "s1", chat: "h1", entries, at: at(2) }));
+    store.applyEvent(event({ seq: "s2", chat: "h1", entries: [], at: at(3) }));
+    flush();
+    expect(store.hasSurface("h1", null)).toBe(true);
+    expect(store.planOf("h1", null)).toBeNull();
+
+    store.seedSummary("h1", null, summary({ updated_at: at(2) }));
+    store.seedPlan("h1", null, plan(entries, at(2)));
+    store.seedChat({
+      id: "h1",
+      work_plan_summary: summary({ updated_at: at(2) }),
+    } as unknown as Chat);
+    store.applyEvent(event({ seq: "old", chat: "h1", entries, at: at(1) }));
+    flush();
+    expect(store.planOf("h1", null)).toBeNull();
+    expect(store.summaryOf("h1", null)).toBeNull();
+    expect(store.updatesOf("h1", null)).toHaveLength(1);
+
+    store.seedSummary("h1", null, summary({ updated_at: at(4), done: 2 }));
+    flush();
+    expect(store.summaryOf("h1", null)).toMatchObject({ done: 2, updated_at: at(4) });
+
+    store.applyEvent(event({ seq: "s3", chat: "g1", thread: "t1", entries, at: at(2) }));
+    store.applyEvent(event({ seq: "s4", chat: "g1", thread: "t1", entries: [], at: at(3) }));
+    flush();
+    store.seedThread({
+      thread: { id: "t1", chat: "g1", work_plan_summary: summary({ updated_at: at(2) }) },
+      work_plan: plan(entries, at(2)),
+      status: "idle",
+    } as unknown as ThreadSummary);
+    store.seedTask({
+      task: "k1",
+      group: "g1",
+      thread: "t1",
+      root_message: "t1",
+      work_plan_summary: summary({ updated_at: at(2) }),
+    } as unknown as TaskView);
+    flush();
+    expect(store.planOf("g1", "t1")).toBeNull();
+    expect(store.summaryOf("g1", "t1")).toBeNull();
+
+    store.clear("h1", null, at(5));
+    flush();
+    store.seedPlan("h1", null, plan(entries, at(4)));
+    store.seedSummary("h1", null, summary({ updated_at: at(5) }));
+    flush();
+    expect(store.summaryOf("h1", null)).toBeNull();
+    store.seedSummary("h1", null, summary({ updated_at: at(6), done: 3 }));
+    flush();
+    expect(store.summaryOf("h1", null)).toMatchObject({ done: 3, updated_at: at(6) });
+  });
+
+  it("keeps live progress when a late list snapshot arrives", () => {
+    const store = createWorkPlanStore();
+    store.applyEvent(event({ seq: "s1", chat: "h1", entries, at: at(3) }));
+    store.seedChats([
+      { id: "h1" } as unknown as Chat,
+      { id: "h1", work_plan_summary: summary({ updated_at: at(2) }) } as unknown as Chat,
+    ]);
+    flush();
+    expect(store.planOf("h1", null)?.entries).toEqual(entries);
+
+    store.applyEvent(event({ seq: "s2", chat: "g1", thread: "t1", entries, at: at(3) }));
+    store.seedGroups([
+      {
+        id: "g1",
+        active_runs: [
+          { thread_id: "t1", work_plan_summary: summary({ updated_at: at(2) }) },
+          { thread_id: "t2" },
+        ],
+      },
+    ] as unknown as Group[]);
+    flush();
+    expect(store.planOf("g1", "t1")?.entries).toEqual(entries);
+    expect(store.hasSurface("g1", "t2")).toBe(false);
+  });
+
+  it("keeps read tokens unset until a read settles and ignores stale reads", () => {
+    const store = createWorkPlanStore();
+    const token = store.beginRead("h1", null);
+    flush();
+    expect(store.hasSurface("h1", null)).toBe(false);
+
+    store.applyRead(token, { plan: plan(entries, at(1)) });
+    flush();
+    expect(store.hasSurface("h1", null)).toBe(true);
+    expect(store.planOf("h1", null)?.entries).toEqual(entries);
+
+    const stale = store.beginRead("h1", null);
+    const newer: PlanEntry[] = [
+      { title: "Read", state: "done" },
+      { title: "Write", state: "done" },
+      { title: "Send", state: "doing" },
+    ];
+    store.applyEvent(event({ seq: "s1", entries: newer, at: at(2) }));
+    store.applyRead(stale, { plan: plan(entries, at(1)) });
+    flush();
+    expect(store.planOf("h1", null)?.entries).toEqual(newer);
+  });
+
+  it("ignores a catch-up event older than the live snapshot", () => {
+    const store = createWorkPlanStore();
+    store.seedPlan("h1", null, plan(entries, at(5)));
+    store.applyEvent(event({ seq: "s1", entries: entries.slice(0, 2), at: at(2) }));
+    flush();
+    expect(store.planOf("h1", null)?.updated_at).toBe(at(5));
+    expect(store.planOf("h1", null)?.entries).toEqual(entries);
+    expect(store.updatesOf("h1", null)).toEqual([]);
+  });
+
+  it("normalizes an empty thread string to the chat surface", () => {
+    const store = createWorkPlanStore();
+    store.applyEvent(event({ seq: "s1", chat: "h1", thread: "", entries, at: at(1) }));
+    flush();
+    expect(store.summaryOf("h1", null)?.total).toBe(3);
+    expect(store.updatesOf("h1", null)[0]?.thread).toBeNull();
+    const token = store.beginRead("h1", "");
+    expect(token.thread).toBeNull();
   });
 });

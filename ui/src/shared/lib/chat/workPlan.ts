@@ -258,6 +258,7 @@ export function workProgressRemainingText(
   state: WorkProgressState,
 ): string {
   const remaining = Math.max(0, summary.total - summary.done);
+  if (remaining === 0) return t("workProgress.allDone");
   if (remaining === 1 && state === "run") return t("workProgress.lastStep");
   return remaining === 1
     ? t("workProgress.stepsLeftOne", { count: remaining })
@@ -474,6 +475,12 @@ export function workPlanDelta(
       if (previousByTitle.has(entry.title)) duplicatePrevious.add(entry.title);
       else previousByTitle.set(entry.title, entry);
     }
+    const duplicateCurrent = new Set<string>();
+    const seenCurrent = new Set<string>();
+    for (const entry of current) {
+      if (seenCurrent.has(entry.title)) duplicateCurrent.add(entry.title);
+      else seenCurrent.add(entry.title);
+    }
     const currentTitles = new Set(current.map((entry) => entry.title));
     for (const entry of previous) {
       if (!currentTitles.has(entry.title)) removedCount += 1;
@@ -487,6 +494,10 @@ export function workPlanDelta(
         continue;
       }
       if (duplicatePrevious.has(after.title)) {
+        indices.push(index);
+        continue;
+      }
+      if (duplicateCurrent.has(after.title)) {
         indices.push(index);
         continue;
       }
@@ -515,17 +526,25 @@ export function workPlanUpdateSummary(update: WorkProgressUpdate): {
   const finished = update.finishedCount;
   const summary = allDone
     ? t("workProgress.allDone")
-    : changedCount === 1 && (finished === null || finished <= 0)
-      ? t("workProgress.stepUpdatedOne")
-      : finished !== null && finished > 0
-        ? t("workProgress.finishedMany", { count: finished })
-        : t("workProgress.stepsUpdated", { count: Math.max(changedCount, 1) });
+    : finished !== null && finished > 0
+      ? t("workProgress.finishedMany", { count: finished })
+      : changedCount === 1
+        ? t("workProgress.stepUpdatedOne")
+        : changedCount > 1
+          ? t("workProgress.stepsUpdated", { count: changedCount })
+          : t("workProgress.progressUpdate");
   const detail =
     update.noteOnly && (finished === null || finished <= 0)
       ? t("workProgress.noteUpdated")
-      : changedCount > 1
-        ? t("workProgress.changesMany", { count: changedCount })
-        : t("workProgress.finishedOne");
+      : finished !== null && finished > 0
+        ? changedCount > 1
+          ? t("workProgress.changesMany", { count: changedCount })
+          : t("workProgress.finishedOne")
+        : changedCount === 1
+          ? t("workProgress.stepUpdatedOne")
+          : changedCount > 1
+            ? t("workProgress.changesMany", { count: changedCount })
+            : t("workProgress.progressUpdate");
   return {
     summary,
     detail,

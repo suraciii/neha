@@ -125,6 +125,7 @@ function renderTab(
     onOpenLimit?: () => void;
     onDrillChange?: (drilled: boolean) => void;
     workPlan?: { summary: WorkPlanSummary; entries: PlanEntry[] | null } | null;
+    onNeedPlan?: () => Promise<boolean>;
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: unknown) => {
@@ -153,6 +154,7 @@ function renderTab(
       current={() => options.current ?? null}
       isAdmin={() => true}
       workPlan={() => options.workPlan ?? null}
+      onNeedPlan={options.onNeedPlan}
       onOpenRun={options.onOpenRun}
       onOpenActiveRun={options.onOpenActiveRun}
       onOpenLimit={options.onOpenLimit}
@@ -282,6 +284,28 @@ describe("ActivityTab current work", () => {
     await waitFor(() => expect(explicitNull.getByText("No work yet.")).toBeTruthy());
     expect(explicitNull.container.querySelector("[data-bot-activity-work]")).toBeNull();
     expect(explicitNull.queryByRole("region", { name: "Work progress" })).toBeNull();
+  });
+
+  it("loads a missing plan on demand and leaves loading when the read fails", async () => {
+    const onNeedPlan = vi.fn(async () => false);
+    const fixture = workPlanFixture();
+    const view = renderTab([], activityOf(), undefined, {
+      status: "working",
+      workPlan: { summary: fixture.summary, entries: null },
+      onNeedPlan,
+    });
+    await waitFor(() => expect(onNeedPlan).toHaveBeenCalledTimes(1));
+    expect(view.container.querySelector("[data-work-progress-loading]")).toBeTruthy();
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-work-progress-error]")).toBeTruthy(),
+    );
+    expect(view.container.querySelector("[data-work-progress-loading]")).toBeNull();
+    flush(() =>
+      fireEvent.click(
+        view.container.querySelector<HTMLButtonElement>("[data-work-progress-retry]")!,
+      ),
+    );
+    await waitFor(() => expect(onNeedPlan).toHaveBeenCalledTimes(2));
   });
 });
 

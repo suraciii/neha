@@ -39,14 +39,15 @@ export function WorkProgressStepRow(props: WorkProgressStepRowProps) {
   const label = () => workProgressStateLabel(mode());
 
   function measure() {
+    if (rowEl === undefined || !rowEl.isConnected) return;
     const noteOverflow =
       noteEl !== undefined &&
-      (noteEl.scrollHeight > noteEl.clientHeight + 1 ||
-        noteEl.scrollWidth > noteEl.clientWidth + 1);
+      ((noteEl.clientHeight > 0 && noteEl.scrollHeight > noteEl.clientHeight + 1) ||
+        (noteEl.clientWidth > 0 && noteEl.scrollWidth > noteEl.clientWidth + 1));
     const titleOverflow =
       titleEl !== undefined &&
-      (titleEl.scrollHeight > titleEl.clientHeight + 1 ||
-        titleEl.scrollWidth > titleEl.clientWidth + 1);
+      ((titleEl.clientHeight > 0 && titleEl.scrollHeight > titleEl.clientHeight + 1) ||
+        (titleEl.clientWidth > 0 && titleEl.scrollWidth > titleEl.clientWidth + 1));
     setOverflow(expanded() || noteOverflow || titleOverflow);
   }
 
@@ -359,6 +360,8 @@ export interface WorkProgressListProps {
   why?: string;
   now?: number;
   class?: string;
+  entriesFailed?: boolean;
+  onRetryEntries?: () => void;
 }
 
 export default function WorkProgressList(props: WorkProgressListProps) {
@@ -368,7 +371,10 @@ export default function WorkProgressList(props: WorkProgressListProps) {
   const archive = () => props.archive === true;
   const open = () => !archive() || archiveOpen();
   const foldCompleted = () =>
-    !archive() && !isTerminalWorkProgressState(props.state) && props.summary.done > 3;
+    !archive() &&
+    !isTerminalWorkProgressState(props.state) &&
+    props.summary.done > 3 &&
+    props.summary.done < props.summary.total;
   const hiddenCompleted = () => foldCompleted() && !completedOpen();
   const visibleEntries = createMemo(() => {
     const entries = props.entries ?? [];
@@ -442,55 +448,74 @@ export default function WorkProgressList(props: WorkProgressListProps) {
           onJumpToStep={jumpToStep}
         />
         <Show
-          when={props.entries !== undefined && props.entries !== null}
+          when={props.entriesFailed === true}
           fallback={
-            <p class="work-progress__loading" data-work-progress-loading="true">
-              {t("common.loading")}
-            </p>
+            <Show
+              when={props.entries !== undefined && props.entries !== null}
+              fallback={
+                <p class="work-progress__loading" data-work-progress-loading="true">
+                  {t("common.loading")}
+                </p>
+              }
+            >
+              <div class="work-progress__steps-wrap">
+                <Show when={foldCompleted()}>
+                  <button
+                    type="button"
+                    class="work-progress__fold"
+                    data-work-progress-fold="true"
+                    aria-expanded={completedOpen() ? "true" : "false"}
+                    onClick={() => setCompletedOpen((value) => !value)}
+                  >
+                    <span class="work-progress__fold-mark" aria-hidden="true">
+                      <WorkProgressMark state="done" />
+                    </span>
+                    <span>
+                      {completedOpen()
+                        ? t("workProgress.hideCompleted", { count: props.summary.done })
+                        : t("workProgress.showCompleted", { count: props.summary.done })}
+                    </span>
+                    <span class="work-progress__fold-push" />
+                    <Icon
+                      name={completedOpen() ? "chevron-up" : "chevron-down"}
+                      size="sm"
+                      class="work-progress__fold-toggle"
+                    />
+                  </button>
+                </Show>
+                <ul
+                  class="work-progress__steps"
+                  ref={(element) => {
+                    stepsEl = element;
+                  }}
+                >
+                  <For each={visibleEntries()}>
+                    {({ entry, index }) => (
+                      <WorkProgressStepRow
+                        entry={entry}
+                        index={index}
+                        state={props.state}
+                        variant="list"
+                      />
+                    )}
+                  </For>
+                </ul>
+              </div>
+            </Show>
           }
         >
-          <div class="work-progress__steps-wrap">
-            <Show when={foldCompleted()}>
+          <div class="work-progress__error" data-work-progress-error="true" role="alert">
+            <span>{t("workProgress.loadFailed")}</span>
+            <Show when={props.onRetryEntries}>
               <button
                 type="button"
-                class="work-progress__fold"
-                data-work-progress-fold="true"
-                aria-expanded={completedOpen() ? "true" : "false"}
-                onClick={() => setCompletedOpen((value) => !value)}
+                class="work-progress__retry"
+                data-work-progress-retry="true"
+                onClick={() => props.onRetryEntries?.()}
               >
-                <span class="work-progress__fold-mark" aria-hidden="true">
-                  <WorkProgressMark state="done" />
-                </span>
-                <span>
-                  {completedOpen()
-                    ? t("workProgress.hideCompleted", { count: props.summary.done })
-                    : t("workProgress.showCompleted", { count: props.summary.done })}
-                </span>
-                <span class="work-progress__fold-push" />
-                <Icon
-                  name={completedOpen() ? "chevron-up" : "chevron-down"}
-                  size="sm"
-                  class="work-progress__fold-toggle"
-                />
+                {t("common.retry")}
               </button>
             </Show>
-            <ul
-              class="work-progress__steps"
-              ref={(element) => {
-                stepsEl = element;
-              }}
-            >
-              <For each={visibleEntries()}>
-                {({ entry, index }) => (
-                  <WorkProgressStepRow
-                    entry={entry}
-                    index={index}
-                    state={props.state}
-                    variant="list"
-                  />
-                )}
-              </For>
-            </ul>
           </div>
         </Show>
       </Show>

@@ -154,8 +154,8 @@ export function stoppedActivityHasWork(activity: RunActivity): boolean {
 //
 // The Chat's activity row, the roster's Working badge, and the Computer panel
 // all name the work a Run has done and the work it does now. They read the same
-// rules here, so a plan's count, a Run's tools, and why it failed mean the same
-// thing wherever the reader meets them.
+// rules here, so work progress counts, a Run's tools, and why it failed mean
+// the same thing wherever the reader meets them.
 
 // Why a Run failed: its own reason, else the last action that failed.
 export function runFailure(activity: RunActivity): string | null {

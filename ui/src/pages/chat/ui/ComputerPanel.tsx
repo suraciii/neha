@@ -110,7 +110,7 @@ interface ComputerPanelProps {
   // The page cannot confirm live work while out of touch: show idle without
   // reading recent work until a reconnect reconciles the Chat.
   connectionUncertain?: boolean;
-  // The Run the page follows, while it has any: its step, tools, and plan.
+  // The Run the page follows, while it has any: its step and tools.
   activity: RunActivity | null;
   // The signed-in User, so a remote Local screen is offered only to its owner.
   accountId: string;

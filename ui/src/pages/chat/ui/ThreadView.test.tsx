@@ -5259,6 +5259,7 @@ describe("ThreadView work progress", () => {
     flush();
     const view = threadView({
       workPlans: store,
+      messages: [{ ...root, run: "r1" }],
       tasks: [taskOf({ state: "in_progress", active_run: "r1" })],
       summaries: [{ ...summary("t1", []), status: "working" }, summary("t2", [])],
     });
@@ -5279,6 +5280,73 @@ describe("ThreadView work progress", () => {
     expect(panel.textContent).toContain("Write report");
     expect(within(panel).queryByRole("button", { name: "Clear progress" })).toBeNull();
     expect(within(panel).queryByRole("button", { name: /View run details/ })).toBeTruthy();
+    closeShortcutLayer();
+    flush();
+    await waitFor(() => expect(document.querySelector("[data-work-progress-panel]")).toBeNull());
+    view.unmount();
+  });
+
+  it("hides View run details when the viewer cannot read the bound Run", async () => {
+    const store = createWorkPlanStore();
+    store.seedPlan("g1", "t1", { entries, updated_at: "2026-01-01T10:00:00.000Z" });
+    flush();
+    const view = threadView({
+      account: { ...account, id: "u2" },
+      workPlans: store,
+      tasks: [taskOf({ state: "in_progress", active_run: "r1" })],
+      summaries: [{ ...summary("t1", []), status: "working" }, summary("t2", [])],
+    });
+    const dock = await waitFor(() =>
+      element<HTMLButtonElement>(view.container, "[data-work-progress-dock]"),
+    );
+    flush(() => fireEvent.click(dock));
+    const panel = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-work-progress-panel]");
+      if (!found) throw new Error("no progress panel");
+      return found;
+    });
+    expect(within(panel).queryByRole("button", { name: /View run details/ })).toBeNull();
+    closeShortcutLayer();
+    flush();
+    await waitFor(() => expect(document.querySelector("[data-work-progress-panel]")).toBeNull());
+    view.unmount();
+  });
+
+  it("does not leak stale Thread entries when the store holds only a summary", async () => {
+    const store = createWorkPlanStore();
+    store.seedSummary("g1", "t1", {
+      done: 1,
+      total: 4,
+      doing_count: 1,
+      current_title: "Write report",
+      updated_at: "2026-01-01T10:05:00.000Z",
+    });
+    flush();
+    const view = threadView({
+      workPlans: store,
+      messages: [{ ...root, run: "r1" }],
+      tasks: [taskOf({ state: "in_progress", active_run: "r1" })],
+      summaries: [
+        {
+          ...summary("t1", []),
+          status: "working",
+          work_plan: { entries, updated_at: "2026-01-01T10:00:00.000Z" },
+        } as ThreadSummary,
+        summary("t2", []),
+      ],
+      onThreads: () => new Promise(() => {}),
+    });
+    const dock = await waitFor(() =>
+      element<HTMLButtonElement>(view.container, "[data-work-progress-dock]"),
+    );
+    flush(() => fireEvent.click(dock));
+    const panel = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-work-progress-panel]");
+      if (!found) throw new Error("no progress panel");
+      return found;
+    });
+    expect(panel.querySelector("[data-work-progress-loading]")).toBeTruthy();
+    expect(panel.querySelectorAll("[data-work-progress-step]")).toHaveLength(0);
     closeShortcutLayer();
     flush();
     await waitFor(() => expect(document.querySelector("[data-work-progress-panel]")).toBeNull());

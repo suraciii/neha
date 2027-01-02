@@ -182,6 +182,8 @@ export default function TaskDialog(props: TaskDialogProps) {
   let lastRootKey = taskTargetKey(props.target);
   let initialTaskConsumed = false;
   const [titlesLoaded, setTitlesLoaded] = createSignal(false);
+  const [progressFailedKey, setProgressFailedKey] = createSignal<string | null>(null);
+  const [progressRetry, setProgressRetry] = createSignal(0);
   const progressAttempted = new Set<string>();
   const progressInFlight = new Set<string>();
   let suppressBackdrop = false;
@@ -521,6 +523,10 @@ export default function TaskDialog(props: TaskDialogProps) {
     if (summary?.work_plan) return workPlanSummaryFromPlan(summary.work_plan);
     return current.work_plan_summary ?? summary?.thread.work_plan_summary ?? null;
   };
+  const workPlanVisible = () => {
+    const summary = workPlanSummary();
+    return summary !== null && summary.total > 0 ? summary : null;
+  };
   const workPlanEntries = () => {
     const current = shownTask();
     if (current === null) return null;
@@ -574,6 +580,24 @@ export default function TaskDialog(props: TaskDialogProps) {
       now: now(),
     }).long;
   };
+  function progressKeyFor(id: string, task: TaskView): string {
+    return `${id}\u0000${task.thread}\u0000${task.work_plan_summary?.updated_at ?? ""}`;
+  }
+  const progressFailed = () => {
+    const current = shownTask();
+    if (current === null || current.work_plan_summary === undefined || workPlanEntries() !== null) {
+      return false;
+    }
+    return progressFailedKey() === progressKeyFor(containerId(), current);
+  };
+  function retryProgress() {
+    const current = shownTask();
+    if (current === null) return;
+    const key = progressKeyFor(containerId(), current);
+    progressAttempted.delete(key);
+    setProgressFailedKey(null);
+    setProgressRetry((value) => value + 1);
+  }
   createTrackedEffect(() => {
     const store = props.workPlans;
     if (!store) return;
@@ -586,13 +610,15 @@ export default function TaskDialog(props: TaskDialogProps) {
     const id = containerId();
     const current = shownTask();
     const commands = props.commands;
+    progressRetry();
     if (!ready || current === null || !titlesLoaded()) return;
+    if (workPlanEntries() !== null) return;
     const summary = current.work_plan_summary;
-    if (summary === undefined) return;
+    if (summary === undefined || summary.total <= 0) return;
     const known =
       untrack(threadSummaries)[current.thread] ?? untrack(threadSummaries)[current.root_message];
     if (known?.work_plan !== undefined) return;
-    const key = `${id}\u0000${current.thread}\u0000${summary.updated_at}`;
+    const key = progressKeyFor(id, current);
     if (progressAttempted.has(key) || progressInFlight.has(key)) return;
     void ensureThreadProgress(id, current, key, commands);
   });
@@ -725,6 +751,8 @@ export default function TaskDialog(props: TaskDialogProps) {
     if (progressInFlight.has(key)) return;
     progressInFlight.add(key);
     const generation = progressGeneration;
+    const store = props.workPlans;
+    const token = store?.beginRead(id, task.thread) ?? null;
     try {
       const answer = await commands.command("group_threads_list", {
         group: id,
@@ -737,11 +765,25 @@ export default function TaskDialog(props: TaskDialogProps) {
       const found = Array.isArray(answer)
         ? (answer as ThreadSummary[]).find((entry) => entry.thread.id === task.thread)
         : undefined;
-      if (!found) return;
+      if (!found) {
+        setProgressFailedKey(key);
+        return;
+      }
       setThreadSummaries((current) => ({ ...current, [found.thread.id]: found }));
-      props.workPlans?.seedThread(found);
+      if (store && token) {
+        store.applyRead(token, {
+          plan: found.work_plan ?? null,
+          summary: found.thread.work_plan_summary ?? null,
+        });
+      }
+      const resolved = store ? store.planOf(id, task.thread) : (found.work_plan ?? null);
+      if (!resolved) {
+        setProgressFailedKey(key);
+      } else if (progressFailedKey() === key) {
+        setProgressFailedKey(null);
+      }
     } catch {
-      // The compact summary stays; a later open retries the detail read.
+      if (generation === progressGeneration) setProgressFailedKey(key);
     } finally {
       progressInFlight.delete(key);
     }
@@ -806,6 +848,8 @@ export default function TaskDialog(props: TaskDialogProps) {
       filesGeneration += 1;
       progressAttempted.clear();
       progressInFlight.clear();
+      setProgressFailedKey(null);
+      setProgressRetry(0);
       setTitlesLoaded(false);
       shownTaskKey = "";
       shownContainerKey = "";
@@ -862,6 +906,8 @@ export default function TaskDialog(props: TaskDialogProps) {
         filesGeneration += 1;
         progressAttempted.clear();
         progressInFlight.clear();
+        setProgressFailedKey(null);
+        setProgressRetry(0);
         setTitlesLoaded(false);
         shownContainerKey = "";
         setTasks([]);
@@ -880,6 +926,8 @@ export default function TaskDialog(props: TaskDialogProps) {
         progressGeneration += 1;
         progressAttempted.clear();
         progressInFlight.clear();
+        setProgressFailedKey(null);
+        setProgressRetry(0);
         setTitlesLoaded(false);
         archivedTitleGeneration += 1;
         setArchivedTitles({});
@@ -2253,25 +2301,29 @@ export default function TaskDialog(props: TaskDialogProps) {
               </div>
             )}
           </Show>
-          <Show when={workPlanSummary()}>
+          <Show when={workPlanVisible()}>
             {(summary) => (
               <Show when={shownTask()}>
                 {(current) => (
-                  <WorkProgressList
-                    class="task-dialog__progress"
-                    summary={summary()}
-                    entries={workPlanEntries()}
-                    state={workPlanState()}
-                    archive={
-                      current().archived_at != null ||
-                      containerArchived() ||
-                      isTerminalTaskState(current().state)
-                    }
-                    embedded
-                    showHeading
-                    why={workPlanWhy()}
-                    now={now()}
-                  />
+                  <Show when={current().task} keyed>
+                    <WorkProgressList
+                      class="task-dialog__progress"
+                      summary={summary()}
+                      entries={workPlanEntries()}
+                      state={workPlanState()}
+                      archive={
+                        current().archived_at != null ||
+                        containerArchived() ||
+                        isTerminalTaskState(current().state)
+                      }
+                      embedded
+                      showHeading
+                      why={workPlanWhy()}
+                      now={now()}
+                      entriesFailed={progressFailed()}
+                      onRetryEntries={retryProgress}
+                    />
+                  </Show>
                 )}
               </Show>
             )}

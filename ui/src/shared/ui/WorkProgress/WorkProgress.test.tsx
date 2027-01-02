@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PlanEntry, WorkPlanSummary } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
@@ -278,6 +278,45 @@ describe("WorkProgressList", () => {
       t("common.loading"),
     );
   });
+
+  it("leaves the loading line for a retryable error when the plan read fails", () => {
+    const onRetryEntries = vi.fn();
+    const view = render(() => (
+      <WorkProgressList
+        summary={summary()}
+        entries={null}
+        state="run"
+        entriesFailed
+        onRetryEntries={onRetryEntries}
+      />
+    ));
+    expect(view.container.querySelector("[data-work-progress-loading]")).toBeNull();
+    expect(view.container.querySelector("[data-work-progress-error]")?.textContent).toContain(
+      t("workProgress.loadFailed"),
+    );
+    flush(() =>
+      fireEvent.click(
+        view.container.querySelector<HTMLButtonElement>("[data-work-progress-retry]")!,
+      ),
+    );
+    expect(onRetryEntries).toHaveBeenCalledTimes(1);
+  });
+
+  it("says all done and keeps every step visible when a running plan finishes", () => {
+    const finished = entries.map((entry) => ({ ...entry, state: "done" as const }));
+    const view = render(() => (
+      <WorkProgressList
+        summary={summary({ done: 4, total: 4, doing_count: 0, current_title: undefined })}
+        entries={finished}
+        state="run"
+      />
+    ));
+    expect(view.container.querySelector("[data-work-progress-remaining]")?.textContent).toBe(
+      "All done",
+    );
+    expect(view.container.querySelector("[data-work-progress-fold]")).toBeNull();
+    expect(view.container.querySelectorAll("[data-work-progress-step]")).toHaveLength(4);
+  });
 });
 
 describe("WorkProgressUpdate", () => {
@@ -374,6 +413,67 @@ describe("WorkProgressUpdate", () => {
     expect(view.container.querySelector("[data-work-progress-delta]")?.textContent).toBe("1/3");
     expect(view.container.querySelector("[data-work-progress-detail]")?.textContent).toBe(
       "Updated the note",
+    );
+  });
+
+  it("shows the previous total when a step is added or removed", () => {
+    const shrunk = render(() => (
+      <WorkProgressUpdate
+        update={update({
+          entries: [
+            { title: "Read", state: "done" },
+            { title: "Write", state: "done" },
+            { title: "Send", state: "pending" },
+          ],
+          previousEntries: [
+            { title: "Read", state: "done" },
+            { title: "Write", state: "done" },
+            { title: "Send", state: "done" },
+            { title: "Review", state: "done" },
+            { title: "Archive", state: "done" },
+          ],
+          previousDone: 4,
+          previousTotal: 5,
+          changed: [{ title: "Send", state: "pending" }],
+          finishedCount: null,
+        })}
+      />
+    ));
+    flush(() =>
+      fireEvent.click(shrunk.container.querySelector("[data-work-progress-update-toggle]")!),
+    );
+    expect(shrunk.container.querySelector("[data-work-progress-delta]")?.textContent).toBe(
+      "4/5 → 2/3",
+    );
+    shrunk.unmount();
+
+    const grown = render(() => (
+      <WorkProgressUpdate
+        update={update({
+          entries: [
+            { title: "Read", state: "done" },
+            { title: "Write", state: "pending" },
+            { title: "Send", state: "pending" },
+            { title: "Review", state: "pending" },
+            { title: "Archive", state: "pending" },
+          ],
+          previousEntries: [
+            { title: "Read", state: "done" },
+            { title: "Write", state: "pending" },
+            { title: "Send", state: "pending" },
+          ],
+          previousDone: 1,
+          previousTotal: 3,
+          changed: [],
+          finishedCount: 0,
+        })}
+      />
+    ));
+    flush(() =>
+      fireEvent.click(grown.container.querySelector("[data-work-progress-update-toggle]")!),
+    );
+    expect(grown.container.querySelector("[data-work-progress-delta]")?.textContent).toBe(
+      "1/3 → 1/5",
     );
   });
 });
@@ -513,7 +613,28 @@ describe("WorkProgressPanel", () => {
     failed.unmount();
   });
 
-  it("hides clear for bound Tasks and offers Run details while running", () => {
+  it("hides clear for bound Tasks even when idle", () => {
+    const view = render(() => (
+      <WorkProgressPanel
+        summary={summary({ current_title: undefined, doing_count: 0 })}
+        entries={entries.map((entry) => ({ ...entry, state: "pending" as const }))}
+        state="idle"
+        surface="thread"
+        boundTask
+        onClear={vi.fn(async () => null)}
+        onClose={() => {}}
+      />
+    ));
+    expect(
+      within(document.querySelector<HTMLElement>("[data-work-progress-panel]")!).queryByRole(
+        "button",
+        { name: "Clear progress" },
+      ),
+    ).toBeNull();
+    view.unmount();
+  });
+
+  it("hides clear and offers Run details while running", () => {
     const onOpenRun = vi.fn();
     const view = render(() => (
       <WorkProgressPanel
@@ -521,7 +642,6 @@ describe("WorkProgressPanel", () => {
         entries={entries}
         state="run"
         surface="thread"
-        boundTask
         onClear={vi.fn(async () => null)}
         onOpenRun={onOpenRun}
         onClose={() => {}}
@@ -540,6 +660,120 @@ describe("WorkProgressPanel", () => {
     fireEvent.click(run!);
     expect(onOpenRun).toHaveBeenCalledWith(run);
     view.unmount();
+  });
+
+  it("keeps the shortcut layer and ignores Escape while clearing", async () => {
+    let resolveClear!: (value: string | null) => void;
+    const onClose = vi.fn();
+    const onClear = vi.fn(
+      () =>
+        new Promise<string | null>((resolve) => {
+          resolveClear = resolve;
+        }),
+    );
+    const view = render(() => (
+      <WorkProgressPanel
+        summary={summary({ current_title: undefined, doing_count: 0 })}
+        entries={entries.map((entry) => ({ ...entry, state: "pending" as const }))}
+        state="idle"
+        surface="chat"
+        onClear={onClear}
+        onClose={onClose}
+      />
+    ));
+    flush(() =>
+      fireEvent.click(
+        within(document.querySelector<HTMLElement>("[data-work-progress-panel]")!).getByRole(
+          "button",
+          { name: "Clear progress" },
+        ),
+      ),
+    );
+    flush(() =>
+      fireEvent.click(
+        within(document.querySelector<HTMLElement>("[data-work-progress-confirm]")!).getByRole(
+          "button",
+          { name: "Clear" },
+        ),
+      ),
+    );
+    expect(closeShortcutLayer()).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+    resolveClear("Could not clear progress. Try again.");
+    await waitFor(() => expect(document.querySelector('[role="alert"]')).toBeTruthy());
+    view.unmount();
+  });
+
+  it("clears a previous clear error when the confirmation is cancelled", async () => {
+    const onClear = vi.fn(async () => "Could not clear progress. Try again.");
+    const view = render(() => (
+      <WorkProgressPanel
+        summary={summary({ current_title: undefined, doing_count: 0 })}
+        entries={entries.map((entry) => ({ ...entry, state: "pending" as const }))}
+        state="idle"
+        surface="chat"
+        onClear={onClear}
+        onClose={() => {}}
+      />
+    ));
+    const panel = document.querySelector<HTMLElement>("[data-work-progress-panel]")!;
+    flush(() => fireEvent.click(within(panel).getByRole("button", { name: "Clear progress" })));
+    flush(() =>
+      fireEvent.click(
+        within(document.querySelector<HTMLElement>("[data-work-progress-confirm]")!).getByRole(
+          "button",
+          { name: "Clear" },
+        ),
+      ),
+    );
+    await waitFor(() => expect(within(panel).getByRole("alert")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        within(document.querySelector<HTMLElement>("[data-work-progress-confirm]")!).getByRole(
+          "button",
+          { name: "Cancel" },
+        ),
+      ),
+    );
+    expect(within(panel).queryByRole("alert")).toBeNull();
+    view.unmount();
+  });
+
+  it("leaves focus alone when a non-modal panel closes after focus moved away", () => {
+    const opener = document.createElement("button");
+    const composer = document.createElement("button");
+    document.body.append(opener, composer);
+    opener.focus();
+    const view = render(() => (
+      <WorkProgressPanel
+        summary={summary()}
+        entries={entries}
+        state="run"
+        surface="chat"
+        onClose={() => {}}
+      />
+    ));
+    composer.focus();
+    view.unmount();
+    expect(document.activeElement).toBe(composer);
+  });
+
+  it("asks for the plan again when a newer summary invalidates the open list", () => {
+    const onNeedPlan = vi.fn();
+    const [current, setCurrent] = createSignal(summary());
+    render(() => (
+      <WorkProgressPanel
+        summary={current()}
+        entries={null}
+        state="run"
+        surface="chat"
+        onClose={() => {}}
+        onNeedPlan={onNeedPlan}
+      />
+    ));
+    expect(onNeedPlan).toHaveBeenCalledTimes(1);
+    flush(() => setCurrent(summary({ updated_at: "2026-01-01T10:05:00.000Z" })));
+    expect(onNeedPlan).toHaveBeenCalledTimes(2);
   });
 
   it("uses a modal bottom sheet with inert siblings on a phone", () => {

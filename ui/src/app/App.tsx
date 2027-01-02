@@ -2914,6 +2914,30 @@ export default function App() {
                                       const plan = chatRuntime.workPlans.planOf(chatId, null);
                                       return { summary, entries: plan?.entries ?? null };
                                     },
+                                    ensureWorkPlan: async (botId) => {
+                                      const store = chatRuntime.workPlans;
+                                      const chatId =
+                                        chatState.activeChat?.bot === botId
+                                          ? chatState.activeChat.id
+                                          : (chatState.chats.find((known) => known.bot === botId)
+                                              ?.id ?? null);
+                                      if (chatId === null) return false;
+                                      if (store.planOf(chatId, null) !== null) return true;
+                                      const token = store.beginRead(chatId, null);
+                                      try {
+                                        const opened = await commands.command("chat_open", {
+                                          bot: botId,
+                                        });
+                                        if (opened.chat.id !== chatId) return false;
+                                        store.applyRead(token, {
+                                          plan: opened.work_plan ?? null,
+                                          summary: opened.chat.work_plan_summary ?? null,
+                                        });
+                                        return store.planOf(chatId, null) !== null;
+                                      } catch {
+                                        return false;
+                                      }
+                                    },
                                   }}
                                   actions={chatRuntime}
                                   nav={{

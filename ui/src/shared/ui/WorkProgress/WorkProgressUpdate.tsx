@@ -18,6 +18,10 @@ export interface WorkProgressUpdateProps {
 export default function WorkProgressUpdate(props: WorkProgressUpdateProps) {
   const [expanded, setExpanded] = createSignal(false);
   const summary = () => workPlanUpdateSummary(props.update);
+  const beforeTotal = () => props.update.previousTotal ?? summary().total;
+  const showDelta = () =>
+    summary().beforeDone !== null &&
+    (summary().beforeDone !== summary().afterDone || beforeTotal() !== summary().total);
   const when = () => timeOfDay(props.update.at);
   const stepState = () => (props.update.run ? ("run" as const) : ("idle" as const));
   return (
@@ -68,7 +72,7 @@ export default function WorkProgressUpdate(props: WorkProgressUpdateProps) {
               ·
             </span>
             <Show
-              when={summary().beforeDone !== null && summary().beforeDone !== summary().afterDone}
+              when={showDelta()}
               fallback={
                 <b class="work-progress-update__delta" data-work-progress-delta="true">
                   {summary().afterDone}/{summary().total}
@@ -76,7 +80,7 @@ export default function WorkProgressUpdate(props: WorkProgressUpdateProps) {
               }
             >
               <b class="work-progress-update__delta" data-work-progress-delta="true">
-                {summary().beforeDone}/{summary().total} → {summary().afterDone}/{summary().total}
+                {summary().beforeDone}/{beforeTotal()} → {summary().afterDone}/{summary().total}
               </b>
             </Show>
             <span class="work-progress-update__sep" aria-hidden="true">

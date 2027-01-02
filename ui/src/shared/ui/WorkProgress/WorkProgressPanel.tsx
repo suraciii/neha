@@ -51,12 +51,13 @@ export default function WorkProgressPanel(props: WorkProgressPanelProps) {
   const [confirming, setConfirming] = createSignal(false);
   const [clearing, setClearing] = createSignal(false);
   const [clearError, setClearError] = createSignal<string | null>(null);
+  const [mounted, setMounted] = createSignal(false);
   let layerEl: HTMLDivElement | undefined;
   let panelEl: HTMLElement | undefined;
   let closeEl: HTMLButtonElement | undefined;
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  let mounted = false;
   let inerted: HTMLElement[] = [];
+  let needPlanKey: string | null = null;
 
   const why = createMemo(() => {
     const given = props.why?.trim() ?? "";
@@ -105,19 +106,44 @@ export default function WorkProgressPanel(props: WorkProgressPanelProps) {
   }
 
   createTrackedEffect(() => {
-    if (clearing()) return;
     const isConfirming = confirming();
+    const isClearing = clearing();
     const layer = {
       id: "work-progress",
       close: () => {
+        if (isClearing) return;
         if (isConfirming) {
           setConfirming(false);
+          setClearError(null);
           return;
         }
         props.onClose();
       },
     };
     return openShortcutLayer(layer);
+  });
+
+  createTrackedEffect(() => {
+    if (!clearable() && confirming()) {
+      setConfirming(false);
+      setClearError(null);
+    }
+  });
+
+  function requestPlan() {
+    if (props.entries !== null && props.entries !== undefined) {
+      needPlanKey = null;
+      return;
+    }
+    const key = `${props.summary.updated_at}\u0000${props.summary.done}/${props.summary.total}`;
+    if (needPlanKey === key) return;
+    needPlanKey = key;
+    props.onNeedPlan?.();
+  }
+
+  createTrackedEffect(() => {
+    if (!mounted()) return;
+    requestPlan();
   });
 
   createTrackedEffect(() => {
@@ -137,19 +163,24 @@ export default function WorkProgressPanel(props: WorkProgressPanelProps) {
   });
 
   onSettled(() => {
-    mounted = true;
-    if (props.entries === null || props.entries === undefined) props.onNeedPlan?.();
+    setMounted(true);
+    requestPlan();
     applyInert(narrow());
     panelEl?.focus({ preventScroll: true });
     queueMicrotask(() => {
-      if (mounted && panelEl?.isConnected && !panelEl.contains(document.activeElement)) {
+      if (mounted() && panelEl?.isConnected && !panelEl.contains(document.activeElement)) {
         panelEl.focus({ preventScroll: true });
       }
     });
     return () => {
-      mounted = false;
+      setMounted(false);
       releaseInert();
-      restoreFocus();
+      const active = document.activeElement;
+      const focusWasInside =
+        active === null ||
+        active === document.body ||
+        (panelEl !== undefined && (active === panelEl || panelEl.contains(active)));
+      if (focusWasInside) restoreFocus();
     };
   });
 
@@ -184,6 +215,7 @@ export default function WorkProgressPanel(props: WorkProgressPanelProps) {
           if (event.target !== event.currentTarget || clearing()) return;
           if (confirming()) {
             setConfirming(false);
+            setClearError(null);
             return;
           }
           props.onClose();
@@ -223,6 +255,7 @@ export default function WorkProgressPanel(props: WorkProgressPanelProps) {
                 if (clearing()) return;
                 if (confirming()) {
                   setConfirming(false);
+                  setClearError(null);
                   return;
                 }
                 props.onClose();
@@ -241,7 +274,7 @@ export default function WorkProgressPanel(props: WorkProgressPanelProps) {
               now={props.now}
             />
           </div>
-          <Show when={confirming()}>
+          <Show when={confirming() && clearable()}>
             <footer
               class="work-progress-panel__foot work-progress-panel__foot--confirm"
               data-work-progress-confirm="true"

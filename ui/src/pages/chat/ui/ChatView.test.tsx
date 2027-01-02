@@ -3363,4 +3363,183 @@ describe("ChatView work progress", () => {
     expect(store.summaryOf("h1", null)).toBeNull();
     screen.unmount();
   });
+
+  it("hides updates older than the first visible Message and keeps earlier counts", async () => {
+    const store = createWorkPlanStore();
+    const first: RecordEvent = {
+      seq: "0",
+      kind: "neha.work_plan.updated",
+      at: "2026-01-01T09:58:00.000Z",
+      author: { kind: "bot", id: "b1" },
+      data: {
+        chat: "h1",
+        entries: [
+          { title: "Read request", state: "done" },
+          { title: "Research", state: "pending" },
+          { title: "Write report", state: "pending" },
+          { title: "Send report", state: "pending" },
+        ],
+      },
+    } as unknown as RecordEvent;
+    store.applyEvent(first);
+    store.applyEvent({
+      ...first,
+      seq: "2",
+      at: "2026-01-01T10:00:00.000Z",
+      data: { chat: "h1", entries },
+    } as unknown as RecordEvent);
+    store.applyEvent({
+      ...first,
+      seq: "3",
+      at: "2026-01-01T10:05:00.000Z",
+      data: { chat: "h1", entries: entries.map((entry) => ({ ...entry, state: "done" })) },
+    } as unknown as RecordEvent);
+    flush();
+    const screen = view({
+      workPlans: store,
+      chat: { id: "h1", bot: "b1" } as Chat,
+      status: "working",
+      messages: [
+        {
+          ...message("Please write the report", "user", "2026-01-01T09:59:00.000Z", "m1"),
+          seq: "1",
+        },
+        { ...message("Report ready", "bot", "2026-01-01T10:10:00.000Z", "m4"), seq: "4" },
+      ],
+    });
+    const updates = await waitFor(() => {
+      const found = [
+        ...screen.container.querySelectorAll<HTMLElement>("[data-work-progress-update]"),
+      ];
+      if (found.length !== 2) throw new Error(`expected 2 updates, got ${found.length}`);
+      return found;
+    });
+    flush(() =>
+      fireEvent.click(
+        updates[0]!.querySelector<HTMLButtonElement>("[data-work-progress-update-toggle]")!,
+      ),
+    );
+    expect(updates[0]?.querySelector("[data-work-progress-delta]")?.textContent).toBe("1/4 → 2/4");
+    screen.unmount();
+  });
+
+  it("removes historical jump controls after clear and does not auto-open on a later plan", async () => {
+    const store = createWorkPlanStore();
+    store.applyEvent({
+      seq: "2",
+      kind: "neha.work_plan.updated",
+      at: "2026-01-01T10:00:00.000Z",
+      author: { kind: "bot", id: "b1" },
+      data: { chat: "h1", entries },
+    } as unknown as RecordEvent);
+    flush();
+    const screen = view({
+      workPlans: store,
+      chat: { id: "h1", bot: "b1" } as Chat,
+      status: "working",
+      messages: [
+        {
+          ...message("Please write the report", "user", "2026-01-01T09:59:00.000Z", "m1"),
+          seq: "1",
+        },
+        { ...message("Report ready", "bot", "2026-01-01T10:10:00.000Z", "m4"), seq: "4" },
+      ],
+    });
+    const update = await waitFor(() => {
+      const found = screen.container.querySelector<HTMLElement>("[data-work-progress-update]");
+      if (!found) throw new Error("no progress update");
+      return found;
+    });
+    const jump = update.querySelector<HTMLButtonElement>("[data-work-progress-update-jump]");
+    expect(jump).toBeTruthy();
+    flush(() => fireEvent.click(jump!));
+    await waitFor(() => expect(document.querySelector("[data-work-progress-panel]")).toBeTruthy());
+
+    store.applyEvent({
+      seq: "3",
+      kind: "neha.work_plan.updated",
+      at: "2026-01-01T10:05:00.000Z",
+      author: { kind: "bot", id: "b1" },
+      data: { chat: "h1", entries: [] },
+    } as unknown as RecordEvent);
+    flush();
+    await waitFor(() => expect(document.querySelector("[data-work-progress-panel]")).toBeNull());
+    expect(update.querySelector("[data-work-progress-update-jump]")).toBeNull();
+
+    store.applyEvent({
+      seq: "4",
+      kind: "neha.work_plan.updated",
+      at: "2026-01-01T10:10:00.000Z",
+      author: { kind: "bot", id: "b1" },
+      data: { chat: "h1", entries },
+    } as unknown as RecordEvent);
+    flush();
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-work-progress-dock]")).toBeTruthy(),
+    );
+    expect(document.querySelector("[data-work-progress-panel]")).toBeNull();
+    screen.unmount();
+  });
+
+  it("ignores a late chat_open answer after a live progress event", async () => {
+    const store = createWorkPlanStore();
+    store.seedSummary("h1", null, {
+      done: 1,
+      total: 4,
+      doing_count: 1,
+      current_title: "Research",
+      updated_at: "2026-01-01T10:00:00.000Z",
+    });
+    flush();
+    let resolveOpen!: (value: unknown) => void;
+    const command = vi.fn((name: string) => {
+      if (name === "chat_open") {
+        return new Promise((resolve) => {
+          resolveOpen = resolve;
+        });
+      }
+      return Promise.resolve({});
+    });
+    const screen = view({
+      chat: { id: "h1", bot: "b1" } as Chat,
+      workPlans: store,
+      status: "working",
+      commands: { command } as unknown as Commands,
+    });
+    const dock = await waitFor(() =>
+      element<HTMLButtonElement>(screen.container, "[data-work-progress-dock]"),
+    );
+    flush(() => fireEvent.click(dock));
+    await waitFor(() => expect(command).toHaveBeenCalledWith("chat_open", { bot: "b1" }));
+    const live = entries.map((entry, index) => ({
+      ...entry,
+      state: index < 3 ? ("done" as const) : ("doing" as const),
+    }));
+    store.applyEvent({
+      seq: "2",
+      kind: "neha.work_plan.updated",
+      at: "2026-01-01T10:05:00.000Z",
+      author: { kind: "bot", id: "b1" },
+      data: { chat: "h1", entries: live },
+    } as unknown as RecordEvent);
+    flush();
+    resolveOpen({
+      chat: {
+        id: "h1",
+        bot: "b1",
+        work_plan_summary: {
+          done: 1,
+          total: 4,
+          doing_count: 1,
+          updated_at: "2026-01-01T10:01:00.000Z",
+        },
+      },
+      work_plan: { entries, updated_at: "2026-01-01T10:01:00.000Z" },
+      user: "u1",
+      created: false,
+    });
+    await waitFor(() => expect(store.planOf("h1", null)?.entries).toEqual(live));
+    expect(store.planOf("h1", null)?.updated_at).toBe("2026-01-01T10:05:00.000Z");
+    screen.unmount();
+  });
 });

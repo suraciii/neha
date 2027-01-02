@@ -871,6 +871,15 @@
 }
 
 @layer pages {
+  .thread-view > .dock {
+    container: dock / inline-size;
+  }
+
+  .thread-view > .dock > .work-progress__dock {
+    width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
+    margin-inline: auto;
+  }
+
   /* A5 phone Thread: same three floating capsules as a single Chat, the full
      source (title, Group, author, time) at the stream's content start, and a
      transparent bottom dock that measures whatever replaces the composer. */
@@ -1208,7 +1217,7 @@
     }
 
     .thread-view > .dock > .work-progress__dock {
-      width: 100%;
+      width: min(100%, var(--chat-read));
     }
 
     .thread-view > .dock > .thread-view__composer {
@@ -1285,21 +1294,6 @@
         outline: 2px solid Highlight;
         outline-offset: 2px;
       }
-    }
-  }
-
-  .thread-view > .dock {
-    container: dock / inline-size;
-  }
-
-  .thread-view > .dock > .work-progress__dock {
-    width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
-    margin-inline: auto;
-  }
-
-  @media (max-width: 900px) {
-    .thread-view > .dock > .work-progress__dock {
-      width: 100%;
     }
   }
 }

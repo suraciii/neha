@@ -1120,9 +1120,21 @@ describe("App run activity", () => {
     expect(space.runShows).not.toContain("r2");
   });
 
-  it("returns a background Chat to Working when another device approves its Run", async () => {
+  it("keeps a background Chat's count when another device approves its Run", async () => {
     workingChat();
-    space.chats = [space.chat, space.otherChat];
+    space.chats = [
+      space.chat,
+      {
+        ...space.otherChat,
+        work_plan_summary: {
+          done: 1,
+          total: 3,
+          doing_count: 1,
+          current_title: "Line 2",
+          updated_at: "2026-01-01T00:00:00.000Z",
+        },
+      },
+    ];
     space.statuses["h2"] = "waiting";
     space.activeRuns["h2"] = "r1";
     space.runs["r1"] = { status: "waiting", approval: "a1" };
@@ -1167,7 +1179,7 @@ describe("App run activity", () => {
       { approval: "a1", run: "r1", allow: true },
       { kind: "user", id: "u1" },
     );
-    await waitFor(() => expect(states(view)).toEqual(["Working"]));
+    await waitFor(() => expect(states(view)).toEqual(["Working 1/3"]));
   });
 
   it("drops the count when the record clears the work plan", async () => {

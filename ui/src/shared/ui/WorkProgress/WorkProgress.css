@@ -611,7 +611,40 @@
   }
 
   .work-progress__step--delta {
-    padding-block: var(--sp-2);
+    grid-template-columns: var(--sp-4) minmax(0, 1fr) auto auto;
+    align-items: center;
+    min-height: var(--h-ctl-lg);
+    padding-block: 0;
+  }
+
+  .work-progress__step--delta .work-progress__step-mark {
+    grid-column: 1;
+    grid-row: 1;
+    align-self: center;
+    margin-top: 0;
+  }
+
+  .work-progress__step--delta .work-progress__step-title {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .work-progress__step--delta .work-progress__step-word {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .work-progress__step--delta .work-progress__unfold {
+    position: static;
+    grid-column: 4;
+    grid-row: 1;
+    align-items: center;
+    justify-content: center;
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+    min-width: var(--h-ctl-lg);
+    min-height: var(--h-ctl-lg);
+    padding: 0;
   }
 
   .work-progress__step--delta .work-progress__step-title {
@@ -622,6 +655,8 @@
 
   .work-progress__step--delta .work-progress__note {
     display: block;
+    grid-column: 2 / 4;
+    grid-row: 2;
     margin-top: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -695,6 +730,37 @@
     padding: var(--sp-3) var(--work-progress-inline) var(--sp-5);
     color: var(--ink-3);
     font-size: var(--text-sm);
+  }
+
+  .work-progress__error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: 0;
+    padding: var(--sp-3) var(--work-progress-inline) var(--sp-5);
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: var(--sp-5);
+  }
+
+  .work-progress__retry {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--h-ctl-lg);
+    padding: 0 var(--sp-2);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-weight: 500;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .work-progress__retry:hover {
+    color: var(--ink);
   }
 
   .work-progress-update {
@@ -901,8 +967,13 @@
   .work-progress-panel__scroll {
     flex: 1 1 auto;
     min-height: 0;
+    padding: var(--sp-1);
     overflow-y: auto;
     overscroll-behavior: contain;
+  }
+
+  .work-progress-panel__scroll:last-child {
+    padding-bottom: calc(var(--sp-1) + var(--safe-bottom));
   }
 
   .work-progress-panel__foot {
@@ -1023,7 +1094,7 @@
 
     .work-progress-panel-layer--modal {
       align-items: flex-end;
-      padding-top: var(--sp-8);
+      padding-top: calc(var(--safe-top) + var(--sp-8));
       background: var(--scrim);
       pointer-events: auto;
     }
@@ -1031,7 +1102,7 @@
     .work-progress-panel {
       width: 100%;
       height: auto;
-      max-height: min(calc(100% - var(--sp-8)), 744px);
+      max-height: min(100%, 744px);
       border-radius: var(--r-sheet) var(--r-sheet) 0 0;
     }
 
@@ -1066,7 +1137,8 @@
     :where(html:not([data-input-modality="pointer"])) .work-progress__step:focus-visible,
     :where(html:not([data-input-modality="pointer"])) .work-progress-update__toggle:focus-visible,
     :where(html:not([data-input-modality="pointer"])) .work-progress-update__jump:focus-visible,
-    :where(html:not([data-input-modality="pointer"])) .work-progress-update__all:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .work-progress-update__all:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .work-progress__retry:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }
@@ -1082,7 +1154,8 @@
     .work-progress__step:focus-visible,
     .work-progress-update__toggle:focus-visible,
     .work-progress-update__jump:focus-visible,
-    .work-progress-update__all:focus-visible {
+    .work-progress-update__all:focus-visible,
+    .work-progress__retry:focus-visible {
       outline: 2px solid Highlight;
       outline-offset: -2px;
     }

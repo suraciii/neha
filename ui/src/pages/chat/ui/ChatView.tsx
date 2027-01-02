@@ -910,9 +910,11 @@ export default function ChatView(props: ChatViewProps) {
   const identity = createChatIdentity(source);
   const status = createChatStatus(source, identity);
   const [workProgressOpen, setWorkProgressOpen] = createSignal(false);
+  let workProgressTrigger: HTMLElement | undefined;
   const workPlans = () => ports.session.workPlans;
   const progressChatId = () => ports.team.chat()?.id ?? ports.session.conversationId();
   const progressSummary = () => {
+    if (ports.team.group()) return null;
     const id = progressChatId();
     if (!id) return null;
     const store = workPlans();
@@ -935,11 +937,15 @@ export default function ChatView(props: ChatViewProps) {
     workProgressEntryVisible({ summary: progressSummary(), state: progressState() });
   const dockProgress = () => (!ports.team.group() && progressVisible() ? progressSummary() : null);
   const progressUpdates = () => {
+    if (ports.team.group()) return [];
     const id = progressChatId();
     return id ? (workPlans()?.updatesOf(id, null) ?? []) : [];
   };
   const progressScopeTitle = () => ports.team.bot()?.name ?? ports.team.chat()?.bot_name ?? "";
-  const openWorkProgress = () => setWorkProgressOpen(true);
+  const openWorkProgress = (trigger?: HTMLElement) => {
+    if (trigger) workProgressTrigger = trigger;
+    setWorkProgressOpen(true);
+  };
   const progressRun = () => {
     const activity = ports.session.activity();
     const run = activity?.run ?? ports.team.chat()?.active_run ?? null;
@@ -951,12 +957,16 @@ export default function ChatView(props: ChatViewProps) {
   };
   async function ensureWorkPlan() {
     const chat = ports.team.chat();
-    if (!chat || workPlans()?.planOf(chat.id, null)) return;
+    const store = workPlans();
+    if (!chat || !store || store.planOf(chat.id, null)) return;
+    const token = store.beginRead(chat.id, null);
     try {
       const opened = await ports.workspace.commands.command("chat_open", { bot: chat.bot });
       if (opened.chat.id !== chat.id) return;
-      workPlans()?.seedChat(opened.chat);
-      if (opened.work_plan) workPlans()?.seedPlan(chat.id, null, opened.work_plan);
+      store.applyRead(token, {
+        plan: opened.work_plan ?? null,
+        summary: opened.chat.work_plan_summary ?? null,
+      });
     } catch {
       // The panel keeps the summary; reopening retries the detail read.
     }
@@ -977,6 +987,9 @@ export default function ChatView(props: ChatViewProps) {
     if (!store) return;
     store.seedThreads([...summaries(), ...archivedThreads()]);
     store.seedTasks([...tasks(), ...archivedTasks()]);
+  });
+  createTrackedEffect(() => {
+    if (progressSummary() === null) setWorkProgressOpen(false);
   });
   // A spoken answer is accepted only when the Question is the Chat's sole
   // pending wait; any other known wait leaves the Card as the only answer.
@@ -2819,7 +2832,7 @@ export default function ChatView(props: ChatViewProps) {
       return progressUpdates;
     },
     get onOpenWorkProgress() {
-      return openWorkProgress;
+      return progressSummary() !== null ? openWorkProgress : undefined;
     },
   };
 
@@ -3524,7 +3537,7 @@ export default function ChatView(props: ChatViewProps) {
                           summary={summary()}
                           state={progressState()}
                           expanded={workProgressOpen()}
-                          onOpen={() => openWorkProgress()}
+                          onOpen={(trigger) => openWorkProgress(trigger)}
                         />
                       )}
                     </Show>
@@ -3878,6 +3891,7 @@ export default function ChatView(props: ChatViewProps) {
               surface="chat"
               scopeTitle={progressScopeTitle()}
               boundTask={false}
+              opener={() => workProgressTrigger}
               onOpenRun={
                 progressRun() === null
                   ? undefined

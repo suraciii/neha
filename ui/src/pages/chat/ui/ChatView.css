@@ -1115,6 +1115,15 @@
 }
 
 @layer pages {
+  .chat--single .dock {
+    container: dock / inline-size;
+  }
+
+  .chat--single .dock > .work-progress__dock {
+    width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
+    margin-inline: auto;
+  }
+
   /* A5 phone single Chat: the header capsules and bottom dock float over one
      full-screen stream. The stream's own padding scrolls away; the dock stays
      an unboxed transparent layer so its width never changes with reading
@@ -1233,22 +1242,7 @@
     }
 
     .chat--single .dock > .work-progress__dock {
-      width: 100%;
-    }
-  }
-
-  .chat--single .dock {
-    container: dock / inline-size;
-  }
-
-  .chat--single .dock > .work-progress__dock {
-    width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
-    margin-inline: auto;
-  }
-
-  @media (max-width: 900px) {
-    .chat--single .dock > .work-progress__dock {
-      width: 100%;
+      width: min(100%, var(--chat-read));
     }
   }
 }

@@ -279,7 +279,7 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
     if (next === run()) return;
     if (next === null) {
       // A phone has one step for the whole card. System Back from the trace
-      // first reveals its live plan. Explicit Close still leaves in one step.
+      // first reveals its live work. Explicit Close still leaves in one step.
       if (
         isMobile() &&
         layers.length === 1 &&

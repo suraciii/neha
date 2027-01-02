@@ -20,7 +20,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { indexFiles, isGroup } from "@/shared/api";
-import type { WorkPlanStore } from "@/shared/lib/chat";
+import type { WorkPlanStore, WorkProgressReadToken } from "@/shared/lib/chat";
 import {
   byApproval,
   isAudienceApproval,
@@ -140,6 +140,10 @@ interface ConversationAuxRead {
   accessLost?: unknown;
   // The Conversation's active Runs before the auxiliary reads were sent.
   knownActiveRuns?: ReadonlySet<string>;
+  workPlanReads?: {
+    chat?: WorkProgressReadToken;
+    threads?: Record<string, WorkProgressReadToken>;
+  };
 }
 
 interface ConversationReadResult extends ConversationCoreRead {
@@ -257,8 +261,17 @@ export function createConversationRuntime(deps: ConversationDeps) {
         return;
       }
       const chat = opened.chat;
+      const workPlanSettled = deps.workPlans.hasSurface(chat.id, null);
       deps.seedChats([chat]);
-      if (opened.work_plan) deps.workPlans.seedPlan(chat.id, null, opened.work_plan);
+      if (workPlanSettled) {
+        if (opened.work_plan) deps.workPlans.seedPlan(chat.id, null, opened.work_plan);
+      } else {
+        const token = deps.workPlans.beginRead(chat.id, null);
+        deps.workPlans.applyRead(token, {
+          plan: opened.work_plan ?? null,
+          summary: chat.work_plan_summary ?? null,
+        });
+      }
       if (!deps.chat.chats.some((held) => held.id === chat.id)) {
         deps.updateChat({
           chats: [...deps.chat.chats, chat].sort((left, right) => left.id.localeCompare(right.id)),
@@ -483,6 +496,18 @@ export function createConversationRuntime(deps: ConversationDeps) {
       !groupTarget && conversation.bot_usable !== false
         ? deps.commands.command("bot_show", { bot: conversation.bot })
         : null;
+    const workPlanReads: NonNullable<ConversationAuxRead["workPlanReads"]> = {};
+    if (groupTarget) {
+      const threads: Record<string, WorkProgressReadToken> = {};
+      for (const run of conversation.active_runs) {
+        if (run.thread_id) {
+          threads[run.thread_id] = deps.workPlans.beginRead(conversation.id, run.thread_id);
+        }
+      }
+      workPlanReads.threads = threads;
+    } else if (botRead) {
+      workPlanReads.chat = deps.workPlans.beginRead(conversation.id, null);
+    }
     const [filesR, approvalsR, vaultR, questionsR, shownR] = await Promise.allSettled([
       deps.commands.command("file_list", { chat: conversation.id }),
       deps.commands.command("approval_list", { chat: conversation.id }),
@@ -490,7 +515,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
       deps.readQuestions(conversation.id),
       groupRead ?? botRead ?? Promise.resolve(null),
     ] as const);
-    const result: ConversationAuxRead = { degraded: false, knownActiveRuns };
+    const result: ConversationAuxRead = { degraded: false, knownActiveRuns, workPlanReads };
     const rejected = (reason: unknown) => {
       result.degraded = true;
       if (result.accessLost === undefined && isAccessLost(reason)) result.accessLost = reason;
@@ -730,14 +755,23 @@ export function createConversationRuntime(deps: ConversationDeps) {
     if (groupTarget && aux.shown !== undefined) {
       answered = { ...conversation, ...aux.shown } as Conversation;
       for (const run of (answered as Group).active_runs) {
-        if (run.thread_id && run.work_plan_summary) {
+        if (!run.thread_id) continue;
+        const token = aux.workPlanReads?.threads?.[run.thread_id];
+        if (token) {
+          deps.workPlans.applyRead(token, { summary: run.work_plan_summary ?? null });
+        } else if (run.work_plan_summary) {
           deps.workPlans.seedSummary(answered.id, run.thread_id, run.work_plan_summary);
         }
       }
     } else if (!groupTarget && aux.bot?.chat) {
       answered = { ...conversation, ...aux.bot.chat } as Conversation;
       const summary = (answered as Chat).work_plan_summary;
-      if (summary) deps.workPlans.seedSummary(answered.id, null, summary);
+      const token = aux.workPlanReads?.chat;
+      if (token) {
+        deps.workPlans.applyRead(token, { summary: summary ?? null });
+      } else if (summary) {
+        deps.workPlans.seedSummary(answered.id, null, summary);
+      }
     }
     // A `bot_show` or `group_show` answer is the Space's authoritative word
     // about the open Conversation's active Runs. Reconcile against the Runs

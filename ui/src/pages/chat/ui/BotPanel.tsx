@@ -953,6 +953,12 @@ export default function BotPanel(props: BotPanelPorts) {
                       onOpenLimit={props.nav.openConcurrencySettings}
                       onDrillChange={setActivityDrill}
                       workPlan={props.workspace.workPlan}
+                      onNeedPlan={
+                        props.workspace.ensureWorkPlan
+                          ? () =>
+                              props.workspace.ensureWorkPlan?.(bot().id) ?? Promise.resolve(false)
+                          : undefined
+                      }
                     />
                   </Match>
 

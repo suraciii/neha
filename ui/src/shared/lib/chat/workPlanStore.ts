@@ -32,10 +32,34 @@ interface SurfaceState {
   seen: string[];
   word: number;
   read: number;
+  clearedAt: string | null;
+  settled: boolean;
 }
 
 function emptySurface(): SurfaceState {
-  return { full: null, summary: null, updates: [], seen: [], word: 0, read: 0 };
+  return {
+    full: null,
+    summary: null,
+    updates: [],
+    seen: [],
+    word: 0,
+    read: 0,
+    clearedAt: null,
+    settled: false,
+  };
+}
+
+function laterTimestamp(...values: (string | null | undefined)[]): string | null {
+  let latest: string | null = null;
+  for (const value of values) {
+    if (!value) continue;
+    if (latest === null || compareWorkPlanTimestamps(value, latest) > 0) latest = value;
+  }
+  return latest;
+}
+
+function normalizedThread(thread: string | null | undefined): string | null {
+  return thread ? thread : null;
 }
 
 function cloneSummary(summary: WorkPlanSummary): WorkPlanSummary {
@@ -93,12 +117,15 @@ export interface WorkPlanStore {
   beginRead(chat: string, thread?: string | null): WorkProgressReadToken;
   applyRead(token: WorkProgressReadToken, snapshot: WorkProgressSnapshot): void;
   applyEvent(event: RecordEvent): void;
-  clear(chat: string, thread?: string | null): void;
+  clear(chat: string, thread?: string | null, at?: string): void;
   reset(): void;
 }
 
 export function createWorkPlanStore(): WorkPlanStore {
-  const [surfaces, setSurfaces] = createSignal<Record<string, SurfaceState>>({});
+  const [surfaces, setSurfaces] = createSignal<Record<string, SurfaceState>>(
+    {},
+    { ownedWrite: true },
+  );
 
   function updateSurface(
     key: string,
@@ -124,7 +151,7 @@ export function createWorkPlanStore(): WorkPlanStore {
   }
 
   function hasSurface(chat: string, thread?: string | null): boolean {
-    return surfaces()[workPlanSurfaceKey(chat, thread)] !== undefined;
+    return surfaces()[workPlanSurfaceKey(chat, thread)]?.settled === true;
   }
 
   function updatesOf(chat: string, thread?: string | null): readonly WorkProgressUpdate[] {
@@ -139,6 +166,12 @@ export function createWorkPlanStore(): WorkPlanStore {
     const key = workPlanSurfaceKey(chat, thread);
     updateSurface(key, (current) => {
       const incoming = cloneSummary(summary);
+      if (
+        current.clearedAt !== null &&
+        compareWorkPlanTimestamps(incoming.updated_at, current.clearedAt) <= 0
+      ) {
+        return current;
+      }
       if (current.full) {
         const order = compareWorkPlanTimestamps(incoming.updated_at, current.full.updated_at);
         if (order < 0) return current;
@@ -151,6 +184,7 @@ export function createWorkPlanStore(): WorkPlanStore {
           full: null,
           summary: incoming,
           word: current.word + 1,
+          settled: true,
         };
       }
       if (current.summary) {
@@ -162,6 +196,7 @@ export function createWorkPlanStore(): WorkPlanStore {
         ...current,
         summary: incoming,
         word: current.word + 1,
+        settled: true,
       };
     });
   }
@@ -171,6 +206,12 @@ export function createWorkPlanStore(): WorkPlanStore {
     updateSurface(key, (current) => {
       const incoming = cloneWorkPlan(plan);
       const summary = workPlanSummaryFromPlan(incoming);
+      if (
+        current.clearedAt !== null &&
+        compareWorkPlanTimestamps(incoming.updated_at, current.clearedAt) <= 0
+      ) {
+        return current;
+      }
       if (current.full) {
         const order = compareWorkPlanTimestamps(incoming.updated_at, current.full.updated_at);
         if (order < 0) return current;
@@ -178,7 +219,13 @@ export function createWorkPlanStore(): WorkPlanStore {
           return current;
         }
         if (order === 0) {
-          return { ...current, full: incoming, summary, word: current.word + 1 };
+          return {
+            ...current,
+            full: incoming,
+            summary,
+            word: current.word + 1,
+            settled: true,
+          };
         }
       }
       if (current.summary) {
@@ -190,18 +237,34 @@ export function createWorkPlanStore(): WorkPlanStore {
         full: incoming,
         summary,
         word: current.word + 1,
+        settled: true,
       };
     });
   }
 
-  function clear(chat: string, thread?: string | null): void {
+  function clear(chat: string, thread?: string | null, at?: string): void {
     const key = workPlanSurfaceKey(chat, thread);
     updateSurface(key, (current) => {
-      if (current.full === null && current.summary === null) return current;
+      const clearedAt = laterTimestamp(
+        current.clearedAt,
+        at,
+        current.full?.updated_at,
+        current.summary?.updated_at,
+      );
+      if (
+        current.full === null &&
+        current.summary === null &&
+        current.clearedAt === clearedAt &&
+        current.settled
+      ) {
+        return current;
+      }
       return {
         ...current,
         full: null,
         summary: null,
+        clearedAt,
+        settled: true,
         word: current.word + 1,
       };
     });
@@ -209,7 +272,6 @@ export function createWorkPlanStore(): WorkPlanStore {
 
   function seedChat(chat: Chat): void {
     if (chat.work_plan_summary) seedSummary(chat.id, null, chat.work_plan_summary);
-    else clear(chat.id, null);
   }
 
   function seedChats(chats: readonly Chat[]): void {
@@ -220,7 +282,6 @@ export function createWorkPlanStore(): WorkPlanStore {
     for (const run of group.active_runs) {
       if (!run.thread_id) continue;
       if (run.work_plan_summary) seedSummary(group.id, run.thread_id, run.work_plan_summary);
-      else clear(group.id, run.thread_id);
     }
   }
 
@@ -257,7 +318,7 @@ export function createWorkPlanStore(): WorkPlanStore {
     const surface = surfaces()[key] ?? emptySurface();
     const read = surface.read + 1;
     updateSurface(key, (current) => ({ ...current, read }));
-    return { chat, thread: thread ?? null, word: surface.word, read };
+    return { chat, thread: normalizedThread(thread), word: surface.word, read };
   }
 
   function applyRead(token: WorkProgressReadToken, snapshot: WorkProgressSnapshot): void {
@@ -266,30 +327,66 @@ export function createWorkPlanStore(): WorkPlanStore {
       if (current.read !== token.read || current.word !== token.word) return current;
       let full = current.full;
       let summary = current.summary;
+      let clearedAt = current.clearedAt;
       if (snapshot.plan !== undefined) {
-        full = snapshot.plan ? cloneWorkPlan(snapshot.plan) : null;
-        summary = full
-          ? workPlanSummaryFromPlan(full)
-          : snapshot.summary
-            ? cloneSummary(snapshot.summary)
-            : null;
+        if (snapshot.plan) {
+          const incoming = cloneWorkPlan(snapshot.plan);
+          const blockedByClear =
+            clearedAt !== null && compareWorkPlanTimestamps(incoming.updated_at, clearedAt) <= 0;
+          const blockedByNewer =
+            (full !== null &&
+              compareWorkPlanTimestamps(incoming.updated_at, full.updated_at) < 0) ||
+            (full === null &&
+              summary !== null &&
+              compareWorkPlanTimestamps(incoming.updated_at, summary.updated_at) < 0);
+          if (!blockedByClear && !blockedByNewer) {
+            full = incoming;
+            summary = workPlanSummaryFromPlan(incoming);
+          }
+        } else {
+          const cleared = snapshot.summary ? cloneSummary(snapshot.summary) : null;
+          if (cleared !== null) {
+            const blockedByClear =
+              clearedAt !== null && compareWorkPlanTimestamps(cleared.updated_at, clearedAt) <= 0;
+            if (!blockedByClear) {
+              full = null;
+              summary = cleared;
+            }
+          } else {
+            clearedAt = laterTimestamp(clearedAt, full?.updated_at, summary?.updated_at);
+            full = null;
+            summary = null;
+          }
+        }
       } else if (snapshot.summary !== undefined) {
         if (snapshot.summary === null) {
+          clearedAt = laterTimestamp(clearedAt, full?.updated_at, summary?.updated_at);
           full = null;
           summary = null;
         } else {
           const incoming = cloneSummary(snapshot.summary);
-          if (full) {
-            const order = compareWorkPlanTimestamps(incoming.updated_at, full.updated_at);
-            if (order > 0) full = null;
-            if (order >= 0) summary = incoming;
-          } else {
-            summary = incoming;
+          const blockedByClear =
+            clearedAt !== null && compareWorkPlanTimestamps(incoming.updated_at, clearedAt) <= 0;
+          if (!blockedByClear) {
+            if (full) {
+              const order = compareWorkPlanTimestamps(incoming.updated_at, full.updated_at);
+              if (order > 0) full = null;
+              if (order >= 0) summary = incoming;
+            } else {
+              summary = incoming;
+            }
           }
         }
       }
-      if (full === current.full && sameSummary(summary, current.summary)) return current;
-      return { ...current, full, summary };
+      if (
+        full === current.full &&
+        sameSummary(summary, current.summary) &&
+        clearedAt === current.clearedAt &&
+        current.settled
+      ) {
+        return current;
+      }
+      return { ...current, full, summary, clearedAt, settled: true };
     });
   }
 
@@ -298,19 +395,35 @@ export function createWorkPlanStore(): WorkPlanStore {
     const data = event.data as Record<string, unknown>;
     const chat = typeof data.chat === "string" ? data.chat : null;
     if (chat === null) return;
-    const thread = typeof data.thread === "string" ? data.thread : null;
+    const thread = normalizedThread(typeof data.thread === "string" ? data.thread : null);
     const entries = planEntriesOf(data);
     if (entries === null) return;
     const seq = event.seq;
     const key = workPlanSurfaceKey(chat, thread);
     updateSurface(key, (current) => {
       if (seq !== "" && current.seen.includes(seq)) return current;
+      const snapshotAt = laterTimestamp(
+        current.clearedAt,
+        current.full?.updated_at,
+        current.summary?.updated_at,
+      );
+      if (snapshotAt !== null && compareWorkPlanTimestamps(event.at, snapshotAt) < 0) {
+        return current;
+      }
       const seen = seq === "" ? current.seen : [...current.seen, seq].slice(-MAX_SEEN_PER_SURFACE);
       if (entries.length === 0) {
+        const clearedAt = laterTimestamp(
+          current.clearedAt,
+          event.at,
+          current.full?.updated_at,
+          current.summary?.updated_at,
+        );
         return {
           ...current,
           full: null,
           summary: null,
+          clearedAt,
+          settled: true,
           seen,
           word: current.word + 1,
         };
@@ -352,6 +465,7 @@ export function createWorkPlanStore(): WorkPlanStore {
         updates: [...current.updates, update].slice(-MAX_UPDATES_PER_SURFACE),
         seen,
         word: current.word + 1,
+        settled: true,
       };
     });
   }

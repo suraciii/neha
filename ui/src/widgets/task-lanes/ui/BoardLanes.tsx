@@ -1737,7 +1737,9 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   }
 
   function progressSummaryOf(task: TaskView): WorkPlanSummary | null {
-    return props.workPlanOf?.(task) ?? task.work_plan_summary ?? null;
+    return props.workPlanOf !== undefined
+      ? props.workPlanOf(task)
+      : (task.work_plan_summary ?? null);
   }
 
   function progressStateOf(task: TaskView): WorkProgressState {

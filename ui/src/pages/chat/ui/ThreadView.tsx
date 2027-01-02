@@ -91,6 +91,7 @@ import { canManageGroup, canPostGroup } from "../model/groupAuthority";
 import { mergeRefreshedMessages, messageFiles, prependEarlierMessages } from "../model/messages";
 import { createNextPromptController } from "../model/nextPrompt";
 import { maxSeq } from "../model/readState";
+import { canReadRun } from "../model/runAccess";
 import { runAlreadySettled } from "../model/runRuntime";
 import { stopSubagent } from "../model/runtime";
 import type { ThreadCache } from "../model/threadCache";
@@ -2162,6 +2163,7 @@ export default function ThreadView(props: ThreadViewProps) {
     return undefined;
   };
   const [workProgressOpen, setWorkProgressOpen] = createSignal(false);
+  let workProgressTrigger: HTMLElement | undefined;
   const workPlans = () => view.session.workPlans;
   const progressSummary = () => {
     const store = workPlans();
@@ -2175,8 +2177,7 @@ export default function ThreadView(props: ThreadViewProps) {
   const progressEntries = () => {
     const store = workPlans();
     if (store?.hasSurface(props.group.id, props.thread)) {
-      const plan = store.planOf(props.group.id, props.thread);
-      if (plan) return plan.entries;
+      return store.planOf(props.group.id, props.thread)?.entries ?? null;
     }
     return summary()?.work_plan?.entries ?? null;
   };
@@ -2219,7 +2220,10 @@ export default function ThreadView(props: ThreadViewProps) {
     });
   const dockProgress = () => (progressVisible() ? progressSummary() : null);
   const noticeProgress = () => {
+    if (taskNotice()?.placement !== "notice") return null;
     if (props.group.archived === true || isArchived()) return null;
+    const state = progressState();
+    if (state === "done" || state === "cancel") return null;
     const current = progressSummary();
     return current && current.total >= 2 ? current : null;
   };
@@ -2227,18 +2231,28 @@ export default function ThreadView(props: ThreadViewProps) {
   const progressScopeTitle = () => title();
   const progressWhy = () => boundTask()?.state_reason?.trim() ?? "";
   const progressRun = () => {
+    const accountId = view.workspace.account().id;
+    const readable = (run: string) =>
+      canReadRun(messages(), accountId, run) ||
+      threadActivities().some((activity) => activity.run === run && activity.acting === accountId);
     const task = boundTask();
-    if (task?.active_run) return task.active_run;
+    if (task?.active_run) return readable(task.active_run) ? task.active_run : null;
     const active = (props.group.active_runs ?? []).find(
       (run) =>
         run.thread_id === props.thread && (run.status === "running" || run.status === "waiting"),
     );
-    return active?.run ?? null;
+    if (active) return readable(active.run) ? active.run : null;
+    const fallback = threadActivities().find((activity) => readable(activity.run));
+    return fallback?.run ?? null;
   };
-  const openWorkProgress = () => setWorkProgressOpen(true);
+  const openWorkProgress = (trigger?: HTMLElement) => {
+    if (trigger) workProgressTrigger = trigger;
+    setWorkProgressOpen(true);
+  };
   async function ensureThreadPlan() {
     const store = workPlans();
     if (!store || store.planOf(props.group.id, props.thread)) return;
+    const token = store.beginRead(props.group.id, props.thread);
     try {
       const answer = await view.workspace.commands.command("group_threads_list", {
         group: props.group.id,
@@ -2248,7 +2262,12 @@ export default function ThreadView(props: ThreadViewProps) {
       const found = Array.isArray(answer)
         ? answer.find((entry) => entry.thread.id === props.thread)
         : undefined;
-      if (found) store.seedThread(found);
+      if (found) {
+        store.applyRead(token, {
+          plan: found.work_plan ?? null,
+          summary: found.thread.work_plan_summary ?? null,
+        });
+      }
     } catch {
       // The panel keeps the summary; reopening retries the detail read.
     }
@@ -2268,6 +2287,9 @@ export default function ThreadView(props: ThreadViewProps) {
   createTrackedEffect(() => {
     const current = summary();
     if (current) workPlans()?.seedThread(current);
+  });
+  createTrackedEffect(() => {
+    if (progressSummary() === null) setWorkProgressOpen(false);
   });
   const botPicture = (botId: string) =>
     view.team.bots()?.find((bot) => bot.id === botId)?.picture ?? null;
@@ -2494,7 +2516,7 @@ export default function ThreadView(props: ThreadViewProps) {
       return progressUpdates;
     },
     get onOpenWorkProgress() {
-      return openWorkProgress;
+      return progressSummary() !== null ? openWorkProgress : undefined;
     },
   };
 
@@ -2723,7 +2745,7 @@ export default function ThreadView(props: ThreadViewProps) {
                     done: noticeProgress()!.done,
                     total: noticeProgress()!.total,
                     expanded: workProgressOpen(),
-                    onOpen: () => openWorkProgress(),
+                    onOpen: (trigger) => openWorkProgress(trigger),
                   }
             }
           />
@@ -3223,7 +3245,7 @@ export default function ThreadView(props: ThreadViewProps) {
                 waitingTitle={progressWaitingTitle()}
                 expanded={workProgressOpen()}
                 now={now()}
-                onOpen={() => openWorkProgress()}
+                onOpen={(trigger) => openWorkProgress(trigger)}
               />
             )}
           </Show>
@@ -3283,6 +3305,7 @@ export default function ThreadView(props: ThreadViewProps) {
               waitingTitle={progressWaitingTitle()}
               now={now()}
               boundTask={boundTask() !== null}
+              opener={() => workProgressTrigger}
               onOpenRun={
                 progressRun() === null
                   ? undefined
