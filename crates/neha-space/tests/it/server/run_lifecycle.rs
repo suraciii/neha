@@ -504,10 +504,11 @@ async fn a_message_that_finds_a_queued_run_joins_the_queue() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_queued_run_cancels_without_a_model_call_and_advances_the_next_queued_run() {
+async fn stopping_a_queued_run_cancels_the_queued_backlog_in_its_lane_without_a_model_call() {
     let (dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    let (base, provider_task, _gates, recorded) = gated_provider(vec![text("second answer")]).await;
+    let (base, provider_task, _gates, recorded) =
+        gated_provider(vec![text("after stop answer")]).await;
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (computer, machine) = paired_computer(&mut socket, &running).await;
     let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
@@ -543,20 +544,22 @@ async fn a_queued_run_cancels_without_a_model_call_and_advances_the_next_queued_
         "cancelled"
     );
     assert_eq!(
-        show_run(&mut socket, second_run).await["position"],
-        1,
-        "the successor takes the cancelled request's place"
+        show_run(&mut socket, second_run).await["status"],
+        "cancelled",
+        "the queued successor in the same lane ends with the stop"
     );
     assert!(
         recorded.lock().unwrap().is_empty(),
         "cancelling a queued Run calls no Model"
     );
 
-    // Releasing the pump starts the surviving queued Run, and it is the only
-    // one that asks the Provider.
+    // Releasing the pump starts no old backlog: the lane stays quiet until a
+    // new Message arrives.
     pause.release();
+    let fresh = submit(&mut socket, chat, "after stop", None).await;
+    let fresh_run = run_of(&fresh);
     assert_eq!(
-        wait_run(&mut socket, second_run).await["status"],
+        wait_run(&mut socket, fresh_run).await["status"],
         "succeeded"
     );
     assert_eq!(recorded.lock().unwrap().len(), 1);
@@ -565,6 +568,10 @@ async fn a_queued_run_cancels_without_a_model_call_and_advances_the_next_queued_
         stopped_run_finished(&events, first_run).as_deref(),
         Some("cancelled")
     );
+    let second_end = events_of_run(&events, EventKind::RunFinished, second_run);
+    assert_eq!(second_end.len(), 1, "{second_end:?}");
+    assert_eq!(second_end[0].data["status"], json!("cancelled"));
+    assert_eq!(second_end[0].data["stop_cause"], json!("user_stop"));
     assert!(
         events_of_run(&events, EventKind::RunStep, first_run).is_empty(),
         "a cancelled queued Run records no step"
@@ -572,6 +579,14 @@ async fn a_queued_run_cancels_without_a_model_call_and_advances_the_next_queued_
     assert!(
         events_of_run(&events, EventKind::RunReply, first_run).is_empty(),
         "a cancelled queued Run records no reply"
+    );
+    assert!(
+        events_of_run(&events, EventKind::RunStep, second_run).is_empty(),
+        "the cancelled queued successor records no step"
+    );
+    assert!(
+        events_of_run(&events, EventKind::RunReply, second_run).is_empty(),
+        "the cancelled queued successor records no reply"
     );
 
     device.close(None).await.unwrap();
@@ -589,7 +604,7 @@ async fn a_busy_elsewhere_queued_thread_run_cancels_for_its_owner_only_and_trace
     let eve_id: Id = id_of(&eve_session["account"]["id"]);
     let eve_token = eve_session["token"].as_str().unwrap().to_owned();
     let (base, provider_task, gates, recorded) =
-        gated_provider(vec![hold("group answer"), text("thread follow answer")]).await;
+        gated_provider(vec![hold("group answer"), text("after stop answer")]).await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
     command(
         &mut socket,
@@ -700,9 +715,9 @@ async fn a_busy_elsewhere_queued_thread_run_cancels_for_its_owner_only_and_trace
     assert_eq!(stopped["status"], "cancelled");
     assert_eq!(show_run(&mut socket, queued).await["status"], "cancelled");
     assert_eq!(
-        show_run(&mut socket, follow).await["position"],
-        1,
-        "the Thread successor moves to the head of its lane"
+        show_run(&mut socket, follow).await["status"],
+        "cancelled",
+        "the Thread successor in the same lane ends with the stop"
     );
     assert_eq!(
         recorded.lock().unwrap().len(),
@@ -710,10 +725,32 @@ async fn a_busy_elsewhere_queued_thread_run_cancels_for_its_owner_only_and_trace
         "cancelling the queued Thread Run made no Model call"
     );
 
-    // Freeing the held Group slot starts the Thread successor automatically.
+    // Freeing the held Group slot starts no old backlog; a new Message in the
+    // Thread runs once the slot is free.
     gates[0].open();
     assert_eq!(wait_run(&mut socket, active).await["status"], "succeeded");
-    assert_eq!(wait_run(&mut socket, follow).await["status"], "succeeded");
+    assert_eq!(recorded.lock().unwrap().len(), 1);
+    let fresh_send = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "thread after stop".to_owned(),
+            file: None,
+            files: Vec::new(),
+            cwd: None,
+            cwd_writable: None,
+            mentions: vec![bot],
+            all_bots: false,
+            reply_to: Some(thread_root),
+            in_flight_mode: None,
+            app_context: Vec::new(),
+            locale: None,
+        }),
+    )
+    .await;
+    let fresh = run_of(&fresh_send);
+    assert_eq!(wait_run(&mut socket, fresh).await["status"], "succeeded");
     assert_eq!(recorded.lock().unwrap().len(), 2);
 
     eve_socket.close(None).await.unwrap();
