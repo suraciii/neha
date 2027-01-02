@@ -474,7 +474,8 @@ pub async fn channel_inbound_seen(
 /// A poller records the receipt before delivering and finalizes it afterwards.
 /// A process that dies between the two leaves the row `inflight`; the stale
 /// window lets a later poller deliver the message at least once instead of
-/// losing it forever. Finalized (`routed`/`dropped`) receipts never expire.
+/// losing it forever. Finalized (`routed`/`dropped`) receipts stay for the
+/// retention TTL so redelivery stays idempotent, then retention prunes them.
 pub const CHANNEL_INBOUND_STALE_US: i64 = 3 * 60 * 1_000_000;
 
 /// Claims one external message for delivery.
@@ -962,9 +963,9 @@ pub async fn append_channel_missed_notice(
     Ok(())
 }
 
-/// Atomically reads all missed notices for one connection (oldest first) and
-/// clears them inside the same write transaction.
-pub async fn take_channel_missed_notices(
+/// Reads all missed notices for one connection (oldest first) without removing
+/// them, so a failed digest send can retry on the next inbound message.
+pub async fn channel_missed_notices(
     exec: &mut DbExec<'_>,
     connection: Id,
 ) -> Result<Vec<StoredChannelMissedNotice>, StoreError> {
@@ -982,17 +983,40 @@ pub async fn take_channel_missed_notices(
         .iter()
         .map(missed_notice_from_row)
         .collect::<Result<_, _>>()?;
-    for notice in &notices {
+    Ok(notices)
+}
+
+/// Removes the named missed notices of one connection after a successful
+/// digest send, leaving notices appended concurrently untouched.
+pub async fn delete_channel_missed_notices(
+    exec: &mut DbExec<'_>,
+    connection: Id,
+    ids: &[Id],
+) -> Result<(), StoreError> {
+    for id in ids {
         let mut del = exec.sql();
         del.push("DELETE FROM channel_missed_notices WHERE ")
             .where_space()
             .push("connection_id = ")
             .bind(connection)
             .push(" AND id = ")
-            .bind(notice.id);
+            .bind(*id);
         exec.execute(del).await?;
     }
-    Ok(notices)
+    Ok(())
+}
+
+/// Deletes external-channel inbound receipts older than the TTL cutoff.
+pub async fn prune_expired_channel_inbound(
+    exec: &mut DbExec<'_>,
+    cutoff_us: i64,
+) -> Result<u64, StoreError> {
+    let mut q = exec.sql();
+    q.push("DELETE FROM channel_inbound_messages WHERE ")
+        .where_space()
+        .push("created_at < ")
+        .bind(cutoff_us);
+    exec.execute(q).await.map_err(StoreError::from)
 }
 
 /// Reads one User's persisted UI locale (`en-US` / `zh-CN`), if present.

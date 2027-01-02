@@ -6,6 +6,7 @@ use super::run_result::*;
 use super::terminal::*;
 use super::waiting::*;
 use super::*;
+use neha::clock::Clock as _;
 use neha::record::{ApprovalScope, BoardOpen, GroupOpen, PluginsTab, SettingsSection};
 use neha_record::state::{
     BoardView, ChatView, ColdAccess as _, ColdSnapshot, GroupView, ReplayState, State,
@@ -4119,16 +4120,16 @@ fn a_waiting_card_follows_the_users_attention() {
     // A channel-started Run always answers on its own connection, unless the
     // User already took it over in Neha and watches that Chat.
     assert_eq!(
-        waiting_route(true, false, false, false),
+        waiting_route(true, false, false, false, false),
         WaitingRoute::Origin
     );
     assert_eq!(
-        waiting_route(true, true, false, true),
+        waiting_route(true, true, false, true, false),
         WaitingRoute::Origin,
         "a takeover with the User elsewhere still reaches the channel"
     );
     assert_eq!(
-        waiting_route(true, true, true, true),
+        waiting_route(true, true, true, true, false),
         WaitingRoute::Suppressed,
         "a channel Run the User answers in Neha stays quiet"
     );
@@ -4136,22 +4137,27 @@ fn a_waiting_card_follows_the_users_attention() {
     // held for the escalation window while a lease elsewhere is fresh, and
     // batched ordinarily once the User has left.
     assert_eq!(
-        waiting_route(false, false, true, true),
+        waiting_route(false, false, true, true, false),
         WaitingRoute::Suppressed
     );
     assert_eq!(
-        waiting_route(false, false, false, true),
+        waiting_route(false, false, false, true, false),
         WaitingRoute::Escalating,
         "a desktop that lost focus holds the card for the escalation window"
     );
     assert_eq!(
-        waiting_route(false, false, false, false),
+        waiting_route(false, false, false, false, false),
         WaitingRoute::Immediate
+    );
+    assert_eq!(
+        waiting_route(false, false, false, false, true),
+        WaitingRoute::Escalating,
+        "a startup scan holds a proactive card for the desktop to reconnect"
     );
     // A takeover alone never suppresses a proactive card: only the Run the
     // channel started remembers that marker.
     assert_eq!(
-        waiting_route(false, true, false, false),
+        waiting_route(false, true, false, false, false),
         WaitingRoute::Immediate
     );
 }
@@ -4220,7 +4226,8 @@ fn a_waiting_card_in_a_thread_is_suppressed_only_while_that_thread_is_viewed() {
             false,
             false,
             viewing,
-            presence.has_active_lease(fixture.owner)
+            presence.has_active_lease(fixture.owner),
+            false
         ),
         WaitingRoute::Escalating,
         "a fresh lease elsewhere holds the Thread card instead of suppressing it"
@@ -4253,7 +4260,7 @@ fn a_waiting_card_in_a_thread_is_suppressed_only_while_that_thread_is_viewed() {
     assert!(viewing);
     assert!(suppressed);
     assert_eq!(
-        waiting_route(false, false, viewing, true),
+        waiting_route(false, false, viewing, true, false),
         WaitingRoute::Suppressed
     );
     assert_eq!(
@@ -4434,6 +4441,211 @@ async fn waiting_payload_reads_the_runs_thread() {
         "the waiting payload names the Run's Thread"
     );
     running.shutdown().await;
+}
+
+#[tokio::test]
+async fn restart_pending_scan_keeps_a_thread_card_scoped_to_its_thread() {
+    use crate::channel::batch::{WAITING_BATCH_WINDOW_US, WAITING_ESCALATION_WINDOW_US};
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha_record_sql::store::AppendRequest;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = crate::home::Home::open(directory.path()).unwrap();
+    let clock = std::sync::Arc::new(neha::clock::ManualClock::default());
+    let mut options = crate::server::SpaceOptions::from_env(home).unwrap();
+    options.clock = clock;
+    options.fast_sqlite_for_test = true;
+    options.workers = crate::config::WorkerPlan::LocalOnly;
+    let server = Arc::new(
+        crate::server::SpaceServer::open_with(options)
+            .await
+            .unwrap(),
+    );
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let root = Id::new();
+    let reply = Id::new();
+    let run = Id::new();
+    let card = Id::new();
+    let question = Id::new();
+    server
+        .plane
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "pending-thread-scan",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    serde_json::json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    serde_json::json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/ws",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    serde_json::json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner),
+                    serde_json::json!({
+                        "group": group,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    serde_json::json!({"message": root, "chat": group, "text": "thread root"}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    serde_json::json!({
+                        "message": reply,
+                        "chat": group,
+                        "text": "work in thread",
+                        "reply_to": root,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "run": run,
+                        "chat": group,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": reply,
+                        "settles_command": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "run": run,
+                        "chat": group,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": reply,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "message": card,
+                        "chat": group,
+                        "text": "Pick a time",
+                        "run": run,
+                        "reply_to": root,
+                        "card": {
+                            "kind": "question",
+                            "question": question,
+                            "input": {"text": "Pick a time"},
+                        },
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::QuestionRequested,
+                    Author::Bot(bot),
+                    serde_json::json!({
+                        "question": question,
+                        "message": card,
+                        "run": run,
+                        "chat": group,
+                        "bot": bot,
+                        "acting": owner,
+                        "step": 1,
+                        "index": 0,
+                        "call": "ask",
+                        "input": {"text": "Pick a time"},
+                    }),
+                )
+                .acting(owner),
+            ],
+        ))
+        .await
+        .unwrap();
+    let connection = seed_connection_on(
+        &server,
+        owner,
+        Some(bot),
+        "weixin",
+        "http://127.0.0.1:9".to_owned(),
+        "wx-user",
+        "token-1",
+    )
+    .await;
+    server.channels.ensure_loaded().await.unwrap();
+    server
+        .channels
+        .refresh_connection(connection)
+        .await
+        .unwrap();
+
+    // Viewing another Thread keeps the card eligible; only viewing the card's
+    // exact Thread suppresses it, proving the startup scan filled its Thread.
+    let other_thread = Id::new();
+    server
+        .presence
+        .report_thread(owner, Id::new(), true, Some(group), Some(other_thread));
+    let mut waiting = WaitingBatch::new(WAITING_BATCH_WINDOW_US);
+    let mut escalating = WaitingBatch::new(WAITING_ESCALATION_WINDOW_US);
+    enqueue_pending_cards(&server, &mut waiting, &mut escalating).await;
+    assert_eq!(
+        waiting.len(),
+        0,
+        "a startup-scanned card enters the escalation window"
+    );
+    assert_eq!(
+        escalating.len(),
+        1,
+        "viewing another Thread must not suppress the card"
+    );
+
+    server
+        .presence
+        .report_thread(owner, Id::new(), true, Some(group), Some(root));
+    let mut waiting = WaitingBatch::new(WAITING_BATCH_WINDOW_US);
+    let mut escalating = WaitingBatch::new(WAITING_ESCALATION_WINDOW_US);
+    enqueue_pending_cards(&server, &mut waiting, &mut escalating).await;
+    assert_eq!(waiting.len(), 0);
+    assert_eq!(
+        escalating.len(),
+        0,
+        "viewing the card's exact Thread suppresses it"
+    );
+    server.close();
+    server.store.checkpoint().await.unwrap();
 }
 
 #[tokio::test]
@@ -5347,5 +5559,827 @@ async fn finished_run_cards_hydrates_task_status_cards_for_plain_text_delivery()
     assert!(!rendered.contains("Secret task"), "{rendered}");
     assert!(!rendered.contains("Only secret"), "{rendered}");
     assert!(!rendered.contains("View "), "{rendered}");
+    running.shutdown().await;
+}
+
+async fn seed_connection_on(
+    server: &Arc<SpaceServer>,
+    owner: Id,
+    bot: Option<Id>,
+    kind: &str,
+    base_url: String,
+    external_user_id: &str,
+    token: &str,
+) -> Id {
+    let id = Id::new();
+    let now = crate::channel::now_micros();
+    let row = neha_record_sql::store::StoredChannelConnection {
+        id,
+        user_id: owner,
+        channel_kind: kind.to_owned(),
+        target_bot_id: bot,
+        external_bot_id: "bot@external.example".to_owned(),
+        external_user_id: external_user_id.to_owned(),
+        base_url,
+        sync_cursor: String::new(),
+        last_context_token: "ctx".to_owned(),
+        last_inbound_at: Some(now),
+        sync_mode: "smart".to_owned(),
+        status: "active".to_owned(),
+        token_generation: 1,
+        paused_until: None,
+        last_error: None,
+        poller_pod_id: None,
+        poller_lease_until: None,
+        created_at: now,
+        updated_at: now,
+    };
+    let secret = crate::channel::secret_name_for(kind, id);
+    let sealed = server
+        .secrets
+        .seal_named_secret(&secret, token.as_bytes())
+        .expect("the channel token seals");
+    server
+        .store
+        .record()
+        .save_channel_connection_with_secret(row, secret, sealed)
+        .await
+        .expect("the channel connection is stored");
+    id
+}
+
+fn chat_base_drafts(
+    owner: Id,
+    computer: Id,
+    bot: Id,
+    chat: Id,
+    messages_and_runs: &[(Id, Id)],
+) -> Vec<neha::record::EventDraft> {
+    use neha::record::{Author, EventDraft, EventKind};
+
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/ws",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(owner),
+            serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+        ),
+    ];
+    for (message, run) in messages_and_runs {
+        let command = Id::new();
+        drafts.push(EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "message": message,
+                "chat": chat,
+                "text": "hello",
+                "run": run,
+                "runs": [run],
+            }),
+        ));
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                serde_json::json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": command,
+                    "message": message,
+                    "settles_command": false,
+                }),
+            )
+            .acting(owner),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                serde_json::json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": command,
+                    "message": message,
+                }),
+            )
+            .acting(owner),
+        );
+    }
+    drafts
+}
+
+fn approval_draft(
+    owner: Id,
+    computer: Id,
+    bot: Id,
+    chat: Id,
+    run: Id,
+    approval: Id,
+    summary: &str,
+) -> neha::record::EventDraft {
+    use neha::record::{Author, EventDraft, EventKind};
+
+    EventDraft::new(
+        EventKind::ApprovalRequested,
+        Author::Bot(bot),
+        serde_json::json!({
+            "approval": approval,
+            "run": run,
+            "bot": bot,
+            "computer": computer,
+            "chat": chat,
+            "acting": owner,
+            "action": Id::new(),
+            "index": 0,
+            "step": 1,
+            "call": "call",
+            "tool": "shell",
+            "arguments": {"command": "true"},
+            "summary": summary,
+            "reason": "rule",
+            "ambiguous": false,
+            "rule": null,
+            "lasting_scope": null,
+            "grant_folder": null,
+            "cautions": ["not_undoable"],
+            "handoff": false,
+        }),
+    )
+    .acting(owner)
+}
+
+#[tokio::test]
+async fn settle_delivered_cards_keeps_a_row_when_the_telegram_edit_fails() {
+    use crate::server::test_support::channel_mock::MockChannel;
+    use crate::server::test_support::start_with_clock;
+    use neha_record_sql::store::StoredChannelDeliveredCard;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = crate::home::Home::open(directory.path()).unwrap();
+    let clock = std::sync::Arc::new(neha::clock::ManualClock::default());
+    let running = start_with_clock(home, 0, clock).await.unwrap();
+    let (mock, base, mock_task) = MockChannel::start().await;
+    let server = crate::server::test_support::server_for_test(&running);
+    let owner = Id::new();
+    let connection = crate::server::test_support::seed_channel_connection_for_test(
+        &running, owner, "telegram", None, base, "998877", "tg-token",
+    )
+    .await;
+    let card_id = Id::new();
+    let chat_id = Id::new();
+    server
+        .store
+        .channels()
+        .save_channel_delivered_cards(vec![StoredChannelDeliveredCard {
+            connection_id: connection,
+            card_kind: "approval".to_owned(),
+            card_id,
+            chat_id,
+            external_message_id: Some("42".to_owned()),
+            created_at: 100,
+        }])
+        .await
+        .unwrap();
+    let (stopping, _) = tokio::sync::broadcast::channel(4);
+    let mut pool = DeliveryPool::new(stopping.subscribe());
+
+    mock.fail_telegram_edit(true);
+    super::outbound::settle_delivered_cards(
+        server,
+        DeliveredCardKind::Approval,
+        card_id,
+        &mut pool,
+        |_| "settled".to_owned(),
+    )
+    .await;
+    pool.drain().await;
+    assert_eq!(
+        server
+            .channels
+            .delivered_cards_for_card(DeliveredCardKind::Approval, card_id)
+            .await
+            .len(),
+        1,
+        "a failed edit keeps the delivered-card row for a later retry"
+    );
+    assert_eq!(mock.telegram_edit_count(), 0);
+
+    mock.fail_telegram_edit(false);
+    super::outbound::settle_delivered_cards(
+        server,
+        DeliveredCardKind::Approval,
+        card_id,
+        &mut pool,
+        |_| "settled".to_owned(),
+    )
+    .await;
+    pool.drain().await;
+    assert!(
+        server
+            .channels
+            .delivered_cards_for_card(DeliveredCardKind::Approval, card_id)
+            .await
+            .is_empty(),
+        "a successful edit removes the row"
+    );
+    assert_eq!(mock.telegram_edit_count(), 1);
+
+    // A temporarily paused Telegram connection keeps the row so a later
+    // settle can still clear the Inline Keyboard once the pause ends.
+    let paused_card = Id::new();
+    server
+        .store
+        .channels()
+        .save_channel_delivered_cards(vec![StoredChannelDeliveredCard {
+            connection_id: connection,
+            card_kind: "approval".to_owned(),
+            card_id: paused_card,
+            chat_id,
+            external_message_id: Some("43".to_owned()),
+            created_at: 100,
+        }])
+        .await
+        .unwrap();
+    let generation = server
+        .channels
+        .connection(connection)
+        .expect("the seeded connection is loaded")
+        .token_generation;
+    assert!(
+        server
+            .channels
+            .mark_paused(
+                connection,
+                generation,
+                "rate limited",
+                crate::channel::now_micros() + 60_000_000,
+            )
+            .await
+    );
+    super::outbound::settle_delivered_cards(
+        server,
+        DeliveredCardKind::Approval,
+        paused_card,
+        &mut pool,
+        |_| "settled".to_owned(),
+    )
+    .await;
+    pool.drain().await;
+    assert_eq!(
+        server
+            .channels
+            .delivered_cards_for_card(DeliveredCardKind::Approval, paused_card)
+            .await
+            .len(),
+        1,
+        "a paused connection keeps its delivered-card row for retry"
+    );
+    assert_eq!(mock.telegram_edit_count(), 1);
+
+    mock_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn restart_replays_a_recent_pending_wait_and_recent_terminal_reply_only() {
+    use crate::server::test_support::channel_mock::MockChannel;
+    use crate::server::test_support::start_with_clock;
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha_record_sql::store::AppendRequest;
+
+    let directory = tempfile::tempdir().unwrap();
+    let clock = std::sync::Arc::new(neha::clock::ManualClock::default());
+    let (mock, base, mock_task) = MockChannel::start().await;
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run_pending = Id::new();
+    let run_decided = Id::new();
+    let run_finished = Id::new();
+    let run_delivered = Id::new();
+    let message_pending = Id::new();
+    let message_decided = Id::new();
+    let message_finished = Id::new();
+    let message_delivered = Id::new();
+    let reply_finished = Id::new();
+    let approval_pending = Id::new();
+    let approval_decided = Id::new();
+    let approval_delivered = Id::new();
+
+    // Seed the state and connection without background tasks, then stop this
+    // handle and restart the same home with the real outbound task.
+    let (baseline_seq, backlog_seq) = {
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let mut options = crate::server::SpaceOptions::from_env(home).unwrap();
+        options.clock = clock.clone();
+        options.fast_sqlite_for_test = true;
+        options.workers = crate::config::WorkerPlan::LocalOnly;
+        let server = Arc::new(
+            crate::server::SpaceServer::open_with(options)
+                .await
+                .unwrap(),
+        );
+        let owner = server
+            .identity
+            .create_delegated_account("neha-host", "test:owner", "Ada", neha::role::Role::Owner)
+            .await
+            .unwrap()
+            .id;
+        let connection = seed_connection_on(
+            &server,
+            owner,
+            Some(bot),
+            "weixin",
+            base.clone(),
+            "wx-user",
+            "token-1",
+        )
+        .await;
+        let baseline_at =
+            Timestamp::from_microseconds(clock.now().as_microseconds() - 5 * 60 * 1_000_000)
+                .unwrap();
+        let baseline = server
+            .store
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "restart-baseline",
+                    chat_base_drafts(
+                        owner,
+                        computer,
+                        bot,
+                        chat,
+                        &[
+                            (message_pending, run_pending),
+                            (message_decided, run_decided),
+                            (message_finished, run_finished),
+                            (message_delivered, run_delivered),
+                        ],
+                    ),
+                )
+                .with_at(baseline_at),
+            )
+            .await
+            .unwrap();
+        let baseline_seq = baseline.last_seq;
+        let now = clock.now();
+        let backlog = vec![
+            approval_draft(
+                owner,
+                computer,
+                bot,
+                chat,
+                run_pending,
+                approval_pending,
+                "Approve this",
+            ),
+            approval_draft(
+                owner,
+                computer,
+                bot,
+                chat,
+                run_decided,
+                approval_decided,
+                "Already decided",
+            ),
+            approval_draft(
+                owner,
+                computer,
+                bot,
+                chat,
+                run_delivered,
+                approval_delivered,
+                "Already delivered",
+            ),
+            EventDraft::new(
+                EventKind::ApprovalDecided,
+                Author::User(owner),
+                serde_json::json!({
+                    "approval": approval_decided,
+                    "run": run_decided,
+                    "allow": true,
+                    "lasting": false,
+                    "user": owner,
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::Bot(bot),
+                serde_json::json!({
+                    "message": reply_finished,
+                    "chat": chat,
+                    "text": "finished reply",
+                    "run": run_finished,
+                    "reply_to": message_finished,
+                }),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                serde_json::json!({
+                    "run": run_finished,
+                    "status": "succeeded",
+                    "reply": reply_finished,
+                }),
+            )
+            .acting(owner),
+        ];
+        let backlog = server
+            .store
+            .append(AppendRequest::new(Id::new(), "restart-backlog", backlog).with_at(now))
+            .await
+            .unwrap();
+        server
+            .store
+            .channels()
+            .save_channel_delivered_cards(vec![
+                neha_record_sql::store::StoredChannelDeliveredCard {
+                    connection_id: connection,
+                    card_kind: "approval".to_owned(),
+                    card_id: approval_delivered,
+                    chat_id: chat,
+                    external_message_id: None,
+                    created_at: 100,
+                },
+            ])
+            .await
+            .unwrap();
+        server
+            .store
+            .set_follower_cursor(FOLLOWER_NAME, baseline_seq)
+            .await
+            .unwrap();
+        server.store.checkpoint().await.unwrap();
+        server.close();
+        (baseline_seq, backlog.last_seq)
+    };
+    assert!(backlog_seq > baseline_seq);
+
+    let home = crate::home::Home::open(directory.path()).unwrap();
+    let running = start_with_clock(home, 0, clock.clone()).await.unwrap();
+    let server = crate::server::test_support::server_for_test(&running);
+    server
+        .channels
+        .set_waiting_batch_window_for_test(std::time::Duration::from_millis(1));
+    let recent = mock
+        .wait_for_text(std::time::Duration::from_secs(5), |text| {
+            text.contains("finished reply")
+        })
+        .await;
+    assert_eq!(
+        recent
+            .iter()
+            .filter(|text| text.contains("finished reply"))
+            .count(),
+        1,
+        "the recent terminal reply is replayed once: {recent:?}"
+    );
+    // The startup scan holds the pending card for the escalation window; once
+    // the Space stops with no desktop lease, the card flushes.
+    server.stop_channel_outbound();
+    server
+        .wait_for_outbound_flush(std::time::Duration::from_secs(2))
+        .await;
+    let sent = mock
+        .wait_for_text(std::time::Duration::from_secs(5), |text| {
+            text.contains("Approve this")
+        })
+        .await;
+    assert_eq!(
+        sent.iter()
+            .filter(|text| text.contains("Approve this"))
+            .count(),
+        1,
+        "the pending card is sent once: {sent:?}"
+    );
+    assert_eq!(
+        sent.iter()
+            .filter(|text| text.contains("finished reply"))
+            .count(),
+        1,
+        "the recent terminal reply is replayed once: {sent:?}"
+    );
+    assert!(
+        sent.iter().all(|text| !text.contains("Already decided")),
+        "a decided card is never replayed: {sent:?}"
+    );
+    assert!(
+        sent.iter().all(|text| !text.contains("Already delivered")),
+        "a card already recorded in channel_delivered_cards is not re-sent: {sent:?}"
+    );
+    mock_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn restart_skips_a_stale_terminal_reply_backlog() {
+    use crate::server::test_support::channel_mock::MockChannel;
+    use crate::server::test_support::start_with_clock;
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha_record_sql::store::AppendRequest;
+
+    let directory = tempfile::tempdir().unwrap();
+    let clock = std::sync::Arc::new(neha::clock::ManualClock::default());
+    let (mock, base, mock_task) = MockChannel::start().await;
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let message = Id::new();
+    let reply = Id::new();
+
+    let (baseline_seq, old_seq) = {
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let mut options = crate::server::SpaceOptions::from_env(home).unwrap();
+        options.clock = clock.clone();
+        options.fast_sqlite_for_test = true;
+        options.workers = crate::config::WorkerPlan::LocalOnly;
+        let server = Arc::new(
+            crate::server::SpaceServer::open_with(options)
+                .await
+                .unwrap(),
+        );
+        let owner = server
+            .identity
+            .create_delegated_account("neha-host", "test:owner", "Ada", neha::role::Role::Owner)
+            .await
+            .unwrap()
+            .id;
+        seed_connection_on(
+            &server,
+            owner,
+            Some(bot),
+            "weixin",
+            base.clone(),
+            "wx-user",
+            "token-1",
+        )
+        .await;
+        let baseline_at =
+            Timestamp::from_microseconds(clock.now().as_microseconds() - 15 * 60 * 1_000_000)
+                .unwrap();
+        let baseline = server
+            .store
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "stale-baseline",
+                    chat_base_drafts(owner, computer, bot, chat, &[(message, run)]),
+                )
+                .with_at(baseline_at),
+            )
+            .await
+            .unwrap();
+        let old_at =
+            Timestamp::from_microseconds(clock.now().as_microseconds() - 10 * 60 * 1_000_000)
+                .unwrap();
+        let old = server
+            .store
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "stale-finished",
+                    vec![
+                        EventDraft::new(
+                            EventKind::MessageAdded,
+                            Author::Bot(bot),
+                            serde_json::json!({
+                                "message": reply,
+                                "chat": chat,
+                                "text": "stale reply",
+                                "run": run,
+                                "reply_to": message,
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunFinished,
+                            Author::Bot(bot),
+                            serde_json::json!({
+                                "run": run,
+                                "status": "succeeded",
+                                "reply": reply,
+                            }),
+                        )
+                        .acting(owner),
+                    ],
+                )
+                .with_at(old_at),
+            )
+            .await
+            .unwrap();
+        server
+            .store
+            .set_follower_cursor(FOLLOWER_NAME, baseline.last_seq)
+            .await
+            .unwrap();
+        server.store.checkpoint().await.unwrap();
+        server.close();
+        (baseline.last_seq, old.last_seq)
+    };
+    assert!(baseline_seq > Seq::ZERO);
+
+    let home = crate::home::Home::open(directory.path()).unwrap();
+    let running = start_with_clock(home, 0, clock.clone()).await.unwrap();
+    let server = crate::server::test_support::server_for_test(&running);
+    server
+        .channels
+        .set_waiting_batch_window_for_test(std::time::Duration::from_millis(1));
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let processed = server
+                .store
+                .follower_cursor(FOLLOWER_NAME)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|cursor| cursor >= old_seq);
+            if processed {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the outbound follower caught up to the stale backlog tail");
+    server.stop_channel_outbound();
+    server
+        .wait_for_outbound_flush(std::time::Duration::from_secs(2))
+        .await;
+    assert!(
+        mock.sent_texts().is_empty(),
+        "an old terminal reply must not replay after restart: {:?}",
+        mock.sent_texts()
+    );
+    mock_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_escalating_card_skipped_at_shutdown_escalates_after_restart() {
+    use crate::server::test_support::channel_mock::MockChannel;
+    use crate::server::test_support::start_with_clock;
+    use neha_record_sql::store::AppendRequest;
+
+    let directory = tempfile::tempdir().unwrap();
+    let clock = std::sync::Arc::new(neha::clock::ManualClock::default());
+    let (mock, base, mock_task) = MockChannel::start().await;
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let message = Id::new();
+    let approval = Id::new();
+    {
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let running = start_with_clock(home, 0, clock.clone()).await.unwrap();
+        let server = crate::server::test_support::server_for_test(&running);
+        let owner = server
+            .identity
+            .create_delegated_account("neha-host", "test:owner", "Ada", neha::role::Role::Owner)
+            .await
+            .unwrap()
+            .id;
+        let connection = seed_connection_on(
+            server,
+            owner,
+            Some(bot),
+            "weixin",
+            base.clone(),
+            "wx-user",
+            "token-1",
+        )
+        .await;
+        server
+            .channels
+            .refresh_connection(connection)
+            .await
+            .unwrap();
+        server
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "escalating-baseline",
+                chat_base_drafts(owner, computer, bot, chat, &[(message, run)]),
+            ))
+            .await
+            .unwrap();
+        // The User is at the desktop but not viewing this Chat, so the card is
+        // held in the 60-second escalation window instead of sent now.
+        server
+            .presence
+            .report(owner, Id::new(), true, Some(Id::new()));
+        let approval_event = server
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "escalating-approval",
+                vec![approval_draft(
+                    owner,
+                    computer,
+                    bot,
+                    chat,
+                    run,
+                    approval,
+                    "Escalate after leave",
+                )],
+            ))
+            .await
+            .unwrap()
+            .events
+            .into_iter()
+            .next()
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let processed = server
+                .store
+                .follower_cursor(FOLLOWER_NAME)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|cursor| cursor >= approval_event.seq);
+            if processed {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the outbound follower did not process the approval event"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        server.stop_channel_outbound();
+        server
+            .wait_for_outbound_flush(std::time::Duration::from_secs(2))
+            .await;
+        assert!(
+            mock.sent_texts().is_empty(),
+            "the active desktop lease holds the escalating card at shutdown: {:?}",
+            mock.sent_texts()
+        );
+        running.shutdown().await;
+    }
+
+    let home = crate::home::Home::open(directory.path()).unwrap();
+    let running = start_with_clock(home, 0, clock.clone()).await.unwrap();
+    let server = crate::server::test_support::server_for_test(&running);
+    server
+        .channels
+        .set_waiting_batch_window_for_test(std::time::Duration::from_millis(1));
+    // The startup scan puts a non-origin pending card in the escalation window
+    // rather than the four-second batch: a cold Presence cannot tell a desktop
+    // whose WebSocket is still reconnecting from an absent one.
+    tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
+    assert!(
+        mock.sent_texts().is_empty(),
+        "a startup-scanned card waits in the escalation window while Presence is cold: {:?}",
+        mock.sent_texts()
+    );
+    // Once the Space stops with no desktop lease, the re-enqueued card flushes.
+    server.stop_channel_outbound();
+    server
+        .wait_for_outbound_flush(std::time::Duration::from_secs(2))
+        .await;
+    let sent = mock
+        .wait_for_text(std::time::Duration::from_secs(5), |text| {
+            text.contains("Escalate after leave")
+        })
+        .await;
+    assert!(
+        sent.iter()
+            .any(|text| text.contains("Escalate after leave")),
+        "the pending card escalates after restart when the User left: {sent:?}"
+    );
+    mock_task.abort();
     running.shutdown().await;
 }

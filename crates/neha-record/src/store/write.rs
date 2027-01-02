@@ -46,6 +46,10 @@ pub struct AppendRequest {
     /// Thread read marks to advance and clear in the same transaction, used
     /// when archiving a Thread so no old unread reappears on restore.
     pub thread_read_clears: Vec<ThreadReadClear>,
+    /// A due deferred wake to claim in the same transaction as its
+    /// `RunQueued` event, so the claim and the queued Run commit or roll back
+    /// together.
+    pub deferred_wake_claim: Option<DeferredWakeClaim>,
     /// An injected event time for schedulers; absent uses the wall clock.
     pub at: Option<neha::time::Timestamp>,
 }
@@ -59,6 +63,21 @@ pub struct ThreadReadClear {
     pub thread: Id,
     /// The cursor every User's read mark reaches.
     pub read_seq: Seq,
+}
+
+/// One due deferred wake claimed in the same transaction as its firing event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeferredWakeClaim {
+    /// The Bot that scheduled the wake.
+    pub bot: Id,
+    /// The Conversation (Chat, Group, or Board) the wake belongs to.
+    pub chat: Id,
+    /// The Thread inside `chat`, or `None` for a 1:1 Chat.
+    pub thread: Option<Id>,
+    /// The `due_at` the caller observed when it selected the wake.
+    pub expected_due_at: neha::time::Timestamp,
+    /// The claim timestamp written as `updated_at`.
+    pub now: neha::time::Timestamp,
 }
 
 /// One auxiliary secret change that commits with a command's events.
@@ -508,6 +527,7 @@ impl AppendRequest {
             secret_writes: Vec::new(),
             quota_policy_write: None,
             thread_read_clears: Vec::new(),
+            deferred_wake_claim: None,
             at: None,
         }
     }
@@ -586,6 +606,13 @@ impl AppendRequest {
     #[must_use]
     pub fn with_thread_read_clear(mut self, clear: ThreadReadClear) -> Self {
         self.thread_read_clears.push(clear);
+        self
+    }
+
+    /// Claims one due deferred wake in the same transaction as this append.
+    #[must_use]
+    pub fn with_deferred_wake_claim(mut self, claim: DeferredWakeClaim) -> Self {
+        self.deferred_wake_claim = Some(claim);
         self
     }
 }
