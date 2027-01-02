@@ -3009,6 +3009,7 @@ export default function App() {
                                         commands={commands}
                                         computers={chatState.computers}
                                         opener={runDetails.trigger()}
+                                        stepBackRef={runDetails.stepBackRef}
                                         onClose={runDetails.close}
                                         onViewFullRun={runDetails.viewRunFromInspect}
                                       />

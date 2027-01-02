@@ -75,6 +75,7 @@ export type DetailTarget =
 
 export interface ProcessConversationTarget {
   computer: string;
+  computerName?: string;
   sessionId: string;
   item: BackgroundProcessItem;
 }
@@ -1371,7 +1372,9 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
         <Show when={footerVisible()}>
           <footer
             class={`run-detail-sheet__foot${
-              actionTarget && isShell() ? " run-detail-sheet__foot--shell" : ""
+              actionTarget && isShell() && !props.onViewFullRun
+                ? " run-detail-sheet__foot--shell"
+                : ""
             }`}
           >
             {footer()}
@@ -1484,6 +1487,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
                         props.onOpenConversation(
                           {
                             computer: conversationComputer(),
+                            computerName: actionTarget?.computerName ?? undefined,
                             sessionId: sessionId(),
                             item: item(),
                           },

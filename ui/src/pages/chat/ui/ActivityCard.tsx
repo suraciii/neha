@@ -172,7 +172,7 @@ type FlowWebItem = {
 };
 type FlowItem = FlowActionItem | FlowSubagentItem | FlowWebItem;
 
-type TitleKind = "immediate" | "running" | "after" | "plan" | "resumed" | "thinking";
+type TitleKind = "immediate" | "running";
 
 // How many sources a folded row names before the rest are counted. The run
 // details show the whole list.
@@ -887,6 +887,7 @@ export default function ActivityCard(props: ActivityCardProps) {
   // separate namespaces, and an external tool never borrows a built-in name.
   const categorySummary = createMemo<{ names: string[]; more: boolean } | null>(() => {
     if (observer() || !props.activity.completed || props.failed || props.stopped) return null;
+    if (props.activity.actions.length === 0) return null;
     const counts = new Map<string, { name: string; count: number; first: number }>();
     let order = 0;
     const add = (key: string, name: string) => {
@@ -917,7 +918,7 @@ export default function ActivityCard(props: ActivityCardProps) {
         if (seenWeb.has(key)) return;
         seenWeb.add(key);
         const tool = activity.kind === "search" ? "web_search" : "web_fetch";
-        add(`web:${activity.kind}`, toolDisplayName(tool, false));
+        add(`builtin:${tool}`, toolDisplayName(tool, false));
       });
     }
     const seenSubagents = new Set<string>();
@@ -961,22 +962,9 @@ export default function ActivityCard(props: ActivityCardProps) {
 
   // The hidden full sentence is the overflow probe's stable source: when the
   // expanded title falls back to its count, the probe keeps the same width so
-  // the measurement cannot oscillate.
+  // the measurement cannot oscillate. ActivityTitle owns the DOM probe and
+  // reports whether the full sentence exceeds the title's available width.
   const [overflowing, setOverflowing] = createSignal(false);
-  let titleTextElement: HTMLSpanElement | undefined;
-  let titleMeasureElement: HTMLSpanElement | undefined;
-  let titleWrapElement: HTMLSpanElement | undefined;
-  let titleObserver: ResizeObserver | undefined;
-  let titleDisposed = false;
-  const measureTitleOverflow = () => {
-    const title = titleTextElement;
-    const measure = titleMeasureElement;
-    if (!title || !measure || !categorySummary()) {
-      setOverflowing(false);
-      return;
-    }
-    setOverflowing(measure.scrollWidth > title.clientWidth);
-  };
   const completedVisualTitle = (): string =>
     categorySummary() && props.expanded && overflowing() ? completedLabel() : completedFullTitle();
 
@@ -1015,7 +1003,7 @@ export default function ActivityCard(props: ActivityCardProps) {
       }
       if (userActiveAction()) return { text: userActiveLabel(), kind: "immediate" };
       if (showingResumedAfterRestart()) {
-        return { text: t("chat.activity.resumedAfterRestart"), kind: "resumed" };
+        return { text: t("chat.activity.resumedAfterRestart"), kind: "immediate" };
       }
       const after = afterActionSummary();
       const doing = plan().find((entry) => entry.state === "doing");
@@ -1026,12 +1014,14 @@ export default function ActivityCard(props: ActivityCardProps) {
             done: done(),
             total: total(),
           }),
-          kind: "plan",
+          kind: "immediate",
         };
       }
-      if (after) return { text: t("chat.activity.afterAction", { summary: after }), kind: "after" };
-      if (doing) return { text: doing.title, kind: "plan" };
-      return { text: t("chat.activity.thinking"), kind: "thinking" };
+      if (after) {
+        return { text: t("chat.activity.afterAction", { summary: after }), kind: "immediate" };
+      }
+      if (doing) return { text: doing.title, kind: "immediate" };
+      return { text: t("chat.activity.thinking"), kind: "immediate" };
     }
     if (props.stopped) {
       return {
@@ -1045,9 +1035,9 @@ export default function ActivityCard(props: ActivityCardProps) {
   });
   const title = () => rawTitle().text;
 
-  // Keep a working title on screen for at least 150ms when it changes within
-  // the same kind; failure, stop, completion, waking, and user-active states
-  // replace it immediately.
+  // Keep a running action title on screen for at least 150ms when it changes
+  // to another running title; plan, after-action, resumed, failure, stop,
+  // completion, waking, user-active, and locale changes replace it immediately.
   const [shownTitle, setShownTitle] = createSignal(untrack(title));
   let titleShownAt = Date.now();
   let shownTitleKind: TitleKind = untrack(() => rawTitle().kind);
@@ -1091,53 +1081,8 @@ export default function ActivityCard(props: ActivityCardProps) {
     },
   );
 
-  createEffect(
-    () => categorySummary() !== null,
-    (hasCategories) => {
-      if (!hasCategories) {
-        titleObserver?.disconnect();
-        titleObserver = undefined;
-        setOverflowing(false);
-        return;
-      }
-      if (titleWrapElement && typeof ResizeObserver !== "undefined") {
-        titleObserver?.disconnect();
-        titleObserver = new ResizeObserver(() => measureTitleOverflow());
-        titleObserver.observe(titleWrapElement);
-        if (titleTextElement) titleObserver.observe(titleTextElement);
-      }
-      queueMicrotask(() => {
-        if (!titleDisposed) measureTitleOverflow();
-      });
-    },
-  );
-  createEffect(
-    () => (categorySummary() ? completedFullTitle() : null),
-    (full) => {
-      if (full === null) {
-        setOverflowing(false);
-        return;
-      }
-      queueMicrotask(() => {
-        if (!titleDisposed) measureTitleOverflow();
-      });
-    },
-  );
-  if (typeof document !== "undefined" && document.fonts?.ready) {
-    void document.fonts.ready.then(() => {
-      if (!titleDisposed) measureTitleOverflow();
-    });
-  }
-  if (typeof window !== "undefined") {
-    window.addEventListener("resize", measureTitleOverflow);
-  }
   onCleanup(() => {
-    titleDisposed = true;
     if (titleTimer !== null) clearTimeout(titleTimer);
-    titleObserver?.disconnect();
-    if (typeof window !== "undefined") {
-      window.removeEventListener("resize", measureTitleOverflow);
-    }
   });
 
   // A row with no real process details is text only: no chevron, no button,
@@ -1275,10 +1220,18 @@ export default function ActivityCard(props: ActivityCardProps) {
   let expandedOnce = false;
   let expandedRun: string | undefined;
   let lastStreamSignature: string | null = null;
-  const nearFlowBottom = (scroller: HTMLElement): boolean => {
+  const flowBottom = (scroller: HTMLElement): number | null => {
     const flow = flowElement;
-    if (!flow) return true;
-    const bottom = flow.offsetTop + flow.offsetHeight;
+    if (!flow) return null;
+    return (
+      flow.getBoundingClientRect().bottom -
+      scroller.getBoundingClientRect().top +
+      scroller.scrollTop
+    );
+  };
+  const nearFlowBottom = (scroller: HTMLElement): boolean => {
+    const bottom = flowBottom(scroller);
+    if (bottom === null) return true;
     return scroller.scrollTop + scroller.clientHeight >= bottom - 4;
   };
   function onScrollerScroll() {
@@ -1306,11 +1259,16 @@ export default function ActivityCard(props: ActivityCardProps) {
   }
   function alignToFlow() {
     queueMicrotask(() => {
-      if (!panelElement || !flowElement) return;
-      const scroller = panelElement.closest<HTMLElement>(".chat__live") ?? panelElement;
+      if (!panelElement?.isConnected || !flowElement?.isConnected) return;
+      const scroller = panelElement.closest<HTMLElement>(".chat__live");
+      if (!scroller) {
+        bindScroller(undefined);
+        return;
+      }
       bindScroller(scroller);
-      const target = flowElement;
-      const next = Math.max(0, target.offsetTop + target.offsetHeight - scroller.clientHeight + 4);
+      const bottom = flowBottom(scroller);
+      if (bottom === null) return;
+      const next = Math.max(0, bottom - scroller.clientHeight + 4);
       programmaticScrollTop = next;
       scroller.scrollTop = next;
       programmaticScrollTop = scroller.scrollTop;
@@ -1331,6 +1289,7 @@ export default function ActivityCard(props: ActivityCardProps) {
       if (!open || signature === null) {
         expandedOnce = false;
         lastStreamSignature = null;
+        bindScroller(undefined);
         return;
       }
       if (!expandedOnce || expandedRun !== run) {
@@ -1407,15 +1366,7 @@ export default function ActivityCard(props: ActivityCardProps) {
         summary={summaryTitle()}
         full={tooltipTitle()}
         measure={categorySummary() ? completedFullTitle() : undefined}
-        wrapRef={(element) => {
-          titleWrapElement = element;
-        }}
-        titleRef={(element) => {
-          titleTextElement = element;
-        }}
-        measureRef={(element) => {
-          titleMeasureElement = element;
-        }}
+        onOverflow={(overflow) => setOverflowing(overflow)}
       />
       {/* The quiet pace is visual only: aria-hidden keeps the step count and
           each second out of the polite live region while the phrase still
@@ -1464,7 +1415,7 @@ export default function ActivityCard(props: ActivityCardProps) {
     props.onInspect !== undefined &&
     usageTotal() > 0;
   const UsageRow = () => {
-    const [narrowUsage, setNarrowUsage] = createSignal(true);
+    const [narrowUsage, setNarrowUsage] = createSignal(untrack(() => narrow()));
     let button: HTMLButtonElement | undefined;
     let observer: ResizeObserver | undefined;
     let disposed = false;
@@ -1472,6 +1423,7 @@ export default function ActivityCard(props: ActivityCardProps) {
       if (!button) return;
       const panel = button.closest<HTMLElement>(".activity__panel");
       const width = button.clientWidth > 0 ? button.clientWidth : (panel?.clientWidth ?? 0);
+      if (width <= 0) return;
       setNarrowUsage(width <= 280);
     };
     createEffect(
@@ -1505,7 +1457,6 @@ export default function ActivityCard(props: ActivityCardProps) {
       <Button
         variant="ghost"
         class="activity__usage"
-        data-activity-usage
         ariaHasPopup="dialog"
         ariaLabel={label()}
         ref={(element) => {
@@ -1517,11 +1468,11 @@ export default function ActivityCard(props: ActivityCardProps) {
       >
         <span class="activity__usage-text">
           <Show when={showPrefix()}>
-            <span class="activity__usage-label">{t("runDetails.usage")} · </span>
+            <span>{t("runDetails.usage")} · </span>
           </Show>
           {body()}
         </span>
-        <Icon name="chevron-right" size="sm" class="activity__usage-chev" />
+        <Icon name="chevron-right" size="sm" />
       </Button>
     );
   };
@@ -1702,6 +1653,7 @@ export default function ActivityCard(props: ActivityCardProps) {
             data-action={first()?.action}
             data-status={status()}
             data-count={row.item.items.length > 1 ? String(row.item.items.length) : undefined}
+            ariaHasPopup="dialog"
             onClick={(event) => {
               const action = focusAction();
               if (props.onInspect && action !== undefined) {
@@ -1821,6 +1773,7 @@ export default function ActivityCard(props: ActivityCardProps) {
           class={buttonClass()}
           data-subagent={row.node.run}
           data-status={status()}
+          ariaHasPopup="dialog"
           onClick={(event) => props.onOpenRun?.(row.node.run, event.currentTarget)}
         >
           {body()}
@@ -1859,7 +1812,13 @@ export default function ActivityCard(props: ActivityCardProps) {
           <Button
             variant="ghost"
             class={planPeek() ? "activity__head activity__head--plan" : "activity__head"}
-            ariaLabel={categorySummary() ? completedFullTitle() : undefined}
+            ariaLabel={
+              categorySummary()
+                ? props.showBot
+                  ? `${props.botName} · ${completedFullTitle()}`
+                  : completedFullTitle()
+                : undefined
+            }
             ariaHasPopup={planPeek() ? "dialog" : undefined}
             ariaExpanded={planPeek() ? undefined : props.expanded}
             ariaControls={planPeek() ? undefined : panelId}
@@ -1970,10 +1929,9 @@ export default function ActivityCard(props: ActivityCardProps) {
         <div
           id={panelId}
           class="activity__panel"
-          data-activity-panel
           ref={(element) => {
             panelElement = element;
-            bindScroller(element.closest<HTMLElement>(".chat__live") ?? element);
+            bindScroller(element.closest<HTMLElement>(".chat__live") ?? undefined);
           }}
         >
           <Show when={categorySummary() && overflowing() && props.expanded}>
@@ -2029,7 +1987,6 @@ export default function ActivityCard(props: ActivityCardProps) {
             <Show when={visibleEntries().length > 0}>
               <ol
                 class="activity__flow"
-                data-activity-flow
                 ref={(element) => {
                   flowElement = element;
                 }}
@@ -2070,6 +2027,7 @@ export default function ActivityCard(props: ActivityCardProps) {
             <Button
               variant="ghost"
               class="activity__view-full"
+              ariaHasPopup="dialog"
               onClick={(event) => props.onOpenRun?.(props.activity.run, event.currentTarget)}
             >
               {t("chat.activity.viewFull")}
@@ -2085,9 +2043,7 @@ function ActivityTitle(props: {
   summary: string;
   full: string;
   measure?: string;
-  wrapRef?: (element: HTMLSpanElement) => void;
-  titleRef?: (element: HTMLSpanElement) => void;
-  measureRef?: (element: HTMLSpanElement) => void;
+  onOverflow?: (overflow: boolean) => void;
 }) {
   const [anchor, setAnchor] = createSignal<HTMLSpanElement>();
   const tip = useTooltip({
@@ -2095,18 +2051,86 @@ function ActivityTitle(props: {
     anchor,
     describe: () => false,
   });
+  let wrapElement: HTMLSpanElement | undefined;
+  let titleElement: HTMLSpanElement | undefined;
+  let measureElement: HTMLSpanElement | undefined;
+  let observer: ResizeObserver | undefined;
+  let disposed = false;
+  const measureOverflow = () => {
+    if (disposed) return;
+    const title = titleElement;
+    const measure = measureElement;
+    if (!title || !measure || !props.measure) {
+      props.onOverflow?.(false);
+      return;
+    }
+    const widthOf = (element: HTMLElement | null | undefined): number => {
+      if (!element) return 0;
+      const rect = element.getBoundingClientRect().width;
+      return rect > 0 ? rect : element.clientWidth;
+    };
+    const wrap = wrapElement;
+    const head = wrap?.parentElement ?? null;
+    const summary = head?.parentElement ?? null;
+    const titleWidth = widthOf(title);
+    const available = (widthOf(wrap) || titleWidth) + Math.max(0, widthOf(summary) - widthOf(head));
+    props.onOverflow?.(measure.scrollWidth > available + 1);
+  };
+  const observe = () => {
+    observer?.disconnect();
+    observer = undefined;
+    if (!props.measure || typeof ResizeObserver === "undefined") return;
+    observer = new ResizeObserver(() => measureOverflow());
+    const targets = [
+      wrapElement,
+      titleElement,
+      measureElement,
+      wrapElement?.parentElement,
+      wrapElement?.parentElement?.parentElement,
+    ];
+    for (const target of targets) {
+      if (target) observer.observe(target);
+    }
+  };
+  createEffect(
+    () => props.measure,
+    () => {
+      queueMicrotask(() => {
+        if (disposed) return;
+        observe();
+        measureOverflow();
+      });
+    },
+  );
+  if (typeof document !== "undefined" && document.fonts?.ready) {
+    void document.fonts.ready.then(() => {
+      if (!disposed) measureOverflow();
+    });
+  }
+  if (typeof window !== "undefined") {
+    window.addEventListener("resize", measureOverflow);
+  }
+  onCleanup(() => {
+    disposed = true;
+    observer?.disconnect();
+    if (typeof window !== "undefined") {
+      window.removeEventListener("resize", measureOverflow);
+    }
+  });
   return (
     <>
       <span
         class="activity__title-wrap"
         data-activity-title-wrap
-        ref={(element) => props.wrapRef?.(element)}
+        ref={(element) => {
+          wrapElement = element;
+        }}
       >
         {/* biome-ignore lint/a11y/noStaticElementInteractions: hover-only tooltip revealing the full activity title when shortened. */}
         <span
           ref={(element) => {
             setAnchor(element);
-            props.titleRef?.(element);
+            titleElement = element;
           }}
           class="activity__title"
           data-activity-title
@@ -2122,7 +2146,9 @@ function ActivityTitle(props: {
               class="activity__title-measure"
               data-activity-title-measure
               aria-hidden="true"
-              ref={(element) => props.measureRef?.(element)}
+              ref={(element) => {
+                measureElement = element;
+              }}
             >
               {text()}
             </span>

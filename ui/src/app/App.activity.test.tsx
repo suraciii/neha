@@ -223,7 +223,7 @@ describe("App run activity", () => {
     );
   });
 
-  it("opens the focused action in its detail sheet without expanding the L1 list", async () => {
+  it("opens the focused action in the direct detail sheet without expanding the L1 list", async () => {
     workingChat();
     // The own Message names the Run, so the activity row belongs to this
     // reader and may open the reader on one of its actions.

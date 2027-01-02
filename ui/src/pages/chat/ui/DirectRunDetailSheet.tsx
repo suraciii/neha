@@ -2,11 +2,19 @@
 // right drawer (desktop) / bottom sheet (phone) without opening the full Run
 // reader behind it. The outer Run details overlay owns the single phone
 // history step; this shell only loads and resolves the trace target.
-import { createEffect, createSignal, createUniqueId, onCleanup, Show, untrack } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+  Show,
+  untrack,
+} from "solid-js";
 import { FileLightbox, type FileLightboxImage } from "@/entities/file";
 import type { Commands, Computer, RunItemDetailResult, RunTraceResult } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import type { BackgroundProcessItem } from "@/shared/lib/computers";
+import { type BackgroundProcessItem, computerNameOf } from "@/shared/lib/computers";
 import { createNarrowViewport } from "@/shared/lib/interaction";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
@@ -34,6 +42,7 @@ export interface DirectRunDetailSheetProps {
   onClose: () => void;
   onViewFullRun?: (trigger: HTMLElement) => void;
   opener?: HTMLElement | null;
+  stepBackRef?: (fn: (() => boolean) | undefined) => void;
 }
 
 export default function DirectRunDetailSheet(props: DirectRunDetailSheetProps) {
@@ -55,6 +64,7 @@ export default function DirectRunDetailSheet(props: DirectRunDetailSheetProps) {
   let generation = 0;
   let targetGeneration = 0;
   let loadedRun: string | null = null;
+  let refreshAttemptedFor: string | null = null;
   let disposed = false;
   let actionOrder = new Map<string, number>();
   let detailCache = new Map<string, RunItemDetailResult>();
@@ -70,15 +80,37 @@ export default function DirectRunDetailSheet(props: DirectRunDetailSheetProps) {
 
   // Derive the detail target from the loaded trace so switching between rows
   // of one Run is synchronous and never refetches an already loaded page.
-  const detailTarget = (): DetailTarget | null => {
-    const current = currentTrace();
-    if (current === null) return null;
-    if (props.target.kind === "usage") return { kind: "usage" };
-    const found = findTraceAction(current, props.target.action);
-    if (found === undefined) return null;
-    const step = stepOfTraceAction(current, props.target.action);
-    return step === null ? null : { kind: "action", step, action: found };
+  const sameTarget = (left: DetailTarget | null, right: DetailTarget | null): boolean => {
+    if (left === right) return true;
+    if (left === null || right === null || left.kind !== right.kind) return false;
+    if (left.kind === "action" && right.kind === "action") {
+      return (
+        left.step === right.step &&
+        left.action === right.action &&
+        left.computerName === right.computerName
+      );
+    }
+    return true;
   };
+  const detailTarget = createMemo<DetailTarget | null>(
+    () => {
+      const current = currentTrace();
+      if (current === null) return null;
+      if (props.target.kind === "usage") return { kind: "usage" };
+      const found = findTraceAction(current, props.target.action);
+      if (found === undefined) return null;
+      const step = stepOfTraceAction(current, props.target.action);
+      if (step === null) return null;
+      const computer = found.computer?.trim() ?? "";
+      return {
+        kind: "action",
+        step,
+        action: found,
+        computerName: computer === "" ? null : computerNameOf(computer, props.computers, undefined),
+      };
+    },
+    { equals: sameTarget },
+  );
 
   const ready = () => detailTarget() !== null && currentTrace() !== null && !loading() && !failed();
 
@@ -113,6 +145,12 @@ export default function DirectRunDetailSheet(props: DirectRunDetailSheetProps) {
     });
     if (!isCurrent()) return;
     if (located === null) {
+      const refreshKey = `${run}\u0000${actionId}`;
+      if (current.run.status === "running" && refreshAttemptedFor !== refreshKey) {
+        refreshAttemptedFor = refreshKey;
+        void loadRun(run);
+        return;
+      }
       setFailed(true);
       return;
     }
@@ -156,22 +194,22 @@ export default function DirectRunDetailSheet(props: DirectRunDetailSheetProps) {
     () => ({ run: props.run, target: props.target }),
     ({ run, target }) => {
       if (run !== loadedRun) {
+        refreshAttemptedFor = null;
         void loadRun(run);
         return;
       }
       const current = untrack(currentTrace);
-      if (current === null || untrack(loading) || untrack(failed)) return;
+      if (current === null) {
+        if (!untrack(loading)) void loadRun(run);
+        return;
+      }
+      if (untrack(loading)) return;
+      setFailed(false);
       void resolveTarget(run, target, generation, current);
     },
   );
 
   function retry() {
-    const current = currentTrace();
-    if (current !== null) {
-      setFailed(false);
-      void resolveTarget(props.run, props.target, generation, current);
-      return;
-    }
     void loadRun(props.run);
   }
 
@@ -220,37 +258,35 @@ export default function DirectRunDetailSheet(props: DirectRunDetailSheetProps) {
 
   return (
     <>
-      <Show when={ready()} fallback={<Skeleton />}>
-        <Show keyed when={detailTarget()}>
-          {(target) => (
-            <Show when={currentTrace()}>
-              {(shown) => (
-                <RunDetailSheet
-                  run={untrack(() => props.run)}
-                  commands={props.commands}
-                  target={target}
-                  trace={shown()}
-                  approvalCard={null}
-                  cache={detailCache}
-                  processCache={processCache}
-                  opener={() => props.opener ?? undefined}
-                  ownHistory={false}
-                  onViewFullRun={props.onViewFullRun}
-                  onDismissOverlay={() => {
-                    if (lightbox() === null) return false;
-                    setLightbox(null);
-                    return true;
-                  }}
-                  onClose={props.onClose}
-                  onOpenConversation={(next, replaceHistory) =>
-                    setConversation({ target: next, replaceHistory })
-                  }
-                  onOpenApproval={() => {}}
-                  onImage={(images, index) => setLightbox({ images, index })}
-                />
-              )}
-            </Show>
-          )}
+      <Show when={conversation() === null}>
+        <Show when={ready()} fallback={<Skeleton />}>
+          <Show keyed when={detailTarget()}>
+            {(target) => (
+              <Show when={currentTrace()}>
+                {(shown) => (
+                  <RunDetailSheet
+                    run={untrack(() => props.run)}
+                    commands={props.commands}
+                    target={target}
+                    trace={shown()}
+                    approvalCard={null}
+                    cache={detailCache}
+                    processCache={processCache}
+                    opener={() => props.opener ?? undefined}
+                    stepBackRef={props.stepBackRef}
+                    ownHistory={false}
+                    onViewFullRun={props.onViewFullRun}
+                    onClose={props.onClose}
+                    onOpenConversation={(next, replaceHistory) =>
+                      setConversation({ target: next, replaceHistory })
+                    }
+                    onOpenApproval={() => {}}
+                    onImage={(images, index) => setLightbox({ images, index })}
+                  />
+                )}
+              </Show>
+            )}
+          </Show>
         </Show>
       </Show>
       <Show when={lightbox()} keyed>
@@ -273,6 +309,11 @@ export default function DirectRunDetailSheet(props: DirectRunDetailSheetProps) {
             mobile={narrow()}
             replaceHistory={entry.replaceHistory}
             hasParent
+            computerName={
+              entry.target.computerName ??
+              computerNameOf(entry.target.computer, props.computers, undefined) ??
+              undefined
+            }
             restoreFocus={() => props.opener ?? undefined}
             onBack={() => setConversation(null)}
             onClose={() => {

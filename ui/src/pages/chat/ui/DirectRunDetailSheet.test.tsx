@@ -1,15 +1,17 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
-import { createSignal, flush, Show } from "solid-js";
+import { createRoot, createSignal, flush, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRunDetailsOverlay } from "@/app/model/runDetailsOverlay";
 import type {
   Commands,
+  Computer,
   RunListItem,
   RunTraceResult,
   TraceAction,
   TraceText,
   Usage,
 } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import { forgetShortcutLayers } from "@/shared/lib/interaction";
 import { stubMatchMedia } from "@/test/browserEnv";
 import type { DirectInspectTarget } from "../model/surface";
@@ -95,6 +97,8 @@ function setup(
     answer?: Handler;
     opener?: HTMLButtonElement;
     onViewFullRun?: (trigger: HTMLElement) => void;
+    computers?: Computer[];
+    stepBackRef?: (fn: (() => boolean) | undefined) => void;
   } = {},
 ) {
   const calls: Array<{ name: string; args: unknown }> = [];
@@ -137,7 +141,9 @@ function setup(
           run={run()}
           target={target()}
           commands={commands}
+          computers={options.computers}
           opener={options.opener}
+          stepBackRef={options.stepBackRef}
           onClose={() => {
             onClose();
             setOpen(false);
@@ -314,8 +320,6 @@ describe("DirectRunDetailSheet", () => {
 
   it("ignores late trace and locate responses after switching Run or target", async () => {
     const firstTrace = deferred<RunTraceResult>();
-    const locate = deferred<RunTraceResult>();
-    let runOneCalls = 0;
     const h = setup({
       run: "r1",
       target: { kind: "action", action: "a9" },
@@ -323,11 +327,7 @@ describe("DirectRunDetailSheet", () => {
         if (name === "run_context") return { run: "r2" };
         if (name !== "run_trace") throw new Error(`unexpected ${name}`);
         const request = args as { run?: string; step_cursor?: number };
-        if (request.run === "r1") {
-          runOneCalls += 1;
-          if (runOneCalls === 1) return firstTrace.promise;
-          return locate.promise;
-        }
+        if (request.run === "r1") return firstTrace.promise;
         return runTrace({
           run: runItem({ run: "r2" }),
           usage: USAGE,
@@ -410,6 +410,292 @@ describe("DirectRunDetailSheet", () => {
     await Promise.resolve();
     expect(screen.getByRole("dialog", { name: "Model and usage" })).toBeTruthy();
     expect(screen.queryByText(/late located action/)).toBeNull();
+  });
+
+  it("recovers when switching to a valid target after a target lookup fails", async () => {
+    const h = setup({ target: { kind: "action", action: "a9" } });
+    const alert = await waitFor(() => screen.getByRole("alert"));
+    expect(alert.textContent).toContain("This could not be loaded.");
+    expect(h.traceCalls()).toHaveLength(1);
+
+    h.setTarget({ kind: "action", action: "a2" });
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    expect(dialog.textContent).toContain("cargo fmt");
+    expect(h.traceCalls()).toHaveLength(1);
+
+    h.setTarget({ kind: "usage" });
+    await waitFor(() =>
+      expect(screen.getByRole("dialog", { name: "Model and usage" })).toBeTruthy(),
+    );
+    expect(h.traceCalls()).toHaveLength(1);
+  });
+
+  it("reloads after an initial trace failure when the target changes", async () => {
+    let attempts = 0;
+    const h = setup({
+      target: { kind: "usage" },
+      answer: (name) => {
+        if (name === "run_context") return { run: "r1" };
+        if (name !== "run_trace") throw new Error(`unexpected ${name}`);
+        attempts += 1;
+        if (attempts === 1) return Promise.reject(new Error("offline"));
+        return runTrace({ usage: USAGE });
+      },
+    });
+    await waitFor(() => screen.getByRole("alert"));
+    h.setTarget({ kind: "action", action: "a1" });
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    expect(dialog.textContent).toContain("cargo test -p neha");
+    expect(h.traceCalls()).toHaveLength(2);
+  });
+
+  it("retries a missing action by fetching a fresh trace", async () => {
+    let attempts = 0;
+    const h = setup({
+      target: { kind: "action", action: "a9" },
+      answer: (name) => {
+        if (name === "run_context") return { run: "r1" };
+        if (name !== "run_trace") throw new Error(`unexpected ${name}`);
+        attempts += 1;
+        if (attempts === 1) {
+          return runTrace({
+            usage: USAGE,
+            steps: [
+              {
+                step: 1,
+                omitted_actions: 0,
+                actions: [action({ action: "a1" })],
+              },
+            ],
+          });
+        }
+        return runTrace({
+          usage: USAGE,
+          steps: [
+            {
+              step: 1,
+              omitted_actions: 0,
+              actions: [action({ action: "a9", summary: "recovered action" })],
+            },
+          ],
+        });
+      },
+    });
+    const alert = await waitFor(() => screen.getByRole("alert"));
+    expect(h.traceCalls()).toHaveLength(1);
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    expect(dialog.textContent).toContain("recovered action");
+    expect(h.traceCalls()).toHaveLength(2);
+  });
+
+  it("ignores a trace response that lands after unmount", async () => {
+    const gate = deferred<RunTraceResult>();
+    const h = setup({
+      answer: (name) => {
+        if (name === "run_trace") return gate.promise;
+        if (name === "run_context") return { run: "r1" };
+        throw new Error(`unexpected ${name}`);
+      },
+    });
+    await waitFor(() => expect(document.querySelector("[data-run-detail-sheet]")).not.toBeNull());
+    h.close();
+    gate.resolve(runTrace({ usage: USAGE }));
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("ignores a locate page that lands after unmount", async () => {
+    const locate = deferred<RunTraceResult>();
+    const h = setup({
+      target: { kind: "action", action: "a9" },
+      answer: (name, args) => {
+        if (name === "run_context") return { run: "r1" };
+        if (name !== "run_trace") throw new Error(`unexpected ${name}`);
+        const request = args as { step_cursor?: number };
+        if (request.step_cursor === undefined) {
+          return runTrace({
+            usage: USAGE,
+            has_earlier: true,
+            step_count: 2,
+            steps: [
+              {
+                step: 2,
+                omitted_actions: 0,
+                actions: [action({ action: "a2" })],
+              },
+            ],
+          });
+        }
+        return locate.promise;
+      },
+    });
+    await waitFor(() => expect(h.traceCalls()).toHaveLength(2));
+    h.close();
+    locate.resolve(
+      runTrace({
+        usage: USAGE,
+        has_earlier: false,
+        step_count: 2,
+        steps: [
+          {
+            step: 1,
+            omitted_actions: 0,
+            actions: [action({ action: "a9", summary: "late located action" })],
+          },
+        ],
+      }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the mounted sheet and context request when the same target is resent", async () => {
+    const h = setup({ target: { kind: "usage" } });
+    const first = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+    await waitFor(() =>
+      expect(h.calls.filter((call) => call.name === "run_context")).toHaveLength(1),
+    );
+    h.setTarget({ kind: "usage" });
+    await Promise.resolve();
+    flush();
+    expect(screen.getByRole("dialog", { name: "Model and usage" })).toBe(first);
+    expect(h.calls.filter((call) => call.name === "run_context")).toHaveLength(1);
+  });
+
+  it("uses the Computer display name for a cross-machine error", async () => {
+    const pluto: Computer = {
+      id: "p2",
+      owner: "u1",
+      kind: "local",
+      online: true,
+      working_dir: "/work",
+      name: "Pluto",
+      sharing: "exclusive",
+      space: false,
+      screen: true,
+      app_control: true,
+      permissions: [],
+      asleep: false,
+      starting: false,
+      supports_grants: true,
+      supports_full_access: false,
+      supports_cwd: true,
+      path_style: "posix",
+    };
+    const h = setup({
+      target: { kind: "action", action: "a1" },
+      computers: [pluto],
+      answer: (name) => {
+        if (name === "run_context") return { run: "r1" };
+        if (name !== "run_trace") throw new Error(`unexpected ${name}`);
+        return runTrace({
+          usage: USAGE,
+          steps: [
+            {
+              step: 1,
+              omitted_actions: 0,
+              actions: [
+                action({
+                  action: "a1",
+                  computer: "p2",
+                  status: "failed",
+                  error: "this Bot has no grant for that Computer",
+                }),
+              ],
+            },
+          ],
+        });
+      },
+    });
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    expect(dialog.textContent).toContain(
+      t("chat.activity.computerNoAccessNamed", { computer: "Pluto" }),
+    );
+    expect(h.traceCalls()).toHaveLength(1);
+  });
+
+  it("forwards stepBackRef to the mounted RunDetailSheet", async () => {
+    const stepBackRef = vi.fn();
+    setup({ target: { kind: "usage" }, stepBackRef });
+    await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+    expect(stepBackRef).toHaveBeenCalled();
+    expect(typeof stepBackRef.mock.calls.at(-1)?.[0]).toBe("function");
+  });
+
+  it("keeps the direct sheet open when phone Back leaves full text", async () => {
+    stubMatchMedia({ width: 390 });
+    history.replaceState({}, "");
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+    let dispose!: () => void;
+    createRoot((stop) => {
+      dispose = stop;
+      overlay = createRunDetailsOverlay({ isMobile: () => true });
+    });
+    flush(() => overlay.openInspect("r1", { kind: "action", action: "a1" }, trigger));
+    const longOutput = Array.from({ length: 240 }, (_, index) => `line ${index + 1}`).join("\n");
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "run_trace") {
+          return runTrace({
+            usage: USAGE,
+            steps: [
+              {
+                step: 1,
+                omitted_actions: 0,
+                actions: [action({ action: "a1", output: text(longOutput) })],
+              },
+            ],
+          });
+        }
+        if (name === "run_context") return { run: "r1" };
+        throw new Error(`unexpected ${name}`);
+      }),
+    } as unknown as Commands;
+    render(() => (
+      <DirectRunDetailSheet
+        run="r1"
+        target={{ kind: "action", action: "a1" }}
+        commands={commands}
+        stepBackRef={overlay.stepBackRef}
+        onClose={overlay.close}
+      />
+    ));
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "View full text" }));
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Back" })).toBeTruthy());
+    const back = new Promise<void>((resolve) => {
+      window.addEventListener("popstate", () => resolve(), { once: true });
+    });
+    history.back();
+    await back;
+    await Promise.resolve();
+    flush();
+    expect(screen.getByRole("dialog", { name: /Shell command/ })).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "Back" })).toBeNull();
+    expect(overlay.run()).toBe("r1");
+    expect(history.state).toMatchObject({ nehaRunDetails: "r1" });
+    dispose();
+    trigger.remove();
+    history.replaceState({}, "");
+  });
+
+  it("lets the direct shell footer wrap on a narrow screen", async () => {
+    stubMatchMedia({ width: 390 });
+    setup({ target: { kind: "action", action: "a1" }, onViewFullRun: vi.fn() });
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    const footer = dialog.querySelector("footer");
+    expect(footer).not.toBeNull();
+    expect(footer?.classList.contains("run-detail-sheet__foot--shell")).toBe(false);
+    expect(within(dialog).getByRole("button", { name: "View full process →" })).toBeTruthy();
   });
 });
 

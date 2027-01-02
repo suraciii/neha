@@ -153,23 +153,71 @@ export function stubMatchMedia(input: string | MatchMediaStubOptions = {}): Matc
   const listeners = new Map<string, Set<MediaListenerEntry>>();
   const lists = new Map<string, Set<MediaQueryList>>();
 
+  const featureOverride = (feature: string, value: string): boolean | undefined => {
+    for (const [query, matches] of queryOverrides) {
+      const normalized = query.trim().replace(/\s+/g, " ").toLowerCase();
+      if (normalized === `(${feature}: ${value})`) return matches;
+    }
+    return undefined;
+  };
+  const pointerMatches = (value: "fine" | "coarse" | "none"): boolean => {
+    const exact = featureOverride("pointer", value);
+    if (exact !== undefined) return exact;
+    if (value === "fine") {
+      return (
+        featureOverride("pointer", "coarse") !== true && featureOverride("pointer", "none") !== true
+      );
+    }
+    if (value === "coarse") return featureOverride("pointer", "fine") === false;
+    return false;
+  };
+  const hoverMatches = (value: "hover" | "none"): boolean => {
+    const exact = featureOverride("hover", value);
+    if (exact !== undefined) return exact;
+    if (value === "hover") return featureOverride("hover", "none") !== true;
+    return featureOverride("hover", "hover") === false;
+  };
+  const evaluateCondition = (condition: string): boolean => {
+    const trimmed = condition.trim();
+    if (trimmed === "all" || trimmed === "screen") return true;
+    if (trimmed === THEME_MEDIA_QUERY) return currentTheme === "dark";
+    const maxWidth = /^\(max-width:\s*(\d+)px\)$/.exec(trimmed);
+    if (maxWidth) return currentWidth <= Number(maxWidth[1]);
+    const minWidth = /^\(min-width:\s*(\d+)px\)$/.exec(trimmed);
+    if (minWidth) return currentWidth >= Number(minWidth[1]);
+    const pointer = /^\(pointer\s*:\s*(fine|coarse|none)\)$/.exec(trimmed);
+    if (pointer) return pointerMatches(pointer[1] as "fine" | "coarse" | "none");
+    const hover = /^\(hover\s*:\s*(hover|none)\)$/.exec(trimmed);
+    if (hover) return hoverMatches(hover[1] as "hover" | "none");
+    return false;
+  };
+  const evaluateBranch = (branch: string): boolean => {
+    let text = branch.trim();
+    if (text === "") return false;
+    let negate = false;
+    if (/^not\b/i.test(text)) {
+      negate = true;
+      text = text.replace(/^not\b/i, "").trim();
+    }
+    if (/^only\b/i.test(text)) text = text.replace(/^only\b/i, "").trim();
+    const parts = text
+      .split(/\s+and\s+/i)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const matched = parts.length > 0 && parts.every(evaluateCondition);
+    return negate ? !matched : matched;
+  };
   const evaluateQuery = (query: string): boolean => {
     const override = queryOverrides.get(query);
     if (override !== undefined) return override;
     if (customMatcher !== undefined) {
       return typeof customMatcher === "function" ? customMatcher(query) : customMatcher;
     }
-    if (query === THEME_MEDIA_QUERY) return currentTheme === "dark";
-    const maxWidth = /max-width:\s*(\d+)px/.exec(query);
-    if (maxWidth) return currentWidth <= Number(maxWidth[1]);
-    const minWidth = /min-width:\s*(\d+)px/.exec(query);
-    if (minWidth) return currentWidth >= Number(minWidth[1]);
-    // Tests that do not simulate a coarse pointer keep the desktop mouse
-    // environment that jsdom's missing matchMedia defaults to.
-    if (/\bpointer\s*:\s*fine\b/.test(query) || /\bhover\s*:\s*hover\b/.test(query)) {
-      return !/\b(?:pointer\s*:\s*coarse|hover\s*:\s*none)\b/.test(query);
-    }
-    return false;
+    const branches = query
+      .split(",")
+      .map((branch) => branch.trim())
+      .filter(Boolean);
+    return branches.some(evaluateBranch);
   };
 
   const listenerSet = (query: string): Set<MediaListenerEntry> => {
