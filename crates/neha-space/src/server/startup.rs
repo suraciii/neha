@@ -3957,6 +3957,16 @@ async fn fail_interrupted(
         Some(external_taint),
         false,
     ));
+    if run.subagent.is_none() {
+        let state = state
+            .read()
+            .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
+        for queued in crate::commands::runs::queued_lane_backlog(&state, run) {
+            drafts.extend(neha_bot::run::drafts::stop_run_drafts_with(
+                &state, &queued, None,
+            ));
+        }
+    }
     let request = AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts);
     store.append(request).await?;
     tracing::warn!(
@@ -5280,6 +5290,31 @@ mod restart_recovery_tests {
             run
         }
 
+        async fn seed_queued_run(&self, chat: Id, root: Id, at: Timestamp) -> Id {
+            let run = Id::new();
+            append(
+                &self.space,
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(self.bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": self.bot,
+                            "command": run,
+                            "message": root,
+                            "origin": "user",
+                        }),
+                    )
+                    .acting(self.owner),
+                ],
+                at,
+            )
+            .await;
+            run
+        }
+
         async fn seed_unfinished_shell(
             &self,
             chat: Id,
@@ -6539,6 +6574,65 @@ mod restart_recovery_tests {
                 .unwrap(),
             0,
             "boots older than ten minutes no longer count"
+        );
+    }
+
+    #[tokio::test]
+    async fn restart_storm_pause_settles_the_lanes_queued_backlog_before_wake_all_deps() {
+        let (fixture, _) = Fixture::new("hosted", false).await;
+        for _ in 0..2 {
+            let (chat, root) = fixture.new_root(fixture.clock.now()).await;
+            let (run, action) = fixture
+                .seed_unfinished_shell(chat, root, RunOrigin::User, None, fixture.clock.now())
+                .await;
+            fixture.recover().await;
+            assert_eq!(fixture.run(run).await.status, RunStatus::Running);
+            assert_eq!(
+                fixture.action(run, action).await.error.as_deref(),
+                Some(RESTART_UNKNOWN_TIER2_MARKER)
+            );
+            fixture.clock.advance(Duration::from_secs(1));
+        }
+
+        let at = fixture.clock.now();
+        let (chat, root) = fixture.new_root(at).await;
+        let (run, _action) = fixture
+            .seed_unfinished_shell(chat, root, RunOrigin::User, None, at)
+            .await;
+        let queued = fixture.seed_queued_run(chat, root, at).await;
+        fixture.recover().await;
+
+        let failed = fixture.run(run).await;
+        assert_eq!(failed.status, RunStatus::Failed);
+        assert_eq!(
+            failed.error.as_deref(),
+            Some(crate::channel::copy::RESTART_STORM_PAUSE_FAILURE)
+        );
+        assert_eq!(
+            fixture.run(queued).await.status,
+            RunStatus::Cancelled,
+            "the paused lane's queued backlog ends instead of auto-starting"
+        );
+        fixture.space.plane.runs.wake_all_deps(fixture.space.deps());
+        assert_eq!(
+            fixture.run(queued).await.status,
+            RunStatus::Cancelled,
+            "wake_all_deps must not pull the paused lane's queued Run up"
+        );
+        let events = fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .events_from(Seq::ZERO, 10_000)
+            .await
+            .unwrap()
+            .events;
+        assert!(
+            !events.iter().any(|event| {
+                event.kind == EventKind::RunStarted && event.data["run"] == json!(queued)
+            }),
+            "the queued Run behind a storm-paused Run never starts"
         );
     }
 
