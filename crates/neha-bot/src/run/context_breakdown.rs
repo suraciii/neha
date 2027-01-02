@@ -354,7 +354,6 @@ fn estimate_fixed(
         Some(run.chat),
         None,
         limit,
-        false,
     );
     let (in_group, cross_container_read, manages_space, has_granted, task_status_visible) = state
         .read()

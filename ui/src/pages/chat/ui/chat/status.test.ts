@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Account, Approval, Bot, Chat } from "@/shared/api";
+import type { Account, Approval, Bot, Chat, Group, QuestionView } from "@/shared/api";
 import { createChatIdentity } from "./identity";
 import { createChatStatus } from "./status";
 
@@ -17,18 +17,30 @@ const chat = {
   plan: null,
 } as Chat;
 
-function statusOf(approvals: Approval[]) {
+function statusOf(
+  approvals: Approval[],
+  overrides: {
+    questions?: Record<string, QuestionView>;
+    runOriginOf?: (run: string) => string | undefined;
+    isSubagentRun?: (run: string) => boolean;
+    group?: Group | null;
+    threaded?: boolean;
+  } = {},
+) {
   const props = {
     account,
     users: [],
     bots: [bot],
     bot,
     chat,
-    group: null,
+    group: overrides.group ?? null,
+    threaded: overrides.threaded,
     groupApprovals: undefined,
     approvals,
     credentials: [],
-    questions: {},
+    questions: overrides.questions ?? {},
+    runOriginOf: overrides.runOriginOf,
+    isSubagentRun: overrides.isSubagentRun,
     status: "waiting" as const,
     queue: null,
     waiting: null,
@@ -74,5 +86,90 @@ describe("chat status approval waiting", () => {
       rule: null,
     } as unknown as Approval;
     expect(statusOf([card]).approvalWaiting()).toBe(true);
+  });
+});
+
+describe("chat status direct Question answers", () => {
+  const question: QuestionView = {
+    question: "q1",
+    answer: null,
+    message: "m1",
+    run: "r1",
+    chat: "h1",
+    bot: "b1",
+    acting: "u1",
+    step: 1,
+    index: 0,
+    call: "ask",
+    input: { text: "Pick one", options: ["One", "Two"] },
+    decision: null,
+    expired: false,
+    expires_at: null,
+    closed: false,
+    seq: "1",
+  };
+
+  it("treats only a foreground User Run's Question as the Chat's own answer wait", () => {
+    const questions = { q1: question };
+    expect(statusOf([], { questions, runOriginOf: () => "user" }).myQuestionWaiting()).toBe(true);
+    for (const origin of ["automation", "process_event", "subagent_delivery", "board_task"]) {
+      expect(statusOf([], { questions, runOriginOf: () => origin }).myQuestionWaiting()).toBe(
+        false,
+      );
+    }
+    expect(
+      statusOf([], {
+        questions,
+        runOriginOf: () => "user",
+        isSubagentRun: () => true,
+      }).myQuestionWaiting(),
+    ).toBe(false);
+    expect(statusOf([], { questions }).myQuestionWaiting()).toBe(false);
+  });
+
+  it("lets a BoardTask Question answer directly only inside a threaded container", () => {
+    const questions = { q1: question };
+    const group = { id: "g1", name: "Team" } as unknown as Group;
+    expect(
+      statusOf([], {
+        questions,
+        group,
+        threaded: true,
+        runOriginOf: () => "board_task",
+      }).myQuestionWaiting(),
+    ).toBe(true);
+    expect(
+      statusOf([], {
+        questions,
+        group,
+        threaded: true,
+        runOriginOf: () => "user",
+      }).myQuestionWaiting(),
+    ).toBe(true);
+    expect(
+      statusOf([], {
+        questions,
+        group,
+        threaded: true,
+        runOriginOf: () => "board_task",
+        isSubagentRun: () => true,
+      }).myQuestionWaiting(),
+    ).toBe(false);
+    // A Group main stream has no Thread to answer in; the Space only accepts
+    // a direct typed answer from a 1:1 Chat or a Thread.
+    expect(
+      statusOf([], {
+        questions,
+        group,
+        runOriginOf: () => "user",
+      }).myQuestionWaiting(),
+    ).toBe(false);
+    expect(
+      statusOf([], {
+        questions,
+        group,
+        runOriginOf: () => "board_task",
+      }).myQuestionWaiting(),
+    ).toBe(false);
   });
 });

@@ -34,10 +34,6 @@ export const LAB_COPY: Readonly<Record<string, LabCopyEntry>> = {
     title: "settings.labs.localAppControl.title",
     description: "settings.labs.localAppControl.description",
   },
-  interactive_widgets: {
-    title: "settings.labs.interactiveWidgets.title",
-    description: "settings.labs.interactiveWidgets.description",
-  },
   desktop_companion: {
     title: "settings.labs.desktopCompanion.title",
     description: "settings.labs.desktopCompanion.description",

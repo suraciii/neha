@@ -14243,7 +14243,6 @@ async fn pre_run_compaction_carries_stopped_annotations_and_prior_traces() {
         mcp: McpCatalog::default(),
         unavailable_mcps: Vec::new(),
         screens: neha_bot::run::ScreenOffer::NONE,
-        interactive_widgets: false,
     };
 
     // Without the prior traces the history stays below the pressure threshold,
@@ -14521,7 +14520,6 @@ async fn a_retained_trace_is_not_summarized_when_an_old_trigger_is_in_the_span()
         mcp: McpCatalog::default(),
         unavailable_mcps: Vec::new(),
         screens: neha_bot::run::ScreenOffer::NONE,
-        interactive_widgets: false,
     };
 
     let (mut history, history_cursors, memory_window) = neha_bot::run::compact_history(

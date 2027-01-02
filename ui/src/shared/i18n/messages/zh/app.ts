@@ -4401,8 +4401,6 @@ const app: Record<AppKey, string> = {
   "settings.labs.title": "实验性功能",
   "settings.labs.desktopCompanion.title": "桌面入口",
   "settings.labs.desktopCompanion.description": "在桌面显示 Bot 图标，随时按键提问或点选屏幕。",
-  "settings.labs.interactiveWidgets.title": "动态视图",
-  "settings.labs.interactiveWidgets.description": "让 Bot 在聊天里生成可操作的图表和小工具。",
   "settings.labs.localAppControl.title": "本地应用控制",
   "settings.labs.localAppControl.description": "让 Bot 在你的电脑上查看和操作桌面应用。",
   "settings.labs.voiceRealtime.title": "实时语音对话",

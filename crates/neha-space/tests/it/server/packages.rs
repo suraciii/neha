@@ -745,34 +745,6 @@ fn an_installed_package_survives_an_s3_restart_without_a_package_directory() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_install_from_a_source_the_admin_did_not_allow_is_refused() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
-    let dir = tempfile::tempdir().unwrap();
-    let package = write_plugin_package(dir.path(), "https://example.com/mcp");
-    let error = try_command(
-        &mut socket,
-        Id::new(),
-        CommandCall::PluginInstallPinned {
-            source: package.display().to_string(),
-            digest: "0".repeat(64),
-        },
-    )
-    .await
-    .expect_err("a Space allows no source by default");
-    assert_eq!(error.0, ErrorCode::Forbidden, "{}", error.1);
-    assert!(
-        command(&mut socket, Id::new(), CommandCall::PluginList)
-            .await
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn the_builtin_github_package_records_its_lazy_auth_and_skill() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;

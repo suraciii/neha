@@ -1754,13 +1754,22 @@ describe("Group Thread live message routing", () => {
     const registry = createRunRegistry();
     world.host.registry = registry;
 
-    const cases: Array<{ run: string; origin: string; expectRoot: boolean }> = [
+    const cases: Array<{ run: string; origin?: string; expectRoot: boolean }> = [
       { run: "r-user", origin: "user", expectRoot: true },
+      { run: "r-default", expectRoot: true },
       { run: "r-wake", origin: "process_event", expectRoot: false },
       { run: "r-sub", origin: "subagent_delivery", expectRoot: false },
       { run: "r-task", origin: "board_task", expectRoot: false },
     ];
     for (const [idx, item] of cases.entries()) {
+      const data: Record<string, unknown> = {
+        chat: "g1",
+        run: item.run,
+        bot: "b1",
+        message: "m-root",
+        thread_id: "m-root",
+      };
+      if (item.origin !== undefined) data.origin = item.origin;
       handleRecordEvent(world.host, {
         seq: String(40 + idx),
         kind: "neha.run.queued",
@@ -1768,18 +1777,55 @@ describe("Group Thread live message routing", () => {
         at: "2026-01-02T14:10:00.000Z",
         author: { kind: "bot", id: "b1" },
         acting: "u1",
-        data: {
-          chat: "g1",
-          run: item.run,
-          bot: "b1",
-          message: "m-root",
-          thread_id: "m-root",
-          origin: item.origin,
-        },
+        data,
       } as unknown as RecordEvent);
       expect(registry.threadOf(item.run)).toBe("m-root");
       expect(registry.isRootRun(item.run)).toBe(item.expectRoot);
+      expect(registry.originOf?.(item.run)).toBe(item.origin ?? "user");
     }
+  });
+
+  it("defaults a queued Run's origin to user, or subagent when the event names one", () => {
+    const world = groupHost();
+    const registry = createRunRegistry();
+    world.host.registry = registry;
+
+    handleRecordEvent(world.host, {
+      seq: "60",
+      kind: "neha.run.queued",
+      version: 1,
+      at: "2026-01-02T14:12:00.000Z",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      data: {
+        chat: "g1",
+        run: "r-default-user",
+        bot: "b1",
+        message: "m-root",
+        thread_id: "m-root",
+      },
+    } as unknown as RecordEvent);
+    expect(registry.originOf?.("r-default-user")).toBe("user");
+    expect(registry.isSubagent("r-default-user")).toBe(false);
+
+    handleRecordEvent(world.host, {
+      seq: "61",
+      kind: "neha.run.queued",
+      version: 1,
+      at: "2026-01-02T14:12:01.000Z",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      data: {
+        chat: "g1",
+        run: "r-default-sub",
+        bot: "b1",
+        message: "m-root",
+        thread_id: "m-root",
+        subagent: "s1",
+      },
+    } as unknown as RecordEvent);
+    expect(registry.originOf?.("r-default-sub")).toBe("subagent");
+    expect(registry.isSubagent("r-default-sub")).toBe(true);
   });
 
   it("tracks standalone Board run threads and stamps VaultRequest.thread on live neha.vault.requested", () => {

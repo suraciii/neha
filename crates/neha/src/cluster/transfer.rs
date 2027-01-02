@@ -504,4 +504,117 @@ mod tests {
         assert!(normalize_sha256(&"a".repeat(63)).is_err());
         assert!(normalize_sha256(&"g".repeat(64)).is_err());
     }
+
+    #[test]
+    fn multipart_manifests_reject_malformed_parts_and_keep_legacy_single_put() {
+        let malformed: Result<ArchiveRequest, _> =
+            serde_json::from_value(serde_json::json!({"multipart_parts": [{"uri": false}]}));
+        assert!(
+            malformed.is_err(),
+            "a malformed part is refused instead of becoming a single PUT"
+        );
+        let missing_parts: Result<ArchiveRequest, _> =
+            serde_json::from_value(serde_json::json!({"part_size_bytes": ARCHIVE_PART_SIZE}));
+        assert!(
+            missing_parts.is_err(),
+            "a part size without multipart_parts is refused"
+        );
+
+        let legacy: ArchiveRequest = serde_json::from_value(serde_json::json!({
+            "url": "https://s3.example/archive",
+        }))
+        .unwrap();
+        assert!(legacy.multipart.is_none());
+
+        let single: ArchiveRequest = serde_json::from_value(serde_json::json!({
+            "multipart_parts": [{"uri": "https://s3.example/part-1"}],
+        }))
+        .unwrap();
+        let parts = single.multipart.expect("a single part is multipart");
+        assert_eq!(parts.part_size_bytes, ARCHIVE_PART_SIZE);
+        assert_eq!(parts.multipart_parts.len(), 1);
+        assert_eq!(parts.multipart_parts[0].uri, "https://s3.example/part-1");
+
+        let multiple: ArchiveRequest = serde_json::from_value(serde_json::json!({
+            "multipart_parts": [
+                {"uri": "https://s3.example/part-1", "headers": {"x-sig": "one"}},
+                {"uri": "https://s3.example/part-2"},
+            ],
+            "part_size_bytes": ARCHIVE_PART_SIZE,
+        }))
+        .unwrap();
+        let parts = multiple.multipart.expect("two parts are multipart");
+        assert_eq!(parts.part_size_bytes, ARCHIVE_PART_SIZE);
+        assert_eq!(parts.multipart_parts.len(), 2);
+        assert_eq!(parts.multipart_parts[0].headers["x-sig"], "one");
+        assert_eq!(parts.multipart_parts[1].uri, "https://s3.example/part-2");
+    }
+
+    #[test]
+    fn archive_parts_refuse_oversized_manifests_and_invalid_shapes() {
+        use crate::blob::ArchivePart;
+
+        let part = |index: usize| ArchivePart {
+            uri: format!("https://s3.example/part-{index}"),
+            headers: BTreeMap::new(),
+        };
+        let valid = ArchiveParts {
+            part_size_bytes: ARCHIVE_PART_SIZE,
+            multipart_parts: vec![part(1), part(2)],
+        };
+        let encoded = encode_archive_parts(&valid).expect("a valid manifest encodes");
+        assert!(encoded.len() <= MAX_ARCHIVE_MANIFEST_BYTES);
+        assert_eq!(
+            serde_json::from_slice::<ArchiveParts>(&encoded)
+                .unwrap()
+                .multipart_parts
+                .len(),
+            2
+        );
+
+        let bad_size = ArchiveParts {
+            part_size_bytes: ARCHIVE_PART_SIZE - 1,
+            multipart_parts: vec![part(1)],
+        };
+        assert!(encode_archive_parts(&bad_size).is_err());
+        let empty = ArchiveParts {
+            part_size_bytes: ARCHIVE_PART_SIZE,
+            multipart_parts: Vec::new(),
+        };
+        assert!(encode_archive_parts(&empty).is_err());
+        let too_many = ArchiveParts {
+            part_size_bytes: ARCHIVE_PART_SIZE,
+            multipart_parts: (0..=MAX_ARCHIVE_PARTS).map(part).collect(),
+        };
+        assert!(encode_archive_parts(&too_many).is_err());
+
+        let long_uri = format!(
+            "https://s3.example/{}",
+            "a".repeat(MAX_TRANSFER_URL_BYTES - "https://s3.example/".len())
+        );
+        assert_eq!(long_uri.len(), MAX_TRANSFER_URL_BYTES);
+        let oversized = ArchiveParts {
+            part_size_bytes: ARCHIVE_PART_SIZE,
+            multipart_parts: (0..70)
+                .map(|_| ArchivePart {
+                    uri: long_uri.clone(),
+                    headers: BTreeMap::new(),
+                })
+                .collect(),
+        };
+        assert!(
+            encode_archive_parts(&oversized)
+                .unwrap_err()
+                .contains("too large")
+        );
+
+        let invalid_uri = ArchiveParts {
+            part_size_bytes: ARCHIVE_PART_SIZE,
+            multipart_parts: vec![ArchivePart {
+                uri: "ftp://s3.example/part-1".to_owned(),
+                headers: BTreeMap::new(),
+            }],
+        };
+        assert!(encode_archive_parts(&invalid_uri).is_err());
+    }
 }

@@ -96,6 +96,60 @@ async fn board_command_edges_refuse_empty_updates_and_replay_deletion_tails_once
     .await;
     assert_eq!(shown["name"], json!("Board Ops"));
 
+    // A Board update can set and explicitly clear its description.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardUpdate {
+            description: Some("Release notes".to_owned()),
+            clear_description: false,
+            board: empty,
+            name: None,
+            claimants: None,
+            tags: None,
+        },
+    )
+    .await;
+    let shown = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardShow { board: empty },
+    )
+    .await;
+    assert_eq!(shown["description"], json!("Release notes"));
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardUpdate {
+            description: None,
+            clear_description: true,
+            board: empty,
+            name: None,
+            claimants: None,
+            tags: None,
+        },
+    )
+    .await;
+    let shown = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardShow { board: empty },
+    )
+    .await;
+    assert!(
+        shown.get("description").is_none(),
+        "clearing the description removes it: {shown}"
+    );
+    let events = live_record(&running).await;
+    assert!(
+        events.iter().any(|event| {
+            event.kind == EventKind::BoardUpdated
+                && event.data["board"] == json!(empty)
+                && event.data["clear_description"] == json!(true)
+        }),
+        "the clear is recorded explicitly: {events:?}"
+    );
+
     // A replayed deletion schedules only the Boards it changed.
     let _changed = standalone_board(&mut socket, vec![victim], vec![victim], vec![]).await;
     let unrelated = standalone_board(&mut socket, vec![other], vec![], vec![]).await;

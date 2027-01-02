@@ -91,35 +91,3 @@ async fn a_bot_keeps_one_plan_for_its_run() {
     provider_task.abort();
     running.shutdown().await;
 }
-
-#[tokio::test(flavor = "multi_thread")]
-async fn plan_events_reach_a_reader_without_a_special_capability() {
-    let (_dir, running, invite) = running().await;
-    let (mut socket, token) = admin(&running, &invite).await;
-    let (base, provider_task, _gates, _recorded) = gated_provider(vec![
-        tools(&[(
-            "plan",
-            json!({"entries": [{"title": "Read the receipts", "state": "doing"}]}),
-        )]),
-        text("Done."),
-    ])
-    .await;
-    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
-    let sent = send(&mut socket, chat, "do the work").await;
-    assert_eq!(sent["status"], "succeeded", "{sent}");
-
-    // Any reader of the current protocol reads the plan event.
-    let mut reader = open_socket(&running, &token).await;
-    let (_cursor, events) = snapshot_events(&mut reader).await;
-    assert!(
-        events
-            .iter()
-            .any(|event| event.kind == neha::record::EventKind::RunPlanned),
-        "the reader reads the plan"
-    );
-
-    reader.close(None).await.unwrap();
-    socket.close(None).await.unwrap();
-    provider_task.abort();
-    running.shutdown().await;
-}

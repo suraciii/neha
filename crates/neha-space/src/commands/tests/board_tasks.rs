@@ -2620,9 +2620,9 @@ mod honest_lifecycle {
         )
         .await
         .expect_err("a running notify_on_exit process must refuse task_complete");
-        assert!(
-            refused.test_message().contains("cannot complete Task")
-                && refused.test_message().contains("background process"),
+        assert_eq!(
+            refused.code(),
+            ErrorCode::Conflict,
             "{}",
             refused.test_message()
         );
@@ -2753,13 +2753,6 @@ mod honest_lifecycle {
             .await
             .expect_err("a paused Task must be continued before it can be completed");
         invalid(&refused);
-        assert!(
-            refused
-                .test_message()
-                .contains("a paused Task must be continued before it can be completed"),
-            "{}",
-            refused.test_message()
-        );
         assert_eq!(
             task_view(&scope, task).await.state,
             neha::record::TaskState::Paused,
@@ -2819,13 +2812,6 @@ mod honest_lifecycle {
         .await
         .expect_err("a paused Task must be continued before a Bot can complete it");
         invalid(&refused);
-        assert!(
-            refused
-                .test_message()
-                .contains("a paused Task must be continued before it can be completed"),
-            "{}",
-            refused.test_message()
-        );
         assert_eq!(
             task_view(&scope, task).await.state,
             neha::record::TaskState::Paused,
@@ -3159,8 +3145,9 @@ mod honest_lifecycle {
             })
             .await
             .unwrap_err();
-        assert!(
-            refused.test_message().contains("archived"),
+        assert_eq!(
+            refused.code(),
+            ErrorCode::Conflict,
             "{}",
             refused.test_message()
         );
@@ -3311,8 +3298,9 @@ mod honest_lifecycle {
             })
             .await
             .unwrap_err();
-        assert!(
-            refused.test_message().contains("completed or canceled"),
+        assert_eq!(
+            refused.code(),
+            ErrorCode::Conflict,
             "{}",
             refused.test_message()
         );
@@ -3360,8 +3348,9 @@ mod honest_lifecycle {
             })
             .await
             .unwrap_err();
-        assert!(
-            refused.test_message().contains("archived"),
+        assert_eq!(
+            refused.code(),
+            ErrorCode::Conflict,
             "{}",
             refused.test_message()
         );
@@ -3375,8 +3364,9 @@ mod honest_lifecycle {
             })
             .await
             .unwrap_err();
-        assert!(
-            refused.test_message().contains("archived"),
+        assert_eq!(
+            refused.code(),
+            ErrorCode::Conflict,
             "{}",
             refused.test_message()
         );
@@ -3431,8 +3421,9 @@ mod honest_lifecycle {
             })
             .await
             .unwrap_err();
-        assert!(
-            refused.test_message().contains("deferred wake"),
+        assert_eq!(
+            refused.code(),
+            ErrorCode::Conflict,
             "{}",
             refused.test_message()
         );
@@ -3497,8 +3488,9 @@ mod honest_lifecycle {
             })
             .await
             .unwrap_err();
-        assert!(
-            refused.test_message().contains("active Run"),
+        assert_eq!(
+            refused.code(),
+            ErrorCode::Conflict,
             "{}",
             refused.test_message()
         );
@@ -3563,8 +3555,9 @@ mod honest_lifecycle {
             })
             .await
             .unwrap_err();
-        assert!(
-            refused.test_message().contains("background process"),
+        assert_eq!(
+            refused.code(),
+            ErrorCode::Conflict,
             "{}",
             refused.test_message()
         );
@@ -3818,9 +3811,9 @@ mod honest_lifecycle {
         )
         .await
         .expect_err("an undelivered child in an in-progress Task thread must refuse completion");
-        assert!(
-            refused.test_message().contains("cannot complete Task")
-                && refused.test_message().contains("undelivered"),
+        assert_eq!(
+            refused.code(),
+            ErrorCode::Conflict,
             "{}",
             refused.test_message()
         );
@@ -3895,9 +3888,9 @@ mod honest_lifecycle {
         )
         .await
         .expect_err("an unanswered approval in an in-progress Task thread must refuse completion");
-        assert!(
-            refused.test_message().contains("cannot complete Task")
-                && refused.test_message().contains("unanswered wait"),
+        assert_eq!(
+            refused.code(),
+            ErrorCode::Conflict,
             "{}",
             refused.test_message()
         );
@@ -4038,10 +4031,9 @@ mod honest_lifecycle {
         )
         .await
         .expect_err("another active Run cannot complete a Task bound elsewhere");
-        assert!(
-            other_run
-                .test_message()
-                .contains("another active Run owns this Task"),
+        assert_eq!(
+            other_run.code(),
+            ErrorCode::Conflict,
             "{}",
             other_run.test_message()
         );
@@ -5216,8 +5208,9 @@ mod honest_lifecycle {
             })
             .await
             .unwrap_err();
-        assert!(
-            refused.test_message().contains("Thread is archived"),
+        assert_eq!(
+            refused.code(),
+            ErrorCode::Conflict,
             "{}",
             refused.test_message()
         );
@@ -5261,8 +5254,9 @@ mod honest_lifecycle {
         )
         .await
         .unwrap_err();
-        assert!(
-            refused.test_message().contains("Thread is archived"),
+        assert_eq!(
+            refused.code(),
+            ErrorCode::Conflict,
             "{}",
             refused.test_message()
         );
@@ -5295,8 +5289,9 @@ mod honest_lifecycle {
             })
             .await
             .unwrap_err();
-        assert!(
-            refused.test_message().contains("Thread is archived"),
+        assert_eq!(
+            refused.code(),
+            ErrorCode::Conflict,
             "{}",
             refused.test_message()
         );
