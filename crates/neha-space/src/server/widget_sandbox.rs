@@ -393,8 +393,16 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:transparent}
     }
   }
 
+  function normalizeLang(raw) {
+    return raw === "zh-CN" || raw === "en-US" ? raw : "en";
+  }
+
   function buildSrcdoc(data) {
     var theme = data.resolvedTheme === "dark" ? "dark" : "light";
+    // Only whitelisted literals reach this attribute (escaped defensively).
+    // HTML5 merges attributes from a later `<html>` tag in widget markup, so a
+    // model-authored `<html lang>` overrides this default (acceptable).
+    var lang = escapeAttribute(normalizeLang(data.locale));
     var cspMeta =
       '<meta charset="utf-8">' +
       '<meta name="viewport" content="width=device-width,initial-scale=1">' +
@@ -438,13 +446,14 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:transparent}
     // pass bundled library code as a String.prototype.replace replacement
     // string (where `$&`, `` $` ``, `$1` in Chart.js/KaTeX/D3 corrupt output).
     var stripped = data.html.replace(/^\s*<!doctype\s+[^>]*>/i, "");
-    return "<!doctype html>\n" + prelude + "\n" + stripped;
+    return "<!doctype html>\n<html lang=\"" + lang + "\">\n" + prelude + "\n" + stripped;
   }
 
   function mount(data) {
     if (mounted) return;
     if (typeof data.html !== "string") return;
     mounted = true;
+    document.documentElement.lang = normalizeLang(data.locale);
     document.documentElement.style.colorScheme =
       data.resolvedTheme === "dark" ? "dark" : "light";
     var template = document.getElementById("neha-widget-frame");
@@ -1124,7 +1133,10 @@ pub(crate) fn assemble_standalone_widget_html(
     // any subsequent `<html>`/`<head>` tags, so comments, `<title>`, `<header>`,
     // or missing `<html>` tags can never shadow or bypass the CSP or shim.
     let stripped = strip_leading_doctype(raw_html);
-    format!("<!doctype html>\n{head}{stripped}\n")
+    // Promote carries no locale context, so standalone Pages default to `en`;
+    // HTML5 merges attributes from a later `<html>` tag in widget markup, so a
+    // model-authored `<html lang>` overrides this default (acceptable).
+    format!("<!doctype html>\n<html lang=\"en\">\n{head}{stripped}\n")
 }
 
 fn strip_leading_doctype(html: &str) -> &str {
@@ -1233,6 +1245,21 @@ mod tests {
             r#"    document.documentElement.style.colorScheme =
       data.resolvedTheme === "dark" ? "dark" : "light";"#
         ));
+        assert!(WIDGET_SANDBOX_PAGE.contains("function normalizeLang(raw)"));
+        assert!(
+            WIDGET_SANDBOX_PAGE
+                .contains(r#"return raw === "zh-CN" || raw === "en-US" ? raw : "en";"#)
+        );
+        assert!(
+            WIDGET_SANDBOX_PAGE.contains("var lang = escapeAttribute(normalizeLang(data.locale));")
+        );
+        assert!(WIDGET_SANDBOX_PAGE.contains(
+            r#"return "<!doctype html>\n<html lang=\"" + lang + "\">\n" + prelude + "\n" + stripped;"#
+        ));
+        assert!(
+            WIDGET_SANDBOX_PAGE
+                .contains("document.documentElement.lang = normalizeLang(data.locale);")
+        );
         assert!(WIDGET_SANDBOX_PAGE.contains(
             r#"        document.documentElement.style.colorScheme =
           data.theme === "dark" ? "dark" : "light";"#
@@ -1267,7 +1294,7 @@ mod tests {
             &["body{color:red}</style>".to_owned()],
             &["window.Chart=1;/*</script>*/".to_owned()],
         );
-        assert!(doc.starts_with("<!doctype html>"));
+        assert!(doc.starts_with("<!doctype html>\n<html lang=\"en\">\n"));
         assert!(doc.contains("<title>ROI &lt;Calc&gt;</title>"));
         assert!(doc.contains("--ground: #ffffff;"));
         assert!(doc.contains("scrollbar-width: thin;"));
@@ -1307,7 +1334,10 @@ mod tests {
                 &[],
                 &["var s = '$& $` $1';".to_owned()],
             );
-            assert!(assembled.starts_with("<!doctype html>\n<meta charset=\"utf-8\">"));
+            assert!(
+                assembled
+                    .starts_with("<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">")
+            );
             let csp_pos = assembled
                 .find("Content-Security-Policy")
                 .expect("CSP meta present");
@@ -1425,6 +1455,21 @@ mod tests {
         assert!(NEHA_WIDGET_BASE_CSS.contains("::-webkit-scrollbar-thumb {"));
         assert!(NEHA_WIDGET_BASE_CSS.contains("border-radius: var(--radius-lg);"));
         assert!(NEHA_WIDGET_BASE_CSS.contains("background-clip: padding-box;"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains("h1 {\n  font-size: 20px;\n}"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains("table:has(tr > :nth-child(4))"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains(".table-wrap {"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains("button:disabled"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains("input[type=\"date\"]"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains("input[type=\"email\"]"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains("@media (pointer: coarse)"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains("@media print"));
+        let coarse_idx = NEHA_WIDGET_BASE_CSS
+            .find("@media (pointer: coarse)")
+            .expect("coarse pointer block");
+        let print_idx = NEHA_WIDGET_BASE_CSS
+            .find("@media print")
+            .expect("print block");
+        assert!(coarse_idx < forced_idx && print_idx < forced_idx);
 
         for selector in [".panel", ".seg", ".callout", ".badge", ".bench-track"] {
             assert!(

@@ -1,6 +1,6 @@
-import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, Show, untrack } from "solid-js";
 import type { Card, PromoteWidgetResult, SendOutcome } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { currentLocale, t } from "@/shared/i18n";
 import { createWidgetLinkController, ENTITY_KIND_LABEL_KEYS } from "@/shared/lib/domain";
 import { byteSize, escapeControls } from "@/shared/lib/format";
 import {
@@ -164,6 +164,7 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
         libStyles: loaded.libStyles,
         libScripts: loaded.libScripts,
         resolvedTheme: theme,
+        locale: untrack(currentLocale),
       },
       window.location.origin,
     );
