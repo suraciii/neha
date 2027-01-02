@@ -48,7 +48,11 @@ function packageOpenButton(view: View, id: string): HTMLButtonElement {
   return found;
 }
 
-async function mountDetail(options?: { name?: string; setup?: (space: FakeSpace) => void }) {
+async function mountDetail(options?: {
+  name?: string;
+  setup?: (space: FakeSpace) => void;
+  soloLocal?: boolean;
+}) {
   const space = fake.space;
   options?.setup?.(space);
   stubApi({ space });
@@ -81,6 +85,7 @@ async function mountDetail(options?: { name?: string; setup?: (space: FakeSpace)
       bots={bots}
       setBots={setBots}
       members={space.users.length}
+      soloLocal={options?.soloLocal}
       events={events}
       openings={openings}
     />
@@ -109,40 +114,14 @@ function showTools(view: View) {
 }
 
 describe("PluginDetail slice", () => {
-  it("attaches an Admin's Space token with mcp_add", async () => {
+  it("connects an Admin's personal token with mcp_connect and no scope choice", async () => {
     const { view, space } = await mountDetail();
-    const scopeGroup = element(view, 'fieldset[aria-label="Connection access"]');
-    const scopeButtons = Array.from(scopeGroup.querySelectorAll<HTMLButtonElement>("button"));
-    expect(scopeButtons[0]?.getAttribute("aria-pressed")).toBe("true");
-    expect(scopeButtons[1]?.getAttribute("aria-pressed")).toBe("false");
+    expect(view.baseElement.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
+    expect(view.baseElement.textContent).not.toContain("Connected by");
 
     click(button(view, "Use access token"));
     const token = element<HTMLInputElement>(view, 'input[name="connection_token_s2"]');
-    type(token, "space-token");
-    flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
-
-    await waitFor(() => expect(space.asked).toContain("mcp_add"));
-    expect(space.frames.find((frame) => frame.name === "mcp_add")?.args).toEqual({
-      name: "Reports",
-      url: "https://mcp.example.com/reports",
-      scope: "space",
-      credential: "space-token",
-    });
-    expect(space.asked).not.toContain("mcp_connect");
-    expect(token.value).toBe("");
-    expect(view.baseElement.innerHTML).not.toContain("space-token");
-  });
-
-  it("uses mcp_connect when an Admin chooses a personal token", async () => {
-    const { view, space } = await mountDetail();
-    const scopeGroup = element(view, 'fieldset[aria-label="Connection access"]');
-    const personalBtn = Array.from(scopeGroup.querySelectorAll<HTMLButtonElement>("button"))[1];
-    flush(() => fireEvent.click(personalBtn as HTMLButtonElement));
-
-    if (view.baseElement.querySelector('input[name="connection_token_s2"]') === null) {
-      click(button(view, "Use access token"));
-    }
-    type(element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'), "admin-token");
+    type(token, "admin-token");
     flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
 
     await waitFor(() => expect(space.asked).toContain("mcp_connect"));
@@ -150,30 +129,29 @@ describe("PluginDetail slice", () => {
       server: "s2",
       credential: "admin-token",
     });
+    expect(space.asked).not.toContain("mcp_add");
+    expect(token.value).toBe("");
+    expect(view.baseElement.innerHTML).not.toContain("admin-token");
   });
 
-  it("defaults a single-member Space Admin to Space access", async () => {
+  it("keeps a single-member Hosted Admin on the personal connection path", async () => {
     const { view, space } = await mountDetail({
       setup: (s) => {
         s.users = [{ id: "u1", display_name: "Ada", role: "owner", authenticator: false }];
       },
     });
-    const scopeGroup = element(view, 'fieldset[aria-label="Connection access"]');
-    const scopeButtons = Array.from(scopeGroup.querySelectorAll<HTMLButtonElement>("button"));
-    expect(scopeButtons[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(view.baseElement.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
 
     click(button(view, "Use access token"));
     type(element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'), "solo-token");
     flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
 
-    await waitFor(() => expect(space.asked).toContain("mcp_add"));
-    expect(space.frames.find((frame) => frame.name === "mcp_add")?.args).toEqual({
-      name: "Reports",
-      url: "https://mcp.example.com/reports",
-      scope: "space",
+    await waitFor(() => expect(space.asked).toContain("mcp_connect"));
+    expect(space.frames.find((frame) => frame.name === "mcp_connect")?.args).toEqual({
+      server: "s2",
       credential: "solo-token",
     });
-    expect(space.asked).not.toContain("mcp_connect");
+    expect(space.asked).not.toContain("mcp_add");
   });
 
   it("keeps an Admin's user-scope server on the personal credential path", async () => {
@@ -200,7 +178,7 @@ describe("PluginDetail slice", () => {
     expect(space.asked).not.toContain("mcp_add");
   });
 
-  it("lets a Member use their own account on an already connected shared server", async () => {
+  it("lets a Member reconnect and disconnect their personal credential with InlineConfirm", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
     const { view, space } = await mountDetail({
       setup: (s) => {
@@ -208,31 +186,141 @@ describe("PluginDetail slice", () => {
         s.account.role = "member";
         s.servers = s.servers.map((server) =>
           server.server === "s2"
-            ? { ...server, connected: true, credential: "space", reason: undefined }
+            ? { ...server, connected: true, credential: "user", reason: undefined }
             : server,
         );
       },
     });
 
+    expect(view.baseElement.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
+    expect(view.baseElement.textContent).not.toContain("Connected by");
     expect(view.baseElement.querySelector('[data-connection-server="s2"]')?.textContent).toContain(
       "Connected",
     );
-    click(button(view, "Use my account"));
+    click(button(view, "Sign in again"));
     await waitFor(() => expect(space.asked).toContain("mcp_sign_in_start"));
-
-    await waitFor(() => expect(button(view, "Use access token").disabled).toBe(false));
-    click(button(view, "Use access token"));
-    type(
-      element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'),
-      "member-shared-token",
-    );
-    flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
-    await waitFor(() => expect(space.asked).toContain("mcp_connect"));
-    expect(space.frames.find((frame) => frame.name === "mcp_connect")?.args).toEqual({
+    expect(space.frames.find((frame) => frame.name === "mcp_sign_in_start")?.args).toEqual({
       server: "s2",
-      credential: "member-shared-token",
     });
+
+    await waitFor(() => expect(button(view, "Disconnect Reports").disabled).toBe(false));
+    const reads = space.asked.filter((name) => name === "mcp_list").length;
+    click(button(view, "Disconnect Reports"));
+    expect(space.asked).not.toContain("mcp_disconnect");
+    click(button(view, "Disconnect"));
+    await waitFor(() =>
+      expect(space.frames.find((frame) => frame.name === "mcp_disconnect")?.args).toEqual({
+        server: "s2",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        view.baseElement
+          .querySelector('[data-connection-server="s2"] [data-connection-state]')
+          ?.getAttribute("data-connection-state"),
+      ).not.toBe("connected"),
+    );
+    await waitFor(() =>
+      expect(space.asked.filter((name) => name === "mcp_list").length).toBeGreaterThan(reads),
+    );
+    expect(view.baseElement.textContent).not.toContain("Disconnect Reports");
   });
+
+  it("shows the legacy Space credential notice and clears it only for an Admin", async () => {
+    const { view, space } = await mountDetail({
+      setup: (s) => {
+        s.servers = s.servers.map((server) =>
+          server.server === "s2" ? { ...server, legacy_space_credential: true } : server,
+        );
+      },
+    });
+    expect(view.baseElement.textContent).toContain(
+      "Connections are now per-person. This server still holds a retired Space-shared credential.",
+    );
+    click(button(view, "Clear the legacy shared credential for Reports"));
+    expect(space.asked).not.toContain("mcp_disconnect");
+    click(button(view, "Clear legacy shared credential"));
+    await waitFor(() =>
+      expect(space.frames.find((frame) => frame.name === "mcp_disconnect")?.args).toEqual({
+        server: "s2",
+        clear_legacy_space: true,
+      }),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.textContent).not.toContain(
+        "Connections are now per-person. This server still holds a retired Space-shared credential.",
+      ),
+    );
+  });
+
+  it("hides the legacy Space credential notice from a Member", async () => {
+    const { view } = await mountDetail({
+      setup: (s) => {
+        s.account.is_admin = false;
+        s.account.role = "member";
+        s.servers = s.servers.map((server) =>
+          server.server === "s2" ? { ...server, legacy_space_credential: true } : server,
+        );
+      },
+    });
+    expect(view.baseElement.textContent).not.toContain(
+      "Connections are now per-person. This server still holds a retired Space-shared credential.",
+    );
+    expect(view.baseElement.textContent).not.toContain("Clear legacy shared credential");
+  });
+
+  it.each([
+    { label: "single-person Local", soloLocal: true, member: false, users: 1 },
+    { label: "single-person Hosted", soloLocal: false, member: false, users: 1 },
+    { label: "multi-member Space Admin", soloLocal: false, member: false, users: 3 },
+    { label: "multi-member Space Member", soloLocal: false, member: true, users: 3 },
+  ])(
+    "offers no scope selector or Connected by and disconnects with InlineConfirm in $label",
+    async ({ soloLocal, member, users }) => {
+      const { view, space } = await mountDetail({
+        soloLocal,
+        setup: (s) => {
+          if (member) {
+            s.account.is_admin = false;
+            s.account.role = "member";
+          }
+          if (users === 1) {
+            s.users = [
+              {
+                id: s.account.id,
+                display_name: s.account.display_name,
+                role: s.account.role,
+                authenticator: false,
+              },
+            ];
+          }
+          s.servers = s.servers.map((server) =>
+            server.server === "s2"
+              ? { ...server, connected: true, credential: "user", reason: undefined }
+              : server,
+          );
+        },
+      });
+      expect(view.baseElement.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
+      expect(view.baseElement.textContent).not.toContain("Connected by");
+
+      const reads = space.asked.filter((name) => name === "mcp_list").length;
+      click(button(view, "Disconnect Reports"));
+      expect(space.asked).not.toContain("mcp_disconnect");
+      click(button(view, "Disconnect"));
+      await waitFor(() =>
+        expect(space.frames.find((frame) => frame.name === "mcp_disconnect")?.args).toEqual({
+          server: "s2",
+        }),
+      );
+      await waitFor(() =>
+        expect(space.asked.filter((name) => name === "mcp_list").length).toBeGreaterThan(reads),
+      );
+      expect(
+        view.baseElement.querySelector('[data-connection-server="s2"]')?.textContent,
+      ).not.toContain("Connected");
+    },
+  );
 
   it("refreshes mcp_list on Retry without sending a credential write", async () => {
     const { view, space } = await mountDetail({

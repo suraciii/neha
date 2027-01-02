@@ -76,8 +76,8 @@ pub(super) fn mcp_sign_in_start(
             server: Some(server),
             name: None,
             url: None,
-            // The sign-in attaches the caller's own credential; the Space's
-            // own credential is what the token path registers.
+            // The sign-in attaches the caller's own credential; the token path
+            // also stores only the caller's personal credential.
             scope: None,
             redirect_uri,
         },

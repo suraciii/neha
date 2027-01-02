@@ -54,4 +54,10 @@
     color: var(--danger);
     font-size: var(--text-sm);
   }
+
+  @media (forced-colors: active) {
+    .deferred-wake-bar {
+      outline: 1px solid CanvasText;
+    }
+  }
 }

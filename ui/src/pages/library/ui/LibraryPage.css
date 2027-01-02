@@ -331,9 +331,19 @@
     display: grid;
   }
 
-  .plugin-connections__scope {
-    width: min(100%, 360px);
-    margin-bottom: var(--sp-3);
+  .plugin-connections__legacy {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    margin-top: var(--sp-1);
+  }
+
+  .plugin-connections__legacy-note {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
   }
 
   .plugin-connections__token {

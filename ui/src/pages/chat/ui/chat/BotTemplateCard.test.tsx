@@ -108,30 +108,25 @@ describe("BotTemplateCard", () => {
     expect(onViewDetails).toHaveBeenCalledWith(value);
   });
 
-  it("shows only View details on a replaced draft and omits zero counts", () => {
-    const value = reference({
-      summary: summary({
-        guidelines: 0,
-        starter_prompts: 0,
-        skills: 0,
-        skill_scripts: 0,
-        plugins: 0,
-        setup_notes: 0,
-        soft_warnings: 0,
-      }),
-      excluded_plugins: 0,
-    });
+  it("collapses a replaced draft to status, name, and View details", () => {
+    const value = reference();
     const onViewDetails = vi.fn();
     const view = render(() => (
       <BotTemplateCard card={cardOf(value)} status="replaced" onViewDetails={onViewDetails} />
     ));
     const card = view.container.querySelector<HTMLElement>("[data-bot-template-card]");
+    expect(card?.getAttribute("data-bot-template-card")).toBe("replaced");
+    expect(card?.getAttribute("aria-label")).toBe("Bot template: Cart");
     expect(card?.textContent).toContain("Replaced");
-    expect(card?.textContent).toContain("Instructions");
+    expect(card?.textContent).toContain("Cart");
+    expect(card?.textContent).not.toContain("Keeps a shopping list and compares prices.");
+    expect(card?.textContent).not.toContain("Instructions");
     expect(card?.textContent).not.toContain("guidelines");
     expect(card?.textContent).not.toContain("skill");
     expect(card?.textContent).not.toContain("starters");
-    expect(card?.textContent).toContain("No chats, personal notes, work files, or credentials.");
+    expect(card?.textContent).not.toContain(
+      "No chats, personal notes, work files, or credentials.",
+    );
     expect(card?.textContent).not.toContain("plugins");
     expect(card?.textContent).not.toContain("skill scripts");
     expect(card?.textContent).not.toContain("potential personal");
@@ -234,7 +229,7 @@ describe("BotTemplateCard", () => {
   });
 
   it("keeps a revoked Card static with View details only", () => {
-    const value = reference({ summary: summary({ soft_warnings: 0 }) });
+    const value = reference();
     const onViewDetails = vi.fn();
     const view = render(() => (
       <BotTemplateCard
@@ -247,6 +242,14 @@ describe("BotTemplateCard", () => {
     const card = view.container.querySelector<HTMLElement>("[data-bot-template-card]");
     expect(card?.getAttribute("data-bot-template-card")).toBe("revoked");
     expect(card?.textContent).toContain("Revoked");
+    expect(card?.textContent).toContain("Cart");
+    expect(card?.textContent).not.toContain("Keeps a shopping list and compares prices.");
+    expect(card?.textContent).not.toContain("Instructions");
+    expect(card?.textContent).not.toContain(
+      "No chats, personal notes, work files, or credentials.",
+    );
+    expect(card?.textContent).not.toContain("skill scripts");
+    expect(card?.textContent).not.toContain("potential personal detail");
     expect(card?.querySelector(".bot-template-link")).toBeNull();
     expect(card?.querySelector(".bot-template-link__qr")).toBeNull();
     expect(card?.querySelector(".btn--primary")).toBeNull();

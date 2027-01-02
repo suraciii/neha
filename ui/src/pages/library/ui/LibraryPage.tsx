@@ -190,7 +190,6 @@ export default function LibraryPage(props: LibraryPageProps) {
   // The package read that the list-level error belongs to. Try again repeats
   // that read instead of only rereading the lists around it.
   const [retryRead, setRetryRead] = createSignal<(() => Promise<void>) | null>(null);
-  const [scope, setScope] = createSignal<"space" | "user">("user");
   const allowCustomMcpUrls = () => library.browseView()?.allow_custom_mcp_urls !== false;
   const noop = async () => {};
   const noopOAuthInfo = async () => null;
@@ -372,12 +371,6 @@ export default function LibraryPage(props: LibraryPageProps) {
     origin.source === library.sourcePreview() &&
     origin.url === library.urlPreview();
 
-  createEffect(
-    () => [isAdmin(), props.soloLocal === true] as const,
-    ([admin, solo]) => {
-      setScope(admin && !solo ? "space" : "user");
-    },
-  );
   createEffect(
     () => section() === null,
     (away) => {
@@ -993,21 +986,20 @@ export default function LibraryPage(props: LibraryPageProps) {
         bots={bots()}
         accountId={account().id}
         isAdmin={isAdmin()}
-        members={props.members}
-        soloLocal={props.soloLocal === true}
         busy={library.libraryBusy()}
         error={library.libraryError()}
         updateAvailable={detailUpdateAvailable(page())}
-        scope={scope()}
-        onScopeChange={setScope}
         onUpdate={updateDetail}
         onBots={openBots}
         autoBotName={session.automaticBotName()}
         onUndoAutomatic={session.actions.undoAutomatic}
-        onConnect={async (server, token, scope) => {
-          await actions.connectServer(server, token, scope);
+        onConnect={async (server, token) => {
+          await actions.connectServer(server, token);
         }}
         onSignIn={actions.startServerSignIn}
+        onDisconnect={async (server, clearLegacySpace) => {
+          await actions.disconnectServer(server, clearLegacySpace);
+        }}
         onRetry={async (server) => {
           await actions.retryServer(server);
         }}
@@ -1074,15 +1066,12 @@ export default function LibraryPage(props: LibraryPageProps) {
         bots={bots()}
         accountId={account().id}
         isAdmin={isAdmin()}
-        members={props.members}
-        soloLocal={props.soloLocal === true}
         busy={library.libraryBusy()}
         error={library.browseError()}
         updateAvailable={updateAvailable()}
-        scope={scope()}
-        onScopeChange={setScope}
         onConnect={noop}
         onSignIn={noop}
+        onDisconnect={noop}
         onRetry={noop}
         onOAuthInfo={noopOAuthInfo}
         onOAuthClientSet={noopWrite}
@@ -1128,15 +1117,12 @@ export default function LibraryPage(props: LibraryPageProps) {
         bots={bots()}
         accountId={account().id}
         isAdmin={isAdmin()}
-        members={props.members}
-        soloLocal={props.soloLocal === true}
         busy={library.libraryBusy()}
         error={library.browseError()}
         updateAvailable={false}
-        scope={scope()}
-        onScopeChange={setScope}
         onConnect={noop}
         onSignIn={noop}
+        onDisconnect={noop}
         onRetry={noop}
         onOAuthInfo={noopOAuthInfo}
         onOAuthClientSet={noopWrite}
@@ -1579,8 +1565,6 @@ export default function LibraryPage(props: LibraryPageProps) {
                   <AddedView
                     accountId={account().id}
                     isAdmin={isAdmin()}
-                    members={props.members}
-                    soloLocal={props.soloLocal === true}
                     bots={bots()}
                     packages={library.packages()}
                     servers={library.servers()}
@@ -1588,8 +1572,6 @@ export default function LibraryPage(props: LibraryPageProps) {
                     browse={library.browseView()}
                     busy={library.libraryBusy()}
                     error={library.libraryError()}
-                    scope={scope()}
-                    onScopeChange={setScope}
                     onPackageOpen={(plugin) =>
                       openInstalledDetail(
                         plugin,
@@ -1597,10 +1579,13 @@ export default function LibraryPage(props: LibraryPageProps) {
                         "added",
                       )
                     }
-                    onServerConnect={async (server, token, scope) => {
-                      await actions.connectServer(server, token, scope);
+                    onServerConnect={async (server, token) => {
+                      await actions.connectServer(server, token);
                     }}
                     onServerSignIn={actions.startServerSignIn}
+                    onServerDisconnect={async (server, clearLegacySpace) => {
+                      await actions.disconnectServer(server, clearLegacySpace);
+                    }}
                     onServerRetry={async (server) => {
                       await actions.retryServer(server);
                     }}

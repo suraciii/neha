@@ -770,8 +770,6 @@ describe("PluginBrowse slice", () => {
     const { view, space } = await mountLibrary({
       setup: (s) => {
         s.users = [{ id: "u1", display_name: "Ada", role: "owner", authenticator: false }];
-        // A Space-scoped token attaches to the server the package installed, so
-        // the preview names it apart from the fixture's existing server.
         const search = s.browse.packages.find((known) => known.name === "search");
         if (!search) throw new Error("no search entry");
         s.indexPreviews[`${readyIndex} search`] = indexPreview(search, {
@@ -806,7 +804,7 @@ describe("PluginBrowse slice", () => {
     space.holdBrowse();
     try {
       flush(() => fireEvent.submit(element(view, '[data-group="connections"] form')));
-      await waitFor(() => expect(space.asked).toContain("mcp_add"));
+      await waitFor(() => expect(space.asked).toContain("mcp_connect"));
       await waitFor(() =>
         expect(
           view.baseElement

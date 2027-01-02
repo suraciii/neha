@@ -313,6 +313,17 @@ pub(super) fn decision_line(allow: bool, approval: Id, run: Option<&str>) -> Str
     }
 }
 
+/// Refuses a recipient override when the draft binding maps no recipient.
+pub(super) fn check_outgoing_draft_to_override(
+    draft: &neha::record::OutgoingDraft,
+    to: Option<&str>,
+) -> Result<()> {
+    if to.is_some() && !draft.binding.maps("to") {
+        bail!("this outgoing draft has no recipient field; omit --to");
+    }
+    Ok(())
+}
+
 /// Lists the approvals waiting for the caller.
 pub(super) async fn approval(command: ApprovalCommand) -> Result<()> {
     if let ApprovalCommand::Rule { command } = command {
@@ -371,6 +382,7 @@ pub(super) async fn approval(command: ApprovalCommand) -> Result<()> {
                     let (draft, decided) = pending_draft.with_context(|| {
                         format!("approval {approval} does not carry an editable outgoing draft")
                     })?;
+                    check_outgoing_draft_to_override(draft, to.as_deref())?;
                     let mut values = decided.unwrap_or(&draft.values).clone();
                     if let Some(to) = to {
                         values.to = to;
@@ -385,7 +397,7 @@ pub(super) async fn approval(command: ApprovalCommand) -> Result<()> {
                             .with_context(|| format!("cannot read {}", path.display()))?;
                     }
                     values
-                        .validate(draft.kind)
+                        .validate_for_binding(draft.kind, draft.binding.maps("to"))
                         .map_err(|error| anyhow::anyhow!("{error}"))?;
                     Some(values)
                 } else {
@@ -999,10 +1011,14 @@ pub(super) fn approval_row(approval: &CommandApprovalCard) -> String {
         ),
     };
     match approval_outgoing_draft(approval) {
-        Some((draft, _)) => format!(
+        Some((draft, _)) if draft.binding.maps("to") => format!(
             "{row}  [{source} draft to {to}]",
             source = escape_text(&draft.source),
             to = escape_text(&draft.values.to),
+        ),
+        Some((draft, _)) => format!(
+            "{row}  [{source} draft]",
+            source = escape_text(&draft.source),
         ),
         None => row,
     }
@@ -1118,7 +1134,9 @@ fn write_outgoing_draft(
         draft.kind.as_str()
     )?;
     let values = final_values.unwrap_or(&draft.values);
-    writeln!(out, "{indent}to {}", escape_text(&values.to))?;
+    if draft.binding.maps("to") {
+        writeln!(out, "{indent}to {}", escape_text(&values.to))?;
+    }
     if let Some(subject) = values.subject.as_deref() {
         writeln!(out, "{indent}subject {}", escape_text(subject))?;
     }

@@ -105,8 +105,8 @@ async fn the_admin_installs_a_package_and_its_bot_uses_it() {
     assert_eq!(listed[0]["plugin"], json!(plugin));
     assert_eq!(listed[0]["enabled"], json!(true));
 
-    // The Admin attaches a Space credential, so the package's header reaches
-    // the server with the call.
+    // The Admin attaches their personal credential to the Space server, so
+    // the package's header reaches the server with the call.
     let attached = command(
         &mut socket,
         Id::new(),
@@ -1076,10 +1076,9 @@ async fn a_member_sees_space_library_changes_and_not_personal_ones() {
     )
     .await;
     let personal: Id = serde_json::from_value(personal["server"].clone()).unwrap();
-    // Attaching a credential updates the server. A Space credential's
-    // change is the Space's and every member sees it; a personal
-    // credential's change records the User scope even on the Space's
-    // server, so the member never learns who attached it.
+    // Attaching a credential updates the server. Every credential is
+    // personal, even on a Space server, so the member never sees the
+    // Admin's credential changes.
     command(
         &mut admin_socket,
         Id::new(),
@@ -1197,12 +1196,11 @@ async fn a_member_sees_space_library_changes_and_not_personal_ones() {
 
     let events = live_events(&mut member_socket).await;
     assert!(
-        events.iter().any(|event| {
-            event.kind == EventKind::McpServerUpdated
-                && event.data["server"] == json!(space_server)
-                && event.data["scope"] == json!("space")
+        events.iter().all(|event| {
+            !(event.kind == EventKind::McpServerUpdated
+                && event.data["server"] == json!(space_server))
         }),
-        "a member sees a Space server's update"
+        "a member sees no event for the Admin's personal credential update"
     );
     assert!(
         events.iter().any(|event| {
@@ -1271,6 +1269,7 @@ async fn a_member_sees_space_library_changes_and_not_personal_ones() {
     let (_cursor, admin_events) = snapshot_events(&mut admin_socket).await;
     for expected in [
         (EventKind::McpServerUpdated, json!(personal)),
+        (EventKind::McpServerUpdated, json!(space_server)),
         (EventKind::McpServerRemoved, json!(personal)),
         (EventKind::SkillRemoved, json!(bot_skill)),
         (EventKind::PluginEnabled, json!(plugin)),
@@ -1562,8 +1561,8 @@ async fn a_personal_credential_attachment_stays_the_members_own() {
         "the other member receives no event for the personal attach"
     );
 
-    // The Admin attaching the Space's credential records a Space change,
-    // which every member receives.
+    // The Admin attaching a credential to the same Space server is personal
+    // too: the event records the User scope and only the Admin receives it.
     command(
         &mut admin_socket,
         Id::new(),
@@ -1576,16 +1575,57 @@ async fn a_personal_credential_attachment_stays_the_members_own() {
         }),
     )
     .await;
-    let lin_event = wait_for_event(&mut lin_socket, |event| {
-        event.kind == EventKind::McpServerUpdated
-            && event.data["server"] == json!(server)
-            && event.data["scope"] == json!("space")
-    })
-    .await;
+    let (_, events) = snapshot_events(&mut lin_socket).await;
+    let lin_events: Vec<_> = events
+        .into_iter()
+        .filter(|event| event.seq > lin_cursor)
+        .collect();
+    assert!(
+        lin_events
+            .iter()
+            .all(|event| event.data.get("server") != Some(&json!(server))),
+        "the Admin's personal attach stays the Admin's"
+    );
+    let admin = running
+        .test_fields()
+        .identity
+        .owner_account()
+        .await
+        .unwrap()
+        .expect("the Space has an Admin");
+    let (_, admin_events) = snapshot_events(&mut admin_socket).await;
+    let admin_attach = admin_events
+        .iter()
+        .rev()
+        .find(|event| {
+            event.kind == EventKind::McpServerUpdated && event.data["server"] == json!(server)
+        })
+        .expect("the Admin sees their own credential update");
     assert_eq!(
-        lin_event.data["scope"],
-        json!("space"),
-        "the Admin's Space credential change broadcasts to the member"
+        admin_attach.data["scope"],
+        json!("user"),
+        "a Space-scoped attach still records the personal credential change"
+    );
+    assert_eq!(
+        running
+            .test_fields()
+            .secrets
+            .mcp_credential(server, Some(admin.id))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("space-token"),
+        "the Admin's attach writes their personal slot"
+    );
+    assert_eq!(
+        running
+            .test_fields()
+            .secrets
+            .mcp_credential(server, None)
+            .await
+            .unwrap(),
+        None,
+        "the retired Space slot stays empty"
     );
 
     // Neither change touched the server the Space connected: the event's
@@ -2163,7 +2203,10 @@ async fn two_mail_plugins_own_their_inbox_manager_skills() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_builtin_gmail_package_records_its_lazy_auth_declaration() {
     let (_dir, running, invite) = running().await;
-    let (mut socket, _token) = admin(&running, &invite).await;
+    let session = join(&running, &invite, "Ada", "correct horse battery").await;
+    let token = session["token"].as_str().unwrap();
+    let account: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let mut socket = open_socket(&running, token).await;
     let official = neha_space::builtin_plugins::OFFICIAL;
 
     let preview = command(
@@ -2232,7 +2275,7 @@ async fn the_builtin_gmail_package_records_its_lazy_auth_declaration() {
     running
         .test_fields()
         .secrets
-        .store_mcp_credential(server.server, None, "kept-token")
+        .store_mcp_credential(server.server, Some(account), "kept-token")
         .await
         .unwrap();
     let old_digest = "a".repeat(64);
@@ -2291,7 +2334,7 @@ async fn the_builtin_gmail_package_records_its_lazy_auth_declaration() {
         running
             .test_fields()
             .secrets
-            .has_mcp_credential(server.server, None)
+            .has_mcp_credential(server.server, Some(account))
             .await
             .unwrap(),
         "the update keeps the Vault credential"
