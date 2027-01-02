@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { McpServer } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { stubMatchMedia } from "@/test/browserEnv";
-import { button, element, type View } from "@/test/view";
+import { button, element, maybeButton, type View } from "@/test/view";
 import type { ServerOAuthInfo } from "../model/library";
 import PluginConnection, { type PluginConnectionProps } from "./PluginConnection";
 
@@ -17,7 +17,7 @@ const server: McpServer = {
   by: "u1",
   by_name: "Ada",
   connected: true,
-  credential: "space",
+  credential: "user",
 };
 
 function oauthInfo(): ServerOAuthInfo {
@@ -36,19 +36,17 @@ function oauthInfo(): ServerOAuthInfo {
 function renderConnection(overrides: Partial<PluginConnectionProps> = {}) {
   const onOAuthInfo = vi.fn(async () => oauthInfo());
   const onOAuthClientSet = vi.fn(async () => true);
-  const onScopeChange = vi.fn();
   const onSignIn = vi.fn(async () => {});
   const onConnect = vi.fn(async () => {});
+  const onDisconnect = vi.fn(async () => {});
   const props: PluginConnectionProps = {
     servers: [server],
     accountId: "u1",
     isAdmin: true,
-    members: 1,
     busy: false,
-    scope: "space",
-    onScopeChange,
     onSignIn,
     onConnect,
+    onDisconnect,
     onRetry: vi.fn(async () => {}),
     onOAuthInfo,
     onOAuthClientSet,
@@ -57,7 +55,14 @@ function renderConnection(overrides: Partial<PluginConnectionProps> = {}) {
   };
   const view = render(() => <PluginConnection {...props} />);
   flush();
-  return { view, onOAuthInfo, onOAuthClientSet, onScopeChange, onSignIn, onConnect };
+  return {
+    view,
+    onOAuthInfo,
+    onOAuthClientSet,
+    onSignIn: props.onSignIn,
+    onConnect: props.onConnect,
+    onDisconnect: props.onDisconnect,
+  };
 }
 
 async function openOAuth(view: View): Promise<HTMLElement> {
@@ -219,7 +224,6 @@ describe("PluginConnection OAuth client form", () => {
     const onOAuthClientClear = vi.fn(async () => true);
     const { view, onOAuthClientSet } = renderConnection({
       isAdmin: false,
-      members: 3,
       onOAuthClientClear,
     });
     await openOAuth(view);
@@ -243,7 +247,6 @@ describe("PluginConnection OAuth client form", () => {
 
     const configured = renderConnection({
       isAdmin: false,
-      members: 3,
       onOAuthClientClear,
       servers: [
         {
@@ -285,7 +288,6 @@ describe("PluginConnection OAuth client form", () => {
     };
     const { view, onOAuthClientSet } = renderConnection({
       isAdmin: true,
-      members: 3,
       onOAuthClientClear,
       servers: [{ ...server, oauth_client: spaceClient, space_oauth_client: spaceClient }],
     });
@@ -335,12 +337,10 @@ describe("PluginConnection OAuth client form", () => {
         servers={servers()}
         accountId="u1"
         isAdmin={true}
-        members={3}
         busy={false}
-        scope="space"
-        onScopeChange={vi.fn()}
         onSignIn={vi.fn(async () => {})}
         onConnect={vi.fn(async () => {})}
+        onDisconnect={vi.fn(async () => {})}
         onRetry={vi.fn(async () => {})}
         onOAuthInfo={onOAuthInfo}
         onOAuthClientSet={vi.fn(async () => true)}
@@ -426,69 +426,100 @@ describe("PluginConnection OAuth client form", () => {
   });
 });
 
-describe("PluginConnection credential scope", () => {
+describe("PluginConnection personal connections", () => {
   const disconnected: McpServer = {
     ...server,
     connected: false,
     credential: "none",
   };
 
-  it("uses the reader's own credentials and hides the scope choice in a personal Local Deployment", async () => {
+  it("uses the reader's own credentials without a scope choice", async () => {
     const { view, onSignIn, onConnect } = renderConnection({
       servers: [disconnected],
-      soloLocal: true,
     });
-    expect(view.container.querySelector(".plugin-connections__scope")).toBeNull();
-    expect(view.container.textContent).not.toContain(t("plugins.connection.scope.space"));
+    expect(view.container.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
+    expect(view.container.textContent).not.toContain("Everyone in this Space");
 
     flush(() => fireEvent.click(button(view, t("integrations.signIn"))));
-    await waitFor(() => expect(onSignIn).toHaveBeenCalledWith("s1", "user"));
+    await waitFor(() => expect(onSignIn).toHaveBeenCalledWith("s1"));
 
     flush(() => fireEvent.click(button(view, t("plugins.connection.useToken"))));
     const token = element<HTMLInputElement>(view, 'input[name="connection_token_s1"]');
     flush(() => fireEvent.input(token, { target: { value: "secret" } }));
     flush(() => fireEvent.submit(token.closest("form") as HTMLFormElement));
-    await waitFor(() => expect(onConnect).toHaveBeenCalledWith("s1", "secret", "user"));
+    await waitFor(() => expect(onConnect).toHaveBeenCalledWith("s1", "secret"));
   });
 
-  it("keeps the Admin scope choice for a Hosted or multi-member Space", async () => {
-    const { view, onScopeChange, onSignIn } = renderConnection({ servers: [disconnected] });
-    expect(view.container.querySelector(".plugin-connections__scope")).toBeTruthy();
+  it("gives Admin and Member the same sign-in and disconnect controls", async () => {
+    for (const isAdmin of [true, false]) {
+      const { view, onSignIn, onDisconnect } = renderConnection({
+        servers: [server],
+        isAdmin,
+      });
+      expect(view.container.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
+      expect(view.container.textContent).not.toContain("Connected by");
+      expect(view.container.textContent).not.toContain("Ada");
 
-    flush(() => fireEvent.click(button(view, t("plugins.connection.scope.user"))));
-    expect(onScopeChange).toHaveBeenCalledWith("user");
+      flush(() => fireEvent.click(button(view, t("plugins.connection.signInAgain"))));
+      await waitFor(() => expect(onSignIn).toHaveBeenCalledWith("s1"));
 
-    flush(() => fireEvent.click(button(view, t("integrations.signIn"))));
-    await waitFor(() => expect(onSignIn).toHaveBeenCalledWith("s1", "space"));
+      flush(() =>
+        fireEvent.click(button(view, t("plugins.connection.disconnectNamed", { name: "Search" }))),
+      );
+      expect(onDisconnect).not.toHaveBeenCalled();
+      flush(() => fireEvent.click(button(view, t("plugins.connection.disconnect"))));
+      await waitFor(() => expect(onDisconnect).toHaveBeenCalledWith("s1", false));
+      cleanup();
+    }
   });
 
-  it("explains Space vs personal credential scope and Member personal connection in plain language", () => {
+  it("shows the legacy Space credential notice and clear action only to an Admin", async () => {
     const authNeeded: McpServer = {
       ...disconnected,
       reason: "auth_required",
+      legacy_space_credential: true,
     };
-    const adminView = renderConnection({
+    const admin = renderConnection({
       servers: [authNeeded],
       isAdmin: true,
-      members: 3,
-      scope: "space",
       onOAuthInfo: vi.fn(async () => ({ ...oauthInfo(), sign_in_ready: true, reason: undefined })),
     });
-    expect(adminView.view.container.textContent).toContain(
-      "Shared across everyone in this Space using one Space credential.",
+    expect(admin.view.container.textContent).toContain(
+      "Connections are now per-person. This server still holds a retired Space-shared credential.",
     );
+    expect(
+      button(admin.view, t("plugins.connection.clearLegacySpaceNamed", { name: "Search" })),
+    ).toBeTruthy();
+    flush(() =>
+      fireEvent.click(
+        button(admin.view, t("plugins.connection.clearLegacySpaceNamed", { name: "Search" })),
+      ),
+    );
+    flush(() => fireEvent.click(button(admin.view, t("plugins.connection.clearLegacySpace"))));
+    await waitFor(() => expect(admin.onDisconnect).toHaveBeenCalledWith("s1", true));
     cleanup();
 
     const memberView = renderConnection({
       servers: [authNeeded],
       isAdmin: false,
-      members: 3,
-      scope: "user",
       onOAuthInfo: vi.fn(async () => ({ ...oauthInfo(), sign_in_ready: true, reason: undefined })),
     });
-    expect(memberView.view.container.textContent).toContain(
-      "Connect your own account to use this plugin's tools.",
+    expect(memberView.view.container.textContent).not.toContain(
+      "Connections are now per-person. This server still holds a retired Space-shared credential.",
     );
+    expect(
+      maybeButton(
+        memberView.view,
+        t("plugins.connection.clearLegacySpaceNamed", { name: "Search" }),
+      ),
+    ).toBeNull();
+    cleanup();
+
+    const cleared = renderConnection({
+      servers: [{ ...authNeeded, legacy_space_credential: false }],
+      isAdmin: true,
+    });
+    expect(cleared.view.container.textContent).not.toContain("Connections are now per-person.");
   });
 
   it("hides Sign in and auto-expands the token form when discovery requires a preconfigured OAuth client", async () => {
@@ -500,7 +531,6 @@ describe("PluginConnection credential scope", () => {
     const memberView = renderConnection({
       servers: [authNeeded],
       isAdmin: false,
-      members: 2,
       onOAuthInfo: memberOAuth,
     });
     await waitFor(() => expect(memberOAuth).toHaveBeenCalledWith("s1", false, true));
@@ -518,7 +548,6 @@ describe("PluginConnection credential scope", () => {
     const { view, onOAuthInfo } = renderConnection({
       servers: [authNeeded],
       isAdmin: true,
-      members: 2,
     });
     await waitFor(() => expect(onOAuthInfo).toHaveBeenCalledWith("s1", false, true));
     await waitFor(() =>
@@ -626,8 +655,6 @@ describe("PluginConnection credential scope", () => {
       servers: [authNeeded],
       packageName: "github",
       packageSource: "builtin://official",
-      scope: "user",
-      members: 2,
       onOAuthInfo,
     });
     await waitFor(() => expect(view.queryByLabelText(t("integrations.token"))).toBeTruthy());
@@ -640,7 +667,7 @@ describe("PluginConnection credential scope", () => {
     const input = element<HTMLInputElement>(view, 'input[name="connection_token_s1"]');
     flush(() => fireEvent.input(input, { target: { value: "ghp_phone_pat" } }));
     flush(() => fireEvent.submit(input.closest("form") as HTMLFormElement));
-    await waitFor(() => expect(onConnect).toHaveBeenCalledWith("s1", "ghp_phone_pat", "user"));
+    await waitFor(() => expect(onConnect).toHaveBeenCalledWith("s1", "ghp_phone_pat"));
   });
 
   it("shows a historical stdio server's refusal and offers no token or sign-in", () => {
@@ -678,12 +705,10 @@ describe("PluginConnection credential scope", () => {
         servers={servers()}
         accountId="u1"
         isAdmin={true}
-        members={1}
         busy={false}
-        scope="space"
-        onScopeChange={vi.fn()}
         onSignIn={vi.fn(async () => {})}
         onConnect={vi.fn(async () => {})}
+        onDisconnect={vi.fn(async () => {})}
         onRetry={vi.fn(async () => {})}
         onOAuthInfo={onOAuthInfo}
         onOAuthClientSet={vi.fn(async () => true)}

@@ -488,7 +488,7 @@ export const searchServer: McpServer = {
   by: account.id,
   by_name: account.display_name,
   connected: true,
-  credential: "space",
+  credential: "user",
 };
 export const reportServer: McpServer = {
   server: "s2",
@@ -524,7 +524,7 @@ export const stdioServer: McpServer = {
   by_name: account.display_name,
   plugin: "g1",
   connected: true,
-  credential: "space",
+  credential: "user",
 };
 // The package the Admin installed, and the Space skill it brought.
 export const installedPackage: InstalledPlugin = {

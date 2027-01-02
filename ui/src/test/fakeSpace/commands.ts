@@ -664,6 +664,7 @@ export class FakeCommands {
       case "mcp_add":
       case "mcp_preview_url":
       case "mcp_connect":
+      case "mcp_disconnect":
       case "mcp_oauth_info":
       case "mcp_oauth_client_set":
       case "mcp_oauth_client_clear":

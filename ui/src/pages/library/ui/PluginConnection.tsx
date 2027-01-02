@@ -18,18 +18,13 @@ export interface PluginConnectionProps {
   servers: McpServer[];
   accountId: string;
   isAdmin: boolean;
-  members: number;
-  // A one-person Local Deployment has no Space to share a credential with, so
-  // its connections always use the reader's own credentials.
-  soloLocal?: boolean;
   /** Package identifier and source when rendered inside a plugin detail page. */
   packageName?: string;
   packageSource?: string;
   busy: boolean;
-  scope: "space" | "user";
-  onScopeChange: (scope: "space" | "user") => void;
-  onSignIn: (server: string, scope: "space" | "user") => Promise<void>;
-  onConnect: (server: string, token: string, scope: "space" | "user") => Promise<void>;
+  onSignIn: (server: string) => Promise<void>;
+  onConnect: (server: string, token: string) => Promise<void>;
+  onDisconnect: (server: string, clearLegacySpace: boolean) => Promise<void>;
   onRetry: (server: string) => Promise<void>;
   onOAuthInfo: (
     server: string,
@@ -361,14 +356,15 @@ export function oauthTokenPreferred(server: McpServer, info: ServerOAuthInfo | u
   return info !== undefined && !info.sign_in_ready && info.reason === "client_required";
 }
 
-// A package's MCP connections. Every signed-in member may attach their own
-// credential and configure their own OAuth app on a Space server; only an
-// Admin in a multi-member Space chooses Space access or configures the shared
-// Space OAuth app, which stays in a folded admin section. A one-person Local
-// Deployment never offers that choice.
+// A package's MCP connections. Every signed-in member attaches and disconnects
+// their own credential and configures their own OAuth app; an Admin keeps the
+// shared Space OAuth app in a folded admin section and may clear a retired
+// Space-shared credential when one is still present.
 export default function PluginConnection(props: PluginConnectionProps) {
   const [connecting, setConnecting] = createSignal<string | null>(null);
   const [token, setToken] = createSignal("");
+  const [disconnectArmed, setDisconnectArmed] = createSignal<string | null>(null);
+  const [legacyArmed, setLegacyArmed] = createSignal<string | null>(null);
   const [oauthOpen, setOAuthOpen] = createSignal<string | null>(null);
   const [adminOAuthOpen, setAdminOAuthOpen] = createSignal<Record<string, boolean>>({});
   const [oauthDrafts, setOAuthDrafts] = createSignal<Record<string, OAuthDraftState>>({});
@@ -392,10 +388,6 @@ export default function PluginConnection(props: PluginConnectionProps) {
     probeSeq.set(server, next);
     return next;
   };
-  const canChooseScope = () =>
-    !props.soloLocal && props.isAdmin && props.servers.some((server) => server.scope === "space");
-  const connectionScope = (server: McpServer): "space" | "user" =>
-    server.scope === "space" && canChooseScope() ? props.scope : "user";
   const personal = (server: McpServer) =>
     server.credential === "user" || server.credential === "space-and-user";
   const connectable = (server: McpServer) =>
@@ -475,6 +467,8 @@ export default function PluginConnection(props: PluginConnectionProps) {
       manuallyClosed.clear();
       setConnecting(null);
       setToken("");
+      setDisconnectArmed(null);
+      setLegacyArmed(null);
     },
   );
 
@@ -563,7 +557,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
     const credential = token();
     setToken("");
     try {
-      await props.onConnect(server.server, credential, connectionScope(server));
+      await props.onConnect(server.server, credential);
     } finally {
       manuallyClosed.delete(server.server);
       setConnecting(null);
@@ -606,32 +600,6 @@ export default function PluginConnection(props: PluginConnectionProps) {
 
   return (
     <div class="plugin-connections">
-      <Show when={canChooseScope()}>
-        <Field
-          label={t("plugins.connection.scope")}
-          hint={
-            props.scope === "space"
-              ? t("plugins.connection.scope.spaceHint")
-              : t("plugins.connection.scope.userHint")
-          }
-          class="plugin-connections__scope"
-        >
-          <SegmentedControl<"space" | "user">
-            label={t("plugins.connection.scope")}
-            value={props.scope}
-            disabled={props.busy}
-            items={[
-              { value: "space", label: t("plugins.connection.scope.space") },
-              { value: "user", label: t("plugins.connection.scope.user") },
-            ]}
-            onChange={(next) => {
-              setToken("");
-              setConnecting(null);
-              props.onScopeChange(next);
-            }}
-          />
-        </Field>
-      </Show>
       <For each={props.servers}>
         {(server) => (
           <>
@@ -646,13 +614,9 @@ export default function PluginConnection(props: PluginConnectionProps) {
                 <Show when={!server.connected}>
                   <p class="library__description">
                     {tokenPreferred(server)
-                      ? !props.isAdmin && server.scope === "space"
-                        ? t("plugins.connection.tokenPreferredMemberHint")
-                        : t("plugins.connection.tokenPreferredHint")
+                      ? t("plugins.connection.tokenPreferredHint")
                       : server.reason === "auth_required"
-                        ? !props.isAdmin && server.scope === "space"
-                          ? t("plugins.connection.memberAuthHint")
-                          : t("plugins.connection.authHint")
+                        ? t("plugins.connection.authHint")
                         : server.reason === "unreachable" || server.reason === "failed"
                           ? t("plugins.connection.failedHint")
                           : server.transport === "stdio" && server.reason
@@ -660,14 +624,31 @@ export default function PluginConnection(props: PluginConnectionProps) {
                             : t("plugins.connection.notConnectedHint")}
                   </p>
                 </Show>
-                <Show when={props.members > 1}>
-                  <div class="fact">
-                    <span class="fact__label">{t("integrations.connectedBy")}</span>
-                    <span class="fact__value">
-                      {server.by === props.accountId
-                        ? t("integrations.you")
-                        : (server.by_name ?? server.by)}
-                    </span>
+                <Show when={props.isAdmin && server.legacy_space_credential === true}>
+                  <div
+                    class="plugin-connections__legacy"
+                    data-legacy-space-credential={server.server}
+                  >
+                    <p class="plugin-connections__legacy-note">
+                      {t("plugins.connection.legacySpaceNotice")}
+                    </p>
+                    <InlineConfirm
+                      armed={legacyArmed() === server.server}
+                      label={t("plugins.connection.clearLegacySpace")}
+                      ariaLabel={t("plugins.connection.clearLegacySpaceNamed", {
+                        name: server.name,
+                      })}
+                      confirmLabel={t("plugins.connection.clearLegacySpace")}
+                      hint={t("plugins.connection.clearLegacySpaceHint")}
+                      disabled={props.busy}
+                      actionSize="sm"
+                      onArm={() => setLegacyArmed(server.server)}
+                      onCancel={() => setLegacyArmed(null)}
+                      onConfirm={async () => {
+                        await props.onDisconnect(server.server, true);
+                        if (legacyArmed() === server.server) setLegacyArmed(null);
+                      }}
+                    />
                   </div>
                 </Show>
                 <Show when={connecting() === server.server}>
@@ -737,28 +718,16 @@ export default function PluginConnection(props: PluginConnectionProps) {
                       : t("plugins.connection.useToken")}
                   </Button>
                 </Show>
-                <Show
-                  when={
-                    connectable(server) &&
-                    http(server) &&
-                    !tokenPreferred(server) &&
-                    (!server.connected ||
-                      (server.scope === "space" && !personal(server) && !props.isAdmin))
-                  }
-                >
+                <Show when={connectable(server) && http(server) && !tokenPreferred(server)}>
                   <Button
                     variant="quiet"
                     size="sm"
                     disabled={props.busy}
-                    onClick={() =>
-                      run(() => props.onSignIn(server.server, connectionScope(server)))
-                    }
+                    onClick={() => run(() => props.onSignIn(server.server))}
                   >
-                    {server.connected && !personal(server)
-                      ? t("plugins.connection.useMyAccount")
-                      : personal(server)
-                        ? t("plugins.connection.signInAgain")
-                        : t("integrations.signIn")}
+                    {server.connected || personal(server)
+                      ? t("plugins.connection.signInAgain")
+                      : t("integrations.signIn")}
                   </Button>
                 </Show>
                 <Show
@@ -802,6 +771,25 @@ export default function PluginConnection(props: PluginConnectionProps) {
                   >
                     {t("plugins.connection.oauth.title")}
                   </Button>
+                </Show>
+                <Show when={connectable(server) && personal(server)}>
+                  <InlineConfirm
+                    armed={disconnectArmed() === server.server}
+                    label={t("plugins.connection.disconnect")}
+                    ariaLabel={t("plugins.connection.disconnectNamed", {
+                      name: server.name,
+                    })}
+                    confirmLabel={t("plugins.connection.disconnect")}
+                    hint={t("plugins.connection.disconnectHint")}
+                    disabled={props.busy}
+                    actionSize="sm"
+                    onArm={() => setDisconnectArmed(server.server)}
+                    onCancel={() => setDisconnectArmed(null)}
+                    onConfirm={async () => {
+                      await props.onDisconnect(server.server, false);
+                      if (disconnectArmed() === server.server) setDisconnectArmed(null);
+                    }}
+                  />
                 </Show>
               </div>
             </div>

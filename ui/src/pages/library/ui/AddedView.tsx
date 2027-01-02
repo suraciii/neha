@@ -40,9 +40,6 @@ import "./AddedView.css";
 export interface AddedViewProps {
   accountId: string;
   isAdmin: boolean;
-  members: number;
-  // A one-person Local Deployment never offers a Space credential scope.
-  soloLocal?: boolean;
   bots: Bot[];
   packages: InstalledPlugin[];
   servers: McpServer[];
@@ -50,11 +47,10 @@ export interface AddedViewProps {
   browse: PluginBrowseView | null;
   busy: boolean;
   error: string | null;
-  scope: "space" | "user";
-  onScopeChange: (scope: "space" | "user") => void;
   onPackageOpen: (plugin: string) => Promise<void>;
-  onServerConnect: (server: string, token: string, scope: "space" | "user") => Promise<void>;
-  onServerSignIn: (server: string, scope: "space" | "user") => Promise<void>;
+  onServerConnect: (server: string, token: string) => Promise<void>;
+  onServerSignIn: (server: string) => Promise<void>;
+  onServerDisconnect: (server: string, clearLegacySpace: boolean) => Promise<void>;
   onServerRetry: (server: string) => Promise<void>;
   onServerRemove: (server: string) => Promise<boolean>;
   onServerOAuthInfo: (
@@ -423,13 +419,10 @@ export default function AddedView(props: AddedViewProps) {
               servers={[server]}
               accountId={props.accountId}
               isAdmin={props.isAdmin}
-              members={props.members}
-              soloLocal={props.soloLocal}
               busy={props.busy}
-              scope={props.scope}
-              onScopeChange={props.onScopeChange}
               onSignIn={props.onServerSignIn}
               onConnect={props.onServerConnect}
+              onDisconnect={props.onServerDisconnect}
               onRetry={props.onServerRetry}
               onOAuthInfo={props.onServerOAuthInfo}
               onOAuthClientSet={props.onServerOAuthClientSet}

@@ -198,7 +198,7 @@ export function installPreview(
       by_name: existing?.by_name ?? space.account.display_name,
       plugin,
       connected: state.connected,
-      credential: existing?.credential ?? (state.connected ? "space" : "none"),
+      credential: existing?.credential ?? (state.connected ? "user" : "none"),
       ...(state.connected ? {} : { reason: state.reason ?? ("auth_required" as const) }),
     };
   });

@@ -127,7 +127,7 @@ export function mcpCommand(ctx: FakeContext, name: string, args: unknown): unkno
       if (existing) {
         space.servers = space.servers.map((server) =>
           server.server === existing.server
-            ? { ...server, connected: true, credential: "space", reason: undefined }
+            ? { ...server, connected: true, credential: "user", reason: undefined }
             : server,
         );
         return {
@@ -151,8 +151,7 @@ export function mcpCommand(ctx: FakeContext, name: string, args: unknown): unkno
         by: account.id,
         by_name: account.display_name,
         connected,
-        credential:
-          asked.credential === undefined ? "none" : asked.scope === "user" ? "user" : "space",
+        credential: asked.credential === undefined ? "none" : "user",
         ...(connected ? {} : { reason: "auth_required" as const }),
       };
       space.servers = [...space.servers, added];
@@ -172,14 +171,14 @@ export function mcpCommand(ctx: FakeContext, name: string, args: unknown): unkno
       if (asked.credential === undefined || asked.credential === "") {
         throw refuseCommand("invalid_argument", "a credential is required");
       }
-      // The caller's credential is personal: a Space server keeps its own
-      // credential too, while a User's server has only this one.
+      // Every credential is personal: a Space server keeps only this caller's
+      // credential for them.
       space.servers = space.servers.map((server) =>
         server.server === asked.server
           ? {
               ...server,
               connected: true,
-              credential: server.scope === "space" ? "space-and-user" : "user",
+              credential: "user",
               reason: undefined,
             }
           : server,
@@ -318,6 +317,36 @@ export function mcpCommand(ctx: FakeContext, name: string, args: unknown): unkno
         user: account.id,
       } satisfies CommandResultMap["mcp_remove"];
     }
+    case "mcp_disconnect": {
+      const asked = args as { server: string; clear_legacy_space?: boolean };
+      space.sent.push(asked);
+      const known = space.servers.find((server) => server.server === asked.server);
+      if (!known) throw refuseCommand("not_found", "no such MCP server");
+      if (asked.clear_legacy_space) {
+        if (!space.account.is_admin || known.scope !== "space") {
+          throw refuseCommand(
+            "forbidden",
+            "only the Admin clears a Space server's legacy shared credential",
+          );
+        }
+        space.servers = space.servers.map((server) => {
+          if (server.server !== asked.server) return server;
+          const next = { ...server };
+          delete next.legacy_space_credential;
+          return next;
+        });
+      } else {
+        space.servers = space.servers.map((server) =>
+          server.server === asked.server
+            ? { ...server, connected: false, credential: "none", reason: "auth_required" }
+            : server,
+        );
+      }
+      return {
+        server: asked.server,
+        user: space.account.id,
+      } satisfies CommandResultMap["mcp_disconnect"];
+    }
     case "mcp_sign_in_start": {
       const asked = args as {
         server?: string;
@@ -366,7 +395,7 @@ export function mcpCommand(ctx: FakeContext, name: string, args: unknown): unkno
               ? {
                   ...server,
                   connected: true,
-                  credential: server.scope === "space" ? "space-and-user" : "user",
+                  credential: "user",
                   reason: undefined,
                 }
               : server,
@@ -386,7 +415,7 @@ export function mcpCommand(ctx: FakeContext, name: string, args: unknown): unkno
               by: account.id,
               by_name: account.display_name,
               connected: true,
-              credential: signingIn.scope === "user" ? "user" : "space",
+              credential: "user",
             },
           ];
         }
