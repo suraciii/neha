@@ -32,6 +32,11 @@ export interface OutgoingDraftValidation {
   valid: boolean;
 }
 
+export interface OutgoingDraftValidationOptions {
+  /** Whether the recipient field must be non-empty. Defaults to true. */
+  requireTo?: boolean;
+}
+
 export const OUTGOING_DRAFT_ERROR_KEYS: Record<OutgoingDraftFieldError, MessageKey> = {
   to_required: "outgoingDraft.error.toRequired",
   to_single_line: "outgoingDraft.error.toSingleLine",
@@ -104,15 +109,23 @@ function validEmailTarget(value: string): boolean {
 export function validateOutgoingDraft(
   values: OutgoingDraftValues,
   kind: OutgoingDraftKind,
+  options: OutgoingDraftValidationOptions = {},
 ): OutgoingDraftValidation {
   let to: OutgoingDraftFieldError | null = null;
   let subject: OutgoingDraftFieldError | null = null;
   let body: OutgoingDraftFieldError | null = null;
 
-  if (values.to.trim() === "") to = "to_required";
-  else if (utf8ByteLength(values.to) > OUTGOING_DRAFT_TO_BYTES) to = "to_too_long";
-  else if (hasControlOrLineBreak(values.to)) to = "to_single_line";
-  else if (kind === "email" && !validEmailTarget(values.to.trim())) to = "to_invalid_email";
+  const requireTo = options.requireTo ?? true;
+  const toOptional = kind === "post" && !requireTo;
+  if (values.to.trim() === "") {
+    if (!toOptional) to = "to_required";
+  } else if (utf8ByteLength(values.to) > OUTGOING_DRAFT_TO_BYTES) {
+    to = "to_too_long";
+  } else if (hasControlOrLineBreak(values.to)) {
+    to = "to_single_line";
+  } else if (kind === "email" && !validEmailTarget(values.to.trim())) {
+    to = "to_invalid_email";
+  }
 
   if (values.subject !== undefined) {
     if (utf8ByteLength(values.subject) > OUTGOING_DRAFT_SUBJECT_BYTES) subject = "subject_too_long";
@@ -157,11 +170,15 @@ export function outgoingDraftMapsField(
 
 // Plain text a copy control writes: the recipient, optional subject, and body.
 export function outgoingDraftCopyText(values: OutgoingDraftValues, language?: Locale): string {
-  const lines = [`${t("outgoingDraft.to", undefined, language)}: ${values.to}`];
+  const lines: string[] = [];
+  if (values.to.trim() !== "") {
+    lines.push(`${t("outgoingDraft.to", undefined, language)}: ${values.to}`);
+  }
   if (values.subject !== undefined && values.subject.trim() !== "") {
     lines.push(`${t("outgoingDraft.subject", undefined, language)}: ${values.subject}`);
   }
-  lines.push("", values.body);
+  if (lines.length > 0) lines.push("");
+  lines.push(values.body);
   return lines.join("\n");
 }
 

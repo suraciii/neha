@@ -4250,6 +4250,165 @@ mod approval {
         assert!(card.lasting_scope.is_none());
     }
 
+    async fn record_outgoing_draft_card(
+        panel: &Panel,
+        approval: Id,
+        tool: &str,
+        arguments: serde_json::Value,
+        draft: neha::record::OutgoingDraft,
+    ) {
+        panel
+            .space
+            .record(
+                Id::new(),
+                "outgoing-draft",
+                vec![
+                    EventDraft::new(
+                        EventKind::ApprovalRequested,
+                        Author::Bot(panel.bot.id),
+                        json!({
+                            "approval": approval,
+                            "run": panel.run.id,
+                            "bot": panel.bot.id,
+                            "computer": panel.computer,
+                            "chat": panel.bot.chat,
+                            "acting": panel.acting,
+                            "action": Id::new(),
+                            "index": 0,
+                            "step": 1,
+                            "call": "call-1",
+                            "tool": tool,
+                            "arguments": arguments,
+                            "summary": tool,
+                            "reason": "rule",
+                            "cautions": [],
+                            "outgoing_draft": draft,
+                        }),
+                    )
+                    .acting(panel.acting)
+                    .at_version(2),
+                ],
+                json!({}),
+            )
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_post_draft_without_a_recipient_publishes_an_edit_but_an_email_still_needs_one() {
+        let panel = panel_with("local", false, None).await;
+        let mut owner = account(true);
+        owner.id = panel.acting;
+        let post_approval = Id::new();
+        record_outgoing_draft_card(
+            &panel,
+            post_approval,
+            "run_skill_script",
+            json!({
+                "skill": "x",
+                "script": "post.sh",
+                "arguments": ["--text", "Original post"],
+            }),
+            neha::record::OutgoingDraft {
+                source: "x".to_owned(),
+                kind: neha::record::OutgoingDraftKind::Post,
+                values: neha::record::OutgoingDraftValues {
+                    to: String::new(),
+                    subject: None,
+                    body: "Original post".to_owned(),
+                },
+                binding: neha::record::OutgoingDraftBinding {
+                    flags: [("body".to_owned(), "--text".to_owned())]
+                        .into_iter()
+                        .collect(),
+                    keys: Default::default(),
+                },
+                reply_link: None,
+            },
+        )
+        .await;
+        let outcome = crate::commands::approvals::approval_decide(
+            &panel.space.context().approvals_env(),
+            &owner,
+            Id::new(),
+            "publish-post".into(),
+            post_approval,
+            true,
+            false,
+            Some(neha::record::OutgoingDraftValues {
+                to: String::new(),
+                subject: None,
+                body: "Edited post".to_owned(),
+            }),
+        )
+        .await
+        .expect("a post draft without a recipient publishes its edit");
+        let decision = outcome
+            .events
+            .iter()
+            .find(|event| event.kind == EventKind::ApprovalDecided)
+            .expect("the decision is recorded");
+        assert_eq!(decision.data["outgoing_draft"]["to"], json!(""));
+        assert_eq!(
+            decision.data["outgoing_draft"]["body"],
+            json!("Edited post")
+        );
+
+        let email_panel = panel_with("local", false, None).await;
+        let mut email_owner = account(true);
+        email_owner.id = email_panel.acting;
+        let email_approval = Id::new();
+        record_outgoing_draft_card(
+            &email_panel,
+            email_approval,
+            "run_skill_script",
+            json!({
+                "skill": "email",
+                "script": "mail-send.sh",
+                "arguments": ["--to", "ada@example.com", "--body", "Hello"],
+            }),
+            neha::record::OutgoingDraft {
+                source: "email".to_owned(),
+                kind: neha::record::OutgoingDraftKind::Email,
+                values: neha::record::OutgoingDraftValues {
+                    to: "ada@example.com".to_owned(),
+                    subject: None,
+                    body: "Hello".to_owned(),
+                },
+                binding: neha::record::OutgoingDraftBinding {
+                    flags: [
+                        ("to".to_owned(), "--to".to_owned()),
+                        ("body".to_owned(), "--body".to_owned()),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    keys: Default::default(),
+                },
+                reply_link: None,
+            },
+        )
+        .await;
+        let refused = match crate::commands::approvals::approval_decide(
+            &email_panel.space.context().approvals_env(),
+            &email_owner,
+            Id::new(),
+            "publish-email".into(),
+            email_approval,
+            true,
+            false,
+            Some(neha::record::OutgoingDraftValues {
+                to: String::new(),
+                subject: None,
+                body: "Edited".to_owned(),
+            }),
+        )
+        .await
+        {
+            Ok(_) => panic!("an email draft without a recipient is refused"),
+            Err(error) => error,
+        };
+        assert_eq!(refused.code(), neha::error::ErrorCode::InvalidArgument);
+    }
+
     #[tokio::test]
     async fn a_read_only_mail_script_keeps_its_card_without_the_not_undoable_caution() {
         let panel = panel_with("local", false, None).await;

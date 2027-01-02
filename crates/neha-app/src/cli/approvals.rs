@@ -385,7 +385,7 @@ pub(super) async fn approval(command: ApprovalCommand) -> Result<()> {
                             .with_context(|| format!("cannot read {}", path.display()))?;
                     }
                     values
-                        .validate(draft.kind)
+                        .validate_for_binding(draft.kind, draft.binding.maps("to"))
                         .map_err(|error| anyhow::anyhow!("{error}"))?;
                     Some(values)
                 } else {
@@ -999,10 +999,14 @@ pub(super) fn approval_row(approval: &CommandApprovalCard) -> String {
         ),
     };
     match approval_outgoing_draft(approval) {
-        Some((draft, _)) => format!(
+        Some((draft, _)) if draft.binding.maps("to") => format!(
             "{row}  [{source} draft to {to}]",
             source = escape_text(&draft.source),
             to = escape_text(&draft.values.to),
+        ),
+        Some((draft, _)) => format!(
+            "{row}  [{source} draft]",
+            source = escape_text(&draft.source),
         ),
         None => row,
     }
@@ -1118,7 +1122,9 @@ fn write_outgoing_draft(
         draft.kind.as_str()
     )?;
     let values = final_values.unwrap_or(&draft.values);
-    writeln!(out, "{indent}to {}", escape_text(&values.to))?;
+    if draft.binding.maps("to") {
+        writeln!(out, "{indent}to {}", escape_text(&values.to))?;
+    }
     if let Some(subject) = values.subject.as_deref() {
         writeln!(out, "{indent}subject {}", escape_text(subject))?;
     }

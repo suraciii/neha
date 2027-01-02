@@ -2759,6 +2759,61 @@ fn a_rule_add_reports_the_normalized_prefixes() {
 }
 
 #[test]
+fn outgoing_draft_rows_and_details_omit_an_unmapped_recipient() {
+    let draft = json!({
+        "source": "x",
+        "kind": "post",
+        "values": {"to": "", "body": "Hello"},
+        "binding": {"keys": {"body": "text"}},
+    });
+    let approval = command_approval(
+        "post",
+        ApprovalReason::Rule,
+        json!({"outgoing_draft": draft}),
+    );
+    let row = approval_row(&approval);
+    assert!(row.ends_with("  [x draft]"), "{row}");
+    assert!(!row.contains("draft to"), "{row}");
+    let mut details = Vec::new();
+    write_approval_details(&mut details, &approval).unwrap();
+    let details = String::from_utf8(details).unwrap();
+    assert!(details.contains("outgoing draft x (post)"), "{details}");
+    assert!(details.contains("  body Hello"), "{details}");
+    assert!(!details.contains("\n  to "), "{details}");
+
+    let view = full_approval(
+        "post",
+        ApprovalReason::Rule,
+        json!({"outgoing_draft": draft}),
+    );
+    let rendered = ApprovalCard::from_view(&view).render();
+    assert!(
+        rendered.contains("\n  outgoing draft x (post)\n  body Hello"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("\n  to "), "{rendered}");
+
+    let mapped = command_approval(
+        "run_skill_script",
+        ApprovalReason::Rule,
+        json!({
+            "outgoing_draft": {
+                "source": "email",
+                "kind": "email",
+                "values": {"to": "ada@example.com", "body": "Hello"},
+                "binding": {"flags": {"to": "--to", "body": "--body"}},
+            }
+        }),
+    );
+    let row = approval_row(&mapped);
+    assert!(row.ends_with("  [email draft to ada@example.com]"), "{row}");
+    let mut details = Vec::new();
+    write_approval_details(&mut details, &mapped).unwrap();
+    let details = String::from_utf8(details).unwrap();
+    assert!(details.contains("\n  to ada@example.com"), "{details}");
+}
+
+#[test]
 fn supervisor_parses_its_settings_and_refuses_an_unsafe_bind() {
     let Top::Supervisor(command) = parse(&[
         "supervisor",
