@@ -103,6 +103,9 @@ export interface BotPanelActionsPort {
   // Absent where the shell cannot toggle Tools, so the page shows the Bot's
   // tools read-only instead of switches that would do nothing.
   setBotTools?: (serverIds: string[], skillIds: string[], enabled: boolean) => Promise<boolean>;
+  // The owner configures or clears the Bot's own static MCP credential.
+  setBotMcpCredential?: (server: string, credential: string) => Promise<boolean>;
+  clearBotMcpCredential?: (server: string) => Promise<boolean>;
   saveBotModel(model: string | null, thinking: ThinkingLevel | null): Promise<boolean>;
   grantFolder(path: string): void | Promise<void>;
   dropGrant(path: string): void | Promise<void>;

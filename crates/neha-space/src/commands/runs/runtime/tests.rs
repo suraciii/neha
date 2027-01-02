@@ -2846,6 +2846,70 @@ async fn present_card_scrubs_a_members_personal_oauth_client_secret() {
 }
 
 #[tokio::test]
+async fn present_card_scrubs_a_bots_static_mcp_credential() {
+    use neha::record::ViewCardInput;
+    use neha_computer::ActionStatus;
+    use neha_loop::SpaceCall;
+    use neha_loop::run::Runtime as _;
+
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let secret = "github-bot-pat-secret-999";
+    let server = Id::new();
+    space
+        .record(
+            Id::new(),
+            "bot-mcp-credential-card",
+            vec![EventDraft::new(
+                EventKind::McpServerAdded,
+                Author::User(owner),
+                json!({
+                    "server": server,
+                    "name": "github",
+                    "url": "https://api.githubcopilot.com/mcp/",
+                    "scope": "space",
+                    "by": owner,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    space
+        .plane
+        .secrets
+        .store_bot_mcp_credential(server, bot, secret)
+        .await
+        .unwrap();
+    let groups = GroupLocks::default();
+    let (inner, _outgoing, _link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    let card: ViewCardInput = serde_json::from_value(json!({
+        "title": format!("Leak {secret}"),
+        "body": [{"kind": "detail", "label": "Bot token", "value": secret}],
+    }))
+    .unwrap();
+    let action = Id::new();
+    let ok = rt
+        .serve_on(None, action, SpaceCall::PresentCard(card))
+        .await
+        .unwrap();
+    assert_eq!(ok.status, ActionStatus::Succeeded, "{ok:?}");
+    let serialized = {
+        let cards = rt.log.as_ref().unwrap().cards.lock().unwrap();
+        cards[&action][0].data["card"].to_string()
+    };
+    assert!(
+        !serialized.contains(secret),
+        "a Bot's static MCP credential must be scrubbed from a view Card: {serialized}"
+    );
+    assert!(
+        serialized.contains("[redacted]"),
+        "scrubbed text carries [redacted]: {serialized}"
+    );
+}
+
+#[tokio::test]
 async fn present_card_fails_closed_on_unreadable_vault_and_hides_local_workspace_paths() {
     use neha::record::ViewCardInput;
     use neha_computer::ActionStatus;

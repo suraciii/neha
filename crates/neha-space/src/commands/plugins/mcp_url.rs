@@ -268,6 +268,7 @@ impl Existing {
             context.secrets.provider_keys,
             &self.server,
             acting,
+            Some(self.pin.bot_id),
             Some(&deployment.oauth_clients),
         )
         .await?;

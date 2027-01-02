@@ -458,6 +458,62 @@ export function mcpCommand(ctx: FakeContext, name: string, args: unknown): unkno
         name: serverName ?? "server",
       } satisfies CommandResultMap["bot_mcp_disable"];
     }
+    case "bot_mcp_credential_set":
+    case "bot_mcp_credential_clear": {
+      const asked = args as { bot: string; server: string; credential?: string };
+      space.sent.push(asked);
+      const known = ctx.botFor(asked.bot);
+      if (known.owner !== space.account.id) {
+        throw refuseCommand("not_found", "no such Bot");
+      }
+      if (ctx.primaryBotId() === known.id) {
+        throw refuseCommand(
+          "invalid_argument",
+          "the Primary Bot uses each acting User's own credential",
+        );
+      }
+      const server = space.servers.find((entry) => entry.server === asked.server);
+      if (!server) throw refuseCommand("not_found", "no such MCP server");
+      if (server.scope !== "space") {
+        throw refuseCommand("invalid_argument", "a Bot identity belongs to a Space MCP server");
+      }
+      if (server.transport === "stdio") {
+        throw refuseCommand("invalid_argument", "Space no longer launches a stdio MCP server");
+      }
+      if (!(known.mcps ?? []).includes(server.server)) {
+        throw refuseCommand("invalid_argument", "the Bot does not have this MCP server enabled");
+      }
+      const pkg = space.packages.find((entry) => entry.plugin === server.plugin);
+      if (pkg !== undefined && (pkg.name === "gmail" || pkg.name === "fastmail")) {
+        throw refuseCommand(
+          "invalid_argument",
+          "a personal mailbox plugin keeps the acting User's own sign-in",
+        );
+      }
+      if (name === "bot_mcp_credential_set") {
+        if ((asked.credential ?? "").trim() === "") {
+          throw refuseCommand("invalid_argument", "a Bot MCP credential needs a token");
+        }
+        known.mcp_bot_credentials = [
+          ...new Set([...(known.mcp_bot_credentials ?? []), server.server]),
+        ];
+        return {
+          bot: known.id,
+          server: server.server,
+          name: server.name,
+          configured: true,
+        } satisfies CommandResultMap["bot_mcp_credential_set"];
+      }
+      known.mcp_bot_credentials = (known.mcp_bot_credentials ?? []).filter(
+        (id) => id !== server.server,
+      );
+      return {
+        bot: known.id,
+        server: server.server,
+        name: server.name,
+        configured: false,
+      } satisfies CommandResultMap["bot_mcp_credential_clear"];
+    }
   }
   throw new Error(`the fake Space cannot answer ${name}`);
 }

@@ -418,6 +418,11 @@ pub struct BotView {
     /// The MCP servers its owner enabled for it.
     #[serde(default)]
     pub mcps: Vec<Id>,
+    /// The enabled MCP servers that hold a Bot-specific credential, filled at
+    /// read time for the owner and shared readers alike.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional = nullable)]
+    pub mcp_bot_credentials: Vec<Id>,
     /// The picture the User chose, if any; absent leaves it to the client.
     #[serde(
         default,

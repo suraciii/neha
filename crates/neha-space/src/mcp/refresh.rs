@@ -30,6 +30,19 @@ use crate::oauth::{OAuthClient, OAuthError, OAuthTokenResponse, RefreshRequest, 
 /// travels, so a call that needs it never sends one that is already spent.
 const REFRESH_SKEW_SECONDS: i64 = 60;
 
+/// Which credential slot one resolved bearer came from.
+///
+/// The type keeps a Bot identifier from ever being read as a User identifier
+/// in OAuth client secret lookups and refresh paths: only
+/// [`McpCredentialOwner::User`] carries a User's personal OAuth client.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub(crate) enum McpCredentialOwner {
+    /// One User's personal credential slot.
+    User(Id),
+    /// One shared Bot's static credential slot.
+    Bot(Id),
+}
+
 /// The token one MCP call carries, and the secrets its answer must be scrubbed
 /// of.
 #[derive(Clone, PartialEq, Eq)]
@@ -40,8 +53,8 @@ pub(crate) struct ResolvedMcpCredential {
     redactions: Vec<String>,
     /// Whether the token came from an OAuth sign-in rather than a pasted one.
     oauth: bool,
-    /// The slot the token was selected from: the acting User.
-    owner: Option<Id>,
+    /// The slot the token was selected from.
+    owner: Option<McpCredentialOwner>,
     /// The sign-in an OAuth credential descends from, when it is OAuth.
     authorization: Option<Id>,
 }
@@ -63,8 +76,8 @@ impl ResolvedMcpCredential {
         self.oauth
     }
 
-    /// The slot the credential was selected from: the acting User.
-    pub(crate) fn owner(&self) -> Option<Id> {
+    /// The slot the credential was selected from.
+    pub(crate) fn owner(&self) -> Option<McpCredentialOwner> {
         self.owner
     }
 
@@ -93,6 +106,12 @@ impl ResolvedMcpCredential {
             owner: None,
             authorization: None,
         }
+    }
+
+    /// Records the slot a static credential came from.
+    pub(crate) fn with_owner(mut self, owner: Option<McpCredentialOwner>) -> Self {
+        self.owner = owner;
+        self
     }
 }
 
@@ -165,11 +184,12 @@ pub(crate) async fn resolve_mcp_bearer(
     oauth: &OAuthClient,
     server: Id,
     acting: Id,
+    bot: Option<Id>,
     security: SecurityPolicy,
     deployment: &[OAuthClientConfig],
 ) -> Result<ResolvedMcpCredential, McpCredentialError> {
     let resolved = async {
-        let (owner, stored, _sealed) = read_slot(secrets, server, acting).await?;
+        let (owner, stored, _sealed) = read_slot(secrets, server, acting, bot).await?;
         let Some(stored) = stored else {
             return Ok::<_, McpCredentialError>(ResolvedMcpCredential::anonymous());
         };
@@ -224,7 +244,7 @@ async fn with_connection_redactions(
     // be echoed by a server that never received it. A row that cannot be read
     // refuses the call rather than leaving a secret unscrubbed.
     let mut slots = vec![None, Some(acting)];
-    if let Some(owner) = resolved.owner()
+    if let Some(McpCredentialOwner::User(owner)) = resolved.owner()
         && owner != acting
     {
         slots.push(Some(owner));
@@ -248,17 +268,19 @@ async fn with_connection_redactions(
 /// # Errors
 ///
 /// The same failures as [`resolve_mcp_bearer`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn refresh_after_rejection(
     secrets: &Secrets,
     oauth: &OAuthClient,
     server: Id,
     acting: Id,
+    bot: Option<Id>,
     security: SecurityPolicy,
     deployment: &[OAuthClientConfig],
     stale: &ResolvedMcpCredential,
 ) -> Result<ResolvedMcpCredential, McpCredentialError> {
     let resolved = async {
-        let (owner, stored, _sealed) = read_slot(secrets, server, acting).await?;
+        let (owner, stored, _sealed) = read_slot(secrets, server, acting, bot).await?;
         let Some(stored) = stored else {
             return Err(McpCredentialError::AuthRequired);
         };
@@ -313,18 +335,44 @@ pub(crate) async fn refresh_after_rejection(
     with_connection_redactions(secrets, server, acting, resolved, deployment).await
 }
 
-/// Reads the credential slot a call by `acting` selects: only the acting
-/// User's own slot. A retired Space-shared credential slot is never read.
+/// Reads the credential slot a call selects: the Bot's static slot first when
+/// one is named, otherwise the acting User's own slot. A retired Space-shared
+/// credential slot is never read.
 async fn read_slot(
     secrets: &Secrets,
     server: Id,
     acting: Id,
-) -> Result<(Option<Id>, Option<StoredMcpCredential>, Option<Vec<u8>>), McpCredentialError> {
+    bot: Option<Id>,
+) -> Result<
+    (
+        Option<McpCredentialOwner>,
+        Option<StoredMcpCredential>,
+        Option<Vec<u8>>,
+    ),
+    McpCredentialError,
+> {
+    if let Some(bot_id) = bot {
+        match secrets.stored_bot_mcp_credential_slot(server, bot_id).await {
+            Ok(Some((stored, sealed))) => {
+                return Ok((
+                    Some(McpCredentialOwner::Bot(bot_id)),
+                    Some(stored),
+                    Some(sealed),
+                ));
+            }
+            Ok(None) => {}
+            Err(error) => return Err(slot_error(error)),
+        }
+    }
     match secrets
         .stored_mcp_credential_slot(server, Some(acting))
         .await
     {
-        Ok(Some((stored, sealed))) => Ok((Some(acting), Some(stored), Some(sealed))),
+        Ok(Some((stored, sealed))) => Ok((
+            Some(McpCredentialOwner::User(acting)),
+            Some(stored),
+            Some(sealed),
+        )),
         Ok(None) => Ok((None, None, None)),
         Err(error) => Err(slot_error(error)),
     }
@@ -347,13 +395,16 @@ async fn resolve_stored(
     secrets: &Secrets,
     server: Id,
     stored: &StoredMcpCredential,
-    owner: Option<Id>,
+    owner: Option<McpCredentialOwner>,
     deployment: &[OAuthClientConfig],
 ) -> Result<ResolvedMcpCredential, McpCredentialError> {
     let mut redactions = stored.secret_values();
     let client_slot = match stored.oauth() {
         Some(credential) if credential.client_source == crate::secrets::OAuthClientSource::User => {
-            owner
+            match owner {
+                Some(McpCredentialOwner::User(user)) => Some(user),
+                _ => return Err(McpCredentialError::Failed),
+            }
         }
         _ => None,
     };
@@ -404,13 +455,14 @@ async fn refresh_singleflight(
     secrets: &Secrets,
     oauth: &OAuthClient,
     server: Id,
-    owner: Option<Id>,
+    owner: Option<McpCredentialOwner>,
     stale: &OAuthCredential,
     security: SecurityPolicy,
     deployment: &[OAuthClientConfig],
     forced: bool,
 ) -> Result<ResolvedMcpCredential, McpCredentialError> {
-    let gate = secrets.mcp_refresh_gate(server, owner);
+    let user = refresh_user(owner)?;
+    let gate = secrets.mcp_refresh_gate(server, Some(user));
     let result = {
         let _guard = gate.lock().await;
         refresh_locked(
@@ -422,9 +474,21 @@ async fn refresh_singleflight(
     // caller is waiting on, or the next caller would start a second flight
     // beside it.
     drop(gate);
-    secrets.forget_mcp_refresh_gate(server, owner);
+    secrets.forget_mcp_refresh_gate(server, Some(user));
 
     result
+}
+
+/// Returns the User a refreshable OAuth slot belongs to.
+///
+/// Only a User slot can hold an OAuth envelope; a Bot slot holds a static
+/// token and never reaches the refresh path. Refusing every other owner keeps
+/// a Bot identifier from ever being used as a User identifier.
+fn refresh_user(owner: Option<McpCredentialOwner>) -> Result<Id, McpCredentialError> {
+    match owner {
+        Some(McpCredentialOwner::User(user)) => Ok(user),
+        _ => Err(McpCredentialError::Failed),
+    }
 }
 
 /// Renews one credential after its slot's gate was taken.
@@ -433,13 +497,14 @@ async fn refresh_locked(
     secrets: &Secrets,
     oauth: &OAuthClient,
     server: Id,
-    owner: Option<Id>,
+    owner: Option<McpCredentialOwner>,
     stale: &OAuthCredential,
     security: SecurityPolicy,
     deployment: &[OAuthClientConfig],
     forced: bool,
 ) -> Result<ResolvedMcpCredential, McpCredentialError> {
-    let (stored, sealed) = match secrets.stored_mcp_credential_slot(server, owner).await {
+    let user = refresh_user(owner)?;
+    let (stored, sealed) = match secrets.stored_mcp_credential_slot(server, Some(user)).await {
         Ok(Some((stored, sealed))) => (stored, sealed),
         Ok(None) => {
             // The credential was removed while this call waited for the gate.
@@ -506,9 +571,6 @@ async fn refresh_locked(
             }
         }
         crate::secrets::OAuthClientSource::User => {
-            let Some(user) = owner else {
-                return Err(McpCredentialError::Failed);
-            };
             if credential.auth_method.presents_secret() {
                 match client_secret(secrets, server, Some(user)).await? {
                     // A secret whose identity is not the envelope's client must
@@ -564,7 +626,7 @@ async fn refresh_locked(
             match secrets
                 .replace_stored_mcp_credential(
                     server,
-                    owner,
+                    Some(user),
                     &sealed,
                     &StoredMcpCredential::OAuth(refreshed.clone()),
                 )
@@ -594,7 +656,7 @@ async fn refresh_locked(
             match secrets
                 .replace_stored_mcp_credential(
                     server,
-                    owner,
+                    Some(user),
                     &sealed,
                     &StoredMcpCredential::OAuth(refused),
                 )
@@ -637,10 +699,11 @@ async fn refresh_locked(
 async fn resolve_slot_now(
     secrets: &Secrets,
     server: Id,
-    owner: Option<Id>,
+    owner: Option<McpCredentialOwner>,
     deployment: &[OAuthClientConfig],
 ) -> Result<ResolvedMcpCredential, McpCredentialError> {
-    match secrets.stored_mcp_credential_slot(server, owner).await {
+    let user = refresh_user(owner)?;
+    match secrets.stored_mcp_credential_slot(server, Some(user)).await {
         Ok(Some((stored, _))) => resolve_stored(secrets, server, &stored, owner, deployment).await,
         Ok(None) => Ok(ResolvedMcpCredential::anonymous()),
         Err(error) => Err(slot_error(error)),
@@ -704,7 +767,9 @@ mod tests {
     use neha::record::OAuthTokenAuthMethod;
     use serde_json::json;
 
-    use super::{McpCredentialError, refresh_after_rejection, resolve_mcp_bearer};
+    use super::{
+        McpCredentialError, McpCredentialOwner, refresh_after_rejection, resolve_mcp_bearer,
+    };
     use crate::config::SecurityPolicy;
     use crate::home::Home;
     use crate::oauth::OAuthClient;
@@ -899,6 +964,7 @@ mod tests {
             &OAuthClient::new(),
             server,
             acting(),
+            None,
             SecurityPolicy::default(),
             &[],
         )
@@ -926,6 +992,124 @@ mod tests {
         assert!(
             token_server.requests().is_empty(),
             "a static token is never refreshed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bot_credential_wins_over_the_acting_users_personal_credential() {
+        let (_directory, secrets) = space().await;
+        let server = Id::new();
+        let bot = Id::new();
+        let other_bot = Id::new();
+        secrets
+            .store_mcp_credential(server, Some(acting()), "user-token")
+            .await
+            .unwrap();
+        secrets
+            .store_bot_mcp_credential(server, bot, "bot-token")
+            .await
+            .unwrap();
+
+        let with_bot = resolve_mcp_bearer(
+            &secrets,
+            &OAuthClient::new(),
+            server,
+            acting(),
+            Some(bot),
+            SecurityPolicy::default(),
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(with_bot.token(), Some("bot-token"));
+        assert_eq!(with_bot.owner(), Some(McpCredentialOwner::Bot(bot)));
+        assert_eq!(
+            with_bot.redactions().to_vec(),
+            vec!["bot-token".to_owned()],
+            "only the Bot slot's token is scrubbed for a Bot-identity call"
+        );
+
+        let personal = resolve(&secrets, server).await.unwrap();
+        assert_eq!(personal.token(), Some("user-token"));
+        assert_eq!(personal.owner(), Some(McpCredentialOwner::User(acting())));
+
+        // A Bot without its own slot falls back to the acting User's personal
+        // credential.
+        let fallback = resolve_mcp_bearer(
+            &secrets,
+            &OAuthClient::new(),
+            server,
+            acting(),
+            Some(other_bot),
+            SecurityPolicy::default(),
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(fallback.token(), Some("user-token"));
+        assert_eq!(fallback.owner(), Some(McpCredentialOwner::User(acting())));
+    }
+
+    #[tokio::test]
+    async fn a_bot_owner_never_enters_personal_oauth_client_secret_lookup_or_refresh() {
+        let (_directory, secrets) = space().await;
+        let server = Id::new();
+        let bot = Id::new();
+        secrets
+            .store_bot_mcp_credential(server, bot, "bot-token")
+            .await
+            .unwrap();
+        // Plant a personal OAuth client secret under the Bot's identifier: a
+        // typed owner must never look it up as if the Bot were a User.
+        secrets
+            .store_mcp_oauth_client_secret(
+                server,
+                Some(bot),
+                "bot-client",
+                OAuthTokenAuthMethod::ClientSecretBasic,
+                "bot-id-client-secret",
+            )
+            .await
+            .unwrap();
+        let resolved = resolve_mcp_bearer(
+            &secrets,
+            &OAuthClient::new(),
+            server,
+            acting(),
+            Some(bot),
+            SecurityPolicy::default(),
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(resolved.token(), Some("bot-token"));
+        assert!(
+            !resolved
+                .redactions()
+                .iter()
+                .any(|secret| secret == "bot-id-client-secret"),
+            "a Bot owner never resolves a personal OAuth client secret"
+        );
+        assert_eq!(
+            super::refresh_user(Some(McpCredentialOwner::Bot(bot))),
+            Err(McpCredentialError::Failed)
+        );
+        assert_eq!(super::refresh_user(None), Err(McpCredentialError::Failed));
+
+        // An OAuth envelope claiming a User-sourced client under a Bot owner is
+        // refused instead of reading the Bot identifier as a User identifier.
+        let mut oauth = credential("https://auth.example/token", None);
+        oauth.client_source = crate::secrets::OAuthClientSource::User;
+        assert_eq!(
+            super::resolve_stored(
+                &secrets,
+                server,
+                &StoredMcpCredential::OAuth(oauth),
+                Some(McpCredentialOwner::Bot(bot)),
+                &[],
+            )
+            .await,
+            Err(McpCredentialError::Failed)
         );
     }
 
@@ -1113,6 +1297,7 @@ mod tests {
                     &oauth,
                     server,
                     acting(),
+                    None,
                     SecurityPolicy::default(),
                     &[],
                 )
@@ -1253,6 +1438,7 @@ mod tests {
             &OAuthClient::new(),
             server,
             acting(),
+            None,
             SecurityPolicy::default(),
             &[],
         )
@@ -1266,6 +1452,7 @@ mod tests {
             &OAuthClient::new(),
             server,
             acting(),
+            None,
             SecurityPolicy::default(),
             &[],
             &resolved,
@@ -1291,6 +1478,7 @@ mod tests {
             &OAuthClient::new(),
             server,
             acting(),
+            None,
             SecurityPolicy::default(),
             &[],
         )
@@ -1302,6 +1490,7 @@ mod tests {
                 &OAuthClient::new(),
                 server,
                 acting(),
+                None,
                 SecurityPolicy::default(),
                 &[],
                 &resolved,
@@ -1368,6 +1557,7 @@ mod tests {
             &OAuthClient::new(),
             server,
             acting,
+            None,
             SecurityPolicy::default(),
             &[],
         )
@@ -1390,6 +1580,7 @@ mod tests {
             &OAuthClient::new(),
             server,
             acting,
+            None,
             SecurityPolicy::default(),
             &[],
         )
@@ -1478,6 +1669,7 @@ mod tests {
             &OAuthClient::new(),
             server,
             acting(),
+            None,
             security,
             &[],
         )
@@ -1510,6 +1702,7 @@ mod tests {
             &OAuthClient::new(),
             server,
             acting(),
+            None,
             SecurityPolicy::default(),
             &[],
             &resolved,
@@ -1553,6 +1746,7 @@ mod tests {
             &OAuthClient::new(),
             server,
             acting(),
+            None,
             SecurityPolicy::default(),
             &[],
             &rejected,
@@ -1596,6 +1790,7 @@ mod tests {
             &OAuthClient::new(),
             server,
             acting(),
+            None,
             SecurityPolicy::default(),
             &[],
             &rejected,
@@ -1638,6 +1833,7 @@ mod tests {
             &OAuthClient::new(),
             server,
             acting(),
+            None,
             SecurityPolicy::default(),
             &deployment,
         )
@@ -1675,6 +1871,7 @@ mod tests {
                 &OAuthClient::new(),
                 server,
                 acting(),
+                None,
                 SecurityPolicy::default(),
                 &[],
                 &rejected,
@@ -1694,6 +1891,7 @@ mod tests {
                 &OAuthClient::new(),
                 server,
                 acting(),
+                None,
                 SecurityPolicy::default(),
                 &[],
                 &rejected,
@@ -1717,6 +1915,7 @@ mod tests {
             &OAuthClient::new(),
             server,
             acting(),
+            None,
             SecurityPolicy::default(),
             &[],
         )
@@ -1761,6 +1960,7 @@ mod tests {
             &OAuthClient::new(),
             server,
             acting(),
+            None,
             SecurityPolicy::default(),
             &[],
             &stale,
@@ -1819,6 +2019,7 @@ mod tests {
             &OAuthClient::new(),
             server,
             acting(),
+            None,
             SecurityPolicy::default(),
             &deployment,
         )
@@ -1830,6 +2031,7 @@ mod tests {
             &OAuthClient::new(),
             server,
             acting(),
+            None,
             SecurityPolicy::default(),
             &deployment,
             &stale,

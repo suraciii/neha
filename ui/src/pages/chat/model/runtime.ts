@@ -2832,6 +2832,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     markAllThreadsRead,
     moveBotTo: botPage.moveBotTo,
     setBotTools: botPage.setBotTools,
+    setBotMcpCredential: botPage.setBotMcpCredential,
+    clearBotMcpCredential: botPage.clearBotMcpCredential,
     notificationBusy: notifications.busy,
     notificationMuted: notifications.muted,
     mutesLoaded,

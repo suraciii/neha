@@ -41,6 +41,51 @@
     overflow-wrap: anywhere;
   }
 
+  /* One server's Bot identity: a quiet badge for every reader and, for the
+     Bot's owner, a compact form that stays inside the tool row. */
+
+  .bot-tools__identity {
+    display: grid;
+    flex-basis: 100%;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .bot-tools__identity-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .bot-tools__identity-config {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+    margin: 0;
+    padding: var(--sp-2);
+    border: 1px solid var(--line-soft);
+    border-radius: var(--r-sm);
+    background: var(--bg);
+  }
+
+  .bot-tools__identity-choice {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+  }
+
+  .bot-tools__identity-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+
   .bot-tools-computer {
     display: grid;
     gap: var(--sp-2);

@@ -14,7 +14,7 @@ use neha_space_api::responses::{McpTool as McpToolResponse, McpToolsResult};
 
 use super::mcp_discovery::{
     CachedTool, CommandMcp, cached_tool, discover_server_tools, mcp_tool_fits_run,
-    server_secret_set,
+    selected_mcp_credential_owner, server_secret_set,
 };
 use super::{MAX_COMMAND_RESULT_BYTES, McpEnv, Outcome, ensure_result_size};
 
@@ -51,7 +51,11 @@ pub(super) async fn mcp_tools(
         }
         view
     };
-    let key = (server, account.id);
+    let key = (
+        server,
+        selected_mcp_credential_owner(context.secrets.provider_keys, server, account.id, None)
+            .await?,
+    );
     if let Some(result) = context.plugins.mcp_tools.get(key) {
         return Ok(read_outcome(result));
     }
@@ -59,6 +63,7 @@ pub(super) async fn mcp_tools(
     let discovered = discover_server_tools(
         context.secrets.provider_keys,
         account.id,
+        None,
         &view,
         &CommandMcp {
             security: context.core.config.policy.security.clone(),
@@ -145,7 +150,7 @@ pub(super) async fn mcp_tools(
         "the MCP tool list is too large to show in one response",
     )?;
     context.plugins.mcp_tools.put(
-        key,
+        (server, discovered.credential.owner()),
         generation,
         outcome.result.clone(),
         declared_tools,

@@ -945,6 +945,7 @@ fn hydrate_hot_projections(
             model_name: row.model_name.clone(),
             skills,
             mcps,
+            mcp_bot_credentials: Vec::new(),
             picture,
             response_mode,
             usage: Default::default(),

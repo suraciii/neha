@@ -1,9 +1,11 @@
 //! The command surface's relay between one app Card and its MCP server.
 //!
 //! The Card the Message recorded names the server; the client never names one
-//! itself. Every call uses the acting reader's credential, never the Account
-//! that sent the Message. The relay writes no record: a tool call's effect is
-//! the server's, and a resource read is a read.
+//! itself. A call uses the acting reader's credential, or the Bot identity of
+//! the Bot that authored the Card when that Bot still holds the server and the
+//! reader may post in the conversation, never the Account that sent the
+//! Message. The relay writes no record: a tool call's effect is the server's,
+//! and a resource read is a read.
 //!
 //! Nothing here logs, echoes, or records a URL, a configured header, or a
 //! credential. A transport failure becomes one fixed sentence, a destructive
@@ -11,7 +13,7 @@
 //! with the credential the call used before it reaches the client.
 
 use neha::id::Id;
-use neha::record::{APP_CARD_KIND, McpScope, McpTransport};
+use neha::record::{APP_CARD_KIND, Author, McpScope, McpTransport};
 use neha::surface::{McpAppCall, McpAppResource};
 use serde_json::Value;
 
@@ -81,10 +83,26 @@ pub(super) async fn mcp_app_call(
     let started = std::time::Instant::now();
     let deployment = context.plugins.snapshot(context.core.config).await?;
     let deployment = deployment.oauth_clients.as_slice();
-    let view = app_server(context, account, arguments.message).await?;
+    let (view, card_bot, chat) = app_server(context, account, arguments.message).await?;
+    // Only a reader who may post in this conversation may borrow the Bot's
+    // identity. A read-only observer uses only their own credential.
+    let card_bot = match card_bot {
+        Some(bot) => {
+            let state = context
+                .core
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            state
+                .can_act_in_conversation(chat, bot, account.id)
+                .then_some(bot)
+        }
+        None => None,
+    };
     let server = view.server;
     let confirmed = arguments.confirmed;
-    let (tools, credential) = match app_tools(context, account, &view, deployment).await? {
+    let (tools, credential) = match app_tools(context, account, &view, card_bot, deployment).await?
+    {
         AppTools::Ready { tools, credential } => (tools, credential),
         AppTools::AuthRequired => {
             tracing::info!(
@@ -165,6 +183,7 @@ pub(super) async fn mcp_app_call(
         &view,
         &credential,
         account.id,
+        card_bot,
         &tool.name,
         &arguments.arguments,
         deployment,
@@ -263,12 +282,12 @@ pub(super) async fn mcp_app_resource(
     let started = std::time::Instant::now();
     let deployment = context.plugins.snapshot(context.core.config).await?;
     let deployment = deployment.oauth_clients.as_slice();
-    let view = app_server(context, account, arguments.message).await?;
+    let (view, card_bot, _chat) = app_server(context, account, arguments.message).await?;
     let server = view.server;
     // The shared steps discover the server before either relaying command
     // reads it; a resource read tells the app whether its account is
     // connected just as a tool call does.
-    let credential = match app_tools(context, account, &view, deployment).await? {
+    let credential = match app_tools(context, account, &view, card_bot, deployment).await? {
         AppTools::Ready { credential, .. } => credential,
         AppTools::AuthRequired => {
             tracing::info!(
@@ -294,6 +313,7 @@ pub(super) async fn mcp_app_resource(
         &view,
         &credential,
         account.id,
+        card_bot,
         &arguments.uri,
         deployment,
     )
@@ -391,7 +411,8 @@ pub(super) async fn mcp_app_resource(
 }
 
 /// Reads the Message's app Card, checks the server it names is visible to the
-/// caller, and returns the server the relay may reach.
+/// caller, and returns the server the relay may reach, the Bot identity of its
+/// author when that Bot still holds the server, and the conversation.
 ///
 /// The Message is the authority for the server: the client never names one. A
 /// Message the caller cannot read, a server the caller cannot see, and a
@@ -401,8 +422,8 @@ async fn app_server(
     context: &McpEnv<'_>,
     account: &Account,
     message: Id,
-) -> Result<McpServerView, ApiError> {
-    let view = context
+) -> Result<(McpServerView, Option<Id>, Id), ApiError> {
+    let message_view = context
         .core
         .store
         .reader()
@@ -410,17 +431,17 @@ async fn app_server(
         .await
         .map_err(|_| ApiError::internal("record read"))?
         .ok_or_else(|| ApiError::not_found("no such Message"))?;
+    let chat = message_view.chat;
+    let author = message_view.author;
     {
         let state = context
             .core
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        neha_record::conversation::access::require_readable_conversation(
-            &state, view.chat, account.id,
-        )?;
+        neha_record::conversation::access::require_readable_conversation(&state, chat, account.id)?;
     }
-    let card = view
+    let card = message_view
         .card
         .as_ref()
         .filter(|card| card.kind == APP_CARD_KIND)
@@ -445,9 +466,21 @@ async fn app_server(
         if !visible || !state.plugin_offers(view.plugin) {
             return Err(ApiError::not_found("no such MCP server"));
         }
-        view
+        let card_bot = match author {
+            Author::Bot(bot)
+                if state
+                    .bots
+                    .get(&bot)
+                    .is_some_and(|bot| bot.mcps.contains(&server)) =>
+            {
+                Some(bot)
+            }
+            _ => None,
+        };
+        (view, card_bot)
     };
-    Ok(server_view)
+    let (server_view, card_bot) = server_view;
+    Ok((server_view, card_bot, chat))
 }
 
 /// Returns the server's tool declarations, reusing one fresh discovery.
@@ -455,31 +488,30 @@ async fn app_tools(
     context: &McpEnv<'_>,
     account: &Account,
     view: &McpServerView,
+    bot: Option<Id>,
     deployment: &[crate::config::OAuthClientConfig],
 ) -> Result<AppTools, ApiError> {
-    let key = (view.server, account.id);
     // Capture first: a credential or configuration change after this point
     // invalidates the entry, so the declarations and the credential that
     // answers the call must come from the same generation.
     let generation = context.plugins.mcp_tools.generation();
+    let credential = match selected_mcp_credential(
+        context.secrets.provider_keys,
+        context.secrets.oauth,
+        deployment,
+        context.core.config.policy.security.clone(),
+        view.server,
+        account.id,
+        bot,
+    )
+    .await
+    {
+        Ok(credential) => credential,
+        Err(McpCredentialError::AuthRequired) => return Ok(AppTools::AuthRequired),
+        Err(_) => return Err(ApiError::unavailable(MCP_APP_UNAVAILABLE)),
+    };
+    let key = (view.server, credential.owner());
     if let Some((tools, discovered_with)) = context.plugins.mcp_tools.tools(key) {
-        // The credential is the caller's own personal one, when they have one.
-        // The Message's author and acting User are never consulted: another
-        // account's credential must not answer this caller's request.
-        let credential = match selected_mcp_credential(
-            context.secrets.provider_keys,
-            context.secrets.oauth,
-            deployment,
-            context.core.config.policy.security.clone(),
-            view.server,
-            account.id,
-        )
-        .await
-        {
-            Ok(credential) => credential,
-            Err(McpCredentialError::AuthRequired) => return Ok(AppTools::AuthRequired),
-            Err(_) => return Err(ApiError::unavailable(MCP_APP_UNAVAILABLE)),
-        };
         // A cached declaration list belongs to the credential that discovered
         // it. A rotation replaces the credential; the declarations must be
         // discovered again rather than applying one account's visibility and
@@ -497,6 +529,7 @@ async fn app_tools(
     let discovered = discover_server_tools(
         context.secrets.provider_keys,
         account.id,
+        bot,
         view,
         &CommandMcp {
             security: context.core.config.policy.security.clone(),
@@ -518,6 +551,7 @@ async fn app_tools(
                 .iter()
                 .map(|tool| cached_tool(tool, &secrets))
                 .collect();
+            let key = (view.server, credential.owner());
             context.plugins.mcp_tools.put_tools(
                 key,
                 generation,
@@ -534,11 +568,13 @@ async fn app_tools(
 }
 
 /// Calls one tool over the server's transport.
+#[allow(clippy::too_many_arguments)]
 async fn relay_call(
     context: &McpEnv<'_>,
     view: &McpServerView,
     credential: &ResolvedMcpCredential,
     acting: Id,
+    bot: Option<Id>,
     tool: &str,
     arguments: &Value,
     deployment: &[crate::config::OAuthClientConfig],
@@ -553,6 +589,7 @@ async fn relay_call(
                         context.secrets.oauth,
                         view.server,
                         acting,
+                        bot,
                         context.core.config.policy.security.clone(),
                         deployment,
                         credential,
@@ -578,6 +615,7 @@ async fn relay_resource(
     view: &McpServerView,
     credential: &ResolvedMcpCredential,
     acting: Id,
+    bot: Option<Id>,
     uri: &str,
     deployment: &[crate::config::OAuthClientConfig],
 ) -> Result<(McpResource, ResolvedMcpCredential), RelayFailure> {
@@ -591,6 +629,7 @@ async fn relay_resource(
                         context.secrets.oauth,
                         view.server,
                         acting,
+                        bot,
                         context.core.config.policy.security.clone(),
                         deployment,
                         credential,

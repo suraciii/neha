@@ -122,6 +122,25 @@ pub(super) async fn dispatch(
             )
             .await
         }
+        CommandCall::BotMcpCredentialSet {
+            bot,
+            server,
+            credential,
+        } => {
+            bot_mcp_credential_set(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                bot,
+                server,
+                credential,
+            )
+            .await
+        }
+        CommandCall::BotMcpCredentialClear { bot, server } => {
+            bot_mcp_credential_clear(context, account, command_id, fingerprint, bot, server).await
+        }
         _other => Err(ApiError::internal("command routed to the wrong domain")),
     }
 }

@@ -85,6 +85,7 @@ where
             uses_personal_model: None,
             skills: Vec::new(),
             mcps: Vec::new(),
+            mcp_bot_credentials: Vec::new(),
             picture: data.picture,
             response_mode: data.response_mode,
             description: data.description,

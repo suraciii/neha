@@ -2428,7 +2428,17 @@ by: string,
  * credential change, not the server's own scope. A record written before
  * this field has none and stays its author's.
  */
-scope: McpScope | null, };
+scope: McpScope | null,
+/**
+ * The Bot whose own credential this update set or cleared, when the
+ * update belongs to a Bot identity rather than a User's slot.
+ *
+ * The event stream uses its presence to keep a Bot credential clear
+ * visible to the Bot's owner and shared readers instead of mistaking it
+ * for the Admin-only notice that a retired Space-shared credential was
+ * cleared. The projection ignores this field.
+ */
+bot?: string | null, };
 
 /**
  * How a Space reaches an MCP server.

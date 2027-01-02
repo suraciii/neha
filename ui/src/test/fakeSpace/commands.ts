@@ -673,6 +673,8 @@ export class FakeCommands {
       case "mcp_sign_in_status":
       case "bot_mcp_enable":
       case "bot_mcp_disable":
+      case "bot_mcp_credential_set":
+      case "bot_mcp_credential_clear":
         return mcpCommand(ctx, name, args);
       case "skill_detail":
       case "skill_update":

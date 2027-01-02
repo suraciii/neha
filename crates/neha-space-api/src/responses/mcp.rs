@@ -404,6 +404,21 @@ pub struct BotMcpResult {
     pub name: String,
 }
 
+/// The Bot identity a `bot_mcp_credential_set` or `bot_mcp_credential_clear`
+/// configured or removed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BotMcpCredentialResult {
+    /// The Bot.
+    pub bot: Id,
+    /// The server.
+    pub server: Id,
+    /// The server's name.
+    pub name: String,
+    /// Whether the Bot now holds its own credential for the server.
+    pub configured: bool,
+}
+
 /// The answer of one OAuth client change.
 ///
 /// A set fills the public half in; a clear leaves it out and says so with

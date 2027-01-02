@@ -307,6 +307,33 @@ impl Secrets {
         ])
     }
 
+    /// Seals one static Bot credential into an atomic [`SecretWrite`].
+    ///
+    /// A Bot credential is always a static bearer token in its own slot
+    /// (`mcp:{server}:bot-{bot}`); it never shares a row with a User's
+    /// credential and never holds an OAuth envelope.
+    pub fn seal_bot_mcp_credential_write(
+        &self,
+        server: Id,
+        bot: Id,
+        credential: &str,
+    ) -> Result<SecretWrite, SecretsError> {
+        let name = mcp_bot_name(server, bot);
+        let ciphertext = self.seal_named(&name, credential.as_bytes())?;
+        Ok(SecretWrite::Upsert { name, ciphertext })
+    }
+
+    /// Builds an atomic [`SecretWrite`] that deletes one Bot's credential.
+    pub fn delete_bot_mcp_credential_write(
+        &self,
+        server: Id,
+        bot: Id,
+    ) -> Result<SecretWrite, SecretsError> {
+        Ok(SecretWrite::Delete {
+            name: mcp_bot_name(server, bot),
+        })
+    }
+
     /// Builds an atomic [`SecretWrite`] that deletes every credential slot of one MCP server.
     pub fn delete_mcp_server_write(&self, server: Id) -> Result<SecretWrite, SecretsError> {
         Ok(SecretWrite::DeletePrefix {
@@ -544,6 +571,80 @@ impl Secrets {
             .secret(&mcp_oauth_token_name(server, user))
             .await?
             .is_some())
+    }
+
+    /// Returns whether a Bot holds a credential for one MCP server.
+    pub async fn has_bot_mcp_credential(&self, server: Id, bot: Id) -> Result<bool, SecretsError> {
+        Ok(self
+            .store
+            .secret(&mcp_bot_name(server, bot))
+            .await?
+            .is_some())
+    }
+
+    /// Returns which of the given `(server, bot)` pairs hold a Bot credential.
+    ///
+    /// The lookup reads only row presence through one batched query: no
+    /// ciphertext is decrypted, and a corrupt row still counts as configured.
+    pub async fn bot_mcp_credentials_present(
+        &self,
+        pairs: &[(Id, Id)],
+    ) -> Result<std::collections::HashSet<(Id, Id)>, SecretsError> {
+        if pairs.is_empty() {
+            return Ok(std::collections::HashSet::new());
+        }
+        let names: Vec<String> = pairs
+            .iter()
+            .map(|&(server, bot)| mcp_bot_name(server, bot))
+            .collect();
+        let rows = self.store.secrets_for(&names).await?;
+        Ok(pairs
+            .iter()
+            .copied()
+            .filter(|(server, bot)| rows.contains_key(&mcp_bot_name(*server, *bot)))
+            .collect())
+    }
+
+    /// Opens one Bot's static credential for one MCP server, when stored.
+    pub async fn stored_bot_mcp_credential(
+        &self,
+        server: Id,
+        bot: Id,
+    ) -> Result<Option<StoredMcpCredential>, SecretsError> {
+        Ok(self
+            .stored_bot_mcp_credential_slot(server, bot)
+            .await?
+            .map(|(credential, _)| credential))
+    }
+
+    /// Opens one Bot credential together with the ciphertext it was read from.
+    pub(crate) async fn stored_bot_mcp_credential_slot(
+        &self,
+        server: Id,
+        bot: Id,
+    ) -> Result<Option<(StoredMcpCredential, Vec<u8>)>, SecretsError> {
+        let name = mcp_bot_name(server, bot);
+        let Some(sealed) = self.store.secret(&name).await? else {
+            return Ok(None);
+        };
+        let plain = self.open_named(&name, &sealed)?;
+        let stored = String::from_utf8(plain).map_err(|_| SecretsError::Corrupt)?;
+        let credential = StoredMcpCredential::decode(&stored)?;
+        Ok(Some((credential, sealed)))
+    }
+
+    /// Stores one Bot credential in a test fixture.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn store_bot_mcp_credential(
+        &self,
+        server: Id,
+        bot: Id,
+        credential: &str,
+    ) -> Result<(), SecretsError> {
+        let name = mcp_bot_name(server, bot);
+        let sealed = self.seal_named(&name, credential.as_bytes())?;
+        self.store.put_secret(name, sealed).await?;
+        Ok(())
     }
 
     /// Opens one MCP credential slot in its versioned form.
@@ -1185,6 +1286,15 @@ pub(crate) fn mcp_name(server: Id, user: Option<Id>) -> String {
         Some(user) => format!("mcp:{server}:{user}"),
         None => format!("mcp:{server}:space"),
     }
+}
+
+/// The static Bot credential slot for one server and Bot.
+///
+/// The `mcp:{server}:` prefix keeps the slot inside
+/// [`Secrets::delete_mcp_server_write`]'s prefix deletion, so removing a server
+/// or its Plugin clears every Bot credential automatically.
+pub(crate) fn mcp_bot_name(server: Id, bot: Id) -> String {
+    format!("mcp:{server}:bot-{bot}")
 }
 
 pub(crate) fn mcp_oauth_client_name(server: Id, user: Option<Id>) -> String {

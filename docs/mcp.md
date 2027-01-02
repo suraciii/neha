@@ -108,7 +108,7 @@ Runs. A revoked authorization shows the server as sign-in required until a new
 sign-in replaces the credential.
 
 A User-scope server is offered to a Bot only while the Bot acts for that User.
-`neha mcp list` prints each server, its scope, who connected it, how the Space
+`neha mcp list` prints each server, its scope, who added it, how the Space
 reaches it, and whether it can: an HTTP server's address, or — for a historical
 `stdio` row — its recorded command line.
 
@@ -341,6 +341,23 @@ neha bot mcp enable <bot-id> <server-id>
 neha bot mcp disable <bot-id> <server-id>
 ```
 
+A shared non-Primary Bot in a multi-member Space can also hold its own static
+credential for an enabled Space HTTP MCP server. The Bot's owner sets it in the
+Bot's **Tools & credentials** page or from the CLI:
+
+```bash
+neha bot mcp credential set <bot-id> <server-id> --token-stdin
+neha bot mcp credential clear <bot-id> <server-id>
+```
+
+The token comes from `--token-stdin`, `--token-file`, `NEHA_MCP_TOKEN`, or a
+hidden prompt and is never an argument. That Bot's Runs prefer its own
+credential over each acting User's personal credential, so a group member
+without a personal sign-in can still trigger the shared Bot. The Bot's Tools
+page shows a quiet **Bot identity** badge to the owner and shared readers.
+Personal mailbox plugins (`gmail` and `fastmail`) stay on the acting User's own
+sign-in, and the credential is cleared when the Bot or its server is removed.
+
 The Bot calls a server's tool as `mcp__<server>__<tool>`. A name the Model could
 not take is folded to letters, digits, `_`, and `-`, and a folded or too long
 name carries a hash of the server and the tool. A tool the server no longer
@@ -372,13 +389,14 @@ authorization server refuses a refresh, the row shows Sign-in required and
 offers Sign in again; the Bot reports the same state instead of claiming the
 server is absent.
 
-A connected server with your personal credential offers **Sign in again** and
-**Replace token**, or only **Replace token** when discovery requires a
-preconfigured OAuth client, plus **Disconnect**. Disconnect confirms inline,
-removes only your own credential, and keeps the server and its Bot enablement.
-Admins and members see the same controls. When a server still holds a retired
-Space-shared credential, an Admin also sees one quiet notice with **Clear
-legacy shared credential**.
+A connected server with your personal credential always offers **Sign in
+again** and **Replace token**, plus **Disconnect**. An unconnected server whose
+discovery requires a preconfigured OAuth client offers **Use access token** (or
+**Replace token** when a credential is already stored) instead of **Sign in**.
+Disconnect confirms inline, removes only your own credential, and keeps the
+server and its Bot enablement. Admins and members see the same controls. When a
+server still holds a retired Space-shared credential, an Admin also sees one
+quiet notice with **Clear legacy shared credential**.
 
 An Admin adds a Space HTTP server from its MCP address: the header's **Add**
 action (or **More actions → Manual add → Custom MCP**) asks for the address and

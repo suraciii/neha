@@ -733,7 +733,13 @@ pub(super) async fn apply_bot_capabilities(
                 .has_mcp_credential(*server, Some(account.id))
                 .await
                 .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
-            if !personal {
+            let bot_credential = context
+                .secrets
+                .provider_keys
+                .has_bot_mcp_credential(*server, bot)
+                .await
+                .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
+            if !personal && !bot_credential {
                 needs = true;
             }
         }

@@ -49,6 +49,7 @@ export function resetBots(space: FakeSpace): void {
   space.bot.model = null;
   delete space.bot.owner_memory_count;
   delete space.bot.uses_personal_model;
+  delete space.bot.mcp_bot_credentials;
   space.bot.response_mode = "mentions";
   space.bot.usage = botUsageOf();
   space.bot.access = { kind: "owner_only" };
@@ -62,6 +63,7 @@ export function resetBots(space: FakeSpace): void {
   space.otherBot.computer = "p1";
   delete space.otherBot.owner_memory_count;
   delete space.otherBot.uses_personal_model;
+  delete space.otherBot.mcp_bot_credentials;
   space.thirdBot.response_mode = "mentions";
   space.thirdBot.instructions = null;
   space.thirdBot.description = null;
@@ -71,6 +73,7 @@ export function resetBots(space: FakeSpace): void {
   space.thirdBot.manage_bots = false;
   delete space.thirdBot.owner_memory_count;
   delete space.thirdBot.uses_personal_model;
+  delete space.thirdBot.mcp_bot_credentials;
   space.sharedBot.response_mode = "mentions";
   space.sharedBot.usage = botUsageOf();
   space.sharedBot.access = { kind: "named", users: ["u1"] };
@@ -81,6 +84,7 @@ export function resetBots(space: FakeSpace): void {
   space.sharedBot.manage_bots = false;
   delete space.sharedBot.owner_memory_count;
   delete space.sharedBot.uses_personal_model;
+  delete space.sharedBot.mcp_bot_credentials;
   space.botDeletes = [];
   space.extraBots = [];
   space.bot.mcps = [searchServer.server];

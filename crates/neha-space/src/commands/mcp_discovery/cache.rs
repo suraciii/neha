@@ -12,8 +12,13 @@ use neha::id::Id;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use crate::mcp::McpTool;
+use crate::mcp::{McpCredentialOwner, McpTool};
 use crate::vault::SecretSet;
+
+/// One cached entry's key: the server and the credential slot that discovered
+/// it. A Bot identity and a personal identity never share an entry, and two
+/// members acting through the same shared Bot share its Bot-identity entry.
+pub(crate) type CacheKey = (Id, Option<McpCredentialOwner>);
 
 /// How long one successful tool listing stays fresh.
 const CACHE_TTL: Duration = Duration::from_secs(30);
@@ -103,8 +108,8 @@ pub(crate) struct McpToolsCache {
 #[derive(Default)]
 struct Cache {
     generation: u64,
-    entries: HashMap<(Id, Id), CachedTools>,
-    run_entries: HashMap<(Id, Id), CachedRunTools>,
+    entries: HashMap<CacheKey, CachedTools>,
+    run_entries: HashMap<CacheKey, CachedRunTools>,
 }
 
 /// Full tool declarations cached briefly for consecutive Run tool discovery.
@@ -166,7 +171,7 @@ struct CachedTools {
 
 impl McpToolsCache {
     /// Returns one fresh successful listing.
-    pub(crate) fn get(&self, key: (Id, Id)) -> Option<Value> {
+    pub(crate) fn get(&self, key: CacheKey) -> Option<Value> {
         let mut cache = self.inner.lock().expect("MCP tools cache");
         cache.fresh(key)?.result.clone()
     }
@@ -176,7 +181,7 @@ impl McpToolsCache {
     ///
     /// A listing's answer is not needed here: an app may call a tool the Model
     /// never sees, so the entry keeps the declarations whatever built it.
-    pub(crate) fn tools(&self, key: (Id, Id)) -> Option<(Vec<CachedTool>, Option<String>)> {
+    pub(crate) fn tools(&self, key: CacheKey) -> Option<(Vec<CachedTool>, Option<String>)> {
         let mut cache = self.inner.lock().expect("MCP tools cache");
         let entry = cache.fresh(key)?;
         Some((entry.tools.clone(), entry.credential.clone()))
@@ -191,7 +196,7 @@ impl McpToolsCache {
     /// raced its discovery.
     pub(crate) fn put(
         &self,
-        key: (Id, Id),
+        key: CacheKey,
         generation: u64,
         result: Value,
         tools: Vec<CachedTool>,
@@ -203,7 +208,7 @@ impl McpToolsCache {
     /// Caches the tools one discovery found, without a listing answer.
     pub(crate) fn put_tools(
         &self,
-        key: (Id, Id),
+        key: CacheKey,
         generation: u64,
         tools: Vec<CachedTool>,
         credential: Option<String>,
@@ -214,7 +219,7 @@ impl McpToolsCache {
     /// Inserts one entry under the cache's generation and size bounds.
     fn insert(
         &self,
-        key: (Id, Id),
+        key: CacheKey,
         generation: u64,
         result: Option<Value>,
         tools: Vec<CachedTool>,
@@ -267,7 +272,7 @@ impl McpToolsCache {
     /// the exact server URL, configured headers, and bearer credential digest.
     pub(crate) fn run_tools(
         &self,
-        key: (Id, Id),
+        key: CacheKey,
         url: &str,
         headers: &BTreeMap<String, String>,
         credential: Option<&str>,
@@ -291,7 +296,7 @@ impl McpToolsCache {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn put_run_tools(
         &self,
-        key: (Id, Id),
+        key: CacheKey,
         generation: u64,
         url: String,
         headers: BTreeMap<String, String>,
@@ -366,7 +371,7 @@ impl CachedTools {
 
 impl Cache {
     /// Returns one entry that did not expire and no invalidation outlived.
-    fn fresh(&mut self, key: (Id, Id)) -> Option<&CachedTools> {
+    fn fresh(&mut self, key: CacheKey) -> Option<&CachedTools> {
         let stale = {
             let entry = self.entries.get(&key)?;
             entry.generation != self.generation || Instant::now() >= entry.expires
@@ -380,7 +385,7 @@ impl Cache {
     }
 
     /// Returns one Run discovery entry that did not expire and no invalidation outlived.
-    fn fresh_run(&mut self, key: (Id, Id)) -> Option<&CachedRunTools> {
+    fn fresh_run(&mut self, key: CacheKey) -> Option<&CachedRunTools> {
         let stale = {
             let entry = self.run_entries.get(&key)?;
             entry.generation != self.generation || Instant::now() >= entry.expires

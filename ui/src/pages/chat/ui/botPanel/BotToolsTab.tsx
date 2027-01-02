@@ -2,8 +2,8 @@
 // and Skills the owner toggles for this Bot, the Computer's own MCP servers, and
 // the Vault entries the Bot's tools read.
 import type { Accessor } from "solid-js";
-import { For, Show } from "solid-js";
-import type { Bot, InstalledPlugin } from "@/shared/api";
+import { createSignal, For, Show } from "solid-js";
+import type { Bot, InstalledPlugin, McpServer } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
   computerDisplayName,
@@ -12,8 +12,11 @@ import {
   mcpStateKey,
   mcpToolsLabel,
 } from "@/shared/lib/computers";
+import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import Row from "@/shared/ui/DetailRow";
+import { Field, Input } from "@/shared/ui/Field";
+import Radio from "@/shared/ui/Radio";
 import StatePill from "@/shared/ui/StatePill";
 import SwitchControl from "@/shared/ui/Switch";
 import type {
@@ -40,6 +43,8 @@ export default function BotToolsTab(props: BotToolsTabProps) {
     const known = props.bot.bot();
     return known !== null && known.owner === props.workspace.account().id;
   };
+  const botIdentityConfigured = (server: string) =>
+    (props.current().mcp_bot_credentials ?? []).includes(server);
 
   // The skills and MCP servers the Bot has enabled, named by the Space's lists.
   // A name the Space no longer lists keeps its identifier rather than vanishing.
@@ -88,6 +93,171 @@ export default function BotToolsTab(props: BotToolsTabProps) {
   const hasToggleableTools = () =>
     installedPackages().length > 0 || standaloneMcps().length > 0 || standaloneSkills().length > 0;
 
+  // A shared Bot in a multi-member Space may hold its own static credential
+  // for an enabled Space HTTP MCP server. Personal mailbox plugins stay with
+  // each acting User's own sign-in.
+  const botIdentityVisible = () => !props.current().primary && props.bot.users().length > 1;
+  const privateMailboxServer = (server: McpServer) =>
+    server.plugin !== undefined &&
+    installedPackages().some(
+      (pkg) => pkg.plugin === server.plugin && (pkg.name === "gmail" || pkg.name === "fastmail"),
+    );
+  const serverRequiresAuth = (server: McpServer) =>
+    server.reason === "auth_required" ||
+    server.credential === "user" ||
+    server.oauth_client !== undefined ||
+    server.space_oauth_client !== undefined;
+  const eligibleBotIdentity = (server: McpServer) =>
+    botIdentityVisible() &&
+    server.scope === "space" &&
+    server.transport !== "stdio" &&
+    props.current().mcps.includes(server.server) &&
+    !privateMailboxServer(server) &&
+    (serverRequiresAuth(server) || botIdentityConfigured(server.server));
+  const eligibleIdentityServers = (ids: string[]) =>
+    ids
+      .map((id) => props.bot.mcps().find((known) => known.server === id))
+      .filter((server): server is McpServer => server !== undefined && eligibleBotIdentity(server));
+  const sharedIdentityServers = () =>
+    eligibleIdentityServers(props.current().mcps ?? []).filter((server) =>
+      botIdentityConfigured(server.server),
+    );
+
+  function BotIdentityControl(control: { server: McpServer }) {
+    const serverId = () => control.server.server;
+    const configured = () => botIdentityConfigured(serverId());
+    const canConfigure = () =>
+      isOwner() &&
+      props.actions.setBotMcpCredential !== undefined &&
+      props.actions.clearBotMcpCredential !== undefined;
+    const [open, setOpen] = createSignal(false);
+    const [mode, setMode] = createSignal<"user" | "bot">("user");
+    const [token, setToken] = createSignal("");
+    const [saving, setSaving] = createSignal(false);
+    const disabled = () => saving() || props.bot.busy();
+    const openConfig = () => {
+      setMode(configured() ? "bot" : "user");
+      setToken("");
+      setOpen(true);
+    };
+    const closeConfig = () => {
+      setOpen(false);
+      setToken("");
+    };
+    const changed = () => (mode() === "bot" ? token().trim() !== "" : configured());
+    const submit = async () => {
+      if (saving() || !changed()) return;
+      const value = token().trim();
+      setSaving(true);
+      try {
+        const ok =
+          mode() === "bot"
+            ? await props.actions.setBotMcpCredential?.(serverId(), value)
+            : await props.actions.clearBotMcpCredential?.(serverId());
+        if (ok) closeConfig();
+      } finally {
+        setSaving(false);
+      }
+    };
+    const clear = async () => {
+      if (saving()) return;
+      setSaving(true);
+      try {
+        const ok = await props.actions.clearBotMcpCredential?.(serverId());
+        if (ok) closeConfig();
+      } finally {
+        setSaving(false);
+      }
+    };
+    return (
+      <Show when={configured() || canConfigure()}>
+        <div class="bot-tools__identity" data-bot-mcp-identity={serverId()}>
+          <div class="bot-tools__identity-head">
+            <Show when={configured()}>
+              <Badge>{t("bot.tools.identity.badge")}</Badge>
+            </Show>
+            <Show when={canConfigure()}>
+              <Button
+                variant="link"
+                size="sm"
+                ariaExpanded={open()}
+                ariaControls={`bot-identity-config-${serverId()}`}
+                onClick={() => (open() ? closeConfig() : openConfig())}
+              >
+                {t("bot.tools.identity.configure")}
+              </Button>
+            </Show>
+          </div>
+          <Show when={canConfigure() && open()}>
+            <fieldset
+              class="bot-tools__identity-config"
+              id={`bot-identity-config-${serverId()}`}
+              aria-label={t("bot.tools.identity.title")}
+            >
+              <Radio
+                name={`bot-identity-mode-${serverId()}`}
+                value="user"
+                checked={mode() === "user"}
+                disabled={disabled()}
+                class="bot-tools__identity-choice"
+                onChange={() => setMode("user")}
+              >
+                <span>{t("bot.tools.identity.usingUser")}</span>
+              </Radio>
+              <Radio
+                name={`bot-identity-mode-${serverId()}`}
+                value="bot"
+                checked={mode() === "bot"}
+                disabled={disabled()}
+                class="bot-tools__identity-choice"
+                onChange={() => setMode("bot")}
+              >
+                <span>{t("bot.tools.identity.useBot")}</span>
+              </Radio>
+              <Show when={mode() === "bot"}>
+                <Field
+                  label={t("bot.tools.identity.tokenLabel")}
+                  hint={t("bot.tools.identity.tokenHint")}
+                >
+                  <Input
+                    type="password"
+                    autocomplete="off"
+                    value={token()}
+                    disabled={disabled()}
+                    onInput={(event) => setToken(event.currentTarget.value)}
+                  />
+                </Field>
+              </Show>
+              <div class="bot-tools__identity-actions">
+                <Button variant="quiet" size="sm" disabled={disabled()} onClick={closeConfig}>
+                  {t("bot.tools.identity.cancel")}
+                </Button>
+                <Show when={configured() && mode() === "bot"}>
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    disabled={disabled()}
+                    onClick={() => void clear()}
+                  >
+                    {t("bot.tools.identity.clear")}
+                  </Button>
+                </Show>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={disabled() || !changed()}
+                  onClick={() => void submit()}
+                >
+                  {t("bot.tools.identity.save")}
+                </Button>
+              </div>
+            </fieldset>
+          </Show>
+        </div>
+      </Show>
+    );
+  }
+
   function packageServerIdsOf(pkg: InstalledPlugin): string[] {
     return pkg.servers.map((entry) => entry.server);
   }
@@ -120,7 +290,10 @@ export default function BotToolsTab(props: BotToolsTabProps) {
     let sawNotConnected = false;
     for (const server of props.bot.mcps()) {
       if (!ids.has(server.server) || server.connected) continue;
-      if (server.reason === "auth_required") return "auth_required";
+      if (server.reason === "auth_required") {
+        if (botIdentityConfigured(server.server)) continue;
+        return "auth_required";
+      }
       if (server.reason === "failed" || server.reason === "unreachable") sawFailed = true;
       else sawNotConnected = true;
     }
@@ -176,6 +349,7 @@ export default function BotToolsTab(props: BotToolsTabProps) {
                   const enabled = () => botUsesPackage(props.current(), pkg);
                   const issue = () => (pkg.enabled ? packageConnectionIssue(pkg) : null);
                   const hasComponents = () => servers().length > 0 || skills().length > 0;
+                  const identityServers = () => eligibleIdentityServers(servers());
                   return (
                     <li class="bot-tools__row" data-bot-tool-package={pkg.plugin}>
                       <div class="bot-tools__copy">
@@ -204,6 +378,9 @@ export default function BotToolsTab(props: BotToolsTabProps) {
                             }
                           />
                         </Show>
+                        <For each={identityServers()}>
+                          {(server) => <BotIdentityControl server={server} />}
+                        </For>
                       </div>
                       <Show when={hasComponents()}>
                         <SwitchControl
@@ -222,11 +399,23 @@ export default function BotToolsTab(props: BotToolsTabProps) {
               <For each={standaloneMcps()}>
                 {(server) => {
                   const enabled = () => props.current().mcps.includes(server.server);
+                  const identityServer = () => {
+                    const known = props.bot.mcps().find((entry) => entry.server === server.server);
+                    return known !== undefined && eligibleBotIdentity(known) ? known : null;
+                  };
                   return (
                     <li class="bot-tools__row" data-bot-tool-server={server.server}>
                       <div class="bot-tools__copy">
                         <span class="bot-tools__name">{server.name}</span>
-                        <Show when={!server.connected}>
+                        <Show
+                          when={
+                            !server.connected &&
+                            !(
+                              botIdentityConfigured(server.server) &&
+                              server.reason === "auth_required"
+                            )
+                          }
+                        >
                           <StatePill
                             state={
                               server.reason === "auth_required"
@@ -243,6 +432,9 @@ export default function BotToolsTab(props: BotToolsTabProps) {
                                   : t("plugins.connection.notConnected")
                             }
                           />
+                        </Show>
+                        <Show when={identityServer()}>
+                          {(known) => <BotIdentityControl server={known()} />}
                         </Show>
                       </div>
                       <SwitchControl
@@ -283,6 +475,25 @@ export default function BotToolsTab(props: BotToolsTabProps) {
           >
             {t("plugins.managePlugins")}
           </Button>
+        </Show>
+        {/* A shared reader sees the Bot's configured identities read-only, so
+            the Bot's public identity is clear without owner controls. */}
+        <Show when={!isOwner()}>
+          <Show when={sharedIdentityServers().length > 0}>
+            <h3 class="bot-section__sub">{t("bot.info.tools")}</h3>
+            <ul class="bot-tools__list" data-bot-tools-list="">
+              <For each={sharedIdentityServers()}>
+                {(server) => (
+                  <li class="bot-tools__row" data-bot-tool-server={server.server}>
+                    <div class="bot-tools__copy">
+                      <span class="bot-tools__name">{server.name}</span>
+                      <BotIdentityControl server={server} />
+                    </div>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
         </Show>
         <Show when={showComputerMcp() && props.bot.computer()}>
           {(computer) => (

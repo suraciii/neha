@@ -59,6 +59,8 @@ export type BotPageWrite =
   | "bot_move"
   | "bot_mcp_enable"
   | "bot_mcp_disable"
+  | "bot_mcp_credential_set"
+  | "bot_mcp_credential_clear"
   | "bot_skill_enable"
   | "bot_skill_disable"
   | "rule_add"
@@ -588,6 +590,47 @@ export function createBotPage(deps: BotPageDeps) {
     return accepted;
   }
 
+  // Sends one Bot identity credential write and rereads the Bot page so the
+  // badge and config state show what the Space accepted.
+  async function writeBotMcpCredential(write: (bot: string) => Promise<unknown>): Promise<boolean> {
+    const id = pageBot()?.id;
+    if (!id) return false;
+    const gen = pageGen;
+    updateSettings({ managing: true, manageError: null });
+    try {
+      await write(id);
+    } catch (reason) {
+      if (gen !== pageGen) return false;
+      updateSettings({ manageError: reason, managing: false });
+      return false;
+    }
+    if (gen !== pageGen) return true;
+    const readGen = ++pageReads;
+    try {
+      const read = await readPage(id);
+      if (gen !== pageGen || readGen !== pageReads) return true;
+      adopt(read, "owner");
+      await refreshBots();
+    } catch (reason) {
+      if (gen === pageGen) updateSettings({ manageError: reason });
+    } finally {
+      if (gen === pageGen) updateSettings({ managing: false });
+    }
+    return true;
+  }
+
+  async function setBotMcpCredential(server: string, credential: string): Promise<boolean> {
+    return writeBotMcpCredential((bot) =>
+      commands.write("bot_mcp_credential_set", { bot, server, credential }),
+    );
+  }
+
+  async function clearBotMcpCredential(server: string): Promise<boolean> {
+    return writeBotMcpCredential((bot) =>
+      commands.write("bot_mcp_credential_clear", { bot, server }),
+    );
+  }
+
   // Closes the page and rejects every answer still on its way.
   function closeBotPage(): void {
     invalidateBotReads();
@@ -618,6 +661,8 @@ export function createBotPage(deps: BotPageDeps) {
     updateBotAccess,
     moveBotTo,
     setBotTools,
+    setBotMcpCredential,
+    clearBotMcpCredential,
     refreshRules,
     addRule,
     removeRules,

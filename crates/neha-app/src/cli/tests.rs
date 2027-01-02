@@ -674,6 +674,72 @@ fn a_provider_protocol_and_thinking_level_parse() {
     };
     assert!(clear_instructions);
     assert_eq!(instructions, None);
+
+    let bot = parse(&[
+        "bot",
+        "mcp",
+        "credential",
+        "set",
+        &Id::new().to_string(),
+        &Id::new().to_string(),
+        "--token-stdin",
+    ]);
+    let Top::Bot {
+        command:
+            super::bot::BotCommand::Mcp {
+                command:
+                    super::bot::BotMcpCommand::Credential {
+                        command:
+                            super::bot::BotMcpCredentialCommand::Set {
+                                bot,
+                                server,
+                                token_stdin,
+                                token_file,
+                            },
+                    },
+            },
+    } = bot
+    else {
+        panic!("expected bot mcp credential set");
+    };
+    assert!(bot.parse::<Id>().is_ok());
+    assert!(server.parse::<Id>().is_ok());
+    assert!(token_stdin);
+    assert_eq!(token_file, None);
+
+    let bot = parse(&[
+        "bot",
+        "mcp",
+        "credential",
+        "clear",
+        &Id::new().to_string(),
+        &Id::new().to_string(),
+    ]);
+    assert!(matches!(
+        bot,
+        Top::Bot {
+            command: super::bot::BotCommand::Mcp {
+                command: super::bot::BotMcpCommand::Credential {
+                    command: super::bot::BotMcpCredentialCommand::Clear { .. },
+                },
+            },
+        }
+    ));
+    assert!(
+        Cli::try_parse_from([
+            "neha",
+            "bot",
+            "mcp",
+            "credential",
+            "set",
+            &Id::new().to_string(),
+            &Id::new().to_string(),
+            "--token",
+            "secret",
+        ])
+        .is_err(),
+        "bot mcp credential set must never accept a raw secret flag"
+    );
 }
 
 #[test]
@@ -4894,6 +4960,8 @@ fn cli_exposes_every_user_facing_command_call() {
             McpOAuthInfo { .. },
             BotMcpEnable { .. },
             BotMcpDisable { .. },
+            BotMcpCredentialSet { .. },
+            BotMcpCredentialClear { .. },
             PluginInstallPinned { .. },
             PluginDetail { .. },
             PluginPreview { .. },

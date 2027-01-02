@@ -4189,7 +4189,7 @@ async fn render_capabilities(
         for server in &plugin.mcps {
             mcps.push(json!({
                 "name": server.name,
-                "connected": mcp_connected(context.secrets(), server, acting, oauth_clients).await?,
+                "connected": mcp_connected(context.secrets(), server, acting, None, oauth_clients).await?,
             }));
         }
         installed_plugins.push(json!({

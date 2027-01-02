@@ -38,11 +38,12 @@ pub use collaboration::{
     TaskPromoteResult, TaskStateResult, TaskUpdateResult, ThreadArchiveResult, WorkPlanClearResult,
 };
 pub use mcp::{
-    BotMcpResult, McpAddResult, McpAppAuthStatus, McpAppCallResult, McpAppConfirmationStatus,
-    McpAppOkStatus, McpAppResourceContents, McpAppResourceResult, McpConnectResult,
-    McpConnectionReason, McpCredentialKind, McpDisconnectResult, McpOAuthClientResult,
-    McpOAuthInfoReason, McpOAuthInfoResult, McpRemoveResult, McpResourceContent, McpServer,
-    McpSignInStartResult, McpSignInState, McpSignInStatusResult, McpTool, McpToolsResult,
+    BotMcpCredentialResult, BotMcpResult, McpAddResult, McpAppAuthStatus, McpAppCallResult,
+    McpAppConfirmationStatus, McpAppOkStatus, McpAppResourceContents, McpAppResourceResult,
+    McpConnectResult, McpConnectionReason, McpCredentialKind, McpDisconnectResult,
+    McpOAuthClientResult, McpOAuthInfoReason, McpOAuthInfoResult, McpRemoveResult,
+    McpResourceContent, McpServer, McpSignInStartResult, McpSignInState, McpSignInStatusResult,
+    McpTool, McpToolsResult,
 };
 pub use neha::ssh::SshProbeResult;
 pub use neha::surface::{McpOAuthClientSource, McpOAuthClientView};
@@ -308,6 +309,8 @@ macro_rules! with_command_results {
             "mcp_oauth_info" => $crate::responses::McpOAuthInfoResult,
             "bot_mcp_enable" => $crate::responses::BotMcpResult,
             "bot_mcp_disable" => $crate::responses::BotMcpResult,
+            "bot_mcp_credential_set" => $crate::responses::BotMcpCredentialResult,
+            "bot_mcp_credential_clear" => $crate::responses::BotMcpCredentialResult,
             "plugin_install_pinned" => $crate::responses::PluginInstallResult,
             "plugin_detail" => $crate::plugins::PluginView,
             "plugin_preview" => $crate::plugins::PluginView,

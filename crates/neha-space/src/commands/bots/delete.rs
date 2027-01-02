@@ -132,7 +132,7 @@ pub(crate) async fn bot_delete_inner(
     // The last Bot on a non-default Hosted Computer leaves it unassigned;
     // the deletion itself commits below, so this is read before the record
     // drops the Bot.
-    let (unassigned_computer, release_generation, workspace_cleanup) = {
+    let (unassigned_computer, release_generation, workspace_cleanup, mcp_servers) = {
         let state = context
             .core
             .state
@@ -160,7 +160,13 @@ pub(crate) async fn bot_delete_inner(
             .bots
             .get(&bot)
             .map(|view| (view.computer, view.effective_workspace_dir().into_owned()));
-        (unassigned, release_generation, workspace_cleanup)
+        let mcp_servers: Vec<Id> = state.mcps.iter().map(|view| view.server).collect();
+        (
+            unassigned,
+            release_generation,
+            workspace_cleanup,
+            mcp_servers,
+        )
     };
     let (workspace_computer, workspace_dir) = workspace_cleanup.unzip();
     let result = serde_json::to_value(neha_space_api::responses::BotDeleteResult {
@@ -216,14 +222,24 @@ pub(crate) async fn bot_delete_inner(
         context.core.expiry.clock().now(),
     )
     .await?;
-    let appended = append(
+    let mut secret_writes = Vec::with_capacity(mcp_servers.len());
+    for server in mcp_servers {
+        secret_writes.push(
+            context
+                .secrets
+                .provider_keys
+                .delete_bot_mcp_credential_write(server, bot)
+                .map_err(|_| ApiError::internal("cannot remove the Bot's MCP credentials"))?,
+        );
+    }
+    let appended = append_with_secrets(
         context.core.store,
         account.id,
         command_id,
         fingerprint,
         drafts,
         Some(result.clone()),
-        None,
+        secret_writes,
     )
     .await?;
     // The deletion is committed; container locks are no longer needed, and
@@ -245,6 +261,7 @@ pub(crate) async fn bot_delete_inner(
     }
     // Nothing was torn down before the append. A failed delete left the watch
     // and its control intact for a retry; a committed delete now ends both.
+    context.plugins.mcp_tools.invalidate();
     crate::commands::cleanup::release_ended_executions(
         context.core.runs,
         context.computers.screens,

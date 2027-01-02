@@ -1273,10 +1273,14 @@ fn approval_page(context: &AudienceContext<'_>, events: &[Event]) -> ApprovalPag
 /// with no configuration change (`url`, `command`, and `headers` absent) and
 /// `credential: false` under `scope: "space"`. The retired credential is
 /// Admin-only, so the notice follows it: every Admin sees it, no member does.
+/// A Bot credential update carries `bot` and is not this notice: its clear
+/// reaches the Bot's owner and shared readers like any other Space credential
+/// change.
 fn clears_legacy_space_credential(event: &Event) -> bool {
     event.kind == EventKind::McpServerUpdated
         && event.data.get("scope").and_then(Value::as_str) == Some("space")
         && event.data.get("credential").and_then(Value::as_bool) == Some(false)
+        && event.data.get("bot").is_none_or(Value::is_null)
         && ["url", "command", "headers"]
             .iter()
             .all(|key| event.data.get(*key).is_none_or(Value::is_null))

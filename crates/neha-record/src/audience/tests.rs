@@ -2620,6 +2620,65 @@ fn clearing_a_retired_space_credential_reaches_only_admins() {
 }
 
 #[test]
+fn bot_mcp_credential_events_reach_the_owner_and_shared_readers() {
+    let fixture = fixture();
+    let context = AudienceContext::FullState(&fixture.state);
+    let bot = Id::new();
+    for credential in [false, true] {
+        let updated = event(
+            EventKind::McpServerUpdated,
+            Author::User(fixture.admin),
+            json!({
+                "server": Id::new(),
+                "url": null,
+                "credential": credential,
+                "by": fixture.admin,
+                "scope": "space",
+                "bot": bot,
+            }),
+        );
+        assert_eq!(
+            candidate_accounts(&updated, &context),
+            Audience::Everyone,
+            "a Bot credential set or clear is every member's"
+        );
+        for account in [
+            fixture.admin,
+            fixture.owner,
+            fixture.member,
+            fixture.stranger,
+        ] {
+            let view = full_view(&fixture.state, account, &updated);
+            assert!(
+                visible_to(account, &updated, &view),
+                "a Bot credential event reaches the Bot's owner and shared readers"
+            );
+        }
+    }
+
+    // The retired Space-shared credential clear has no Bot field and stays
+    // Admin-only.
+    let legacy = event(
+        EventKind::McpServerUpdated,
+        Author::User(fixture.admin),
+        json!({
+            "server": Id::new(),
+            "url": null,
+            "credential": false,
+            "by": fixture.admin,
+            "scope": "space",
+        }),
+    );
+    let member_view = full_view(&fixture.state, fixture.member, &legacy);
+    assert!(
+        !visible_to(fixture.member, &legacy, &member_view),
+        "the legacy Space credential clear stays Admin-only"
+    );
+    let admin_view = full_view(&fixture.state, fixture.admin, &legacy);
+    assert!(visible_to(fixture.admin, &legacy, &admin_view));
+}
+
+#[test]
 fn a_paused_entry_reaches_its_owner() {
     let viewer = Id::new();
     let view = empty_view();

@@ -1254,20 +1254,35 @@ async fn scrub_app_context(
         }
     };
     let mut projected_entry_servers = Vec::with_capacity(entries.len());
+    let mut bot_credentials = HashSet::<(Id, Id)>::new();
     let reader = context.core.store.reader();
     for entry in entries {
-        let server = reader
+        let message = reader
             .message_by_id(entry.message)
             .await
             .map_err(store_error)?
-            .filter(|message| message.chat == conversation)
-            .and_then(|message| message.card)
+            .filter(|message| message.chat == conversation);
+        let server = message
+            .as_ref()
+            .and_then(|message| message.card.as_ref())
             .filter(|card| card.kind == neha::record::APP_CARD_KIND)
             .and_then(|card| card.server);
+        if let (Some(server), Some(message)) = (server, message.as_ref())
+            && let neha::record::Author::Bot(bot) = message.author
+        {
+            bot_credentials.insert((server, bot));
+        }
         projected_entry_servers.push(server);
     }
 
-    let (entry_servers, mcp_servers, secret_names, connection_values, vault_entries) = {
+    let (
+        entry_servers,
+        mcp_servers,
+        bot_credentials,
+        secret_names,
+        connection_values,
+        vault_entries,
+    ) = {
         let state = context
             .core
             .state
@@ -1302,7 +1317,9 @@ async fn scrub_app_context(
             }
         }
 
-        let mut secret_names = Vec::with_capacity(mcp_servers.len() * 4 + state.providers.len());
+        let mut secret_names = Vec::with_capacity(
+            mcp_servers.len() * 4 + bot_credentials.len() + state.providers.len(),
+        );
         for server in &mcp_servers {
             let slot = Some(account);
             secret_names.push(crate::secrets::mcp_name(*server, slot));
@@ -1310,6 +1327,9 @@ async fn scrub_app_context(
             for slot in [None, Some(account)] {
                 secret_names.push(crate::secrets::mcp_oauth_client_name(*server, slot));
             }
+        }
+        for &(server, bot) in &bot_credentials {
+            secret_names.push(crate::secrets::mcp_bot_name(server, bot));
         }
         for provider in state.providers.values() {
             if provider.scope == ProviderScope::Space
@@ -1331,6 +1351,7 @@ async fn scrub_app_context(
         (
             entry_servers,
             mcp_servers,
+            bot_credentials,
             secret_names,
             connection_values,
             vault_entries,
@@ -1358,6 +1379,27 @@ async fn scrub_app_context(
 
     let mut builder = crate::vault::SecretSet::builder();
     let mut unreadable_servers = HashSet::new();
+    for (server, bot) in &bot_credentials {
+        match opened_secrets.get(&crate::secrets::mcp_bot_name(*server, *bot)) {
+            Some(Ok(value)) => match crate::secrets::StoredMcpCredential::decode(value) {
+                Ok(crate::secrets::StoredMcpCredential::OAuth(credential)) => {
+                    for secret in credential.secret_values() {
+                        builder.add_secret(&secret);
+                    }
+                }
+                Ok(crate::secrets::StoredMcpCredential::Static(token)) => {
+                    builder.add_secret(&token);
+                }
+                Err(_) => {
+                    unreadable_servers.insert(*server);
+                }
+            },
+            Some(Err(_)) => {
+                unreadable_servers.insert(*server);
+            }
+            None => {}
+        }
+    }
     for server in &mcp_servers {
         let slot = Some(account);
         for (key, oauth_row) in [
@@ -5177,5 +5219,127 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn app_context_scrubs_a_bots_static_mcp_credential() {
+        use neha::record::AppContextEntry;
+
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let file = Id::new();
+        let message = Id::new();
+        let server = Id::new();
+        let secret = "bot-app-context-secret-999";
+        space
+            .record(
+                Id::new(),
+                "bot-app-context-fixture",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Triage Bot",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::McpServerAdded,
+                        Author::User(owner),
+                        json!({
+                            "server": server,
+                            "name": "github",
+                            "url": "https://api.githubcopilot.com/mcp/",
+                            "scope": "space",
+                            "by": owner,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::FileAdded,
+                        Author::User(owner),
+                        json!({
+                            "file": file,
+                            "chat": chat,
+                            "name": "search-app.html",
+                            "media_type": crate::mcp::APP_MIME_TYPE,
+                            "size": 4,
+                            "sha256": "a".repeat(64),
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "message": message,
+                            "chat": chat,
+                            "text": "",
+                            "card": {
+                                "kind": "app",
+                                "file": file,
+                                "input": {},
+                                "result": {"content": []},
+                                "csp": "default-src 'none'",
+                                "server": server,
+                            },
+                        }),
+                    )
+                    .acting(owner)
+                    .at_version(2),
+                ],
+                json!({}),
+            )
+            .await;
+        space
+            .plane
+            .secrets
+            .store_bot_mcp_credential(server, bot, secret)
+            .await
+            .unwrap();
+        let entries = [AppContextEntry {
+            message,
+            text: format!("leaked {secret}"),
+        }];
+        let sanitized =
+            super::scrub_app_context(&space.context().send_env(), owner, chat, &entries)
+                .await
+                .unwrap();
+        assert_eq!(sanitized.len(), 1, "the scrubbed entry stays");
+        assert!(
+            !sanitized[0].text.contains(secret),
+            "a Bot's static MCP credential must be scrubbed from app_context: {:?}",
+            sanitized[0].text
+        );
+        assert!(
+            sanitized[0].text.contains("[redacted]"),
+            "scrubbed text carries [redacted]: {:?}",
+            sanitized[0].text
+        );
     }
 }
