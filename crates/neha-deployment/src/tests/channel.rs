@@ -2470,7 +2470,7 @@ async fn pr4b_persisted_delivered_cards_cross_client_telegram_edit_missed_digest
             {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await;

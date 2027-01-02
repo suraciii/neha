@@ -27,6 +27,11 @@ use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 /// storm.
 pub(crate) const RESTART_REPLAY_WINDOW: Duration = Duration::from_secs(120);
 
+/// How long a stopping Space lets an outbound follower flush buffered work
+/// before its task is aborted. Covers one `assist_llm` call (4 s) plus a send
+/// attempt; `channel_outbound` asserts that relationship at compile time.
+pub(crate) const SHUTDOWN_FLUSH_TIMEOUT: Duration = Duration::from_secs(6);
+
 /// One event batch's delivery mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FollowerMode {
@@ -228,8 +233,8 @@ impl RecordFollower {
         if last <= self.cursor {
             return;
         }
-        self.cursor = last;
         sink.process_batch(events, mode).await;
+        self.cursor = last;
         self.persist().await;
     }
 
@@ -260,7 +265,16 @@ impl RecordFollower {
                     self.persist().await;
                     continue;
                 }
-                Err(_) => return,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::follower",
+                        event = self.log_event,
+                        cursor = before.as_i64(),
+                        %error,
+                        "outbound follower catch-up read failed"
+                    );
+                    return;
+                }
             };
             if !page.events.is_empty() {
                 self.process_batch(sink, page.events.into_iter().map(Arc::new).collect(), mode)
@@ -269,8 +283,10 @@ impl RecordFollower {
             if page.next <= before {
                 return;
             }
-            self.cursor = page.next;
-            self.persist().await;
+            if page.next > self.cursor {
+                self.cursor = page.next;
+                self.persist().await;
+            }
         }
     }
 
@@ -280,6 +296,13 @@ impl RecordFollower {
     ///
     /// Events recorded after the pre-recovery tail (for example Run recovery)
     /// happened in this process, so they run through the normal sink rules.
+    ///
+    /// The stale-backlog probe reads only the first unconsumed event, so a
+    /// follower that fell more than [`RESTART_REPLAY_WINDOW`] behind skips the
+    /// whole pre-recovery backlog up to `resume_tail` without scanning it,
+    /// including any later events inside the window. This O(1) tradeoff bounds
+    /// restart work for a huge backlog; events after `resume_tail` are never
+    /// skipped.
     pub(crate) async fn catch_up_on_restart<S: RecordFollowerSink>(
         &mut self,
         sink: &mut S,
@@ -287,7 +310,15 @@ impl RecordFollower {
     ) {
         let window_us = i64::try_from(RESTART_REPLAY_WINDOW.as_micros()).unwrap_or(i64::MAX);
         let cutoff_us = now.as_microseconds().saturating_sub(window_us);
+        if self.cursor >= self.resume_tail {
+            self.catch_up(sink, FollowerMode::Normal).await;
+            return;
+        }
         loop {
+            if self.cursor >= self.resume_tail {
+                self.catch_up(sink, FollowerMode::Normal).await;
+                return;
+            }
             let before = self.cursor;
             let page = match self.store.reader().events_from(before, 1).await {
                 Ok(page) => page,
@@ -306,17 +337,27 @@ impl RecordFollower {
                     self.persist().await;
                     continue;
                 }
-                Err(_) => return,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::follower",
+                        event = self.log_event,
+                        cursor = before.as_i64(),
+                        %error,
+                        "outbound follower restart probe read failed"
+                    );
+                    return;
+                }
             };
             if let Some(first) = page.events.first() {
+                if first.seq > self.resume_tail {
+                    // The first unconsumed event is already past the
+                    // pre-recovery tail, so it belongs to this process.
+                    self.catch_up(sink, FollowerMode::Normal).await;
+                    return;
+                }
                 if first.at.as_microseconds() < cutoff_us {
-                    let last_seq = self.store.last_seq().await.unwrap_or(before);
-                    let mut tail = self.resume_tail.max(before);
-                    if tail <= before {
-                        tail = last_seq;
-                    }
-                    if tail > self.cursor {
-                        self.cursor = tail;
+                    if self.resume_tail > self.cursor {
+                        self.cursor = self.resume_tail;
                         self.persist().await;
                     }
                     // Recovery events appended after the pre-recovery tail are
@@ -329,8 +370,10 @@ impl RecordFollower {
             if page.next <= before {
                 return;
             }
-            self.cursor = page.next;
-            self.persist().await;
+            if page.next > self.cursor {
+                self.cursor = page.next;
+                self.persist().await;
+            }
         }
         let reader = self.store.reader();
         loop {
@@ -350,25 +393,54 @@ impl RecordFollower {
                     );
                     self.cursor = floor_seq;
                     self.persist().await;
+                    if self.cursor >= self.resume_tail {
+                        self.catch_up(sink, FollowerMode::Normal).await;
+                        return;
+                    }
                     continue;
                 }
-                Err(_) => return,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::follower",
+                        event = self.log_event,
+                        cursor = before.as_i64(),
+                        %error,
+                        "outbound follower restart replay read failed"
+                    );
+                    return;
+                }
             };
-            let events: Vec<Arc<Event>> = page
-                .events
-                .into_iter()
-                .filter(|event| event.at.as_microseconds() >= cutoff_us)
-                .map(Arc::new)
-                .collect();
-            if !events.is_empty() {
-                self.process_batch(sink, events, FollowerMode::RestartReplay)
+            let mut replay = Vec::new();
+            let mut normal = Vec::new();
+            for event in page.events {
+                if event.seq <= self.resume_tail {
+                    if event.at.as_microseconds() >= cutoff_us {
+                        replay.push(Arc::new(event));
+                    }
+                } else {
+                    normal.push(Arc::new(event));
+                }
+            }
+            if !replay.is_empty() {
+                self.process_batch(sink, replay, FollowerMode::RestartReplay)
                     .await;
+            }
+            if !normal.is_empty() {
+                self.process_batch(sink, normal, FollowerMode::Normal).await;
             }
             if page.next <= before {
                 return;
             }
-            self.cursor = page.next;
-            self.persist().await;
+            if page.next > self.cursor {
+                self.cursor = page.next;
+                self.persist().await;
+            }
+            if page.next > self.resume_tail {
+                // Everything past the pre-recovery tail is new work for this
+                // process and follows the normal sink rules.
+                self.catch_up(sink, FollowerMode::Normal).await;
+                return;
+            }
         }
     }
 }
@@ -513,5 +585,212 @@ mod tests {
             "stale backlog must not reach the sink"
         );
         assert_eq!(store.follower_cursor("test").await.unwrap(), Some(old));
+    }
+
+    #[tokio::test]
+    async fn a_clean_restart_delivers_events_after_the_resume_tail_as_normal() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let clock = Arc::new(neha::clock::ManualClock::default());
+        let store = projected(&home, clock.clone()).await;
+        let (events, _) = broadcast::channel(64);
+        let baseline = append(&store, "seed", vec![joined("Ada")]).await;
+        let start = FollowerStart {
+            cursor: baseline,
+            resumed: true,
+        };
+        let mut follower = RecordFollower::new(
+            Arc::clone(&store),
+            &events,
+            &start,
+            baseline,
+            "test",
+            "test.cursor_expired",
+        );
+        let recovery = store
+            .append(
+                AppendRequest::new(Id::new(), "recovery", vec![joined("Recovery")])
+                    .with_at(clock.now()),
+            )
+            .await
+            .unwrap()
+            .last_seq;
+        let mut sink = RecordingSink::default();
+        follower.catch_up_on_restart(&mut sink, clock.now()).await;
+        assert_eq!(
+            sink.seen,
+            vec![(recovery, FollowerMode::Normal)],
+            "events after the pre-recovery tail belong to this process"
+        );
+        assert_eq!(follower.cursor(), recovery);
+    }
+
+    #[tokio::test]
+    async fn restart_replay_splits_at_the_resume_tail() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let clock = Arc::new(neha::clock::ManualClock::default());
+        let store = projected(&home, clock.clone()).await;
+        let (events, _) = broadcast::channel(64);
+        let baseline = append(&store, "seed", vec![joined("Ada")]).await;
+        let recent = store
+            .append(
+                AppendRequest::new(Id::new(), "recent", vec![joined("Recent")])
+                    .with_at(clock.now()),
+            )
+            .await
+            .unwrap()
+            .last_seq;
+        let start = FollowerStart {
+            cursor: baseline,
+            resumed: true,
+        };
+        let mut follower = RecordFollower::new(
+            Arc::clone(&store),
+            &events,
+            &start,
+            recent,
+            "test",
+            "test.cursor_expired",
+        );
+        let recovery = store
+            .append(
+                AppendRequest::new(Id::new(), "recovery", vec![joined("Recovery")])
+                    .with_at(clock.now()),
+            )
+            .await
+            .unwrap()
+            .last_seq;
+        let mut sink = RecordingSink::default();
+        follower.catch_up_on_restart(&mut sink, clock.now()).await;
+        assert_eq!(
+            sink.seen,
+            vec![
+                (recent, FollowerMode::RestartReplay),
+                (recovery, FollowerMode::Normal)
+            ],
+            "the pre-recovery backlog replays and the recovery event runs normally"
+        );
+        assert_eq!(follower.cursor(), recovery);
+    }
+
+    #[tokio::test]
+    async fn next_reports_a_sequence_gap_and_a_lagged_broadcast() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let clock = Arc::new(neha::clock::ManualClock::default());
+        let store = projected(&home, clock).await;
+        let first = append(&store, "seed", vec![joined("Ada")]).await;
+        let second = append(&store, "seed-2", vec![joined("Grace")]).await;
+        let third = append(&store, "seed-3", vec![joined("Linus")]).await;
+        let recorded = store
+            .reader()
+            .events_from(Seq::ZERO, 10)
+            .await
+            .unwrap()
+            .events;
+        assert_eq!(recorded.len(), 3);
+        assert_eq!(recorded[0].seq, first);
+        assert_eq!(recorded[1].seq, second);
+        assert_eq!(recorded[2].seq, third);
+
+        let (sender, _) = broadcast::channel(8);
+        let start = FollowerStart {
+            cursor: first,
+            resumed: true,
+        };
+        let mut follower = RecordFollower::new(
+            Arc::clone(&store),
+            &sender,
+            &start,
+            third,
+            "test",
+            "test.cursor_expired",
+        );
+        sender.send(Arc::new(recorded[2].clone())).unwrap();
+        assert!(
+            matches!(follower.next().await, FollowerInput::CatchUp),
+            "an out-of-order event asks for a store catch-up"
+        );
+
+        let (sender, _) = broadcast::channel(1);
+        let mut follower = RecordFollower::new(
+            Arc::clone(&store),
+            &sender,
+            &start,
+            third,
+            "test",
+            "test.cursor_expired",
+        );
+        sender.send(Arc::new(recorded[1].clone())).unwrap();
+        sender.send(Arc::new(recorded[2].clone())).unwrap();
+        assert!(
+            matches!(follower.next().await, FollowerInput::CatchUp),
+            "a lagged broadcast asks for a store catch-up"
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_cursor_clamps_a_persisted_cursor_above_the_startup_tail() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let clock = Arc::new(neha::clock::ManualClock::default());
+        let store = projected(&home, clock).await;
+        let fallback = append(&store, "seed", vec![joined("Ada")]).await;
+        let ahead = Seq::from_i64(fallback.as_i64() + 5).unwrap();
+        store.set_follower_cursor("test", ahead).await.unwrap();
+        let start = RecordFollower::resolve_cursor(&store, "test", fallback).await;
+        assert!(start.resumed);
+        assert_eq!(
+            start.cursor, fallback,
+            "a cursor ahead of the startup tail is clamped so no event is skipped"
+        );
+    }
+
+    #[tokio::test]
+    async fn catch_up_advances_to_the_pruned_floor_and_delivers_the_tail() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let clock = Arc::new(neha::clock::ManualClock::default());
+        let store = projected(&home, clock.clone()).await;
+        let now = clock.now();
+        let old_at =
+            Timestamp::from_microseconds(now.as_microseconds() - 10 * 86_400 * 1_000_000).unwrap();
+        let old = store
+            .append(AppendRequest::new(Id::new(), "old", vec![joined("Old")]).with_at(old_at))
+            .await
+            .unwrap()
+            .last_seq;
+        let later_at =
+            Timestamp::from_microseconds(now.as_microseconds() + 20 * 86_400 * 1_000_000).unwrap();
+        let tail = store
+            .append(AppendRequest::new(Id::new(), "tail", vec![joined("Tail")]).with_at(later_at))
+            .await
+            .unwrap()
+            .last_seq;
+        let report = store.prune_events(7, 1, later_at).await.unwrap();
+        assert!(report.floor_seq >= old, "{report:?}");
+        assert!(report.floor_seq < tail, "{report:?}");
+        let (events, _) = broadcast::channel(64);
+        let start = FollowerStart {
+            cursor: Seq::ZERO,
+            resumed: false,
+        };
+        let mut follower = RecordFollower::new(
+            Arc::clone(&store),
+            &events,
+            &start,
+            tail,
+            "test",
+            "test.cursor_expired",
+        );
+        let mut sink = RecordingSink::default();
+        follower.catch_up(&mut sink, FollowerMode::Normal).await;
+        assert_eq!(
+            sink.seen,
+            vec![(tail, FollowerMode::Normal)],
+            "the pruned floor is skipped and the retained tail is delivered"
+        );
+        assert_eq!(follower.cursor(), tail);
     }
 }

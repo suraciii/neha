@@ -54,10 +54,13 @@ async fn stop_and_flush_billing(
     server.close();
     server.runs.shutdown().await;
     // Let the outbound followers finish their short buffered flushes before
-    // the task set aborts them.
-    server
-        .wait_for_outbound_flush(crate::server::channel_outbound::OUTBOUND_FLUSH_WAIT)
-        .await;
+    // the task set aborts them. A fenced Pod must not send external requests
+    // or spend the flush budget.
+    if should_flush() {
+        server
+            .wait_for_outbound_flush(crate::server::channel_outbound::OUTBOUND_FLUSH_WAIT)
+            .await;
+    }
     tasks.shutdown().await;
     #[cfg(any(test, feature = "test-support"))]
     let _wait = fenced_wait_tracker.map(FencedSocketWaitTracker::enter);
@@ -761,11 +764,16 @@ impl HostedSpace {
                 }
                 self.server.runs.shutdown().await;
                 // The drain path never called `close()`, so ask the outbound
-                // followers to flush before their task set is aborted.
-                self.server.stop_channel_outbound();
-                self.server
-                    .wait_for_outbound_flush(crate::server::channel_outbound::OUTBOUND_FLUSH_WAIT)
-                    .await;
+                // followers to flush before their task set is aborted. A
+                // fenced Pod skips the flush wait and aborts at once.
+                if !is_now_fenced {
+                    self.server.stop_channel_outbound();
+                    self.server
+                        .wait_for_outbound_flush(
+                            crate::server::channel_outbound::OUTBOUND_FLUSH_WAIT,
+                        )
+                        .await;
+                }
                 // Stop the background Workers manager before their Workers: a
                 // live reconciler can restart an always_on Worker between stops.
                 self.tasks.shutdown().await;

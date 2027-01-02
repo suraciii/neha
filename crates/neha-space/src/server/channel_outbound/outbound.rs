@@ -46,13 +46,14 @@ pub fn spawn(server: Arc<SpaceServer>, cursor: Seq) -> JoinHandle<()> {
         return tokio::spawn(async {});
     }
     server.begin_outbound_flush();
+    let flush_guard = OutboundFlushGuard(Arc::clone(&server));
+    let mut channel_stopping = server.subscribe_channel_stopping();
+    let mut outbound = OutboundState::new(
+        server.channels.waiting_batch_window_us(),
+        server.subscribe_channel_stopping(),
+    );
     tokio::spawn(async move {
-        let _flush_guard = OutboundFlushGuard(Arc::clone(&server));
-        let mut channel_stopping = server.subscribe_channel_stopping();
-        let mut outbound = OutboundState::new(
-            server.channels.waiting_batch_window_us(),
-            server.subscribe_channel_stopping(),
-        );
+        let _flush_guard = flush_guard;
         let start = RecordFollower::resolve_cursor(&server.store, FOLLOWER_NAME, cursor).await;
         let resume_tail = cursor.max(start.cursor);
         let mut follower = RecordFollower::new(
@@ -270,9 +271,11 @@ async fn process_batch(
     }
 }
 
-/// Restart replay handles only recent terminal replies, still-pending waiting
-/// cards, and card-settlement cleanup; everything else is old notification
-/// material that must not replay after a restart.
+/// Restart replay handles only recent terminal replies, card-settlement
+/// cleanup, and pending SkillSave cards. Still-pending waiting cards are
+/// re-enqueued once by the startup scan that follows catch-up, with
+/// `channel_delivered_cards` deduplication; everything else is old
+/// notification material that must not replay after a restart.
 async fn deliver_event_on_restart(
     server: &Arc<SpaceServer>,
     event: &Event,
@@ -281,10 +284,6 @@ async fn deliver_event_on_restart(
     match event.kind {
         EventKind::RunFinished
         | EventKind::TaskStateChanged
-        | EventKind::ApprovalRequested
-        | EventKind::QuestionRequested
-        | EventKind::VaultRequested
-        | EventKind::RunWaiting
         | EventKind::ApprovalDecided
         | EventKind::ApprovalExpired
         | EventKind::QuestionDecided
@@ -293,6 +292,13 @@ async fn deliver_event_on_restart(
         | EventKind::VaultRequestGranted
         | EventKind::VaultDeclined
         | EventKind::CredentialExpired => deliver_event(server, event, outbound).await,
+        EventKind::RunWaiting => {
+            if server.channels.ensure_loaded().await.is_ok()
+                && !server.channels.connections().is_empty()
+            {
+                settle_takeover_wait(server, event, &mut outbound.deliveries).await;
+            }
+        }
         EventKind::MessageAdded if is_pending_skill_save_event(event) => {
             deliver_event(server, event, outbound).await;
         }
@@ -434,8 +440,18 @@ pub(super) async fn settle_delivered_cards<F>(
             server.channels.delete_delivered_card(&row).await;
             continue;
         };
-        if connection.kind != ChannelKind::Telegram || connection.status != ChannelStatus::Active {
+        if connection.kind != ChannelKind::Telegram
+            || matches!(
+                connection.status,
+                ChannelStatus::ReauthRequired | ChannelStatus::Disabled
+            )
+        {
             server.channels.delete_delivered_card(&row).await;
+            continue;
+        }
+        if connection.status != ChannelStatus::Active {
+            // A temporary pause keeps the row so a later settle can still
+            // clear the Telegram keyboard after the connection resumes.
             continue;
         }
         let server = Arc::clone(server);
@@ -447,9 +463,16 @@ pub(super) async fn settle_delivered_cards<F>(
                     server.channels.delete_delivered_card(&row).await;
                     return;
                 };
-                if current.kind != ChannelKind::Telegram || current.status != ChannelStatus::Active
+                if current.kind != ChannelKind::Telegram
+                    || matches!(
+                        current.status,
+                        ChannelStatus::ReauthRequired | ChannelStatus::Disabled
+                    )
                 {
                     server.channels.delete_delivered_card(&row).await;
+                    return;
+                }
+                if current.status != ChannelStatus::Active {
                     return;
                 }
                 let Ok(client) = server.channels.telegram_client(&current) else {
@@ -737,7 +760,7 @@ pub(crate) async fn send_text(
 
 /// Sends one text reply while the caller already holds the connection's send
 /// guard, so a multi-part result stays in order.
-pub(super) async fn send_text_inner(
+pub(crate) async fn send_text_inner(
     server: &std::sync::Arc<SpaceServer>,
     connection: &crate::channel::service::ChannelConnection,
     text: &str,

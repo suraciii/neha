@@ -4827,7 +4827,7 @@ async fn restart_replay_resends_only_recent_still_pending_t1_waits() {
         Arc::clone(&server.store),
         &server.events,
         &start,
-        baseline.last_seq,
+        backlog.last_seq,
         super::FOLLOWER_NAME,
         "push.cursor_expired",
     );
@@ -4851,6 +4851,108 @@ async fn restart_replay_resends_only_recent_still_pending_t1_waits() {
         "only the still-pending recent T1 wait is re-sent; decided cards and finished Runs stay silent"
     );
     assert_eq!(follower.cursor(), backlog.last_seq);
+    server.close();
+    server.store.checkpoint().await.unwrap();
+}
+
+#[tokio::test]
+async fn restart_delivers_a_recovery_failed_run_finished_as_normal() {
+    use neha_record_sql::store::AppendRequest;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let clock = Arc::new(neha::clock::ManualClock::default());
+    let server = bare_push_server(home, clock.clone()).await;
+    let (service, endpoint) = CountingPushService::start().await;
+    let owner = Id::new();
+    let session = Id::new();
+    server
+        .push
+        .subscribe(
+            owner,
+            session,
+            endpoint,
+            P256DH.to_owned(),
+            AUTH.to_owned(),
+            None,
+        )
+        .await
+        .unwrap();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let message = Id::new();
+    let baseline = server
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "push-recovery-baseline",
+                push_state_drafts(owner, computer, bot, chat, &[(message, run)]),
+            )
+            .with_at(clock.now()),
+        )
+        .await
+        .unwrap();
+    let start = crate::record_follower::FollowerStart {
+        cursor: baseline.last_seq,
+        resumed: true,
+    };
+    let mut follower = RecordFollower::new(
+        Arc::clone(&server.store),
+        &server.events,
+        &start,
+        baseline.last_seq,
+        super::FOLLOWER_NAME,
+        "push.cursor_expired",
+    );
+    let failed = server
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "push-recovery-failed",
+                vec![
+                    neha::record::EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        serde_json::json!({
+                            "run": run,
+                            "status": "failed",
+                            "reply": null,
+                            "usage": null,
+                            "error": "interrupted during restart",
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(clock.now()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(failed.last_seq, baseline.last_seq.next().unwrap());
+    let context = PushContext {
+        push: Arc::clone(&server.push),
+        store: Arc::clone(&server.store),
+        state: server.state.clone(),
+        events: server.events.clone(),
+        host: Arc::new(LiveTestPushHost { session }),
+        clock: server.clock().clone(),
+    };
+    let mut storm = Storm::default();
+    let mut sink = PushSink {
+        context: &context,
+        storm: &mut storm,
+    };
+    follower.catch_up_on_restart(&mut sink, clock.now()).await;
+    assert_eq!(
+        service.count(),
+        1,
+        "a clean restart delivers the recovery RunFinished(Failed) as a normal T1 notice"
+    );
+    assert_eq!(follower.cursor(), failed.last_seq);
     server.close();
     server.store.checkpoint().await.unwrap();
 }
@@ -4883,7 +4985,7 @@ async fn restart_skips_an_old_notification_backlog() {
     let chat = Id::new();
     let run = Id::new();
     let message = Id::new();
-    let reply = Id::new();
+    let approval = Id::new();
     let baseline = server
         .store
         .append(
@@ -4904,30 +5006,15 @@ async fn restart_skips_an_old_notification_backlog() {
             AppendRequest::new(
                 Id::new(),
                 "push-old-backlog",
-                vec![
-                    neha::record::EventDraft::new(
-                        EventKind::MessageAdded,
-                        Author::Bot(bot),
-                        serde_json::json!({
-                            "message": reply,
-                            "chat": chat,
-                            "text": "old reply",
-                            "run": run,
-                            "reply_to": message,
-                        }),
-                    )
-                    .acting(owner),
-                    neha::record::EventDraft::new(
-                        EventKind::RunFinished,
-                        Author::Bot(bot),
-                        serde_json::json!({
-                            "run": run,
-                            "status": "succeeded",
-                            "reply": reply,
-                        }),
-                    )
-                    .acting(owner),
-                ],
+                vec![push_approval_draft(
+                    owner,
+                    computer,
+                    bot,
+                    chat,
+                    run,
+                    approval,
+                    "Old pending card",
+                )],
             )
             .with_at(old_at),
         )
@@ -4962,7 +5049,7 @@ async fn restart_skips_an_old_notification_backlog() {
     assert_eq!(
         service.count(),
         0,
-        "a backlog older than the replay window must not replay notifications"
+        "a still-pending Approval older than the replay window must not notify after restart"
     );
     assert_eq!(follower.cursor(), old.last_seq);
     server.close();

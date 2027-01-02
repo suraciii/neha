@@ -80,7 +80,8 @@ use self::media::{
     deep_link_origin, deliver_file, deliver_invitation, deliver_page, finished_run_cards,
     skip_reason, view_card_is_interactive,
 };
-use self::outbound::{send_telegram_card_inner, send_text_inner};
+use self::outbound::send_telegram_card_inner;
+pub(crate) use self::outbound::send_text_inner;
 #[cfg(feature = "test-support")]
 use self::run_result::finished_run;
 use self::run_result::{
@@ -145,12 +146,7 @@ const BATCH_TICK: Duration = Duration::from_millis(500);
 /// The name of the channel outbound follower's persisted cursor in `meta`.
 pub(crate) const FOLLOWER_NAME: &str = "channel_outbound";
 
-/// How long a stopping Space keeps flushing buffered cards.
-///
-/// The budget covers one `assist_llm` terminal summary ([`ASSIST_TIMEOUT`],
-/// 4 s) plus a channel send attempt, so shutdown never cancels a flush while
-/// its summary is still running and drops the buffered cards.
-pub(crate) const SHUTDOWN_FLUSH_TIMEOUT: Duration = Duration::from_secs(6);
+pub(crate) use crate::record_follower::SHUTDOWN_FLUSH_TIMEOUT;
 
 const _: () =
     assert!(SHUTDOWN_FLUSH_TIMEOUT.as_secs() >= crate::assist_llm::ASSIST_TIMEOUT.as_secs() + 2);
@@ -158,6 +154,8 @@ const _: () =
 /// How long a stopping Space waits for both outbound followers to flush before
 /// aborting their tasks.
 pub(crate) const OUTBOUND_FLUSH_WAIT: Duration = Duration::from_secs(7);
+
+const _: () = assert!(OUTBOUND_FLUSH_WAIT.as_secs() > SHUTDOWN_FLUSH_TIMEOUT.as_secs());
 
 /// The most outbound delivery tasks one loop keeps in flight at once.
 const MAX_IN_FLIGHT_DELIVERIES: usize = 64;

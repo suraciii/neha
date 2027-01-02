@@ -33,6 +33,7 @@ use tokio::task::JoinHandle;
 use crate::presence::NoticeKind;
 use crate::record_follower::{FollowerInput, FollowerMode, RecordFollower, RecordFollowerSink};
 use crate::secrets::Secrets;
+use neha_record::state::waits::{ActiveWait, WaitSlots};
 use neha_record::state::{ContainerKind, HasGrants, SharedState, State, StateAccess};
 use neha_record_sql::store::ProjectedStore;
 #[cfg(test)]
@@ -1667,8 +1668,9 @@ pub(crate) fn spawn(
     stopping: tokio::sync::broadcast::Receiver<()>,
 ) -> JoinHandle<()> {
     context.host.begin_push_flush();
+    let flush_guard = PushFlushGuard(Arc::clone(&context.host));
     tokio::spawn(async move {
-        let _flush_guard = PushFlushGuard(Arc::clone(&context.host));
+        let _flush_guard = flush_guard;
         let start = RecordFollower::resolve_cursor(&context.store, FOLLOWER_NAME, cursor).await;
         let resume_tail = cursor.max(start.cursor);
         let mut follower = RecordFollower::new(
@@ -1747,7 +1749,11 @@ pub(crate) fn spawn(
                 }
                 Wake::Timer => flush_storm(&context, &mut storm).await,
                 Wake::Stopping => {
-                    flush_storm_on_shutdown(&context, &mut storm).await;
+                    let _ = tokio::time::timeout(
+                        crate::record_follower::SHUTDOWN_FLUSH_TIMEOUT,
+                        flush_storm_on_shutdown(&context, &mut storm),
+                    )
+                    .await;
                     follower.persist().await;
                     break;
                 }
@@ -1873,14 +1879,20 @@ async fn restart_replay_event_pending(context: &PushContext, event: &Event) -> b
             let Ok(data) = serde_json::from_value::<VaultRequested>(event.data.clone()) else {
                 return false;
             };
-            context
+            let pending = context
                 .store
                 .reader()
                 .vault_request(data.request)
                 .await
                 .ok()
                 .flatten()
-                .is_some_and(|view| view.pending())
+                .is_some_and(|view| view.pending());
+            pending
+                && context.state.read().ok().is_some_and(|state| {
+                    state.runs.get(&data.run).is_some_and(|run| {
+                        run.active_wait() == Some(ActiveWait::VaultRequest(data.request))
+                    })
+                })
         }
         EventKind::RunWaiting => {
             let Ok(data) = serde_json::from_value::<neha::record::RunWaiting>(event.data.clone())
