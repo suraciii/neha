@@ -20,10 +20,10 @@ use tokio::net::TcpListener;
 use neha::record::OAuthTokenAuthMethod;
 
 use super::{
-    MAX_REGISTRATIONS, OAuthClient, OAuthClientChoice, OAuthClientSource, OAuthError,
-    ProtectedResourceFailure, RegistrationCache, advertises_client_metadata_documents,
-    client_metadata_document_url, host_is_public, issuer_key, protected_resource_metadata_urls,
-    protected_resource_with_root_fallback, public_https_origin,
+    CLIENT_METADATA_ORIGIN_REQUIRED, MAX_REGISTRATIONS, OAuthClient, OAuthClientChoice,
+    OAuthClientSource, OAuthError, ProtectedResourceFailure, RegistrationCache,
+    advertises_client_metadata_documents, client_metadata_document_url, host_is_public, issuer_key,
+    protected_resource_metadata_urls, protected_resource_with_root_fallback, public_https_origin,
 };
 
 /// The redirect base every test signs in with.
@@ -1068,6 +1068,7 @@ async fn a_path_scoped_metadata_server_error_does_not_fall_back_to_the_origin_ro
         .unwrap_err();
 
     assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
+    assert!(error.to_string().contains("HTTP 500"), "{error}");
     assert_eq!(fake.well_known_metadata.load(Ordering::SeqCst), 1);
     assert_eq!(
         fake.root_metadata.load(Ordering::SeqCst),
@@ -1087,7 +1088,7 @@ async fn an_anonymous_handshake_keeps_the_metadata_server_error() {
         fake
     })
     .await;
-    let error = OAuthClient::new()
+    let error_500 = OAuthClient::new()
         .begin(
             &format!("{base}/no401"),
             REDIRECT_BASE,
@@ -1097,7 +1098,8 @@ async fn an_anonymous_handshake_keeps_the_metadata_server_error() {
         .await
         .unwrap_err();
 
-    assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
+    assert!(matches!(error_500, OAuthError::Protocol(_)), "{error_500}");
+    assert!(error_500.to_string().contains("HTTP 500"), "{error_500}");
     assert_eq!(fake.root_metadata.load(Ordering::SeqCst), 0);
 
     // A missing document at both addresses is still an anonymous server with
@@ -1110,7 +1112,7 @@ async fn an_anonymous_handshake_keeps_the_metadata_server_error() {
         fake
     })
     .await;
-    let error = OAuthClient::new()
+    let error_404 = OAuthClient::new()
         .begin(
             &format!("{base}/no401"),
             REDIRECT_BASE,
@@ -1119,7 +1121,11 @@ async fn an_anonymous_handshake_keeps_the_metadata_server_error() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
+    assert_eq!(
+        error_404,
+        OAuthError::Protocol("the MCP server advertises no authorization server".to_owned())
+    );
+    assert_ne!(error_500, error_404);
 }
 
 #[tokio::test]
@@ -1748,9 +1754,10 @@ async fn a_client_metadata_document_needs_a_public_https_origin() {
             .await
             .unwrap_err();
 
-        assert!(
-            matches!(error, OAuthError::Protocol(_)),
-            "{origin:?}: {error}"
+        assert_eq!(
+            error,
+            OAuthError::Protocol(CLIENT_METADATA_ORIGIN_REQUIRED.to_owned()),
+            "{origin:?}"
         );
         assert!(
             fake.registrations.lock().unwrap().is_empty(),
@@ -1778,7 +1785,10 @@ async fn a_cimd_flow_with_a_redirect_outside_the_metadata_origin_is_refused() {
         .await
         .unwrap_err();
 
-    assert!(matches!(error, OAuthError::Protocol(_)), "{error}");
+    assert_eq!(
+        error,
+        OAuthError::Protocol(CLIENT_METADATA_ORIGIN_REQUIRED.to_owned())
+    );
 }
 
 #[tokio::test]
@@ -2023,6 +2033,10 @@ async fn a_refused_token_request_names_only_a_known_oauth_error_code() {
     assert!(
         matches!(&error, OAuthError::Refused(code) if code == "invalid_grant"),
         "{error}"
+    );
+    assert_eq!(
+        message, "the authorization server refused the token request (invalid_grant)",
+        "a known refusal code is named in the display"
     );
     assert!(!message.contains(code), "{message}");
     assert!(!message.contains(&plan.code_verifier), "{message}");

@@ -250,22 +250,32 @@ async fn mcp_config_refuses_ssh_process_local_hosted_and_offline() {
     // SSH Computers dial no daemon.
     let (space, account, computer) = computer_of_kind("ssh", "/srv").await;
     let links = ComputerLinks::new();
+    let (_link, mut outgoing) = connect_test_link(&links, computer, CHANNEL_VERSION);
     let context = space.context_builder().links(&links).build();
     let error = computer_mcp_config_get(&context.computers_env(), &account, computer)
         .await
         .err()
         .expect("an SSH Computer has no daemon channel");
     assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+    assert!(
+        outgoing.try_recv().is_err(),
+        "an SSH Computer receives no MCP configuration frame"
+    );
 
     // A process-local Hosted Computer runs inside the Space and has no link.
     let (space, account, computer) = computer_of_kind("hosted", "/workspace").await;
     let links = ComputerLinks::new();
+    let (_link, mut outgoing) = connect_test_link(&links, computer, CHANNEL_VERSION);
     let context = space.context_builder().links(&links).build();
     let error = computer_mcp_config_get(&context.computers_env(), &account, computer)
         .await
         .err()
         .expect("a process-local Hosted Computer has no daemon channel");
     assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+    assert!(
+        outgoing.try_recv().is_err(),
+        "a process-local Hosted Computer receives no MCP configuration frame"
+    );
 
     // A disconnected Local Computer is offline.
     let (space, account, computer) = computer_of_kind("local", "/home/ada/Neha").await;
@@ -537,6 +547,10 @@ async fn an_owner_tests_a_computer_mcp_server_and_scrubs_vault_secrets_on_failur
         !message.contains(secret_value),
         "exposed Vault value must be scrubbed from test errors: {message}"
     );
+    assert!(
+        message.contains("failed with token"),
+        "non-secret context stays readable: {message}"
+    );
 }
 
 #[tokio::test]
@@ -570,6 +584,7 @@ async fn computer_mcp_test_enforces_ownership_names_and_daemon_boundaries() {
     // SSH Computer is refused.
     let (space, account, ssh_computer) = computer_of_kind("ssh", "/srv").await;
     let links = ComputerLinks::new();
+    let (_link, mut outgoing) = connect_test_link(&links, ssh_computer, CHANNEL_VERSION);
     let context = space.context_builder().links(&links).build();
     let error = computer_mcp_test(
         &context.computers_env(),
@@ -581,10 +596,15 @@ async fn computer_mcp_test_enforces_ownership_names_and_daemon_boundaries() {
     .err()
     .expect("SSH Computer cannot test Computer MCP");
     assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+    assert!(
+        outgoing.try_recv().is_err(),
+        "an SSH Computer receives no MCP test frame"
+    );
 
     // Process-local Hosted Computer is refused.
     let (space, account, hosted_computer) = computer_of_kind("hosted", "/workspace").await;
     let links = ComputerLinks::new();
+    let (_link, mut outgoing) = connect_test_link(&links, hosted_computer, CHANNEL_VERSION);
     let context = space.context_builder().links(&links).build();
     let error = computer_mcp_test(
         &context.computers_env(),
@@ -596,6 +616,10 @@ async fn computer_mcp_test_enforces_ownership_names_and_daemon_boundaries() {
     .err()
     .expect("process-local Hosted Computer cannot test Computer MCP");
     assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+    assert!(
+        outgoing.try_recv().is_err(),
+        "a process-local Hosted Computer receives no MCP test frame"
+    );
 
     // Worker-backed Hosted Computer succeeds.
     let links = ComputerLinks::with_hosted_workers();
