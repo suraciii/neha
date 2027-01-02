@@ -97,6 +97,11 @@ export interface RunDetailSheetProps {
   // Dismisses an overlay above the sheet (such as an image lightbox) before
   // mobile system Back steps back inside or closes the sheet.
   onDismissOverlay?: () => boolean;
+  // The direct inspection sheet shares the outer overlay's single phone
+  // history step; when false this sheet never pushes or pops its own entry.
+  ownHistory?: boolean;
+  // Opens the full Run reader from a direct inspection drawer.
+  onViewFullRun?: (trigger: HTMLElement) => void;
   onClose: () => void;
   onOpenConversation: (target: ProcessConversationTarget, replaceHistory: boolean) => void;
   onOpenApproval: (approval: string) => void;
@@ -288,6 +293,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
   const usageTarget = target.kind === "usage";
   const approvalTarget = target.kind === "approval" ? target : null;
   const key = keyFor(props.run, target);
+  const ownHistory = () => props.ownHistory !== false;
 
   const [full, setFull] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
@@ -890,7 +896,14 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
       props.onClose();
     },
   });
-  onSettled(() => dialog.show({ replace: props.replaceHistory === true }));
+  onSettled(() => {
+    if (ownHistory()) dialog.show({ replace: props.replaceHistory === true });
+  });
+
+  function requestClose() {
+    if (ownHistory()) dialog.close();
+    else props.onClose();
+  }
 
   // Unwind the sheet's own history step first on mobile before asking the
   // parent Run card to close and focus the approval card in Chat.
@@ -1194,7 +1207,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
     const delta = event.clientY - dragStart;
     stopDrag();
     if (panel) panel.style.transform = "";
-    if (delta > 80) dialog.close();
+    if (delta > 80) requestClose();
   }
 
   function dragCancel(event: PointerEvent) {
@@ -1262,7 +1275,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
         closeButton = element;
       }}
       restoreFocus={() => props.opener?.()}
-      onClose={() => dialog.close()}
+      onClose={requestClose}
       onEscape={stepBack}
       onBackdrop={stepBack}
       headerStart={
@@ -1362,6 +1375,17 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
             }`}
           >
             {footer()}
+            <Show when={props.onViewFullRun}>
+              {(viewFull) => (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={(event) => viewFull()(event.currentTarget)}
+                >
+                  {t("chat.activity.viewFull")}
+                </Button>
+              )}
+            </Show>
             <span class="sr-only" aria-live="polite">
               {announcement()}
             </span>

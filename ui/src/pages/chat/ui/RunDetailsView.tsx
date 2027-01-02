@@ -20,7 +20,6 @@ import type {
   ProviderScope,
   RunItemDetailResult,
   RunStatus,
-  RunTrace,
   RunTraceResult,
   TraceAction,
   TraceDirection,
@@ -67,6 +66,16 @@ import {
   approvalTargetText,
 } from "./runDetailText";
 import {
+  fetchInitialRunTrace,
+  firstStep,
+  type LocatedTraceAction,
+  lastStep,
+  locateTraceAction,
+  mergeTrace,
+  PAGE_SIZE,
+  recordActionOrder,
+} from "./runTraceLoader";
+import {
   type actionRowStatus,
   buildTraceRows,
   contentSteps,
@@ -103,8 +112,6 @@ interface RunDetailsViewProps {
   viewerIsAdmin?: boolean;
 }
 
-const PAGE_SIZE = 20;
-
 function runStatusLabel(status: RunStatus): string {
   if (status === "queued") return t("runDetails.status.queued");
   if (status === "running") return t("runDetails.status.running");
@@ -112,156 +119,6 @@ function runStatusLabel(status: RunStatus): string {
   if (status === "succeeded") return t("runDetails.status.succeeded");
   if (status === "failed") return t("runDetails.status.failed");
   return t("runDetails.status.cancelled");
-}
-
-function firstStep(steps: TraceStep[]): number | undefined {
-  return steps.reduce<number | undefined>((first, step) => {
-    if (first === undefined || step.step < first) return step.step;
-    return first;
-  }, undefined);
-}
-
-function lastStep(steps: TraceStep[]): number | undefined {
-  return steps.reduce<number | undefined>((last, step) => {
-    if (last === undefined || step.step > last) return step.step;
-    return last;
-  }, undefined);
-}
-
-function uniqueActions(actions: TraceAction[]): TraceAction[] {
-  const seen = new Set<string>();
-  return actions.filter((action) => {
-    if (seen.has(action.action)) return false;
-    seen.add(action.action);
-    return true;
-  });
-}
-
-function findAction(trace: RunTraceResult, action: string): TraceAction | undefined {
-  for (const step of trace.steps) {
-    for (const candidate of step.actions) {
-      if (candidate.action === action) return candidate;
-    }
-  }
-  return undefined;
-}
-
-function stepOfAction(trace: RunTraceResult, action: string): number | null {
-  for (const step of trace.steps) {
-    for (const candidate of step.actions) {
-      if (candidate.action === action) return step.step;
-    }
-  }
-  return null;
-}
-
-type ActionOrderRequest = Pick<RunTrace, "step_cursor" | "action_cursor">;
-
-function actionOrderKey(step: number, action: string): string {
-  return `${step}\u0000${action}`;
-}
-
-// Records where each loaded call sits inside its Step. A page that re-reads a
-// Step from the other edge can overlap calls the trace already holds; the
-// ordinal lets the merge put both slices back in the server's order.
-function recordActionOrder(
-  order: Map<string, number>,
-  result: RunTraceResult,
-  direction: TraceDirection,
-  request: ActionOrderRequest,
-): void {
-  for (const step of result.steps) {
-    if (step.actions.length === 0) continue;
-    let start: number;
-    if (direction === "forward") {
-      start =
-        request.step_cursor !== undefined && step.step === request.step_cursor
-          ? (request.action_cursor ?? 0)
-          : 0;
-    } else if (request.action_cursor !== undefined && step.step === request.step_cursor) {
-      start = Math.max(0, request.action_cursor - step.actions.length);
-    } else {
-      // A backward page that cuts a Step keeps its newest calls, so the Step's
-      // omitted count is where the loaded slice begins.
-      start = step.omitted_actions;
-    }
-    step.actions.forEach((entry, offset) => {
-      const key = actionOrderKey(step.step, entry.action);
-      if (!order.has(key)) order.set(key, start + offset);
-    });
-  }
-}
-
-// A page may repeat the Step whose action cursor it continued. Keep one Step,
-// put its calls in chronological order, and count only the calls neither page
-// loaded as omitted.
-function mergeSteps(
-  current: TraceStep[],
-  incoming: TraceStep[],
-  direction: TraceDirection,
-  order: ReadonlyMap<string, number>,
-): TraceStep[] {
-  const merged = new Map<number, TraceStep>();
-  for (const step of current) merged.set(step.step, step);
-  for (const step of incoming) {
-    const existing = merged.get(step.step);
-    if (!existing) {
-      merged.set(step.step, step);
-      continue;
-    }
-    const deduped =
-      direction === "backward"
-        ? uniqueActions([...step.actions, ...existing.actions])
-        : uniqueActions([...existing.actions, ...step.actions]);
-    const allOrdered =
-      order.size > 0 &&
-      deduped.every((entry) => order.has(actionOrderKey(step.step, entry.action)));
-    const actions = allOrdered
-      ? [...deduped].sort(
-          (left, right) =>
-            (order.get(actionOrderKey(step.step, left.action)) ?? 0) -
-            (order.get(actionOrderKey(step.step, right.action)) ?? 0),
-        )
-      : deduped;
-    // The Step's full call count is knowable from either page: the calls the
-    // page included plus those it omitted. A merged Step omits only the calls
-    // neither side loaded.
-    const total = Math.max(
-      existing.actions.length + existing.omitted_actions,
-      step.actions.length + step.omitted_actions,
-    );
-    merged.set(step.step, {
-      ...existing,
-      actions,
-      omitted_actions: Math.max(0, total - actions.length),
-      usage: step.usage ?? existing.usage,
-      reasoning: step.reasoning ?? existing.reasoning,
-      ...(step.web_activities !== undefined && step.web_activities.length > 0
-        ? { web_activities: step.web_activities }
-        : {}),
-    });
-  }
-  return [...merged.values()].sort((left, right) => left.step - right.step);
-}
-
-function mergeTrace(
-  current: RunTraceResult,
-  incoming: RunTraceResult,
-  direction: TraceDirection,
-  order: ReadonlyMap<string, number>,
-): RunTraceResult {
-  // A page read toward one edge still reports work on the other edge. That
-  // work is already loaded, so only the edge the page extended decides its
-  // button; otherwise the two buttons recreate each other forever.
-  return {
-    ...incoming,
-    steps: mergeSteps(current.steps, incoming.steps, direction, order),
-    has_earlier: direction === "backward" ? incoming.has_earlier : current.has_earlier,
-    has_later:
-      direction === "forward"
-        ? incoming.has_later || incoming.next_action_cursor !== undefined
-        : current.has_later,
-  };
 }
 
 function actionSuffix(action: TraceAction): string {
@@ -403,51 +260,21 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     gen: number,
     focus: string,
     initial: RunTraceResult,
-  ): Promise<{ step: number; action: TraceAction } | null> {
-    let current = initial;
-    let earlierCursor = initial.next_action_cursor;
-    const seen = new Set<string>();
-    while (findAction(current, focus) === undefined) {
-      if (gen !== generation) return null;
-      const edge = firstStep(current.steps);
-      if (edge === undefined) break;
-      if (earlierCursor === undefined && !current.has_earlier) break;
-      const stepCursor = earlierCursor === undefined ? edge - 1 : edge;
-      const key = `${stepCursor}:${earlierCursor ?? ""}`;
-      if (seen.has(key)) break;
-      seen.add(key);
-      const requestActionCursor = earlierCursor;
-      setPaging("earlier");
-      try {
-        const next = await props.commands.command("run_trace", {
-          run: props.run,
-          step_cursor: stepCursor,
-          ...(requestActionCursor === undefined ? {} : { action_cursor: requestActionCursor }),
-          direction: "backward",
-          limit: PAGE_SIZE,
-        });
-        if (gen !== generation) return null;
-        recordActionOrder(actionOrder, next, "backward", {
-          step_cursor: stepCursor,
-          ...(requestActionCursor === undefined ? {} : { action_cursor: requestActionCursor }),
-        });
-        current = mergeTrace(current, next, "backward", actionOrder);
-        earlierCursor = next.next_action_cursor;
+  ): Promise<LocatedTraceAction | null> {
+    return locateTraceAction(props.commands, props.run, focus, initial, {
+      order: actionOrder,
+      isCurrent: () => gen === generation,
+      onPage: (current, earlierCursor) => {
         setTrace(current);
-        setEarlierActionCursor(next.next_action_cursor);
-      } catch {
+        setEarlierActionCursor(earlierCursor);
+      },
+      onPaging: (paging) => {
+        if (gen === generation) setPaging(paging);
+      },
+      onError: () => {
         if (gen === generation) setPageError(true);
-        break;
-      } finally {
-        if (gen === generation) setPaging(null);
-      }
-    }
-    if (gen !== generation) return null;
-    const found = findAction(current, focus);
-    if (found === undefined) return null;
-    const step = stepOfAction(current, focus);
-    if (step === null) return null;
-    return { step, action: found };
+      },
+    });
   }
 
   function hasRecordedSheetStep(): boolean {
@@ -470,13 +297,9 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     if (hasRecordedSheetStep()) reusableSheetStep = true;
     resetForRun();
     setLoading(true);
-    let focused: { step: number; action: TraceAction } | null = null;
+    let focused: LocatedTraceAction | null = null;
     try {
-      const next = await props.commands.command("run_trace", {
-        run,
-        direction: "backward",
-        limit: PAGE_SIZE,
-      });
+      const next = await fetchInitialRunTrace(props.commands, run);
       if (gen !== generation) return;
       recordActionOrder(actionOrder, next, "backward", {});
       setTrace(next);

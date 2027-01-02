@@ -77,6 +77,7 @@ import {
   createChatRuntime,
   createTemplateLinks,
   DeleteBotDialog,
+  DirectRunDetailSheet,
   emptyChatState,
   type GroupAction,
   GroupActionDialog,
@@ -2277,6 +2278,7 @@ export default function App() {
         onOpenAllTasks: () => selectView("all-tasks"),
         onOpenGroupBoard: openGroupBoard,
         onOpenRun: runDetails.open,
+        onInspect: runDetails.openInspect,
         onOpenActiveRun: openActiveRunTarget,
         onOpenConcurrencySettings: () => {
           requestPreferencesAnchor("concurrency");
@@ -2959,36 +2961,56 @@ export default function App() {
                             <Show when={runDetails.run()} keyed>
                               {(run) => (
                                 <Show
-                                  when={runDetails.plan()}
+                                  when={runDetails.inspect()}
                                   fallback={
-                                    <Loading fallback={null}>
-                                      <RunDetailsView
-                                        run={run}
-                                        focusAction={runDetails.focusAction()}
-                                        commands={commands}
-                                        computers={chatState.computers}
-                                        bots={chatState.bots}
-                                        viewerIsAdmin={
-                                          account().role === "owner" || account().role === "admin"
-                                        }
-                                        onClose={runDetails.close}
-                                        onBack={runDetails.back}
-                                        hasParent={runDetails.hasParent()}
-                                        initialScrollTop={runDetails.restoreScroll()}
-                                        onOpenRun={runDetails.open}
-                                        onOpenSettingsModels={openModelsSettings}
-                                      />
-                                    </Loading>
+                                    <Show
+                                      when={runDetails.plan()}
+                                      fallback={
+                                        <Loading fallback={null}>
+                                          <RunDetailsView
+                                            run={run}
+                                            focusAction={runDetails.focusAction()}
+                                            commands={commands}
+                                            computers={chatState.computers}
+                                            bots={chatState.bots}
+                                            viewerIsAdmin={
+                                              account().role === "owner" ||
+                                              account().role === "admin"
+                                            }
+                                            onClose={runDetails.close}
+                                            onBack={runDetails.back}
+                                            hasParent={runDetails.hasParent()}
+                                            initialScrollTop={runDetails.restoreScroll()}
+                                            onOpenRun={runDetails.open}
+                                            onOpenSettingsModels={openModelsSettings}
+                                          />
+                                        </Loading>
+                                      }
+                                    >
+                                      {(source) => (
+                                        <Loading fallback={null}>
+                                          <PlanPeekView
+                                            run={run}
+                                            source={source()}
+                                            initialScrollTop={runDetails.restoreScroll()}
+                                            onViewRun={runDetails.viewRunFromPlan}
+                                            onClose={runDetails.close}
+                                          />
+                                        </Loading>
+                                      )}
+                                    </Show>
                                   }
                                 >
-                                  {(source) => (
+                                  {(target) => (
                                     <Loading fallback={null}>
-                                      <PlanPeekView
+                                      <DirectRunDetailSheet
                                         run={run}
-                                        source={source()}
-                                        initialScrollTop={runDetails.restoreScroll()}
-                                        onViewRun={runDetails.viewRunFromPlan}
+                                        target={target()}
+                                        commands={commands}
+                                        computers={chatState.computers}
+                                        opener={runDetails.trigger()}
                                         onClose={runDetails.close}
+                                        onViewFullRun={runDetails.viewRunFromInspect}
                                       />
                                     </Loading>
                                   )}

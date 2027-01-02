@@ -109,8 +109,10 @@
     white-space: normal;
   }
 
-  button.activity__head:hover {
-    background: var(--ink-hover-soft);
+  @media (hover: hover) {
+    button.activity__head:hover {
+      background: var(--ink-hover-soft);
+    }
   }
 
   .activity__head .icon {
@@ -119,6 +121,17 @@
 
   .activity__head .bav {
     --bav-size: 28px;
+  }
+
+  .activity__title-wrap {
+    display: inline-grid;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .activity__title-wrap > * {
+    grid-area: 1 / 1;
+    min-width: 0;
   }
 
   .activity__title,
@@ -131,6 +144,13 @@
 
   .activity__title {
     color: var(--ink);
+  }
+
+  .activity__title-measure {
+    visibility: hidden;
+    overflow: hidden;
+    white-space: nowrap;
+    pointer-events: none;
   }
 
   .activity__bot {
@@ -393,16 +413,18 @@
     min-width: 0;
   }
 
-  .activity__row {
+  .activity__row,
+  .activity__row-btn {
     display: flex;
     align-items: center;
     justify-content: flex-start;
-    gap: var(--sp-2);
+    gap: calc(var(--sp-3) / 2);
     width: 100%;
     min-width: 0;
-    min-height: var(--h-ctl-sm);
+    min-height: var(--h-row-compact);
     margin: 0;
-    padding: 0 var(--sp-2);
+    padding-block: 0;
+    padding-inline: var(--sp-1);
     border: 0;
     border-radius: var(--r-sm);
     background: transparent;
@@ -414,9 +436,11 @@
     white-space: normal;
   }
 
-  button.activity__row:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
+  @media (hover: hover) {
+    .activity__row-btn:hover {
+      background: var(--ink-hover-soft);
+      color: var(--ink);
+    }
   }
 
   .activity__row-label {
@@ -430,9 +454,14 @@
     color: var(--ink);
   }
 
-  .activity__row--failed,
-  button.activity__row--failed:hover {
+  .activity__row--failed {
     color: var(--danger);
+  }
+
+  @media (hover: hover) {
+    .activity__row-btn.activity__row--failed:hover {
+      color: var(--danger);
+    }
   }
 
   .activity__row-text {
@@ -468,6 +497,20 @@
     height: var(--sp-4);
     color: var(--ink-4);
     transform: rotate(-90deg);
+  }
+
+  .activity__row-btn .activity__row-chev {
+    opacity: 0;
+  }
+
+  .activity__row-btn:focus-visible .activity__row-chev {
+    opacity: 1;
+  }
+
+  @media (hover: hover) {
+    .activity__row-btn:hover .activity__row-chev {
+      opacity: 1;
+    }
   }
 
   .activity__mark {
@@ -529,8 +572,10 @@
     font-weight: 400;
   }
 
-  .activity__sources .disclosure__trigger:hover {
-    color: var(--ink-2);
+  @media (hover: hover) {
+    .activity__sources .disclosure__trigger:hover {
+      color: var(--ink-2);
+    }
   }
 
   .activity__sources .disclosure__content {
@@ -552,9 +597,11 @@
     line-height: 1.4;
   }
 
-  .activity__earlier:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink-2);
+  @media (hover: hover) {
+    .activity__earlier:hover {
+      background: var(--ink-hover-soft);
+      color: var(--ink-2);
+    }
   }
 
   /* Files produced by the Run follow its action stream. They are rows within
@@ -610,10 +657,55 @@
     line-height: 1.4;
   }
 
-  .activity__details:hover,
-  .activity__view-full:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
+  @media (hover: hover) {
+    .activity__details:hover,
+    .activity__view-full:hover,
+    .activity__usage:hover {
+      background: var(--ink-hover-soft);
+      color: var(--ink);
+    }
+  }
+
+  .activity__full-kinds {
+    margin: 0;
+    padding: var(--sp-1) var(--sp-2);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+  }
+
+  .activity__usage {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-1);
+    width: 100%;
+    min-width: 0;
+    min-height: var(--h-ctl-sm);
+    margin: 0;
+    padding: 0 var(--sp-2);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .activity__usage-text {
+    min-width: 0;
+  }
+
+  .activity__usage .icon {
+    flex: none;
+    color: var(--ink-4);
   }
 
   /* The support link shares the detail rows' inset so its label starts on the
@@ -646,7 +738,8 @@
   @media (forced-colors: none) {
     :where(html:not([data-input-modality="pointer"])) .activity__head:focus-visible,
     :where(html:not([data-input-modality="pointer"])) .activity__preview:focus-visible,
-    :where(html:not([data-input-modality="pointer"])) .activity__row:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .activity__row-btn:focus-visible,
+    :where(html:not([data-input-modality="pointer"])) .activity__usage:focus-visible,
     :where(html:not([data-input-modality="pointer"])) .activity__earlier:focus-visible,
     :where(html:not([data-input-modality="pointer"])) .activity__details:focus-visible,
     :where(html:not([data-input-modality="pointer"])) .activity__view-full:focus-visible,
@@ -668,18 +761,21 @@
     }
   }
 
+  @media (max-width: 900px) {
+    .activity__head,
+    .activity__earlier,
+    .activity__details,
+    .activity__usage,
+    .activity__view-full,
+    .activity__sources .disclosure__trigger {
+      min-height: var(--h-ctl-lg);
+    }
+  }
+
   @media (max-width: 560px) {
     .activity__preview {
       flex: 1 1 0;
       max-width: none;
-    }
-
-    .activity__head,
-    .activity__row,
-    .activity__earlier,
-    .activity__details,
-    .activity__view-full {
-      min-height: var(--h-ctl-lg);
     }
 
     .activity__panel {

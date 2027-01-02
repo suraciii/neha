@@ -2061,6 +2061,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             ? (runId, trigger, focusAction) => chat.actions.onOpenRun?.(runId, trigger, focusAction)
             : undefined
         }
+        onInspect={
+          canReadRun(chat.session.messages(), accountOf().id, run()) ||
+          (activity().acting ?? null) === accountOf().id
+            ? (runId, target, trigger) => chat.actions.onInspect?.(runId, target, trigger)
+            : undefined
+        }
         onOpenPlan={jobline && !voiceJobline() ? chat.actions.onOpenPlan() : undefined}
       />
     );

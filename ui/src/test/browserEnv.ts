@@ -164,6 +164,11 @@ export function stubMatchMedia(input: string | MatchMediaStubOptions = {}): Matc
     if (maxWidth) return currentWidth <= Number(maxWidth[1]);
     const minWidth = /min-width:\s*(\d+)px/.exec(query);
     if (minWidth) return currentWidth >= Number(minWidth[1]);
+    // Tests that do not simulate a coarse pointer keep the desktop mouse
+    // environment that jsdom's missing matchMedia defaults to.
+    if (/\bpointer\s*:\s*fine\b/.test(query) || /\bhover\s*:\s*hover\b/.test(query)) {
+      return !/\b(?:pointer\s*:\s*coarse|hover\s*:\s*none)\b/.test(query);
+    }
     return false;
   };
 
