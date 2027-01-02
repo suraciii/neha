@@ -3139,10 +3139,14 @@ fn a_ready_computer_wake_adds_its_input_as_the_last_user_turn() {
                 .is_some_and(|content| content.contains("Build the report"))
         })
         .expect("the paused request still precedes the wake");
-    assert_eq!(
-        anchor_turn.content.as_deref(),
-        Some("Build the report, the Computer is still starting."),
-        "the historical anchor Message must stay untouched so the prompt prefix cache is preserved"
+    let anchor_text = anchor_turn.content.as_deref().unwrap_or("");
+    assert!(
+        anchor_text.starts_with("Build the report, the Computer is still starting."),
+        "the historical anchor keeps its Message text: {anchor_text}"
+    );
+    assert!(
+        !anchor_text.contains("[Current date:"),
+        "the wake date cue must not rewrite the historical anchor: {anchor_text}"
     );
 }
 
@@ -5651,78 +5655,58 @@ fn hosted_computer_availability_adds_guidance_only_while_unavailable() {
         prompt(&base),
         "an Available Hosted Computer adds not one character"
     );
-    assert_eq!(
-        available,
-        prompt_with_capabilities(
-            &base,
-            PromptCapabilities {
-                hosted_computer: HostedComputerAvailability::Available,
-                ..PromptCapabilities::default()
-            }
-        ),
-        "naming Available explicitly changes no byte"
-    );
     const QUEUED: &str = "Your Hosted Computer is currently waiting in the capacity queue and will come online in the background. Continue the conversation naturally using direct replies, memory, web search, Canvas, Pages, or Space MCP without calling Computer tools unless the User explicitly asks to wait for the Computer now.";
     const BUSY: &str = "If a Computer tool fails because the Hosted Computer is temporarily busy, tell the User plainly and still deliver whatever you can without the Computer (text, outline, web search, or a Page) instead of stopping at a bare error.";
     assert!(!available.contains(QUEUED), "{available}");
     assert!(!available.contains(BUSY), "{available}");
-
-    let queued = prompt_with_capabilities(
-        &base,
-        PromptCapabilities {
-            hosted_computer: HostedComputerAvailability::Queued,
-            ..PromptCapabilities::default()
-        },
+    assert_eq!(
+        super::capabilities::hosted_computer_availability_prompt(
+            HostedComputerAvailability::Available
+        ),
+        ""
     );
     assert_eq!(
-        queued.replacen(&format!("\n\n{QUEUED}"), "", 1),
-        available,
-        "Queued adds exactly its one guide and nothing else"
+        super::capabilities::hosted_computer_availability_prompt(
+            HostedComputerAvailability::Queued
+        ),
+        format!("\n\n{QUEUED}")
     );
     assert_eq!(
-        queued.len(),
-        available.len() + "\n\n".len() + QUEUED.len(),
-        "Queued adds those bytes only"
+        super::capabilities::hosted_computer_availability_prompt(HostedComputerAvailability::Busy),
+        format!("\n\n{BUSY}")
     );
 
-    let busy = prompt_with_capabilities(
-        &base,
-        PromptCapabilities {
-            hosted_computer: HostedComputerAvailability::Busy,
-            ..PromptCapabilities::default()
-        },
+    let mut available_history = vec![LoopMessage::user("hello")];
+    append_hosted_computer_availability(
+        &mut available_history,
+        HostedComputerAvailability::Available,
     );
-    assert_eq!(
-        busy.replacen(&format!("\n\n{BUSY}"), "", 1),
-        available,
-        "Busy adds exactly its one guide and nothing else"
-    );
-    assert_eq!(
-        busy.len(),
-        available.len() + "\n\n".len() + BUSY.len(),
-        "Busy adds those bytes only"
-    );
+    assert_eq!(available_history, vec![LoopMessage::user("hello")]);
 
-    // A Subagent answers its parent, not the User, so it never reads
-    // either guide however the Space classifies the Computer.
-    let mut subagent = fixture(false, false);
-    subagent.state.runs.get_mut(&subagent.run).unwrap().subagent = Some(Id::new());
-    for availability in [
-        HostedComputerAvailability::Queued,
-        HostedComputerAvailability::Busy,
+    for (availability, guide) in [
+        (HostedComputerAvailability::Queued, QUEUED),
+        (HostedComputerAvailability::Busy, BUSY),
     ] {
-        let prompt = prompt_with_capabilities(
-            &subagent,
-            PromptCapabilities {
-                hosted_computer: availability,
-                ..PromptCapabilities::default()
-            },
+        let mut history = vec![LoopMessage::user("hello")];
+        append_hosted_computer_availability(&mut history, availability);
+        assert_eq!(
+            history,
+            vec![LoopMessage::user(format!("hello\n\n{guide}"))],
+            "the availability note rides the trailing User turn"
         );
-        assert!(
-            !prompt.contains(QUEUED),
-            "a Subagent stays focused: {prompt}"
+        append_hosted_computer_availability(&mut history, availability);
+        assert_eq!(
+            history,
+            vec![LoopMessage::user(format!("hello\n\n{guide}"))],
+            "attaching twice adds no duplicate note"
         );
-        assert!(!prompt.contains(BUSY), "a Subagent stays focused: {prompt}");
+        let mut non_user_tail = vec![LoopMessage::assistant("done")];
+        append_hosted_computer_availability(&mut non_user_tail, availability);
+        assert_eq!(
+            non_user_tail,
+            vec![LoopMessage::assistant("done"), LoopMessage::user(guide)],
+            "a non-User tail gets an independent trailing User turn"
+        );
     }
 }
 
@@ -5785,12 +5769,25 @@ fn trigger_turn_attaches_deterministic_date_and_timezone() {
     assert_eq!(history.len(), 1);
     assert_eq!(
         history[0].content.as_deref(),
-        Some(
-            "What day is today?\n\n[Current date: 2026-12-23 (Wednesday) 00:30, timezone: Asia/Tokyo]"
-        )
+        Some("What day is today?\n\n[2026-12-23 (Wed) 00:30, Asia/Tokyo]")
     );
 
-    // Without a recorded enqueue time, the cue falls back to the trigger Message.
+    // The suffix derives from the immutable Message timestamp, never the Run's
+    // enqueue time, so the next Run replays the same bytes.
+    fixture.state.runs.get_mut(&run_id).unwrap().queued_at =
+        Some("2027-01-01T00:00:00Z".parse().unwrap());
+    let later_enqueue_history = history_messages_from_snapshot(
+        &snapshot,
+        fixture.state.hot(),
+        Some(message_id),
+        &HashMap::new(),
+    );
+    assert_eq!(
+        later_enqueue_history[0].content.as_deref(),
+        Some("What day is today?\n\n[2026-12-23 (Wed) 00:30, Asia/Tokyo]")
+    );
+
+    // Without a recorded enqueue time the Message timestamp still decides.
     fixture.state.runs.get_mut(&run_id).unwrap().queued_at = None;
     let fallback_history = history_messages_from_snapshot(
         &snapshot,
@@ -5800,12 +5797,10 @@ fn trigger_turn_attaches_deterministic_date_and_timezone() {
     );
     assert_eq!(
         fallback_history[0].content.as_deref(),
-        Some(
-            "What day is today?\n\n[Current date: 2026-12-23 (Wednesday) 00:30, timezone: Asia/Tokyo]"
-        )
+        Some("What day is today?\n\n[2026-12-23 (Wed) 00:30, Asia/Tokyo]")
     );
 
-    // Without a session timezone, the cue falls back deterministically to UTC.
+    // Without a session timezone, the suffix falls back deterministically to UTC.
     fixture
         .state
         .runs
@@ -5820,7 +5815,7 @@ fn trigger_turn_attaches_deterministic_date_and_timezone() {
     );
     assert_eq!(
         utc_history[0].content.as_deref(),
-        Some("What day is today?\n\n[Current date: 2026-12-22 (Tuesday) 15:30, timezone: UTC]")
+        Some("What day is today?\n\n[2026-12-22 (Tue) 15:30, UTC]")
     );
 
     // An invalid timezone falls back deterministically to UTC.
@@ -5838,20 +5833,26 @@ fn trigger_turn_attaches_deterministic_date_and_timezone() {
     );
     assert_eq!(
         invalid_tz_history[0].content.as_deref(),
-        Some("What day is today?\n\n[Current date: 2026-12-22 (Tuesday) 15:30, timezone: UTC]")
+        Some("What day is today?\n\n[2026-12-22 (Tue) 15:30, UTC]")
     );
 
-    // Automation already carries its own scheduled/current timestamp cue.
-    fixture.state.runs.get_mut(&run_id).unwrap().origin = RunOrigin::Automation;
+    // Automation already carries its own scheduled/current timestamp cue: the
+    // anchor keeps only its fixed Message suffix and gains no wake turn.
+    {
+        let run = fixture.state.runs.get_mut(&run_id).unwrap();
+        run.origin = RunOrigin::Automation;
+        run.session_time_zone = Some("Asia/Tokyo".to_owned());
+    }
     let automation_history = history_messages_from_snapshot(
         &snapshot,
         fixture.state.hot(),
         Some(message_id),
         &HashMap::new(),
     );
+    assert_eq!(automation_history.len(), 1);
     assert_eq!(
         automation_history[0].content.as_deref(),
-        Some("What day is today?")
+        Some("What day is today?\n\n[2026-12-23 (Wed) 00:30, Asia/Tokyo]")
     );
 
     // ProcessEvent runs carry an independent wake turn and do not append a date note to the anchor.
@@ -5862,13 +5863,15 @@ fn trigger_turn_attaches_deterministic_date_and_timezone() {
         Some(message_id),
         &HashMap::new(),
     );
+    assert_eq!(process_history.len(), 1);
     assert_eq!(
         process_history[0].content.as_deref(),
-        Some("What day is today?")
+        Some("What day is today?\n\n[2026-12-23 (Wed) 00:30, Asia/Tokyo]")
     );
 
-    // A BoardTask Run reuses the Task's root Message but reports this Run's
-    // enqueue time, not the old anchor Message time.
+    // A BoardTask Run reuses the Task's root Message and carries this Run's
+    // current time on an independent trailing User turn, leaving the anchor
+    // bytes stable across wake times.
     {
         let run = fixture.state.runs.get_mut(&run_id).unwrap();
         run.origin = RunOrigin::BoardTask;
@@ -5881,37 +5884,49 @@ fn trigger_turn_attaches_deterministic_date_and_timezone() {
         Some(message_id),
         &HashMap::new(),
     );
+    assert_eq!(board_history.len(), 2);
     assert_eq!(
         board_history[0].content.as_deref(),
-        Some(
-            "What day is today?\n\n[Current date: 2026-12-25 (Friday) 01:45, timezone: Asia/Tokyo]"
-        )
+        Some("What day is today?\n\n[2026-12-23 (Wed) 00:30, Asia/Tokyo]")
+    );
+    assert_eq!(
+        board_history[1].content.as_deref(),
+        Some("[Current date: 2026-12-25 (Friday) 01:45, timezone: Asia/Tokyo]")
     );
 
-    // A SubagentDelivery Run keeps the date-only cue on the reused anchor so
-    // each delivery never rewrites the cached history prefix with a new time.
+    // A SubagentDelivery Run also leaves the reused anchor byte-identical and
+    // carries each delivery's current time on its trailing User turn.
     let mut delivery_cue = |queued_at: &str| {
         let run = fixture.state.runs.get_mut(&run_id).unwrap();
         run.origin = RunOrigin::SubagentDelivery;
         run.session_time_zone = Some("Asia/Tokyo".to_owned());
         run.queued_at = Some(queued_at.parse().unwrap());
-        let history = history_messages_from_snapshot(
+        history_messages_from_snapshot(
             &snapshot,
             fixture.state.hot(),
             Some(message_id),
             &HashMap::new(),
-        );
-        history[0].content.clone()
+        )
     };
     let first_delivery = delivery_cue("2026-12-24T16:45:00Z");
     let second_delivery = delivery_cue("2026-12-25T18:05:00Z");
+    assert_eq!(first_delivery.len(), 2);
+    assert_eq!(second_delivery.len(), 2);
     assert_eq!(
-        first_delivery.as_deref(),
-        Some("What day is today?\n\n[Current date: 2026-12-23 (Wednesday), timezone: Asia/Tokyo]")
+        first_delivery[0].content.as_deref(),
+        Some("What day is today?\n\n[2026-12-23 (Wed) 00:30, Asia/Tokyo]")
     );
     assert_eq!(
-        first_delivery, second_delivery,
-        "the delivery cue must not change between deliveries"
+        first_delivery[0].content, second_delivery[0].content,
+        "the delivery anchor must not change between deliveries"
+    );
+    assert_eq!(
+        first_delivery[1].content.as_deref(),
+        Some("[Current date: 2026-12-25 (Friday) 01:45, timezone: Asia/Tokyo]")
+    );
+    assert_ne!(
+        first_delivery[1].content, second_delivery[1].content,
+        "each delivery carries its own current time on the trailing turn"
     );
 
     // Placeholder UNIX_EPOCH timestamps emit no synthetic 1970 date.
@@ -6417,7 +6432,6 @@ fn reply_style_accuracy_channel_and_ui_priority_respect_scope_isolation() {
             offers_web_fetch: true,
             web_search_unavailable: None,
             channel_plain_text: false,
-            hosted_computer: HostedComputerAvailability::Available,
             memory_cutoff_seq: None,
             offers_task_status: false,
         },
@@ -6459,7 +6473,6 @@ fn reply_style_accuracy_channel_and_ui_priority_respect_scope_isolation() {
             offers_web_fetch: true,
             web_search_unavailable: None,
             channel_plain_text: true,
-            hosted_computer: HostedComputerAvailability::Available,
             memory_cutoff_seq: None,
             offers_task_status: false,
         },
@@ -9309,9 +9322,9 @@ fn unknown_and_oversized_prior_results_are_marked_and_clipped() {
 }
 
 #[test]
-fn trimming_prior_traces_keeps_the_latest_actions() {
+fn trimming_prior_traces_keeps_each_runs_latest_actions() {
     let (chat, bot, owner) = (Id::new(), Id::new(), Id::new());
-    let (older_message, newer_message) = (Id::new(), Id::new());
+    let (older_message, middle_message, newer_message) = (Id::new(), Id::new(), Id::new());
     let make = |message: Id, seq: i64, count: usize| {
         let mut run = trace_run(chat, bot, owner, message, seq, None, seq);
         run.actions = (0..count)
@@ -9326,26 +9339,23 @@ fn trimming_prior_traces_keeps_the_latest_actions() {
                 )
             })
             .collect();
-        PriorRunToolTrace { run }
+        let ids: Vec<Id> = run.actions.iter().map(|action| action.id).collect();
+        (PriorRunToolTrace { run }, ids)
     };
-    let older = make(older_message, 2, 150);
-    let newer = make(newer_message, 5, 150);
-    let older_last = older.run.actions.last().expect("an action").id;
-    let older_first = older.run.actions.first().expect("an action").id;
-    let newer_first = newer.run.actions.first().expect("an action").id;
-    let trimmed = super::context::trim_prior_tool_traces(vec![older, newer]);
+    let (older, older_ids) = make(older_message, 2, 150);
+    let (middle, middle_ids) = make(middle_message, 3, 10);
+    let (newer, newer_ids) = make(newer_message, 5, 150);
+    let trimmed = super::context::trim_prior_tool_traces(vec![older, middle, newer]);
 
-    let total: usize = trimmed.iter().map(|trace| trace.run.actions.len()).sum();
-    assert_eq!(total, super::context::MAX_PRIOR_ACTIONS);
-    assert_eq!(trimmed.len(), 2);
-    assert_eq!(trimmed[1].run.actions.len(), 150);
-    assert_eq!(trimmed[1].run.actions[0].id, newer_first);
-    assert_eq!(trimmed[0].run.actions.len(), 106);
-    assert_ne!(trimmed[0].run.actions[0].id, older_first);
-    assert_eq!(
-        trimmed[0].run.actions.last().expect("an action").id,
-        older_last
-    );
+    let cap = super::context::MAX_PRIOR_ACTIONS_PER_RUN;
+    assert_eq!(trimmed.len(), 3);
+    let kept: Vec<Vec<Id>> = trimmed
+        .iter()
+        .map(|trace| trace.run.actions.iter().map(|action| action.id).collect())
+        .collect();
+    assert_eq!(kept[0], older_ids[older_ids.len() - cap..].to_vec());
+    assert_eq!(kept[1], middle_ids);
+    assert_eq!(kept[2], newer_ids[newer_ids.len() - cap..].to_vec());
 }
 
 #[tokio::test]
@@ -9387,7 +9397,7 @@ async fn current_turn_pictures_follow_user_messages_past_replayed_tool_traces() 
 }
 
 #[test]
-fn oversized_prior_arguments_stay_valid_json_and_total_trace_size_is_bounded() {
+fn oversized_prior_arguments_stay_valid_json_and_each_run_keeps_its_own_actions() {
     let (chat, bot, owner) = (Id::new(), Id::new(), Id::new());
     let (prior_message, reply, current_message, action) =
         (Id::new(), Id::new(), Id::new(), Id::new());
@@ -9426,9 +9436,9 @@ fn oversized_prior_arguments_stay_valid_json_and_total_trace_size_is_bounded() {
     assert!(parsed["_note"].is_string(), "the clip points at the Record");
     assert!(arguments.chars().count() < 5_000);
 
-    let make = |message: Id, seq: i64| {
+    let make = |message: Id, seq: i64, count: usize| {
         let mut run = trace_run(chat, bot, owner, message, seq, None, seq);
-        run.actions = (0..20)
+        run.actions = (0..count)
             .map(|_| {
                 trace_action(
                     Id::new(),
@@ -9442,26 +9452,44 @@ fn oversized_prior_arguments_stay_valid_json_and_total_trace_size_is_bounded() {
             .collect();
         PriorRunToolTrace { run }
     };
-    let trimmed =
-        super::context::trim_prior_tool_traces(vec![make(Id::new(), 2), make(Id::new(), 5)]);
-    let actions: Vec<_> = trimmed
+    let trimmed = super::context::trim_prior_tool_traces(vec![
+        make(Id::new(), 2, 20),
+        make(Id::new(), 5, 20),
+    ]);
+    let counts: Vec<usize> = trimmed
+        .iter()
+        .map(|trace| trace.run.actions.len())
+        .collect();
+    assert_eq!(
+        counts,
+        vec![20, 20],
+        "there is no cross-Run character budget: each Run keeps its own Actions"
+    );
+    let output: usize = trimmed
         .iter()
         .flat_map(|trace| &trace.run.actions)
-        .collect();
-    assert!(!actions.is_empty());
-    assert!(
-        actions.len() < 40,
-        "the total character budget trims actions"
-    );
-    let output: usize = actions
-        .iter()
         .map(|action| action.output.chars().count())
         .sum();
-    assert!(
-        output
-            <= super::context::MAX_PRIOR_TRACE_CHARS
-                + super::context::MAX_PRIOR_ACTION_OUTPUT_CHARS,
-        "the retained output stays within the total budget plus one newest action"
+    assert_eq!(output, 40 * super::context::MAX_PRIOR_ACTION_OUTPUT_CHARS);
+
+    let oversized_run = make(Id::new(), 8, super::context::MAX_PRIOR_ACTIONS_PER_RUN + 16);
+    let oversized_ids: Vec<Id> = oversized_run
+        .run
+        .actions
+        .iter()
+        .map(|action| action.id)
+        .collect();
+    let trimmed = super::context::trim_prior_tool_traces(vec![oversized_run]);
+    let kept: Vec<Id> = trimmed[0]
+        .run
+        .actions
+        .iter()
+        .map(|action| action.id)
+        .collect();
+    assert_eq!(
+        kept,
+        oversized_ids[16..].to_vec(),
+        "one Run keeps its newest capped Actions in original order"
     );
 }
 
@@ -10332,141 +10360,160 @@ fn run_tool_policy_removes_present_task_status_from_a_private_chat() {
 }
 
 #[test]
-fn prior_trace_token_upper_bound_covers_the_largest_trimmed_trace() {
-    let (chat, bot, owner) = (Id::new(), Id::new(), Id::new());
-    let (prior_message, current_message) = (Id::new(), Id::new());
-    let mut prior = trace_run(chat, bot, owner, prior_message, 2, None, 4);
-    // Worst case: every allowed action carries a 255-byte tool name and the
-    // remaining character budget is wide text (one token per character).
-    let max_tool_name = "界".repeat(85);
-    let wide_output = "界".repeat(59);
-    prior.actions = (0..super::context::MAX_PRIOR_ACTIONS)
-        .map(|_| {
-            let mut action = trace_action(
-                Id::new(),
-                1,
-                &max_tool_name,
-                ActionStatus::Succeeded,
-                &wide_output,
-                None,
-            );
-            action.arguments = json!({});
-            action
-        })
-        .collect();
-    let current = trace_run(chat, bot, owner, current_message, 7, None, 7);
-    let snapshot = trace_snapshot(
-        &current,
-        vec![prior.clone()],
-        vec![
-            message_view(prior_message, chat, Author::User(owner), "first", 1),
-            message_view(current_message, chat, Author::User(owner), "next", 5),
-        ],
-    );
-    let trimmed = super::context::trim_prior_tool_traces(vec![PriorRunToolTrace { run: prior }]);
-    assert_eq!(
-        trimmed[0].run.actions.len(),
-        super::context::MAX_PRIOR_ACTIONS,
-        "the worst-case trace keeps every action inside the character budget"
-    );
-    let rendered = super::context::prior_tool_trace_messages(
-        &trimmed[0],
-        &snapshot,
-        &State::default(),
-        &crate::run::journal::McpCatalog::default(),
-    );
-    let tokens = neha_loop::estimate_tokens(&rendered, &[]);
-    assert!(
-        tokens <= MAX_PRIOR_TRACE_TOKEN_UPPER_BOUND,
-        "the fast-path upper bound covers the largest trimmed trace: {tokens}"
-    );
-}
+fn six_consecutive_tool_runs_keep_a_strictly_monotonic_prefix() {
+    let mut fixture = fixture(false, false);
+    let chat = fixture.chat;
+    let bot = fixture.bot;
+    let owner = fixture.owner;
+    let time_at =
+        |seq: i64| -> Timestamp { format!("2026-12-23T00:{:02}:00Z", seq - 1).parse().unwrap() };
+    let mut message_views = Vec::new();
+    let mut user_ids = Vec::new();
+    let mut prior_runs = Vec::new();
+    for run_index in 1..=6i64 {
+        let user_id = Id::new();
+        let reply_id = Id::new();
+        let user_seq = 3 * run_index - 2;
+        let run_seq = 3 * run_index - 1;
+        let reply_seq = 3 * run_index;
+        let mut user = message_view(
+            user_id,
+            chat,
+            Author::User(owner),
+            &format!("request {run_index}"),
+            user_seq,
+        );
+        user.at = time_at(user_seq);
+        message_views.push(user);
+        let mut reply = message_view(
+            reply_id,
+            chat,
+            Author::Bot(bot),
+            &format!("reply {run_index}"),
+            reply_seq,
+        );
+        reply.at = time_at(reply_seq);
+        message_views.push(reply);
+        user_ids.push(user_id);
+        let mut run = trace_run(chat, bot, owner, user_id, run_seq, Some(reply_id), run_seq);
+        run.session_time_zone = Some("Asia/Tokyo".to_owned());
+        run.actions = (0..6)
+            .map(|index| {
+                trace_action(
+                    Id::new(),
+                    (index / 3) as u32 + 1,
+                    "read_file",
+                    ActionStatus::Succeeded,
+                    &format!("run {run_index} action {index}: {}", "x".repeat(2_000)),
+                    None,
+                )
+            })
+            .collect();
+        prior_runs.push(run);
+    }
 
-#[test]
-fn prior_trace_token_upper_bound_covers_a_redacted_personal_mcp_mix() {
-    let (chat, bot, owner, other) = (Id::new(), Id::new(), Id::new(), Id::new());
-    let (prior_message, current_message) = (Id::new(), Id::new());
-    let server = Id::new();
-    let mut state = State::default();
-    state.mcps.push(
-        serde_json::from_value(json!({
-            "server": server,
-            "name": "mail",
-            "scope": "user",
-            "user": owner,
-            "by": owner,
-            "seq": "1",
-        }))
-        .expect("a personal MCP server view"),
-    );
-    let catalog =
-        crate::run::journal::McpCatalog::build(vec![crate::run::journal::ExposedMcpTool {
-            model_name: "界".repeat(85),
-            server,
-            server_name: "mail".to_owned(),
-            tool: "search_mail".to_owned(),
-            description: String::new(),
-            input_schema: json!({"type": "object"}),
-            ui_resource: None,
-            read_only_hint: None,
-            destructive_hint: false,
-            computer: None,
-        }]);
-    let max_tool_name = "界".repeat(85);
-    let wide_output = "界".repeat(59);
-    let mut prior = trace_run(chat, bot, owner, prior_message, 2, None, 4);
-    let mut actions: Vec<ActionView> = (0..super::context::MAX_PRIOR_ACTIONS - 1)
-        .map(|_| {
-            let mut action = trace_action(
-                Id::new(),
-                1,
-                &max_tool_name,
-                ActionStatus::Succeeded,
-                &wide_output,
-                None,
+    let mut first_system: Option<String> = None;
+    let mut first_tools: Option<Vec<u8>> = None;
+    let mut previous_messages: Vec<Vec<u8>> = Vec::new();
+    for round in 1..=6usize {
+        let mut current = prior_runs[round - 1].clone();
+        current.status = RunStatus::Running;
+        current.reply = None;
+        current.actions = Vec::new();
+        let prior = prior_runs[..round - 1].to_vec();
+        let snapshot = trace_snapshot(
+            &current,
+            prior.clone(),
+            message_views[..2 * round - 1].to_vec(),
+        );
+        {
+            let state = fixture.state.hot_mut();
+            state.runs.clear();
+            state.runs.insert(current.id, current.clone());
+        }
+        let trigger = user_ids[round - 1];
+        let mut history = history_messages_from_snapshot(
+            &snapshot,
+            fixture.state.hot(),
+            Some(trigger),
+            &HashMap::new(),
+        );
+        let cursors = history_cursors_from_snapshot(&snapshot, Some(trigger));
+        let traces = neha_record::state::taint::trim_prior_tool_traces(
+            prior
+                .iter()
+                .cloned()
+                .map(|run| PriorRunToolTrace { run })
+                .collect(),
+        );
+        if !traces.is_empty() {
+            insert_prior_tool_traces(
+                &mut history,
+                &cursors,
+                false,
+                &snapshot,
+                &traces,
+                fixture.state.hot(),
+                &crate::run::journal::McpCatalog::default(),
             );
-            action.arguments = json!({});
-            action
-        })
-        .collect();
-    let mut personal = trace_action(
-        Id::new(),
-        1,
-        "search_mail",
-        ActionStatus::Succeeded,
-        "private-mail-body",
-        None,
-    );
-    personal.server = Some(server);
-    personal.arguments = json!({"query": "private"});
-    actions.push(personal);
-    prior.actions = actions;
-    let current = trace_run(chat, bot, other, current_message, 7, None, 7);
-    let snapshot = trace_snapshot(
-        &current,
-        vec![prior.clone()],
-        vec![
-            message_view(prior_message, chat, Author::User(owner), "first", 1),
-            message_view(current_message, chat, Author::User(other), "next", 5),
-        ],
-    );
-    let trimmed = super::context::trim_prior_tool_traces(vec![PriorRunToolTrace { run: prior }]);
-    assert_eq!(
-        trimmed[0].run.actions.len(),
-        super::context::MAX_PRIOR_ACTIONS,
-        "the mixed trace keeps every action inside the character budget"
-    );
-    let rendered =
-        super::context::prior_tool_trace_messages(&trimmed[0], &snapshot, &state, &catalog);
-    assert!(
-        rendered
+        }
+        let shared = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
+        let system = prompt_for_with_previews_and_memories_and_capabilities(
+            &shared,
+            "Scout",
+            bot,
+            chat,
+            current.id,
+            owner,
+            "",
+            "",
+            &[],
+            None,
+            &[],
+            PromptCapabilities::default(),
+        );
+        let (tools, _) = run_tools_and_skills_with_budget(
+            &shared,
+            bot,
+            owner,
+            false,
+            false,
+            crate::run::ScreenOffer::NONE,
+            Some(current.id),
+            Some(chat),
+            None,
+            0,
+        );
+        let tools_bytes = serde_json::to_vec(&tools).expect("tools serialize");
+        let message_bytes: Vec<Vec<u8>> = history
             .iter()
-            .any(|message| message.content.as_deref() == Some(PRIOR_REDACTED_ACTION_NOTE)),
-        "the personal MCP action is redacted in the mixed worst shape"
-    );
-    let tokens = neha_loop::estimate_tokens(&rendered, &[]);
-    assert!(
-        tokens <= MAX_PRIOR_TRACE_TOKEN_UPPER_BOUND,
-        "the fast-path upper bound covers the redacted personal MCP worst shape: {tokens}"
-    );
+            .map(|message| serde_json::to_vec(message).expect("message serializes"))
+            .collect();
+        if let Some(first) = &first_system {
+            assert_eq!(
+                &system, first,
+                "system must stay byte-identical at run {round}"
+            );
+        } else {
+            first_system = Some(system);
+        }
+        if let Some(first) = &first_tools {
+            assert_eq!(
+                &tools_bytes, first,
+                "tools[] must stay byte-identical at run {round}"
+            );
+        } else {
+            first_tools = Some(tools_bytes);
+        }
+        assert!(
+            message_bytes.len() > previous_messages.len(),
+            "run {round} appends to the conversation history"
+        );
+        assert_eq!(
+            &message_bytes[..previous_messages.len()],
+            previous_messages.as_slice(),
+            "run {round} keeps every earlier message byte-identical, including replayed traces"
+        );
+        previous_messages = message_bytes;
+    }
 }

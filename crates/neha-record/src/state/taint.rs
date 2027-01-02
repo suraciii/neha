@@ -345,13 +345,16 @@ pub struct RunTaint {
 
 /// Maximum number of prior terminal Runs whose tool traces are replayed into
 /// a new Run of the same Bot Conversation.
-pub const PRIOR_RUN_TRACE_LIMIT: usize = 4;
+///
+/// This is also the window query limit: the replay window is bounded by the
+/// conversation window's compaction boundary, not by an eviction budget.
+pub const PRIOR_RUN_TRACE_LIMIT: usize = 32;
 
-/// Maximum number of prior terminal Runs read before filtering for traces.
-const PRIOR_RUN_TRACE_QUERY_LIMIT: usize = 8;
-
-/// Maximum number of prior Actions replayed across all prior Runs.
-pub const MAX_PRIOR_ACTIONS: usize = 256;
+/// Maximum number of prior Actions replayed from one prior Run.
+///
+/// Each Run keeps its own newest Actions, so one terminal Run's replayed block
+/// never changes when later Runs arrive.
+pub const MAX_PRIOR_ACTIONS_PER_RUN: usize = 64;
 
 /// Maximum characters of one prior Action's result replayed into context.
 pub const MAX_PRIOR_ACTION_OUTPUT_CHARS: usize = 4_000;
@@ -360,10 +363,6 @@ pub const MAX_PRIOR_ACTION_OUTPUT_CHARS: usize = 4_000;
 /// Larger arguments keep valid JSON and point at the Record; escaping the
 /// preview may put the serialized result slightly over this budget.
 pub const MAX_PRIOR_ACTION_ARGUMENTS_CHARS: usize = 1_000;
-
-/// Maximum rendered characters across all prior tool traces in one prompt.
-/// Individual limits still apply; this bounds their total cost.
-pub const MAX_PRIOR_TRACE_CHARS: usize = 32_000;
 
 /// Factual warning attached to a prior Action whose result is unknown.
 pub const PRIOR_UNKNOWN_ACTION_NOTE: &str =
@@ -420,9 +419,9 @@ fn automation_lineage(run: &RunView) -> bool {
 ///
 /// This is the single authority for which prior Runs replay into one
 /// Conversation, including the automation lineage gate, the compaction
-/// boundary, the Action/character budgets, and the newest-Runs cap. The
-/// taint cold path calls it directly so it shares exactly the same selection
-/// and trimming as the prompt.
+/// boundary, the per-Run Action cap, and the newest-Runs cap. The taint cold
+/// path calls it directly so it shares exactly the same selection and
+/// trimming as the prompt.
 pub(crate) async fn load_tool_traces(
     reader: &StoreReader,
     snapshot: &HistorySnapshot,
@@ -456,7 +455,7 @@ pub(crate) async fn load_tool_traces(
             thread,
             acting: None,
             before_seq: snapshot.cutoff,
-            limit: PRIOR_RUN_TRACE_QUERY_LIMIT,
+            limit: PRIOR_RUN_TRACE_LIMIT,
             include_handoff_origins: true,
         })
         .await?;
@@ -483,7 +482,9 @@ pub(crate) async fn load_tool_traces(
         return Ok(Vec::new());
     }
     let candidate_ids: Vec<Id> = candidates.iter().map(|item| item.run.id).collect();
-    let batch = reader.run_traces(&candidate_ids, MAX_PRIOR_ACTIONS).await?;
+    let batch = reader
+        .run_traces(&candidate_ids, MAX_PRIOR_ACTIONS_PER_RUN)
+        .await?;
     let mut details: std::collections::HashMap<Id, RunView> = batch
         .runs
         .into_iter()
@@ -491,9 +492,9 @@ pub(crate) async fn load_tool_traces(
         .collect();
     let mut traces = Vec::new();
     for item in candidates {
-        // The global Action cap means no Run needs more than its newest
-        // `MAX_PRIOR_ACTIONS` actions loaded; the read stays bounded even for
-        // a Run with a very large action record.
+        // Each Run needs no more than its newest `MAX_PRIOR_ACTIONS_PER_RUN`
+        // actions loaded; the read stays bounded even for a Run with a very
+        // large action record.
         let Some(run) = details.remove(&item.run.id) else {
             continue;
         };
@@ -523,47 +524,25 @@ fn trace_anchor_for_run(run: &RunView, snapshot: &HistorySnapshot) -> Seq {
         .map_or_else(|| run.usage_seq.max(run.seq), |message| message.seq)
 }
 
-/// Keeps the most recent bounded Actions across the selected prior Runs,
-/// respecting both the Action count and the total rendered-character budget.
-pub fn trim_prior_tool_traces(traces: Vec<PriorRunToolTrace>) -> Vec<PriorRunToolTrace> {
-    let mut remaining_actions = MAX_PRIOR_ACTIONS;
-    let mut remaining_chars = MAX_PRIOR_TRACE_CHARS;
-    let mut kept_any = false;
-    let mut kept_traces = Vec::new();
-    for mut trace in traces.into_iter().rev() {
-        if remaining_actions == 0 {
-            break;
-        }
-        let mut kept_actions = Vec::new();
-        for action in trace.run.actions.iter().rev() {
-            if kept_actions.len() >= remaining_actions {
-                break;
-            }
-            let cost = prior_action_char_cost(action);
-            if kept_any && cost > remaining_chars {
-                break;
-            }
-            remaining_chars = remaining_chars.saturating_sub(cost);
-            kept_any = true;
-            kept_actions.push(action.clone());
-        }
-        kept_actions.reverse();
-        remaining_actions -= kept_actions.len();
-        if !kept_actions.is_empty() {
-            trace.run.actions = kept_actions;
-            kept_traces.push(trace);
+/// Keeps each prior Run's newest bounded Actions in their original order.
+///
+/// Trimming is per Run and depends on nothing but that Run's own Actions, so a
+/// terminal Run's replayed block is byte-stable once recorded; total window
+/// growth is handled by the Conversation's compaction boundary rather than by
+/// evicting earlier Runs.
+pub fn trim_prior_tool_traces(mut traces: Vec<PriorRunToolTrace>) -> Vec<PriorRunToolTrace> {
+    for trace in &mut traces {
+        let excess = trace
+            .run
+            .actions
+            .len()
+            .saturating_sub(MAX_PRIOR_ACTIONS_PER_RUN);
+        if excess > 0 {
+            trace.run.actions.drain(..excess);
         }
     }
-    kept_traces.reverse();
-    kept_traces
-}
-
-/// The rendered-character cost of one replayed Action, including its call and
-/// result wrappers.
-fn prior_action_char_cost(action: &ActionView) -> usize {
-    bounded_prior_arguments(action).chars().count()
-        + prior_action_result_text(action).chars().count()
-        + 64
+    traces.retain(|trace| !trace.run.actions.is_empty());
+    traces
 }
 
 /// The arguments text one prior Action contributes. Oversized arguments keep

@@ -37,12 +37,17 @@ async fn the_next_message_sees_the_previous_one() {
             .iter()
             .map(|message| message["content"].as_str().unwrap_or_default())
             .collect();
-        assert!(texts.contains(&"hello"));
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.starts_with("hello\n\n[") && text.ends_with(']')),
+            "the historical User message keeps its fixed timestamp suffix: {texts:?}"
+        );
         assert!(texts.contains(&"Hello from fake"));
         assert!(
             texts
                 .iter()
-                .any(|text| text.starts_with("again\n\n[Current date: ") || *text == "again"),
+                .any(|text| text.starts_with("again\n\n[") && text.ends_with(']')),
             "current trigger message reaches the model: {texts:?}"
         );
     }

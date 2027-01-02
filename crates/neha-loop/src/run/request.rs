@@ -107,6 +107,8 @@ pub(super) struct RequestConfig<'a> {
 /// The run state one fresh Model request advances.
 pub(super) struct RequestState<'a> {
     pub(super) messages: &'a mut Vec<Message>,
+    /// Where the static prefix of the current system Message ends, in bytes.
+    pub(super) static_system_bytes: &'a mut Option<usize>,
     pub(super) usage: &'a mut Usage,
     pub(super) anchor: &'a mut Option<Anchor>,
     /// Whether this Run already tried the proactive pressure compaction.
@@ -166,6 +168,7 @@ where
     } = config;
     let RequestState {
         messages,
+        static_system_bytes,
         usage,
         anchor,
         compacted,
@@ -245,6 +248,7 @@ where
     // which cut the history it described, replaces it.
     if let Some(system) = recorder.instruction().await? {
         messages[0] = Message::system(system);
+        *static_system_bytes = recorder.instruction_static_bytes().await;
     }
     // The request is a projection: at its pressure point, old tool results are
     // pruned without a Model call first, and only a projection that still
@@ -276,7 +280,12 @@ where
             .await?
     {
         *compacted = true;
+        let rebuilt_static = compaction.static_system_bytes;
+        let rebuilt_system = compaction.system.is_some();
         *messages = with_system(messages, compaction);
+        if rebuilt_system {
+            *static_system_bytes = rebuilt_static;
+        }
         projection = project_for_model(
             messages,
             tools,
@@ -462,6 +471,7 @@ where
                 && (allow_empty || runtime.may_finish_silently()),
             disable_tools,
             native_web_search,
+            static_system_bytes: *static_system_bytes,
         });
         let attempt_outcome = if can_preempt {
             let preempt = recorder.wait_for_steer_preemption(&consumed_steers);
@@ -639,7 +649,12 @@ where
                             .compact(step, messages, tools, CompactionMode::Overflow, 0)
                             .await?;
                         if let Some(compaction) = compaction {
+                            let rebuilt_static = compaction.static_system_bytes;
+                            let rebuilt_system = compaction.system.is_some();
                             *messages = with_system(messages, compaction);
+                            if rebuilt_system {
+                                *static_system_bytes = rebuilt_static;
+                            }
                             // A successful compaction that already shrinks the
                             // request retries on its own, keeping its
                             // current-turn pictures and retained results intact.

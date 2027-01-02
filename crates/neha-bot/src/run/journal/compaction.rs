@@ -410,6 +410,7 @@ impl<'a> Compactor<'a> {
             // A compaction is a private call: it never inherits the Run's web
             // search choice.
             native_web_search: None,
+            static_system_bytes: None,
         };
         let call = PrivateModelCall {
             run: self.run,

@@ -285,12 +285,9 @@ pub(crate) fn file_edit_window_offered_for_run_view(
                 }
                 _ => true,
             },
-            "local" => match links {
-                Some(links) if links.online(id) || links.channel_version(id).is_some() => {
-                    links.has_capability(id, neha::computer::FILE_EDIT_WINDOW_CAPABILITY)
-                }
-                _ => true,
-            },
+            "local" => links
+                .and_then(|links| links.supports_file_edit_window(id))
+                .unwrap_or(true),
             _ => true,
         }
     };

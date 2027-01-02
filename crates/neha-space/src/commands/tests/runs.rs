@@ -2267,6 +2267,120 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
 }
 
 #[tokio::test]
+async fn local_computer_transient_disconnect_keeps_prompt_and_tools_byte_identical() {
+    use crate::computer_link::{AccessCapabilities, HelloMetadata, ScreenDeclaration};
+    use neha_computer::channel::CHANNEL_VERSION;
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let computer = {
+        let mut state = space.plane.state.write().unwrap();
+        let computer = state.bots[&bot].computer;
+        let view = state.computers.get_mut(&computer).unwrap();
+        view.kind = "local".to_owned();
+        view.working_dir = "/tmp/workspace".to_owned();
+        computer
+    };
+    let links: &crate::computer_link::ComputerLinks = &space.plane.links;
+    let (frames, _outgoing) = tokio::sync::mpsc::channel(1);
+    let link = links.connect_with_hello_and_office_python(
+        computer,
+        frames,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        ScreenDeclaration {
+            available: Some(true),
+            local_viewing: true,
+            local_control: true,
+            apps: true,
+            has_app_driver: true,
+            ..ScreenDeclaration::default()
+        },
+        CHANNEL_VERSION,
+        None,
+        HelloMetadata::default(),
+        Some("/opt/office/bin/python".to_owned()),
+    );
+    let render = || {
+        let state = space.plane.state.read().unwrap();
+        let shared = neha_record::state::SharedState::from_state(state.clone());
+        let system = neha_bot::run::prompt_for_with_previews_and_memories_and_capabilities(
+            &shared,
+            "Scout",
+            bot,
+            chat,
+            run,
+            owner,
+            "",
+            "",
+            &[],
+            Some(links),
+            &[],
+            neha_bot::run::PromptCapabilities::default(),
+        );
+        let (tools, _) = neha_bot::run::run_tools_and_skills_with_budget(
+            &shared,
+            bot,
+            owner,
+            false,
+            false,
+            neha_bot::run::ScreenOffer {
+                hosted_images: false,
+                hosted_browser: false,
+                app_tools: true,
+                takeover: true,
+            },
+            Some(run),
+            Some(chat),
+            Some(links),
+            0,
+        );
+        (system, serde_json::to_vec(&tools).expect("tools serialize"))
+    };
+    let before = render();
+    assert!(links.supports_local_control(computer));
+    assert!(links.has_app_driver(computer, "local"));
+    assert_eq!(
+        links.local_office_python(computer).as_deref(),
+        Some("/opt/office/bin/python")
+    );
+    assert_eq!(links.supports_file_edit_window(computer), Some(false));
+
+    assert!(links.disconnect(&link));
+    assert!(links.supports_local_control(computer));
+    assert!(links.has_app_driver(computer, "local"));
+    assert_eq!(
+        links.local_office_python(computer).as_deref(),
+        Some("/opt/office/bin/python")
+    );
+    assert_eq!(links.supports_file_edit_window(computer), Some(false));
+    let after = render();
+    assert_eq!(
+        after.0, before.0,
+        "the system prompt stays byte-identical across a transient Local disconnect"
+    );
+    assert_eq!(
+        after.1, before.1,
+        "tools[] stays byte-identical across a transient Local disconnect"
+    );
+
+    links.clear_metadata(computer);
+    assert!(!links.supports_local_control(computer));
+    assert!(!links.has_app_driver(computer, "local"));
+    assert_eq!(links.local_office_python(computer), None);
+    assert_eq!(links.supports_file_edit_window(computer), None);
+    let cleared = render();
+    assert_ne!(
+        cleared.0, before.0,
+        "clearing metadata returns the prompt to the never-handshaked default"
+    );
+    assert_ne!(
+        cleared.1, before.1,
+        "clearing metadata returns tools[] to the never-handshaked default"
+    );
+}
+
+#[tokio::test]
 async fn unattended_app_act_is_refused_in_preflight_even_with_ask_rule_or_secret_fill() {
     use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
     use neha::record::RuleEffect;

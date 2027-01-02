@@ -6288,6 +6288,7 @@ fn too_large() -> Result<ModelReply, ModelFailure> {
 fn compaction(messages: Vec<Message>) -> Compaction {
     Compaction {
         system: None,
+        static_system_bytes: None,
         messages,
     }
 }
@@ -6881,6 +6882,7 @@ async fn an_over_budget_projection_compacts_once_with_a_new_prompt() {
     let mut recorder = TestRecorder {
         compactions: VecDeque::from([Some(Compaction {
             system: Some("system with new notes".to_owned()),
+            static_system_bytes: None,
             messages: vec![Message::user("summary")],
         })]),
         ..TestRecorder::default()
@@ -9906,6 +9908,7 @@ async fn background_process_start_latch_handles_foreground_failed_and_compacted_
             request = request.with_context_window(1_000_000);
             recorder.compactions = VecDeque::from([Some(Compaction {
                 system: None,
+                static_system_bytes: None,
                 messages: vec![Message::user("[Compacted summary]")],
             })]);
         }

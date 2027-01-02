@@ -283,6 +283,17 @@ pub trait BotLinksPort: Send + Sync {
             neha::computer::ChannelCapabilities::from_negotiated(version, &[]).supports(capability)
         })
     }
+    /// Returns whether the Computer last declared support for the file edit
+    /// window capability (`edit_file` and `read_file` `offset`/`limit`).
+    ///
+    /// `Some` answers from a live channel or a cached handshake so a transient
+    /// Local Computer disconnect does not change the offered tool schemas;
+    /// `None` means no handshake was ever observed and callers keep their
+    /// original default.
+    fn supports_file_edit_window(&self, computer: Id) -> Option<bool> {
+        self.channel_version(computer)
+            .map(|_| self.has_capability(computer, neha::computer::FILE_EDIT_WINDOW_CAPABILITY))
+    }
     /// Returns how a Local Computer's update state compares with this Space.
     ///
     /// A live channel, maintenance connection, or recorded rejection answers;

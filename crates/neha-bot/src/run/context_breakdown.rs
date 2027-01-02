@@ -19,9 +19,10 @@ use neha_record::store::read::{HistoryRequest, HistorySnapshot};
 use neha_record::store::{ProjectedStore, StoredRunMetadata};
 
 use super::prompt::{
-    MAX_TURN_PICTURES, PriorRunToolTrace, PromptCapabilities, apply_run_tool_policy,
-    history_cursors_from_snapshot, history_memory_window, history_messages_from_snapshot,
-    insert_prior_tool_traces, is_vision_image, memory_prompt_for_entries,
+    HostedComputerAvailability, MAX_TURN_PICTURES, PriorRunToolTrace, PromptCapabilities,
+    append_hosted_computer_availability, apply_run_tool_policy, history_cursors_from_snapshot,
+    history_memory_window, history_messages_from_snapshot, insert_prior_tool_traces,
+    is_vision_image, memory_prompt_for_entries,
     prompt_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view,
     retain_channel_plain_text_tools, run_tools_and_skills_with_budget_for_run_view,
     subagent_history_from_snapshot,
@@ -258,6 +259,7 @@ pub async fn estimate_context_parts(
     run: &RunView,
     metadata: Option<&StoredRunMetadata>,
     deployment_models: &[ModelView],
+    hosted_computer_availability: HostedComputerAvailability,
 ) -> Option<ContextBreakdown> {
     let (step, used) = last_usage_step(run)?;
     let (limit, reads_images) = {
@@ -278,7 +280,14 @@ pub async fn estimate_context_parts(
     let conversation = if run.subagent.is_some() {
         subagent_conversation_tokens(store, state, run, step).await?
     } else {
-        main_conversation_tokens(store, state, run, reads_images).await?
+        main_conversation_tokens(
+            store,
+            state,
+            run,
+            reads_images,
+            hosted_computer_availability,
+        )
+        .await?
     };
     let channel_plain_text = store
         .channels()
@@ -420,6 +429,7 @@ async fn main_conversation_tokens(
     state: StateRef<'_>,
     run: &RunView,
     reads_images: bool,
+    hosted_computer_availability: HostedComputerAvailability,
 ) -> Option<u64> {
     let request = {
         let guard = state.read().ok()?;
@@ -442,6 +452,7 @@ async fn main_conversation_tokens(
         let guard = state.read().ok()?;
         history_messages_from_snapshot(&snapshot, &guard, Some(run.message), &HashMap::new())
     };
+    append_hosted_computer_availability(&mut history, hosted_computer_availability);
     let traces = super::prompt::load_prior_tool_traces(store.backend(), &snapshot).await;
     if !traces.is_empty() {
         let guard = state.read().ok()?;

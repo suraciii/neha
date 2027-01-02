@@ -382,6 +382,7 @@ impl neha::model::Model for SpaceModel<'_> {
                 cache_key: self.cache_key.clone(),
                 disable_tools: request.disable_tools,
                 native_web_search: request.native_web_search,
+                static_system_bytes: request.static_system_bytes,
                 on_text_delta: self.text_delta.clone(),
                 on_text_restart: self.text_restart.clone(),
                 on_rate_limit: self.rate_limit.clone(),
@@ -536,6 +537,7 @@ mod tests {
             allow_empty: false,
             disable_tools: false,
             native_web_search: None,
+            static_system_bytes: None,
         }
     }
 
@@ -647,6 +649,7 @@ mod tests {
             allow_empty: false,
             disable_tools: false,
             native_web_search: None,
+            static_system_bytes: None,
         };
 
         for reads_images in [true, false] {
@@ -1258,6 +1261,7 @@ mod text_delta_tests {
                 allow_empty: false,
                 disable_tools: false,
                 native_web_search: None,
+                static_system_bytes: None,
             },
         )
         .await

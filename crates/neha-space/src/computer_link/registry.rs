@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use neha::clock::{Clock, ClockExt as _};
 use neha::computer::{
     APP_AUTH_CAPABILITY, CODING_CONVERSATION_CAPABILITY, COMPUTER_MCP_CAPABILITY,
-    REMOTE_UPDATE_CAPABILITY, ResolvedAppTarget,
+    FILE_EDIT_WINDOW_CAPABILITY, REMOTE_UPDATE_CAPABILITY, ResolvedAppTarget,
 };
 use neha::id::Id;
 use neha_computer::channel::{HostFrame, McpServerInfo, McpToolInfo, PlatformOs};
@@ -35,7 +35,21 @@ use super::updates::{
 use super::{
     AccessCapabilities, COMPUTER_HELLO_TIMEOUT, ComputerLink, FRAME_TIMEOUT,
     PROCESS_SESSION_SWEEP_INTERVAL, SCREEN_GEOMETRY_TIMEOUT, ScreenDeclaration,
+    valid_office_python,
 };
+
+/// The capabilities one Computer's last handshake declared.
+///
+/// Kept across transient disconnects so prompts and tool schemas stay stable
+/// while a Local Computer reconnects; cleared only when the Computer is
+/// removed or revoked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct CachedComputerCapabilities {
+    pub(super) supports_local_control: bool,
+    pub(super) has_app_driver: bool,
+    pub(super) local_office_python: Option<String>,
+    pub(super) file_edit_window: bool,
+}
 
 /// Cohesive in-memory registry state for [`ComputerLinks`].
 #[derive(Default)]
@@ -45,6 +59,7 @@ pub(super) struct RegistryState {
     pub(super) stopping: HashMap<Id, Arc<ComputerLink>>,
     pub(super) stopping_maintenance: HashMap<Id, Arc<MaintenanceLink>>,
     pub(super) access: HashMap<Id, AccessCapabilities>,
+    pub(super) capabilities: HashMap<Id, CachedComputerCapabilities>,
     pub(super) origins: HashMap<Id, String>,
     pub(super) read_isolation: HashMap<Id, neha_computer::channel::ReadIsolationReport>,
     pub(super) max_background_processes: HashMap<Id, usize>,
@@ -64,6 +79,7 @@ impl RegistryState {
     /// or clear them outside the lock.
     fn clear_computer_metadata(&mut self, computer: Id) {
         self.access.remove(&computer);
+        self.capabilities.remove(&computer);
         self.origins.remove(&computer);
         self.read_isolation.remove(&computer);
         self.max_background_processes.remove(&computer);
@@ -463,8 +479,15 @@ impl ComputerLinks {
     }
 
     pub(crate) fn supports_local_control(&self, computer: Id) -> bool {
-        self.link(computer)
-            .is_some_and(|link| link.supports_local_control())
+        if let Some(link) = self.link(computer) {
+            return link.supports_local_control();
+        }
+        self.state
+            .lock()
+            .expect("computer links lock")
+            .capabilities
+            .get(&computer)
+            .is_some_and(|capabilities| capabilities.supports_local_control)
     }
 
     pub(crate) fn supports_local_viewing(&self, computer: Id) -> bool {
@@ -508,10 +531,18 @@ impl ComputerLinks {
     /// never offers local application control.
     #[must_use]
     pub fn has_app_driver(&self, computer: Id, kind: &str) -> bool {
-        kind == "local"
-            && self
-                .link(computer)
-                .is_some_and(|link| link.has_app_driver())
+        if kind != "local" {
+            return false;
+        }
+        if let Some(link) = self.link(computer) {
+            return link.has_app_driver();
+        }
+        self.state
+            .lock()
+            .expect("computer links lock")
+            .capabilities
+            .get(&computer)
+            .is_some_and(|capabilities| capabilities.has_app_driver)
     }
 
     /// Returns whether one operating-system permission is granted on
@@ -908,15 +939,44 @@ impl ComputerLinks {
             .cloned()
     }
 
-    /// Returns the managed office Python interpreter a live Local Computer's
+    /// Returns the managed office Python interpreter a Local Computer's
     /// greeting reported, when the Host accepts the path.
     ///
-    /// Only a Local Computer's handshake stores one; a non-Local Computer, an
-    /// older greeting without the field, and a disconnected or removed channel
-    /// all return `None`.
+    /// A live channel answers from its own greeting; a transient disconnect
+    /// falls back to the last handshake's value, while a removed or revoked
+    /// Computer clears it. A non-Local Computer or a greeting without the
+    /// field answers `None`.
     #[must_use]
     pub fn local_office_python(&self, computer: Id) -> Option<String> {
-        self.link(computer).and_then(|link| link.office_python())
+        if let Some(link) = self.link(computer) {
+            return link.office_python();
+        }
+        self.state
+            .lock()
+            .expect("computer links lock")
+            .capabilities
+            .get(&computer)
+            .and_then(|capabilities| capabilities.local_office_python.clone())
+    }
+
+    /// Returns whether the Computer last declared support for the file edit
+    /// window capability (`edit_file` and `read_file` `offset`/`limit`).
+    ///
+    /// A live channel answers from its negotiated capabilities; a transient
+    /// disconnect falls back to the last handshake's value. `None` means this
+    /// Space process has never observed a handshake, so callers keep their
+    /// original default.
+    #[must_use]
+    pub fn supports_file_edit_window(&self, computer: Id) -> Option<bool> {
+        if let Some(link) = self.link(computer) {
+            return Some(link.has_capability(FILE_EDIT_WINDOW_CAPABILITY));
+        }
+        self.state
+            .lock()
+            .expect("computer links lock")
+            .capabilities
+            .get(&computer)
+            .map(|capabilities| capabilities.file_edit_window)
     }
 
     /// Returns the last background-process limit one Computer declared.
@@ -1499,6 +1559,40 @@ impl ComputerLinks {
         connection: Option<String>,
         metadata: HelloMetadata,
     ) -> Arc<ComputerLink> {
+        self.connect_with_hello_and_office_python(
+            computer,
+            frames,
+            access,
+            origin,
+            read_isolation,
+            screen,
+            version,
+            connection,
+            metadata,
+            None,
+        )
+    }
+
+    /// Registers a Computer's new working channel and the managed office
+    /// Python interpreter its greeting reported.
+    ///
+    /// The handshake's Local capabilities are cached atomically with the link
+    /// so a transient disconnect preserves the prompt and tool-schema
+    /// decisions the handshake declared.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn connect_with_hello_and_office_python(
+        &self,
+        computer: Id,
+        frames: mpsc::Sender<HostFrame>,
+        access: AccessCapabilities,
+        origin: Option<String>,
+        read_isolation: Option<neha_computer::channel::ReadIsolationReport>,
+        screen: ScreenDeclaration,
+        version: u32,
+        connection: Option<String>,
+        metadata: HelloMetadata,
+        office_python: Option<String>,
+    ) -> Arc<ComputerLink> {
         let declared_limit = metadata.max_background_processes;
         let declared_pinned = metadata.max_background_processes_pinned;
         let declared_auto_install = metadata.desktop_auto_install;
@@ -1515,10 +1609,18 @@ impl ComputerLinks {
             Arc::clone(&self.clock),
             metadata,
         ));
+        link.set_office_python(office_python.filter(|path| valid_office_python(path)));
+        let cached_capabilities = CachedComputerCapabilities {
+            supports_local_control: link.supports_local_control(),
+            has_app_driver: link.has_app_driver(),
+            local_office_python: link.office_python(),
+            file_edit_window: link.has_capability(FILE_EDIT_WINDOW_CAPABILITY),
+        };
         let info = full_update_info(&link.metadata, link.channel_version(), link.capabilities());
         let (replaced, maintenance) = {
             let mut state = self.state.lock().expect("computer links lock");
             state.access.insert(computer, access);
+            state.capabilities.insert(computer, cached_capabilities);
             store_background_limit_metadata(&mut state, computer, declared_limit, declared_pinned);
             store_desktop_auto_install_metadata(&mut state, computer, declared_auto_install);
             store_desktop_power_metadata(&mut state, computer, declared_desktop_power);

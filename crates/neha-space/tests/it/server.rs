@@ -1945,7 +1945,7 @@ async fn paired_computer_online(socket: &mut Socket, running: &Running) -> (Id, 
 }
 
 #[tokio::test]
-async fn a_local_greeting_keeps_its_managed_office_python_until_disconnected_or_without_it() {
+async fn a_local_greeting_keeps_its_managed_office_python_until_a_newer_greeting_or_removal() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
     let (computer, machine) = paired_computer(&mut socket, &running).await;
@@ -1977,8 +1977,8 @@ async fn a_local_greeting_keeps_its_managed_office_python_until_disconnected_or_
         command_context(&running)
             .links()
             .local_office_python(computer),
-        None,
-        "disconnecting clears the managed Python"
+        Some(office_python.to_owned()),
+        "a transient disconnect preserves the last declared managed Python"
     );
 
     // A path outside the Host's bounds is dropped.

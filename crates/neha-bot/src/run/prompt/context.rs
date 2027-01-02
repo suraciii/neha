@@ -702,6 +702,42 @@ pub fn append_task_context(history: &mut Vec<LoopMessage>, note: Option<&str>) {
     }
 }
 
+/// Attaches the Hosted Computer availability note onto the trailing User turn
+/// when one ends `history`, or pushes a trailing User turn so the system prompt
+/// prefix and earlier history stay byte-identical for KV prefix caching.
+///
+/// `Available` appends nothing; a Subagent never receives the note because
+/// the Space only classifies a main User Run's Hosted Computer.
+pub fn append_hosted_computer_availability(
+    history: &mut Vec<LoopMessage>,
+    availability: HostedComputerAvailability,
+) {
+    let note = super::capabilities::hosted_computer_availability_prompt(availability);
+    let note = note.trim_start();
+    if note.is_empty() {
+        return;
+    }
+    if let Some(last) = history
+        .last_mut()
+        .filter(|entry| entry.role == LoopRole::User)
+    {
+        if last
+            .content
+            .as_deref()
+            .is_some_and(|content| content.contains(note))
+        {
+            return;
+        }
+        let content = last.content.get_or_insert_default();
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str(note);
+    } else {
+        history.push(LoopMessage::user(note.to_owned()));
+    }
+}
+
 pub(super) const BACKGROUND_PROCESSES_PREFIX: &str =
     "[Background processes & coding sessions in this conversation]";
 pub(super) const MAX_BACKGROUND_PROCESSES_EXITED: usize = 4;
@@ -1142,19 +1178,6 @@ pub(super) fn trim_inline(text: &str, max_chars: usize) -> String {
     }
 }
 
-/// Conservative token upper bound for all replayed prior tool traces.
-///
-/// The rendered trace budget caps arguments, results, and per-action wrappers
-/// at `MAX_PRIOR_TRACE_CHARS` characters (at most one token per character for
-/// wide text). Each action's 64-character allowance is already inside that
-/// budget, so with n actions the content is at most 32,000 - 64n characters
-/// (at most that many tokens) and the envelopes add at most 104n tokens (two
-/// 36-byte ids and a tool name of at most 256 bytes, at most 86 tokens). The
-/// total stays below 32,000 + 40n ≤ 32,000 + 40 × 256 = 42,240 tokens for
-/// `MAX_PRIOR_ACTIONS` actions. The bound lets a caller skip loading traces
-/// when the prompt without them is this far below the threshold.
-pub const MAX_PRIOR_TRACE_TOKEN_UPPER_BOUND: u32 = 56_000;
-
 /// Placeholder replacing a personal `McpScope::User` action's arguments and
 /// output when it crosses an Acting User or shared-container boundary.
 pub const PRIOR_REDACTED_ACTION_NOTE: &str = "[Personal MCP action redacted: its arguments and output belong to another acting User or a shared container.]";
@@ -1162,8 +1185,8 @@ pub const PRIOR_REDACTED_ACTION_NOTE: &str = "[Personal MCP action redacted: its
 pub use neha_record::state::taint::PRIOR_UNKNOWN_ACTION_NOTE;
 #[allow(unused_imports)]
 pub(super) use neha_record::state::taint::{
-    MAX_PRIOR_ACTION_ARGUMENTS_CHARS, MAX_PRIOR_ACTION_OUTPUT_CHARS, MAX_PRIOR_ACTIONS,
-    MAX_PRIOR_TRACE_CHARS, PRIOR_RUN_TRACE_LIMIT, trim_prior_tool_traces,
+    MAX_PRIOR_ACTION_ARGUMENTS_CHARS, MAX_PRIOR_ACTION_OUTPUT_CHARS, MAX_PRIOR_ACTIONS_PER_RUN,
+    PRIOR_RUN_TRACE_LIMIT, trim_prior_tool_traces,
 };
 pub use neha_record::state::taint::{
     PriorRunToolTrace, bounded_prior_arguments, inherit_run_taint, load_post_run_tool_traces,

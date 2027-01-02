@@ -521,6 +521,9 @@ pub fn prompt_for_with_previews_and_memories(
 }
 
 /// Builds the system prompt with explicit model and tool capabilities.
+///
+/// Returns only the instruction text; callers that also need the static-prefix
+/// boundary use `prompt_parts_for_with_previews_and_memories_and_capabilities`.
 #[allow(clippy::too_many_arguments)]
 pub fn prompt_for_with_previews_and_memories_and_capabilities(
     state: neha_record::state::StateRef<'_>,
@@ -536,19 +539,68 @@ pub fn prompt_for_with_previews_and_memories_and_capabilities(
     active_memories: &[neha_record::state::MemoryView],
     capabilities: PromptCapabilities,
 ) -> String {
-    // The Run's recorded UI locale is the User's language preference for its
-    // tool labels. A Run queued without one, or an old record, keeps the
-    // language-neutral rule.
-    let locale = state
-        .read()
-        .ok()
-        .and_then(|state| state.runs.get(&run).and_then(|run| run.locale.clone()));
-    prompt_for_with_previews_and_memories_and_locale_and_capabilities(
+    prompt_parts_for_with_previews_and_memories_and_capabilities(
         state,
         bot_name,
         bot,
         chat,
         run,
+        acting,
+        skills,
+        mcp_catalog,
+        unavailable_mcps,
+        links,
+        active_memories,
+        capabilities,
+    )
+    .text
+}
+
+/// The system instruction text and the byte offset where its static prefix
+/// ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltSystemPrompt {
+    /// The full system instruction text.
+    pub text: String,
+    /// Byte offset of the boundary before the trailing per-record sections
+    /// (`unavailable_mcps`, `web_search_unavailable`, approval exceptions,
+    /// memory entries, and plan), when the instruction has one.
+    pub static_bytes: Option<usize>,
+}
+
+/// Builds the system prompt and its static-prefix byte boundary with explicit
+/// model and tool capabilities.
+#[allow(clippy::too_many_arguments)]
+pub fn prompt_parts_for_with_previews_and_memories_and_capabilities(
+    state: neha_record::state::StateRef<'_>,
+    bot_name: &str,
+    bot: Id,
+    chat: Id,
+    run: Id,
+    acting: Id,
+    skills: &str,
+    mcp_catalog: &str,
+    unavailable_mcps: &[UnavailableMcp],
+    links: Option<&dyn BotLinksPort>,
+    active_memories: &[neha_record::state::MemoryView],
+    capabilities: PromptCapabilities,
+) -> BuiltSystemPrompt {
+    // The Run's recorded UI locale is the User's language preference for its
+    // tool labels. A Run queued without one, or an old record, keeps the
+    // language-neutral rule.
+    let (locale, run_view) = state
+        .read()
+        .map(|state| {
+            let locale = state.runs.get(&run).and_then(|run| run.locale.clone());
+            (locale, state.runs.get(&run).cloned())
+        })
+        .unwrap_or((None, None));
+    prompt_parts_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view(
+        state,
+        bot_name,
+        bot,
+        chat,
+        run_view.as_ref(),
         acting,
         skills,
         mcp_catalog,
@@ -581,11 +633,47 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
     locale: Option<&str>,
     capabilities: PromptCapabilities,
 ) -> String {
+    prompt_parts_for_with_previews_and_memories_and_locale_and_capabilities(
+        state,
+        bot_name,
+        bot,
+        chat,
+        run,
+        acting,
+        skills,
+        mcp_catalog,
+        unavailable_mcps,
+        links,
+        active_memories,
+        locale,
+        capabilities,
+    )
+    .text
+}
+
+/// Builds the system prompt and its static-prefix boundary with an optional
+/// UI locale and explicit model/tool capabilities.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prompt_parts_for_with_previews_and_memories_and_locale_and_capabilities(
+    state: neha_record::state::StateRef<'_>,
+    bot_name: &str,
+    bot: Id,
+    chat: Id,
+    run: Id,
+    acting: Id,
+    skills: &str,
+    mcp_catalog: &str,
+    unavailable_mcps: &[UnavailableMcp],
+    links: Option<&dyn BotLinksPort>,
+    active_memories: &[neha_record::state::MemoryView],
+    locale: Option<&str>,
+    capabilities: PromptCapabilities,
+) -> BuiltSystemPrompt {
     let run_view = state
         .read()
         .ok()
         .and_then(|state| state.runs.get(&run).cloned());
-    prompt_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view(
+    prompt_parts_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view(
         state,
         bot_name,
         bot,
@@ -620,6 +708,42 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities_
     locale: Option<&str>,
     capabilities: PromptCapabilities,
 ) -> String {
+    prompt_parts_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view(
+        state,
+        bot_name,
+        bot,
+        chat,
+        run_view,
+        acting,
+        skills,
+        mcp_catalog,
+        unavailable_mcps,
+        links,
+        active_memories,
+        locale,
+        capabilities,
+    )
+    .text
+}
+
+/// Builds the system prompt and its static-prefix boundary with a
+/// caller-resolved Run view.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prompt_parts_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view(
+    state: neha_record::state::StateRef<'_>,
+    bot_name: &str,
+    bot: Id,
+    chat: Id,
+    run_view: Option<&RunView>,
+    acting: Id,
+    skills: &str,
+    mcp_catalog: &str,
+    unavailable_mcps: &[UnavailableMcp],
+    links: Option<&dyn BotLinksPort>,
+    active_memories: &[neha_record::state::MemoryView],
+    locale: Option<&str>,
+    capabilities: PromptCapabilities,
+) -> BuiltSystemPrompt {
     let (
         kind,
         owner,
@@ -676,7 +800,10 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities_
         .unwrap_or((None, None, None, None, None, None, None, None, false));
     // Boards use Thread tools without being described as Groups to the Model.
     let Some(container_kind) = kind else {
-        return String::new();
+        return BuiltSystemPrompt {
+            text: String::new(),
+            static_bytes: None,
+        };
     };
     let (group, container) = match container_kind {
         neha_record::state::ContainerKind::Chat => (false, "Chat"),
@@ -753,6 +880,7 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities_
             prompt.push_str("\n\n");
             prompt.push_str(mcp_catalog);
         }
+        let static_bytes = Some(prompt.len());
         prompt.push_str(&unavailable_mcp_prompt(unavailable_mcps));
         if let Some(gap) = capabilities.web_search_unavailable {
             prompt.push_str(&web_search_unavailable_prompt(
@@ -776,7 +904,10 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities_
             prompt.push_str("\n\n");
             prompt.push_str(&plan);
         }
-        return prompt;
+        return BuiltSystemPrompt {
+            text: prompt,
+            static_bytes,
+        };
     }
     let concurrency_area = if ssh_home.is_some() {
         "on the same host"
@@ -832,13 +963,6 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities_
     if let Some(hosted_scope) = hosted_computer_scope {
         prompt.push_str(hosted_scope);
     }
-    // A Computer that cannot work yet must not stall the Chat. This follows
-    // the static Hosted section and injects nothing while the Computer is
-    // Available, so an ordinary Run's prompt bytes never change. A Subagent
-    // never reaches this branch: it answers its parent, not the User.
-    prompt.push_str(hosted_computer_availability_prompt(
-        capabilities.hosted_computer,
-    ));
     if let Some(config) = &ssh_home {
         // An SSH host holds no Neha CLI, so the File and Page guidance cannot
         // run there. The static SSH section replaces their guidance.
@@ -878,6 +1002,7 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities_
         prompt.push_str("\n\n");
         prompt.push_str(mcp_catalog);
     }
+    let static_bytes = Some(prompt.len());
     prompt.push_str(&unavailable_mcp_prompt(unavailable_mcps));
     if let Some(gap) = capabilities.web_search_unavailable {
         prompt.push_str(&web_search_unavailable_prompt(
@@ -924,7 +1049,10 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities_
         prompt.push_str(&plan);
     }
 
-    prompt
+    BuiltSystemPrompt {
+        text: prompt,
+        static_bytes,
+    }
 }
 
 /// The instruction one request's Model reads when the run offers no skill.

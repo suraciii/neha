@@ -42,12 +42,18 @@ pub(crate) async fn run_context(
     )
     .await;
     let deployment_models = deployment.map(|catalog| catalog.models).unwrap_or_default();
+    let hosted_computer_availability = super::execution::hosted_computer_availability_for_run(
+        context.computers.worker.map(|worker| worker.as_ref()),
+        context.core.state,
+        &run_view,
+    );
     let breakdown = estimate_context_parts(
         context.core.store,
         context.core.state,
         &run_view,
         metadata.as_ref(),
         &deployment_models,
+        hosted_computer_availability,
     )
     .await;
     ensure_resolved_readable(context.core.state, account.id, &resolved)?;

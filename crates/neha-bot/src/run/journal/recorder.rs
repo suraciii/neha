@@ -270,7 +270,7 @@ impl RunRecorder<'_, '_> {
     /// The MCP catalog is fixed for the Run and sits among the static tool
     /// instructions, so a rebuilt prompt keeps the same prefix ordering as the
     /// one it replaces.
-    async fn fresh_instruction(&self) -> String {
+    async fn fresh_instruction(&self) -> crate::run::prompt::BuiltSystemPrompt {
         let catalog = self.mcp.prompt_catalog();
         let bot_memories = self
             .log
@@ -279,7 +279,7 @@ impl RunRecorder<'_, '_> {
             .bot_memories(self.log.parts.bot, true)
             .await
             .unwrap_or_default();
-        crate::run::prompt::prompt_for_with_previews_and_memories_and_capabilities(
+        crate::run::prompt::prompt_parts_for_with_previews_and_memories_and_capabilities(
             self.log.state(),
             &self.log.parts.bot_name,
             self.log.parts.bot,
@@ -305,13 +305,20 @@ impl RunRecorder<'_, '_> {
             return self.instruction.current();
         }
         let fresh = self.fresh_instruction().await;
-        self.instruction.set(fresh)
+        self.instruction.set(fresh.text, fresh.static_bytes)
     }
 
     /// Rebuilds the frozen instruction after a compaction replaced history.
     pub async fn refresh_instruction(&mut self) -> String {
         let refreshed = Box::pin(self.fresh_instruction()).await;
-        self.instruction.replace(refreshed)
+        self.instruction
+            .replace(refreshed.text, refreshed.static_bytes)
+    }
+
+    /// Returns where the static prefix of the current instruction ends, in
+    /// bytes, when known.
+    pub fn static_system_bytes(&self) -> Option<usize> {
+        self.instruction.static_bytes()
     }
 
     /// Rebuilds the Servers this Run already reached, once, before the first
@@ -1104,6 +1111,10 @@ impl Recorder for RunRecorder<'_, '_> {
         // The instruction was frozen at Run start; only a compaction, which
         // cut away the history it described, replaces it.
         Ok(self.instruction.take_refreshed())
+    }
+
+    async fn instruction_static_bytes(&mut self) -> Option<usize> {
+        self.instruction.static_bytes()
     }
 
     async fn one_shot_note(&mut self) -> Result<Option<String>, LoopError> {
@@ -3620,6 +3631,7 @@ impl Recorder for RunRecorder<'_, '_> {
 
         Ok(Some(neha_loop::Compaction {
             system: Some(system),
+            static_system_bytes: self.instruction.static_bytes(),
             messages: projection,
         }))
     }

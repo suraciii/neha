@@ -2323,12 +2323,6 @@ async fn background_compaction_inner(
     let Some(soft_line) = soft_line_threshold(job.context_window, job.model_max_output) else {
         return Skipped;
     };
-    // Cheap upper-bound fast path: when the prompt without prior traces is
-    // still farther from the soft line than every possible trace can add, the
-    // background compaction cannot run; skip the trace SQL entirely.
-    if background_soft_line_fast_skip(&system, &post_run_history, &job.web_tools, soft_line) {
-        return Skipped;
-    }
     let tool_traces = super::prompt::load_post_run_tool_traces(store.backend(), &snapshot).await;
     // The soft line and the summary must see the traces the next prompt would
     // replay; without this, a background summary silently covers Runs whose
@@ -2702,23 +2696,6 @@ async fn background_compaction_inner(
     }
 
     Done
-}
-
-/// Whether the prompt without prior tool traces is so far below the soft line
-/// that even the largest possible trace cannot reach it.
-fn background_soft_line_fast_skip(
-    system: &str,
-    history: &[LoopMessage],
-    tools: &[neha_loop::ToolSpec],
-    soft_line: u32,
-) -> bool {
-    estimate_tokens_with_system(
-        Some(&LoopMessage::system(system.to_owned())),
-        history,
-        tools,
-    )
-    .saturating_add(super::prompt::MAX_PRIOR_TRACE_TOKEN_UPPER_BOUND)
-        < soft_line
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3135,11 +3112,13 @@ pub async fn execute_run<R: RunActionRuntime>(
         // The instruction was frozen when the Run started; the steps of one
         // Run share it byte for byte until a compaction replaces it.
         let instruction = recorder.start_instruction().await;
+        let static_system_bytes = recorder.static_system_bytes();
         let mut request = RunRequest::new(
             instruction,
             std::mem::take(&mut history),
             pending.model.max_output,
         )
+        .with_static_system_bytes(static_system_bytes)
         .with_max_output_stated(pending.model.max_output_stated())
         .with_context_window(pending.model.context_limit)
         .with_tools(request_tools)
@@ -4662,30 +4641,5 @@ mod tests {
             action_pos < run_pos,
             "the unfinished Action closes before the Run ends"
         );
-    }
-
-    #[test]
-    fn background_compaction_fast_path_skips_only_when_traces_cannot_reach_the_soft_line() {
-        let history = vec![neha_loop::model::Message::user("short chat")];
-        let system = "system prompt";
-        let tools: Vec<neha_loop::ToolSpec> = Vec::new();
-        let baseline = neha_loop::estimate_tokens_with_system(
-            Some(&neha_loop::model::Message::system(system.to_owned())),
-            &history,
-            &tools,
-        );
-        let upper_bound = super::super::MAX_PRIOR_TRACE_TOKEN_UPPER_BOUND;
-        assert!(super::background_soft_line_fast_skip(
-            system,
-            &history,
-            &tools,
-            baseline + upper_bound + 1,
-        ));
-        assert!(!super::background_soft_line_fast_skip(
-            system,
-            &history,
-            &tools,
-            baseline + upper_bound,
-        ));
     }
 }

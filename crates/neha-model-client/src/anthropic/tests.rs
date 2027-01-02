@@ -1942,7 +1942,7 @@ fn single_text_sse(text: &str) -> String {
 }
 
 #[test]
-fn anthropic_sends_two_cache_breakpoints_on_the_system_and_last_message() {
+fn anthropic_sends_three_cache_breakpoints_on_system_stable_history_and_last_message() {
     let request = cache_breakpoint_request("https://api.anthropic.com/v1");
     let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, true, true, false);
     let body = serde_json::to_value(body).unwrap();
@@ -1953,15 +1953,165 @@ fn anthropic_sends_two_cache_breakpoints_on_the_system_and_last_message() {
     let messages = body["messages"].as_array().unwrap();
     assert_eq!(
         cache_breakpoints(&serde_json::Value::Array(messages.clone())),
-        1,
-        "only the last message carries a breakpoint: {messages:?}"
+        2,
+        "the stable history boundary and the last message carry breakpoints: {messages:?}"
+    );
+    assert_eq!(
+        messages[1]["content"][0]["cache_control"]["type"], "ephemeral",
+        "the stable history boundary before the trigger User turn carries BP2: {messages:?}"
     );
     assert_eq!(
         messages.last().unwrap()["content"][0]["cache_control"]["type"],
         "ephemeral",
         "the last message's text block carries the breakpoint: {messages:?}"
     );
-    assert_eq!(cache_breakpoints(&body), 2, "the system and the history");
+    assert_eq!(cache_breakpoints(&body), 3, "BP1, BP2, and BP3");
+}
+
+#[test]
+fn anthropic_splits_the_static_system_prefix_at_static_system_bytes() {
+    let mut request = request("https://api.anthropic.com/v1", "sk-test");
+    request.protocol = ProviderProtocol::AnthropicMessages;
+    let system = "stable instructions\n\ndynamic memory";
+    request.messages = vec![
+        ChatMessage::new(ChatRole::System, system),
+        ChatMessage::new(ChatRole::User, "hello"),
+    ];
+    request.static_system_bytes = Some("stable instructions\n\n".len());
+    let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, true, true, false);
+    let body = serde_json::to_value(body).unwrap();
+
+    let blocks = body["system"].as_array().expect("two system blocks");
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0]["text"], "stable instructions\n\n");
+    assert_eq!(blocks[0]["cache_control"]["type"], "ephemeral");
+    assert_eq!(blocks[1]["text"], "dynamic memory");
+    assert!(blocks[1].get("cache_control").is_none());
+    assert_eq!(cache_breakpoints(&body), 2, "BP1 and the last message");
+}
+
+#[test]
+fn anthropic_keeps_one_system_block_for_missing_or_invalid_static_split() {
+    let system = "static\n\ndynamic";
+    let unicode_system = "界static\ndynamic";
+    for (messages, split) in [
+        (vec![ChatMessage::new(ChatRole::System, system)], None),
+        (vec![ChatMessage::new(ChatRole::System, system)], Some(0)),
+        (
+            vec![ChatMessage::new(ChatRole::System, system)],
+            Some(system.len()),
+        ),
+        (
+            vec![ChatMessage::new(ChatRole::System, system)],
+            Some(system.len() + 1),
+        ),
+        (
+            vec![ChatMessage::new(ChatRole::System, unicode_system)],
+            Some(1),
+        ),
+        (
+            vec![
+                ChatMessage::new(ChatRole::System, "first"),
+                ChatMessage::new(ChatRole::System, "second"),
+            ],
+            Some(3),
+        ),
+    ] {
+        let mut request = request("https://api.anthropic.com/v1", "sk-test");
+        request.protocol = ProviderProtocol::AnthropicMessages;
+        let expected = if messages.len() == 1 {
+            messages[0].content.clone().unwrap()
+        } else {
+            "first\n\nsecond".to_owned()
+        };
+        request.messages = messages;
+        request.static_system_bytes = split;
+        let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, true, true, false);
+        let body = serde_json::to_value(body).unwrap();
+        let blocks = body["system"].as_array().expect("one system block");
+        assert_eq!(
+            blocks.len(),
+            1,
+            "invalid split falls back to one block: {body}"
+        );
+        assert_eq!(blocks[0]["text"], expected);
+        assert_eq!(blocks[0]["cache_control"]["type"], "ephemeral");
+    }
+
+    let mut request = request("https://api.anthropic.com/v1", "sk-test");
+    request.protocol = ProviderProtocol::AnthropicMessages;
+    request.messages = vec![ChatMessage::new(ChatRole::System, system)];
+    request.static_system_bytes = Some(6);
+    let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, false, true, false);
+    let body = serde_json::to_value(body).unwrap();
+    assert_eq!(
+        body["system"], system,
+        "include_cache=false sends plain text"
+    );
+    assert_eq!(cache_breakpoints(&body), 0);
+}
+
+#[test]
+fn anthropic_keeps_bp2_fixed_across_tool_loop_steps_and_caps_breakpoints() {
+    let mut request = request("https://api.anthropic.com/v1", "sk-test");
+    request.protocol = ProviderProtocol::AnthropicMessages;
+    let system = "stable prefix\n\ndynamic tail";
+    request.static_system_bytes = Some("stable prefix\n\n".len());
+    let mut messages = vec![
+        ChatMessage::new(ChatRole::System, system),
+        ChatMessage::new(ChatRole::User, "first"),
+        ChatMessage::new(ChatRole::Assistant, "reply"),
+        ChatMessage::new(ChatRole::User, "trigger"),
+    ];
+    let mut bodies = Vec::new();
+    for step in 1..=3 {
+        if step > 1 {
+            let call_id = format!("call-{step}");
+            messages.push(ChatMessage::assistant_calls(
+                None,
+                vec![ChatToolCall {
+                    id: call_id.clone(),
+                    name: "read_file".to_owned(),
+                    arguments: "{}".to_owned(),
+                }],
+            ));
+            messages.push(ChatMessage::tool_result(call_id, format!("result {step}")));
+        }
+        request.messages = messages.clone();
+        let (body, _) =
+            super::anthropic_body(&request, &crate::Reasoning::None, true, false, false);
+        bodies.push(serde_json::to_value(body).unwrap());
+    }
+    for body in &bodies {
+        assert_eq!(
+            cache_breakpoints(body),
+            3,
+            "BP1 + BP2 + BP3, never more: {body}"
+        );
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(
+            messages[1]["content"][0]["text"], "reply",
+            "BP2 stays on the same stable history message across steps: {messages:?}"
+        );
+        assert_eq!(
+            messages[1]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert_eq!(
+            messages.last().unwrap()["content"][0]["cache_control"]["type"],
+            "ephemeral",
+            "BP3 stays on the last message"
+        );
+    }
+
+    request.messages = messages;
+    let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, false, false, false);
+    let body = serde_json::to_value(body).unwrap();
+    assert_eq!(
+        cache_breakpoints(&body),
+        0,
+        "include_cache=false sends no breakpoint"
+    );
 }
 
 #[test]
@@ -2125,7 +2275,7 @@ async fn a_cache_control_rejection_is_retried_once_without_it() {
     assert_eq!(attempts.load(Ordering::SeqCst), 2, "one retry, no more");
 
     let bodies = bodies(&recorded);
-    assert_eq!(cache_breakpoints(&bodies[0]), 2);
+    assert_eq!(cache_breakpoints(&bodies[0]), 3);
     assert_eq!(bodies[1]["system"], "be brief\n\nand kind");
     assert_eq!(
         cache_breakpoints(&bodies[1]),

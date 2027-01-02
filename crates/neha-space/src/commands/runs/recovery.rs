@@ -618,7 +618,7 @@ async fn resume_run_inner(
         let yielded_run = plane.worker_runtime.as_deref().and_then(|worker| {
             worker.yielded_run_for_conversation(run.chat, run.bot, run.thread_id)
         });
-        let (history, history_cursors, resume, base_usage) = match prepare_resume(
+        let (mut history, history_cursors, resume, base_usage) = match prepare_resume(
             store,
             state,
             run,
@@ -636,6 +636,10 @@ async fn resume_run_inner(
                 return Ok(Finished::Completed(events));
             }
         };
+        neha_bot::run::append_hosted_computer_availability(
+            &mut history,
+            super::execution::hosted_computer_availability(plane, &pending),
+        );
         let mut resume = Some(resume);
         load_resume_continuation(store.backend(), run.id, &mut resume).await?;
         let Some(resume) = resume else {
@@ -880,7 +884,7 @@ async fn resume_run_inner(
             RecoveryPlan::Continue(plan) => {
                 let ContinuePlan {
                     next_step,
-                    history,
+                    mut history,
                     history_cursors,
                     mut resume,
                     base_usage,
@@ -920,6 +924,10 @@ async fn resume_run_inner(
                     }
                 };
                 pending.allowed_origins = link_allowed_origins(plane);
+                neha_bot::run::append_hosted_computer_availability(
+                    &mut history,
+                    super::execution::hosted_computer_availability(plane, &pending),
+                );
                 return Box::pin(finish_run_with(
                     plane,
                     deps,

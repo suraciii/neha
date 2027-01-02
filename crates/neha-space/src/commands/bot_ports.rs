@@ -658,6 +658,10 @@ impl BotLinksPort for CommandPlane {
         self.links.has_capability(computer, capability)
     }
 
+    fn supports_file_edit_window(&self, computer: Id) -> Option<bool> {
+        self.links.supports_file_edit_window(computer)
+    }
+
     fn computer_update_status(&self, computer: Id) -> Option<neha::computer::ComputerUpdateStatus> {
         self.links.update_info(computer).map(|info| info.status)
     }
@@ -927,6 +931,10 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
 
     fn has_capability(&self, computer: Id, capability: &str) -> bool {
         ComputerLinks::has_capability(self, computer, capability)
+    }
+
+    fn supports_file_edit_window(&self, computer: Id) -> Option<bool> {
+        ComputerLinks::supports_file_edit_window(self, computer)
     }
 
     fn computer_update_status(&self, computer: Id) -> Option<neha::computer::ComputerUpdateStatus> {
@@ -2360,6 +2368,7 @@ impl BotModelPort for PlaneModel {
                 tools: Vec::new(),
                 max_output: Some(max_output),
                 protocol: target.protocol,
+                static_system_bytes: None,
                 thinking: None,
                 thinking_map: None,
                 explicit_reasoning_effort: thinking.effort.as_deref(),
