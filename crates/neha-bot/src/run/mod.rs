@@ -114,6 +114,7 @@ pub use prompt::run_tools_and_skills;
 pub use prompt::run_tools_and_skills_with_budget;
 pub use prompt::screen_tools_visible;
 pub use prompt::snapshot_message_text;
+pub use prompt::task_status_visible_for_run;
 pub use prompt::{
     HistoryCursor, HistoryMemoryWindow, INTERRUPTED_HANDOFF_PREFIX, InterruptedRunContext,
     MAX_REFERENCED_THREADS, STOPPED_RUN_MESSAGE_NOTE, append_background_processes,
@@ -128,8 +129,14 @@ pub use prompt::{
     HostedComputerAvailability, PromptCapabilities, WebSearchUnavailable, prompt_capabilities,
 };
 pub use prompt::{
-    PRIOR_UNKNOWN_ACTION_NOTE, PriorRunToolTrace, insert_prior_tool_traces,
-    load_post_run_tool_traces, load_prior_tool_traces, prior_trace_anchor_seq,
+    MAX_PRIOR_TRACE_TOKEN_UPPER_BOUND, PRIOR_REDACTED_ACTION_NOTE, PRIOR_UNKNOWN_ACTION_NOTE,
+    PriorRunToolTrace, attach_span_prior_traces, inherit_run_taint,
+    insert_conversation_prior_traces, insert_prior_tool_traces, load_post_run_tool_traces,
+    load_prior_tool_traces, prior_trace_anchor_seq, prior_trace_taint,
+};
+pub use prompt::{
+    apply_container_tool_policy, apply_multi_computer_tool_policy, apply_run_tool_policy,
+    apply_subagent_tool_policy,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use prompt::{

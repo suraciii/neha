@@ -11,6 +11,7 @@ mod history;
 mod memory;
 mod referenced_threads;
 mod system;
+mod tool_policy;
 
 #[cfg(test)]
 mod tests;
@@ -22,3 +23,4 @@ pub use history::*;
 pub use memory::*;
 pub use referenced_threads::*;
 pub use system::*;
+pub use tool_policy::*;

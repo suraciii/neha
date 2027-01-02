@@ -1,14 +1,16 @@
 use std::collections::{BTreeMap, HashMap};
 
 use neha::id::Id;
-use neha::record::{ActionStatus, PlanState, RunOrigin, RunStatus, TaskState};
+use neha::record::{ActionStatus, McpScope, PlanState, RunOrigin, RunStatus, TaskState};
 use neha::seq::Seq;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole, ToolCall};
 
-use neha_record::state::{ActionView, RunView};
+use neha_record::state::taint::RunTaint;
+use neha_record::state::{ActionView, RunView, State};
 use neha_record::store::read::{ConversationUserRunsQuery, HistorySnapshot};
 
 use super::*;
+use crate::run::journal::McpCatalog;
 
 /// Prefix marking the deterministic handoff note from a failed prior Run.
 ///
@@ -1141,9 +1143,26 @@ pub(super) const MAX_PRIOR_ACTION_ARGUMENTS_CHARS: usize = 1_000;
 /// Individual limits still apply; this bounds their total cost.
 pub(super) const MAX_PRIOR_TRACE_CHARS: usize = 32_000;
 
+/// Conservative token upper bound for all replayed prior tool traces.
+///
+/// The rendered trace budget caps arguments, results, and per-action wrappers
+/// at [`MAX_PRIOR_TRACE_CHARS`] characters (at most one token per character for
+/// wide text). Each action's 64-character allowance is already inside that
+/// budget, so with n actions the content is at most 32,000 - 64n characters
+/// (at most that many tokens) and the envelopes add at most 104n tokens (two
+/// 36-byte ids and a tool name of at most 256 bytes, at most 86 tokens). The
+/// total stays below 32,000 + 40n ≤ 32,000 + 40 × 256 = 42,240 tokens for
+/// [`MAX_PRIOR_ACTIONS`] actions. The bound lets a caller skip loading traces
+/// when the prompt without them is this far below the threshold.
+pub const MAX_PRIOR_TRACE_TOKEN_UPPER_BOUND: u32 = 56_000;
+
 /// Factual warning attached to a prior Action whose result is unknown.
 pub const PRIOR_UNKNOWN_ACTION_NOTE: &str =
     "This action's result is unknown. Inspect the current state before retrying it.";
+
+/// Placeholder replacing a personal `McpScope::User` action's arguments and
+/// output when it crosses an Acting User or shared-container boundary.
+pub const PRIOR_REDACTED_ACTION_NOTE: &str = "[Personal MCP action redacted: its arguments and output belong to another acting User or a shared container.]";
 
 /// One prior terminal Run of the same Bot Conversation, with its projected
 /// Actions and results. The final Bot reply is already a Message in the Chat
@@ -1187,7 +1206,7 @@ async fn load_tool_traces(
     let Some(current_run) = snapshot.run(snapshot.run) else {
         return Vec::new();
     };
-    if current_run.subagent.is_some() {
+    if current_run.subagent.is_some() || current_run.origin == RunOrigin::Automation {
         return Vec::new();
     }
     let thread = current_run.thread_id.or_else(|| {
@@ -1207,7 +1226,7 @@ async fn load_tool_traces(
         .map_or(Seq::ZERO, |view| view.up_to_seq);
     let Ok(batch) = store
         .reader()
-        .conversation_user_runs(ConversationUserRunsQuery {
+        .conversation_user_trace_runs(ConversationUserRunsQuery {
             chat: snapshot.chat,
             bot: snapshot.bot,
             thread,
@@ -1239,22 +1258,34 @@ async fn load_tool_traces(
                 && trace_anchor_for_run(&item.run, snapshot) > compaction_cutoff
         })
         .collect();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let candidate_ids: Vec<Id> = candidates.iter().map(|item| item.run.id).collect();
+    let Ok(batch) = store
+        .reader()
+        .run_traces(&candidate_ids, MAX_PRIOR_ACTIONS)
+        .await
+    else {
+        return Vec::new();
+    };
+    let mut details: HashMap<Id, RunView> = batch
+        .runs
+        .into_iter()
+        .map(|detail| (detail.run.id, detail.run))
+        .collect();
     let mut traces = Vec::new();
     for item in candidates {
         // The global Action cap means no Run needs more than its newest
         // `MAX_PRIOR_ACTIONS` actions loaded; the read stays bounded even for
         // a Run with a very large action record.
-        let Ok(Some(detail)) = store
-            .reader()
-            .run_trace(item.run.id, MAX_PRIOR_ACTIONS)
-            .await
-        else {
+        let Some(run) = details.remove(&item.run.id) else {
             continue;
         };
-        if detail.run.actions.is_empty() {
+        if run.actions.is_empty() {
             continue;
         }
-        traces.push(PriorRunToolTrace { run: detail.run });
+        traces.push(PriorRunToolTrace { run });
         if traces.len() >= PRIOR_RUN_TRACE_LIMIT {
             break;
         }
@@ -1320,29 +1351,83 @@ fn prior_action_char_cost(action: &ActionView) -> usize {
         + 64
 }
 
+/// Returns whether one prior Action belongs to a User-scoped MCP server whose
+/// arguments and output must be hidden from a cross-Acting-User replay or a
+/// shared-container summary.
+fn prior_action_is_personal_mcp(
+    action: &ActionView,
+    trace: &PriorRunToolTrace,
+    snapshot: &HistorySnapshot,
+    state: &State,
+) -> bool {
+    if !snapshot.group && trace.run.acting == snapshot.acting {
+        return false;
+    }
+    action.server.is_some_and(|server| {
+        state
+            .mcp(server)
+            .is_none_or(|mcp| mcp.scope == McpScope::User)
+    })
+}
+
+/// Replaces a personal MCP Action's arguments and output with a neutral
+/// placeholder before it enters another Acting User's prompt or a shared
+/// compaction summary.
+fn redacted_prior_action(action: &ActionView) -> ActionView {
+    let mut redacted = action.clone();
+    redacted.arguments = serde_json::json!({"_note": PRIOR_REDACTED_ACTION_NOTE});
+    redacted.output = PRIOR_REDACTED_ACTION_NOTE.to_owned();
+    redacted.error = Some(PRIOR_REDACTED_ACTION_NOTE.to_owned());
+    redacted.shell = None;
+    redacted.image = None;
+    redacted
+}
+
+/// The Model-facing name of one replayed prior Action. A server tool uses the
+/// name the current catalog offers, or a syntactic unavailable placeholder.
+fn prior_tool_name(action: &ActionView, mcp: &McpCatalog) -> String {
+    match action.server {
+        Some(server) => crate::run::recovery::recorded_mcp_model_name(mcp, server, &action.tool),
+        None => action.tool.clone(),
+    }
+}
+
 /// Renders one prior Run's Actions as assistant tool calls and their tool
 /// results, paired by the action identifier. The final Bot reply remains the
 /// Message already present in the Chat history.
-fn prior_tool_trace_messages(trace: &PriorRunToolTrace) -> Vec<LoopMessage> {
+pub(super) fn prior_tool_trace_messages(
+    trace: &PriorRunToolTrace,
+    snapshot: &HistorySnapshot,
+    state: &State,
+    mcp: &McpCatalog,
+) -> Vec<LoopMessage> {
     let mut by_step: BTreeMap<u32, Vec<&ActionView>> = BTreeMap::new();
     for action in &trace.run.actions {
         by_step.entry(action.step).or_default().push(action);
     }
     let mut messages = Vec::new();
     for actions in by_step.into_values() {
-        let calls: Vec<ToolCall> = actions
+        let rendered: Vec<(&ActionView, Option<ActionView>)> = actions
+            .into_iter()
+            .map(|action| {
+                let redacted = prior_action_is_personal_mcp(action, trace, snapshot, state)
+                    .then(|| redacted_prior_action(action));
+                (action, redacted)
+            })
+            .collect();
+        let calls: Vec<ToolCall> = rendered
             .iter()
-            .map(|action| ToolCall {
+            .map(|(action, redacted)| ToolCall {
                 id: action.id.to_string(),
-                name: action.tool.clone(),
-                arguments: bounded_prior_arguments(action),
+                name: prior_tool_name(action, mcp),
+                arguments: bounded_prior_arguments(redacted.as_ref().unwrap_or(action)),
             })
             .collect();
         messages.push(LoopMessage::assistant_with_calls(None, calls));
-        for action in actions {
+        for (action, redacted) in rendered {
             messages.push(LoopMessage::tool_result(
                 action.id.to_string(),
-                prior_action_result_text(action),
+                prior_action_result_text(redacted.as_ref().unwrap_or(action)),
             ));
         }
     }
@@ -1405,11 +1490,50 @@ fn prior_trace_target_seq_in_index(
     {
         return Some(cursor.seq);
     }
+    let current = snapshot.run(snapshot.run)?;
+    if current.origin != RunOrigin::User || current.input.is_some() {
+        return None;
+    }
     snapshot
-        .run(snapshot.run)
-        .and_then(|current| snapshot.message(current.message))
+        .message(current.message)
         .map(|message| message.seq)
         .filter(|seq| cursor_index.contains_key(seq))
+}
+
+/// Derives the two-level taint inherited from replayed prior tool traces,
+/// fail-closed: only an explicit `Some(false)` proves a level clean.
+pub fn prior_trace_taint(traces: &[PriorRunToolTrace]) -> RunTaint {
+    let mut taint = RunTaint::default();
+    for trace in traces {
+        if trace.run.tainted != Some(false) {
+            taint.tainted = true;
+        }
+        if trace.run.external_taint != Some(false) {
+            taint.external = true;
+        }
+    }
+    taint
+}
+
+/// Raises an active Run's Hot taint projection to the levels inherited from
+/// replayed prior tool traces. Levels only rise, never fall, and the Run's end
+/// persists them through the Recorder.
+pub fn inherit_run_taint(state: neha_record::state::StateRef<'_>, run: Id, inherited: RunTaint) {
+    if !inherited.tainted && !inherited.external {
+        return;
+    }
+    let Ok(mut guard) = state.write() else {
+        return;
+    };
+    let Some(view) = guard.runs.get_mut(&run) else {
+        return;
+    };
+    if inherited.tainted {
+        view.tainted = Some(true);
+    }
+    if inherited.external {
+        view.external_taint = Some(true);
+    }
 }
 
 /// Inserts prior Runs' tool traces into the visible Chat history before the
@@ -1419,15 +1543,18 @@ fn prior_trace_target_seq_in_index(
 /// after the cursor-based annotations
 /// (`apply_interrupted_context`, `attach_window_memories`, task context) so
 /// those annotations keep their original `history_cursors` alignment.
+#[allow(clippy::too_many_arguments)]
 pub fn insert_prior_tool_traces(
     history: &mut Vec<LoopMessage>,
     history_cursors: &[HistoryCursor],
     has_summary: bool,
     snapshot: &HistorySnapshot,
     traces: &[PriorRunToolTrace],
-) {
+    state: &State,
+    mcp: &McpCatalog,
+) -> RunTaint {
     if traces.is_empty() || history_cursors.is_empty() {
-        return;
+        return RunTaint::default();
     }
     let summary_offset = usize::from(has_summary);
     let mut cursor_index = HashMap::new();
@@ -1435,6 +1562,7 @@ pub fn insert_prior_tool_traces(
         cursor_index.insert(cursor.seq, index);
     }
     let mut insertions: BTreeMap<usize, Vec<(Seq, Seq, Vec<LoopMessage>)>> = BTreeMap::new();
+    let mut inherited = RunTaint::default();
     for trace in traces {
         let target_seq =
             prior_trace_target_seq_in_index(trace, snapshot, history_cursors, &cursor_index);
@@ -1443,23 +1571,26 @@ pub fn insert_prior_tool_traces(
                 Some(index) => summary_offset + index,
                 None => continue,
             },
-            None => history.len(),
+            None => (summary_offset + history_cursors.len()).min(history.len()),
         };
         debug_assert!(
             target <= history.len(),
             "a prior trace target must be inside or at the end of history"
         );
-        let messages = prior_tool_trace_messages(trace);
+        let messages = prior_tool_trace_messages(trace, snapshot, state, mcp);
         if messages.is_empty() {
             continue;
         }
+        let trace_taint = prior_trace_taint(std::slice::from_ref(trace));
+        inherited.tainted |= trace_taint.tainted;
+        inherited.external |= trace_taint.external;
         insertions
             .entry(target)
             .or_default()
             .push((trace.run.usage_seq, trace.run.seq, messages));
     }
     if insertions.is_empty() {
-        return;
+        return RunTaint::default();
     }
     let history_len = history.len();
     let mut blocks: BTreeMap<usize, Vec<LoopMessage>> = BTreeMap::new();
@@ -1484,4 +1615,72 @@ pub fn insert_prior_tool_traces(
         new_history.extend(block);
     }
     *history = new_history;
+    inherited
+}
+
+/// Inserts the prior tool traces of the same Bot Conversation into `history`
+/// and returns the fail-closed taint inherited from the traces actually
+/// inserted.
+#[allow(clippy::too_many_arguments)]
+pub fn insert_conversation_prior_traces(
+    history: &mut Vec<LoopMessage>,
+    history_cursors: &[HistoryCursor],
+    has_summary: bool,
+    snapshot: &HistorySnapshot,
+    traces: &[PriorRunToolTrace],
+    state: &State,
+    mcp: &McpCatalog,
+) -> RunTaint {
+    insert_prior_tool_traces(
+        history,
+        history_cursors,
+        has_summary,
+        snapshot,
+        traces,
+        state,
+        mcp,
+    )
+}
+
+/// Annotates the stopped Messages inside one compaction span, then inserts the
+/// prior tool traces whose compaction anchor falls inside the span. Shared by
+/// the foreground and background compactions so both cover the same work.
+#[allow(clippy::too_many_arguments)]
+pub fn attach_span_prior_traces(
+    span: &mut Vec<LoopMessage>,
+    history_cursors: &[HistoryCursor],
+    has_summary: bool,
+    snapshot: &HistorySnapshot,
+    up_to_seq: Seq,
+    stopped_message_seqs: &[Seq],
+    traces: &[PriorRunToolTrace],
+    state: &State,
+    mcp: &McpCatalog,
+) -> RunTaint {
+    let span_cursors: Vec<_> = history_cursors
+        .iter()
+        .filter(|cursor| cursor.seq <= up_to_seq)
+        .copied()
+        .collect();
+    annotate_stopped_messages(span, &span_cursors, has_summary, stopped_message_seqs);
+    if traces.is_empty() {
+        return RunTaint::default();
+    }
+    let span_traces: Vec<_> = traces
+        .iter()
+        .filter(|trace| prior_trace_anchor_seq(trace, snapshot) <= up_to_seq)
+        .cloned()
+        .collect();
+    if span_traces.is_empty() {
+        return RunTaint::default();
+    }
+    insert_prior_tool_traces(
+        span,
+        &span_cursors,
+        has_summary,
+        snapshot,
+        &span_traces,
+        state,
+        mcp,
+    )
 }

@@ -19,11 +19,13 @@ use neha_record::store::read::{HistoryRequest, HistorySnapshot};
 use neha_record::store::{ProjectedStore, StoredRunMetadata};
 
 use super::prompt::{
-    MAX_TURN_PICTURES, PromptCapabilities, history_messages_from_snapshot, is_vision_image,
-    memory_prompt_for_entries,
+    MAX_TURN_PICTURES, PriorRunToolTrace, PromptCapabilities, apply_run_tool_policy,
+    history_cursors_from_snapshot, history_memory_window, history_messages_from_snapshot,
+    insert_conversation_prior_traces, is_vision_image, memory_prompt_for_entries,
     prompt_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view,
     run_tools_and_skills_with_budget_for_run_view, subagent_history_from_snapshot,
 };
+use crate::run::McpCatalog;
 
 /// The four unscaled estimates, in tokens, for one Run's current context.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -342,60 +344,8 @@ fn estimate_fixed(state: StateRef<'_>, run: &RunView, limit: u32, reads_images: 
         limit,
         false,
     );
-    let (in_group, cross_container_read, manages_space, has_granted) = state
-        .read()
-        .map(|state| {
-            let in_group =
-                neha_record::state::StateAccess::is_threaded_container(&*state, run.chat);
-            let cross_container_read = !in_group
-                && neha_record::state::cross_container_read_allowed(
-                    &state, run.bot, run.acting, run.chat, run,
-                );
-            let manages_space = state.manages_space(run.bot, run.acting);
-            let has_granted = state.bots.get(&run.bot).is_some_and(|bot| {
-                !crate::computer_access::eligible_granted_computers(&state, run, bot).is_empty()
-            });
-            (in_group, cross_container_read, manages_space, has_granted)
-        })
-        .unwrap_or((false, false, false, false));
-    if run.subagent.is_some() {
-        tools.retain(|tool| neha_loop::tools::offered_to_subagent(&tool.name));
-    } else {
-        if run.origin != neha::record::RunOrigin::ProcessEvent {
-            tools.extend(neha_loop::tools::subagent_specs());
-        }
-        if !in_group {
-            if cross_container_read {
-                tools.retain(|tool| {
-                    tool.name != neha_loop::tools::HANDOFF_TO_BOT
-                        && tool.name != neha_loop::tools::CANVAS_EDIT
-                        && !(neha_loop::tools::is_task(&tool.name)
-                            && tool.name != neha_loop::tools::TASK_LIST)
-                });
-                if !manages_space
-                    && !tools
-                        .iter()
-                        .any(|tool| tool.name == neha_loop::tools::LIST_MY_GROUPS)
-                {
-                    tools.push(neha_loop::tools::list_my_groups_spec());
-                }
-            } else {
-                tools.retain(|tool| {
-                    tool.name != neha_loop::tools::HANDOFF_TO_BOT
-                        && !neha_loop::tools::is_task(&tool.name)
-                        && !neha_loop::tools::GROUP_NAMES.contains(&tool.name.as_str())
-                        && !neha_loop::tools::CANVAS_NAMES.contains(&tool.name.as_str())
-                });
-            }
-        }
-        if has_granted {
-            for tool in &mut tools {
-                if neha_loop::tools::offers_computer_parameter(&tool.name) {
-                    neha_loop::tools::with_computer_parameter(tool);
-                }
-            }
-            tools.extend(neha_loop::tools::multi_computer_specs());
-        }
+    if let Ok(guard) = state.read() {
+        apply_run_tool_policy(&guard, run, run.bot, run.acting, Some(run.chat), &mut tools);
     }
     let system = prompt_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view(
         state,
@@ -467,10 +417,24 @@ async fn main_conversation_tokens(
         return None;
     }
     let snapshot = store.reader().history_snapshot(request).await.ok()?;
-    let history = {
+    let mut history = {
         let guard = state.read().ok()?;
         history_messages_from_snapshot(&snapshot, &guard, Some(run.message), &HashMap::new())
     };
+    let traces = super::prompt::load_prior_tool_traces(store.backend(), &snapshot).await;
+    if !traces.is_empty() {
+        let guard = state.read().ok()?;
+        // Estimation has no live catalog; an unavailable placeholder keeps the
+        // same bounded shape as a model-side MCP tool name.
+        history = conversation_history_with_prior_traces(
+            &snapshot,
+            run,
+            history,
+            &traces,
+            &guard,
+            &McpCatalog::default(),
+        );
+    }
     let tokens = u64::from(neha_loop::estimate_tokens(&history, &[]));
     let pictures = if reads_images {
         current_turn_picture_count(&snapshot, run)
@@ -478,6 +442,34 @@ async fn main_conversation_tokens(
         0
     };
     Some(tokens.saturating_add(fallback_picture_tokens(pictures)))
+}
+
+/// Projects the prior tool traces onto a history copy for context estimation,
+/// matching the real prompt's cursor alignment and insertion targets.
+fn conversation_history_with_prior_traces(
+    snapshot: &HistorySnapshot,
+    run: &RunView,
+    mut history: Vec<LoopMessage>,
+    traces: &[PriorRunToolTrace],
+    state: &State,
+    mcp: &McpCatalog,
+) -> Vec<LoopMessage> {
+    if traces.is_empty() {
+        return history;
+    }
+    let cursors = history_cursors_from_snapshot(snapshot, Some(run.message));
+    let has_summary =
+        history_memory_window(snapshot, Some(run.message)).is_some_and(|window| window.has_summary);
+    let _ = insert_conversation_prior_traces(
+        &mut history,
+        &cursors,
+        has_summary,
+        snapshot,
+        traces,
+        state,
+        mcp,
+    );
+    history
 }
 
 /// Counts the vision attachments the current turn injects, capped by the
@@ -1320,6 +1312,68 @@ mod tests {
         assert_eq!(
             resolve_model_context(&state, &run, Some(&meta), &[]),
             Some((128_000, true))
+        );
+    }
+
+    #[test]
+    fn conversation_estimate_includes_replayed_prior_tool_traces() {
+        let mut run = run_view();
+        run.seq = Seq::from_i64(4).unwrap();
+        run.started = Some(Seq::from_i64(4).unwrap());
+        let (first_message, current_message, reply, action_id) =
+            (Id::new(), Id::new(), Id::new(), Id::new());
+        run.message = current_message;
+        let mut prior = run.clone();
+        prior.id = Id::new();
+        prior.seq = Seq::from_i64(2).unwrap();
+        prior.usage_seq = Seq::from_i64(3).unwrap();
+        prior.reply = Some(reply);
+        prior.status = RunStatus::Succeeded;
+        prior.actions = vec![action(1, "read_file", &"trace output ".repeat(80))];
+        prior.actions[0].id = action_id;
+        let messages = vec![
+            message_view(
+                first_message,
+                run.chat,
+                neha::record::Author::User(run.acting),
+                "first",
+                1,
+            ),
+            message_view(
+                current_message,
+                run.chat,
+                neha::record::Author::User(run.acting),
+                "next",
+                3,
+            ),
+        ];
+        let snapshot = subagent_snapshot(&run, vec![prior.clone()], messages);
+        let history = vec![LoopMessage::user("first"), LoopMessage::user("next")];
+        let traces = [PriorRunToolTrace { run: prior }];
+        let state = State::default();
+        let mcp = crate::run::McpCatalog::default();
+        let projected = conversation_history_with_prior_traces(
+            &snapshot,
+            &run,
+            history.clone(),
+            &traces,
+            &state,
+            &mcp,
+        );
+        assert!(projected.len() > history.len());
+        assert!(
+            neha_loop::estimate_tokens(&projected, &[]) > neha_loop::estimate_tokens(&history, &[])
+        );
+        assert_eq!(
+            conversation_history_with_prior_traces(
+                &snapshot,
+                &run,
+                history.clone(),
+                &[],
+                &state,
+                &mcp,
+            ),
+            history
         );
     }
 }

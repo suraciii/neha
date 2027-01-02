@@ -1230,13 +1230,20 @@ pub fn recorded_model_name(mcp: &McpCatalog, call: &neha::record::RecordedCall) 
         if let Some(name) = &call.model_name {
             return name.clone();
         }
-        if let Some(name) = mcp.model_name(server, &call.tool) {
-            return name.to_owned();
-        }
-        let digest = neha::blob::digest(format!("{server}/{}", call.tool).as_bytes());
-        return format!("mcp__unavailable__{}", &digest[..16]);
+        return recorded_mcp_model_name(mcp, server, &call.tool);
     }
     call.tool.clone()
+}
+
+/// The Model-facing name of one MCP server tool recorded by its server and
+/// original tool name: the current catalog's name when it still offers the
+/// tool, otherwise a syntactic unavailable placeholder.
+pub fn recorded_mcp_model_name(mcp: &McpCatalog, server: Id, tool: &str) -> String {
+    if let Some(name) = mcp.model_name(server, tool) {
+        return name.to_owned();
+    }
+    let digest = neha::blob::digest(format!("{server}/{tool}").as_bytes());
+    format!("mcp__unavailable__{}", &digest[..16])
 }
 
 /// Unwraps target MCP arguments when `call` was routed through `call_mcp_tool`
@@ -2455,15 +2462,23 @@ pub async fn prepare_recovery_snapshot_with_memory_cutoff(
         .await
         .map_err(|error| error.to_string())?;
         super::prompt::append_referenced_threads_note(&mut history, referenced_threads.as_deref());
-        if !prior_tool_traces.is_empty() {
-            super::prompt::insert_prior_tool_traces(
+        let inserted_taint = if !prior_tool_traces.is_empty() {
+            let state_guard = state.read().map_err(|_| "state lock poisoned".to_owned())?;
+            let taint = super::prompt::insert_conversation_prior_traces(
                 &mut history,
                 &history_cursors,
                 memory_window.is_some_and(|window| window.has_summary),
                 &snapshot,
                 &prior_tool_traces,
+                &state_guard,
+                mcp,
             );
-        }
+            drop(state_guard);
+            taint
+        } else {
+            neha_record::state::taint::RunTaint::default()
+        };
+        super::prompt::inherit_run_taint(state, run.id, inserted_taint);
     }
     let state_guard = state.read().map_err(|_| "state lock poisoned".to_owned())?;
     let input = RecoveryInput {

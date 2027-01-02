@@ -1027,12 +1027,14 @@ pub struct CompactionSpan {
 /// not replied since the previous summary is not compacted again, a short Chat
 /// whose whole token count is still below `retain_tokens` keeps its history
 /// whole, and a Chat with no span to cut keeps its history whole.
+#[allow(clippy::too_many_arguments)]
 pub fn compaction_span_from_snapshot(
     snapshot: &HistorySnapshot,
     state: &State,
     run_message: Option<Id>,
     bot_replied: bool,
     retain_tokens: u32,
+    prior_tool_traces: &[PriorRunToolTrace],
 ) -> Option<CompactionSpan> {
     let thread = run_message
         .and_then(|run_message| snapshot.message(run_message))
@@ -1058,6 +1060,7 @@ pub fn compaction_span_from_snapshot(
             .map(|message| model_message_from_snapshot(snapshot, state, message, snapshot.bot)),
     );
 
+    let trace_tokens = prior_trace_tokens_by_message(snapshot, &messages, prior_tool_traces, state);
     let mut kept = 0u32;
     let mut cut = projected.len();
     for index in (0..projected.len()).rev() {
@@ -1065,6 +1068,11 @@ pub fn compaction_span_from_snapshot(
             std::slice::from_ref(&projected[index]),
             &[],
         ));
+        if index >= first
+            && let Some(tokens) = trace_tokens.get(&messages[index - first].seq)
+        {
+            kept = kept.saturating_add(*tokens);
+        }
         cut = index;
         if kept >= retain_tokens {
             break;
@@ -1091,6 +1099,55 @@ pub fn compaction_span_from_snapshot(
         up_to_seq,
         thread,
     })
+}
+
+/// Estimates the prior tool-trace tokens that stay with each visible Chat
+/// Message, attributing a trace to the Message it is inserted before.
+fn prior_trace_tokens_by_message(
+    snapshot: &HistorySnapshot,
+    messages: &[&neha_record::state::MessageView],
+    traces: &[PriorRunToolTrace],
+    state: &State,
+) -> HashMap<Seq, u32> {
+    let mut by_seq: HashMap<Seq, u32> = HashMap::new();
+    if traces.is_empty() || messages.is_empty() {
+        return by_seq;
+    }
+    let current = snapshot.run(snapshot.run);
+    for trace in traces {
+        let anchor = super::context::prior_trace_anchor_seq(trace, snapshot);
+        let target = messages
+            .iter()
+            .find(|message| message.seq >= anchor)
+            .map(|message| message.seq)
+            .or_else(|| {
+                let current = current?;
+                if current.origin != RunOrigin::User || current.input.is_some() {
+                    return None;
+                }
+                let seq = snapshot.message(current.message)?.seq;
+                messages
+                    .iter()
+                    .any(|message| message.seq == seq)
+                    .then_some(seq)
+            });
+        let Some(seq) = target else {
+            continue;
+        };
+        let rendered = super::context::prior_tool_trace_messages(
+            trace,
+            snapshot,
+            state,
+            &crate::run::journal::McpCatalog::default(),
+        );
+        if rendered.is_empty() {
+            continue;
+        }
+        let tokens = neha_loop::estimate_tokens(&rendered, &[]);
+        let entry = by_seq.entry(seq).or_insert(0);
+        *entry = entry.saturating_add(tokens);
+    }
+    by_seq
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1133,6 +1190,7 @@ pub fn compaction_span(
         run_message,
         bot_replied,
         retain_tokens,
+        &[],
     )
 }
 

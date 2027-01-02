@@ -34,9 +34,12 @@ use neha_bot::expiry::Expiry;
 use neha_bot::ports::BotModelPort;
 use neha_bot::run::RunDeps;
 use neha_bot::run::provider_protocol;
+#[cfg(test)]
+pub(crate) use neha_bot::run::task_status_visible_for_run;
 use neha_bot::run::{
     CallIndex, Compactor, Finished, HostedComputerAvailability, InstructionState, McpCatalog,
     OfferedTools, PendingRun, PromptParts, RunExecution, RunLog, RunQueue, RunRecorder, TrustedMcp,
+    apply_container_tool_policy, apply_multi_computer_tool_policy, apply_subagent_tool_policy,
     bot_environment, build_history_from_snapshot, cache_key_for_run, compact_history,
     exceeded_budget, execute_run, finish_completion, load_history_snapshot, run_access,
     run_is_active, screens_offered,
@@ -1047,21 +1050,24 @@ pub(crate) async fn finish_run(
     } else {
         Vec::new()
     };
-    let (mut history, history_cursors, memory_window) = Box::pin(compact_history(
-        store,
-        state,
-        &log,
-        &compactor,
-        &pending,
-        &offered,
-        history,
-        history_cursors,
-        memory_window,
-        &history_snapshot,
-        &interrupted_context.stopped_message_seqs,
-        &initial_prior_tool_traces,
-    ))
-    .await;
+    let mut inherited_taint = neha_bot::run::prior_trace_taint(&initial_prior_tool_traces);
+    neha_bot::run::inherit_run_taint(state, pending.run, inherited_taint);
+    let (mut history, history_cursors, memory_window, compacted_snapshot) =
+        Box::pin(compact_history(
+            store,
+            state,
+            &log,
+            &compactor,
+            &pending,
+            &offered,
+            history,
+            history_cursors,
+            memory_window,
+            &history_snapshot,
+            &interrupted_context.stopped_message_seqs,
+            &initial_prior_tool_traces,
+        ))
+        .await;
     let memory_cutoff_seq = memory_window.map(|window| window.cutoff_seq);
     let compaction_happened = memory_window != initial_memory_window;
     if compaction_happened {
@@ -1084,10 +1090,7 @@ pub(crate) async fn finish_run(
     // prior tool traces against that final snapshot. Without a compaction the
     // snapshot already loaded for the history is authoritative.
     let trace_snapshot = if pending.subagent.is_none() && compaction_happened {
-        match load_history_snapshot(store, state, pending.run).await {
-            Ok((snapshot, _guard)) => Some(snapshot),
-            Err(_) => None,
-        }
+        compacted_snapshot
     } else {
         None
     };
@@ -1135,16 +1138,26 @@ pub(crate) async fn finish_run(
     // pre-run compaction: those readers map history indices through
     // `history_cursors`, and the loop's own compaction maps Chat Messages past
     // replayed tool work.
-    if !prior_tool_traces.is_empty() {
+    let inserted_taint = if !prior_tool_traces.is_empty() {
         let snapshot = trace_snapshot.as_ref().unwrap_or(&history_snapshot);
-        neha_bot::run::insert_prior_tool_traces(
+        let state_guard = state
+            .read()
+            .map_err(|_| ApiError::internal("state lock poisoned"))?;
+        neha_bot::run::insert_conversation_prior_traces(
             &mut history,
             &history_cursors,
             memory_window.is_some_and(|window| window.has_summary),
             snapshot,
             &prior_tool_traces,
-        );
-    }
+            &state_guard,
+            &offered.mcp,
+        )
+    } else {
+        neha_record::state::taint::RunTaint::default()
+    };
+    inherited_taint.tainted |= inserted_taint.tainted;
+    inherited_taint.external |= inserted_taint.external;
+    neha_bot::run::inherit_run_taint(state, pending.run, inherited_taint);
     // The finish and loop futures are large in a debug build. Boxing each
     // boundary keeps the pump's poll frames within a worker's stack.
     Box::pin(finish_run_with(
@@ -1665,12 +1678,8 @@ pub(crate) fn offer_subagent_tools(
         offered.mcp.remove_containers_group();
         offered.screens = neha_bot::run::ScreenOffer::NONE;
         offered.interactive_widgets = false;
-        offered
-            .tools
-            .retain(|tool| neha_loop::tools::offered_to_subagent(&tool.name));
-    } else if origin != neha::record::RunOrigin::ProcessEvent {
-        offered.tools.extend(neha_loop::tools::subagent_specs());
     }
+    apply_subagent_tool_policy(&mut offered.tools, subagent, origin);
 }
 
 /// Reconciles one non-Subagent Run's offered tools against its Compaction
@@ -1821,18 +1830,9 @@ pub(crate) fn offer_multi_computer_tools(
     let Some(bot) = state.bots.get(&bot) else {
         return;
     };
-    if neha_bot::computer_access::eligible_granted_computers(&state, run, bot).is_empty() {
-        return;
+    if apply_multi_computer_tool_policy(&state, run, bot.id, &mut offered.tools) {
+        offered.mcp.with_computer_parameter();
     }
-    for tool in &mut offered.tools {
-        if neha_loop::tools::offers_computer_parameter(&tool.name) {
-            neha_loop::tools::with_computer_parameter(tool);
-        }
-    }
-    offered.mcp.with_computer_parameter();
-    offered
-        .tools
-        .extend(neha_loop::tools::multi_computer_specs());
 }
 
 /// Builds the tools one run offers through the command surface's MCP capabilities.
@@ -1934,54 +1934,24 @@ pub(crate) async fn offered_tools_with(
     // Thread history, Tasks and handoffs are available on Boards too. A 1:1
     // Chat keeps the read-only Group tools directly when cross-container reads
     // are allowed, and offers `list_my_groups` to a non-Primary Bot so it can
-    // find its own Groups and Boards without a `load_tools` turn.
-    let (in_group, cross_container_read, manages_space) =
-        chat.map_or((false, false, false), |chat| {
-            state.read().map_or((false, false, false), |state| {
-                let in_group =
-                    neha_record::state::StateAccess::is_threaded_container(&*state, chat);
-                let cross_container_read = !in_group
-                    && run.is_some_and(|run| {
-                        state.runs.get(&run).is_some_and(|view| {
-                            neha_record::state::cross_container_read_allowed(
-                                &state, bot, acting, chat, view,
-                            )
-                        })
-                    });
-                (
-                    in_group,
-                    cross_container_read,
-                    state.manages_space(bot, acting),
-                )
-            })
-        });
-    let task_status_visible = state
-        .read()
-        .is_ok_and(|state| task_status_visible_for_run(&state, bot, acting, chat));
-    if !task_status_visible {
-        offered
-            .tools
-            .retain(|tool| tool.name != neha_loop::tools::PRESENT_TASK_STATUS);
-    }
-    if !in_group {
-        if cross_container_read {
+    // find its own Groups and Boards without a `load_tools` turn. The same
+    // authoritative policy shapes context estimates.
+    match state.read() {
+        Ok(state_guard) => {
+            let run_view = run.and_then(|run| state_guard.runs.get(&run));
+            apply_container_tool_policy(
+                &state_guard,
+                run_view,
+                bot,
+                acting,
+                chat,
+                &mut offered.tools,
+            );
+        }
+        Err(_) => {
             offered.tools.retain(|tool| {
-                tool.name != neha_loop::tools::HANDOFF_TO_BOT
-                    && tool.name != neha_loop::tools::CANVAS_EDIT
-                    && !(neha_loop::tools::is_task(&tool.name)
-                        && tool.name != neha_loop::tools::TASK_LIST)
-            });
-            if !manages_space
-                && !offered
-                    .tools
-                    .iter()
-                    .any(|tool| tool.name == neha_loop::tools::LIST_MY_GROUPS)
-            {
-                offered.tools.push(neha_loop::tools::list_my_groups_spec());
-            }
-        } else {
-            offered.tools.retain(|tool| {
-                tool.name != neha_loop::tools::HANDOFF_TO_BOT
+                tool.name != neha_loop::tools::PRESENT_TASK_STATUS
+                    && tool.name != neha_loop::tools::HANDOFF_TO_BOT
                     && !neha_loop::tools::is_task(&tool.name)
                     && !neha_loop::tools::GROUP_NAMES.contains(&tool.name.as_str())
                     && !neha_loop::tools::CANVAS_NAMES.contains(&tool.name.as_str())
@@ -1998,37 +1968,6 @@ pub(crate) async fn offered_tools_with(
         self_containers::self_containers_tools_open(state, bot, acting, chat, run);
     attach_authoring_groups(&mut offered, skill_open, template_open, containers_open);
     offered
-}
-
-/// Whether one Run may see the `present_task_status` tool.
-///
-/// Every Group or Board conversation offers it. In a 1:1 Chat only the User's
-/// Primary Bot, or a dedicated Bot that can read at least one Group or Board
-/// with that User, sees it; an ordinary private Bot with no task surface
-/// keeps the tool out of its prompt and schemas.
-fn task_status_visible_for_run(
-    state: &neha_record::state::State,
-    bot: Id,
-    acting: Id,
-    chat: Option<Id>,
-) -> bool {
-    use neha_record::state::StateAccess as _;
-    if let Some(chat) = chat {
-        if state.is_threaded_container(chat) {
-            return true;
-        }
-    } else {
-        return true;
-    }
-    if state.primary_bot(acting) == Some(bot) {
-        return true;
-    }
-    let manages = state.manages_space(bot, acting);
-    let readable = |id: Id| {
-        state.reads_container(id, acting)
-            && (manages || state.bot_container_role(id, bot).is_some())
-    };
-    state.groups.keys().any(|&id| readable(id)) || state.boards.keys().any(|&id| readable(id))
 }
 
 /// Adds the on-demand authoring groups one Run may load.

@@ -13908,12 +13908,15 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
         neha_bot::run::append_task_context(&mut history, task.as_deref());
         let traces = neha_bot::run::load_prior_tool_traces(store.backend(), &snapshot).await;
         if !traces.is_empty() {
+            let state_guard = state.read().unwrap();
             neha_bot::run::insert_prior_tool_traces(
                 &mut history,
                 &cursors,
                 window.is_some_and(|window| window.has_summary),
                 &snapshot,
                 &traces,
+                &state_guard,
+                &McpCatalog::default(),
             );
         }
         history
@@ -14283,10 +14286,10 @@ async fn pre_run_compaction_carries_stopped_annotations_and_prior_traces() {
     .await;
 
     let requests = capture.requests.lock().unwrap();
-    assert!(
-        requests.len() >= 2,
-        "pre-run compaction runs flush + summarize, got {} call(s)",
-        requests.len()
+    assert_eq!(
+        requests.len(),
+        1,
+        "the replayed trace taints the Run, so pre-run compaction skips the silent flush and sends only the summary: {requests:?}"
     );
     let summarize_messages = requests.last().unwrap();
     assert!(
@@ -14522,7 +14525,7 @@ async fn a_retained_trace_is_not_summarized_when_an_old_trigger_is_in_the_span()
         interactive_widgets: false,
     };
 
-    let (mut history, history_cursors, memory_window) = neha_bot::run::compact_history(
+    let (mut history, history_cursors, memory_window, _) = neha_bot::run::compact_history(
         store,
         state,
         &recorder.log,
@@ -14584,13 +14587,18 @@ async fn a_retained_trace_is_not_summarized_when_an_old_trigger_is_in_the_span()
         traces_after.iter().any(|trace| trace.run.id == r1),
         "the retained Run is replayed after compaction"
     );
-    neha_bot::run::insert_prior_tool_traces(
-        &mut history,
-        &history_cursors,
-        memory_window.is_some_and(|window| window.has_summary),
-        &snapshot_after,
-        &traces_after,
-    );
+    {
+        let state_guard = state.read().unwrap();
+        neha_bot::run::insert_prior_tool_traces(
+            &mut history,
+            &history_cursors,
+            memory_window.is_some_and(|window| window.has_summary),
+            &snapshot_after,
+            &traces_after,
+            &state_guard,
+            &McpCatalog::default(),
+        );
+    }
     assert_eq!(
         history
             .iter()
@@ -17197,4 +17205,287 @@ async fn prior_tool_traces_skip_runs_covered_by_a_compaction_summary() {
             .as_deref()
             .is_some_and(|content| content.contains("third"))
     );
+}
+
+#[tokio::test]
+async fn prior_trace_replay_inherits_taint_and_automation_loads_no_traces() {
+    let (space, owner, bot, chat, initial_run) = vault_recorder_space().await;
+    space
+        .record(
+            Id::new(),
+            "taint-trace-initial",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": initial_run,
+                        "status": "succeeded",
+                        "reply": null,
+                        "usage": null,
+                        "error": null,
+                        "tainted": false,
+                        "external_taint": false,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let (m_prior, r_prior, r_reply, a_prior, m_user, r_user, m_auto, r_auto) = (
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+    );
+    space
+        .record(
+            Id::new(),
+            "taint-trace-runs",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": m_prior, "chat": chat, "text": "prior turn"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": r_prior,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": m_prior,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": r_prior,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": m_prior,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(bot),
+                    json!({
+                        "run": r_prior,
+                        "step": 1,
+                        "content": null,
+                        "calls": [{
+                            "call": "call-1",
+                            "tool": "read_file",
+                            "arguments": {"path": "/ws/prior.md"},
+                        }],
+                        "usage": null,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "action": a_prior,
+                        "run": r_prior,
+                        "step": 1,
+                        "tool": "read_file",
+                        "arguments": {"path": "/ws/prior.md"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "action": a_prior,
+                        "run": r_prior,
+                        "step": 1,
+                        "tool": "read_file",
+                        "status": "succeeded",
+                        "output": "tainted-prior-output",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": r_reply,
+                        "chat": chat,
+                        "text": "prior reply",
+                        "run": r_prior,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": r_prior,
+                        "status": "succeeded",
+                        "reply": r_reply,
+                        "usage": null,
+                        "error": null,
+                        "tainted": true,
+                        "external_taint": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": m_user, "chat": chat, "text": "user follow-up"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": r_user,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": m_user,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": r_user,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": m_user,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": m_auto, "chat": chat, "text": "scheduled turn"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": r_auto,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": m_auto,
+                        "origin": "automation",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": r_auto,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": m_auto,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let store = space.plane.store.as_ref();
+    let state = &space.plane.state;
+    let current_user = state
+        .read()
+        .expect("state read")
+        .runs
+        .get(&r_user)
+        .cloned()
+        .expect("the current user run");
+    let recovered = crate::commands::runs::recovery::prepare_recovery(
+        store,
+        state,
+        &current_user,
+        &McpCatalog::default(),
+        &HashMap::new(),
+        &[],
+    )
+    .await
+    .expect("the recovery plan");
+    let RecoveryPlan::Continue(plan) = recovered else {
+        panic!("the active user run continues");
+    };
+    assert!(
+        plan.history
+            .iter()
+            .any(|message| message.content.as_deref() == Some("tainted-prior-output")),
+        "the prior trace is replayed"
+    );
+    let marked = state
+        .read()
+        .expect("state read")
+        .runs
+        .get(&r_user)
+        .cloned()
+        .expect("the current user run");
+    assert_eq!(marked.tainted, Some(true));
+    assert_ne!(marked.external_taint, Some(true));
+    let taint = neha_bot::run::auto_review::run_taint(store, state, r_user).await;
+    assert!(taint.tainted, "the replayed tainted trace taints the Run");
+    assert!(!taint.external);
+
+    let current_auto = state
+        .read()
+        .expect("state read")
+        .runs
+        .get(&r_auto)
+        .cloned()
+        .expect("the automation run");
+    let snapshot_auto = {
+        let (snapshot, guard) = neha_bot::run::load_history_snapshot(store, state, r_auto)
+            .await
+            .expect("the automation history snapshot");
+        drop(guard);
+        snapshot
+    };
+    assert!(
+        neha_bot::run::load_prior_tool_traces(store.backend(), &snapshot_auto)
+            .await
+            .is_empty(),
+        "an Automation Run must not load prior User tool traces"
+    );
+    let _ = crate::commands::runs::recovery::prepare_recovery(
+        store,
+        state,
+        &current_auto,
+        &McpCatalog::default(),
+        &HashMap::new(),
+        &[],
+    )
+    .await
+    .expect("the automation recovery plan");
+    let auto_marked = state
+        .read()
+        .expect("state read")
+        .runs
+        .get(&r_auto)
+        .cloned()
+        .expect("the automation run");
+    assert_eq!(auto_marked.tainted, None);
+    assert_eq!(auto_marked.external_taint, None);
 }

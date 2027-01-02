@@ -8815,3 +8815,63 @@ async fn computer_owner_may_run_more_than_the_shared_member_cap() {
         "the Computer owner has no shared-member cap: {parsed}"
     );
 }
+
+#[tokio::test]
+async fn shared_container_hides_the_owners_local_workspace_paths() {
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let local_workspace = "/Users/ada/shared-local-root";
+    {
+        let mut state = space.plane.state.write().unwrap();
+        let comp = state.computers.get_mut(&computer).unwrap();
+        comp.kind = "local".to_owned();
+        comp.owner = owner;
+        comp.working_dir = local_workspace.to_owned();
+    }
+    let groups = GroupLocks::default();
+    let (inner, _outgoing, _link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    assert!(
+        rt.hidden_workspace_prefixes(computer).is_empty(),
+        "an owner acting in a private chat keeps the Local workspace paths"
+    );
+
+    let group = Id::new();
+    space
+        .record(
+            Id::new(),
+            "shared-container-group",
+            vec![
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group": group, "owner": owner, "name": "Shared"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "member": {"kind": "bot", "id": bot},
+                        "added_by": owner,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&run)
+        .unwrap()
+        .chat = group;
+    assert_eq!(
+        rt.hidden_workspace_prefixes(computer),
+        vec![local_workspace.to_owned()],
+        "a shared container hides the owner's Local workspace paths"
+    );
+}

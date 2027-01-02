@@ -865,8 +865,8 @@ async fn a_background_compaction_summarizes_the_prior_tool_trace_it_covers() {
         // soft line, so the background compaction covers Run 1's reply and
         // must carry Run 1's tool work into the summary.
         text(&second_reply),
-        // Background compaction after Run 2: flush + summary.
-        text("[]"),
+        // Background compaction after Run 2 skips the silent note flush
+        // because the replayed trace taints the Run, and sends the summary.
         text("Background summary."),
     ])
     .await;
@@ -901,6 +901,18 @@ async fn a_background_compaction_summarizes_the_prior_tool_trace_it_covers() {
     .await;
 
     let requests = recorded.lock().unwrap().clone();
+    assert!(
+        requests.iter().all(|request| {
+            !request["messages"].as_array().is_some_and(|messages| {
+                messages.iter().any(|message| {
+                    message["content"]
+                        .as_str()
+                        .is_some_and(|content| content.contains("Write down the important facts"))
+                })
+            })
+        }),
+        "the inherited taint from the replayed trace skips the silent note flush"
+    );
     let summary = requests
         .iter()
         .find(|request| {
@@ -914,6 +926,20 @@ async fn a_background_compaction_summarizes_the_prior_tool_trace_it_covers() {
         })
         .expect("the background compaction sends a summary request");
     let messages = summary["messages"].as_array().unwrap();
+    let second_run = requests
+        .iter()
+        .find(|request| {
+            request["messages"]
+                .as_array()
+                .and_then(|messages| messages.last())
+                .and_then(|message| message["content"].as_str())
+                .is_some_and(|content| content.contains("second:"))
+        })
+        .expect("the second Run's request");
+    assert_eq!(
+        summary["messages"][0]["content"], second_run["messages"][0]["content"],
+        "the background summary keeps the evicted Run's computer and plan prompt sections"
+    );
     assert!(
         messages.iter().any(|message| {
             message["tool_calls"].as_array().is_some_and(|calls| {
@@ -931,6 +957,86 @@ async fn a_background_compaction_summarizes_the_prior_tool_trace_it_covers() {
                 .is_some_and(|content| content.contains("trace-payload"))
         }),
         "the background summary includes the prior tool result"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_compaction_annotates_a_stopped_runs_message() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let second_reply = "y".repeat(2_600);
+    let (base, provider_task, _gates, recorded) = gated_provider(vec![
+        // Run 1 records one tool action, then waits for its next Model reply
+        // until the User stops it.
+        tool("read_file", json!({"path": "trace.txt"})),
+        hold("the stopped answer"),
+        // Run 2 pushes the post-run history over the soft line and triggers
+        // the background compaction that covers Run 1.
+        text(&second_reply),
+        text("Background summary."),
+    ])
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        provider_add_limits(base, 20_000, 100),
+    )
+    .await;
+    let created = command(&mut socket, Id::new(), bot_create()).await;
+    let _bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+
+    let first_message = long_text("read trace.txt ", 2_000);
+    let first_run = run_of(&submit(&mut socket, chat, &first_message, None).await);
+    wait_for_requests(&recorded, 2).await;
+    wait_status(&mut socket, first_run, "running").await;
+    let stopped = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RunStop { run: first_run },
+    )
+    .await;
+    assert_eq!(stopped["status"], "cancelled");
+
+    let mut events = socket.subscribe_events();
+    let second = send(&mut socket, chat, &long_text("second: ", 12_000)).await;
+    assert_eq!(second["status"], "succeeded", "{second}");
+    wait_for_test_signal(
+        &mut events,
+        wait_deadline(),
+        |event: &std::sync::Arc<neha::record::Event>| {
+            event.kind == neha::record::EventKind::ChatCompacted
+        },
+        "the background compaction commits after the second Run",
+    )
+    .await;
+
+    let requests = recorded.lock().unwrap().clone();
+    let summary = requests
+        .iter()
+        .find(|request| {
+            request["messages"].as_array().is_some_and(|messages| {
+                messages.last().is_some_and(|message| {
+                    message["content"]
+                        .as_str()
+                        .is_some_and(|content| content.contains("Output only the summary"))
+                })
+            })
+        })
+        .expect("the background compaction sends a summary request");
+    let messages = summary["messages"].as_array().unwrap();
+    assert!(
+        messages.iter().any(|message| {
+            message["content"].as_str().is_some_and(|content| {
+                content.contains("read trace.txt")
+                    && content.contains(neha_bot::run::STOPPED_RUN_MESSAGE_NOTE)
+            })
+        }),
+        "the background summary annotates the stopped User message: {summary}"
     );
 
     socket.close(None).await.unwrap();
