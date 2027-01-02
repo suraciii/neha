@@ -171,7 +171,7 @@ fn presentation_guidance_is_static_and_scoped_to_main_runs() {
     );
     let with_task_status = presentation_prompt(false, false, true);
     assert!(
-        with_task_status.contains("When available, use `present_task_status`")
+        with_task_status.contains("Use `present_task_status`")
             && with_task_status.contains("`detail` for 2+ facts or failure on any readable Task")
             && with_task_status.contains("prefer `ask_user` for one choice")
             && !with_task_status.contains("bound Task Thread"),
@@ -546,26 +546,49 @@ fn the_skill_authoring_reference_follows_the_owners_private_chat() {
     }
 }
 
-/// Returns every guide reference name a prompt mentions as `reference \`name\``.
+/// Returns every guide reference name a prompt mentions as `reference \`name\``
+/// or `` `neha:doc` `name` ``, including comma/`or`/`and` continuations.
 fn prompt_reference_names(prompt: &str) -> Vec<String> {
-    const MARKER: &str = "reference `";
-    let mut names = Vec::new();
-    let mut rest = prompt;
-    while let Some(at) = rest.find(MARKER) {
-        rest = &rest[at + MARKER.len()..];
-        let Some(end) = rest.find('`') else {
-            break;
+    fn take_name(rest: &str) -> Option<(String, &str)> {
+        let end = rest.find('`')?;
+        Some((rest[..end].to_owned(), &rest[end + 1..]))
+    }
+
+    fn continuation(rest: &str) -> Option<&str> {
+        let trimmed = rest.trim_start_matches([' ', '\t']);
+        let after_separator = if let Some(after) = trimmed.strip_prefix(',') {
+            let after = after.trim_start_matches([' ', '\t']);
+            after
+                .strip_prefix("or ")
+                .or_else(|| after.strip_prefix("and "))
+                .unwrap_or(after)
+        } else {
+            trimmed
+                .strip_prefix("or ")
+                .or_else(|| trimmed.strip_prefix("and "))?
         };
-        names.push(rest[..end].to_owned());
-        rest = &rest[end + 1..];
-        while let Some(after) = rest.strip_prefix(" or `") {
-            let Some(end) = after.find('`') else {
-                break;
-            };
-            names.push(after[..end].to_owned());
-            rest = &after[end + 1..];
+        after_separator.strip_prefix('`')
+    }
+
+    fn collect(marker: &str, prompt: &str, names: &mut Vec<String>) {
+        let mut rest = prompt;
+        while let Some(at) = rest.find(marker) {
+            rest = &rest[at + marker.len()..];
+            while let Some((name, after)) = take_name(rest) {
+                names.push(name);
+                rest = after;
+                if let Some(next) = continuation(rest) {
+                    rest = next;
+                } else {
+                    break;
+                }
+            }
         }
     }
+
+    let mut names = Vec::new();
+    collect("reference `", prompt, &mut names);
+    collect("`neha:doc` `", prompt, &mut names);
     names
 }
 
@@ -576,18 +599,26 @@ fn every_prompt_reference_names_a_real_guide_reference() {
         .iter()
         .map(|reference| reference.name)
         .collect();
-    let check = |scene: &str, prompt: &str| {
+    let check = |scene: &str, prompt: &str, guide: GuideScene| {
         let mentions = prompt_reference_names(prompt);
+        let visible: Vec<&str> = visible_references(guide, &neha::guides::DOC)
+            .into_iter()
+            .map(|reference| reference.name)
+            .collect();
         for name in &mentions {
             assert!(
                 known.contains(&name.as_str()),
                 "{scene} names unknown neha:doc reference `{name}`: {prompt}"
             );
+            assert!(
+                visible.contains(&name.as_str()),
+                "{scene} names `{name}` outside its guide scene {guide:?}: {prompt}"
+            );
         }
         for name in &known {
             let variant = name.replace('-', "_");
             if variant != *name {
-                let wrong = format!("reference `{variant}`");
+                let wrong = format!("`{variant}`");
                 assert!(
                     !prompt.contains(&wrong),
                     "{scene} uses the underscore variant {wrong}: {prompt}"
@@ -605,23 +636,60 @@ fn every_prompt_reference_names_a_real_guide_reference() {
         .get_mut(&owner_chat.run)
         .unwrap()
         .origin_attended = true;
+    let owner_scene = guide_scene(
+        owner_chat.state.hot(),
+        owner_chat.bot,
+        owner_chat.owner,
+        Some(owner_chat.run),
+        Some(owner_chat.chat),
+        false,
+        false,
+        false,
+    );
     let owner_prompt = prompt(&owner_chat);
-    let mentions = check("owner 1:1 Chat", &owner_prompt);
+    let mentions = check("owner 1:1 Chat", &owner_prompt, owner_scene);
     assert!(
         mentions.iter().any(|name| name == "skill-authoring"),
         "owner 1:1 Chat mentions skill-authoring: {owner_prompt}"
     );
 
     // 2. Group prompt mentions collaboration.
-    let group_prompt = prompt(&fixture(true, false));
-    let mentions = check("Group", &group_prompt);
+    let group_fixture = fixture(true, false);
+    let group_scene = guide_scene(
+        group_fixture.state.hot(),
+        group_fixture.bot,
+        group_fixture.owner,
+        Some(group_fixture.run),
+        Some(group_fixture.chat),
+        false,
+        false,
+        false,
+    );
+    let group_prompt = prompt(&group_fixture);
+    let mentions = check("Group", &group_prompt, group_scene);
     assert!(
         mentions.iter().any(|name| name == "collaboration"),
         "Group mentions collaboration: {group_prompt}"
     );
 
     // 3. Plain-text channel prompt.
-    let plaintext_fixture = fixture(false, false);
+    let mut plaintext_fixture = fixture(false, false);
+    plaintext_fixture
+        .state
+        .runs
+        .get_mut(&plaintext_fixture.run)
+        .unwrap()
+        .origin_attended = true;
+    let plaintext_scene = guide_scene(
+        plaintext_fixture.state.hot(),
+        plaintext_fixture.bot,
+        plaintext_fixture.owner,
+        Some(plaintext_fixture.run),
+        Some(plaintext_fixture.chat),
+        false,
+        false,
+        false,
+    );
     let plaintext = prompt_with_capabilities(
         &plaintext_fixture,
         PromptCapabilities {
@@ -629,7 +697,7 @@ fn every_prompt_reference_names_a_real_guide_reference() {
             ..PromptCapabilities::default()
         },
     );
-    check("plain-text channel", &plaintext);
+    check("plain-text channel", &plaintext, plaintext_scene);
 
     // 4. Subagent prompt.
     let mut subagent_fixture = fixture(false, false);
@@ -639,24 +707,44 @@ fn every_prompt_reference_names_a_real_guide_reference() {
         .get_mut(&subagent_fixture.run)
         .unwrap()
         .subagent = Some(Id::new());
+    let subagent_scene = guide_scene(
+        subagent_fixture.state.hot(),
+        subagent_fixture.bot,
+        subagent_fixture.owner,
+        Some(subagent_fixture.run),
+        Some(subagent_fixture.chat),
+        false,
+        false,
+        false,
+    );
     let subagent_prompt = prompt(&subagent_fixture);
-    check("Subagent", &subagent_prompt);
+    check("Subagent", &subagent_prompt, subagent_scene);
 
     // 5. A Primary Bot with screen tools and widgets covers the remaining
     // references: primary-bot, hosted-browser, computer-use, visual-page.
     let mut rich = fixture(false, false);
     rich.state.primary_bots.insert(rich.owner, rich.bot);
+    rich.state.runs.get_mut(&rich.run).unwrap().origin_attended = true;
+    let screens = crate::run::ScreenOffer {
+        hosted_images: true,
+        hosted_browser: true,
+        app_tools: true,
+        takeover: true,
+    };
+    let interactive_widgets = true;
     let rich_state = neha_record::state::SharedState::from_state(rich.state.hot().clone());
-    let (_, skills) = run_tools_and_skills(
+    let (_, skills) = run_tools_and_skills_with_budget(
         &rich_state,
         rich.bot,
         rich.owner,
         false,
         false,
-        crate::run::ScreenOffer::NONE,
+        screens,
         Some(rich.run),
         Some(rich.chat),
         None,
+        0,
+        interactive_widgets,
     );
     let rich_prompt = prompt_for_with_previews_and_memories_and_capabilities(
         &rich_state,
@@ -671,28 +759,34 @@ fn every_prompt_reference_names_a_real_guide_reference() {
         None,
         &[],
         PromptCapabilities {
-            screens: crate::run::ScreenOffer {
-                hosted_images: true,
-                hosted_browser: true,
-                app_tools: true,
-                takeover: true,
-            },
-            interactive_widgets: true,
+            screens,
+            interactive_widgets,
             offers_task_status: true,
             ..PromptCapabilities::default()
         },
     );
-    let mentions = check("rich Primary Bot", &rich_prompt);
-    for expected in ["primary-bot", "hosted-browser", "computer-use"] {
+    let rich_scene = guide_scene(
+        rich.state.hot(),
+        rich.bot,
+        rich.owner,
+        Some(rich.run),
+        Some(rich.chat),
+        screens.has_app_tools(),
+        screens.has_hosted_surface(),
+        interactive_widgets,
+    );
+    let mentions = check("rich Primary Bot", &rich_prompt, rich_scene);
+    for expected in [
+        "primary-bot",
+        "hosted-browser",
+        "computer-use",
+        "visual-page",
+    ] {
         assert!(
             mentions.iter().any(|name| name == expected),
             "rich Primary Bot mentions {expected}: {rich_prompt}"
         );
     }
-    assert!(
-        rich_prompt.contains("`visual-page`"),
-        "rich Primary Bot advertises visual-page: {rich_prompt}"
-    );
 }
 
 #[test]
@@ -717,7 +811,7 @@ fn plain_text_prompt_never_advertises_rich_cards_and_task_status_follows_capabil
         "plain-text prompt keeps the file upload example: {plaintext}"
     );
     assert!(
-        !plaintext.contains("When available, use `present_task_status`"),
+        !plaintext.contains("Use `present_task_status`"),
         "plain-text prompt never recommends present_task_status: {plaintext}"
     );
 
@@ -737,7 +831,7 @@ fn plain_text_prompt_never_advertises_rich_cards_and_task_status_follows_capabil
             ..PromptCapabilities::default()
         },
     );
-    assert!(offered.contains("When available, use `present_task_status`"));
+    assert!(offered.contains("Use `present_task_status`"));
     assert!(offered.contains("`detail` for 2+ facts or failure on any readable Task"));
     assert!(offered.contains("prefer `ask_user` for one choice"));
     assert!(!offered.contains("bound Task Thread"));

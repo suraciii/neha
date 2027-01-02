@@ -238,7 +238,7 @@ pub(super) fn presentation_prompt(
         ""
     };
     let task_status_sentence = if offers_task_status {
-        " When available, use `present_task_status`: `ref` for one Task; `list` for 2+ \
+        " Use `present_task_status`: `ref` for one Task; `list` for 2+ \
          cross-container tasks; `detail` for 2+ facts or failure on any readable Task; prefer \
          `ask_user` for one choice; never with active waits, one item, routine changes, or \
          `present_card` lists."

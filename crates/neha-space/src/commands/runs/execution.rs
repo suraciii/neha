@@ -968,13 +968,11 @@ pub(crate) async fn finish_run(
         pending.model.context_limit,
         interactive_widgets,
         webhook_triggers,
+        Some(channel_plain_text),
     )
     .await;
     offer_subagent_tools(&mut offered, pending.subagent, pending.origin);
     offer_multi_computer_tools(&mut offered, state, pending.run, pending.bot.id);
-    if channel_plain_text {
-        retain_channel_plain_text_tools(&mut offered.tools);
-    }
     let thread = history_snapshot
         .message(pending.message)
         .and_then(|message| message.thread_id);
@@ -1171,7 +1169,7 @@ pub(crate) async fn finish_run(
             attempted,
             offered,
             meter: Some(meter),
-            channel_plain_text: Some(channel_plain_text),
+            channel_plain_text,
             memory_cutoff_seq,
             yielded_run,
         },
@@ -1196,8 +1194,9 @@ pub(crate) struct FinishInput {
     pub(super) attempted: std::sync::Arc<AtomicBool>,
     pub(super) offered: OfferedTools,
     pub(super) meter: Option<Arc<neha_record::billing::RunUsageMeter>>,
-    /// Already-resolved plain-text channel origin when coming from `finish_run`.
-    pub(super) channel_plain_text: Option<bool>,
+    /// Whether this Run came from a plain-text channel, resolved once by the
+    /// caller before the tool offer and the prompt are built.
+    pub(super) channel_plain_text: bool,
     /// Baseline memory cutoff for the system prompt when window-delta memories
     /// were attached to `history` (`None` on recovery or Subagent Runs, which
     /// keep all active memories in the system prompt).
@@ -1486,16 +1485,6 @@ pub(crate) async fn finish_run_with(
     };
     let prerequisite_evidence =
         neha_bot::run::load_prerequisite_evidence(store.backend(), state, pending.run).await;
-    let channel_plain_text = match channel_plain_text {
-        Some(value) => value,
-        None => store
-            .channels()
-            .channel_run_origin(pending.run)
-            .await
-            .ok()
-            .flatten()
-            .is_some(),
-    };
     if channel_plain_text {
         retain_channel_plain_text_tools(&mut offered.tools);
     }
@@ -1900,6 +1889,7 @@ pub(crate) async fn offered_tools(
         context_window,
         interactive_widgets,
         false,
+        None,
     )
     .await
 }
@@ -1925,6 +1915,7 @@ pub(crate) async fn offered_tools_with(
     context_window: u32,
     interactive_widgets: bool,
     webhook_triggers: bool,
+    channel_plain_text: Option<bool>,
 ) -> OfferedTools {
     let mut offered = discover_tools(
         state,
@@ -2017,9 +2008,12 @@ pub(crate) async fn offered_tools_with(
     let containers_open =
         self_containers::self_containers_tools_open(state, bot, acting, chat, run);
     attach_authoring_groups(&mut offered, skill_open, template_open, containers_open);
-    let channel_plain_text = match run {
-        Some(run) => store.channel_run_origin(run).await.ok().flatten().is_some(),
-        None => false,
+    let channel_plain_text = match channel_plain_text {
+        Some(value) => value,
+        None => match run {
+            Some(run) => store.channel_run_origin(run).await.ok().flatten().is_some(),
+            None => false,
+        },
     };
     if channel_plain_text {
         retain_channel_plain_text_tools(&mut offered.tools);
@@ -2341,6 +2335,7 @@ mod tests {
             0,
             interactive_widgets,
             false,
+            None,
         )
         .await
     }
