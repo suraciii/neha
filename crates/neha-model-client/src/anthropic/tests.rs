@@ -2009,6 +2009,16 @@ fn anthropic_keeps_one_system_block_for_missing_or_invalid_static_split() {
             vec![ChatMessage::new(ChatRole::System, unicode_system)],
             Some(1),
         ),
+        // A split whose head or tail is only whitespace would send a blank
+        // cache_control block, which Anthropic rejects with HTTP 400.
+        (
+            vec![ChatMessage::new(ChatRole::System, "   hello")],
+            Some(3),
+        ),
+        (
+            vec![ChatMessage::new(ChatRole::System, "hello\n\n")],
+            Some(5),
+        ),
         (
             vec![
                 ChatMessage::new(ChatRole::System, "first"),

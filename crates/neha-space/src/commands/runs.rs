@@ -19,8 +19,11 @@ mod summary;
 // The surface this module offered before its split: `crate::commands` and the
 // command tests import these through `runs`.
 pub(crate) use self::context::run_context;
+#[cfg(test)]
+pub(crate) use self::execution::hosted_computer_availability;
 pub(crate) use self::execution::{
-    finish_quiet_run, finish_run, link_allowed_origins, offered_tools,
+    finish_quiet_run, finish_run, hosted_computer_availability_for_run, link_allowed_origins,
+    offered_tools,
 };
 #[cfg(test)]
 pub(crate) use self::mcp::{
@@ -1770,7 +1773,7 @@ mod tests {
             origin_message_id: message,
             thread_id: None,
             locale: Some("en-US".to_owned()),
-            session_time_zone: None,
+            session_time_zone: Some("Asia/Tokyo".to_owned()),
             yielded_run_id: Id::new(),
             created_at: std::time::Instant::now(),
         });
@@ -1940,7 +1943,7 @@ mod tests {
             origin_message_id: Id::new(),
             thread_id: None,
             locale: Some("en-US".to_owned()),
-            session_time_zone: None,
+            session_time_zone: Some("Asia/Tokyo".to_owned()),
             yielded_run_id,
             created_at: std::time::Instant::now(),
         }
@@ -2171,7 +2174,7 @@ mod tests {
             origin_message_id: message,
             thread_id: None,
             locale: Some("en-US".to_owned()),
-            session_time_zone: None,
+            session_time_zone: Some("Asia/Tokyo".to_owned()),
             yielded_run_id: main_run,
             created_at: std::time::Instant::now(),
         });

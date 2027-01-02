@@ -100,7 +100,7 @@ fn lazy_connector(
 /// recently is [`HostedComputerAvailability::Busy`]. A Local or SSH Computer,
 /// an in-process Hosted Space, and a satisfied or sleeping Worker stay
 /// `Available`, so their prompt bytes never change.
-pub(super) fn hosted_computer_availability(
+pub(crate) fn hosted_computer_availability(
     plane: &CommandPlane,
     pending: &PendingRun,
 ) -> HostedComputerAvailability {
@@ -137,7 +137,7 @@ pub(super) fn hosted_computer_availability(
 ///
 /// The read-only context breakdown uses this to include the same trailing User
 /// note a live Run receives without holding a `PendingRun`.
-pub(super) fn hosted_computer_availability_for_run(
+pub(crate) fn hosted_computer_availability_for_run(
     worker: Option<&crate::workers::WorkerRuntime>,
     state: neha_record::state::StateRef<'_>,
     run: &neha_record::state::RunView,

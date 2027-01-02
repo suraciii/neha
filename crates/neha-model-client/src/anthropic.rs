@@ -811,7 +811,13 @@ fn anthropic_body<'a>(
     let static_split = single_system
         .then_some(request.static_system_bytes)
         .flatten()
-        .filter(|&bytes| bytes > 0 && bytes < system.len() && system.is_char_boundary(bytes));
+        .filter(|&bytes| {
+            bytes > 0
+                && bytes < system.len()
+                && system.is_char_boundary(bytes)
+                && !system[..bytes].trim().is_empty()
+                && !system[bytes..].trim().is_empty()
+        });
     let system_field = if system.is_empty() {
         None
     } else if cache {

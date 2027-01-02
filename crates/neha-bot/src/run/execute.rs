@@ -51,7 +51,7 @@ use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_
 use super::prompt::{
     PromptCapabilities, attach_current_turn_pictures, compaction_span_from_snapshot,
     current_turn_user_indices, history_has_file_pointer, history_messages_from_snapshot,
-    load_history_snapshot, prompt_for_with_previews_and_memories_and_locale_and_capabilities,
+    load_history_snapshot,
 };
 use super::queue::BackgroundCompactionGuard;
 use super::{RunDeps, RunQueue};
@@ -205,8 +205,8 @@ pub async fn compact_history(
         .bot_memories(pending.bot.id, true)
         .await
         .unwrap_or_default();
-    let system = LoopMessage::system(
-        prompt_for_with_previews_and_memories_and_locale_and_capabilities(
+    let system_prompt =
+        super::prompt::prompt_parts_for_with_previews_and_memories_and_locale_and_capabilities(
             state,
             &pending.bot.name,
             pending.bot.id,
@@ -220,8 +220,9 @@ pub async fn compact_history(
             &bot_memories,
             pending.locale.as_deref(),
             log.parts.capabilities,
-        ),
-    );
+        );
+    let static_system_bytes = system_prompt.static_bytes;
+    let system = LoopMessage::system(system_prompt.text);
     // The pre-run flush, summary, and threshold reuse the Run's offered tool
     // table with the same web tools the Run's own steps will offer: a search
     // the Space did not route to this Run must not be advertised in the
@@ -337,14 +338,15 @@ pub async fn compact_history(
     // mutating memory silently. A stop that lands while the turn is in flight
     // ends it, and its notes are not written.
     if !tainted && crate::memory::run_may_mutate_memory(pending.origin, pending.origin_attended) {
-        let conversation = log
-            .flushed_conversation(&history, &offered.mcp.prompt_catalog())
+        let (conversation, rebuilt_static_bytes) = log
+            .flushed_conversation_with_static_bytes(&history, &offered.mcp.prompt_catalog())
             .await;
+        let flush_static_bytes = rebuilt_static_bytes.or(static_system_bytes);
         let tombstones = log.removed_memory_tombstones().await;
         let notes = tokio::select! {
             biased;
             _ = cancel.cancelled() => return (history, history_cursors, initial_memory_window, None),
-            notes = compactor.flush_with_tombstones(&conversation, &tools, &tombstones) => notes,
+            notes = compactor.flush_with_tombstones(&conversation, &tools, &tombstones, flush_static_bytes) => notes,
         };
         if cancel.is_cancelled() {
             return (history, history_cursors, initial_memory_window, None);
@@ -358,7 +360,7 @@ pub async fn compact_history(
     let summary = tokio::select! {
         biased;
         _ = cancel.cancelled() => return (history, history_cursors, initial_memory_window, None),
-        summary = compactor.summarize(Some(&system), &plan.span, &tools) => summary,
+        summary = compactor.summarize(Some(&system), &plan.span, &tools, static_system_bytes) => summary,
     };
     let Some(summary) = summary else {
         return (history, history_cursors, initial_memory_window, None);
@@ -1552,6 +1554,7 @@ async fn steered_continuation(
         return Ok(None);
     }
     let pictures = replay_pictures(blobs, computer, &current).await;
+    let hosted_availability = computer.hosted_computer_availability(state, &current);
     let plan = super::recovery::prepare_recovery_snapshot_with_memory_cutoff(
         store,
         state,
@@ -1561,6 +1564,7 @@ async fn steered_continuation(
         memory_cutoff_seq,
         yielded_run,
         &pending.allowed_origins,
+        hosted_availability,
     )
     .await
     .map_err(BotError::internal)?;
@@ -2112,6 +2116,7 @@ struct BackgroundCompactionJob {
     unavailable_mcps: Vec<UnavailableMcp>,
     web_tools: Vec<neha_loop::ToolSpec>,
     locale: Option<String>,
+    session_time_zone: Option<String>,
     capabilities: PromptCapabilities,
     access: neha_record::state::AccessView,
     cwd: Option<String>,
@@ -2131,6 +2136,7 @@ enum BackgroundCompactionResult {
 
 /// Starts one background pre-compaction after a successful Main-lane Run when
 /// the lane is idle, the Space is open, and a Space-level permit is free.
+#[allow(clippy::too_many_arguments)]
 fn maybe_spawn_background_compaction(
     deps: &RunDeps,
     state: neha_record::state::StateRef<'_>,
@@ -2139,6 +2145,7 @@ fn maybe_spawn_background_compaction(
     recorder: &RunRecorder<'_, '_>,
     protocol: ProviderProtocol,
     events: &[Event],
+    session_time_zone: Option<String>,
 ) {
     if pending.subagent.is_some() || pending.model.context_limit == 0 {
         return;
@@ -2207,6 +2214,7 @@ fn maybe_spawn_background_compaction(
         unavailable_mcps: offered.unavailable_mcps.clone(),
         web_tools: web_offered_tools(pending, &offered.tools),
         locale: pending.locale.clone(),
+        session_time_zone,
         capabilities: recorder.log.parts.capabilities,
         access: pending.access.clone(),
         cwd: pending.cwd.clone(),
@@ -2285,27 +2293,36 @@ async fn background_compaction_inner(
         job.acting,
         job.completion_seq,
     );
-    let Ok(snapshot) = store.reader().history_snapshot(request).await else {
+    let Ok(mut snapshot) = store.reader().history_snapshot(request).await else {
         return Failed(None);
     };
+    // The SQL runs projection does not carry the session time zone and the
+    // finished Run already left Hot state; restore the captured zone so every
+    // replayed User Message keeps the same timestamp note as the User's Run.
+    if let Some(run) = snapshot.runs.get_mut(&job.run) {
+        run.session_time_zone = job.session_time_zone.clone();
+    }
     let Ok(memories) = store.reader().bot_memories(job.bot, true).await else {
         return Failed(None);
     };
-    let system = super::prompt::prompt_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view(
-        state,
-        &job.bot_name,
-        job.bot,
-        job.chat,
-        snapshot.run(job.run),
-        job.acting,
-        &job.skills,
-        &job.mcp_catalog,
-        &job.unavailable_mcps,
-        Some(deps.plane.links.as_ref()),
-        &memories,
-        job.locale.as_deref(),
-        job.capabilities,
-    );
+    let system_prompt =
+        super::prompt::prompt_parts_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view(
+            state,
+            &job.bot_name,
+            job.bot,
+            job.chat,
+            snapshot.run(job.run),
+            job.acting,
+            &job.skills,
+            &job.mcp_catalog,
+            &job.unavailable_mcps,
+            Some(deps.plane.links.as_ref()),
+            &memories,
+            job.locale.as_deref(),
+            job.capabilities,
+        );
+    let static_system_bytes = system_prompt.static_bytes;
+    let system = system_prompt.text;
     let (post_run_history, history_cursors, memory_window) = {
         let Ok(state_guard) = state.read() else {
             return Failed(None);
@@ -2498,7 +2515,12 @@ async fn background_compaction_inner(
         conversation.extend(post_run_history.iter().cloned());
         let tombstones = log.removed_memory_tombstones().await;
         let notes = compactor
-            .flush_with_tombstones(&conversation, &job.web_tools, &tombstones)
+            .flush_with_tombstones(
+                &conversation,
+                &job.web_tools,
+                &tombstones,
+                static_system_bytes,
+            )
             .await;
         if !matches!(
             super::queue::compaction_accounts_active(
@@ -2577,7 +2599,12 @@ async fn background_compaction_inner(
     }
     let system_message = LoopMessage::system(system);
     let summary = match compactor
-        .summarize_outcome(Some(&system_message), &plan.span, &job.web_tools)
+        .summarize_outcome(
+            Some(&system_message),
+            &plan.span,
+            &job.web_tools,
+            static_system_bytes,
+        )
         .await
     {
         crate::run::journal::SummaryOutcome::Produced(summary) => summary,
@@ -2729,6 +2756,15 @@ pub async fn execute_run<R: RunActionRuntime>(
     // the Model guard and the loop select below observe it, so an in-flight
     // request or Action aborts instead of holding the Bot's lane.
     let (_cancel_hold, mut cancel) = runs.hold_cancel(pending.run);
+    // Capture the Run's time zone while it is still in Hot state: a finished
+    // Run leaves Hot on its terminal event, and the background pre-compaction
+    // needs it to render the same history time notes as this Run.
+    let background_session_time_zone = state.read().ok().and_then(|state| {
+        state
+            .runs
+            .get(&pending.run)
+            .and_then(|run| run.session_time_zone.clone())
+    });
     // The prompt history the recorder must name: a recovery plan below may
     // replace the initial history, so track its cursors until the recorder is
     // built.
@@ -2780,6 +2816,8 @@ pub async fn execute_run<R: RunActionRuntime>(
                             .cloned()
                             .ok_or_else(|| BotError::internal("the run is gone"))?;
                         let pictures = replay_pictures(blobs, computer, &current).await;
+                        let hosted_availability =
+                            computer.hosted_computer_availability(state, &current);
                         match super::recovery::prepare_recovery_snapshot_with_memory_cutoff(
                             store,
                             state,
@@ -2789,6 +2827,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                             log.parts.capabilities.memory_cutoff_seq,
                             yielded_run,
                             &pending.allowed_origins,
+                            hosted_availability,
                         )
                         .await
                         {
@@ -3297,7 +3336,14 @@ pub async fn execute_run<R: RunActionRuntime>(
         );
         let spawn_compaction = run_succeeded.then_some(|events: &[Event]| {
             maybe_spawn_background_compaction(
-                &deps, state, &pending, &offered, &recorder, protocol, events,
+                &deps,
+                state,
+                &pending,
+                &offered,
+                &recorder,
+                protocol,
+                events,
+                background_session_time_zone.clone(),
             );
         });
         match Box::pin(finish_completion_with_post_hook(

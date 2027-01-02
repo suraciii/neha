@@ -795,7 +795,10 @@ async fn local_workspace_update(
         rollback_workspace_change(context, &link, &old_workspace).await;
         return recorded_outcome(context.core.store, command_id).await;
     }
-    link.set_reported_workspace(Some(canonical));
+    context
+        .computers
+        .links
+        .set_reported_workspace(&link, Some(canonical));
     drop(_assignment);
 
     Ok(Outcome {

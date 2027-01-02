@@ -873,6 +873,431 @@ fn a_resume_starts_at_the_approved_index() {
     );
 }
 
+#[tokio::test]
+async fn hosted_availability_guards_unattended_subagent_and_local_runs() {
+    use crate::workers::{WorkerConfig, WorkerPhase, WorkerRuntime};
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha_bot::run::HostedComputerAvailability;
+
+    let worker = std::sync::Arc::new(
+        WorkerRuntime::new(WorkerConfig::for_test(
+            "http://127.0.0.1:9",
+            "secret",
+            false,
+            std::time::Duration::from_secs(1),
+        ))
+        .unwrap(),
+    );
+    let space = TestSpace::builder()
+        .worker_runtime(std::sync::Arc::clone(&worker))
+        .open()
+        .await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let run = Id::new();
+    space
+        .record(
+            Id::new(),
+            "hosted-availability-guards",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": message, "chat": chat, "text": "hello"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": message,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": message,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    worker.set_phase(computer, WorkerPhase::Queued);
+    let run_view = space.plane.state.read().unwrap().runs[&run].clone();
+
+    let mut pending = {
+        let state = space.plane.state.read().unwrap();
+        pending(&state, bot, chat, owner)
+    };
+    pending.computer = computer;
+    pending.run = run;
+    pending.message = message;
+    assert_eq!(
+        crate::commands::runs::hosted_computer_availability(&space.plane, &pending),
+        HostedComputerAvailability::Queued,
+        "a User's Hosted Run sees the Worker queue"
+    );
+    pending.subagent = Some(Id::new());
+    assert_eq!(
+        crate::commands::runs::hosted_computer_availability(&space.plane, &pending),
+        HostedComputerAvailability::Available,
+        "a Subagent never receives the availability note"
+    );
+    pending.subagent = None;
+    pending.origin = RunOrigin::Automation;
+    assert_eq!(
+        crate::commands::runs::hosted_computer_availability(&space.plane, &pending),
+        HostedComputerAvailability::Available,
+        "an unattended origin never receives the availability note"
+    );
+
+    assert_eq!(
+        crate::commands::runs::hosted_computer_availability_for_run(
+            Some(&worker),
+            &space.plane.state,
+            &run_view,
+        ),
+        HostedComputerAvailability::Queued,
+        "the context-breakdown view reads the same queue state"
+    );
+    let mut subagent_run = run_view.clone();
+    subagent_run.subagent = Some(Id::new());
+    assert_eq!(
+        crate::commands::runs::hosted_computer_availability_for_run(
+            Some(&worker),
+            &space.plane.state,
+            &subagent_run,
+        ),
+        HostedComputerAvailability::Available,
+        "a Subagent Run view receives no availability note"
+    );
+    let mut unattended_run = run_view.clone();
+    unattended_run.origin = RunOrigin::Automation;
+    assert_eq!(
+        crate::commands::runs::hosted_computer_availability_for_run(
+            Some(&worker),
+            &space.plane.state,
+            &unattended_run,
+        ),
+        HostedComputerAvailability::Available,
+        "a non-User Run view receives no availability note"
+    );
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .computers
+        .get_mut(&computer)
+        .unwrap()
+        .kind = "local".to_owned();
+    assert_eq!(
+        crate::commands::runs::hosted_computer_availability_for_run(
+            Some(&worker),
+            &space.plane.state,
+            &run_view,
+        ),
+        HostedComputerAvailability::Available,
+        "a Local Computer has no Hosted Worker queue"
+    );
+}
+
+#[tokio::test]
+async fn hosted_queued_availability_note_keeps_resumed_tool_sequence_legal() {
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha_bot::run::HostedComputerAvailability;
+
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let run = Id::new();
+    let completed_action = Id::new();
+    let waiting_action = Id::new();
+    let approval = Id::new();
+    space
+        .record(
+            Id::new(),
+            "queued-resume-sequence",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": message, "chat": chat, "text": "run two tools"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": message,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": message,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "content": "checking",
+                        "calls": [
+                            {"call": "call-0", "tool": "shell", "arguments": {"command": "a"}, "refused": null},
+                            {"call": "call-1", "tool": "shell", "arguments": {"command": "b"}, "refused": null},
+                        ],
+                        "usage": null,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "action": completed_action,
+                        "tool": "shell",
+                        "arguments": {"command": "a"},
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "action": completed_action,
+                        "tool": "shell",
+                        "status": "succeeded",
+                        "output": "ok",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ApprovalRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "approval": approval,
+                        "run": run,
+                        "bot": bot,
+                        "computer": computer,
+                        "chat": chat,
+                        "acting": owner,
+                        "action": waiting_action,
+                        "index": 1,
+                        "step": 1,
+                        "call": "call-1",
+                        "tool": "shell",
+                        "arguments": {"command": "b"},
+                        "summary": "shell: b",
+                        "reason": "rule",
+                        "rule": null,
+                        "lasting_scope": null,
+                        "cautions": ["not_undoable"],
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::ApprovalDecided,
+                    Author::User(owner),
+                    json!({
+                        "approval": approval,
+                        "run": run,
+                        "allow": true,
+                        "lasting": false,
+                        "user": owner,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let run_view = space.plane.state.read().unwrap().runs[&run].clone();
+    let offered = neha_loop::tools::specs();
+
+    let assert_legal = |history: &[neha_loop::Message]| {
+        let len = history.len();
+        assert!(len >= 2, "the resumed tail is present: {history:?}");
+        assert_eq!(
+            history[len - 2].role,
+            neha_loop::Role::Assistant,
+            "the Assistant turn carrying calls precedes the replayed result: {history:?}"
+        );
+        assert_eq!(
+            history[len - 2].tool_calls.len(),
+            2,
+            "the Assistant turn carries every call of the step: {history:?}"
+        );
+        assert_eq!(
+            history[len - 1].role,
+            neha_loop::Role::Tool,
+            "Tool(call_0) follows the Assistant turn immediately: {history:?}"
+        );
+        assert_eq!(
+            history[len - 1].tool_call_id.as_deref(),
+            Some("call-0"),
+            "the replayed result answers call-0: {history:?}"
+        );
+        assert!(
+            history[..len - 2]
+                .iter()
+                .any(|entry| entry.role == neha_loop::Role::User
+                    && entry
+                        .content
+                        .as_deref()
+                        .is_some_and(|text| text.contains("waiting in the capacity queue"))),
+            "the availability note rides the base history before the replayed step: {history:?}"
+        );
+    };
+
+    // Resumable path: `prepare_resume` attaches the note to the base history
+    // before replaying call-0, so the loop's split_off finds exactly the tool
+    // result.
+    let (mut history, _, resume, _) = crate::commands::runs::recovery::prepare_resume(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        &run_view,
+        &McpCatalog::default(),
+        &HashMap::new(),
+        None,
+        &[],
+        HostedComputerAvailability::Queued,
+    )
+    .await
+    .expect("prepare_resume succeeds");
+    assert_eq!(resume.from, 1);
+    assert!(
+        history.iter().any(|entry| entry
+            .content
+            .as_deref()
+            .is_some_and(|text| text.contains("waiting in the capacity queue"))),
+        "the Queued note is present in the resumed history: {history:?}"
+    );
+    neha_loop::run::prepare_resumed_messages(resume, &offered, &mut history)
+        .expect("the loop rebuilds the resumed step");
+    assert_legal(&history);
+
+    // Steered/unknown-action recovery path: the same note must be attached
+    // before replay there too.
+    let plan = neha_bot::run::prepare_recovery_snapshot_with_memory_cutoff(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        &run_view,
+        &McpCatalog::default(),
+        &HashMap::new(),
+        None,
+        None,
+        &[],
+        HostedComputerAvailability::Queued,
+    )
+    .await
+    .expect("recovery snapshot succeeds");
+    let neha_bot::run::RecoveryPlan::Continue(plan) = plan else {
+        panic!("the waiting step continues");
+    };
+    assert_eq!(plan.resume.as_ref().map(|resume| resume.from), Some(1));
+    let mut history = plan.history;
+    let resume = plan.resume.expect("the waiting step resumes");
+    neha_loop::run::prepare_resumed_messages(resume, &offered, &mut history)
+        .expect("the loop rebuilds the recovered step");
+    assert_legal(&history);
+}
+
 #[test]
 fn a_resume_after_a_memory_call_replays_its_recorded_answer() {
     // The step asked to remember something, then to run a shell command.
@@ -2277,7 +2702,9 @@ async fn local_computer_transient_disconnect_keeps_prompt_and_tools_byte_identic
         let computer = state.bots[&bot].computer;
         let view = state.computers.get_mut(&computer).unwrap();
         view.kind = "local".to_owned();
-        view.working_dir = "/tmp/workspace".to_owned();
+        // The default "This computer" record keeps an empty working directory:
+        // the prompt's default directory comes only from the greeting report.
+        view.working_dir = String::new();
         computer
     };
     let links: &crate::computer_link::ComputerLinks = &space.plane.links;
@@ -2301,9 +2728,38 @@ async fn local_computer_transient_disconnect_keeps_prompt_and_tools_byte_identic
         HelloMetadata::default(),
         Some("/opt/office/bin/python".to_owned()),
     );
+    links.set_reported_workspace(&link, Some("/tmp/workspace".to_owned()));
     let render = || {
         let state = space.plane.state.read().unwrap();
         let shared = neha_record::state::SharedState::from_state(state.clone());
+        // Derive the offer from the real links so a capability lost across the
+        // disconnect changes either the tools or the guide text.
+        let screens = {
+            let view = state.computers.get(&computer).expect("the Local Computer");
+            let app_tools = links.offers_apps(view, owner);
+            neha_bot::run::ScreenOffer {
+                hosted_images: false,
+                hosted_browser: false,
+                app_tools,
+                takeover: owner == view.owner
+                    && neha_record::state::StateAccess::is_solo_owner_container(
+                        &*state, chat, owner,
+                    )
+                    && (links.supports_local_control(computer) || app_tools),
+            }
+        };
+        let (tools, skills) = neha_bot::run::run_tools_and_skills_with_budget(
+            &shared,
+            bot,
+            owner,
+            false,
+            false,
+            screens,
+            Some(run),
+            Some(chat),
+            Some(links),
+            0,
+        );
         let system = neha_bot::run::prompt_for_with_previews_and_memories_and_capabilities(
             &shared,
             "Scout",
@@ -2311,33 +2767,23 @@ async fn local_computer_transient_disconnect_keeps_prompt_and_tools_byte_identic
             chat,
             run,
             owner,
-            "",
+            &skills,
             "",
             &[],
             Some(links),
             &[],
             neha_bot::run::PromptCapabilities::default(),
         );
-        let (tools, _) = neha_bot::run::run_tools_and_skills_with_budget(
-            &shared,
-            bot,
-            owner,
-            false,
-            false,
-            neha_bot::run::ScreenOffer {
-                hosted_images: false,
-                hosted_browser: false,
-                app_tools: true,
-                takeover: true,
-            },
-            Some(run),
-            Some(chat),
-            Some(links),
-            0,
-        );
         (system, serde_json::to_vec(&tools).expect("tools serialize"))
     };
     let before = render();
+    assert!(
+        before
+            .0
+            .contains("Your default directory on this machine is"),
+        "the reported workspace renders the default directory: {}",
+        before.0
+    );
     assert!(links.supports_local_control(computer));
     assert!(links.has_app_driver(computer, "local"));
     assert_eq!(
@@ -2345,6 +2791,10 @@ async fn local_computer_transient_disconnect_keeps_prompt_and_tools_byte_identic
         Some("/opt/office/bin/python")
     );
     assert_eq!(links.supports_file_edit_window(computer), Some(false));
+    assert_eq!(
+        links.reported_workspace(computer).as_deref(),
+        Some("/tmp/workspace")
+    );
 
     assert!(links.disconnect(&link));
     assert!(links.supports_local_control(computer));
@@ -2354,6 +2804,10 @@ async fn local_computer_transient_disconnect_keeps_prompt_and_tools_byte_identic
         Some("/opt/office/bin/python")
     );
     assert_eq!(links.supports_file_edit_window(computer), Some(false));
+    assert_eq!(
+        links.reported_workspace(computer).as_deref(),
+        Some("/tmp/workspace")
+    );
     let after = render();
     assert_eq!(
         after.0, before.0,
@@ -2369,6 +2823,7 @@ async fn local_computer_transient_disconnect_keeps_prompt_and_tools_byte_identic
     assert!(!links.has_app_driver(computer, "local"));
     assert_eq!(links.local_office_python(computer), None);
     assert_eq!(links.supports_file_edit_window(computer), None);
+    assert_eq!(links.reported_workspace(computer), None);
     let cleared = render();
     assert_ne!(
         cleared.0, before.0,
@@ -12332,6 +12787,7 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
         None,
         None,
         &[],
+        neha_bot::run::HostedComputerAvailability::Available,
     )
     .await
     .expect("fresh recovery succeeds");
@@ -12432,6 +12888,7 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
         None,
         None,
         &[],
+        neha_bot::run::HostedComputerAvailability::Available,
     )
     .await
     .expect("stepped recovery succeeds");
@@ -13003,6 +13460,7 @@ async fn memory_cutoff_keeps_system_prompt_frozen_until_compaction_commits() {
         Some(trigger_msg_seq),
         None,
         &[],
+        neha_bot::run::HostedComputerAvailability::Available,
     )
     .await
     .expect("steered recovery snapshot succeeds");
@@ -14069,6 +14527,7 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
         &HashMap::new(),
         None,
         &[],
+        neha_bot::run::HostedComputerAvailability::Available,
     )
     .await
     .expect("prepare_resume succeeds");
@@ -14089,6 +14548,7 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
         None,
         None,
         &[],
+        neha_bot::run::HostedComputerAvailability::Available,
     )
     .await
     .expect("recovery snapshot succeeds");
@@ -14112,6 +14572,7 @@ async fn stopped_and_failed_context_parity_across_finish_resume_and_recovery() {
         &HashMap::new(),
         Some(r2),
         &[],
+        neha_bot::run::HostedComputerAvailability::Available,
     )
     .await
     .expect("prepare_resume with yielded_run succeeds");
@@ -16947,6 +17408,7 @@ async fn prior_tool_traces_follow_the_bot_conversation_not_the_acting_user_or_th
         &McpCatalog::default(),
         &pictures,
         &[],
+        neha_bot::run::HostedComputerAvailability::Available,
     )
     .await
     .expect("the recovery plan");
@@ -17263,6 +17725,7 @@ async fn prior_tool_traces_skip_runs_covered_by_a_compaction_summary() {
         &McpCatalog::default(),
         &HashMap::new(),
         &[],
+        neha_bot::run::HostedComputerAvailability::Available,
     )
     .await
     .expect("the recovery plan");
@@ -17538,6 +18001,7 @@ async fn prior_trace_replay_inherits_taint_and_automation_loads_no_traces() {
         &McpCatalog::default(),
         &HashMap::new(),
         &[],
+        neha_bot::run::HostedComputerAvailability::Available,
     )
     .await
     .expect("the recovery plan");
@@ -17590,6 +18054,7 @@ async fn prior_trace_replay_inherits_taint_and_automation_loads_no_traces() {
         &McpCatalog::default(),
         &HashMap::new(),
         &[],
+        neha_bot::run::HostedComputerAvailability::Available,
     )
     .await
     .expect("the automation recovery plan");

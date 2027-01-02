@@ -1278,7 +1278,9 @@ async fn handle_computer_socket(
     );
     link.set_mcp_servers(mcp_servers);
     link.set_mcp_error(crate::computer_link::bounded_mcp_error(mcp_error));
-    link.set_reported_workspace(reported_workspace);
+    server
+        .links
+        .set_reported_workspace(&link, reported_workspace);
     // The connection generation switches with the published link and under
     // the gate the final authentication passed: everything the previous
     // connection left counted is dropped exactly when a new one takes its

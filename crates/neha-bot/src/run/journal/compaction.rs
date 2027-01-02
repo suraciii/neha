@@ -368,6 +368,7 @@ impl<'a> Compactor<'a> {
         self
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn complete(
         &self,
         mut messages: Vec<LoopMessage>,
@@ -375,6 +376,7 @@ impl<'a> Compactor<'a> {
         max_output: u32,
         disable_tools: bool,
         expect_cache_reuse: bool,
+        static_system_bytes: Option<usize>,
     ) -> Result<neha_loop::ModelReply, neha_loop::ModelFailure> {
         // Private compaction calls set `thinking: None`, `continuation: None`,
         // and `native_web_search: None`; strip per-message provider
@@ -410,7 +412,7 @@ impl<'a> Compactor<'a> {
             // A compaction is a private call: it never inherits the Run's web
             // search choice.
             native_web_search: None,
-            static_system_bytes: None,
+            static_system_bytes,
         };
         let call = PrivateModelCall {
             run: self.run,
@@ -551,7 +553,8 @@ impl<'a> Compactor<'a> {
         conversation: &[LoopMessage],
         tools: &[ToolSpec],
     ) -> Vec<FlushedNote> {
-        self.flush_with_tombstones(conversation, tools, &[]).await
+        self.flush_with_tombstones(conversation, tools, &[], None)
+            .await
     }
 
     /// Runs the silent turn with user-deleted memory tombstones from the same
@@ -561,6 +564,7 @@ impl<'a> Compactor<'a> {
         conversation: &[LoopMessage],
         tools: &[ToolSpec],
         tombstones: &[String],
+        static_system_bytes: Option<usize>,
     ) -> Vec<FlushedNote> {
         let mut messages = conversation.to_vec();
         messages.push(LoopMessage::user(flush_prompt_with_tombstones(
@@ -600,6 +604,7 @@ impl<'a> Compactor<'a> {
                 cap,
                 disable_tools,
                 expect_cache_reuse,
+                static_system_bytes,
             )
             .await;
         let Ok(reply) = reply else {
@@ -640,8 +645,12 @@ impl<'a> Compactor<'a> {
         system: Option<&LoopMessage>,
         span: &[LoopMessage],
         tools: &[ToolSpec],
+        static_system_bytes: Option<usize>,
     ) -> Option<String> {
-        match self.summarize_outcome(system, span, tools).await {
+        match self
+            .summarize_outcome(system, span, tools, static_system_bytes)
+            .await
+        {
             SummaryOutcome::Produced(summary) => Some(summary),
             SummaryOutcome::SkippedLowBudget | SummaryOutcome::Failed => None,
         }
@@ -655,6 +664,7 @@ impl<'a> Compactor<'a> {
         system: Option<&LoopMessage>,
         span: &[LoopMessage],
         tools: &[ToolSpec],
+        static_system_bytes: Option<usize>,
     ) -> SummaryOutcome {
         let cap = summary_output_cap(self.context_window, self.model_max_output);
         let mut cleaned_span = span.to_vec();
@@ -684,7 +694,14 @@ impl<'a> Compactor<'a> {
             // it.
             let disable_tools = !tools.is_empty();
             match self
-                .complete(messages, tools.to_vec(), cap, disable_tools, true)
+                .complete(
+                    messages,
+                    tools.to_vec(),
+                    cap,
+                    disable_tools,
+                    true,
+                    static_system_bytes,
+                )
                 .await
             {
                 Ok(reply) if reply.tool_calls.is_empty() => {
@@ -720,7 +737,7 @@ impl<'a> Compactor<'a> {
         if hall_tokens <= transcript_budget {
             hall_attempted = true;
             match self
-                .complete(hall_messages, Vec::new(), cap, false, false)
+                .complete(hall_messages, Vec::new(), cap, false, false, None)
                 .await
             {
                 Ok(reply) if reply.tool_calls.is_empty() => {
@@ -817,7 +834,10 @@ impl<'a> Compactor<'a> {
             return MidSummaryOutcome::FallbackToFlattened;
         }
         let messages = mid_channel_messages(&closures, &mandatory, &optional, low);
-        match self.complete(messages, Vec::new(), cap, false, false).await {
+        match self
+            .complete(messages, Vec::new(), cap, false, false, None)
+            .await
+        {
             Ok(reply) if reply.tool_calls.is_empty() => MidSummaryOutcome::Done(
                 summary_text(reply.content)
                     .map_or(SummaryOutcome::Failed, SummaryOutcome::Produced),
@@ -839,7 +859,10 @@ impl<'a> Compactor<'a> {
             LoopMessage::system(SUMMARY_PROMPT),
             LoopMessage::user(format!("{transcript}\n\n{SUMMARY_INSTRUCTION}")),
         ];
-        let reply = match self.complete(messages, Vec::new(), cap, false, false).await {
+        let reply = match self
+            .complete(messages, Vec::new(), cap, false, false, None)
+            .await
+        {
             Ok(reply) => reply,
             Err(failure) if is_low_budget_skip(&failure) => {
                 return SummaryOutcome::SkippedLowBudget;
@@ -2480,7 +2503,9 @@ mod tests {
         ];
         let tools = flush_tools();
         assert_eq!(
-            compactor.summarize(Some(&system), &span, &tools).await,
+            compactor
+                .summarize(Some(&system), &span, &tools, None)
+                .await,
             None,
             "a blank summary is no summary"
         );
@@ -2521,7 +2546,7 @@ mod tests {
         let compactor = flush_compactor(&failed, "http://provider.invalid/v1");
         let old = [LoopMessage::user("old fact")];
         assert_eq!(
-            compactor.summarize(None, &old, &[]).await,
+            compactor.summarize(None, &old, &[], None).await,
             None,
             "a failed summary leaves the span unsummarized"
         );
@@ -2814,6 +2839,7 @@ mod tests {
                 Some(&LoopMessage::system("the Run's own system prompt")),
                 &oversized_span(),
                 &flush_tools(),
+                None,
             )
             .await;
 
@@ -2862,7 +2888,12 @@ mod tests {
 
         assert_eq!(
             compactor
-                .summarize(Some(&LoopMessage::system("system")), &span, &flush_tools())
+                .summarize(
+                    Some(&LoopMessage::system("system")),
+                    &span,
+                    &flush_tools(),
+                    None
+                )
                 .await
                 .as_deref(),
             Some("A real summary"),
@@ -2908,7 +2939,12 @@ mod tests {
         ];
 
         let summary = compactor
-            .summarize(Some(&LoopMessage::system("system")), &span, &flush_tools())
+            .summarize(
+                Some(&LoopMessage::system("system")),
+                &span,
+                &flush_tools(),
+                None,
+            )
             .await;
 
         assert_eq!(
@@ -2966,7 +3002,8 @@ mod tests {
                 .summarize(
                     Some(&LoopMessage::system("system")),
                     &oversized_span(),
-                    &flush_tools()
+                    &flush_tools(),
+                    None,
                 )
                 .await,
             None
@@ -2988,7 +3025,12 @@ mod tests {
 
         assert_eq!(
             compactor
-                .summarize(Some(&LoopMessage::system("system")), &span, &flush_tools())
+                .summarize(
+                    Some(&LoopMessage::system("system")),
+                    &span,
+                    &flush_tools(),
+                    None
+                )
                 .await,
             None,
             "a tool-calling reply is never a summary"
@@ -3454,7 +3496,7 @@ mod tests {
         }];
 
         let summary = compactor
-            .summarize(Some(&system), &span, &tools)
+            .summarize(Some(&system), &span, &tools, None)
             .await
             .expect("summary text");
         assert_eq!(summary, "compact transcript summary");
@@ -3505,7 +3547,7 @@ mod tests {
         compactor.context_window = 200_000;
 
         let summary = compactor
-            .summarize(Some(&system), &span, &tools)
+            .summarize(Some(&system), &span, &tools, None)
             .await
             .expect("summary text");
         assert_eq!(summary, "warm prefix summary");
@@ -3535,7 +3577,7 @@ mod tests {
         compactor_none_api.context_window = 200_000;
 
         let summary = compactor_none_api
-            .summarize(Some(&system), &span, &tools)
+            .summarize(Some(&system), &span, &tools, None)
             .await
             .expect("summary text");
         assert_eq!(summary, "warm mapped-none summary");
@@ -3626,7 +3668,7 @@ mod tests {
         compactor.context_window = 200_000;
         assert!(
             compactor
-                .flush_with_tombstones(&conversation, &tools, &[])
+                .flush_with_tombstones(&conversation, &tools, &[], None)
                 .with_subscriber(CacheMissCounter(Arc::clone(&hits)))
                 .await
                 .is_empty()
@@ -3668,7 +3710,7 @@ mod tests {
         tool_compactor.context_window = 200_000;
         assert!(
             tool_compactor
-                .flush_with_tombstones(&tool_round_conversation, &tools, &[])
+                .flush_with_tombstones(&tool_round_conversation, &tools, &[], None)
                 .with_subscriber(CacheMissCounter(Arc::clone(&tool_hits)))
                 .await
                 .is_empty()
@@ -3699,7 +3741,7 @@ mod tests {
         off_compactor.context_window = 200_000;
         assert!(
             off_compactor
-                .flush_with_tombstones(&conversation, &tools, &[])
+                .flush_with_tombstones(&conversation, &tools, &[], None)
                 .with_subscriber(CacheMissCounter(Arc::clone(&off_hits)))
                 .await
                 .is_empty()
@@ -3713,6 +3755,76 @@ mod tests {
         assert_eq!(off_calls.len(), 1);
         assert_eq!(off_calls[0].request.tools.len(), 1);
         assert!(off_calls[0].request.disable_tools);
+    }
+
+    #[tokio::test]
+    async fn hot_compaction_calls_carry_the_runs_static_system_boundary() {
+        let system = LoopMessage::system("static instructions\n\ndynamic memory");
+        let static_system_bytes = Some("static instructions\n\n".len());
+        let conversation = vec![system.clone(), LoopMessage::user("hello")];
+
+        // The hot flush turn keeps the Run's static system boundary so
+        // Anthropic's system cache breakpoint stays aligned.
+        let model = FakeModel::replying(Some("[]"));
+        let compactor = flush_compactor(&model, "http://provider.invalid/v1");
+        assert!(
+            compactor
+                .flush_with_tombstones(&conversation, &[], &[], static_system_bytes,)
+                .await
+                .is_empty()
+        );
+        {
+            let calls = model.calls.lock().unwrap();
+            assert_eq!(
+                calls[0].request.static_system_bytes, static_system_bytes,
+                "the hot flush request carries the Run's static boundary"
+            );
+        }
+
+        // The hot summary path carries it too.
+        let model = FakeModel::replying(Some("Summary"));
+        let compactor = flush_compactor(&model, "http://provider.invalid/v1");
+        let span = vec![LoopMessage::user("hello")];
+        assert_eq!(
+            compactor
+                .summarize(Some(&system), &span, &[], static_system_bytes)
+                .await
+                .as_deref(),
+            Some("Summary")
+        );
+        assert_eq!(
+            model.calls.lock().unwrap()[0].request.static_system_bytes,
+            static_system_bytes,
+            "the hot summary request carries the Run's static boundary"
+        );
+
+        // A degraded summary uses its standalone SUMMARY_PROMPT, so it sends
+        // no boundary of the Run's system prompt.
+        let model = LimitModel::new(
+            1_000_000,
+            4,
+            &[Answer::TooLarge, Answer::Text("plain summary")],
+        );
+        let mut compactor = flush_compactor(&model, "http://provider.invalid/v1");
+        compactor.context_window = 100_000;
+        compactor.model_max_output = 4_096;
+        assert_eq!(
+            compactor
+                .summarize(Some(&system), &span, &[], static_system_bytes)
+                .await
+                .as_deref(),
+            Some("plain summary")
+        );
+        let calls = model.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls[0].request.static_system_bytes, static_system_bytes,
+            "the refused hot prefix still carried the boundary"
+        );
+        assert_eq!(
+            calls[1].request.static_system_bytes, None,
+            "the degraded SUMMARY_PROMPT channel carries no Run static boundary"
+        );
     }
 
     #[tokio::test]
@@ -3731,7 +3843,7 @@ mod tests {
 
         assert!(
             compactor
-                .flush_with_tombstones(&conversation, &[], &tombstones)
+                .flush_with_tombstones(&conversation, &[], &tombstones, None)
                 .await
                 .is_empty()
         );
@@ -3773,7 +3885,7 @@ mod tests {
 
         assert!(
             compactor
-                .flush_with_tombstones(&conversation, &[], &tombstones)
+                .flush_with_tombstones(&conversation, &[], &tombstones, None)
                 .await
                 .is_empty()
         );
@@ -3801,7 +3913,7 @@ mod tests {
             .collect();
         assert!(
             budget_compactor
-                .flush_with_tombstones(&conversation, &[], &tombstones)
+                .flush_with_tombstones(&conversation, &[], &tombstones, None)
                 .await
                 .is_empty()
         );
@@ -3836,7 +3948,7 @@ mod tests {
         let short_tombstones = vec!["Go".to_owned(), "猫".to_owned(), "狗".to_owned()];
         assert!(
             short_compactor
-                .flush_with_tombstones(&short_conv, &[], &short_tombstones)
+                .flush_with_tombstones(&short_conv, &[], &short_tombstones, None)
                 .await
                 .is_empty()
         );
@@ -4028,7 +4140,7 @@ mod tests {
         ];
 
         assert_eq!(
-            compactor.summarize(None, &span, &[]).await.as_deref(),
+            compactor.summarize(None, &span, &[], None).await.as_deref(),
             Some("Summary")
         );
         let calls = model.calls.lock().unwrap();
@@ -4229,7 +4341,7 @@ mod tests {
             LoopMessage::user("second question"),
         ];
         let summary = compactor
-            .summarize(Some(&LoopMessage::system("hot system")), &span, &[])
+            .summarize(Some(&LoopMessage::system("hot system")), &span, &[], None)
             .await;
         assert_eq!(summary.as_deref(), Some("plain summary"));
         let calls = model.calls();
@@ -4277,7 +4389,7 @@ mod tests {
         ];
 
         let summary = compactor
-            .summarize(Some(&LoopMessage::system("hot system")), &span, &[])
+            .summarize(Some(&LoopMessage::system("hot system")), &span, &[], None)
             .await;
 
         assert_eq!(
@@ -4327,7 +4439,7 @@ mod tests {
         compactor.context_window = 24_000;
         compactor.model_max_output = 4_096;
 
-        let summary = compactor.summarize(None, &span, &[]).await;
+        let summary = compactor.summarize(None, &span, &[], None).await;
         assert_eq!(summary.as_deref(), Some("recovered summary"));
         let calls = model.calls();
         assert_eq!(
@@ -4411,7 +4523,7 @@ mod tests {
         compactor.context_window = 128_000;
         compactor.model_max_output = 8_192;
 
-        let summary = compactor.summarize(None, &span, &[]).await;
+        let summary = compactor.summarize(None, &span, &[], None).await;
         assert_eq!(summary.as_deref(), Some("hmid summary"));
         {
             let calls = model.calls();
@@ -4448,7 +4560,7 @@ mod tests {
         let mut compactor = flush_compactor(&model, "http://provider.invalid/v1");
         compactor.context_window = 128_000;
         compactor.model_max_output = 8_192;
-        let summary = compactor.summarize(None, &span, &[]).await;
+        let summary = compactor.summarize(None, &span, &[], None).await;
         assert_eq!(summary.as_deref(), Some("flattened summary"));
         let calls = model.calls();
         assert_eq!(calls.len(), 3, "H0 -> Hall(tool call) -> Flattened");
@@ -4480,7 +4592,7 @@ mod tests {
         compactor.context_window = 24_000;
         compactor.model_max_output = 4_096;
 
-        assert_eq!(compactor.summarize(None, &span, &[]).await, None);
+        assert_eq!(compactor.summarize(None, &span, &[], None).await, None);
         assert_eq!(
             model.calls().len(),
             2,
@@ -4527,7 +4639,7 @@ mod tests {
         let compactor = flush_compactor(&model, "http://provider.invalid/v1");
         let span = vec![LoopMessage::user("hello"), LoopMessage::assistant("world")];
         assert_eq!(
-            compactor.summarize_outcome(None, &span, &[]).await,
+            compactor.summarize_outcome(None, &span, &[], None).await,
             SummaryOutcome::SkippedLowBudget
         );
     }

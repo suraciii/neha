@@ -280,9 +280,9 @@ pub async fn enqueue(
         return WakeOutcome::Refused;
     }
     // Hold the state lock only for the admission checks, space-owned/solo
-    // checks, and origin-Run locale lookup; the record reads and the append
-    // below must not run under it.
-    let (is_threaded_container, origin_locale, space_owned_computer, solo_owner) = {
+    // checks, and origin-Run locale/time-zone lookup; the record reads and the
+    // append below must not run under it.
+    let (is_threaded_container, origin_locale, origin_time_zone, space_owned_computer, solo_owner) = {
         let Ok(state) = plane.state.read() else {
             return WakeOutcome::Failed;
         };
@@ -338,9 +338,21 @@ pub async fn enqueue(
             })
             .max_by_key(|run| (run.message == row.origin_message_id, run.seq))
             .and_then(|run| run.locale.clone());
+        let origin_time_zone = state
+            .runs
+            .values()
+            .filter(|run| {
+                run.chat == row.chat_id
+                    && run.bot == row.bot_id
+                    && run.acting == row.acting_user_id
+                    && run.session_time_zone.is_some()
+            })
+            .max_by_key(|run| (run.message == row.origin_message_id, run.seq))
+            .and_then(|run| run.session_time_zone.clone());
         (
             is_threaded_container,
             origin_locale,
+            origin_time_zone,
             space_owned_computer,
             solo_owner,
         )
@@ -524,6 +536,8 @@ pub async fn enqueue(
             .flatten(),
     };
     let locale = crate::run::admission::normalize_locale(raw_locale.as_deref()).map(str::to_owned);
+    let session_time_zone =
+        origin_time_zone.or_else(|| plane.computer.latest_session_time_zone(row.acting_user_id));
     let data = RunQueued {
         run,
         chat: row.chat_id,
@@ -544,7 +558,7 @@ pub async fn enqueue(
         automation_scheduled_at: None,
         automation_manual: false,
         automation_instruction: None,
-        session_time_zone: None,
+        session_time_zone,
         locale,
         subagent: None,
         subagent_title: None,

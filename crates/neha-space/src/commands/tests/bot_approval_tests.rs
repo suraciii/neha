@@ -1118,6 +1118,104 @@ fn background_row() -> BackgroundProcessRow {
     }
 }
 
+/// A background process wake keeps the User's latest session time zone when
+/// the origin Run has already left Hot state, so its history time notes match
+/// the User's own Runs instead of flipping to UTC.
+#[tokio::test]
+async fn process_wake_keeps_the_users_latest_session_time_zone() {
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    space
+        .record(
+            Id::new(),
+            "process-wake-time-zone",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": message, "chat": chat, "text": "run it"}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let mut background = background_row();
+    background.computer_id = computer;
+    background.bot_id = bot;
+    background.chat_id = chat;
+    background.acting_user_id = owner;
+    background.owner_key = owner_key(chat, None, owner);
+    background.origin_message_id = message;
+    space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(background)
+        .await
+        .unwrap();
+    space
+        .plane
+        .presence
+        .connect(owner, Id::new(), Id::new(), Some("Asia/Tokyo"));
+    assert_eq!(
+        enqueue(
+            space.deps().plane.as_ref(),
+            computer,
+            "process-1",
+            WakeKind::WatchFired {
+                watch_id: 1,
+                reason: neha::computer::WatchReason::Idle,
+                snapshot: "$ ",
+            },
+        )
+        .await
+        .queued_bot(),
+        Some(bot)
+    );
+    let state = space.state.read().unwrap();
+    let wake = process_wake_for_session(&state, "process-1");
+    assert_eq!(
+        wake.session_time_zone.as_deref(),
+        Some("Asia/Tokyo"),
+        "the ProcessEvent wake keeps the User's latest session time zone"
+    );
+}
+
 /// A second fired watch must join the wake that is still queued for the
 /// same process instead of stacking another provider call behind a slow
 /// lane.

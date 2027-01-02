@@ -35,7 +35,6 @@ use super::updates::{
 use super::{
     AccessCapabilities, COMPUTER_HELLO_TIMEOUT, ComputerLink, FRAME_TIMEOUT,
     PROCESS_SESSION_SWEEP_INTERVAL, SCREEN_GEOMETRY_TIMEOUT, ScreenDeclaration,
-    valid_office_python,
 };
 
 /// The capabilities one Computer's last handshake declared.
@@ -49,6 +48,7 @@ pub(super) struct CachedComputerCapabilities {
     pub(super) has_app_driver: bool,
     pub(super) local_office_python: Option<String>,
     pub(super) file_edit_window: bool,
+    pub(super) reported_workspace: Option<String>,
 }
 
 /// Cohesive in-memory registry state for [`ComputerLinks`].
@@ -959,6 +959,47 @@ impl ComputerLinks {
             .and_then(|capabilities| capabilities.local_office_python.clone())
     }
 
+    /// Records the working directory a Computer reported in its greeting.
+    ///
+    /// The value is stored on the live link and cached with the handshake
+    /// capabilities so a transient Local disconnect keeps the same prompt
+    /// directory until the next greeting or metadata removal.
+    pub(crate) fn set_reported_workspace(
+        &self,
+        link: &Arc<ComputerLink>,
+        workspace: Option<String>,
+    ) {
+        link.set_reported_workspace(workspace);
+        let cached = link.reported_workspace();
+        if let Some(capabilities) = self
+            .state
+            .lock()
+            .expect("computer links lock")
+            .capabilities
+            .get_mut(&link.computer)
+        {
+            capabilities.reported_workspace = cached;
+        }
+    }
+
+    /// Returns the working directory a Computer last reported in its greeting.
+    ///
+    /// A live channel answers from its own greeting; a transient disconnect
+    /// falls back to the last handshake's value, while a removed or revoked
+    /// Computer clears it.
+    #[must_use]
+    pub fn reported_workspace(&self, computer: Id) -> Option<String> {
+        if let Some(link) = self.link(computer) {
+            return link.reported_workspace();
+        }
+        self.state
+            .lock()
+            .expect("computer links lock")
+            .capabilities
+            .get(&computer)
+            .and_then(|capabilities| capabilities.reported_workspace.clone())
+    }
+
     /// Returns whether the Computer last declared support for the file edit
     /// window capability (`edit_file` and `read_file` `offset`/`limit`).
     ///
@@ -1609,12 +1650,13 @@ impl ComputerLinks {
             Arc::clone(&self.clock),
             metadata,
         ));
-        link.set_office_python(office_python.filter(|path| valid_office_python(path)));
+        link.set_office_python(office_python);
         let cached_capabilities = CachedComputerCapabilities {
             supports_local_control: link.supports_local_control(),
             has_app_driver: link.has_app_driver(),
             local_office_python: link.office_python(),
             file_edit_window: link.has_capability(FILE_EDIT_WINDOW_CAPABILITY),
+            reported_workspace: link.reported_workspace(),
         };
         let info = full_update_info(&link.metadata, link.channel_version(), link.capabilities());
         let (replaced, maintenance) = {

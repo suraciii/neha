@@ -153,10 +153,7 @@ async fn build_card_scrubber(
             {
                 prefixes.push(pinned);
             }
-            if let Some(reported) = plane
-                .links
-                .link(target)
-                .and_then(|link| link.reported_workspace())
+            if let Some(reported) = plane.links.reported_workspace(target)
                 && !reported.trim().is_empty()
             {
                 prefixes.push(reported);

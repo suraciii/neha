@@ -597,9 +597,7 @@ pub fn history_messages_from_snapshot(
     // wrote. Its text is a new User turn at the end of the Conversation; it is
     // never spliced into the Message that anchors the Run, which would break
     // the cached prefix and leave the turn's order confusing.
-    let process_event = snapshot
-        .runs
-        .get(&snapshot.run)
+    let process_event = run_view(snapshot, state, snapshot.run)
         .is_some_and(|run| run.origin == neha::record::RunOrigin::ProcessEvent);
     let (summary, messages) = history_parts(snapshot, thread);
     let mut history = Vec::with_capacity(messages.len() + 1);
@@ -642,10 +640,7 @@ pub fn history_messages_from_snapshot(
     // appends its instruction as the final User turn instead of modifying the
     // historical anchor Message in the middle of the cached prefix.
     let synthetic_input = !process_event
-        && snapshot
-            .runs
-            .get(&snapshot.run)
-            .is_some_and(|run| run.input.is_some());
+        && run_view(snapshot, state, snapshot.run).is_some_and(|run| run.input.is_some());
     // A wake Run that reuses an older anchor Message carries its current
     // date/time on an independent trailing User turn instead of mutating the
     // historical anchor Message. A synthetic background input already appends
@@ -667,10 +662,7 @@ pub fn history_messages_from_snapshot(
     // stays byte-identical across consecutive Runs in one Conversation. A Run
     // without a recorded trigger Message (Automation) reads the same
     // sections as a final User turn instead.
-    let run = state
-        .runs
-        .get(&snapshot.run)
-        .or_else(|| snapshot.runs.get(&snapshot.run));
+    let run = run_view(snapshot, state, snapshot.run);
     if run_message.is_some()
         && !process_event
         && let Some(trigger) = run_trigger_prompt_for_run_view(
@@ -693,10 +685,8 @@ pub fn history_messages_from_snapshot(
         }
     }
     if process_event
-        && let Some(input) = snapshot
-            .runs
-            .get(&snapshot.run)
-            .and_then(|run| run.input.clone())
+        && let Some(input) =
+            run_view(snapshot, state, snapshot.run).and_then(|run| run.input.clone())
     {
         history.push(LoopMessage::user(input));
     }
@@ -708,10 +698,8 @@ pub fn history_messages_from_snapshot(
     // and a Subagent input is read by `subagent_history_from_snapshot`, so no
     // existing Run gains a turn here.
     if !process_event
-        && let Some(mut input) = snapshot
-            .runs
-            .get(&snapshot.run)
-            .and_then(|run| run.input.clone())
+        && let Some(mut input) =
+            run_view(snapshot, state, snapshot.run).and_then(|run| run.input.clone())
     {
         if let Some(date_note) = deferred_date_note {
             if !input.is_empty() {

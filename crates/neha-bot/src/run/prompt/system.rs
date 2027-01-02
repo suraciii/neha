@@ -617,6 +617,7 @@ pub fn prompt_parts_for_with_previews_and_memories_and_capabilities(
 ///
 /// The caller passes the Run's normalized UI locale; the prompt never carries
 /// a raw Client tag.
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prompt_for_with_previews_and_memories_and_locale_and_capabilities(
     state: neha_record::state::StateRef<'_>,

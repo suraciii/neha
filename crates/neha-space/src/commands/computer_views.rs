@@ -263,10 +263,7 @@ pub(crate) fn viewed_computer(
         // A connected Local daemon reports the directory it actually serves:
         // an owner who changed it on the machine, or whose daemon opened a
         // newer one, sees the live path before the record catches up.
-        if let Some(reported) = links
-            .link(computer.id)
-            .and_then(|link| link.reported_workspace())
-        {
+        if let Some(reported) = links.reported_workspace(computer.id) {
             computer.working_dir = reported;
         }
         // A historical pause record folds to the current policy: a view never

@@ -50,6 +50,21 @@ use request::{
 };
 use resume::{PreparedStep, prepare_resume};
 
+/// Rebuilds the Messages one resumed step sends without running it.
+///
+/// A resumed Run expects the trailing `resume.from` Messages to be exactly
+/// the results of the calls before `from`: this projection replaces them with
+/// the Assistant turn that requested every call and puts those results back
+/// after it. Hosts can use it to verify a rebuilt history respects that
+/// contract before sending it to a Provider.
+pub fn prepare_resumed_messages(
+    resume: Resume,
+    offered: &[ToolSpec],
+    messages: &mut Vec<Message>,
+) -> Result<(), LoopError> {
+    prepare_resume(resume, offered, messages).map(|_| ())
+}
+
 /// What the Model reads for a call the run did not execute because a User
 /// held the screen when it was about to run.
 ///

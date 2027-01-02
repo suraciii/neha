@@ -3488,7 +3488,13 @@ impl Recorder for RunRecorder<'_, '_> {
                 self.compactor.model_max_output,
             );
             self.log
-                .write_notes(&self.compactor, &flush_messages, tools, &catalog)
+                .write_notes(
+                    &self.compactor,
+                    &flush_messages,
+                    tools,
+                    &catalog,
+                    self.instruction.static_bytes(),
+                )
                 .await;
         }
         // The summary replays the Run's own system prompt, offered tools, and
@@ -3503,6 +3509,7 @@ impl Recorder for RunRecorder<'_, '_> {
                     .filter(|message| message.role == LoopRole::System),
                 &messages[1..cut],
                 tools,
+                self.instruction.static_bytes(),
             )
             .await
         else {

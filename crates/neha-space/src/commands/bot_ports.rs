@@ -637,9 +637,7 @@ impl BotLinksPort for CommandPlane {
     }
 
     fn reported_workspace(&self, computer: Id) -> Option<String> {
-        self.links
-            .link(computer)
-            .and_then(|link| link.reported_workspace())
+        self.links.reported_workspace(computer)
     }
 
     fn local_office_python(&self, computer: Id) -> Option<String> {
@@ -913,8 +911,7 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
     }
 
     fn reported_workspace(&self, computer: Id) -> Option<String> {
-        self.link(computer)
-            .and_then(|link| link.reported_workspace())
+        ComputerLinks::reported_workspace(self, computer)
     }
 
     fn local_office_python(&self, computer: Id) -> Option<String> {
@@ -1221,6 +1218,22 @@ impl BotComputerPort for CommandPlane {
                 .ok()
                 .flatten()
         })
+    }
+
+    fn hosted_computer_availability(
+        &self,
+        state: neha_record::state::StateRef<'_>,
+        run: &neha_record::state::RunView,
+    ) -> neha_bot::run::HostedComputerAvailability {
+        super::runs::hosted_computer_availability_for_run(
+            self.worker_runtime.as_deref(),
+            state,
+            run,
+        )
+    }
+
+    fn latest_session_time_zone(&self, user: Id) -> Option<String> {
+        self.presence.latest_time_zone(user)
     }
 }
 

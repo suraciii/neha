@@ -756,6 +756,9 @@ struct TestRecorder {
     /// The instructions `instruction` returns, in order; `None` once it
     /// runs out.
     instructions: VecDeque<Option<String>>,
+    /// The static-prefix boundaries paired with the rebuilt instructions, in
+    /// order; `None` once it runs out.
+    instruction_statics: VecDeque<Option<usize>>,
     /// The sentences `one_shot_note` returns, in order; `None` once it runs
     /// out.
     one_shot_notes: VecDeque<Option<String>>,
@@ -910,6 +913,10 @@ impl Recorder for TestRecorder {
 
     async fn instruction(&mut self) -> Result<Option<String>, LoopError> {
         Ok(self.instructions.pop_front().flatten())
+    }
+
+    async fn instruction_static_bytes(&mut self) -> Option<usize> {
+        self.instruction_statics.pop_front().flatten()
     }
 
     async fn one_shot_note(&mut self) -> Result<Option<String>, LoopError> {
@@ -6329,6 +6336,80 @@ async fn every_request_reads_the_instruction_the_recorder_rebuilds() {
         requests[1].messages[0].content.as_deref(),
         Some("the second instruction"),
         "the step after a record operation reads the rebuilt instruction"
+    );
+}
+
+#[tokio::test]
+async fn model_requests_track_static_system_bytes_through_instruction_and_compaction() {
+    // Initial request, instruction refresh, and a compaction that replaces the
+    // system prompt: each request carries the boundary matching its system.
+    let model = FakeModel::with(vec![
+        call_reply("plan", json!({"entries": []})),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    recorder
+        .instructions
+        .extend([None, Some("rebuilt system".to_owned())]);
+    recorder.instruction_statics.push_back(Some(7));
+    let request = RunRequest::new("original system", vec![Message::user("hi")], 100)
+        .with_static_system_bytes(Some(8));
+    let (_, _, _) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+    {
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0].static_system_bytes,
+            Some(8),
+            "the initial request carries the caller's static boundary"
+        );
+        assert_eq!(
+            requests[1].static_system_bytes,
+            Some(7),
+            "an instruction refresh replaces the boundary with the rebuilt one"
+        );
+    }
+
+    // A pressure compaction that replaces the system prompt replaces its
+    // boundary too.
+    let model = FakeModel::with(vec![reply("done")]);
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([Some(Compaction {
+            system: Some("compacted system".to_owned()),
+            static_system_bytes: Some(10),
+            messages: vec![Message::user("summary")],
+        })]),
+        ..TestRecorder::default()
+    };
+    let request = RunRequest::new("system", vec![Message::user("go")], 10)
+        .with_context_window(100)
+        .with_static_system_bytes(Some(4));
+    let (_, _, _) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+    assert_eq!(
+        model.requests.lock().unwrap()[0].static_system_bytes,
+        Some(10),
+        "a compaction with a new system carries its new static boundary"
+    );
+
+    // A compaction that keeps the system prompt keeps the boundary it had.
+    let model = FakeModel::with(vec![reply("done")]);
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([Some(Compaction {
+            system: None,
+            static_system_bytes: Some(99),
+            messages: vec![Message::user("summary")],
+        })]),
+        ..TestRecorder::default()
+    };
+    let request = RunRequest::new("system", vec![Message::user("go")], 10)
+        .with_context_window(100)
+        .with_static_system_bytes(Some(4));
+    let (_, _, _) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+    assert_eq!(
+        model.requests.lock().unwrap()[0].static_system_bytes,
+        Some(4),
+        "a compaction that keeps the system prompt keeps its boundary"
     );
 }
 

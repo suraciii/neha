@@ -10517,3 +10517,130 @@ fn six_consecutive_tool_runs_keep_a_strictly_monotonic_prefix() {
         previous_messages = message_bytes;
     }
 }
+
+#[test]
+fn prompt_parts_keep_the_static_prefix_byte_identical_when_dynamic_sections_change() {
+    use neha::record::{PlanEntry, PlanState};
+    use neha_record::state::MemoryView;
+
+    for subagent in [false, true] {
+        let mut fixture = fixture(false, false);
+        // Turn off the implicit built-in payment Ask rule so a prompt with no
+        // dynamic sections is possible at all.
+        apply(
+            &mut fixture.state,
+            EventKind::ApprovalExceptionToggled,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "user": fixture.owner,
+                "id": BUILTIN_PAYMENTS_EXCEPTION_ID,
+                "enabled": false,
+            }),
+            8,
+        );
+        if subagent {
+            let run = fixture.state.hot_mut().runs.get_mut(&fixture.run).unwrap();
+            run.subagent = Some(Id::new());
+            run.origin = RunOrigin::Subagent;
+        }
+        let shared = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
+        let base = prompt_parts_for_with_previews_and_memories_and_capabilities(
+            &shared,
+            "Scout",
+            fixture.bot,
+            fixture.chat,
+            fixture.run,
+            fixture.owner,
+            "",
+            "",
+            &[],
+            None,
+            &[],
+            PromptCapabilities::default(),
+        );
+        let base_static = base.static_bytes.expect("a built prompt has a boundary");
+        assert_eq!(
+            base_static,
+            base.text.len(),
+            "a prompt with no dynamic sections is entirely static (subagent={subagent})"
+        );
+
+        let memory = MemoryView {
+            memory: Id::new(),
+            bot: fixture.bot,
+            kind: MemoryKind::Note,
+            scope: MemoryScope::Owner,
+            scope_id: None,
+            author: fixture.bot,
+            author_bot: true,
+            acting: fixture.owner,
+            source: fixture.run,
+            source_kind: neha::memory::MemorySourceKind::Run,
+            text: "Release window is Friday".to_owned(),
+            superseded: false,
+            superseded_by: None,
+            at: Timestamp::UNIX_EPOCH,
+            seq: Seq::from_i64(5).unwrap(),
+        };
+        let with_memory = prompt_parts_for_with_previews_and_memories_and_capabilities(
+            &shared,
+            "Scout",
+            fixture.bot,
+            fixture.chat,
+            fixture.run,
+            fixture.owner,
+            "",
+            "",
+            &[],
+            None,
+            std::slice::from_ref(&memory),
+            PromptCapabilities::default(),
+        );
+        let memory_static = with_memory
+            .static_bytes
+            .expect("a prompt with memories has a boundary");
+        assert_eq!(
+            &with_memory.text[..memory_static],
+            &base.text[..base_static],
+            "adding a memory changes only the dynamic tail (subagent={subagent})"
+        );
+        assert_ne!(with_memory.text, base.text);
+
+        fixture
+            .state
+            .hot_mut()
+            .runs
+            .get_mut(&fixture.run)
+            .unwrap()
+            .plan = vec![PlanEntry {
+            title: "Check prices".to_owned(),
+            state: PlanState::Doing,
+        }];
+        let planned_shared =
+            neha_record::state::SharedState::from_state(fixture.state.hot().clone());
+        let with_plan = prompt_parts_for_with_previews_and_memories_and_capabilities(
+            &planned_shared,
+            "Scout",
+            fixture.bot,
+            fixture.chat,
+            fixture.run,
+            fixture.owner,
+            "",
+            "",
+            &[],
+            None,
+            std::slice::from_ref(&memory),
+            PromptCapabilities::default(),
+        );
+        let plan_static = with_plan
+            .static_bytes
+            .expect("a prompt with a plan has a boundary");
+        assert_eq!(
+            &with_plan.text[..plan_static],
+            &base.text[..base_static],
+            "adding a plan changes only the dynamic tail (subagent={subagent})"
+        );
+        assert_ne!(with_plan.text, with_memory.text);
+    }
+}
