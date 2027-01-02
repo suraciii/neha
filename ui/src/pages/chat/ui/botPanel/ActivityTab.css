@@ -91,8 +91,7 @@
     min-height: max(var(--h-ctl-lg), calc(var(--sp-8) + var(--sp-1)));
   }
 
-  .bot-activity__tools,
-  .bot-activity__plan {
+  .bot-activity__tools {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     align-items: center;
@@ -112,8 +111,7 @@
     transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
-  .bot-activity__tools:hover,
-  .bot-activity__plan:hover {
+  .bot-activity__tools:hover {
     background: var(--ink-hover-soft);
   }
 
@@ -209,63 +207,12 @@
     white-space: nowrap;
   }
 
-  /* A Run's plan: one 32px line per entry, its mark, its title and its state. */
-
-  .bot-plan {
-    display: grid;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .bot-plan__entry {
-    display: grid;
-    grid-template-columns: var(--sp-4) minmax(0, 1fr) auto;
-    align-items: center;
-    gap: var(--gap-cluster);
-    min-height: var(--sp-7);
-    padding: 0;
-  }
-
-  .bot-plan__entry + .bot-plan__entry {
-    border-top: 1px solid var(--line-soft);
-  }
-
-  .bot-plan__mark {
-    display: grid;
-    place-items: center;
-    width: var(--sp-4);
-    height: var(--sp-4);
-    color: var(--accent-2);
-  }
-
-  .bot-plan__entry--pending .bot-plan__mark::before,
-  .bot-plan__entry--doing .bot-plan__mark::before {
-    content: "";
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-  }
-
-  .bot-plan__entry--pending .bot-plan__mark::before {
-    background: var(--line-strong);
-  }
-
-  .bot-plan__entry--doing .bot-plan__mark::before {
-    background: var(--accent);
-  }
-
-  .bot-plan__title {
-    font-size: var(--text-md);
-  }
-
-  .bot-plan__entry--done .bot-plan__title {
-    color: var(--ink-3);
-  }
-
-  .bot-plan__state {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
+  /* The Bot's work progress reuses the shared read-only list. */
+  .bot-activity__work {
+    min-width: 0;
+    margin-inline: calc(var(--sp-5) * -1);
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
   }
 
   /* What a Run is doing now, and why it stopped. */
@@ -463,7 +410,6 @@
   @media (forced-colors: active) {
     .bot-activity .bot-activity__active-row,
     .bot-activity__tools,
-    .bot-activity__plan,
     .bot-activity .bot-recent-runs__row,
     .bot-activity .bot-recent-runs__retry,
     .bot-activity .bot-recent-runs__more {
@@ -473,7 +419,6 @@
 
     .bot-activity .bot-activity__active-row:focus-visible,
     .bot-activity__tools:focus-visible,
-    .bot-activity__plan:focus-visible,
     .bot-activity .bot-recent-runs__row:focus-visible,
     .bot-activity .bot-recent-runs__retry:focus-visible,
     .bot-activity .bot-recent-runs__more:focus-visible {

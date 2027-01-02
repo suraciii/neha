@@ -3,6 +3,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createTrackedEffect,
   Loading,
   lazy,
   onCleanup,
@@ -23,7 +24,13 @@ import type {
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { registerClientUpdateGuard } from "@/shared/lib/browser";
-import { cardSummary, createFoldController } from "@/shared/lib/chat";
+import {
+  cardSummary,
+  createFoldController,
+  type WorkProgressState,
+  workProgressEntryVisible,
+  workProgressStateOf,
+} from "@/shared/lib/chat";
 import {
   botDisplayName,
   type CodingEntry,
@@ -70,6 +77,7 @@ import IconButton from "@/shared/ui/IconButton";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import SplitResizer from "@/shared/ui/SplitResizer";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
+import { WorkProgressDockBar, WorkProgressPanel } from "@/shared/ui/WorkProgress";
 import type { VoiceSessionWaitKind } from "@/shared/voice";
 import {
   parseTaskDetailCardInput,
@@ -96,6 +104,7 @@ import {
 } from "../model/groupView";
 import { createNextPromptController } from "../model/nextPrompt";
 import { createNotificationMuteToggle } from "../model/notifications";
+import { canReadRun } from "../model/runAccess";
 import { threadForEntry } from "../model/threadWaiting";
 import type { ModelPickerHandle } from "./BotModelPicker";
 import ChatHeader from "./chat/ChatHeader";
@@ -900,6 +909,75 @@ export default function ChatView(props: ChatViewProps) {
 
   const identity = createChatIdentity(source);
   const status = createChatStatus(source, identity);
+  const [workProgressOpen, setWorkProgressOpen] = createSignal(false);
+  const workPlans = () => ports.session.workPlans;
+  const progressChatId = () => ports.team.chat()?.id ?? ports.session.conversationId();
+  const progressSummary = () => {
+    const id = progressChatId();
+    if (!id) return null;
+    const store = workPlans();
+    if (store?.hasSurface(id, null)) return store.summaryOf(id, null);
+    return ports.team.chat()?.work_plan_summary ?? null;
+  };
+  const progressEntries = () => {
+    const id = progressChatId();
+    return id ? (workPlans()?.planOf(id, null)?.entries ?? null) : null;
+  };
+  const progressState = (): WorkProgressState => {
+    const uncertain = ports.session.connectionUncertain?.() === true;
+    const raw = ports.session.status();
+    return workProgressStateOf({
+      surface: "chat",
+      chatStatus: uncertain && raw === "working" ? "idle" : raw,
+    });
+  };
+  const progressVisible = () =>
+    workProgressEntryVisible({ summary: progressSummary(), state: progressState() });
+  const dockProgress = () => (!ports.team.group() && progressVisible() ? progressSummary() : null);
+  const progressUpdates = () => {
+    const id = progressChatId();
+    return id ? (workPlans()?.updatesOf(id, null) ?? []) : [];
+  };
+  const progressScopeTitle = () => ports.team.bot()?.name ?? ports.team.chat()?.bot_name ?? "";
+  const openWorkProgress = () => setWorkProgressOpen(true);
+  const progressRun = () => {
+    const activity = ports.session.activity();
+    const run = activity?.run ?? ports.team.chat()?.active_run ?? null;
+    if (run === null) return null;
+    const readable =
+      canReadRun(ports.session.messages(), ports.workspace.account().id, run) ||
+      (activity?.acting ?? null) === ports.workspace.account().id;
+    return readable ? run : null;
+  };
+  async function ensureWorkPlan() {
+    const chat = ports.team.chat();
+    if (!chat || workPlans()?.planOf(chat.id, null)) return;
+    try {
+      const opened = await ports.workspace.commands.command("chat_open", { bot: chat.bot });
+      if (opened.chat.id !== chat.id) return;
+      workPlans()?.seedChat(opened.chat);
+      if (opened.work_plan) workPlans()?.seedPlan(chat.id, null, opened.work_plan);
+    } catch {
+      // The panel keeps the summary; reopening retries the detail read.
+    }
+  }
+  async function clearWorkProgress(): Promise<string | null> {
+    const id = progressChatId();
+    if (!id) return t("workProgress.clearFailed");
+    try {
+      await ports.workspace.commands.command("work_plan_clear", { chat: id });
+      workPlans()?.clear(id, null);
+      return null;
+    } catch (reason) {
+      return messageFor(reason);
+    }
+  }
+  createTrackedEffect(() => {
+    const store = workPlans();
+    if (!store) return;
+    store.seedThreads([...summaries(), ...archivedThreads()]);
+    store.seedTasks([...tasks(), ...archivedTasks()]);
+  });
   // A spoken answer is accepted only when the Question is the Chat's sole
   // pending wait; any other known wait leaves the Card as the only answer.
   const canAnswerQuestionAloud = () => {
@@ -2737,6 +2815,12 @@ export default function ChatView(props: ChatViewProps) {
     get a5Phone() {
       return ports.chrome.mobile() === true && phoneLayout() && !ports.team.group();
     },
+    get workProgressUpdates() {
+      return progressUpdates;
+    },
+    get onOpenWorkProgress() {
+      return openWorkProgress;
+    },
   };
 
   // The stream's action port as one stable object so reading an unrelated
@@ -3171,6 +3255,13 @@ export default function ChatView(props: ChatViewProps) {
                           )
                         }
                         liveOf={groupTaskLiveOf}
+                        workPlanOf={(task) => {
+                          const store = workPlans();
+                          if (store?.hasSurface(task.group, task.thread)) {
+                            return store.summaryOf(task.group, task.thread);
+                          }
+                          return task.work_plan_summary ?? null;
+                        }}
                         onFilterChange={setBoardFilter}
                         onFilterCleared={() =>
                           queueMicrotask(() => {
@@ -3426,6 +3517,16 @@ export default function ChatView(props: ChatViewProps) {
                           void sendFromView(text, []);
                         }}
                       />
+                    </Show>
+                    <Show when={dockProgress()}>
+                      {(summary) => (
+                        <WorkProgressDockBar
+                          summary={summary()}
+                          state={progressState()}
+                          expanded={workProgressOpen()}
+                          onOpen={() => openWorkProgress()}
+                        />
+                      )}
                     </Show>
                     <Composer
                       identity={identity}
@@ -3766,6 +3867,31 @@ export default function ChatView(props: ChatViewProps) {
                 onClose={closeCanvas}
               />
             </Loading>
+          )}
+        </Show>
+        <Show when={workProgressOpen() && progressSummary()}>
+          {(summary) => (
+            <WorkProgressPanel
+              summary={summary()}
+              entries={progressEntries()}
+              state={progressState()}
+              surface="chat"
+              scopeTitle={progressScopeTitle()}
+              boundTask={false}
+              onOpenRun={
+                progressRun() === null
+                  ? undefined
+                  : (trigger) => {
+                      const run = progressRun();
+                      if (run !== null && trigger) {
+                        ports.actions.onOpenRun?.(run, trigger);
+                      }
+                    }
+              }
+              onClear={clearWorkProgress}
+              onClose={() => setWorkProgressOpen(false)}
+              onNeedPlan={() => void ensureWorkPlan()}
+            />
           )}
         </Show>
       </section>

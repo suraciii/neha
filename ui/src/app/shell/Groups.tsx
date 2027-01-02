@@ -7,12 +7,12 @@ import type {
   ChatStatus,
   Computer,
   Group,
-  PlanProgress,
   Preview,
   RelevantPreview,
   User,
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
+import type { WorkProgressCount } from "@/shared/lib/chat";
 import { botHomeIsLocal } from "@/shared/lib/computers";
 import {
   type ConversationWaitingSummary,
@@ -45,7 +45,7 @@ interface GroupRowProps {
   // Offline or disconnected long enough that background work must not claim
   // live progress.
   connectionUncertain?: boolean;
-  progress?: PlanProgress;
+  progress?: WorkProgressCount;
   preview?: Preview;
   relevantPreview?: RelevantPreview;
   hasMention?: boolean;

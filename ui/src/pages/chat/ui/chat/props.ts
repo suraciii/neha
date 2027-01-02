@@ -45,6 +45,7 @@ import type {
   VaultEntry,
   VaultRequest,
 } from "@/shared/api";
+import type { WorkPlanStore } from "@/shared/lib/chat";
 import type { ActionTarget } from "@/shared/lib/navigation";
 import type { CredentialActionOutcome, CredentialSubmission } from "@/shared/lib/vault";
 import type {
@@ -84,6 +85,8 @@ export interface ChatSessionPort {
   // The runtime-owned snapshots of visited Group Threads and Group workspace
   // lists. Absent in isolated view tests that do not exercise the cache.
   threadCache?: ThreadCache;
+  // The persistent work-progress store shared by every surface.
+  workPlans?: WorkPlanStore;
   // The visual load state of the open Conversation: loading, failed (with its
   // retry), or ready. Only `ready` may render the empty Chat welcome.
   conversationLoadState: Accessor<ConversationLoadState>;
@@ -531,9 +534,6 @@ export interface ChatActionsPort {
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
   // Opens one action or the Run's usage in the direct inspection sheet.
   onInspect?: (run: string, target: DirectInspectTarget, trigger: HTMLElement) => void;
-  // Opens the current single-Chat Run's plan quick look. The page builds the
-  // live plan and Stop permission from the Run this row showed.
-  onOpenPlan: Accessor<((run: string, trigger: HTMLElement) => void) | undefined>;
   // Opens the Plugins page where an app Card's server signs in. An app that
   // needs a sign-in offers the control only when the Chat was given one.
   onOpenPlugins?: () => void;

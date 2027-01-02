@@ -20,6 +20,7 @@ import type {
   MemoryList,
   Model,
   NotificationScope,
+  PlanEntry,
   Provider,
   ResponseMode,
   Rule,
@@ -29,6 +30,7 @@ import type {
   ThinkingLevel,
   User,
   VoiceConfig,
+  WorkPlanSummary,
 } from "@/shared/api";
 import type { WriteOutcome } from "@/shared/lib/errors";
 import type { ActiveWorkFocus } from "../../model/activeWork";
@@ -84,6 +86,7 @@ export interface BotPanelWorkspacePort {
   runEvents?: Accessor<number>;
   connectionUncertain?: Accessor<boolean>;
   current?: Accessor<ActiveWorkFocus | null>;
+  workPlan?: Accessor<{ summary: WorkPlanSummary; entries: PlanEntry[] | null } | null>;
 }
 
 // The writes the page performs. The Chat runtime satisfies this port

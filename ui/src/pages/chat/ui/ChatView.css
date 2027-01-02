@@ -1231,5 +1231,24 @@
       z-index: var(--z-sticky);
       margin-top: calc(var(--top-depth, 52px) + var(--sp-2));
     }
+
+    .chat--single .dock > .work-progress__dock {
+      width: 100%;
+    }
+  }
+
+  .chat--single .dock {
+    container: dock / inline-size;
+  }
+
+  .chat--single .dock > .work-progress__dock {
+    width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
+    margin-inline: auto;
+  }
+
+  @media (max-width: 900px) {
+    .chat--single .dock > .work-progress__dock {
+      width: 100%;
+    }
   }
 }

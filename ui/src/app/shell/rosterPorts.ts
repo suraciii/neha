@@ -21,7 +21,6 @@ import type {
   Group,
   Model,
   NotificationScope,
-  PlanProgress,
   Preview,
   Provider,
   RelevantPreview,
@@ -29,6 +28,7 @@ import type {
   TaskRequestAttentionItem,
   User,
 } from "@/shared/api";
+import type { WorkProgressCount } from "@/shared/lib/chat";
 import type { AttentionGroups } from "@/shared/lib/domain";
 import type { ConsoleLinks } from "./consoleLinks";
 
@@ -44,9 +44,9 @@ export interface RosterDataPort {
   statuses: Accessor<Record<string, ChatStatus>>;
   // Offline or disconnected long enough that live work must not be claimed.
   connectionUncertain?: Accessor<boolean>;
-  progress: Accessor<Record<string, PlanProgress>>;
+  progress: Accessor<Record<string, WorkProgressCount>>;
   groupStatuses: Accessor<Record<string, ChatStatus> | undefined>;
-  groupProgress: Accessor<Record<string, PlanProgress> | undefined>;
+  groupProgress: Accessor<Record<string, WorkProgressCount> | undefined>;
   unread: Accessor<Record<string, boolean>>;
   mentionUnread: Accessor<Record<string, boolean> | undefined>;
   relevantPreviews: Accessor<Record<string, RelevantPreview> | undefined>;

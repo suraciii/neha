@@ -32,6 +32,7 @@ import type {
 } from "@/shared/api";
 import { localSpacePage } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
+import type { WorkProgressUpdate as WorkProgressUpdateModel } from "@/shared/lib/chat";
 import {
   createFoldController,
   type FoldController,
@@ -49,6 +50,7 @@ import {
 import type { BotModelReadiness } from "@/shared/lib/models";
 import { compareSeq } from "@/shared/lib/primitives";
 import Button from "@/shared/ui/Button";
+import { WorkProgressUpdate } from "@/shared/ui/WorkProgress";
 import {
   ApprovalCard,
   type ApprovalThreadSource,
@@ -195,6 +197,10 @@ export interface MessageTimelineView {
   canTrackFromChat?: boolean;
   // Optional live Task Status hydration override for embedded Task Status Cards.
   taskStatusOf?: (message: Message) => TaskStatusHydration | null | undefined;
+  // The work surface's persisted progress updates, placed in event order.
+  workProgressUpdates?: () => readonly WorkProgressUpdateModel[];
+  // Opens the work surface's current progress panel.
+  onOpenWorkProgress?: (trigger?: HTMLElement) => void;
   // Whether a wait pointer can open in place in the 1:1 Chat.
   canOpenWaitInPlace?: (wait: TaskOpenWaitFocus) => boolean;
   /**
@@ -457,6 +463,37 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       const message = row.message;
       return views.get(message.id)?.hidden !== true && !hiddenBareTaskList(message);
     });
+  });
+  // Work-progress updates are point-in-time records: each sits before the
+  // first Message whose cursor is at or after the event, never backfilled with
+  // today's counts. A Message with no real cursor (an optimistic send) leaves
+  // the updates after it for the trailing group.
+  const workProgressRows = createMemo(() => {
+    const rows = visibleRows();
+    const updates = [...(props.view.workProgressUpdates?.() ?? [])]
+      .filter((update) => update.entries.length > 0)
+      .sort((left, right) => compareSeq(left.seq, right.seq));
+    const before = new Map<string, WorkProgressUpdateModel[]>();
+    const firstSeq = rows.find((row) => row.message.seq !== "" && row.message.seq !== "optimistic")
+      ?.message.seq;
+    let cursor = 0;
+    if (firstSeq !== undefined) {
+      while (cursor < updates.length && compareSeq(updates[cursor]!.seq, firstSeq) < 0) {
+        cursor += 1;
+      }
+    }
+    for (const row of rows) {
+      const seq = row.message.seq;
+      const list: WorkProgressUpdateModel[] = [];
+      if (seq !== "" && seq !== "optimistic") {
+        while (cursor < updates.length && compareSeq(updates[cursor]!.seq, seq) <= 0) {
+          list.push(updates[cursor]!);
+          cursor += 1;
+        }
+      }
+      before.set(row.message.id, list);
+    }
+    return { before, trailing: updates.slice(cursor) };
   });
   // The original stream position of each row, since the visible list drops a
   // hidden Skill save row while approval Cards still place by the full stream.
@@ -2068,7 +2105,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             ? (runId, target, trigger) => chat.actions.onInspect?.(runId, target, trigger)
             : undefined
         }
-        onOpenPlan={jobline && !voiceJobline() ? chat.actions.onOpenPlan() : undefined}
       />
     );
   }
@@ -2401,13 +2437,28 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           </Show>
           <For each={visibleRows()}>
             {(row, index) => (
-              <MessageRow
-                row={row}
-                index={index}
-                view={props.view}
-                actions={props.actions}
-                stream={rowStream}
-              />
+              <>
+                <For each={workProgressRows().before.get(row.message.id) ?? []}>
+                  {(update) => (
+                    <WorkProgressUpdate
+                      update={update}
+                      onOpenProgress={props.view.onOpenWorkProgress}
+                    />
+                  )}
+                </For>
+                <MessageRow
+                  row={row}
+                  index={index}
+                  view={props.view}
+                  actions={props.actions}
+                  stream={rowStream}
+                />
+              </>
+            )}
+          </For>
+          <For each={workProgressRows().trailing}>
+            {(update) => (
+              <WorkProgressUpdate update={update} onOpenProgress={props.view.onOpenWorkProgress} />
             )}
           </For>
 

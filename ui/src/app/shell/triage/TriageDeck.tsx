@@ -50,6 +50,7 @@ import {
   spacePageBridge,
 } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
+import type { WorkPlanStore } from "@/shared/lib/chat";
 import {
   isAudienceApproval,
   isHighRiskApproval,
@@ -131,6 +132,7 @@ export interface BoardRequestsSheetProps {
   attentionItems?: AttentionItem[];
   notificationMuted?: (scope: NotificationScope) => boolean;
   tasks?: TaskView[];
+  workPlans?: WorkPlanStore;
   pageEvents?: number;
   soloLocal?: boolean;
   publicPagesEnabled?: boolean;
@@ -1782,6 +1784,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
               boards={props.boards}
               vaultEntries={props.vaultEntries}
               tasks={props.tasks}
+              workPlans={props.workPlans}
               pageEvents={props.pageEvents}
               active={options.active !== false && props.suspended !== true}
               pending={options.pending === true || pending()}

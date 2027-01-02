@@ -13,7 +13,7 @@ import {
 import { BotAvatar } from "@/entities/bot";
 import { createDiagramLightbox } from "@/entities/file";
 import { canReadRun } from "@/pages/chat/model/runAccess";
-import type { Message, QuestionView } from "@/shared/api";
+import type { Message, QuestionView, WorkPlanSummary } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { cardPlainText } from "@/shared/lib/chat";
 import { summonActionLabel } from "@/shared/lib/domain";
@@ -289,6 +289,15 @@ export default function MessageRow(props: {
   // A failure-only Bot Message deduplicated into its ActivityCard has text in
   // the record but no delivered bubble in this row.
   const bubbleVisible = () => !failedActivityCarriesError() && hasBubble();
+  const workPlanOf = (group: string, thread: string, task?: string): WorkPlanSummary | null => {
+    const store = chat.session.workPlans;
+    if (store?.hasSurface(group, thread)) return store.summaryOf(group, thread);
+    const tasks = props.view.tasks ?? [];
+    const known = task
+      ? tasks.find((entry) => entry.task === task)
+      : tasks.find((entry) => entry.thread === thread || entry.root_message === thread);
+    return known?.work_plan_summary ?? null;
+  };
   const failureCode = createMemo(() => bubbleFailureCode(message, runActivity()));
   const bubbleReportsFailure = createMemo(() =>
     failureOnlyMessage(message, runActivity(), locale(), viewerIsAdmin()),
@@ -1969,6 +1978,7 @@ export default function MessageRow(props: {
                         currentGroupId={currentGroupId()}
                         currentThreadId={currentThreadId()}
                         onOpenTaskDetail={chat.actions.onOpenTaskRef}
+                        workPlanOf={workPlanOf}
                         canOpenWaitInPlace={props.view.canOpenWaitInPlace}
                         canPromote={canPostCard()}
                         onSend={canSendCard() ? (text) => sendFromCard(message, text) : undefined}

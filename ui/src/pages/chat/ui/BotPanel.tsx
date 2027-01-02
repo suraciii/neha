@@ -952,6 +952,7 @@ export default function BotPanel(props: BotPanelPorts) {
                       onOpenActiveRun={props.nav.openActiveRun}
                       onOpenLimit={props.nav.openConcurrencySettings}
                       onDrillChange={setActivityDrill}
+                      workPlan={props.workspace.workPlan}
                     />
                   </Match>
 
