@@ -38,6 +38,9 @@ export interface AttentionDeps {
   ): void;
   isFollowing(run: string): boolean;
   resumeRun(run: string): void;
+  // The signed-in account; a Question another member acts for cannot be read
+  // through `run_show` here.
+  accountId?: () => string | null;
   // The page's Run identity table: a pending Question read from the record
   // can name a Run whose origin no live event named.
   runRegistry?: Pick<RunRegistry, "originOf" | "noteRunContext" | "markSubagent">;
@@ -147,31 +150,37 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
   }
 
   function adoptQuestions(questions: QuestionView[]): void {
+    let merged: QuestionView[] = [];
     deps.setChatState((draft) => {
       draft.questions = mergeQuestions(questions, draft.questions);
       for (const [id, event] of questionEvents) applyQuestionEvent(draft.questions, id, event);
+      merged = Object.values(draft.questions);
     });
-    hydrateQuestionOrigins(questions);
+    hydrateQuestionOrigins(merged);
   }
 
   // A pending Question read from the record can name a Run whose origin this
   // page never heard in a live event (for example a reload with an older
   // background wait and a newer foreground Question). Read each unknown Run
-  // once so the Chat knows whether an ordinary Message would answer it.
+  // once so the Chat knows whether an ordinary Message would answer it. The
+  // read belongs to the signed-in session, not the selected Conversation, and
+  // another member's Question cannot be read through `run_show`.
   function hydrateQuestionOrigins(questions: QuestionView[]): void {
     const registry = deps.runRegistry;
     if (!registry) return;
+    const viewer = deps.accountId?.() ?? null;
     for (const question of questions) {
       if (question.decision || question.expired || question.closed) continue;
+      if (viewer !== null && question.acting !== viewer) continue;
       if (registry.originOf?.(question.run) !== undefined) continue;
       if (pendingOriginReads.has(question.run)) continue;
       pendingOriginReads.add(question.run);
-      const generation = deps.epochs.run();
+      const generation = deps.epochs.session();
       void deps.commands
         .command("run_show", { run: question.run }, 10_000)
         .then((view) => {
-          if (generation !== deps.epochs.run()) return;
-          if (view.subagent) registry.markSubagent?.(question.run);
+          if (generation !== deps.epochs.session()) return;
+          if (view.subagent) registry.markSubagent?.(view.id);
           registry.noteRunContext?.(view.id, view.origin);
         })
         .catch(() => undefined)

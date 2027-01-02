@@ -1,8 +1,9 @@
 // The Run identity table: which Conversation each Run works in, which Bot and
 // Thread it belongs to, and which Runs are Subagents the page must keep out of
 // the Chat's own state machine. The maps are the page's memory of the events
-// it has heard, not a projection it renders; only `runThreads`/`rootRuns` carry
-// a version signal so reactive Thread and stream views pick up late updates.
+// it has heard, not a projection it renders; `runThreads`/`rootRuns`,
+// `runOrigins`, and `subagentRuns` carry version signals so reactive Thread
+// and stream views pick up late updates.
 import { createSignal } from "solid-js";
 import type { ApprovalReviewContext } from "@/shared/api";
 

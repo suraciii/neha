@@ -1213,11 +1213,12 @@ export default function ThreadView(props: ThreadViewProps) {
   // A foreground Question is one the Space would record as the answer to the
   // next ordinary Message: a User Run, or a BoardTask Run in this threaded
   // container, never a Subagent. A background Run's Question keeps its dock
-  // without locking the ordinary Thread reply.
+  // without locking the ordinary Thread reply; an origin not read yet stays
+  // blocking, like an unknown Question Card.
   const foregroundQuestion = (question: QuestionView) => {
     if (view.session.isSubagentRun?.(question.run) === true) return false;
     const origin = view.session.runOriginOf?.(question.run);
-    return origin === "user" || origin === "board_task";
+    return origin === undefined || origin === "user" || origin === "board_task";
   };
   // An unknown Question Card has no authoritative origin yet; keep ordinary
   // replies blocked until the Space answers or the reader retries.
