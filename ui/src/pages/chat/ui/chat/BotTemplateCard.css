@@ -112,29 +112,48 @@
     width: 100%;
   }
 
-  /* A replaced draft and a revoked link stay readable but step back: no main
-     action and quieter ink than the draft that took their place. */
-  .bot-template-card--replaced .bot-template-card__name,
-  .bot-template-card--revoked .bot-template-card__name {
-    color: var(--ink-3);
+  /* A replaced draft and a revoked link collapse to one quiet strip: the
+     status, the template name, and View details, with no body to reread. */
+  .bot-template-card--replaced,
+  .bot-template-card--revoked {
+    gap: var(--gap-cluster);
+    padding: var(--sp-2) var(--sp-3);
   }
 
-  .bot-template-card--replaced .bot-template-card__description,
-  .bot-template-card--revoked .bot-template-card__description {
-    color: var(--ink-3);
+  .bot-template-card__terminal {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
   }
 
-  .bot-template-card--replaced .bot-template-card__summary,
-  .bot-template-card--replaced .bot-template-card__excluded,
-  .bot-template-card--revoked .bot-template-card__summary,
-  .bot-template-card--revoked .bot-template-card__excluded {
-    color: var(--ink-4);
+  .bot-template-card__terminal .badge {
+    flex: none;
+  }
+
+  .bot-template-card__terminal-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    font-weight: 600;
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   @media (max-width: 560px) {
     .bot-template-card {
       width: 100%;
       padding: var(--sp-3);
+      border-radius: var(--r-card-phone);
+    }
+
+    .bot-template-card--replaced,
+    .bot-template-card--revoked {
+      padding: var(--sp-2) var(--sp-3);
     }
 
     .bot-template-card__actions .btn {

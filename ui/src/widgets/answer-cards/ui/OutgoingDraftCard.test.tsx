@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Approval, OutgoingDraft, OutgoingDraftValues } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { validateOutgoingDraft } from "@/shared/lib/chat";
+import { outgoingDraftCopyText, validateOutgoingDraft } from "@/shared/lib/chat";
 import ApprovalCard from "./ApprovalCard";
 import OutgoingDraftCard from "./OutgoingDraftCard";
 
@@ -152,6 +152,103 @@ describe("OutgoingDraftCard", () => {
     expect(field(view.container, "outgoing_draft_to").placeholder).toBe("Recipient or target");
   });
 
+  it("publishes a post draft without a recipient binding", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    setClipboard(writeText);
+    const view = liveDraft(
+      draft({
+        source: "x",
+        kind: "post",
+        values: { to: "", body: "Original post." },
+        binding: { keys: { body: "text" } },
+      }),
+    );
+    expect(view.container.querySelector('[name="outgoing_draft_to"]')).toBeNull();
+    expect(view.container.querySelector('[name="outgoing_draft_subject"]')).toBeNull();
+    expect(view.container.textContent).not.toContain("Recipient");
+    const body = field(view.container, "outgoing_draft_body");
+    expect(body.value).toBe("Original post.");
+    expect(button(view.container, "Publish").disabled).toBe(false);
+
+    solidFlush(() => fireEvent.input(body, { target: { value: " " } }));
+    expect(button(view.container, "Publish").disabled).toBe(true);
+    expect(view.container.textContent).toContain("Enter a body.");
+
+    solidFlush(() => fireEvent.input(body, { target: { value: "Edited post." } }));
+    solidFlush(() => fireEvent.click(button(view.container, "Publish")));
+    expect(view.onSent).toHaveBeenCalledWith({ to: "", body: "Edited post." });
+    expect(view.container.querySelector('[name="outgoing_draft_to"]')).toBeNull();
+
+    fireEvent.click(button(view.container, "Copy"));
+    await waitFor(() => expect(button(view.container, "Copied")).toBeTruthy());
+    expect(writeText).toHaveBeenCalledWith("Edited post.");
+  });
+
+  it("edits and copies a post draft that maps a subject without a recipient", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    setClipboard(writeText);
+    const view = liveDraft(
+      draft({
+        source: "x",
+        kind: "post",
+        values: { to: "", subject: "Launch", body: "Original post." },
+        binding: { keys: { subject: "title", body: "text" } },
+      }),
+    );
+    expect(view.container.querySelector('[name="outgoing_draft_to"]')).toBeNull();
+    const subject = field(view.container, "outgoing_draft_subject");
+    expect(subject.value).toBe("Launch");
+    expect(field(view.container, "outgoing_draft_body").value).toBe("Original post.");
+
+    solidFlush(() => fireEvent.input(subject, { target: { value: "Edited title" } }));
+    solidFlush(() =>
+      fireEvent.input(field(view.container, "outgoing_draft_body"), {
+        target: { value: "Edited post." },
+      }),
+    );
+    solidFlush(() => fireEvent.click(button(view.container, "Publish")));
+    expect(view.onSent).toHaveBeenCalledWith({
+      to: "",
+      subject: "Edited title",
+      body: "Edited post.",
+    });
+    expect(outgoingDraftCopyText({ to: "", subject: "Edited title", body: "Edited post." })).toBe(
+      "Subject: Edited title\n\nEdited post.",
+    );
+    fireEvent.click(button(view.container, "Copy"));
+    await waitFor(() => expect(button(view.container, "Copied")).toBeTruthy());
+    expect(writeText).toHaveBeenCalledWith("Subject: Edited title\n\nEdited post.");
+  });
+
+  it("still requires a recipient for a mapped post, an email, and a message", () => {
+    for (const source of [
+      draft({
+        source: "community",
+        kind: "post",
+        values: { to: "general", body: "Release notes." },
+      }),
+      draft(),
+      draft({
+        source: "chat",
+        kind: "message",
+        values: { to: "general", body: "Original message." },
+        binding: { flags: { to: "--to", body: "--body" } },
+      }),
+    ]) {
+      const view = render(() => (
+        <OutgoingDraftCard draft={source} onSend={() => undefined} onDecline={() => undefined} />
+      ));
+      const to = field(view.container, "outgoing_draft_to");
+      expect(to.value).not.toBe("");
+      solidFlush(() => fireEvent.input(to, { target: { value: "" } }));
+      expect(button(view.container, source.kind === "post" ? "Publish" : "Send").disabled).toBe(
+        true,
+      );
+      expect(view.container.textContent).toContain("Enter a recipient.");
+      view.unmount();
+    }
+  });
+
   it("only edits and validates the fields its binding maps", () => {
     const view = liveDraft(
       draft({
@@ -216,6 +313,34 @@ describe("OutgoingDraftCard", () => {
       "to_single_line",
     );
     expect(validateOutgoingDraft({ to: "general", body: "ok" }, "message").valid).toBe(true);
+    expect(validateOutgoingDraft({ to: "", body: "ok" }, "post").to).toBe("to_required");
+    expect(validateOutgoingDraft({ to: "", body: "ok" }, "post", { requireTo: true }).to).toBe(
+      "to_required",
+    );
+    expect(validateOutgoingDraft({ to: "", body: "ok" }, "post", { requireTo: false }).valid).toBe(
+      true,
+    );
+    expect(validateOutgoingDraft({ to: "", body: " " }, "post", { requireTo: false }).body).toBe(
+      "body_required",
+    );
+    expect(validateOutgoingDraft({ to: "", body: "ok" }, "email", { requireTo: false }).to).toBe(
+      "to_required",
+    );
+    expect(validateOutgoingDraft({ to: "", body: "ok" }, "message", { requireTo: false }).to).toBe(
+      "to_required",
+    );
+    expect(
+      validateOutgoingDraft({ to: "x".repeat(255), body: "ok" }, "post", { requireTo: false }).to,
+    ).toBe("to_too_long");
+    expect(
+      validateOutgoingDraft({ to: "two\nlines", body: "ok" }, "post", { requireTo: false }).to,
+    ).toBe("to_single_line");
+    expect(validateOutgoingDraft({ to: "\n", body: "ok" }, "post", { requireTo: false }).to).toBe(
+      "to_single_line",
+    );
+    expect(
+      validateOutgoingDraft({ to: " ".repeat(255), body: "ok" }, "post", { requireTo: false }).to,
+    ).toBe("to_too_long");
   });
 
   it("copies the draft text through the shared clipboard feedback", async () => {

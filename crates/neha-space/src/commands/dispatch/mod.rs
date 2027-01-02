@@ -256,6 +256,7 @@ impl RouteCommand for CommandCall {
             | CommandCall::McpAppResource(_)
             | CommandCall::McpRemove { .. }
             | CommandCall::McpConnect { .. }
+            | CommandCall::McpDisconnect(..)
             | CommandCall::McpSignInStart(_)
             | CommandCall::McpSignInStatus { .. }
             | CommandCall::McpSignInFinish { .. }
@@ -672,6 +673,7 @@ mod tests {
         ("mcp_app_call", "mcp"),
         ("mcp_app_resource", "mcp"),
         ("mcp_connect", "mcp"),
+        ("mcp_disconnect", "mcp"),
         ("mcp_list", "mcp"),
         ("mcp_o_auth_client_clear", "mcp"),
         ("mcp_o_auth_client_set", "mcp"),

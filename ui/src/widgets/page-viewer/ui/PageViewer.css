@@ -40,8 +40,10 @@
       transform var(--dur-fast) var(--ease-soft);
   }
 
-  a.file-card:hover {
-    background: var(--accent-wash);
+  @media (hover: hover) {
+    a.file-card:hover {
+      background: var(--accent-wash);
+    }
   }
 
   .file-card__icon {
@@ -210,9 +212,11 @@
       color var(--dur-fast) var(--ease-soft);
   }
 
-  .file-card__download:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
+  @media (hover: hover) {
+    .file-card__download:hover {
+      background: var(--ink-hover-soft);
+      color: var(--ink);
+    }
   }
 
   /* An interactive Card a tool's result carries. The frame shares no origin with
@@ -315,8 +319,10 @@
     text-underline-offset: 2px;
   }
 
-  .app-card__auth-action:hover {
-    color: var(--ink-2);
+  @media (hover: hover) {
+    .app-card__auth-action:hover {
+      color: var(--ink-2);
+    }
   }
 
   /* Fullscreen hands the frame the room the bar leaves, whatever inline height
@@ -341,7 +347,7 @@
     gap: var(--sp-3);
     width: min(100%, 420px);
     max-width: 100%;
-    padding: 10px 12px;
+    padding: var(--sp-2) var(--sp-3);
     color: var(--ink);
     text-align: left;
   }
@@ -352,8 +358,10 @@
       transform var(--dur-fast) var(--ease-soft);
   }
 
-  button.page-card:hover {
-    background: var(--accent-wash);
+  @media (hover: hover) {
+    button.page-card:hover {
+      background: var(--accent-wash);
+    }
   }
 
   button.page-card:active {
@@ -458,9 +466,11 @@
       color var(--dur-fast) var(--ease-soft);
   }
 
-  .page-card__retry:hover:not(:disabled) {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
+  @media (hover: hover) {
+    .page-card__retry:hover:not(:disabled) {
+      background: var(--ink-hover-soft);
+      color: var(--ink);
+    }
   }
 
   /* ------------------------------------------------------- Page viewer --- */
@@ -914,6 +924,13 @@
     --attention-soft: var(--card-pill-active);
     --accent-line: var(--card-line);
     --attention-line: var(--card-line);
+  }
+
+  @media (max-width: 560px) {
+    .page-card,
+    .app-card:not(.app-card--fullscreen) {
+      border-radius: var(--r-card-phone);
+    }
   }
 
   @media (forced-colors: active) {

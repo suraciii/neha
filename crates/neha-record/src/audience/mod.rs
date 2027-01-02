@@ -292,6 +292,7 @@ pub enum Kind {
     /// A Provider is Space-wide without an owner, and its owner's with one.
     Provider,
     /// A Space MCP server is every member's; a personal one its owner's.
+    /// Clearing a retired Space-shared credential is an Admin-only notice.
     McpScope,
     /// A Space skill is every member's; a Bot's is subject to Bot access.
     Skill,
@@ -1265,6 +1266,22 @@ fn approval_page(context: &AudienceContext<'_>, events: &[Event]) -> ApprovalPag
     page
 }
 
+/// Whether an event is the Admin-only notice that a retired Space-shared
+/// credential was cleared.
+///
+/// `mcp_disconnect` with `clear_legacy_space` records an `McpServerUpdated`
+/// with no configuration change (`url`, `command`, and `headers` absent) and
+/// `credential: false` under `scope: "space"`. The retired credential is
+/// Admin-only, so the notice follows it: every Admin sees it, no member does.
+fn clears_legacy_space_credential(event: &Event) -> bool {
+    event.kind == EventKind::McpServerUpdated
+        && event.data.get("scope").and_then(Value::as_str) == Some("space")
+        && event.data.get("credential").and_then(Value::as_bool) == Some(false)
+        && ["url", "command", "headers"]
+            .iter()
+            .all(|key| event.data.get(*key).is_none_or(Value::is_null))
+}
+
 /// Returns the accounts whose live queue may admit an event.
 ///
 /// The set is deliberately a superset: the subscription consumer still applies
@@ -1298,6 +1315,9 @@ pub fn candidate_accounts(event: &Event, context: &AudienceContext<'_>) -> Audie
             return Audience::Everyone;
         }
         Kind::McpScope if event.data.get("scope").and_then(Value::as_str) == Some("space") => {
+            if clears_legacy_space_credential(event) {
+                return Audience::Accounts(administrators(state));
+            }
             return Audience::Everyone;
         }
         Kind::Skill if event.data.get("library").and_then(Value::as_str) == Some("space") => {
@@ -2088,7 +2108,7 @@ pub fn visible_to(account: Id, event: &Event, view: &Visibility) -> bool {
         Kind::Provider => event.data.get("owner").is_none_or(Value::is_null) || own(account, event),
         Kind::McpScope => {
             if event.data.get("scope").and_then(Value::as_str) == Some("space") {
-                return true;
+                return !clears_legacy_space_credential(event) || view.administers;
             }
             gates(account, event, view)
         }

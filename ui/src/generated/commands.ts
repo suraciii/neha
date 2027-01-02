@@ -2863,6 +2863,19 @@ export type McpConnectionReason = "auth_required" | "unreachable" | "failed";
 export type McpCredentialKind = "none" | "space" | "user" | "space-and-user";
 
 /**
+ * The server an `mcp_disconnect` disconnected.
+ */
+export type McpDisconnectResult = {
+/**
+ * The server.
+ */
+server: string,
+/**
+ * The User whose command it was.
+ */
+user: string, };
+
+/**
  * The answer of one OAuth client change.
  *
  * A set fills the public half in; a clear leaves it out and says so with
@@ -3083,7 +3096,12 @@ oauth_client?: McpOAuthClientView,
  * The underlying Space or Deployment client, when one is configured,
  * regardless of the caller's personal override.
  */
-space_oauth_client?: McpOAuthClientView, };
+space_oauth_client?: McpOAuthClientView,
+/**
+ * Whether this server still holds a retired Space-shared credential in the
+ * Vault. Only an Admin sees it, and only when the legacy slot is present.
+ */
+legacy_space_credential?: boolean, };
 
 /**
  * The sign-in a `mcp_sign_in_start` opened.
@@ -6139,6 +6157,7 @@ export type CommandResultMap = {
   mcp_app_resource: McpAppResourceResult;
   mcp_remove: McpRemoveResult;
   mcp_connect: McpConnectResult;
+  mcp_disconnect: McpDisconnectResult;
   mcp_sign_in_start: McpSignInStartResult;
   mcp_sign_in_status: McpSignInStatusResult;
   mcp_sign_in_finish: McpSignInStatusResult;

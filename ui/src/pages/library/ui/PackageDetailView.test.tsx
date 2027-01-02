@@ -110,6 +110,7 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
   const onUndoAutomatic = vi.fn(async () => true);
   const onConnect = vi.fn(async () => {});
   const onSignIn = vi.fn(async () => {});
+  const onDisconnect = vi.fn(async () => {});
   const onRetry = vi.fn(async () => {});
   const onLoadTools = vi.fn(async () => {});
   const onLoadSkill = vi.fn(async () => {});
@@ -122,17 +123,15 @@ function renderPage(overrides: Partial<PackageDetailViewProps> = {}) {
     bots: [space.bot],
     accountId: "u1",
     isAdmin: true,
-    members: 1,
     busy: false,
     error: null,
     updateAvailable: false,
-    scope: "space",
-    onScopeChange: vi.fn(),
     onUpdate,
     onBots,
     onUndoAutomatic,
     onConnect,
     onSignIn,
+    onDisconnect,
     onRetry,
     onOAuthInfo: vi.fn(async () => null),
     onOAuthClientSet: vi.fn(async () => true),
@@ -416,7 +415,7 @@ describe("PackageDetailView", () => {
     );
     if (!signIn) throw new Error("no tool Sign in button");
     flush(() => fireEvent.click(signIn));
-    expect(onSignIn).toHaveBeenCalledWith("s2", "space");
+    expect(onSignIn).toHaveBeenCalledWith("s2");
   });
 
   it("hides the tool Sign in button when discovery requires a preconfigured OAuth client", async () => {
@@ -460,7 +459,7 @@ describe("PackageDetailView", () => {
     const signIn = view.getByRole("button", { name: "Sign in to Reports" });
     expect(element(view, '[data-group="tools"]').contains(signIn)).toBe(true);
     flush(() => fireEvent.click(signIn));
-    expect(onSignIn).toHaveBeenCalledWith("s2", "space");
+    expect(onSignIn).toHaveBeenCalledWith("s2");
     expect(view.queryByLabelText(t("integrations.token"))).toBeNull();
   });
 
@@ -606,7 +605,7 @@ describe("PackageDetailView", () => {
   });
 
   it("keeps connection controls but no Admin write controls for a Member", () => {
-    const { view } = renderPage({ isAdmin: false, members: 3 });
+    const { view } = renderPage({ isAdmin: false });
     expect(button(view, "Sign in")).toBeTruthy();
     expect(button(view, "Use access token")).toBeTruthy();
     expect(maybeButton(view, "Update")).toBeNull();
@@ -654,8 +653,6 @@ describe("PackageDetailView", () => {
     const phone = renderPage({
       package: githubPackage,
       servers: [githubServer],
-      members: 2,
-      scope: "user",
       onOAuthInfo,
     });
     await waitFor(() => expect(phone.view.queryByLabelText(t("integrations.token"))).toBeTruthy());
@@ -682,8 +679,6 @@ describe("PackageDetailView", () => {
     const wide = renderPage({
       package: githubPackage,
       servers: [githubServer],
-      members: 2,
-      scope: "user",
       onOAuthInfo,
     });
     const wideFeatures = element(wide.view, '[data-group="features"]');
@@ -733,8 +728,6 @@ describe("PackageDetailView", () => {
     const { view } = renderPage({
       package: githubPackage,
       servers: [githubServer],
-      members: 2,
-      scope: "user",
       onOAuthInfo,
     });
     await waitFor(() => expect(view.queryByLabelText(t("integrations.token"))).toBeTruthy());

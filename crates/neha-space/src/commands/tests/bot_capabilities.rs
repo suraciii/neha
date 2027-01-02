@@ -388,7 +388,7 @@ async fn an_mcp_plugin_reports_needs_connection_and_list_capabilities() {
     space
         .plane
         .secrets
-        .store_mcp_credential(linear_server, None, "linear-token")
+        .store_mcp_credential(linear_server, Some(owner), "linear-token")
         .await
         .unwrap();
     let listed = call_with_approval(

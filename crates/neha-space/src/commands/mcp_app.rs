@@ -463,9 +463,9 @@ async fn app_tools(
     // answers the call must come from the same generation.
     let generation = context.plugins.mcp_tools.generation();
     if let Some((tools, discovered_with)) = context.plugins.mcp_tools.tools(key) {
-        // The credential is the caller's own, or the Space's when the caller
-        // has none. The Message's author and acting User are never consulted:
-        // another account's credential must not answer this caller's request.
+        // The credential is the caller's own personal one, when they have one.
+        // The Message's author and acting User are never consulted: another
+        // account's credential must not answer this caller's request.
         let credential = match selected_mcp_credential(
             context.secrets.provider_keys,
             context.secrets.oauth,

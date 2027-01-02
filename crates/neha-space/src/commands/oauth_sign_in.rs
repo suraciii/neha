@@ -336,10 +336,9 @@ pub(crate) async fn record_sign_in(
 ///
 /// `scope` describes the credential change for visibility only: a personal
 /// credential's change carries [`McpScope::User`] even when it attaches to a
-/// Space server, so the stream never broadcasts who attached it; a Space
-/// credential's change carries the Space server's scope. The projection's
-/// `McpServerUpdated` arm ignores this field, so it cannot change the server's
-/// own scope or user.
+/// Space server, so the stream never broadcasts who attached it. The
+/// projection's `McpServerUpdated` arm ignores this field, so it cannot change
+/// the server's own scope or user.
 pub(crate) fn mcp_sign_in_updated(server: Id, by: Id, scope: neha::record::McpScope) -> EventDraft {
     EventDraft::new(
         EventKind::McpServerUpdated,
@@ -397,7 +396,8 @@ pub(crate) struct PendingExchange {
     pub name: Option<String>,
     /// The address the sign-in speaks to.
     pub url: String,
-    /// Where the credential belongs.
+    /// The new server's scope; for an existing server's credential it is
+    /// always [`neha::record::McpScope::User`].
     pub scope: neha::record::McpScope,
     /// The browser flow the OAuth client planned.
     pub plan: crate::oauth::SignInPlan,
@@ -440,7 +440,7 @@ pub(crate) async fn complete_sign_in(
     // A connection changes what the Space holds, so it takes the same lock a
     // library change takes: the checks below and the append are one decision.
     let _library = writes.locks.library().await;
-    let (server_id, user, scope) = match pending.server {
+    let (server_id, record_user, added_scope, credential_slot) = match pending.server {
         Some(existing) => {
             let found = writes
                 .state
@@ -450,16 +450,15 @@ pub(crate) async fn complete_sign_in(
             let Some(found) = found else {
                 return Err("the MCP server is no longer connected".to_owned());
             };
-            // A personal sign-in planned against a Space, Deployment, or
-            // dynamically registered client must not land after the member
-            // configured their own override in the meantime.
-            if pending.scope == neha::record::McpScope::User
-                && pending
-                    .plan
-                    .space_client
-                    .as_ref()
-                    .map(|client| client.source)
-                    != Some(crate::secrets::OAuthClientSource::User)
+            // A sign-in planned against a Space, Deployment, or dynamically
+            // registered client must not land after the member configured
+            // their own override in the meantime.
+            if pending
+                .plan
+                .space_client
+                .as_ref()
+                .map(|client| client.source)
+                != Some(crate::secrets::OAuthClientSource::User)
                 && found.user_oauth_clients.contains_key(&pending.account)
             {
                 return Err("the MCP server's OAuth client changed while signing in".to_owned());
@@ -502,29 +501,12 @@ pub(crate) async fn complete_sign_in(
                     }
                 }
             }
-            let user = match pending.scope {
-                neha::record::McpScope::Space if found.scope != neha::record::McpScope::Space => {
-                    return Err("the Space does not hold this MCP server".to_owned());
-                }
-                neha::record::McpScope::Space => None,
-                neha::record::McpScope::User if found.scope == neha::record::McpScope::User => {
-                    if found.user != Some(pending.account) {
-                        return Err("the MCP server belongs to another User".to_owned());
-                    }
-                    Some(pending.account)
-                }
-                neha::record::McpScope::User => Some(pending.account),
-            };
-            // The event's scope describes the credential change, not the
-            // server: a personal credential's change (`user` is this account)
-            // is the member's own even on a Space server, and only a Space
-            // credential's change is every member's.
-            let event_scope = if user.is_some() {
-                neha::record::McpScope::User
-            } else {
-                found.scope
-            };
-            (existing, user, event_scope)
+            if found.scope == neha::record::McpScope::User && found.user != Some(pending.account) {
+                return Err("the MCP server belongs to another User".to_owned());
+            }
+            // Every credential is personal, even when the server belongs to
+            // the Space: the retired Space-shared slot is never written.
+            (existing, found.user, found.scope, Some(pending.account))
         }
         None => {
             // A new server enters the record only when its sign-in finishes,
@@ -565,11 +547,11 @@ pub(crate) async fn complete_sign_in(
                     ));
                 }
             }
-            let user = match pending.scope {
+            let record_user = match pending.scope {
                 neha::record::McpScope::Space => None,
                 neha::record::McpScope::User => Some(pending.account),
             };
-            (Id::new(), user, pending.scope)
+            (Id::new(), record_user, pending.scope, Some(pending.account))
         }
     };
     // The envelope carries everything a later refresh needs, so a stale access
@@ -599,12 +581,23 @@ pub(crate) async fn complete_sign_in(
     });
     let secret_writes = writes
         .secrets
-        .seal_oauth_mcp_credential_writes(server_id, user, &credential)
+        .seal_oauth_mcp_credential_writes(server_id, credential_slot, &credential)
         .map_err(|_| "the Space cannot store the credential".to_owned())?;
     let Some(draft) = (match pending.server {
-        Some(_) => Some(mcp_sign_in_updated(server_id, pending.account, scope)),
+        Some(_) => Some(mcp_sign_in_updated(
+            server_id,
+            pending.account,
+            neha::record::McpScope::User,
+        )),
         None => pending.name.as_deref().map(|name| {
-            mcp_sign_in_added(server_id, name, &pending.url, scope, user, pending.account)
+            mcp_sign_in_added(
+                server_id,
+                name,
+                &pending.url,
+                added_scope,
+                record_user,
+                pending.account,
+            )
         }),
     }) else {
         return Err("the sign-in named no MCP server".to_owned());
@@ -706,9 +699,10 @@ pub(super) async fn mcp_sign_in_start(
         redirect_uri,
     } = arguments;
     // An existing server keeps the name and address the Space connected, and
-    // takes the caller's own credential unless the Admin asks for the Space's.
-    // A new server is named and addressed here and enters the record only when
-    // its sign-in finishes.
+    // always takes the caller's own credential. A new server is named and
+    // addressed here, keeps the requested server scope, and enters the record
+    // only when its sign-in finishes; its initial credential is still the
+    // caller's own.
     let (target, name, url, scope, headers, configured) = match server {
         Some(server) => {
             if name.is_some() || url.is_some() {
@@ -727,50 +721,32 @@ pub(super) async fn mcp_sign_in_start(
             let Some(existing) = existing else {
                 return Err(ApiError::not_found("no such MCP server"));
             };
-            let scope = match scope {
-                Some(neha::record::McpScope::Space) => {
-                    // The Space's credential belongs to the Admin, and only a
-                    // server the Space connected has one.
-                    if !account.is_admin || existing.scope != neha::record::McpScope::Space {
-                        return Err(ApiError::forbidden(
-                            "only the Admin connects an MCP server for the Space, and only the \
-                             Space's own server holds its credential",
-                        ));
-                    }
-                    neha::record::McpScope::Space
-                }
-                Some(neha::record::McpScope::User) | None => {
-                    if existing.scope == neha::record::McpScope::User
-                        && existing.user != Some(account.id)
-                    {
-                        return Err(ApiError::forbidden(
-                            "only the User who connected an MCP server signs in to it",
-                        ));
-                    }
-                    neha::record::McpScope::User
-                }
-            };
+            if existing.scope == neha::record::McpScope::User && existing.user != Some(account.id) {
+                return Err(ApiError::forbidden(
+                    "only the User who connected an MCP server signs in to it",
+                ));
+            }
+            // Any requested scope is ignored for the credential slot: an
+            // existing Space server's sign-in always writes the caller's
+            // personal slot. The requested scope stays relevant only to a new
+            // server's record below.
+            let scope = neha::record::McpScope::User;
             let Some(url) = existing.url else {
                 return Err(ApiError::invalid_argument(crate::mcp::STDIO_REFUSAL));
             };
             // A personal sign-in uses the member's own override first, then the
-            // server's configured client. A Space shared sign-in skips every
-            // member's override and uses only the server's configured client.
-            let configured = if scope == neha::record::McpScope::User {
-                existing
-                    .user_oauth_clients
-                    .get(&account.id)
-                    .cloned()
-                    .map(|client| (client, crate::secrets::OAuthClientSource::User))
-            } else {
-                None
-            }
-            .or_else(|| {
-                existing
-                    .oauth_client
-                    .clone()
-                    .map(|client| (client, crate::secrets::OAuthClientSource::Space))
-            });
+            // server's configured client.
+            let configured = existing
+                .user_oauth_clients
+                .get(&account.id)
+                .cloned()
+                .map(|client| (client, crate::secrets::OAuthClientSource::User))
+                .or_else(|| {
+                    existing
+                        .oauth_client
+                        .clone()
+                        .map(|client| (client, crate::secrets::OAuthClientSource::Space))
+                });
             (Some(server), None, url, scope, existing.headers, configured)
         }
         None => {

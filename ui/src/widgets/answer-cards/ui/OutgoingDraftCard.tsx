@@ -115,7 +115,10 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
     subject: mapped("subject") ? subject() : undefined,
     body: mapped("body") ? body() : "",
   });
-  const validation = () => validateOutgoingDraft(currentValues(), props.draft.kind);
+  const validation = () =>
+    validateOutgoingDraft(currentValues(), props.draft.kind, {
+      requireTo: mapped("to") || props.draft.kind !== "post",
+    });
   const errorText = (error: keyof typeof OUTGOING_DRAFT_ERROR_KEYS | null) =>
     editableNow() && error !== null && error !== undefined
       ? t(OUTGOING_DRAFT_ERROR_KEYS[error])
@@ -222,24 +225,26 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
       </Show>
 
       <div class="outgoing-draft__fields">
-        <Field label={t("outgoingDraft.to")} error={errorText(validation().to)}>
-          <Input
-            name="outgoing_draft_to"
-            type="text"
-            inputmode={props.draft.kind === "email" ? "email" : "text"}
-            autocomplete="off"
-            spellcheck={false}
-            value={shownTo()}
-            readonly={!editableNow()}
-            disabled={props.pending === true && editableNow()}
-            placeholder={t(
-              props.draft.kind === "email"
-                ? "outgoingDraft.to.placeholder"
-                : "outgoingDraft.to.placeholder.other",
-            )}
-            onInput={(event) => setTo(event.currentTarget.value)}
-          />
-        </Field>
+        <Show when={mapped("to") || props.draft.kind !== "post"}>
+          <Field label={t("outgoingDraft.to")} error={errorText(validation().to)}>
+            <Input
+              name="outgoing_draft_to"
+              type="text"
+              inputmode={props.draft.kind === "email" ? "email" : "text"}
+              autocomplete="off"
+              spellcheck={false}
+              value={shownTo()}
+              readonly={!editableNow()}
+              disabled={props.pending === true && editableNow()}
+              placeholder={t(
+                props.draft.kind === "email"
+                  ? "outgoingDraft.to.placeholder"
+                  : "outgoingDraft.to.placeholder.other",
+              )}
+              onInput={(event) => setTo(event.currentTarget.value)}
+            />
+          </Field>
+        </Show>
         <Show when={mapped("subject")}>
           <Field label={t("outgoingDraft.subject")} error={errorText(validation().subject)}>
             <Input

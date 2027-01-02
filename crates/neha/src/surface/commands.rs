@@ -21,7 +21,7 @@ use super::{
     BotTemplateRevoke, BotTemplateStatus, BotUpdate, CatalogSearch, ComputerCreate,
     ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate, ComputerUpdate, DeferredWakeCancel,
     DeferredWakeList, EntityResolve, GroupCreate, GroupUpdate, LabsSet, LibraryPageCursor,
-    LibraryPinKind, McpAdd, McpAppCall, McpAppResource, McpSignInStart, MessageSend,
+    LibraryPinKind, McpAdd, McpAppCall, McpAppResource, McpDisconnect, McpSignInStart, MessageSend,
     ModelOverrideField, ModelSet, ModelSetEnabled, ProviderAdd, ProviderConnect, ProviderEdit,
     ProviderPreview, ProviderProtocol, ProviderTest, RunItemDetail, RunList, RunTrace, Search,
     SkillAdd, SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow, SkillSaveUndo, SkillUpdate,
@@ -1361,6 +1361,12 @@ pub enum CommandCall {
         /// The credential to attach for the caller.
         credential: Option<String>,
     },
+    /// Disconnects the caller's personal credential from an MCP server.
+    ///
+    /// The server and its Bot enablement stay; only the caller's stored
+    /// credential is removed. An Admin may instead clear a Space server's
+    /// retired Space-shared credential slot with `clear_legacy_space`.
+    McpDisconnect(McpDisconnect),
     /// Starts an MCP sign-in; the answer carries a browser URL to open.
     McpSignInStart(McpSignInStart),
     /// Reports what became of a sign-in.

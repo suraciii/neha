@@ -279,6 +279,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "mcp_app_call",
   "mcp_app_resource",
   "mcp_connect",
+  "mcp_disconnect",
   "mcp_oauth_info",
   "mcp_oauth_client_set",
   "mcp_oauth_client_clear",

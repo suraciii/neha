@@ -3,7 +3,7 @@
     width: min(100%, 520px);
     max-width: 100%;
     min-width: 0;
-    padding: 10px 12px;
+    padding: var(--sp-2) var(--sp-3);
   }
 
   .action-bar__row {
@@ -72,6 +72,12 @@
     --attention-soft: var(--card-pill-active);
     --accent-line: var(--card-line);
     --attention-line: var(--card-line);
+  }
+
+  @media (max-width: 560px) {
+    .action-bar {
+      border-radius: var(--r-card-phone);
+    }
   }
 
   @media (forced-colors: active) {
