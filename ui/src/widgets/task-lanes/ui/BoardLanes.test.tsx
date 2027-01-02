@@ -2059,7 +2059,7 @@ describe("BoardTaskLanes archive controls", () => {
           }),
           task("archived-c", "completed", {
             title: "Updated third title",
-            archived_at: "2026-12-28T09:15:00.000Z",
+            archived_at: "2026-12-27T10:20:00.000Z",
           }),
         ]);
         return {};
@@ -2072,7 +2072,11 @@ describe("BoardTaskLanes archive controls", () => {
         archivedTasksLoaded
         onLoadArchived={vi.fn(async () => {})}
         commands={commands}
-        permissionsOf={() => ({ canUnarchive: true }) as TaskPermissions}
+        permissionsOf={(row) =>
+          row.task === "archived-c" && row.archived_at === "2026-12-27T10:20:00.000Z"
+            ? ({ canUnarchive: false } as TaskPermissions)
+            : ({ canUnarchive: true } as TaskPermissions)
+        }
         account={owner}
         groupReading
       />
@@ -2088,9 +2092,12 @@ describe("BoardTaskLanes archive controls", () => {
       '[data-archived-task="archived-c"]',
     );
     if (!thirdOpen) throw new Error("no third archived row");
+    const thirdRow = thirdOpen.closest("li");
+    if (!thirdRow) throw new Error("no third archived row container");
     thirdOpen.focus();
+    if (scrollHost) scrollHost.scrollTop = 40;
     releaseArchive?.();
-    await waitFor(() => expect(view.getAllByRole("button", { name: "Restore" })).toHaveLength(2));
+    await waitFor(() => expect(view.getAllByRole("button", { name: "Restore" })).toHaveLength(1));
     await waitFor(() => expect(view.getByText("Updated third title")).toBeTruthy());
     expect(document.activeElement).toBe(thirdOpen);
     expect(thirdOpen.isConnected).toBe(true);
@@ -2098,7 +2105,11 @@ describe("BoardTaskLanes archive controls", () => {
       view.container.querySelector('[data-archived-task="archived-b"]')?.textContent,
     ).toContain("Updated second title");
     expect(thirdOpen.textContent).toContain("Updated third title");
-    expect(scrollHost?.scrollTop).toBe(120);
+    expect(thirdOpen.querySelector("time")?.getAttribute("datetime")).toBe(
+      "2026-12-27T10:20:00.000Z",
+    );
+    expect(within(thirdRow).queryByRole("button", { name: "Restore" })).toBeNull();
+    expect(scrollHost?.scrollTop).toBe(40);
   });
 
   it("keeps the empty-board class off a short archive opened from a blank board", async () => {
