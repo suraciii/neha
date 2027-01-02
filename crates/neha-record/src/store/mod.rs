@@ -1095,6 +1095,17 @@ pub trait RecordBackend:
         Box::pin(async { Ok(true) })
     }
 
+    /// Whether every reader understands schema 86 per-member MCP OAuth client
+    /// overrides (`min_reader_version >= 86`).
+    ///
+    /// `McpOAuthClientSet` and `McpOAuthClientCleared` carry
+    /// `#[serde(deny_unknown_fields)]`, so a schema 85 reader cannot decode an
+    /// event that names `user`. PostgreSQL waits for `migrate-schema --contract`;
+    /// SQLite migrates synchronously on open and always allows them.
+    fn mcp_user_oauth_clients_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
+
     /// Whether every reader understands schema 82 Local Computer application
     /// policy writes (`min_reader_version >= 82`).
     ///

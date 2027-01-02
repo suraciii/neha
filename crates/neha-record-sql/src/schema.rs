@@ -5,7 +5,7 @@
 //! the database and is upgraded in place.
 //!
 //! The fresh baseline is the schema 69 layout folded into one canonical DDL
-//! list. The additive schema 70 through 85 rollout objects upgrade an existing
+//! list. The additive schema 70 through 86 rollout objects upgrade an existing
 //! database; anything older than the oldest supported baseline (schema 69) is
 //! refused instead of half-upgraded.
 
@@ -23,8 +23,9 @@ pub use neha::schema::{
     COMPUTE_POOLS_SPACE_SCHEMA_VERSION, COMPUTER_APP_POLICY_SCHEMA_VERSION,
     COMPUTER_UPDATE_POLICY_SCHEMA_VERSION, DEFERRED_WAKES_SCHEMA_VERSION,
     DIGEST_WATERMARKS_SCHEMA_VERSION, EVENT_FACTS_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION,
-    MEMORY_TOMBSTONES_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION,
-    SCHEMA_VERSION, SPACE_LIMITS_SCHEMA_VERSION, SchemaError, TASK_STATUS_HONESTY_SCHEMA_VERSION,
+    MCP_USER_OAUTH_CLIENTS_SCHEMA_VERSION, MEMORY_TOMBSTONES_SCHEMA_VERSION,
+    P2P_PEERS_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION, SCHEMA_VERSION,
+    SPACE_LIMITS_SCHEMA_VERSION, SchemaError, TASK_STATUS_HONESTY_SCHEMA_VERSION,
     THREAD_ARCHIVE_SCHEMA_VERSION, WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION,
     build_schema_version, parse_schema_build_label, schema_build_label,
 };
@@ -485,6 +486,7 @@ pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
     ),
     ("threads", &["archived_at"]),
     ("groups", &["archived"]),
+    ("mcps", &["user_oauth_clients_json"]),
     (
         "read_watermarks",
         &[
@@ -1284,6 +1286,17 @@ pub const VERSION_EIGHTY_FOUR_STATEMENTS: &[&str] = &[
 /// writers gate those values on `min_reader_version` reaching this version.
 pub const VERSION_EIGHTY_FIVE_STATEMENTS: &[&str] = &[];
 
+/// Version 86 adds the nullable `mcps.user_oauth_clients_json` column holding
+/// each member's personal OAuth client override on a Space server.
+///
+/// The column is additive and nullable, so a schema 85 reader keeps its
+/// explicit column lists and the existing `mcps.oauth_client_json` shape stays
+/// untouched. Writers wait for `min_reader_version` to reach this version
+/// before emitting `McpOAuthClientSet`/`McpOAuthClientCleared` with `user`,
+/// because a schema 85 reader refuses the unknown field.
+pub const VERSION_EIGHTY_SIX_STATEMENTS: &[&str] =
+    &["ALTER TABLE mcps ADD COLUMN user_oauth_clients_json TEXT"];
+
 /// Backfills one Space's schema 84 `tasks.state_changed_at` from each bound
 /// Thread's last activity (or the Task's creation time when no Thread row
 /// exists), leaving already-populated timestamps untouched.
@@ -1753,6 +1766,7 @@ const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) a
     VERSION_EIGHTY_THREE_STATEMENTS,
     VERSION_EIGHTY_FOUR_STATEMENTS,
     VERSION_EIGHTY_FIVE_STATEMENTS,
+    VERSION_EIGHTY_SIX_STATEMENTS,
 ];
 
 async fn read_version_and_gate(

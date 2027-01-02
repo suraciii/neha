@@ -901,6 +901,14 @@ pub(crate) const V84_SCHEMA: &[&str] = &[
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS archived_at BIGINT",
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS state_changed_at BIGINT",
 ];
+/// The additive schema 86 per-member MCP OAuth client override column, also
+/// used by `--expand` and convergence.
+///
+/// The column is nullable and additive, so a schema 85 writer keeps its
+/// explicit column lists and the existing `oauth_client_json` shape stays
+/// untouched. Writers fill it only once `min_reader_version` reaches 86.
+pub(crate) const V86_SCHEMA: &[&str] =
+    &["ALTER TABLE mcps ADD COLUMN IF NOT EXISTS user_oauth_clients_json TEXT"];
 /// The table locks the schema 69 `Contract` backfill takes before rewriting
 /// each totals table, in the same order as the live writer.
 ///
@@ -1132,6 +1140,9 @@ pub(crate) static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for statement in V84_SCHEMA {
+        push(statement);
+    }
+    for statement in V86_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {

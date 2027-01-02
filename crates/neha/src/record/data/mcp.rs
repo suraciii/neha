@@ -704,8 +704,9 @@ pub struct McpServerAuthRequired {
 /// The data of `neha.mcp.oauth_client.set`.
 ///
 /// It records the public half of the OAuth client an Admin preconfigured for a
-/// server: the identifier and scope every member may read, and whether the
-/// Vault holds the matching secret. The secret never enters the record.
+/// server, or a member preconfigured for their own sign-in on a Space server:
+/// the identifier and scope every reader may see, and whether the Vault holds
+/// the matching secret. The secret never enters the record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
 #[serde(deny_unknown_fields)]
@@ -742,6 +743,12 @@ pub struct McpOAuthClientSet {
     /// configuration: only a Space server's client is every member's. The
     /// projection never trusts it over the server the record already holds.
     pub scope: McpScope,
+    /// The member whose personal override this event sets on a Space server.
+    ///
+    /// `None` targets the server-level client (a Space server's shared client,
+    /// or a personal server's owner client).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<Id>,
 }
 
 /// The default of [`McpOAuthClientSet::send_resource`]: the RFC 8707 parameter
@@ -770,6 +777,13 @@ impl McpOAuthClientSet {
                 "a client reports a secret exactly when it authenticates with one".to_owned(),
             ));
         }
+        if let Some(user) = self.user
+            && (user != self.by || self.scope != McpScope::User)
+        {
+            return Err(EventDataError::Data(
+                "a personal OAuth client is configured by its account for one User".to_owned(),
+            ));
+        }
 
         Ok(())
     }
@@ -787,6 +801,27 @@ pub struct McpOAuthClientCleared {
     /// Where the server's credential belonged, so the event stream can decide
     /// whether every member may see the removal.
     pub scope: McpScope,
+    /// The member whose personal override this event clears on a Space server.
+    ///
+    /// `None` targets the server-level client (a Space server's shared client,
+    /// or a personal server's owner client).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<Id>,
+}
+
+impl McpOAuthClientCleared {
+    /// Checks the recorded half against what a personal removal may name.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        if let Some(user) = self.user
+            && (user != self.by || self.scope != McpScope::User)
+        {
+            return Err(EventDataError::Data(
+                "a personal OAuth client is cleared by its account for one User".to_owned(),
+            ));
+        }
+
+        Ok(())
+    }
 }
 
 impl McpServerUpdated {
@@ -1390,6 +1425,10 @@ mod tests {
         );
         assert_eq!(set.by, by);
         assert_eq!(set.scope, McpScope::Space);
+        assert_eq!(
+            set.user, None,
+            "a historical event written before personal overrides has no user"
+        );
         set.validate().unwrap();
         assert_eq!(
             EventKind::McpOAuthClientSet.as_str(),
@@ -1456,6 +1495,10 @@ mod tests {
         };
         assert_eq!(cleared.server, server);
         assert_eq!(cleared.by, by);
+        assert_eq!(
+            cleared.user, None,
+            "a historical clear written before personal overrides has no user"
+        );
         assert_eq!(
             EventKind::McpOAuthClientCleared.as_str(),
             "neha.mcp.oauth_client.cleared"
@@ -1533,6 +1576,60 @@ mod tests {
             "scope": "everyone",
         });
         assert!(EventKind::McpOAuthClientSet.decode(&unowned).is_err());
+    }
+
+    #[test]
+    fn a_personal_oauth_client_event_names_its_own_account() {
+        let server = Id::new();
+        let alice = Id::new();
+        let bob = Id::new();
+        let set = |by: Id, user: Option<Id>, scope: &str| {
+            let mut value = serde_json::json!({
+                "server": server,
+                "client_id": "personal-client",
+                "has_secret": false,
+                "auth_method": "none",
+                "by": by,
+                "scope": scope,
+            });
+            if let Some(user) = user {
+                value["user"] = serde_json::json!(user);
+            }
+            EventKind::McpOAuthClientSet.decode(&value)
+        };
+        let EventData::McpOAuthClientSet(decoded) = set(alice, Some(alice), "user").unwrap() else {
+            panic!("the data is a personal OAuth client configuration");
+        };
+        assert_eq!(decoded.user, Some(alice));
+        assert_eq!(decoded.scope, McpScope::User);
+        let wire = serde_json::to_value(&decoded).unwrap();
+        assert_eq!(wire["user"], serde_json::json!(alice));
+
+        // The override belongs to its author and only to a User-scoped event.
+        assert!(set(alice, Some(bob), "user").is_err());
+        assert!(set(alice, Some(alice), "space").is_err());
+
+        let cleared = serde_json::json!({
+            "server": server,
+            "by": alice,
+            "scope": "user",
+            "user": alice,
+        });
+        let EventData::McpOAuthClientCleared(cleared) =
+            EventKind::McpOAuthClientCleared.decode(&cleared).unwrap()
+        else {
+            panic!("the data is a personal OAuth client removal");
+        };
+        assert_eq!(cleared.user, Some(alice));
+        let mut wrong_by = serde_json::json!({
+            "server": server,
+            "by": alice,
+            "scope": "user",
+            "user": bob,
+        });
+        assert!(EventKind::McpOAuthClientCleared.decode(&wrong_by).is_err());
+        wrong_by["scope"] = serde_json::json!("space");
+        assert!(EventKind::McpOAuthClientCleared.decode(&wrong_by).is_err());
     }
 
     #[test]

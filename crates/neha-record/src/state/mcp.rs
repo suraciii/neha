@@ -60,6 +60,7 @@ where
         user: data.user,
         by,
         oauth_client: None,
+        user_oauth_clients: Default::default(),
         auth_required: false,
         seq: event.seq,
     });
@@ -170,15 +171,30 @@ pub(super) fn apply_oauth_client_set<S: StateAccess>(
     let server = state
         .mcp_mut(&data.server)
         .ok_or("a configured OAuth client belongs to an existing server")?;
-    server.oauth_client = Some(McpOAuthClientView {
+    if data.user.is_some() && server.scope != McpScope::Space {
+        return Err("a personal OAuth client belongs to a Space server".to_owned());
+    }
+    let view = McpOAuthClientView {
         client_id: data.client_id,
         has_secret: data.has_secret,
         auth_method: data.auth_method,
         send_resource: data.send_resource,
         scopes: data.scopes,
-        source: McpOAuthClientSource::Space,
+        source: if data.user.is_some() {
+            McpOAuthClientSource::User
+        } else {
+            McpOAuthClientSource::Space
+        },
         generation: data.generation,
-    });
+    };
+    match data.user {
+        Some(user) => {
+            server.user_oauth_clients.insert(user, view);
+        }
+        None => {
+            server.oauth_client = Some(view);
+        }
+    }
     Ok(())
 }
 
@@ -191,7 +207,17 @@ pub(super) fn apply_oauth_client_cleared<S: StateAccess>(
     data: McpOAuthClientCleared,
 ) -> Result<(), String> {
     if let Some(server) = state.mcp_mut(&data.server) {
-        server.oauth_client = None;
+        if data.user.is_some() && server.scope != McpScope::Space {
+            return Err("a personal OAuth client belongs to a Space server".to_owned());
+        }
+        match data.user {
+            Some(user) => {
+                server.user_oauth_clients.remove(&user);
+            }
+            None => {
+                server.oauth_client = None;
+            }
+        }
     }
     Ok(())
 }

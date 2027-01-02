@@ -1984,6 +1984,12 @@ mod tests {
     // Recreate the physical source as well as its declared reader version.
     // The caller supplies any pre-77 event-fact rewind needed by its corpus.
     async fn rewind_source(source: &mut SqliteConnection, version: i64) {
+        if version < neha::schema::MCP_USER_OAUTH_CLIENTS_SCHEMA_VERSION {
+            sqlx::query("ALTER TABLE mcps DROP COLUMN user_oauth_clients_json")
+                .execute(&mut *source)
+                .await
+                .unwrap();
+        }
         if version < neha::schema::THREAD_ARCHIVE_SCHEMA_VERSION {
             for index in ["threads_group_archived_activity", "tasks_group_archived"] {
                 sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX IF EXISTS {index}")))

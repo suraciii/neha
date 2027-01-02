@@ -972,6 +972,10 @@ impl ProjectedStore {
         self.inner.record.paused_task_writable().await
     }
 
+    pub async fn mcp_user_oauth_clients_writable(&self) -> Result<bool, StoreError> {
+        self.inner.record.mcp_user_oauth_clients_writable().await
+    }
+
     pub async fn computer_app_policy_writable(&self) -> Result<bool, StoreError> {
         self.inner.record.computer_app_policy_writable().await
     }

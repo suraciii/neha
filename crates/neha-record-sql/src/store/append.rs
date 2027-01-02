@@ -138,6 +138,22 @@ pub(crate) async fn append_in_tx(
             }
         }
     }
+    if exec.dialect() == crate::db::Dialect::Postgres
+        && min_reader_version.unwrap_or(0) < neha::schema::MCP_USER_OAUTH_CLIENTS_SCHEMA_VERSION
+    {
+        for draft in &request.events {
+            if matches!(
+                draft.kind,
+                neha::record::EventKind::McpOAuthClientSet
+                    | neha::record::EventKind::McpOAuthClientCleared
+            ) && draft.data.get("user").is_some_and(|value| !value.is_null())
+            {
+                return Err(StoreError::UpgradeRequired {
+                    kind: draft.kind.as_str().to_owned(),
+                });
+            }
+        }
+    }
 
     let expected_seq = match pg_last_seq {
         Some(seq) => seq,

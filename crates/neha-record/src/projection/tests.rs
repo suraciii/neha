@@ -242,6 +242,7 @@ fn sample_rows() -> Vec<(Box<dyn ProjectionRow>, Value)> {
             plugin_id: None,
             headers_json: "headers_json-186".to_owned(),
             oauth_client_json: Some("oauth_client_json-187".to_owned()),
+            user_oauth_clients_json: Some("user_oauth_clients_json-188".to_owned()),
             auth_required: 564,
             seq: 567,
             ordinal: 570,

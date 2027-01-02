@@ -3,9 +3,9 @@ use neha::id::Id;
 use neha::schema::{
     BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION, COMMAND_ACTOR_SCHEMA_VERSION,
     COMPUTER_APP_POLICY_SCHEMA_VERSION, DEFERRED_WAKES_SCHEMA_VERSION, EVENT_FACTS_SCHEMA_VERSION,
-    MEMORY_TOMBSTONES_SCHEMA_VERSION, MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION,
-    READ_WATERMARKS_SCHEMA_VERSION, SPACE_LIMITS_SCHEMA_VERSION,
-    TASK_STATUS_HONESTY_SCHEMA_VERSION, THREAD_ARCHIVE_SCHEMA_VERSION,
+    MCP_USER_OAUTH_CLIENTS_SCHEMA_VERSION, MEMORY_TOMBSTONES_SCHEMA_VERSION,
+    MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION,
+    SPACE_LIMITS_SCHEMA_VERSION, TASK_STATUS_HONESTY_SCHEMA_VERSION, THREAD_ARCHIVE_SCHEMA_VERSION,
     UNIFIED_GROUP_TASK_SCHEMA_VERSION, WEB_SEARCH_SCHEMA_VERSION,
     WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION,
 };
@@ -280,6 +280,11 @@ impl Rollout {
             ] {
                 sqlx::query(statement).execute(&admin).await?;
             }
+        }
+        if space_version < MCP_USER_OAUTH_CLIENTS_SCHEMA_VERSION {
+            sqlx::query("ALTER TABLE mcps DROP COLUMN IF EXISTS user_oauth_clients_json")
+                .execute(&admin)
+                .await?;
         }
         if space_version < BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION {
             sqlx::query("ALTER TABLE background_processes DROP COLUMN IF EXISTS origin_run_id")
@@ -710,6 +715,11 @@ impl Rollout {
         Ok(neha_record_sql::postgres::v84_schema_present(&mut connection).await?)
     }
 
+    async fn v86_objects_present(&self) -> Result<bool> {
+        let mut connection = self.admin.acquire().await?;
+        Ok(neha_record_sql::postgres::v86_schema_present(&mut connection).await?)
+    }
+
     async fn host_v20_objects_present(&self) -> Result<bool> {
         let tables: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pg_catalog.pg_class c \
@@ -1068,6 +1078,10 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "expand must install the schema 84 thread/task archive columns"
     );
     assert!(
+        rollout.v86_objects_present().await?,
+        "expand must install the schema 86 per-member MCP OAuth client column"
+    );
+    assert!(
         rollout.host_v20_objects_present().await?,
         "expand must install the Host 20 Account-credit objects"
     );
@@ -1289,6 +1303,10 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         !rollout.v84_objects_present().await?,
         "the oldest supported fixture predates the schema 84 thread/task archive columns"
     );
+    assert!(
+        !rollout.v86_objects_present().await?,
+        "the oldest supported fixture predates the schema 86 per-member MCP OAuth client column"
+    );
     // The pinned binary carries the schema 80 space limits, schema 81 Task
     // state columns, schema 82 application policy columns, and schema 83
     // deferred wakes.
@@ -1396,6 +1414,10 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     assert!(
         rollout.v84_objects_present().await?,
         "expand must install the schema 84 thread/task archive columns on the oldest supported baseline"
+    );
+    assert!(
+        rollout.v86_objects_present().await?,
+        "expand must install the schema 86 per-member MCP OAuth client column on the oldest supported baseline"
     );
     assert_eq!(
         rollout.versions().await?,
@@ -1602,6 +1624,10 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
     assert!(
         rollout.v84_objects_present().await?,
         "contract must keep the schema 84 thread/task archive columns"
+    );
+    assert!(
+        rollout.v86_objects_present().await?,
+        "contract must keep the schema 86 per-member MCP OAuth client column"
     );
     assert!(
         rollout.host_v20_objects_present().await?,
