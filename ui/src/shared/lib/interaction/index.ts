@@ -3,6 +3,7 @@ export * from "./contextMenu";
 export * from "./copyFeedback";
 export * from "./dataAttrs";
 export * from "./focusTrap";
+export * from "./inputModality";
 export * from "./longPress";
 export * from "./nowTicker";
 export * from "./paneStorage";

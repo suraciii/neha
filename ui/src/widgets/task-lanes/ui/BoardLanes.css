@@ -90,7 +90,7 @@
   }
 
   @media (forced-colors: none) {
-    .task-filter__open:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .task-filter__open:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }
@@ -243,7 +243,7 @@
   }
 
   @media (forced-colors: none) {
-    .board-lanes__jump-control:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .board-lanes__jump-control:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }
@@ -339,7 +339,7 @@
   }
 
   @media (forced-colors: none) {
-    .board-lanes__card:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .board-lanes__card:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }
@@ -993,9 +993,13 @@
     color: var(--ink-4);
   }
 
-  .board-lanes--group-reading .board-lanes__filterinfo-open:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: -2px;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"]))
+      .board-lanes--group-reading
+      .board-lanes__filterinfo-open:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: -2px;
+    }
   }
 
   .board-lanes--group-reading .board-lanes__create {
@@ -1375,8 +1379,12 @@
   }
 
   @media (forced-colors: none) {
-    .board-lanes--group-reading .board-lanes__card:focus-visible,
-    .board-lanes--group-reading .board-lanes__card--decision:focus-visible {
+    :where(html:not([data-input-modality="pointer"]))
+      .board-lanes--group-reading
+      .board-lanes__card:focus-visible,
+    :where(html:not([data-input-modality="pointer"]))
+      .board-lanes--group-reading
+      .board-lanes__card--decision:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }
@@ -1626,7 +1634,9 @@
   }
 
   @media (forced-colors: none) {
-    .board-lanes--group-reading .board-lanes__card--decision:hover:focus-visible {
+    :where(html:not([data-input-modality="pointer"]))
+      .board-lanes--group-reading
+      .board-lanes__card--decision:hover:focus-visible {
       box-shadow: var(--focus-ring);
     }
   }
@@ -1984,7 +1994,7 @@
   }
 
   @media (forced-colors: none) {
-    .board-lanes__done-more:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .board-lanes__done-more:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }
@@ -2057,7 +2067,7 @@
   }
 
   @media (forced-colors: none) {
-    .board-lanes__archived-open:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .board-lanes__archived-open:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
       border-radius: var(--r-sm);

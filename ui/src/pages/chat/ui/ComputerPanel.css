@@ -131,9 +131,11 @@
     -webkit-tap-highlight-color: transparent;
   }
 
-  .computer__avatar-button:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: 2px;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .computer__avatar-button:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
   }
 
   .computer__avatar-veil {

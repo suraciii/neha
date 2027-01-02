@@ -151,7 +151,7 @@
   }
 
   @media (forced-colors: none) {
-    .combobox__trigger:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .combobox__trigger:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }

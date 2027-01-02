@@ -657,9 +657,11 @@
       box-shadow: var(--elev-composer);
     }
 
-    .chat--single .chat__back:focus-visible,
-    .chat--single .chat__more:focus-visible {
-      box-shadow: var(--focus-ring);
+    @media (forced-colors: none) {
+      :where(html:not([data-input-modality="pointer"])) .chat--single .chat__back:focus-visible,
+      :where(html:not([data-input-modality="pointer"])) .chat--single .chat__more:focus-visible {
+        box-shadow: var(--focus-ring);
+      }
     }
 
     .chat--single .chat__head :is(.chat__back, .chat__more):active {
@@ -974,9 +976,16 @@
       display: none;
     }
 
-    .chat--group .chat__head :is(.chat__back, .chat__group-more, .chat__name--group):focus-visible,
-    .chat__group-views :is(.group-reading__filter, .board-lanes__filter-button):focus-visible {
-      box-shadow: var(--focus-ring);
+    @media (forced-colors: none) {
+      :where(html:not([data-input-modality="pointer"]))
+        .chat--group
+        .chat__head
+        :is(.chat__back, .chat__group-more, .chat__name--group):focus-visible,
+      :where(html:not([data-input-modality="pointer"]))
+        .chat__group-views
+        :is(.group-reading__filter, .board-lanes__filter-button):focus-visible {
+        box-shadow: var(--focus-ring);
+      }
     }
 
     .chat__coding-item {
@@ -998,8 +1007,13 @@
       outline: 1px solid var(--control-line);
     }
 
-    .chat--group .chat__head :is(.chat__back, .chat__group-more, .chat__name--group):focus-visible,
-    .chat__group-views :is(.group-reading__filter, .board-lanes__filter-button):focus-visible {
+    :where(html:not([data-input-modality="pointer"]))
+      .chat--group
+      .chat__head
+      :is(.chat__back, .chat__group-more, .chat__name--group):focus-visible,
+    :where(html:not([data-input-modality="pointer"]))
+      .chat__group-views
+      :is(.group-reading__filter, .board-lanes__filter-button):focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }
@@ -1150,14 +1164,18 @@
     color: var(--ink-4);
   }
 
-  .chat__selection-btn:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: -3px;
-    box-shadow: none;
-  }
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .chat__selection-btn:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: -3px;
+      box-shadow: none;
+    }
 
-  .chat__head--picking .chat__pick-cancel:focus-visible {
-    box-shadow: var(--focus-ring);
+    :where(html:not([data-input-modality="pointer"]))
+      .chat__head--picking
+      .chat__pick-cancel:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
   }
 
   @media (forced-colors: active) {
@@ -1286,8 +1304,14 @@
     }
 
     @media (forced-colors: none) {
-      .chat--single .chat__head-start .icon-btn:focus-visible,
-      .chat--single .chat__more-wrap .icon-btn:focus-visible {
+      :where(html:not([data-input-modality="pointer"]))
+        .chat--single
+        .chat__head-start
+        .icon-btn:focus-visible,
+      :where(html:not([data-input-modality="pointer"]))
+        .chat--single
+        .chat__more-wrap
+        .icon-btn:focus-visible {
         outline: none;
         box-shadow: var(--focus-ring);
       }
@@ -1337,7 +1361,7 @@
     }
 
     @media (forced-colors: none) {
-      .chat--single .chat__name:focus-visible {
+      :where(html:not([data-input-modality="pointer"])) .chat--single .chat__name:focus-visible {
         outline: none;
         box-shadow: var(--focus-ring);
       }

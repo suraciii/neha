@@ -312,8 +312,10 @@
     outline: 2px solid var(--ink);
   }
 
-  .nbp .bpe__colour.is-selected:focus-visible {
-    box-shadow: var(--focus-ring);
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .nbp .bpe__colour.is-selected:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
   }
 
   .new-bot-picture__foot .btn {

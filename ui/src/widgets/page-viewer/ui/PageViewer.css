@@ -108,19 +108,17 @@
     cursor: zoom-in;
   }
 
-  .file-card__preview[data-pointer-return]:focus-visible {
-    outline: none;
-  }
-
   /* Move the ring to the rounded card only when the browser can draw it
      there; the download link and browsers without :has() keep their own focus
      rings. */
   @media (forced-colors: none) {
     .file-card__preview[data-pointer-return]:focus-visible {
+      outline: none;
       box-shadow: none;
     }
 
-    .file-card--preview:has(> .file-card__preview:focus-visible:not([data-pointer-return])) {
+    :where(html:not([data-input-modality="pointer"]))
+      .file-card--preview:has(> .file-card__preview:focus-visible:not([data-pointer-return])) {
       box-shadow: var(--focus-ring);
     }
 
@@ -365,7 +363,7 @@
   /* The Page Card carries the shared elevation, so its own focus stop names
      the shared ring explicitly. */
   @media (forced-colors: none) {
-    .page-card:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .page-card:focus-visible {
       box-shadow: var(--focus-ring);
     }
   }

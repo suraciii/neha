@@ -1020,12 +1020,21 @@
       box-shadow: none;
     }
 
-    .chat__quota-banner .banner__action :is(button, a):focus-visible > span {
-      box-shadow: var(--focus-ring);
-    }
+    @media (forced-colors: none) {
+      :where(html:not([data-input-modality="pointer"]))
+        .chat__quota-banner
+        .banner__action
+        :is(button, a):focus-visible
+        > span {
+        box-shadow: var(--focus-ring);
+      }
 
-    .chat__quota-banner .banner__action :is(button, a):focus-visible:not(:has(> span)) {
-      box-shadow: var(--focus-ring);
+      :where(html:not([data-input-modality="pointer"]))
+        .chat__quota-banner
+        .banner__action
+        :is(button, a):focus-visible:not(:has(> span)) {
+        box-shadow: var(--focus-ring);
+      }
     }
 
     .chat__quota-banner:not(:has(.banner__action)) {

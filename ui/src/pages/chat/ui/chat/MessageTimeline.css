@@ -129,9 +129,11 @@
     padding: var(--sp-3) var(--chat-gutter) var(--chat-stream-pad-bottom);
   }
 
-  .chat__stream:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: -2px;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .chat__stream:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: -2px;
+    }
   }
 
   .chat__loading {
@@ -390,8 +392,10 @@
     }
   }
 
-  .chat__offscreen-threads-btn:focus-visible {
-    box-shadow: var(--focus-ring);
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .chat__offscreen-threads-btn:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
   }
 
   .chat__offscreen-threads-dot {
@@ -1073,7 +1077,9 @@
   }
 
   @media (forced-colors: none) {
-    .chat__bubble--user button.md-ref:focus-visible {
+    :where(html:not([data-input-modality="pointer"]))
+      .chat__bubble--user
+      button.md-ref:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }
@@ -1242,7 +1248,7 @@
   }
 
   @media (forced-colors: none) {
-    .chat__screen-context-toggle:focus-visible {
+    :where(html:not([data-input-modality="pointer"])) .chat__screen-context-toggle:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }
@@ -1503,11 +1509,18 @@
     }
   }
 
-  .chat__stream--group .chat__turn-actions button:focus-visible,
-  .chat__stream--group .chat__continued-menu:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: 2px;
-    box-shadow: none;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"]))
+      .chat__stream--group
+      .chat__turn-actions
+      button:focus-visible,
+    :where(html:not([data-input-modality="pointer"]))
+      .chat__stream--group
+      .chat__continued-menu:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+      box-shadow: none;
+    }
   }
 
   .chat__stream--group
@@ -1765,10 +1778,15 @@
     font-weight: 400;
   }
 
-  .chat__stream--group .chat__bubble--user button.md-ref:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: 1px;
-    box-shadow: none;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"]))
+      .chat__stream--group
+      .chat__bubble--user
+      button.md-ref:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 1px;
+      box-shadow: none;
+    }
   }
 
   @media (forced-colors: active) {
@@ -1847,22 +1865,34 @@
     }
   }
 
-  .chat__stream--group .chat__turn:has(.chat__message-trigger:focus-visible) .chat__bubble,
-  .chat__stream--group
-    .chat__turn:has(.chat__message-trigger:focus-visible)
-    .chat__body
-    > .message-files,
-  .chat__stream--group
-    .chat__turn:has(.chat__message-trigger:focus-visible)
-    .chat__body
-    > .chat__files-row,
-  .chat__stream--group
-    .chat__turn:has(.chat__message-trigger:focus-visible)
-    .chat__body
-    > .created-bot,
-  .chat__stream--group .chat__turn:has(.chat__message-trigger:focus-visible) .chat__card-host > * {
-    outline: 2px solid var(--focus);
-    outline-offset: 2px;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"]))
+      .chat__stream--group
+      .chat__turn:has(.chat__message-trigger:focus-visible)
+      .chat__bubble,
+    :where(html:not([data-input-modality="pointer"]))
+      .chat__stream--group
+      .chat__turn:has(.chat__message-trigger:focus-visible)
+      .chat__body
+      > .message-files,
+    :where(html:not([data-input-modality="pointer"]))
+      .chat__stream--group
+      .chat__turn:has(.chat__message-trigger:focus-visible)
+      .chat__body
+      > .chat__files-row,
+    :where(html:not([data-input-modality="pointer"]))
+      .chat__stream--group
+      .chat__turn:has(.chat__message-trigger:focus-visible)
+      .chat__body
+      > .created-bot,
+    :where(html:not([data-input-modality="pointer"]))
+      .chat__stream--group
+      .chat__turn:has(.chat__message-trigger:focus-visible)
+      .chat__card-host
+      > * {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
   }
 
   .chat__stream--group .chat__bubble[data-hold-lock] {
@@ -2014,9 +2044,14 @@
       background-color: var(--ink-hover);
     }
 
-    .chat__stream--group .msg-links--root > .group-thread-root:focus-visible {
-      box-shadow: var(--focus-ring);
-      color: var(--ink);
+    @media (forced-colors: none) {
+      :where(html:not([data-input-modality="pointer"]))
+        .chat__stream--group
+        .msg-links--root
+        > .group-thread-root:focus-visible {
+        box-shadow: var(--focus-ring);
+        color: var(--ink);
+      }
     }
 
     /* A wide touch layout keeps the 36px visual row but extends its hit area
@@ -2404,9 +2439,11 @@
     color: var(--ink);
   }
 
-  .chat__summon-dismiss:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: -2px;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .chat__summon-dismiss:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: -2px;
+    }
   }
 
   .chat__summon-dismiss:disabled {
@@ -2487,9 +2524,11 @@
     }
   }
 
-  .coding-entry:focus-visible {
-    box-shadow: var(--focus-ring);
-    color: var(--ink);
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"])) .coding-entry:focus-visible {
+      box-shadow: var(--focus-ring);
+      color: var(--ink);
+    }
   }
 
   .coding-entry .icon:last-child {
@@ -3211,19 +3250,34 @@
     pointer-events: none;
   }
 
-  .chat--single .chat__turn:has(.chat__message-trigger:focus-visible) .chat__bubble,
-  .chat--single
-    .chat__turn:has(.chat__message-trigger:focus-visible)
-    .chat__last-block
-    > :not(.chat__answer-footer),
-  .chat--single .chat__turn:has(.chat__message-trigger:focus-visible) .chat__body > .message-files,
-  .chat--single
-    .chat__turn:has(.chat__message-trigger:focus-visible)
-    .chat__body
-    > .chat__files-row,
-  .chat--single .chat__turn:has(.chat__message-trigger:focus-visible) .chat__body > .created-bot {
-    outline: 2px solid var(--focus);
-    outline-offset: 2px;
+  @media (forced-colors: none) {
+    :where(html:not([data-input-modality="pointer"]))
+      .chat--single
+      .chat__turn:has(.chat__message-trigger:focus-visible)
+      .chat__bubble,
+    :where(html:not([data-input-modality="pointer"]))
+      .chat--single
+      .chat__turn:has(.chat__message-trigger:focus-visible)
+      .chat__last-block
+      > :not(.chat__answer-footer),
+    :where(html:not([data-input-modality="pointer"]))
+      .chat--single
+      .chat__turn:has(.chat__message-trigger:focus-visible)
+      .chat__body
+      > .message-files,
+    :where(html:not([data-input-modality="pointer"]))
+      .chat--single
+      .chat__turn:has(.chat__message-trigger:focus-visible)
+      .chat__body
+      > .chat__files-row,
+    :where(html:not([data-input-modality="pointer"]))
+      .chat--single
+      .chat__turn:has(.chat__message-trigger:focus-visible)
+      .chat__body
+      > .created-bot {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
   }
 
   /* A claimed touch locks selection from the pressed bubble only, then
@@ -3410,11 +3464,22 @@
       pointer-events: auto;
     }
 
-    .chat--single .chat__bot-actions--dm .chat__copy:focus-visible,
-    .chat--single .chat__bot-actions--dm .chat__message-menu:focus-visible,
-    .chat--single .chat__user-actions .chat__copy:focus-visible {
-      outline: 2px solid var(--focus);
-      outline-offset: 2px;
+    @media (forced-colors: none) {
+      :where(html:not([data-input-modality="pointer"]))
+        .chat--single
+        .chat__bot-actions--dm
+        .chat__copy:focus-visible,
+      :where(html:not([data-input-modality="pointer"]))
+        .chat--single
+        .chat__bot-actions--dm
+        .chat__message-menu:focus-visible,
+      :where(html:not([data-input-modality="pointer"]))
+        .chat--single
+        .chat__user-actions
+        .chat__copy:focus-visible {
+        outline: 2px solid var(--focus);
+        outline-offset: 2px;
+      }
     }
   }
 
@@ -3424,11 +3489,19 @@
       box-shadow: var(--elev-popover);
     }
 
-    .chat--single .chat__bot-actions--dm .chat__copy:focus-visible,
-    .chat--single .chat__bot-actions--dm .chat__message-menu:focus-visible {
-      outline: 2px solid var(--focus);
-      outline-offset: -2px;
-      box-shadow: none;
+    @media (forced-colors: none) {
+      :where(html:not([data-input-modality="pointer"]))
+        .chat--single
+        .chat__bot-actions--dm
+        .chat__copy:focus-visible,
+      :where(html:not([data-input-modality="pointer"]))
+        .chat--single
+        .chat__bot-actions--dm
+        .chat__message-menu:focus-visible {
+        outline: 2px solid var(--focus);
+        outline-offset: -2px;
+        box-shadow: none;
+      }
     }
   }
 
@@ -3853,8 +3926,11 @@
     }
 
     @media (forced-colors: none) {
-      .chat__return.chat__return--jump:focus-visible,
-      .dock > .chat__return--previous:focus-visible {
+      :where(html:not([data-input-modality="pointer"]))
+        .chat__return.chat__return--jump:focus-visible,
+      :where(html:not([data-input-modality="pointer"]))
+        .dock
+        > .chat__return--previous:focus-visible {
         outline: none;
         box-shadow: var(--focus-ring);
       }

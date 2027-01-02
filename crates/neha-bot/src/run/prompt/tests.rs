@@ -9153,3 +9153,31 @@ fn replyless_prior_traces_stay_before_a_current_turn_that_predates_their_end() {
     assert_eq!(history[5].content.as_deref(), Some("beta"));
     assert_eq!(history[6].content.as_deref(), Some("next"));
 }
+
+#[test]
+fn a_prior_trace_anchor_follows_the_reply_or_the_run_end() {
+    let (chat, bot, owner) = (Id::new(), Id::new(), Id::new());
+    let (prior_message, reply, replyless_message, current_message) =
+        (Id::new(), Id::new(), Id::new(), Id::new());
+    let with_reply = trace_run(chat, bot, owner, prior_message, 2, Some(reply), 4);
+    let replyless = trace_run(chat, bot, owner, replyless_message, 6, None, 8);
+    let current = trace_run(chat, bot, owner, current_message, 9, None, 9);
+    let snapshot = trace_snapshot(
+        &current,
+        vec![with_reply.clone(), replyless.clone()],
+        vec![
+            message_view(prior_message, chat, Author::User(owner), "first", 1),
+            message_view(reply, chat, Author::Bot(bot), "done", 3),
+            message_view(current_message, chat, Author::User(owner), "next", 7),
+        ],
+    );
+    assert_eq!(
+        prior_trace_anchor_seq(&PriorRunToolTrace { run: with_reply }, &snapshot),
+        Seq::from_i64(3).unwrap()
+    );
+    assert_eq!(
+        prior_trace_anchor_seq(&PriorRunToolTrace { run: replyless }, &snapshot),
+        Seq::from_i64(8).unwrap(),
+        "a replyless Run anchors when it finished"
+    );
+}

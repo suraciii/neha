@@ -934,6 +934,7 @@ async fn pre_run_compaction_reattaches_the_trigger_turn_thread_note() {
         window,
         &snapshot,
         &interrupted.stopped_message_seqs,
+        &[],
     )
     .await;
     assert!(

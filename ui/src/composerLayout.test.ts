@@ -14,6 +14,22 @@ function declarations(path: string, selector: string, prop: string, media?: stri
   );
 }
 
+const K_POINTER = ':where(html[data-input-modality="pointer"])';
+const K_KEYBOARD = ':where(html:not([data-input-modality="pointer"]))';
+
+function composerRuleOrder(): ReturnType<typeof findFlatRules> {
+  return findFlatRules(/./, { path: composerCss });
+}
+
+function ruleIndex(
+  selector: string,
+  predicate: (entry: ReturnType<typeof findFlatRules>[number]) => boolean,
+): number {
+  return composerRuleOrder().findIndex(
+    (entry) => entry.selectors.includes(selector) && predicate(entry),
+  );
+}
+
 describe("phone composer layout", () => {
   it("caps the shared composer textarea and scrolls the overflow inside it", () => {
     expect(declarations(composerCss, ".composer__input", "max-height")).toContain("132px");
@@ -476,5 +492,217 @@ describe("A5 phone floating chrome", () => {
     expect(
       declarations(timelineCss, ".chat__return-dot", "height", "(max-width: 900px)"),
     ).toContain("7px");
+  });
+});
+
+describe("composer focus modality branches", () => {
+  it("keeps the general pill's pointer lift and keyboard ring mutually exclusive", () => {
+    const pointerSelector = `${K_POINTER} .composer__pill:has(.composer__input:focus)`;
+    const keyboardSelector = `${K_KEYBOARD} .composer__pill:has(.composer__input:focus-visible)`;
+    const forcedNone = "(forced-colors: none)";
+
+    expect(declarations(composerCss, pointerSelector, "box-shadow", forcedNone)).toEqual([
+      "var(--elev-composer-focus)",
+    ]);
+    expect(declarations(composerCss, keyboardSelector, "box-shadow", forcedNone)).toEqual([
+      "var(--focus-ring)",
+    ]);
+
+    // The old ungated elevation rule is gone in normal colors; forced colors
+    // keeps its system Highlight outline only.
+    const oldPillFocus = findFlatRules(".composer__pill:has(.composer__input:focus)", {
+      path: composerCss,
+    });
+    expect(oldPillFocus.length).toBeGreaterThan(0);
+    expect(
+      oldPillFocus.every((entry) =>
+        entry.media.some((query) => /forced-colors\s*:\s*active/.test(query)),
+      ),
+    ).toBe(true);
+
+    // The inner textarea clears its own ring; the pill owns the single ring.
+    expect(
+      declarations(composerCss, ".composer:focus-within .composer__input", "outline"),
+    ).toContain("none");
+    expect(
+      declarations(composerCss, ".composer:focus-within .composer__input", "box-shadow"),
+    ).toContain("none");
+
+    // Self-drawn button rings are gated as well and never target the pill.
+    for (const selector of [
+      `${K_KEYBOARD} :is(.chat__head, .composer, .chat__bot-actions) button:focus-visible`,
+      `${K_KEYBOARD} .activity__head:focus-visible`,
+    ]) {
+      expect(declarations(composerCss, selector, "box-shadow", forcedNone)).toContain(
+        "var(--focus-ring)",
+      );
+    }
+    expect(findFlatRules(".activity__head:focus-visible", { path: composerCss })).toHaveLength(0);
+  });
+
+  it("never lights the pill from a focused button or :focus-within", () => {
+    const pillRules = composerRuleOrder().filter((entry) =>
+      entry.selectors.some((selector) => selector.includes(".composer__pill")),
+    );
+    expect(pillRules.length).toBeGreaterThan(0);
+    for (const entry of pillRules) {
+      const drawsPill = entry.declarations.some(
+        (declaration) =>
+          declaration.prop === "box-shadow" &&
+          /var\(--focus-ring\)|var\(--elev-composer-focus\)/.test(declaration.value),
+      );
+      if (!drawsPill) continue;
+      for (const selector of entry.selectors) {
+        expect(selector).not.toContain(":focus-within");
+        expect(selector).toContain(":has(.composer__input:");
+      }
+    }
+    const buttonRingRules = composerRuleOrder().filter((entry) =>
+      entry.selectors.some(
+        (selector) =>
+          selector.includes("button:focus-visible") ||
+          selector.includes(".composer__next-suggestion:focus-visible"),
+      ),
+    );
+    expect(buttonRingRules.length).toBeGreaterThan(0);
+    for (const entry of buttonRingRules) {
+      for (const selector of entry.selectors) {
+        expect(selector).not.toContain(".composer__pill");
+      }
+    }
+  });
+
+  it("orders the Group pointer branch before its contrast and keyboard rules", () => {
+    const pointerSelector = `${K_POINTER} .chat--group .composer__pill:has(.composer__input:focus)`;
+    const keyboardSelector = `${K_KEYBOARD} .chat--group .composer__pill:has(.composer__input:focus-visible)`;
+    const contrastMedia = "(prefers-contrast: more) and (forced-colors: none)";
+    const pointerMedia = "(max-width: 900px) and (forced-colors: none)";
+
+    const pointer = ruleIndex(
+      pointerSelector,
+      (entry) =>
+        entry.media.includes(pointerMedia) &&
+        entry.declarations.some((declaration) => declaration.prop === "box-shadow"),
+    );
+    const contrast = ruleIndex(
+      pointerSelector,
+      (entry) =>
+        entry.media.includes(contrastMedia) &&
+        entry.declarations.some((declaration) => declaration.prop === "outline"),
+    );
+    const keyboard = ruleIndex(keyboardSelector, (entry) =>
+      entry.media.includes("(forced-colors: none)"),
+    );
+    expect(pointer).toBeGreaterThanOrEqual(0);
+    expect(contrast).toBeGreaterThan(pointer);
+    expect(keyboard).toBeGreaterThan(contrast);
+
+    expect(declarations(composerCss, pointerSelector, "box-shadow", pointerMedia)).toEqual([
+      "var(--elev-composer-focus)",
+    ]);
+    expect(declarations(composerCss, pointerSelector, "outline", contrastMedia)).toEqual([
+      "2px solid var(--ink)",
+    ]);
+    expect(declarations(composerCss, pointerSelector, "box-shadow", contrastMedia)).toEqual([
+      "none",
+    ]);
+    expect(declarations(composerCss, keyboardSelector, "outline", "(forced-colors: none)")).toEqual(
+      ["none"],
+    );
+    expect(
+      declarations(composerCss, keyboardSelector, "box-shadow", "(forced-colors: none)"),
+    ).toEqual(["var(--focus-ring)"]);
+
+    // The dead :focus:not(:focus-visible) branch is gone.
+    expect(
+      findFlatRules(
+        /\.chat--group \.composer__pill:has\(\.composer__input:focus:not\(:focus-visible\)\)/,
+        {
+          path: composerCss,
+        },
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("puts A5 pointer activation after its base pill and gates the A5 keyboard ring", () => {
+    const pointerSelector = `${K_POINTER} .composer.composer--a5 .composer__pill:has(.composer__input:focus)`;
+    const keyboardSelector = `${K_KEYBOARD} .composer.composer--a5 .composer__pill:has(.composer__input:focus-visible)`;
+    const groupContrastSelector = `${K_POINTER} .chat--group .composer.composer--a5 .composer__pill:has(.composer__input:focus)`;
+
+    const base = ruleIndex(
+      ".composer.composer--a5 .composer__pill",
+      (entry) =>
+        entry.media.includes(phoneMedia) &&
+        entry.declarations.some(
+          (declaration) =>
+            declaration.prop === "box-shadow" &&
+            declaration.value.trim() === "var(--elev-composer)",
+        ),
+    );
+    const pointer = ruleIndex(
+      pointerSelector,
+      (entry) =>
+        entry.media.includes(phoneMedia) &&
+        entry.media.includes("(forced-colors: none)") &&
+        entry.declarations.some((declaration) => declaration.prop === "box-shadow"),
+    );
+    const keyboard = ruleIndex(
+      keyboardSelector,
+      (entry) => entry.media.includes(phoneMedia) && entry.media.includes("(forced-colors: none)"),
+    );
+    const groupContrast = ruleIndex(groupContrastSelector, (entry) =>
+      entry.media.includes("(prefers-contrast: more) and (forced-colors: none)"),
+    );
+    expect(base).toBeGreaterThanOrEqual(0);
+    expect(pointer).toBeGreaterThan(base);
+    expect(keyboard).toBeGreaterThan(base);
+    expect(groupContrast).toBeGreaterThan(pointer);
+    expect(groupContrast).toBeGreaterThan(keyboard);
+
+    expect(
+      declarations(composerCss, pointerSelector, "box-shadow", "(forced-colors: none)"),
+    ).toEqual(["var(--elev-composer-focus)"]);
+    expect(
+      declarations(composerCss, keyboardSelector, "box-shadow", "(forced-colors: none)"),
+    ).toEqual(["var(--focus-ring)"]);
+    expect(
+      declarations(
+        composerCss,
+        groupContrastSelector,
+        "outline",
+        "(prefers-contrast: more) and (forced-colors: none)",
+      ),
+    ).toEqual(["2px solid var(--ink)"]);
+    expect(
+      declarations(
+        composerCss,
+        groupContrastSelector,
+        "box-shadow",
+        "(prefers-contrast: more) and (forced-colors: none)",
+      ),
+    ).toEqual(["none"]);
+
+    for (const button of ["attach", "mic", "voice", "stop"]) {
+      const selector = `${K_KEYBOARD} .composer.composer--a5 .composer__${button}:focus-visible`;
+      expect(declarations(composerCss, selector, "box-shadow", "(forced-colors: none)")).toContain(
+        "var(--focus-ring)",
+      );
+    }
+    expect(
+      declarations(
+        composerCss,
+        `${K_KEYBOARD} .composer.composer--a5 .btn.composer__send:focus-visible`,
+        "box-shadow",
+        "(forced-colors: none)",
+      ),
+    ).toContain("var(--focus-ring)");
+    expect(
+      declarations(
+        composerCss,
+        `${K_KEYBOARD} .composer__next-suggestion:focus-visible`,
+        "box-shadow",
+        "(forced-colors: none)",
+      ),
+    ).toContain("var(--focus-ring)");
   });
 });
