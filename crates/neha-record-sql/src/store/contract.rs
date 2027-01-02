@@ -17709,17 +17709,43 @@ async fn follower_cursors_round_trip_forward_only_and_isolate_spaces<F: Contract
         first.store.follower_cursor("push").await.unwrap(),
         Some(Seq::from_i64(9).unwrap())
     );
+    // Multi-digit cursors compare numerically, not as text.
+    first
+        .store
+        .set_follower_cursor("push", Seq::from_i64(10).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.follower_cursor("push").await.unwrap(),
+        Some(Seq::from_i64(10).unwrap())
+    );
+    first
+        .store
+        .set_follower_cursor("push", Seq::from_i64(9).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.follower_cursor("push").await.unwrap(),
+        Some(Seq::from_i64(10).unwrap()),
+        "a stale multi-digit writer cannot rewind 10 to 9"
+    );
 
     // Another Space never reads this Space's follower cursor.
     assert_eq!(second.store.follower_cursor("push").await.unwrap(), None);
 }
 
 async fn channel_inbound_receipts_prune_after_ttl<F: ContractFixture>() {
-    let fixture = F::open().await;
+    let (fixture, other) = F::open_pair().await;
     let conn = channel_connection(Id::new(), "weixin");
     fixture
         .store
         .save_channel_connection(conn.clone())
+        .await
+        .unwrap();
+    let other_conn = channel_connection(Id::new(), "weixin");
+    other
+        .store
+        .save_channel_connection(other_conn.clone())
         .await
         .unwrap();
     let now = Timestamp::from_microseconds(10_000_000_000_000).unwrap();
@@ -17736,6 +17762,27 @@ async fn channel_inbound_receipts_prune_after_ttl<F: ContractFixture>() {
         .mark_channel_inbound(conn.id, "fresh".to_owned(), "routed".to_owned(), fresh)
         .await
         .unwrap();
+    other
+        .store
+        .mark_channel_inbound(other_conn.id, "old".to_owned(), "routed".to_owned(), old)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .store
+            .prune_expired_channel_inbound(0, now)
+            .await
+            .unwrap(),
+        0,
+        "zero TTL disables pruning"
+    );
+    assert!(
+        fixture
+            .store
+            .channel_inbound_seen(conn.id, "old".to_owned())
+            .await
+            .unwrap()
+    );
     assert_eq!(
         fixture
             .store
@@ -17757,6 +17804,14 @@ async fn channel_inbound_receipts_prune_after_ttl<F: ContractFixture>() {
             .channel_inbound_seen(conn.id, "fresh".to_owned())
             .await
             .unwrap()
+    );
+    assert!(
+        other
+            .store
+            .channel_inbound_seen(other_conn.id, "old".to_owned())
+            .await
+            .unwrap(),
+        "another Space's receipts are untouched"
     );
 }
 

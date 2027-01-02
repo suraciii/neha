@@ -415,7 +415,16 @@ pub async fn write_follower_cursor(
         .bind(seq_text.as_str())
         .push(")")
         .on_conflict(&["key"])
-        .push(" DO UPDATE SET value = excluded.value");
+        .push(" DO UPDATE SET value = excluded.value WHERE ");
+    // Tier A runs without the append write lock on PostgreSQL, so a concurrent
+    // writer may advance the cursor between the read above and this upsert.
+    // The numeric guard keeps the persisted cursor forward-only even then.
+    if exec.dialect().is_postgres() {
+        q.push("CAST(meta.value AS BIGINT) < ");
+    } else {
+        q.push("CAST(meta.value AS INTEGER) < ");
+    }
+    q.bind(seq.as_i64());
     exec.execute(q).await?;
     Ok(())
 }

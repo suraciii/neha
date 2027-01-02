@@ -1966,3 +1966,149 @@ async fn deferred_wake_due_is_cached_and_invalidated_by_mutators() {
     drop(projected);
     pool.close().await;
 }
+
+#[tokio::test]
+async fn deferred_wake_claim_invalidates_the_cached_due_before_computing_the_wakeup() {
+    use std::sync::Arc;
+
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha::time::Timestamp;
+    use neha_record::store::deferred_wake::{DeferredWakeRow, DeferredWakeStatus};
+
+    use super::PostgresStore;
+    use crate::store::{AppendRequest, DeferredWakeClaim, DeferredWakeStore, ProjectedStore};
+
+    let Some(url) = crate::postgres::test_database_url() else {
+        eprintln!(
+            "skipping PostgreSQL deferred wake claim cache test: NEHA_TEST_DATABASE_URL is not set"
+        );
+        return;
+    };
+    let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+    let space = Id::new();
+    let pg = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
+    let projected =
+        ProjectedStore::open_with_clock(pg.clone(), std::sync::Arc::new(crate::store::SystemClock))
+            .await
+            .unwrap();
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "dw-claim:setup".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp"}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    let now = Timestamp::now();
+    let due = Timestamp::from_microseconds(now.as_microseconds() + 120_000_000).unwrap();
+    pg.upsert_deferred_wake(DeferredWakeRow {
+        bot_id: bot,
+        chat_id: chat,
+        thread_id: None,
+        acting_user_id: owner,
+        origin_run_id: Id::new(),
+        origin_message_id: Id::new(),
+        origin_automation_id: None,
+        origin_attended: true,
+        externally_tainted: false,
+        reason: "check build".to_owned(),
+        due_at: Some(due),
+        consecutive_wakes: 0,
+        status: DeferredWakeStatus::Pending,
+        created_at: now,
+        updated_at: now,
+    })
+    .await
+    .unwrap();
+
+    // Warm `cached_deferred_wake_due` to `Some(due)` with a plain append.
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "dw-claim:warm".to_owned(),
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message": Id::new(), "chat": chat, "text": "warm"}),
+            )],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(pg.cached_deferred_wake_due(), Some(Some(due)));
+    assert_eq!(
+        crate::postgres::cluster::next_wakeup(&pool, space)
+            .await
+            .unwrap(),
+        Some(due)
+    );
+
+    // An append that atomically claims the wake must drop the cached due_at
+    // before computing `space_next_wakeups`.
+    let command = Id::new();
+    let queued = EventDraft::new(
+        EventKind::RunQueued,
+        Author::Bot(bot),
+        json!({
+            "run": Id::new(),
+            "chat": chat,
+            "bot": bot,
+            "command": command,
+            "message": Id::new(),
+        }),
+    )
+    .acting(owner);
+    projected
+        .append(
+            AppendRequest::new(command, "dw-claim:fire", vec![queued]).with_deferred_wake_claim(
+                DeferredWakeClaim {
+                    bot,
+                    chat,
+                    thread: None,
+                    expected_due_at: due,
+                    now: Timestamp::from_microseconds(due.as_microseconds() + 1_000_000).unwrap(),
+                },
+            ),
+        )
+        .await
+        .unwrap();
+    let fired = pg.deferred_wake(bot, chat, None).await.unwrap().unwrap();
+    assert_eq!(fired.status, DeferredWakeStatus::Fired);
+    assert_eq!(fired.due_at, None);
+    assert_eq!(pg.cached_deferred_wake_due(), Some(None));
+    assert_eq!(
+        crate::postgres::cluster::next_wakeup(&pool, space)
+            .await
+            .unwrap(),
+        None,
+        "the fired wake's old due_at must not remain in space_next_wakeups"
+    );
+
+    projected.checkpoint().await.unwrap();
+    drop(projected);
+    pool.close().await;
+}

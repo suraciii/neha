@@ -1039,6 +1039,7 @@ impl PostgresStore {
             return Err(SqlError::Corrupt("a test refused this append".to_owned()));
         }
         let refuse_before_commit = self.take_refuse_before_commit(&request.fingerprint);
+        let has_deferred_wake_claim = request.deferred_wake_claim.is_some();
 
         let _write = self.write_lock.lock().await;
         let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
@@ -1046,6 +1047,13 @@ impl PostgresStore {
         if planned.result.existing {
             tx.commit().await?;
             return Ok(planned);
+        }
+        if has_deferred_wake_claim {
+            // The claim ran inside the append transaction and marked the wake
+            // fired without going through the serialized mutator helper, so
+            // refresh both wakeup caches before computing the next wakeup.
+            self.invalidate_deferred_wake_due();
+            self.invalidate_wakeup_cache();
         }
 
         let mut wrote_wakeup: Option<Option<Timestamp>> = None;

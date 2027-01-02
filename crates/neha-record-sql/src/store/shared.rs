@@ -581,6 +581,9 @@ macro_rules! common_channel_methods {
         now: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<u64, StoreError>> {
         Box::pin(async move {
+            if ttl_days == 0 {
+                return Ok(0);
+            }
             let ttl_us = i64::from(ttl_days).saturating_mul(86_400_000_000);
             let cutoff_us = now.as_microseconds().saturating_sub(ttl_us);
             self.fenced_aux_write_op(move |mut exec| {
