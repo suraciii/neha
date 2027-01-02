@@ -1294,6 +1294,7 @@ async fn a_space_client_wins_over_a_deployment_client() {
         .secrets
         .store_mcp_oauth_client_secret(
             server,
+            None,
             "space-client",
             neha::record::OAuthTokenAuthMethod::ClientSecretBasic,
             "space-secret",
@@ -1347,6 +1348,7 @@ async fn a_space_clients_resource_switch_reaches_the_sign_in_choice() {
         .secrets
         .store_mcp_oauth_client_secret(
             server,
+            None,
             "space-client",
             neha::record::OAuthTokenAuthMethod::ClientSecretPost,
             "space-secret",
@@ -1795,6 +1797,7 @@ async fn a_client_change_refuses_a_pending_sign_in() {
         .await;
     let mut plan = sign_in_plan();
     plan.space_client = Some(crate::oauth::SignInSpaceClient {
+        source: crate::secrets::OAuthClientSource::Space,
         client_id: "client-a".to_owned(),
         auth_method: neha::record::OAuthTokenAuthMethod::None,
         scopes: Some("mail.readonly".to_owned()),
@@ -1893,6 +1896,7 @@ async fn a_cleared_and_rebuilt_client_refuses_the_old_callback() {
 
     let mut plan = sign_in_plan();
     plan.space_client = Some(crate::oauth::SignInSpaceClient {
+        source: crate::secrets::OAuthClientSource::Space,
         client_id: "client-a".to_owned(),
         auth_method: neha::record::OAuthTokenAuthMethod::None,
         scopes: Some("mail.readonly".to_owned()),
@@ -2035,6 +2039,7 @@ async fn a_signed_in_confidential_client_refreshes_with_its_own_secret() {
         .secrets
         .store_mcp_oauth_client_secret(
             server,
+            None,
             "space-client",
             neha::record::OAuthTokenAuthMethod::ClientSecretBasic,
             "space-secret",
@@ -2128,5 +2133,507 @@ async fn a_signed_in_confidential_client_refreshes_with_its_own_secret() {
         "the real sign-in envelope refreshes with the Space client's secret"
     );
     task.abort();
+    server_task.abort();
+}
+
+/// Records one member in the test Space.
+async fn join_member(space: &TestSpace, member: &crate::identity::Account) {
+    space
+        .record(
+            Id::new(),
+            "join-member",
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(member.id),
+                json!({
+                    "display_name": member.display_name,
+                    "is_admin": member.is_admin,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+}
+
+/// Configures one OAuth client slot through the real command handler.
+#[allow(clippy::too_many_arguments)]
+async fn configure_oauth_client(
+    space: &TestSpace,
+    account: &crate::identity::Account,
+    server: Id,
+    scope: neha::record::McpScope,
+    client_id: &str,
+    client_secret: Option<&str>,
+    auth_method: neha::record::OAuthTokenAuthMethod,
+) {
+    let context = space.context();
+    super::super::oauth_client::mcp_oauth_client_set(
+        CommandEnvelope {
+            context: &context.mcp_env(),
+            account,
+            command_id: Id::new(),
+            fingerprint: format!("oauth-set:{client_id}"),
+        },
+        server,
+        Some(scope),
+        client_id.to_owned(),
+        client_secret.map(|secret| neha::surface::VaultSecret::from(secret.to_owned())),
+        Some("mail.read".to_owned()),
+        Some(auth_method),
+        Some(true),
+    )
+    .await
+    .unwrap();
+}
+
+/// Clears one OAuth client slot through the real command handler.
+async fn clear_oauth_client(
+    space: &TestSpace,
+    account: &crate::identity::Account,
+    server: Id,
+    scope: neha::record::McpScope,
+) {
+    let context = space.context();
+    super::super::oauth_client::mcp_oauth_client_clear(
+        CommandEnvelope {
+            context: &context.mcp_env(),
+            account,
+            command_id: Id::new(),
+            fingerprint: format!("oauth-clear:{scope:?}"),
+        },
+        server,
+        Some(scope),
+    )
+    .await
+    .unwrap();
+}
+
+/// A personal sign-in plan matching one member's configured client.
+fn personal_sign_in_plan(
+    view: &neha_record::state::McpOAuthClientView,
+    token_endpoint: &str,
+    resource: &str,
+) -> crate::oauth::SignInPlan {
+    let mut plan = sign_in_plan();
+    plan.space_client = Some(crate::oauth::SignInSpaceClient {
+        source: crate::secrets::OAuthClientSource::User,
+        client_id: view.client_id.clone(),
+        auth_method: view.auth_method,
+        scopes: view.scopes.clone(),
+        has_secret: view.has_secret,
+        generation: view.generation,
+    });
+    plan.client_source = crate::secrets::OAuthClientSource::User;
+    plan.token_endpoint = reqwest::Url::parse(token_endpoint).unwrap();
+    plan.client_id = view.client_id.clone();
+    plan.client_secret = None;
+    plan.auth_method = view.auth_method;
+    plan.scope = view.scopes.clone();
+    plan.send_resource = view.send_resource;
+    plan.resource = resource.to_owned();
+    plan
+}
+
+/// Starts a loopback token endpoint that records each request and rotates
+/// refresh tokens.
+type TokenRequests = std::sync::Arc<
+    std::sync::Mutex<Vec<(Option<String>, std::collections::HashMap<String, String>)>>,
+>;
+
+async fn rotating_token_endpoint() -> (String, TokenRequests, tokio::task::JoinHandle<()>) {
+    use axum::Router;
+    use axum::body::Body;
+    use axum::extract::Form;
+    use axum::http::{HeaderMap, header::AUTHORIZATION};
+    use axum::response::Response;
+    use axum::routing::post;
+
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let app = Router::new().route(
+        "/token",
+        post(
+            move |headers: HeaderMap,
+                  Form(form): Form<std::collections::HashMap<String, String>>| {
+                let log = log.clone();
+                async move {
+                    let authorization = headers
+                        .get(AUTHORIZATION)
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned);
+                    log.lock().unwrap().push((authorization, form));
+                    Response::builder()
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            json!({
+                                "access_token": "refreshed",
+                                "refresh_token": "refresh-2",
+                                "expires_in": 3600,
+                                "token_type": "Bearer",
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap()
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("{base}/token"), seen, task)
+}
+
+#[tokio::test]
+async fn a_member_confidential_override_signs_in_refreshes_and_clears_back_to_the_space_app() {
+    use base64::Engine as _;
+
+    let (token_endpoint, seen, token_task) = rotating_token_endpoint().await;
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let alice = account(false);
+    join_member(&space, &alice).await;
+    let (url, _log, server_task) = fake_mcp_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    configure_oauth_client(
+        &space,
+        &admin,
+        server,
+        neha::record::McpScope::Space,
+        "space-client",
+        Some("space-secret"),
+        neha::record::OAuthTokenAuthMethod::ClientSecretBasic,
+    )
+    .await;
+    configure_oauth_client(
+        &space,
+        &alice,
+        server,
+        neha::record::McpScope::User,
+        "alice-client",
+        Some("alice-secret"),
+        neha::record::OAuthTokenAuthMethod::ClientSecretBasic,
+    )
+    .await;
+    let view = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .mcp(server)
+        .unwrap()
+        .user_oauth_clients
+        .get(&alice.id)
+        .cloned()
+        .expect("the member override is projected");
+    let mut plan = personal_sign_in_plan(&view, &token_endpoint, &url);
+    plan.client_secret = Some("alice-secret".to_owned());
+    let pending = super::super::PendingExchange {
+        sign_in: Id::new(),
+        account: alice.id,
+        server: Some(server),
+        name: None,
+        url: url.clone(),
+        scope: neha::record::McpScope::User,
+        plan,
+        app_return: false,
+    };
+    let context = space.context();
+    let writes = super::super::SignInWrites {
+        store: context.store(),
+        state: context.state(),
+        secrets: context.secrets(),
+        locks: context.locks(),
+        mcp_tools: context.mcp_tools(),
+        config: context.config(),
+        deployment_plugins: context.deployment_plugins_seam(),
+    };
+    super::super::complete_sign_in(
+        writes,
+        &pending,
+        &crate::oauth::OAuthTokenResponse {
+            access_token: "first".to_owned(),
+            refresh_token: Some("refresh-1".to_owned()),
+            expires_in: Some(3600),
+            scope: None,
+        },
+    )
+    .await
+    .unwrap();
+    let stored = stored_oauth(&space, server, Some(alice.id)).await;
+    assert_eq!(
+        stored.client_source,
+        crate::secrets::OAuthClientSource::User
+    );
+    assert_eq!(stored.client_id, "alice-client");
+    assert_eq!(stored.refresh_token.as_deref(), Some("refresh-1"));
+    assert!(
+        space
+            .plane
+            .secrets
+            .stored_mcp_credential(server, None)
+            .await
+            .unwrap()
+            .is_none(),
+        "the member's sign-in writes only their own slot"
+    );
+
+    let resolved = super::super::selected_mcp_credential(
+        &space.plane.secrets,
+        &space.plane.oauth,
+        &space.plane.config.mcp.oauth_clients,
+        space.plane.config.policy.security.clone(),
+        server,
+        alice.id,
+    )
+    .await
+    .unwrap();
+    let refreshed = crate::mcp::refresh_after_rejection(
+        &space.plane.secrets,
+        &space.plane.oauth,
+        server,
+        alice.id,
+        space.plane.config.policy.security.clone(),
+        &space.plane.config.mcp.oauth_clients,
+        &resolved,
+    )
+    .await
+    .unwrap();
+    assert_eq!(refreshed.token(), Some("refreshed"));
+    assert!(
+        refreshed.redactions().contains(&"alice-secret".to_owned()),
+        "a refreshed personal credential scrubs the member's client secret"
+    );
+    let rotated = stored_oauth(&space, server, Some(alice.id)).await;
+    assert_eq!(rotated.refresh_token.as_deref(), Some("refresh-2"));
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        let expected = format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode("alice-client:alice-secret")
+        );
+        assert_eq!(seen[0].0.as_deref(), Some(expected.as_str()));
+        assert_eq!(
+            seen[0].1.get("refresh_token").map(String::as_str),
+            Some("refresh-1")
+        );
+        assert!(
+            !seen[0].1.contains_key("client_secret"),
+            "a confidential client authenticates with HTTP Basic, not a form secret"
+        );
+    }
+
+    clear_oauth_client(&space, &alice, server, neha::record::McpScope::User).await;
+    assert!(
+        space
+            .plane
+            .secrets
+            .stored_mcp_credential(server, Some(alice.id))
+            .await
+            .unwrap()
+            .is_none(),
+        "clearing the override drops the member's token"
+    );
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_oauth_client_secret(server, Some(alice.id))
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        space
+            .plane
+            .secrets
+            .mcp_oauth_client_secret(server, None)
+            .await
+            .unwrap()
+            .is_some(),
+        "the Space client's secret stays"
+    );
+    let state = space.plane.state.read().unwrap();
+    let server_view = state.mcp(server).unwrap();
+    assert_eq!(
+        server_view
+            .oauth_client
+            .as_ref()
+            .map(|client| client.client_id.as_str()),
+        Some("space-client")
+    );
+    assert!(!server_view.user_oauth_clients.contains_key(&alice.id));
+    let fallback = super::super::mcp::effective_oauth_client(
+        server_view,
+        &space.plane.config.mcp.oauth_clients,
+        alice.id,
+    )
+    .expect("the Space client is the fallback");
+    assert_eq!(fallback.client_id, "space-client");
+    assert_eq!(
+        fallback.source,
+        neha_record::state::McpOAuthClientSource::Space
+    );
+    drop(state);
+    token_task.abort();
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_member_public_override_signs_in_refreshes_without_a_secret_and_clears_back() {
+    let (token_endpoint, seen, token_task) = rotating_token_endpoint().await;
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let bob = account(false);
+    join_member(&space, &bob).await;
+    let (url, _log, server_task) = fake_mcp_server().await;
+    let server = space.connect_server(admin.id, "docs", &url).await;
+    configure_oauth_client(
+        &space,
+        &admin,
+        server,
+        neha::record::McpScope::Space,
+        "space-client",
+        None,
+        neha::record::OAuthTokenAuthMethod::None,
+    )
+    .await;
+    configure_oauth_client(
+        &space,
+        &bob,
+        server,
+        neha::record::McpScope::User,
+        "bob-client",
+        None,
+        neha::record::OAuthTokenAuthMethod::None,
+    )
+    .await;
+    let view = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .mcp(server)
+        .unwrap()
+        .user_oauth_clients
+        .get(&bob.id)
+        .cloned()
+        .expect("the public override is projected");
+    assert!(!view.has_secret);
+    let plan = personal_sign_in_plan(&view, &token_endpoint, &url);
+    let pending = super::super::PendingExchange {
+        sign_in: Id::new(),
+        account: bob.id,
+        server: Some(server),
+        name: None,
+        url: url.clone(),
+        scope: neha::record::McpScope::User,
+        plan,
+        app_return: false,
+    };
+    let context = space.context();
+    let writes = super::super::SignInWrites {
+        store: context.store(),
+        state: context.state(),
+        secrets: context.secrets(),
+        locks: context.locks(),
+        mcp_tools: context.mcp_tools(),
+        config: context.config(),
+        deployment_plugins: context.deployment_plugins_seam(),
+    };
+    super::super::complete_sign_in(
+        writes,
+        &pending,
+        &crate::oauth::OAuthTokenResponse {
+            access_token: "first".to_owned(),
+            refresh_token: Some("refresh-1".to_owned()),
+            expires_in: Some(3600),
+            scope: None,
+        },
+    )
+    .await
+    .unwrap();
+    let stored = stored_oauth(&space, server, Some(bob.id)).await;
+    assert_eq!(
+        stored.client_source,
+        crate::secrets::OAuthClientSource::User
+    );
+    assert_eq!(stored.auth_method, neha::record::OAuthTokenAuthMethod::None);
+    assert_eq!(stored.client_id, "bob-client");
+
+    let resolved = super::super::selected_mcp_credential(
+        &space.plane.secrets,
+        &space.plane.oauth,
+        &space.plane.config.mcp.oauth_clients,
+        space.plane.config.policy.security.clone(),
+        server,
+        bob.id,
+    )
+    .await
+    .unwrap();
+    let refreshed = crate::mcp::refresh_after_rejection(
+        &space.plane.secrets,
+        &space.plane.oauth,
+        server,
+        bob.id,
+        space.plane.config.policy.security.clone(),
+        &space.plane.config.mcp.oauth_clients,
+        &resolved,
+    )
+    .await
+    .unwrap();
+    assert_eq!(refreshed.token(), Some("refreshed"));
+    assert_eq!(
+        stored_oauth(&space, server, Some(bob.id))
+            .await
+            .refresh_token
+            .as_deref(),
+        Some("refresh-2")
+    );
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].0, None,
+            "a public client presents no Authorization header"
+        );
+        assert_eq!(
+            seen[0].1.get("client_id").map(String::as_str),
+            Some("bob-client")
+        );
+        assert!(
+            !seen[0].1.contains_key("client_secret"),
+            "a public client sends no client secret"
+        );
+    }
+
+    clear_oauth_client(&space, &bob, server, neha::record::McpScope::User).await;
+    assert!(
+        space
+            .plane
+            .secrets
+            .stored_mcp_credential(server, Some(bob.id))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let state = space.plane.state.read().unwrap();
+    let server_view = state.mcp(server).unwrap();
+    let fallback = super::super::mcp::effective_oauth_client(
+        server_view,
+        &space.plane.config.mcp.oauth_clients,
+        bob.id,
+    )
+    .expect("the Space public client is the fallback");
+    assert_eq!(fallback.client_id, "space-client");
+    assert_eq!(
+        fallback.auth_method,
+        neha::record::OAuthTokenAuthMethod::None
+    );
+    drop(state);
+    token_task.abort();
     server_task.abort();
 }

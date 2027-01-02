@@ -7,6 +7,47 @@ use neha_space_api::responses::{
     McpOAuthClientResult, McpOAuthClientSource, McpOAuthInfoReason, McpOAuthInfoResult,
 };
 
+/// Records one member in the test Space so member-slot cleanup sees them.
+async fn join_member(space: &TestSpace, member: &crate::identity::Account) {
+    space
+        .record(
+            Id::new(),
+            "join-member",
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(member.id),
+                json!({
+                    "display_name": member.display_name,
+                    "is_admin": member.is_admin,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+}
+
+/// One OAuth credential envelope for a stored-token fixture.
+fn oauth_credential(
+    token: &str,
+    source: crate::secrets::OAuthClientSource,
+) -> crate::secrets::StoredMcpCredential {
+    crate::secrets::StoredMcpCredential::OAuth(crate::secrets::OAuthCredential {
+        v: 1,
+        authorization: Id::new(),
+        client_source: source,
+        access_token: token.to_owned(),
+        refresh_token: Some(format!("{token}-refresh")),
+        expires_at: None,
+        token_endpoint: "https://gmail.example.com/token".to_owned(),
+        client_id: "client".to_owned(),
+        resource: "https://gmail.example.com/mcp".to_owned(),
+        send_resource: true,
+        scope: None,
+        auth_method: neha::record::OAuthTokenAuthMethod::None,
+        refresh_failed: false,
+    })
+}
+
 /// A Space server the Admin connected.
 async fn connect_space_server(space: &TestSpace, admin: Id, url: &str) -> Id {
     space.connect_server(admin, "gmail", url).await
@@ -104,6 +145,37 @@ async fn set_with(
     auth_method: Option<neha::record::OAuthTokenAuthMethod>,
     send_resource: Option<bool>,
 ) -> Result<Outcome, ApiError> {
+    set_scoped(
+        space,
+        account,
+        command,
+        fingerprint,
+        server,
+        None,
+        client_id,
+        client_secret,
+        scopes,
+        auth_method,
+        send_resource,
+    )
+    .await
+}
+
+/// Configures one server's client for an explicit target scope.
+#[allow(clippy::too_many_arguments)]
+async fn set_scoped(
+    space: &TestSpace,
+    account: &crate::identity::Account,
+    command: Id,
+    fingerprint: &str,
+    server: Id,
+    scope: Option<neha::record::McpScope>,
+    client_id: &str,
+    client_secret: Option<&str>,
+    scopes: Option<&str>,
+    auth_method: Option<neha::record::OAuthTokenAuthMethod>,
+    send_resource: Option<bool>,
+) -> Result<Outcome, ApiError> {
     let context = space.context();
     super::super::oauth_client::mcp_oauth_client_set(
         CommandEnvelope {
@@ -113,6 +185,7 @@ async fn set_with(
             fingerprint: fingerprint.to_owned(),
         },
         server,
+        scope,
         client_id.to_owned(),
         client_secret.map(|secret| VaultSecret::from(secret.to_owned())),
         scopes.map(str::to_owned),
@@ -130,6 +203,18 @@ async fn clear(
     fingerprint: &str,
     server: Id,
 ) -> Result<Outcome, ApiError> {
+    clear_scoped(space, account, command, fingerprint, server, None).await
+}
+
+/// Clears one server's client for an explicit target scope.
+async fn clear_scoped(
+    space: &TestSpace,
+    account: &crate::identity::Account,
+    command: Id,
+    fingerprint: &str,
+    server: Id,
+    scope: Option<neha::record::McpScope>,
+) -> Result<Outcome, ApiError> {
     let context = space.context();
     super::super::oauth_client::mcp_oauth_client_clear(
         CommandEnvelope {
@@ -139,6 +224,7 @@ async fn clear(
             fingerprint: fingerprint.to_owned(),
         },
         server,
+        scope,
     )
     .await
 }
@@ -226,7 +312,7 @@ async fn an_admin_configures_a_space_servers_client_with_its_secret_atomically()
         space
             .plane
             .secrets
-            .mcp_oauth_client_secret(server)
+            .mcp_oauth_client_secret(server, None)
             .await
             .unwrap()
             .map(|client| client.secret),
@@ -299,7 +385,7 @@ async fn setting_a_public_client_removes_the_stored_secret_in_the_same_append() 
         space
             .plane
             .secrets
-            .mcp_oauth_client_secret(server)
+            .mcp_oauth_client_secret(server, None)
             .await
             .unwrap()
             .map(|client| client.secret),
@@ -330,7 +416,7 @@ async fn setting_a_public_client_removes_the_stored_secret_in_the_same_append() 
         space
             .plane
             .secrets
-            .mcp_oauth_client_secret(server)
+            .mcp_oauth_client_secret(server, None)
             .await
             .unwrap(),
         None,
@@ -366,7 +452,7 @@ async fn an_empty_secret_string_is_a_public_client() {
         space
             .plane
             .secrets
-            .mcp_oauth_client_secret(server)
+            .mcp_oauth_client_secret(server, None)
             .await
             .unwrap(),
         None
@@ -422,7 +508,7 @@ async fn a_post_client_that_skips_the_resource_indicator_carries_its_settings_in
     let stored_secret = space
         .plane
         .secrets
-        .mcp_oauth_client_secret(server)
+        .mcp_oauth_client_secret(server, None)
         .await
         .unwrap()
         .expect("the secret is stored");
@@ -587,7 +673,7 @@ async fn mismatched_auth_method_and_secret_settings_are_refused_without_writing(
         space
             .plane
             .secrets
-            .mcp_oauth_client_secret(server)
+            .mcp_oauth_client_secret(server, None)
             .await
             .unwrap(),
         None
@@ -640,7 +726,7 @@ async fn a_failed_append_writes_neither_the_event_nor_the_secret() {
         space
             .plane
             .secrets
-            .mcp_oauth_client_secret(server)
+            .mcp_oauth_client_secret(server, None)
             .await
             .unwrap()
             .map(|client| client.secret),
@@ -654,19 +740,50 @@ async fn only_the_admin_or_a_personal_servers_owner_configures_a_client() {
     let space = TestSpace::open().await;
     let admin = account(true);
     let member = account(false);
+    join_member(&space, &member).await;
     let space_server =
         connect_space_server(&space, admin.id, "https://gmail.example.com/mcp").await;
 
-    // A Member cannot configure the Space's client.
+    // A Member configures their own override by default, but never the
+    // Space's shared client.
+    let personal_override = set(
+        &space,
+        &member,
+        Id::new(),
+        "member-set",
+        space_server,
+        "client-1",
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let answer = result(&personal_override);
+    assert_eq!(answer.client_scope, neha::record::McpScope::User);
+    assert_eq!(answer.source, Some(McpOAuthClientSource::User));
+    {
+        let state = space.plane.state.read().unwrap();
+        let view = state.mcp(space_server).unwrap();
+        assert!(view.oauth_client.is_none());
+        assert_eq!(
+            view.user_oauth_clients
+                .get(&member.id)
+                .map(|client| client.client_id.as_str()),
+            Some("client-1")
+        );
+    }
     let cursor = space.plane.store.last_seq().await.unwrap();
     let forbidden = refused(
-        set(
+        set_scoped(
             &space,
             &member,
             Id::new(),
-            "member-set",
+            "member-space-set",
             space_server,
+            Some(neha::record::McpScope::Space),
             "client-1",
+            None,
+            None,
             None,
             None,
         )
@@ -674,6 +791,18 @@ async fn only_the_admin_or_a_personal_servers_owner_configures_a_client() {
     );
     assert_eq!(forbidden.code(), ErrorCode::Forbidden);
     assert_eq!(space.plane.store.last_seq().await.unwrap(), cursor);
+    let forbidden_clear = refused(
+        clear_scoped(
+            &space,
+            &member,
+            Id::new(),
+            "member-space-clear",
+            space_server,
+            Some(neha::record::McpScope::Space),
+        )
+        .await,
+    );
+    assert_eq!(forbidden_clear.code(), ErrorCode::Forbidden);
 
     // A Member configures the server they connected themselves.
     let personal = connect_personal_server(&space, member.id, "personal").await;
@@ -721,6 +850,25 @@ async fn only_the_admin_or_a_personal_servers_owner_configures_a_client() {
         .await,
     );
     assert_eq!(refused_admin.code(), ErrorCode::Forbidden);
+
+    // A personal server has no Space-level client slot.
+    let invalid = refused(
+        set_scoped(
+            &space,
+            &member,
+            Id::new(),
+            "owner-space-set",
+            personal,
+            Some(neha::record::McpScope::Space),
+            "client-5",
+            None,
+            None,
+            None,
+            None,
+        )
+        .await,
+    );
+    assert_eq!(invalid.code(), ErrorCode::InvalidArgument);
 }
 
 #[tokio::test]
@@ -767,7 +915,7 @@ async fn clearing_a_client_removes_the_secret_and_is_idempotent() {
         space
             .plane
             .secrets
-            .mcp_oauth_client_secret(server)
+            .mcp_oauth_client_secret(server, None)
             .await
             .unwrap(),
         None
@@ -799,7 +947,17 @@ async fn clearing_a_client_removes_the_secret_and_is_idempotent() {
     );
 
     // A Member cannot clear the Space's client.
-    let refused_clear = refused(clear(&space, &member, Id::new(), "clear:member", server).await);
+    let refused_clear = refused(
+        clear_scoped(
+            &space,
+            &member,
+            Id::new(),
+            "clear:member",
+            server,
+            Some(neha::record::McpScope::Space),
+        )
+        .await,
+    );
     assert_eq!(refused_clear.code(), ErrorCode::Forbidden);
 
     // An unknown server is not found.
@@ -1560,4 +1718,629 @@ async fn a_client_metadata_sign_in_refuses_a_loopback_origin() {
         space.plane.signins.lock().await.is_empty(),
         "a refused sign-in leaves no pending flow"
     );
+}
+
+#[tokio::test]
+async fn a_member_override_keeps_other_slots_and_the_space_client_intact() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let alice = account(false);
+    let bob = account(false);
+    join_member(&space, &alice).await;
+    join_member(&space, &bob).await;
+    let server = connect_space_server(&space, admin.id, "https://gmail.example.com/mcp").await;
+
+    // The Admin configures the Space's shared client.
+    set_scoped(
+        &space,
+        &admin,
+        Id::new(),
+        "set:space",
+        server,
+        Some(neha::record::McpScope::Space),
+        "space-client",
+        Some("space-secret"),
+        Some("mail.read"),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Existing credentials for Alice, Bob, the Space slot, and the Admin's
+    // static bearer token.
+    let secrets = &space.plane.secrets;
+    secrets
+        .store_stored_mcp_credential(
+            server,
+            Some(alice.id),
+            &oauth_credential("alice-token", crate::secrets::OAuthClientSource::Space),
+        )
+        .await
+        .unwrap();
+    secrets
+        .store_stored_mcp_credential(
+            server,
+            Some(bob.id),
+            &oauth_credential("bob-token", crate::secrets::OAuthClientSource::Space),
+        )
+        .await
+        .unwrap();
+    secrets
+        .store_stored_mcp_credential(
+            server,
+            None,
+            &oauth_credential("space-token", crate::secrets::OAuthClientSource::Space),
+        )
+        .await
+        .unwrap();
+    secrets
+        .store_mcp_credential(server, Some(admin.id), "admin-static-token")
+        .await
+        .unwrap();
+
+    // Alice sets her personal override: only her own OAuth token slot is
+    // invalidated, never Bob's, the Space slot, or a static bearer.
+    let configured = set_scoped(
+        &space,
+        &alice,
+        Id::new(),
+        "set:alice",
+        server,
+        Some(neha::record::McpScope::User),
+        "alice-client",
+        Some("alice-secret"),
+        Some("read"),
+        Some(neha::record::OAuthTokenAuthMethod::ClientSecretBasic),
+        None,
+    )
+    .await
+    .unwrap();
+    let answer = result(&configured);
+    assert_eq!(answer.client_scope, neha::record::McpScope::User);
+    assert_eq!(answer.source, Some(McpOAuthClientSource::User));
+    {
+        let state = space.plane.state.read().unwrap();
+        let view = state.mcp(server).unwrap();
+        assert_eq!(
+            view.oauth_client
+                .as_ref()
+                .map(|client| client.client_id.as_str()),
+            Some("space-client")
+        );
+        assert_eq!(
+            view.user_oauth_clients
+                .get(&alice.id)
+                .map(|client| (client.client_id.as_str(), client.source)),
+            Some(("alice-client", McpOAuthClientSource::User))
+        );
+    }
+    assert_eq!(
+        secrets
+            .mcp_oauth_client_secret(server, None)
+            .await
+            .unwrap()
+            .map(|client| client.secret),
+        Some("space-secret".to_owned())
+    );
+    assert_eq!(
+        secrets
+            .mcp_oauth_client_secret(server, Some(alice.id))
+            .await
+            .unwrap()
+            .map(|client| client.secret),
+        Some("alice-secret".to_owned())
+    );
+    assert!(
+        !secrets
+            .has_mcp_credential(server, Some(alice.id))
+            .await
+            .unwrap(),
+        "Alice's old OAuth token is dropped"
+    );
+    assert!(
+        secrets
+            .stored_mcp_credential(server, Some(bob.id))
+            .await
+            .unwrap()
+            .is_some(),
+        "Bob's token is untouched"
+    );
+    assert!(
+        secrets
+            .stored_mcp_credential(server, None)
+            .await
+            .unwrap()
+            .is_some(),
+        "the Space slot is untouched"
+    );
+    assert_eq!(
+        secrets
+            .mcp_credential(server, Some(admin.id))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("admin-static-token"),
+        "a static bearer is untouched"
+    );
+    let events = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events;
+    let set_event = events
+        .iter()
+        .rev()
+        .find(|event| event.kind == EventKind::McpOAuthClientSet)
+        .expect("the personal override is recorded");
+    assert_eq!(set_event.data["user"], json!(alice.id));
+    assert_eq!(set_event.data["scope"], json!("user"));
+    assert!(!set_event.data.to_string().contains("alice-secret"));
+
+    // Bob omits --scope: a member defaults to their own override.
+    let bob_set = set(
+        &space,
+        &bob,
+        Id::new(),
+        "set:bob",
+        server,
+        "bob-client",
+        Some("bob-secret"),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result(&bob_set).client_scope, neha::record::McpScope::User);
+    assert_eq!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .mcp(server)
+            .unwrap()
+            .user_oauth_clients
+            .get(&bob.id)
+            .map(|client| client.client_id.as_str()),
+        Some("bob-client")
+    );
+    assert!(
+        !secrets
+            .has_mcp_credential(server, Some(bob.id))
+            .await
+            .unwrap()
+    );
+
+    // Re-store Bob's token to prove Alice's clear touches only Alice's slot.
+    secrets
+        .store_stored_mcp_credential(
+            server,
+            Some(bob.id),
+            &oauth_credential("bob-token-2", crate::secrets::OAuthClientSource::User),
+        )
+        .await
+        .unwrap();
+    let cleared = clear_scoped(
+        &space,
+        &alice,
+        Id::new(),
+        "clear:alice",
+        server,
+        Some(neha::record::McpScope::User),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result(&cleared).client_scope, neha::record::McpScope::User);
+    {
+        let state = space.plane.state.read().unwrap();
+        let view = state.mcp(server).unwrap();
+        assert!(!view.user_oauth_clients.contains_key(&alice.id));
+        assert!(view.user_oauth_clients.contains_key(&bob.id));
+        assert_eq!(
+            view.oauth_client
+                .as_ref()
+                .map(|client| client.client_id.as_str()),
+            Some("space-client")
+        );
+    }
+    assert_eq!(
+        secrets
+            .mcp_oauth_client_secret(server, Some(alice.id))
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        secrets
+            .mcp_oauth_client_secret(server, Some(bob.id))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        secrets
+            .mcp_oauth_client_secret(server, None)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        secrets
+            .stored_mcp_credential(server, Some(bob.id))
+            .await
+            .unwrap()
+            .is_some(),
+        "Alice's clear leaves Bob's personal session alone"
+    );
+    assert!(
+        secrets
+            .stored_mcp_credential(server, None)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        secrets
+            .mcp_credential(server, Some(admin.id))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("admin-static-token")
+    );
+    let clear_event = space
+        .plane
+        .store
+        .reader()
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events
+        .into_iter()
+        .rev()
+        .find(|event| event.kind == EventKind::McpOAuthClientCleared)
+        .expect("the personal clear is recorded");
+    assert_eq!(clear_event.data["user"], json!(alice.id));
+    assert_eq!(clear_event.data["scope"], json!("user"));
+}
+
+#[tokio::test]
+async fn replacing_or_clearing_a_space_client_keeps_personal_override_sessions() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let alice = account(false);
+    let bob = account(false);
+    join_member(&space, &alice).await;
+    join_member(&space, &bob).await;
+    let server = connect_space_server(&space, admin.id, "https://gmail.example.com/mcp").await;
+    let secrets = &space.plane.secrets;
+    set_scoped(
+        &space,
+        &admin,
+        Id::new(),
+        "set:space-a",
+        server,
+        Some(neha::record::McpScope::Space),
+        "space-client-a",
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let seed = || async {
+        secrets
+            .store_stored_mcp_credential(
+                server,
+                Some(alice.id),
+                &oauth_credential("alice-personal", crate::secrets::OAuthClientSource::User),
+            )
+            .await
+            .unwrap();
+        secrets
+            .store_stored_mcp_credential(
+                server,
+                Some(bob.id),
+                &oauth_credential("bob-space", crate::secrets::OAuthClientSource::Space),
+            )
+            .await
+            .unwrap();
+        secrets
+            .store_stored_mcp_credential(
+                server,
+                None,
+                &oauth_credential("space-shared", crate::secrets::OAuthClientSource::Space),
+            )
+            .await
+            .unwrap();
+        secrets
+            .store_mcp_credential(server, Some(admin.id), "admin-static")
+            .await
+            .unwrap();
+    };
+    seed().await;
+
+    // Replacing the Space client drops only credentials issued to the Space
+    // client; Alice's personal-app session survives.
+    set_scoped(
+        &space,
+        &admin,
+        Id::new(),
+        "set:space-b",
+        server,
+        Some(neha::record::McpScope::Space),
+        "space-client-b",
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        secrets
+            .stored_mcp_credential(server, Some(alice.id))
+            .await
+            .unwrap()
+            .as_ref()
+            .map(|credential| credential.bearer()),
+        Some("alice-personal")
+    );
+    assert!(
+        !secrets
+            .has_mcp_credential(server, Some(bob.id))
+            .await
+            .unwrap()
+    );
+    assert!(!secrets.has_mcp_credential(server, None).await.unwrap());
+    assert_eq!(
+        secrets
+            .mcp_credential(server, Some(admin.id))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("admin-static")
+    );
+
+    seed().await;
+    // Clearing the Space client follows the same precise rule.
+    clear_scoped(
+        &space,
+        &admin,
+        Id::new(),
+        "clear:space",
+        server,
+        Some(neha::record::McpScope::Space),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        secrets
+            .stored_mcp_credential(server, Some(alice.id))
+            .await
+            .unwrap()
+            .as_ref()
+            .map(|credential| credential.bearer()),
+        Some("alice-personal")
+    );
+    assert!(
+        !secrets
+            .has_mcp_credential(server, Some(bob.id))
+            .await
+            .unwrap()
+    );
+    assert!(!secrets.has_mcp_credential(server, None).await.unwrap());
+    assert_eq!(
+        secrets
+            .mcp_credential(server, Some(admin.id))
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("admin-static")
+    );
+}
+
+#[tokio::test]
+async fn a_space_shared_sign_in_skips_the_admins_personal_override() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let member = account(false);
+    join_member(&space, &member).await;
+    let discovery = discovery_server(false).await;
+    let server = connect_space_server(&space, admin.id, &discovery.url).await;
+    set_scoped(
+        &space,
+        &admin,
+        Id::new(),
+        "set:space",
+        server,
+        Some(neha::record::McpScope::Space),
+        "space-client",
+        Some("space-secret"),
+        Some("mail.read"),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    set_scoped(
+        &space,
+        &admin,
+        Id::new(),
+        "set:admin-personal",
+        server,
+        Some(neha::record::McpScope::User),
+        "admin-personal",
+        Some("admin-secret"),
+        Some("mail.read"),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let context = space.context();
+    // The Admin's Space shared sign-in skips their own personal override.
+    start_sign_in(
+        &context,
+        &admin,
+        neha::surface::McpSignInStart {
+            server: Some(server),
+            name: None,
+            url: None,
+            scope: Some(neha::record::McpScope::Space),
+            redirect_uri: None,
+        },
+    )
+    .await
+    .unwrap();
+    {
+        let signins = space.plane.signins.lock().await;
+        let pending = signins
+            .values()
+            .find(|pending| matches!(pending.status, SignInStatus::Pending))
+            .expect("the Space sign-in is pending");
+        assert_eq!(pending.plan.client_id, "space-client");
+        assert_eq!(
+            pending.plan.client_source,
+            crate::secrets::OAuthClientSource::Space
+        );
+        assert_eq!(pending.plan.client_secret.as_deref(), Some("space-secret"));
+        assert_eq!(
+            pending
+                .plan
+                .space_client
+                .as_ref()
+                .map(|client| client.source),
+            Some(crate::secrets::OAuthClientSource::Space)
+        );
+    }
+
+    // The Admin's personal sign-in uses their override.
+    start_sign_in(
+        &context,
+        &admin,
+        neha::surface::McpSignInStart {
+            server: Some(server),
+            name: None,
+            url: None,
+            scope: Some(neha::record::McpScope::User),
+            redirect_uri: None,
+        },
+    )
+    .await
+    .unwrap();
+    {
+        let signins = space.plane.signins.lock().await;
+        let pending = signins
+            .values()
+            .find(|pending| pending.plan.client_id == "admin-personal")
+            .expect("the personal sign-in is pending");
+        assert_eq!(
+            pending.plan.client_source,
+            crate::secrets::OAuthClientSource::User
+        );
+        assert_eq!(pending.plan.client_secret.as_deref(), Some("admin-secret"));
+        assert_eq!(
+            pending
+                .plan
+                .space_client
+                .as_ref()
+                .map(|client| client.source),
+            Some(crate::secrets::OAuthClientSource::User)
+        );
+    }
+
+    // A member without an override falls back to the Space client; with an
+    // override their personal sign-in uses it.
+    let member_before = info(&space, &member, server).await.unwrap();
+    assert_eq!(
+        member_before
+            .oauth_client
+            .as_ref()
+            .map(|client| (client.client_id.as_str(), client.source)),
+        Some(("space-client", McpOAuthClientSource::Space))
+    );
+    assert_eq!(
+        member_before
+            .space_oauth_client
+            .as_ref()
+            .map(|client| client.client_id.as_str()),
+        Some("space-client")
+    );
+    set_scoped(
+        &space,
+        &member,
+        Id::new(),
+        "set:member-personal",
+        server,
+        Some(neha::record::McpScope::User),
+        "member-client",
+        None,
+        Some("mail.read"),
+        Some(neha::record::OAuthTokenAuthMethod::None),
+        None,
+    )
+    .await
+    .unwrap();
+    start_sign_in(
+        &context,
+        &member,
+        neha::surface::McpSignInStart {
+            server: Some(server),
+            name: None,
+            url: None,
+            scope: None,
+            redirect_uri: None,
+        },
+    )
+    .await
+    .unwrap();
+    {
+        let signins = space.plane.signins.lock().await;
+        let pending = signins
+            .values()
+            .find(|pending| pending.account == member.id)
+            .expect("the member sign-in is pending");
+        assert_eq!(pending.plan.client_id, "member-client");
+        assert_eq!(
+            pending.plan.client_source,
+            crate::secrets::OAuthClientSource::User
+        );
+        assert_eq!(pending.plan.client_secret, None);
+    }
+    let member_after = info(&space, &member, server).await.unwrap();
+    assert_eq!(
+        member_after
+            .oauth_client
+            .as_ref()
+            .map(|client| (client.client_id.as_str(), client.source)),
+        Some(("member-client", McpOAuthClientSource::User))
+    );
+    assert_eq!(
+        member_after
+            .space_oauth_client
+            .as_ref()
+            .map(|client| (client.client_id.as_str(), client.source)),
+        Some(("space-client", McpOAuthClientSource::Space))
+    );
+    let admin_info = info(&space, &admin, server).await.unwrap();
+    assert_eq!(
+        admin_info
+            .oauth_client
+            .as_ref()
+            .map(|client| client.client_id.as_str()),
+        Some("admin-personal")
+    );
+    assert_eq!(
+        admin_info
+            .space_oauth_client
+            .as_ref()
+            .map(|client| client.client_id.as_str()),
+        Some("space-client")
+    );
+    assert!(admin_info.sign_in_ready);
 }

@@ -1478,6 +1478,7 @@ fn mcp_oauth_client_commands_round_trip_without_printing_the_secret() {
     let sentinel = "oauth-client-secret-42";
     let set = CommandCall::McpOAuthClientSet {
         server,
+        scope: None,
         client_id: "client-1".to_owned(),
         client_secret: Some(VaultSecret::from(sentinel.to_owned())),
         scopes: Some("mail.read mail.send".to_owned()),
@@ -1506,6 +1507,7 @@ fn mcp_oauth_client_commands_round_trip_without_printing_the_secret() {
         public,
         CommandCall::McpOAuthClientSet {
             server,
+            scope: None,
             client_id: "client-2".to_owned(),
             client_secret: None,
             scopes: None,
@@ -1520,7 +1522,10 @@ fn mcp_oauth_client_commands_round_trip_without_printing_the_secret() {
 
     for (command, name) in [
         (
-            CommandCall::McpOAuthClientClear { server },
+            CommandCall::McpOAuthClientClear {
+                server,
+                scope: None,
+            },
             "mcp_oauth_client_clear",
         ),
         (CommandCall::McpOAuthInfo { server }, "mcp_oauth_info"),

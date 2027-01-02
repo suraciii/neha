@@ -8,8 +8,8 @@ use crate::memory::{MemoryKind, MemoryScope};
 pub use crate::record::QuestionAnswer;
 use crate::record::{
     ApprovalMode, ComputerUpdatePolicy, GroupBotSubscription, GroupMemberRef, GroupPrincipal,
-    GroupRole, InFlightMode, LocalExecutionPolicy, OAuthTokenAuthMethod, OutgoingDraftValues,
-    PageAccess, RuleEffect, TaskState,
+    GroupRole, InFlightMode, LocalExecutionPolicy, McpScope, OAuthTokenAuthMethod,
+    OutgoingDraftValues, PageAccess, RuleEffect, TaskState,
 };
 use crate::seq::Seq;
 
@@ -1389,6 +1389,13 @@ pub enum CommandCall {
     McpOAuthClientSet {
         /// The HTTP server the client belongs to.
         server: Id,
+        /// Which client slot the command targets: `user` configures the
+        /// caller's personal override on a Space server (or a personal
+        /// server's own client), `space` configures a Space server's shared
+        /// client. Omitted keeps the historical Admin default of `space` and
+        /// targets the caller's personal override for a member.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<McpScope>,
         /// The client identifier the authorization server issued.
         client_id: String,
         /// The client secret, when the client is confidential.
@@ -1414,6 +1421,13 @@ pub enum CommandCall {
     McpOAuthClientClear {
         /// The server.
         server: Id,
+        /// Which client slot the command targets: `user` clears the caller's
+        /// personal override on a Space server (or a personal server's own
+        /// client), `space` clears a Space server's shared client. Omitted
+        /// keeps the historical Admin default of `space` and targets the
+        /// caller's personal override for a member.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<McpScope>,
     },
     /// Reports the OAuth client a server would sign in with, and the redirect
     /// URI an Admin registers at the authorization server.

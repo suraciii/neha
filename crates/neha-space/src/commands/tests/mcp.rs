@@ -5335,6 +5335,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
         )]),
         by: Id::new(),
         oauth_client: None,
+        user_oauth_clients: Default::default(),
         auth_required: false,
         seq: neha::seq::Seq::ZERO,
     };
@@ -13186,4 +13187,83 @@ async fn conversation_preflight_strips_bidi_overrides_from_tool_names_and_bot_na
     }
     assert!(summary.contains("ScoutBot"), "{summary}");
     assert!(summary.contains("readtxtok"), "{summary}");
+}
+
+#[tokio::test]
+async fn a_members_personal_oauth_client_secret_is_scrubbed_from_app_context() {
+    use neha::record::AppContextEntry;
+    use neha::surface::MessageSend;
+
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let member = account(false);
+    ensure_user(&space, &admin).await;
+    ensure_user(&space, &member).await;
+    let server = space
+        .connect_server(admin.id, "docs", "https://docs.example/mcp")
+        .await;
+    let secret = "member-client/secret+444";
+    space
+        .plane
+        .secrets
+        .store_mcp_oauth_client_secret(
+            server,
+            Some(member.id),
+            "member-client",
+            neha::record::OAuthTokenAuthMethod::ClientSecretBasic,
+            secret,
+        )
+        .await
+        .unwrap();
+    let (chat, card) = app_card_chat(&space, &member, server).await;
+    let context = space.context();
+    let outcome = crate::dispatch::send::message_send(
+        &context.send_env(),
+        &member,
+        Id::new(),
+        Id::new(),
+        "member-personal-client-secret".to_owned(),
+        MessageSend {
+            chat,
+            text: "User question still goes through".to_owned(),
+            file: None,
+            files: Vec::new(),
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: vec![AppContextEntry {
+                message: card,
+                text: format!("state leaks {secret}"),
+            }],
+            locale: None,
+        },
+        None,
+    )
+    .await
+    .expect("the send succeeds with a scrubbed app_context");
+    let user_msg: Id = serde_json::from_value(outcome.result["message"].clone()).unwrap();
+    let serialized_events = serde_json::to_string(&outcome.events).unwrap();
+    assert!(
+        !serialized_events.contains(secret),
+        "the member's personal OAuth client secret leaked into events: {serialized_events}"
+    );
+    let mut replayed = neha_record::state::ReplayState::default();
+    space
+        .plane
+        .store
+        .backend()
+        .replay(&mut replayed)
+        .await
+        .unwrap();
+    let recorded = replayed.message(user_msg, chat).unwrap();
+    assert_eq!(recorded.app_context.len(), 1);
+    assert_eq!(recorded.app_context[0].message, card);
+    assert!(
+        recorded.app_context[0].text.contains("[redacted]"),
+        "the scrubbed entry carries [redacted]: {:?}",
+        recorded.app_context
+    );
 }

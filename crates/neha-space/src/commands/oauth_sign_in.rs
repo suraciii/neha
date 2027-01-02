@@ -451,7 +451,13 @@ pub(crate) async fn complete_sign_in(
                 return Err("the MCP server is no longer connected".to_owned());
             };
             if let Some(snapshot) = &pending.plan.space_client {
-                let unchanged = found.oauth_client.as_ref().is_some_and(|view| {
+                let view = match snapshot.source {
+                    crate::secrets::OAuthClientSource::User => {
+                        found.user_oauth_clients.get(&pending.account)
+                    }
+                    _ => found.oauth_client.as_ref(),
+                };
+                let unchanged = view.is_some_and(|view| {
                     view.generation == snapshot.generation
                         && view.client_id == snapshot.client_id
                         && view.auth_method == snapshot.auth_method
@@ -462,9 +468,13 @@ pub(crate) async fn complete_sign_in(
                     return Err("the MCP server's OAuth client changed while signing in".to_owned());
                 }
                 if snapshot.has_secret {
+                    let slot = match snapshot.source {
+                        crate::secrets::OAuthClientSource::User => Some(pending.account),
+                        _ => None,
+                    };
                     let identity = writes
                         .secrets
-                        .mcp_oauth_client_secret(existing)
+                        .mcp_oauth_client_secret(existing, slot)
                         .await
                         .map_err(|_| "the Space cannot read the OAuth client secret".to_owned())?;
                     let matches = identity.is_some_and(|client| {
@@ -685,7 +695,7 @@ pub(super) async fn mcp_sign_in_start(
     // takes the caller's own credential unless the Admin asks for the Space's.
     // A new server is named and addressed here and enters the record only when
     // its sign-in finishes.
-    let (target, name, url, scope, headers, space_client) = match server {
+    let (target, name, url, scope, headers, configured) = match server {
         Some(server) => {
             if name.is_some() || url.is_some() {
                 return Err(ApiError::invalid_argument(
@@ -729,14 +739,25 @@ pub(super) async fn mcp_sign_in_start(
             let Some(url) = existing.url else {
                 return Err(ApiError::invalid_argument(crate::mcp::STDIO_REFUSAL));
             };
-            (
-                Some(server),
-                None,
-                url,
-                scope,
-                existing.headers,
-                existing.oauth_client,
-            )
+            // A personal sign-in uses the member's own override first, then the
+            // server's configured client. A Space shared sign-in skips every
+            // member's override and uses only the server's configured client.
+            let configured = if scope == neha::record::McpScope::User {
+                existing
+                    .user_oauth_clients
+                    .get(&account.id)
+                    .cloned()
+                    .map(|client| (client, crate::secrets::OAuthClientSource::User))
+            } else {
+                None
+            }
+            .or_else(|| {
+                existing
+                    .oauth_client
+                    .clone()
+                    .map(|client| (client, crate::secrets::OAuthClientSource::Space))
+            });
+            (Some(server), None, url, scope, existing.headers, configured)
         }
         None => {
             // A new server enters the record only when its sign-in finishes,
@@ -844,7 +865,10 @@ pub(super) async fn mcp_sign_in_start(
         &deployment.oauth_clients,
         target,
         &url,
-        space_client.as_ref(),
+        configured
+            .as_ref()
+            .map(|(client, source)| (client, *source)),
+        Some(account.id),
         (!cli).then(|| client_metadata_origin(context)).flatten(),
     )
     .await?;
@@ -1089,7 +1113,8 @@ pub(super) async fn sign_in_client(
         &deployment.oauth_clients,
         server,
         url,
-        space,
+        space.map(|client| (client, crate::secrets::OAuthClientSource::Space)),
+        None,
         client_metadata_origin(context),
     )
     .await
@@ -1101,11 +1126,21 @@ async fn sign_in_client_with(
     oauth_clients: &[crate::config::OAuthClientConfig],
     server: Option<Id>,
     url: &str,
-    space: Option<&neha_record::state::McpOAuthClientView>,
+    configured: Option<(
+        &neha_record::state::McpOAuthClientView,
+        crate::secrets::OAuthClientSource,
+    )>,
+    account: Option<Id>,
     client_metadata_origin: Option<String>,
 ) -> Result<OAuthClientChoice, ApiError> {
-    if let Some(space) = space {
-        let client_secret = if space.has_secret {
+    if let Some((client, source)) = configured {
+        let secret_slot = match source {
+            crate::secrets::OAuthClientSource::User => Some(account.ok_or_else(|| {
+                ApiError::internal("a personal OAuth client names no MCP account")
+            })?),
+            _ => None,
+        };
+        let client_secret = if client.has_secret {
             let Some(server) = server else {
                 return Err(ApiError::internal(
                     "a preconfigured OAuth client names no MCP server",
@@ -1114,7 +1149,7 @@ async fn sign_in_client_with(
             let stored = context
                 .secrets
                 .provider_keys
-                .mcp_oauth_client_secret(server)
+                .mcp_oauth_client_secret(server, secret_slot)
                 .await
                 .map_err(|_| {
                     ApiError::internal("the MCP server's OAuth client secret cannot be read")
@@ -1126,7 +1161,7 @@ async fn sign_in_client_with(
             let stored = stored.ok_or_else(|| {
                 ApiError::invalid_argument("the MCP server's OAuth client secret is not stored")
             })?;
-            if stored.client_id != space.client_id || stored.auth_method != space.auth_method {
+            if stored.client_id != client.client_id || stored.auth_method != client.auth_method {
                 return Err(ApiError::invalid_argument(
                     "the MCP server's OAuth client secret belongs to another client",
                 ));
@@ -1137,18 +1172,19 @@ async fn sign_in_client_with(
         };
 
         return Ok(OAuthClientChoice {
-            client_id: Some(space.client_id.clone()),
+            client_id: Some(client.client_id.clone()),
             client_secret,
-            auth_method: space.auth_method,
-            scopes: space.scopes.clone(),
-            send_resource: space.send_resource,
-            client_source: crate::secrets::OAuthClientSource::Space,
+            auth_method: client.auth_method,
+            scopes: client.scopes.clone(),
+            send_resource: client.send_resource,
+            client_source: source,
             space_client: Some(crate::oauth::SignInSpaceClient {
-                client_id: space.client_id.clone(),
-                auth_method: space.auth_method,
-                scopes: space.scopes.clone(),
-                has_secret: space.has_secret,
-                generation: space.generation,
+                source,
+                client_id: client.client_id.clone(),
+                auth_method: client.auth_method,
+                scopes: client.scopes.clone(),
+                has_secret: client.has_secret,
+                generation: client.generation,
             }),
             client_metadata_origin: None,
         });
