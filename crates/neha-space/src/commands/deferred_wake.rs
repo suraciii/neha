@@ -26,10 +26,10 @@ use neha_loop::tools::{
     MAX_WAKE_DELAY_SECS, MAX_WAKE_REASON_CHARS, MIN_WAKE_DELAY_SECS, ScheduleWakeCall,
 };
 use neha_record::state::{LocalTrustTier, RunView, State, StateAccess as _, TaskView};
-use neha_record::store::AppendRequest;
 use neha_record::store::deferred_wake::{
     DeferredWakeRow, DeferredWakeStatus, MAX_DEFERRED_WAKES, thread_key,
 };
+use neha_record::store::{AppendRequest, DeferredWakeClaim};
 use serde_json::{Value, json};
 
 use crate::commands::plane::CommandPlane;
@@ -682,22 +682,17 @@ pub(crate) async fn fire_due(plane: &Arc<CommandPlane>, deps: &RunDeps) -> Resul
             None
         };
 
-        let Some(claimed) = plane
-            .store
-            .deferred_wakes()
-            .claim_due_deferred_wake(row.bot_id, row.chat_id, row.thread_id, expected_due_at, now)
-            .await
-            .map_err(|error| error.to_string())?
-        else {
-            continue;
-        };
-        plane.notify_deferred_wake_changed(claimed.chat_id, claimed.thread_id);
-
-        let externally_tainted =
-            row.externally_tainted || claimed.externally_tainted || origin_recheck_tainted;
+        let externally_tainted = row.externally_tainted || origin_recheck_tainted;
         if externally_tainted {
             origin_automation = None;
         }
+        let claimed = DeferredWakeRow {
+            status: DeferredWakeStatus::Fired,
+            due_at: None,
+            consecutive_wakes: row.consecutive_wakes.saturating_add(1),
+            updated_at: now,
+            ..row.clone()
+        };
         let budget_exhausted = claimed.consecutive_wakes >= MAX_DEFERRED_WAKES;
         let wake_text = build_wake_text(&claimed, origin_attended, budget_exhausted);
         let (command, fingerprint) = fire_command(
@@ -745,13 +740,25 @@ pub(crate) async fn fire_due(plane: &Arc<CommandPlane>, deps: &RunDeps) -> Resul
         let payload = serde_json::to_value(queued).map_err(|error| error.to_string())?;
         let draft = EventDraft::new(EventKind::RunQueued, Author::Bot(claimed.bot_id), payload)
             .acting(claimed.acting_user_id);
-        let request = AppendRequest::new(command, fingerprint, vec![draft]);
+        let request = AppendRequest::new(command, fingerprint, vec![draft])
+            .with_deferred_wake_claim(DeferredWakeClaim {
+                bot: claimed.bot_id,
+                chat: claimed.chat_id,
+                thread: claimed.thread_id,
+                expected_due_at,
+                now,
+            });
         match plane.store.append(request).await {
             Ok(appended) if !appended.existing => {
+                plane.notify_deferred_wake_changed(claimed.chat_id, claimed.thread_id);
                 plane.runs.enqueue_deps(deps, claimed.bot_id);
                 woken_bots.push(claimed.bot_id);
             }
             Ok(_) => {}
+            Err(neha_record::store::StoreError::DeferredWakeUnavailable) => {
+                // Another caller cancelled, rescheduled, or already fired the
+                // wake between our due read and the atomic claim.
+            }
             Err(error) => {
                 tracing::warn!(
                     target: "neha::deferred_wake",
@@ -763,32 +770,6 @@ pub(crate) async fn fire_due(plane: &Arc<CommandPlane>, deps: &RunDeps) -> Resul
                 deferred_error.get_or_insert_with(|| {
                     format!("deferred wake RunQueued append failed: {error}")
                 });
-                match plane
-                    .store
-                    .deferred_wakes()
-                    .restore_claimed_deferred_wake(
-                        claimed.bot_id,
-                        claimed.chat_id,
-                        claimed.thread_id,
-                        expected_due_at,
-                        now,
-                    )
-                    .await
-                {
-                    Ok(true) => {
-                        plane.notify_deferred_wake_changed(claimed.chat_id, claimed.thread_id);
-                    }
-                    Ok(false) => {}
-                    Err(rollback_error) => {
-                        tracing::warn!(
-                            target: "neha::deferred_wake",
-                            bot = %claimed.bot_id,
-                            chat = %claimed.chat_id,
-                            error = %rollback_error,
-                            "failed to restore claimed deferred wake after RunQueued append error"
-                        );
-                    }
-                }
             }
         }
     }
@@ -1025,17 +1006,28 @@ pub(crate) async fn cancel_pending_scope(
     bot: Option<Id>,
     exclude_origin_run: Option<Id>,
 ) -> u64 {
-    let now = plane.expiry.clock().now();
-    let cancelled = plane
+    cancel_pending_scope_core(&plane.core(), chat, thread, bot, exclude_origin_run).await
+}
+
+/// Cancels pending wakes in `(chat, thread)` through a borrowed command core.
+pub(crate) async fn cancel_pending_scope_core(
+    core: &Core<'_>,
+    chat: Id,
+    thread: Option<Id>,
+    bot: Option<Id>,
+    exclude_origin_run: Option<Id>,
+) -> u64 {
+    let now = core.expiry.clock().now();
+    let cancelled = core
         .store
         .deferred_wakes()
         .cancel_pending_deferred_wakes(chat, thread, bot, exclude_origin_run, now)
         .await
         .unwrap_or(0);
     if cancelled > 0 {
-        plane.notify_deferred_wake_changed(chat, thread);
+        let _ = core.deferred_wake_changes.send((chat, thread));
         if let Some(thread) = thread
-            && let Err(error) = crate::board::settle_thread_tasks(&plane.store, chat, thread).await
+            && let Err(error) = crate::board::settle_thread_tasks(core.store, chat, thread).await
         {
             tracing::warn!(
                 target: "neha::deferred_wake",
@@ -1047,38 +1039,6 @@ pub(crate) async fn cancel_pending_scope(
         }
     }
     cancelled
-}
-
-/// Cancels the pending wake `origin_run` wrote in `(bot, chat, thread)` when a
-/// user stops that Run, leaving any earlier Run's wake untouched.
-pub(crate) async fn cancel_for_origin_run_core(
-    core: &Core<'_>,
-    bot: Id,
-    chat: Id,
-    thread: Option<Id>,
-    origin_run: Id,
-) {
-    let Ok(Some(row)) = core
-        .store
-        .deferred_wakes()
-        .deferred_wake(bot, chat, thread)
-        .await
-    else {
-        return;
-    };
-    if row.status != DeferredWakeStatus::Pending || row.origin_run_id != origin_run {
-        return;
-    }
-    let now = core.expiry.clock().now();
-    if let Ok(cancelled) = core
-        .store
-        .deferred_wakes()
-        .cancel_pending_deferred_wakes(chat, thread, Some(bot), None, now)
-        .await
-        && cancelled > 0
-    {
-        let _ = core.deferred_wake_changes.send((chat, thread));
-    }
 }
 
 /// Deletes all deferred wakes for an archived or deleted Conversation.
@@ -1789,16 +1749,17 @@ mod tests {
             .await
             .unwrap();
 
-        // Force the RunQueued append to fail.
+        // Force the RunQueued append to fail after the atomic claim ran but
+        // before COMMIT: the claim must roll back with the event.
         space
             .record
-            .refuse_next_append_matching_for_test("deferred-wake:");
+            .refuse_next_append_before_commit_for_test("deferred-wake:");
         let err = fire_due(&space.plane, space.deps())
             .await
             .expect_err("fire_due must propagate RunQueued append error");
         assert!(err.contains("append failed"), "{err}");
 
-        // The wake must be restored to Pending with original due_at and budget.
+        // The wake stays Pending with its original due_at and budget.
         let restored = space
             .plane
             .store
@@ -1827,7 +1788,7 @@ mod tests {
         assert_eq!(fired.status, DeferredWakeStatus::Fired);
         assert_eq!(fired.consecutive_wakes, 1);
 
-        // Conditional rollback must NOT clobber a newer reschedule.
+        // A stale claim must not clobber a newer reschedule.
         let newer_due = Timestamp::from_microseconds(9_000_000).unwrap();
         let mut rescheduled = fired.clone();
         rescheduled.status = DeferredWakeStatus::Pending;
@@ -1840,14 +1801,42 @@ mod tests {
             .upsert_deferred_wake(rescheduled)
             .await
             .unwrap();
-        let clobbered = space
+        let stale_claim = space
             .plane
             .store
-            .deferred_wakes()
-            .restore_claimed_deferred_wake(bot, chat, None, expected_due, fired.updated_at)
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "stale-deferred-wake-claim",
+                    vec![
+                        EventDraft::new(
+                            EventKind::RunQueued,
+                            Author::Bot(bot),
+                            json!({
+                                "run": Id::new(),
+                                "chat": chat,
+                                "bot": bot,
+                                "command": Id::new(),
+                                "message": Id::new(),
+                            }),
+                        )
+                        .acting(owner),
+                    ],
+                )
+                .with_deferred_wake_claim(DeferredWakeClaim {
+                    bot,
+                    chat,
+                    thread: None,
+                    expected_due_at: expected_due,
+                    now: Timestamp::from_microseconds(5_000_000).unwrap(),
+                }),
+            )
             .await
-            .unwrap();
-        assert!(!clobbered, "rollback must not overwrite a newer reschedule");
+            .unwrap_err();
+        assert!(matches!(
+            stale_claim,
+            neha_record::store::StoreError::DeferredWakeUnavailable
+        ));
         let preserved = space
             .plane
             .store

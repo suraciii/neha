@@ -985,8 +985,61 @@ impl Channels {
         cards
     }
 
+    /// Reads every persisted delivered-card row matching `(kind, card_id)`
+    /// across connections without removing them, so a Telegram edit can be
+    /// retried and the row is deleted only after the edit succeeds.
+    pub(crate) async fn delivered_cards_for_card(
+        &self,
+        kind: DeliveredCardKind,
+        card_id: Id,
+    ) -> Vec<StoredChannelDeliveredCard> {
+        let mut rows = Vec::new();
+        for &storage_name in kind.storage_names() {
+            let matched = self
+                .store
+                .channel_delivered_cards_for_card(storage_name.to_owned(), card_id)
+                .await
+                .unwrap_or_default();
+            rows.extend(matched);
+        }
+        rows
+    }
+
+    /// Removes one persisted delivered-card row and its process-memory entry
+    /// after the card settled (its Telegram message was edited or no edit was
+    /// needed).
+    pub(crate) async fn delete_delivered_card(&self, row: &StoredChannelDeliveredCard) {
+        if let Some(kind) = DeliveredCardKind::parse(&row.card_kind)
+            && let Ok(mut delivered) = self.delivered.write()
+            && let Some(entry) = delivered.get_mut(&row.connection_id)
+        {
+            entry.retain(|card| !(card.kind == kind && card.id == row.card_id));
+            if entry.is_empty() {
+                delivered.remove(&row.connection_id);
+            }
+        }
+        if let Err(error) = self
+            .store
+            .delete_channel_delivered_card_for_connection(
+                row.connection_id,
+                row.card_kind.clone(),
+                row.card_id,
+            )
+            .await
+        {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.delivered_cards.delete_failed",
+                connection = %row.connection_id,
+                error = %error,
+                "could not delete a settled delivered channel card row"
+            );
+        }
+    }
+
     /// Atomically reads and removes every persisted delivered-card row matching
     /// `(kind, card_id)` across connections (also pruning process memory).
+    #[cfg(test)]
     pub(crate) async fn take_delivered_cards_for_card(
         &self,
         kind: DeliveredCardKind,
@@ -1085,13 +1138,46 @@ impl Channels {
     /// Records one bounded, desensitized WeChat missed notice while the 24-hour
     /// proactive window is closed.
     pub(crate) async fn record_missed_notice(&self, connection: Id, kind: &str, summary: String) {
+        self.record_missed_notice_with_id(connection, Id::new(), kind, summary)
+            .await;
+    }
+
+    /// Records one missed notice keyed by its card so a restart rescan updates
+    /// the same row instead of appending another copy of the same pending card.
+    pub(crate) async fn record_missed_notice_for_card(
+        &self,
+        connection: Id,
+        card_id: Id,
+        kind: &str,
+        summary: String,
+    ) {
+        let id = Id::from_deterministic(
+            0,
+            &[
+                b"channel-missed-notice",
+                connection.as_uuid().as_bytes(),
+                card_id.as_uuid().as_bytes(),
+                kind.as_bytes(),
+            ],
+        );
+        self.record_missed_notice_with_id(connection, id, kind, summary)
+            .await;
+    }
+
+    async fn record_missed_notice_with_id(
+        &self,
+        connection: Id,
+        id: Id,
+        kind: &str,
+        summary: String,
+    ) {
         let trimmed = summary.trim();
         if trimmed.is_empty() {
             return;
         }
         let bounded: String = trimmed.chars().take(160).collect();
         let notice = StoredChannelMissedNotice {
-            id: Id::new(),
+            id,
             connection_id: connection,
             kind: kind.to_owned(),
             summary: bounded,
@@ -1112,16 +1198,33 @@ impl Channels {
         }
     }
 
-    /// Atomically retrieves and clears all missed notices for one WeChat
-    /// connection when the user reopens the 24-hour window.
-    pub(crate) async fn take_missed_notices(
-        &self,
-        connection: Id,
-    ) -> Vec<StoredChannelMissedNotice> {
+    /// Reads all missed notices for one WeChat connection, oldest first,
+    /// without removing them.
+    pub(crate) async fn missed_notices(&self, connection: Id) -> Vec<StoredChannelMissedNotice> {
         self.store
-            .take_channel_missed_notices(connection)
+            .channel_missed_notices(connection)
             .await
             .unwrap_or_default()
+    }
+
+    /// Removes the missed notices that a successful digest send delivered.
+    pub(crate) async fn delete_missed_notices(&self, connection: Id, ids: &[Id]) {
+        if ids.is_empty() {
+            return;
+        }
+        if let Err(error) = self
+            .store
+            .delete_channel_missed_notices(connection, ids.to_vec())
+            .await
+        {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.missed_notice.delete_failed",
+                connection = %connection,
+                error = %error,
+                "could not delete delivered missed WeChat notices"
+            );
+        }
     }
 
     /// Drops delivered-card records that are no longer pending for the

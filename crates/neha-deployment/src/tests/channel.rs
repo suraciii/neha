@@ -2456,15 +2456,27 @@ async fn pr4b_persisted_delivered_cards_cross_client_telegram_edit_missed_digest
             && text.contains("Nightly backup")),
         "WeChat received English missed-notice digest on window reopen: {digest_and_help:?}"
     );
-    // Ensure missed notices were cleared atomically (never repeated).
+    // The digest send is recorded before its rows are deleted, so wait for the
+    // handler to finish clearing them and confirm they are never repeated.
+    let cleared = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if server
+                .store
+                .channels()
+                .channel_missed_notices(wx_conn_id)
+                .await
+                .unwrap()
+                .is_empty()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
     assert!(
-        server
-            .store
-            .channels()
-            .take_channel_missed_notices(wx_conn_id)
-            .await
-            .unwrap()
-            .is_empty()
+        cleared.is_ok(),
+        "the delivered missed notice must be deleted after the digest send"
     );
 
     // 3. Switch user_locales to zh-CN -> Telegram Question card renders in Chinese,

@@ -53,9 +53,14 @@ async fn stop_and_flush_billing(
     }
     server.close();
     server.runs.shutdown().await;
-    // Let the channel outbound loop finish its short buffered-card flush
-    // before the task set aborts it.
-    server.wait_for_outbound_flush(Duration::from_secs(3)).await;
+    // Let the outbound followers finish their short buffered flushes before
+    // the task set aborts them. A fenced Pod must not send external requests
+    // or spend the flush budget.
+    if should_flush() {
+        server
+            .wait_for_outbound_flush(crate::server::channel_outbound::OUTBOUND_FLUSH_WAIT)
+            .await;
+    }
     tasks.shutdown().await;
     #[cfg(any(test, feature = "test-support"))]
     let _wait = fenced_wait_tracker.map(FencedSocketWaitTracker::enter);
@@ -425,8 +430,10 @@ impl OpeningSpace {
                 state: self.server.state.clone(),
                 events: self.server.events.clone(),
                 host: Arc::clone(&self.server) as Arc<dyn crate::push::PushHost>,
+                clock: self.server.clock().clone(),
             },
             cursor,
+            self.server.subscribe_channel_stopping(),
         ));
         self.tasks.track(crate::server::channel_outbound::spawn(
             Arc::clone(&self.server),
@@ -756,12 +763,17 @@ impl HostedSpace {
                     self.server.close();
                 }
                 self.server.runs.shutdown().await;
-                // The drain path never called `close()`, so ask the channel
-                // outbound task to flush before its task set is aborted.
-                self.server.stop_channel_outbound();
-                self.server
-                    .wait_for_outbound_flush(Duration::from_secs(3))
-                    .await;
+                // The drain path never called `close()`, so ask the outbound
+                // followers to flush before their task set is aborted. A
+                // fenced Pod skips the flush wait and aborts at once.
+                if !is_now_fenced {
+                    self.server.stop_channel_outbound();
+                    self.server
+                        .wait_for_outbound_flush(
+                            crate::server::channel_outbound::OUTBOUND_FLUSH_WAIT,
+                        )
+                        .await;
+                }
                 // Stop the background Workers manager before their Workers: a
                 // live reconciler can restart an always_on Worker between stops.
                 self.tasks.shutdown().await;
@@ -1001,8 +1013,10 @@ impl Running {
                 state: server.state.clone(),
                 events: server.events.clone(),
                 host: Arc::clone(&server) as Arc<dyn crate::push::PushHost>,
+                clock: server.clock().clone(),
             },
             push_cursor,
+            server.subscribe_channel_stopping(),
         ));
         tasks.track(crate::server::channel_outbound::spawn(
             Arc::clone(&server),

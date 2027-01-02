@@ -51,6 +51,9 @@ pub const EVENT_RETENTION_MIN_EVENTS: i64 = 20_000;
 /// Retention TTL (in days) for settled idempotency receipts in `commands`.
 pub const COMMAND_TTL_DAYS: u32 = 7;
 
+/// Retention TTL (in days) for external-channel inbound message receipts.
+pub const CHANNEL_INBOUND_TTL_DAYS: u32 = 7;
+
 /// Maximum rows deleted per bounded maintenance transaction.
 pub const RETENTION_DELETE_BATCH_SIZE: i64 = 5_000;
 

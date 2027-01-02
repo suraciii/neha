@@ -1,5 +1,6 @@
 //! Periodic bounded retention for historical `events` rows, 7-day `commands`
-//! idempotency receipts, expired temporary Bot chat links, and thumbnail caches.
+//! idempotency receipts, 7-day external-channel inbound receipts, expired
+//! temporary Bot chat links, and thumbnail caches.
 //!
 //! Runs inside each live Space runtime (standalone and clustered) with an
 //! initial offset + deterministic jitter so Space cold-wake bursts and
@@ -15,7 +16,9 @@ use tokio::sync::broadcast;
 
 use crate::commands::bot_temp_chat_link::sweep_expired_temp_chat_links;
 use crate::commands::plane::CommandPlane;
-use crate::config::{COMMAND_TTL_DAYS, EVENT_RETENTION_MIN_EVENTS, EventRetentionPolicy};
+use crate::config::{
+    CHANNEL_INBOUND_TTL_DAYS, COMMAND_TTL_DAYS, EVENT_RETENTION_MIN_EVENTS, EventRetentionPolicy,
+};
 
 /// Maintenance cadence in production.
 const RETENTION_INTERVAL: Duration = Duration::from_secs(3_600);
@@ -55,8 +58,9 @@ fn initial_delay_for_space(space_id: Option<&str>) -> Duration {
     INITIAL_DELAY + Duration::from_secs(jitter)
 }
 
-/// Runs one bounded maintenance pass (`events` retention, `commands` 7-day TTL,
-/// and expired temporary chat link reclamation).
+/// Runs one bounded maintenance pass (`events` retention, `commands` and
+/// channel inbound receipt 7-day TTLs, and expired temporary chat link
+/// reclamation).
 pub(crate) async fn run_once(
     plane: &CommandPlane,
     policy: EventRetentionPolicy,
@@ -115,6 +119,34 @@ pub(crate) async fn run_once(
                 event = "retention.commands_prune_failed",
                 error = %error,
                 "command receipt TTL cleanup failed; will retry on next interval"
+            );
+        }
+    }
+
+    match store
+        .prune_expired_channel_inbound(CHANNEL_INBOUND_TTL_DAYS, now)
+        .await
+    {
+        Ok(deleted) => {
+            if deleted > 0 {
+                tracing::info!(
+                    target: "neha::store",
+                    event = "retention.channel_inbound_pruned",
+                    deleted,
+                    ttl_days = CHANNEL_INBOUND_TTL_DAYS,
+                    "pruned expired external-channel inbound receipts"
+                );
+            }
+        }
+        Err(StoreError::Closed | StoreError::AlreadyOwned | StoreError::WriterGone) => {
+            return RetentionTick::Stop;
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::store",
+                event = "retention.channel_inbound_prune_failed",
+                error = %error,
+                "channel inbound receipt TTL cleanup failed; will retry on next interval"
             );
         }
     }

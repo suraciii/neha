@@ -31,6 +31,23 @@ use serde_json::json;
 use subtle::ConstantTimeEq as _;
 use tokio::sync::OwnedSemaphorePermit;
 
+/// Waits until one flush-completion watch flag turns true, bounded by
+/// `timeout`.
+async fn wait_for_flush_flag(flag: &tokio::sync::watch::Sender<bool>, timeout: Duration) {
+    if *flag.borrow() {
+        return;
+    }
+    let mut receiver = flag.subscribe();
+    let _ = tokio::time::timeout(timeout, async {
+        while !*receiver.borrow() {
+            if receiver.changed().await.is_err() {
+                break;
+            }
+        }
+    })
+    .await;
+}
+
 use crate::catalog::{CatalogCache, CatalogStore};
 use crate::channel::copy::{
     RESTART_STALE_PAUSE_REASON, RESTART_STORM_PAUSE_REASON, stopped_before_finish_error,
@@ -1136,6 +1153,7 @@ impl SpaceServer {
         let (stopping, _) = broadcast::channel(1);
         let (channel_stopping, _) = broadcast::channel(4);
         let (outbound_flushed, _) = tokio::sync::watch::channel(true);
+        let (push_flushed, _) = tokio::sync::watch::channel(true);
         let runs = Arc::new(RunQueue::with_clock(Arc::clone(&clock)));
         store.set_fatal_handler(Arc::new({
             let closed = Arc::clone(&closed);
@@ -1432,6 +1450,7 @@ impl SpaceServer {
             stopping,
             channel_stopping,
             outbound_flushed,
+            push_flushed,
             tool_timeout,
             #[cfg(any(test, feature = "test-support"))]
             native_responses_started: std::sync::atomic::AtomicUsize::new(0),
@@ -1662,12 +1681,12 @@ impl SpaceServer {
         self.stopping.subscribe()
     }
 
-    /// Subscribes to the channel outbound loop's flush-and-stop signal.
+    /// Subscribes to the outbound loops' flush-and-stop signal.
     pub(crate) fn subscribe_channel_stopping(&self) -> broadcast::Receiver<()> {
         self.channel_stopping.subscribe()
     }
 
-    /// Asks the channel outbound loop to flush its buffered cards and stop.
+    /// Asks the outbound loops to flush their buffered work and stop.
     pub(crate) fn stop_channel_outbound(&self) {
         let _ = self.channel_stopping.send(());
     }
@@ -1682,20 +1701,26 @@ impl SpaceServer {
         self.outbound_flushed.send_replace(true);
     }
 
-    /// Waits for the outbound loop's flush, bounded so stop never hangs.
+    /// Marks the Web Push follower as holding buffered work at task start.
+    pub(crate) fn begin_push_flush(&self) {
+        self.push_flushed.send_replace(false);
+    }
+
+    /// Marks the Web Push follower as drained, releasing any graceful stop
+    /// waiter.
+    pub(crate) fn mark_push_flushed(&self) {
+        self.push_flushed.send_replace(true);
+    }
+
+    /// Waits for the channel outbound loop and Web Push follower to flush,
+    /// bounded so stop never hangs.
     pub(crate) async fn wait_for_outbound_flush(&self, timeout: Duration) {
-        if *self.outbound_flushed.borrow() {
+        if *self.outbound_flushed.borrow() && *self.push_flushed.borrow() {
             return;
         }
-        let mut receiver = self.outbound_flushed.subscribe();
-        let _ = tokio::time::timeout(timeout, async {
-            while !*receiver.borrow() {
-                if receiver.changed().await.is_err() {
-                    break;
-                }
-            }
-        })
-        .await;
+        let wait_outbound = wait_for_flush_flag(&self.outbound_flushed, timeout);
+        let wait_push = wait_for_flush_flag(&self.push_flushed, timeout);
+        tokio::join!(wait_outbound, wait_push);
     }
 
     /// Marks the Pod draining before shutdown releases any Space.
@@ -3826,7 +3851,7 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
             }
         };
         if let Some(reason) = pause_reason {
-            fail_interrupted(store, state, &run, reason).await?;
+            fail_interrupted(plane, &run, reason, true).await?;
             failed += 1;
             continue;
         }
@@ -3869,7 +3894,7 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
                 resumed += 1;
             }
             Err(reason) => {
-                fail_interrupted(store, state, &run, &reason).await?;
+                fail_interrupted(plane, &run, &reason, false).await?;
                 failed += 1;
             }
         }
@@ -3908,11 +3933,13 @@ async fn record_startup_events(
 
 /// Records an interrupted run the record cannot replay as failed.
 async fn fail_interrupted(
-    store: &ProjectedStore,
-    state: neha_record::state::StateRef<'_>,
+    plane: &CommandPlane,
     run: &neha_record::state::RunView,
     reason: &str,
+    settle_backlog: bool,
 ) -> Result<(), StoreError> {
+    let store = plane.store.as_ref();
+    let state = &plane.state;
     let message = run.subagent.is_none().then(Id::new);
     let text = format!("I could not continue after the interruption: {reason}.");
     let error = stopped_before_finish_error(reason);
@@ -3972,8 +3999,30 @@ async fn fail_interrupted(
         Some(external_taint),
         false,
     ));
+    if run.subagent.is_none() && settle_backlog {
+        let state = state
+            .read()
+            .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
+        for queued in crate::commands::runs::queued_lane_backlog(&state, run) {
+            drafts.extend(neha_bot::run::drafts::stop_run_drafts_with(
+                &state, &queued, None,
+            ));
+        }
+    }
     let request = AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts);
     store.append(request).await?;
+    if run.subagent.is_none() && settle_backlog {
+        // A paused lane stays quiet after the start: pending deferred wakes in
+        // its scope would otherwise bring a fresh Run up on the first tick.
+        crate::commands::deferred_wake::cancel_pending_scope_core(
+            &plane.core(),
+            run.chat,
+            run.thread_id,
+            Some(run.bot),
+            None,
+        )
+        .await;
+    }
     tracing::warn!(
         target: "neha::runs",
         event = "run.interrupted",
@@ -4330,7 +4379,7 @@ mod space_options_tests {
     }
 
     #[tokio::test]
-    async fn a_graceful_stop_waits_for_the_channel_outbound_flush() {
+    async fn a_graceful_stop_waits_for_the_outbound_flushes() {
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();
         let server = Arc::new(
@@ -4339,6 +4388,7 @@ mod space_options_tests {
                 .unwrap(),
         );
         server.begin_outbound_flush();
+        server.begin_push_flush();
         let mut stopping = server.subscribe_channel_stopping();
         let mut waiter = {
             let server = Arc::clone(&server);
@@ -4358,6 +4408,13 @@ mod space_options_tests {
             "shutdown waits until the outbound loop marks its flush done"
         );
         server.mark_outbound_flushed();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut waiter)
+                .await
+                .is_err(),
+            "shutdown still waits for the push follower to flush"
+        );
+        server.mark_push_flushed();
         tokio::time::timeout(Duration::from_secs(1), waiter)
             .await
             .expect("the waiter is released")
@@ -5126,8 +5183,25 @@ mod restart_recovery_tests {
 
     impl Fixture {
         async fn new(computer_kind: &str, shared_group: bool) -> (Self, Option<(Id, Id)>) {
+            Self::new_with_runs(computer_kind, shared_group, false).await
+        }
+
+        async fn new_live(computer_kind: &str, shared_group: bool) -> (Self, Option<(Id, Id)>) {
+            Self::new_with_runs(computer_kind, shared_group, true).await
+        }
+
+        async fn new_with_runs(
+            computer_kind: &str,
+            shared_group: bool,
+            live_runs: bool,
+        ) -> (Self, Option<(Id, Id)>) {
             let clock = Arc::new(ManualClock::new(ts(T0)));
-            let space = TestSpace::builder().clock(clock.clone()).open().await;
+            let builder = TestSpace::builder().clock(clock.clone());
+            let space = if live_runs {
+                builder.live_runs().open().await
+            } else {
+                builder.open().await
+            };
             let owner = Id::new();
             let other = Id::new();
             let bot = Id::new();
@@ -5293,6 +5367,157 @@ mod restart_recovery_tests {
             )
             .await;
             run
+        }
+
+        async fn seed_queued_run(&self, chat: Id, root: Id, at: Timestamp) -> Id {
+            self.seed_queued_run_for(chat, root, self.bot, self.owner, at)
+                .await
+        }
+
+        async fn seed_queued_run_for(
+            &self,
+            chat: Id,
+            message: Id,
+            bot: Id,
+            acting: Id,
+            at: Timestamp,
+        ) -> Id {
+            let run = Id::new();
+            append(
+                &self.space,
+                vec![
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": run,
+                            "message": message,
+                            "origin": "user",
+                        }),
+                    )
+                    .acting(acting),
+                ],
+                at,
+            )
+            .await;
+            run
+        }
+
+        async fn seed_message(
+            &self,
+            chat: Id,
+            reply_to: Option<Id>,
+            text: &str,
+            at: Timestamp,
+        ) -> Id {
+            let message = Id::new();
+            let mut data = json!({
+                "message": message,
+                "chat": chat,
+                "text": text,
+            });
+            if let Some(root) = reply_to {
+                data["reply_to"] = json!(root);
+            }
+            append(
+                &self.space,
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(self.owner),
+                    data,
+                )],
+                at,
+            )
+            .await;
+            message
+        }
+
+        async fn seed_group_bot(&self, group: Id, at: Timestamp) -> Id {
+            let bot = Id::new();
+            let chat = Id::new();
+            let computer = Id::new();
+            append(
+                &self.space,
+                vec![
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(self.owner),
+                        json!({
+                            "computer": computer,
+                            "owner": self.owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(self.owner),
+                        json!({
+                            "bot": bot,
+                            "owner": self.owner,
+                            "name": "Second",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(self.owner),
+                        json!({"chat": chat, "owner": self.owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupGrantSet,
+                        Author::User(self.owner),
+                        json!({
+                            "group": group,
+                            "principal": {"kind": "bot", "id": bot},
+                            "role": "post",
+                        }),
+                    ),
+                ],
+                at,
+            )
+            .await;
+            bot
+        }
+
+        async fn seed_deferred_wake(
+            &self,
+            bot: Id,
+            chat: Id,
+            thread: Option<Id>,
+            acting: Id,
+            origin_run: Id,
+        ) {
+            use neha_record::store::deferred_wake::{DeferredWakeRow, DeferredWakeStatus};
+
+            let now = self.clock.now();
+            self.space
+                .plane
+                .store
+                .deferred_wakes()
+                .upsert_deferred_wake(DeferredWakeRow {
+                    bot_id: bot,
+                    chat_id: chat,
+                    thread_id: thread,
+                    acting_user_id: acting,
+                    origin_run_id: origin_run,
+                    origin_message_id: Id::new(),
+                    origin_automation_id: None,
+                    origin_attended: true,
+                    externally_tainted: false,
+                    reason: "check later".to_owned(),
+                    due_at: Some(offset(now, 600)),
+                    consecutive_wakes: 0,
+                    status: DeferredWakeStatus::Pending,
+                    created_at: now,
+                    updated_at: now,
+                })
+                .await
+                .unwrap();
         }
 
         async fn seed_unfinished_shell(
@@ -6554,6 +6779,196 @@ mod restart_recovery_tests {
                 .unwrap(),
             0,
             "boots older than ten minutes no longer count"
+        );
+    }
+
+    #[tokio::test]
+    async fn restart_storm_pause_settles_the_lanes_queued_backlog_before_wake_all_deps() {
+        let (fixture, _) = Fixture::new_live("hosted", false).await;
+        for _ in 0..2 {
+            let (chat, root) = fixture.new_root(fixture.clock.now()).await;
+            let (run, action) = fixture
+                .seed_unfinished_shell(chat, root, RunOrigin::User, None, fixture.clock.now())
+                .await;
+            fixture.recover().await;
+            assert_eq!(fixture.run(run).await.status, RunStatus::Running);
+            assert_eq!(
+                fixture.action(run, action).await.error.as_deref(),
+                Some(RESTART_UNKNOWN_TIER2_MARKER)
+            );
+            fixture.clock.advance(Duration::from_secs(1));
+        }
+
+        let at = fixture.clock.now();
+        let (group, root) = fixture.seed_group(true, at).await;
+        let thread_message = fixture.seed_message(group, Some(root), "thread", at).await;
+        let other_root = fixture.seed_message(group, None, "other thread", at).await;
+        let (run, _action) = fixture
+            .seed_unfinished_shell(group, thread_message, RunOrigin::User, None, at)
+            .await;
+        let queued = fixture
+            .seed_queued_run_for(group, thread_message, fixture.bot, fixture.owner, at)
+            .await;
+        let other_thread_queued = fixture
+            .seed_queued_run_for(group, other_root, fixture.bot, fixture.owner, at)
+            .await;
+        let other_bot = fixture.seed_group_bot(group, at).await;
+        let other_bot_queued = fixture
+            .seed_queued_run_for(group, thread_message, other_bot, fixture.owner, at)
+            .await;
+        fixture
+            .seed_deferred_wake(fixture.bot, group, Some(root), fixture.owner, run)
+            .await;
+        fixture
+            .seed_deferred_wake(fixture.bot, group, None, fixture.owner, other_thread_queued)
+            .await;
+        fixture
+            .seed_deferred_wake(
+                other_bot,
+                group,
+                Some(root),
+                fixture.owner,
+                other_bot_queued,
+            )
+            .await;
+        fixture.recover().await;
+
+        let failed = fixture.run(run).await;
+        assert_eq!(failed.status, RunStatus::Failed);
+        assert_eq!(
+            failed.error.as_deref(),
+            Some(crate::channel::copy::RESTART_STORM_PAUSE_FAILURE)
+        );
+        assert_eq!(
+            fixture.run(queued).await.status,
+            RunStatus::Cancelled,
+            "the paused lane's queued backlog ends instead of auto-starting"
+        );
+        assert_eq!(
+            fixture.run(other_thread_queued).await.status,
+            RunStatus::Queued,
+            "another Thread of the same Chat keeps its queued Run"
+        );
+        assert_eq!(
+            fixture.run(other_bot_queued).await.status,
+            RunStatus::Queued,
+            "another Bot in the same Thread keeps its queued Run"
+        );
+        {
+            let state = fixture.space.plane.state.read().unwrap();
+            assert!(
+                !state.runs.contains_key(&queued),
+                "the paused lane's cancelled Run leaves Hot state"
+            );
+            assert_eq!(state.runs[&other_thread_queued].status, RunStatus::Queued);
+            assert_eq!(state.runs[&other_bot_queued].status, RunStatus::Queued);
+        }
+        let wakes = fixture.space.plane.store.deferred_wakes();
+        assert!(
+            wakes
+                .deferred_wake(fixture.bot, group, Some(root))
+                .await
+                .unwrap()
+                .is_none(),
+            "the paused lane's pending deferred wake is cancelled with its backlog"
+        );
+        assert_eq!(
+            wakes
+                .deferred_wake(fixture.bot, group, None)
+                .await
+                .unwrap()
+                .expect("another Thread keeps its deferred wake")
+                .status,
+            neha_record::store::deferred_wake::DeferredWakeStatus::Pending
+        );
+        assert_eq!(
+            wakes
+                .deferred_wake(other_bot, group, Some(root))
+                .await
+                .unwrap()
+                .expect("another Bot keeps its deferred wake")
+                .status,
+            neha_record::store::deferred_wake::DeferredWakeStatus::Pending
+        );
+        fixture.space.plane.runs.wake_all_deps(fixture.space.deps());
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(
+            fixture.run(queued).await.status,
+            RunStatus::Cancelled,
+            "wake_all_deps must not pull the paused lane's queued Run up"
+        );
+        let events = fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .events_from(Seq::ZERO, 10_000)
+            .await
+            .unwrap()
+            .events;
+        assert!(
+            !events.iter().any(|event| {
+                event.kind == EventKind::RunStarted && event.data["run"] == json!(queued)
+            }),
+            "the queued Run behind a storm-paused Run never starts"
+        );
+    }
+
+    #[tokio::test]
+    async fn single_unrecoverable_run_failure_leaves_the_lanes_queued_backlog_queued() {
+        let (fixture, _) = Fixture::new("hosted", false).await;
+        let (chat, root) = fixture.new_root(fixture.now).await;
+        let run = fixture
+            .seed_run(chat, root, RunOrigin::User, None, fixture.now)
+            .await;
+        let action = Id::new();
+        let server = Id::new();
+        fixture
+            .seed_step(
+                run,
+                1,
+                fixture.now,
+                vec![("call-0", "mcp_search")],
+                vec![ActionSeed {
+                    action,
+                    tool: "mcp_search",
+                    server: Some(server),
+                    ..ActionSeed::unfinished("mcp_search")
+                }],
+            )
+            .await;
+        let queued = fixture.seed_queued_run(chat, root, fixture.now).await;
+        fixture.recover().await;
+
+        let failed = fixture.run(run).await;
+        assert_eq!(failed.status, RunStatus::Failed);
+        assert_eq!(failed.error_code.as_deref(), Some("interrupted"));
+        assert_eq!(
+            fixture.run(queued).await.status,
+            RunStatus::Queued,
+            "a single unrecoverable Run leaves the user's queued backlog queued"
+        );
+        {
+            let state = fixture.space.plane.state.read().unwrap();
+            assert_eq!(state.runs[&queued].status, RunStatus::Queued);
+        }
+        let events = fixture
+            .space
+            .plane
+            .store
+            .reader()
+            .events_from(Seq::ZERO, 10_000)
+            .await
+            .unwrap()
+            .events;
+        assert!(
+            !events.iter().any(|event| {
+                event.kind == EventKind::RunFinished && event.data["run"] == json!(queued)
+            }),
+            "the non-pause recovery failure writes no end for the queued Run"
         );
     }
 

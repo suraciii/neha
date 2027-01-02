@@ -133,7 +133,8 @@ impl<T> WaitingBatch<T> {
     ///
     /// The escalation batch uses this so a Space stopping never pushes a card
     /// the User is still looking at in Neha; the card stays pending in the
-    /// record and the next process can still deliver it if the User leaves.
+    /// record and the next process re-enqueues still-pending waiting cards
+    /// from its startup scan, so it escalates once the User leaves.
     pub(crate) fn drain_due_or(&mut self, now: i64, keep: impl Fn(&T) -> bool) -> Vec<(Id, Vec<T>)>
     where
         T: Clone,
