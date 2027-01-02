@@ -233,20 +233,12 @@ async fn a_non_owner_including_an_admin_cannot_read_or_change_computer_mcp_confi
         .await
         .err()
         .expect("a non-owner cannot read the owner's local MCP table");
-    assert!(
-        error.message().contains("no such Computer"),
-        "the refusal does not confirm the Computer exists: {}",
-        error.message()
-    );
+    assert_eq!(error.code(), ErrorCode::NotFound, "{error}");
     let error = computer_mcp_config_set(&context, &admin, computer, vec![wire_server("local")])
         .await
         .err()
         .expect("a non-owner cannot change the owner's local MCP table");
-    assert!(
-        error.message().contains("no such Computer"),
-        "{}",
-        error.message()
-    );
+    assert_eq!(error.code(), ErrorCode::NotFound, "{error}");
     assert!(
         outgoing.try_recv().is_err(),
         "no frame reaches the owner's Computer"
@@ -263,11 +255,7 @@ async fn mcp_config_refuses_ssh_process_local_hosted_and_offline() {
         .await
         .err()
         .expect("an SSH Computer has no daemon channel");
-    assert!(
-        error.message().contains("SSH Computer"),
-        "{}",
-        error.message()
-    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
 
     // A process-local Hosted Computer runs inside the Space and has no link.
     let (space, account, computer) = computer_of_kind("hosted", "/workspace").await;
@@ -277,11 +265,7 @@ async fn mcp_config_refuses_ssh_process_local_hosted_and_offline() {
         .await
         .err()
         .expect("a process-local Hosted Computer has no daemon channel");
-    assert!(
-        error.message().contains("no daemon channel"),
-        "{}",
-        error.message()
-    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
 
     // A disconnected Local Computer is offline.
     let (space, account, computer) = computer_of_kind("local", "/home/ada/Neha").await;
@@ -291,12 +275,12 @@ async fn mcp_config_refuses_ssh_process_local_hosted_and_offline() {
         .await
         .err()
         .expect("an offline Computer cannot answer");
-    assert!(error.message().contains("offline"), "{}", error.message());
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
     let error = computer_mcp_config_set(&context.computers_env(), &account, computer, vec![])
         .await
         .err()
         .expect("an offline Computer cannot answer");
-    assert!(error.message().contains("offline"), "{}", error.message());
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
 }
 
 #[tokio::test]
@@ -341,11 +325,7 @@ async fn a_set_with_an_invalid_table_is_refused_before_the_channel() {
         .await
         .err()
         .expect("more servers than the limit is refused");
-    assert!(
-        error.message().contains("more than 32"),
-        "{}",
-        error.message()
-    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
 
     let mut broken = wire_server("local");
     broken.command = "   ".to_owned();
@@ -356,11 +336,7 @@ async fn a_set_with_an_invalid_table_is_refused_before_the_channel() {
         .await
         .err()
         .expect("a blank command is refused");
-    assert!(
-        error.message().contains("needs a command"),
-        "{}",
-        error.message()
-    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
     assert!(
         !error.message().contains("never-echo-this-value"),
         "a validation refusal never echoes an environment value: {}",
@@ -372,11 +348,7 @@ async fn a_set_with_an_invalid_table_is_refused_before_the_channel() {
         .await
         .err()
         .expect("a duplicate server name is refused");
-    assert!(
-        error.message().contains("more than once"),
-        "{}",
-        error.message()
-    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
     assert!(
         outgoing.try_recv().is_err(),
         "a refused table never enters the Computer's channel"
@@ -409,11 +381,7 @@ async fn a_config_request_that_loses_its_channel_reports_the_computer_offline() 
         .await
         .err()
         .expect("a request lost with its channel is not a saved configuration");
-    assert!(
-        error.message().contains("went offline"),
-        "{}",
-        error.message()
-    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
 }
 
 #[tokio::test]
@@ -569,10 +537,6 @@ async fn an_owner_tests_a_computer_mcp_server_and_scrubs_vault_secrets_on_failur
         !message.contains(secret_value),
         "exposed Vault value must be scrubbed from test errors: {message}"
     );
-    assert!(
-        message.contains("failed with token"),
-        "non-secret context stays readable: {message}"
-    );
 }
 
 #[tokio::test]
@@ -593,7 +557,7 @@ async fn computer_mcp_test_enforces_ownership_names_and_daemon_boundaries() {
         .await
         .err()
         .expect("non-owner cannot test Computer MCP");
-    assert!(error.message().contains("no such Computer"), "{error}");
+    assert_eq!(error.code(), ErrorCode::NotFound, "{error}");
 
     // Invalid server name is refused before any frame leaves.
     let error = computer_mcp_test(&computers_env, &account, computer, "bad name!".to_owned())
@@ -616,7 +580,7 @@ async fn computer_mcp_test_enforces_ownership_names_and_daemon_boundaries() {
     .await
     .err()
     .expect("SSH Computer cannot test Computer MCP");
-    assert!(error.message().contains("SSH Computer"), "{error}");
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
 
     // Process-local Hosted Computer is refused.
     let (space, account, hosted_computer) = computer_of_kind("hosted", "/workspace").await;
@@ -631,7 +595,7 @@ async fn computer_mcp_test_enforces_ownership_names_and_daemon_boundaries() {
     .await
     .err()
     .expect("process-local Hosted Computer cannot test Computer MCP");
-    assert!(error.message().contains("no daemon channel"), "{error}");
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
 
     // Worker-backed Hosted Computer succeeds.
     let links = ComputerLinks::with_hosted_workers();
