@@ -1027,6 +1027,28 @@ async fn web_fetch_url_secret(redactor: Option<&dyn ReasoningRedactor>, url: &st
     }
 }
 
+/// Scrubs one loop refusal before it is written into `RunReply`.
+///
+/// A refusal can quote tool input (for example malformed widget HTML), so it
+/// passes through the same Vault redactor as recorded arguments. A Space that
+/// cannot name every secret fails closed to a static sentence instead of
+/// persisting unverified text.
+async fn record_refusal(
+    redactor: Option<&dyn ReasoningRedactor>,
+    refused: Option<&str>,
+) -> Option<String> {
+    const WITHHELD: &str =
+        "call refused (details withheld because the Vault could not be verified)";
+    let text = refused?;
+    match redactor {
+        Some(redactor) => match redactor.review_texts(vec![text.to_owned()]).await {
+            Some(mut texts) => texts.pop().or_else(|| Some(WITHHELD.to_owned())),
+            None => Some(WITHHELD.to_owned()),
+        },
+        None => Some(text.to_owned()),
+    }
+}
+
 /// Decodes one URL's `%xx` escapes once, leaving malformed escapes as written.
 pub(super) fn percent_decode_url(url: &str) -> String {
     let bytes = url.as_bytes();
@@ -1424,6 +1446,7 @@ impl Recorder for RunRecorder<'_, '_> {
         };
         let mut recorded_calls = Vec::with_capacity(calls.len());
         for call in &calls {
+            let refused = record_refusal(self.reasoning_redactor, call.refused.as_deref()).await;
             let resolved_mcp = if call.refused.is_none() {
                 if let Some(tool) = self.mcp.mcp_tool(&call.tool) {
                     (!self.mcp.is_unavailable_in_window(&call.tool)).then_some(tool)
@@ -1450,7 +1473,7 @@ impl Recorder for RunRecorder<'_, '_> {
                     "server": tool.server,
                     "model_name": call.tool,
                     "arguments": call.arguments,
-                    "refused": call.refused,
+                    "refused": refused,
                 }),
                 None => {
                     let arguments = record_arguments(
@@ -1464,7 +1487,7 @@ impl Recorder for RunRecorder<'_, '_> {
                         "call": call.call,
                         "tool": call.tool,
                         "arguments": arguments.as_ref(),
-                        "refused": call.refused,
+                        "refused": refused,
                     })
                 }
             };
@@ -3825,9 +3848,9 @@ mod tests {
     use super::{
         DELETE_CREDENTIAL_REFUSAL, ReasoningRedactor, WebFetchGate, WebUrlSecret,
         an_unread_delivery_remains, application_summary, apply_web_activity_taint, approval,
-        delivery_owes_the_user_an_answer, document_refusal, percent_decode_url, replan_refusal,
-        retired_vault_refusal, space_served_without_approval, web_fetch_card_draft, web_fetch_gate,
-        web_fetch_url_secret, with_web_activities,
+        delivery_owes_the_user_an_answer, document_refusal, percent_decode_url, record_refusal,
+        replan_refusal, retired_vault_refusal, space_served_without_approval, web_fetch_card_draft,
+        web_fetch_gate, web_fetch_url_secret, with_web_activities,
     };
 
     /// A minimal Chat with `bot` in it.
@@ -4527,5 +4550,38 @@ mod tests {
             web_fetch_url_secret(None, "https://example.com/page").await,
             WebUrlSecret::Clean
         );
+    }
+
+    #[tokio::test]
+    async fn a_recorded_refusal_is_scrubbed_before_it_reaches_run_reply() {
+        let redactor = FakeSecretRedactor {
+            secret: "sk-live-secret-99999",
+            unavailable: false,
+        };
+        assert_eq!(
+            record_refusal(
+                Some(&redactor),
+                Some("widget HTML repeats id sk-live-secret-99999"),
+            )
+            .await
+            .as_deref(),
+            Some("widget HTML repeats id [redacted]")
+        );
+        assert_eq!(record_refusal(Some(&redactor), None).await, None);
+        assert_eq!(
+            record_refusal(None, Some("subagents are disabled"))
+                .await
+                .as_deref(),
+            Some("subagents are disabled")
+        );
+        let unavailable = FakeSecretRedactor {
+            secret: "sk-live-secret-99999",
+            unavailable: true,
+        };
+        let withheld = record_refusal(Some(&unavailable), Some("leaked sk-live-secret-99999"))
+            .await
+            .expect("a withheld refusal stays non-null so replay still treats the call as refused");
+        assert!(!withheld.contains("sk-live-secret-99999"));
+        assert!(withheld.contains("withheld"));
     }
 }

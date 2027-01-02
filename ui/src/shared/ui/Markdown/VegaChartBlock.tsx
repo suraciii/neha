@@ -1,7 +1,8 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
-import { resolvedTheme } from "@/shared/lib/interaction";
+import { type ResolvedTheme, resolvedTheme } from "@/shared/lib/interaction";
 import CodeBlock from "./CodeBlock";
+import type { MarkdownDiagram } from "./MermaidBlock";
 import VisualFrame from "./VisualFrame";
 import type { ChartTooltipState } from "./vegaRenderer";
 import { sanitizeVegaLiteSource } from "./vegaSanitize";
@@ -9,6 +10,7 @@ import { sanitizeVegaLiteSource } from "./vegaSanitize";
 export interface VegaChartBlockProps {
   code: string;
   lang?: string | null;
+  onExpandDiagram?: (diagram: MarkdownDiagram) => void;
 }
 
 type VegaRendererModule = typeof import("./vegaRenderer");
@@ -35,12 +37,52 @@ interface VegaStageProps {
   spec: Record<string, unknown>;
   mod: VegaRendererModule;
   onError: () => void;
+  onRenderState?: (ready: boolean) => void;
+}
+
+function isCoarsePointer(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches
+  );
+}
+
+function showTapTooltip(target: Element, clientX: number, clientY: number): boolean {
+  if (!tapTooltipItem(target)) return false;
+  if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return false;
+  const event =
+    typeof PointerEvent === "function"
+      ? new PointerEvent("pointermove", {
+          bubbles: true,
+          clientX,
+          clientY,
+          pointerType: "touch",
+        })
+      : new MouseEvent("pointermove", { bubbles: true, clientX, clientY });
+  target.dispatchEvent(event);
+  return true;
+}
+
+function tapTooltipItem(target: Element): { tooltip?: unknown } | null {
+  const item = (target as Element & { __data__?: { tooltip?: unknown } }).__data__;
+  return item && item.tooltip != null ? item : null;
 }
 
 function VegaStage(props: VegaStageProps) {
   const [tooltip, setTooltip] = createSignal<ChartTooltipState | null>(null);
   const [host, setHost] = createSignal<HTMLDivElement | null>(null);
   const [tipEl, setTipEl] = createSignal<HTMLDivElement | null>(null);
+  let activeTap: Element | null = null;
+  let activeTapX = 0;
+  let activeTapY = 0;
+  let lastTooltip: ChartTooltipState | null = null;
+
+  const clearTooltip = () => {
+    activeTap = null;
+    lastTooltip = null;
+    setTooltip(null);
+  };
 
   createEffect(
     () => ({
@@ -52,30 +94,102 @@ function VegaStage(props: VegaStageProps) {
     ({ spec, mod, container, theme }) => {
       if (!container) return;
       let canceled = false;
-      const clearTooltip = () => setTooltip(null);
+      activeTap = null;
+      lastTooltip = null;
       container.addEventListener("mouseleave", clearTooltip);
+      const onChartClick = (event: MouseEvent) => {
+        if (!isCoarsePointer()) return;
+        const target = event.target instanceof Element ? event.target : null;
+        const tooltipOpen = lastTooltip !== null;
+        if (!target || !container.contains(target) || !tapTooltipItem(target)) {
+          if (!tooltipOpen) return;
+          event.preventDefault();
+          event.stopPropagation();
+          clearTooltip();
+          return;
+        }
+        const samePoint =
+          activeTap === target &&
+          Math.abs(event.clientX - activeTapX) <= 8 &&
+          Math.abs(event.clientY - activeTapY) <= 8;
+        if (samePoint) {
+          event.preventDefault();
+          event.stopPropagation();
+          clearTooltip();
+          return;
+        }
+        if (!showTapTooltip(target, event.clientX, event.clientY)) {
+          if (!tooltipOpen) return;
+          event.preventDefault();
+          event.stopPropagation();
+          clearTooltip();
+          return;
+        }
+        if (lastTooltip === null) {
+          if (!tooltipOpen) return;
+          event.preventDefault();
+          event.stopPropagation();
+          clearTooltip();
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        activeTap = target;
+        activeTapX = event.clientX;
+        activeTapY = event.clientY;
+      };
+      container.addEventListener("click", onChartClick);
 
       let handle: ReturnType<VegaRendererModule["createVegaLiteChart"]> | null = null;
       try {
         handle = mod.createVegaLiteChart(container, spec, theme, (next) => {
-          if (!canceled) setTooltip(next);
+          if (canceled) return;
+          lastTooltip = next;
+          if (next === null) activeTap = null;
+          setTooltip(next);
         });
       } catch {
         container.removeEventListener("mouseleave", clearTooltip);
+        container.removeEventListener("click", onChartClick);
         props.onError();
         return;
       }
 
-      void handle.ready.catch(() => {
-        if (!canceled) props.onError();
-      });
+      void handle.ready
+        .then(() => {
+          if (!canceled) props.onRenderState?.(true);
+        })
+        .catch(() => {
+          if (!canceled) props.onError();
+        });
 
       return () => {
         canceled = true;
+        activeTap = null;
+        lastTooltip = null;
         container.removeEventListener("mouseleave", clearTooltip);
+        container.removeEventListener("click", onChartClick);
         handle?.finalize();
         setTooltip(null);
+        props.onRenderState?.(false);
       };
+    },
+  );
+
+  // A tap outside the chart container closes an open tooltip: mobile browsers
+  // do not emit `mouseleave` when the pointer lifts over surrounding prose.
+  createEffect(
+    () => tooltip() !== null,
+    (open) => {
+      if (!open) return;
+      const onDocumentPointerDown = (event: Event) => {
+        const container = host();
+        const target = event.target;
+        if (container && target instanceof Node && container.contains(target)) return;
+        clearTooltip();
+      };
+      document.addEventListener("pointerdown", onDocumentPointerDown, true);
+      return () => document.removeEventListener("pointerdown", onDocumentPointerDown, true);
     },
   );
 
@@ -166,6 +280,8 @@ export default function VegaChartBlock(props: VegaChartBlockProps) {
   const sanitized = createMemo(() => sanitizeVegaLiteSource(props.code));
   const [renderer, setRenderer] = createSignal<VegaRendererModule | null>(vegaModule);
   const [failed, setFailed] = createSignal(false);
+  const [chartReady, setChartReady] = createSignal(false);
+  let frameEl: HTMLDivElement | null = null;
 
   createEffect(
     () => ({ entry: sanitized(), loaded: renderer() !== null }),
@@ -197,17 +313,88 @@ export default function VegaChartBlock(props: VegaChartBlockProps) {
     return { entry, mod };
   });
 
+  const title = () => ready()?.entry.title || t("chat.markdown.chart");
+
+  const serializeDiagram = (): MarkdownDiagram | null => {
+    if (!chartReady()) return null;
+    const svg = frameEl?.querySelector<SVGSVGElement>(".md-visual__chart svg");
+    if (!svg) return null;
+    try {
+      const clone = svg.cloneNode(true) as SVGSVGElement;
+      if (!clone.hasAttribute("xmlns")) {
+        clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+      }
+      // The live chart sits on Neha's surface; an exported SVG opened in the
+      // dark FileLightbox needs the same opaque backdrop to stay readable.
+      const backdrop = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      backdrop.setAttribute("width", "100%");
+      backdrop.setAttribute("height", "100%");
+      backdrop.setAttribute("fill", readSurfaceColor(frameEl, resolvedTheme()));
+      clone.insertBefore(backdrop, clone.firstChild);
+      const outer =
+        typeof XMLSerializer === "function"
+          ? new XMLSerializer().serializeToString(clone)
+          : clone.outerHTML;
+      if (!outer) return null;
+      const width = readSvgDimension(svg, "width");
+      const height = readSvgDimension(svg, "height");
+      if (!(width > 0) || !(height > 0)) return null;
+      return {
+        src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(outer)}`,
+        width,
+        height,
+        title: title(),
+      };
+    } catch {
+      return null;
+    }
+  };
+
   return (
     <Show when={ready()} fallback={<CodeBlock code={props.code} lang={props.lang} />}>
       {(state) => (
         <VisualFrame
           kind="vega-lite"
-          title={state().entry.title || t("chat.markdown.chart")}
+          title={title()}
           code={props.code}
+          ref={(el) => {
+            frameEl = el;
+          }}
+          onExpand={
+            props.onExpandDiagram
+              ? () => {
+                  const diagram = serializeDiagram();
+                  if (diagram) props.onExpandDiagram?.(diagram);
+                }
+              : undefined
+          }
         >
-          <VegaStage spec={state().entry.spec} mod={state().mod} onError={() => setFailed(true)} />
+          <VegaStage
+            spec={state().entry.spec}
+            mod={state().mod}
+            onError={() => setFailed(true)}
+            onRenderState={(next) => setChartReady(next)}
+          />
         </VisualFrame>
       )}
     </Show>
   );
+}
+
+function readSurfaceColor(scopeEl: Element | null, theme: ResolvedTheme): string {
+  const fallback = theme === "dark" ? "#1a1a1a" : "#ffffff";
+  if (typeof document === "undefined" || typeof getComputedStyle !== "function") {
+    return fallback;
+  }
+  const target = scopeEl?.isConnected ? scopeEl : document.documentElement;
+  const value = getComputedStyle(target).getPropertyValue("--raised").trim();
+  return value || fallback;
+}
+
+function readSvgDimension(svg: SVGSVGElement, attr: "width" | "height"): number {
+  const raw = svg.getAttribute(attr);
+  const parsed = raw === null ? Number.NaN : Number.parseFloat(raw);
+  if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  const rect = svg.getBoundingClientRect();
+  return attr === "width" ? rect.width : rect.height;
 }
