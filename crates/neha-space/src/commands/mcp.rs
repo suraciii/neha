@@ -15,7 +15,8 @@ use crate::secrets::Secrets;
 use neha_record::state::{McpOAuthClientSource, McpOAuthClientView, McpServerView};
 
 use neha_space_api::responses::{
-    BotMcpResult, McpAddResult, McpConnectResult, McpDisconnectResult, McpRemoveResult,
+    BotMcpCredentialResult, BotMcpResult, McpAddResult, McpConnectResult, McpDisconnectResult,
+    McpRemoveResult,
 };
 
 use super::mcp_discovery::selected_mcp_credential;
@@ -24,8 +25,7 @@ use super::remote_mcp_url::{
     discovery_error, preview_url_tools, verify_directory_provenance,
 };
 use super::{
-    McpEnv, Outcome, append, append_with_secrets, json_error, recorded_outcome, replay_owned,
-    store_error,
+    McpEnv, Outcome, append_with_secrets, json_error, recorded_outcome, replay_owned, store_error,
 };
 
 /// Whether the Space reaches one server with an optional credential.
@@ -312,20 +312,255 @@ pub(super) async fn bot_mcp(
         name: server_view.name.clone(),
     })
     .map_err(json_error)?;
-    let appended = append(
+    // Turning a server off drops the Bot's credential in the same transaction:
+    // a disabled server must not leave an orphan token that would silently
+    // revive when the server is enabled again. Enabling a server from off also
+    // clears any orphan left by an older build before the credential is used.
+    let secret_writes = vec![
+        context
+            .secrets
+            .provider_keys
+            .delete_bot_mcp_credential_write(server, bot)
+            .map_err(|_| ApiError::internal("cannot remove the Bot's MCP credential"))?,
+    ];
+    let appended = append_with_secrets(
         context.core.store,
         account.id,
         command_id,
         fingerprint,
         vec![draft],
         Some(result.clone()),
-        None,
+        secret_writes,
     )
     .await?;
     if appended.existing {
         return recorded_outcome(context.core.store, command_id).await;
     }
+    context.plugins.mcp_tools.invalidate();
 
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Whether one server belongs to a built-in personal mailbox Plugin.
+fn is_private_mailbox_server(state: &neha_record::state::State, server: &McpServerView) -> bool {
+    let Some(plugin_id) = server.plugin else {
+        return false;
+    };
+    let Some(plugin) = state
+        .plugins
+        .iter()
+        .find(|plugin| plugin.plugin == plugin_id)
+    else {
+        return false;
+    };
+    matches!(plugin.name.as_str(), "gmail" | "fastmail")
+}
+
+/// Checks the Bot, its owner, and the server a Bot credential command targets.
+fn checked_bot_credential_target(
+    state: &neha_record::state::State,
+    account: &Account,
+    bot: Id,
+    server: Id,
+) -> Result<McpServerView, ApiError> {
+    let bot_view = state
+        .bots
+        .get(&bot)
+        .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+    if bot_view.owner != account.id {
+        return Err(ApiError::not_found("no such Bot"));
+    }
+    if state.primary_bot(account.id) == Some(bot) {
+        return Err(ApiError::invalid_argument(
+            "the Primary Bot uses each acting User's own credential",
+        ));
+    }
+    let server_view = state
+        .mcp(server)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("no such MCP server"))?;
+    if server_view.scope == neha::record::McpScope::User && server_view.user != Some(account.id) {
+        return Err(ApiError::not_found("no such MCP server"));
+    }
+    if server_view.scope != neha::record::McpScope::Space {
+        return Err(ApiError::invalid_argument(
+            "a Bot identity belongs to a Space MCP server",
+        ));
+    }
+    if server_view.transport() == McpTransport::Stdio {
+        return Err(ApiError::invalid_argument(crate::mcp::STDIO_REFUSAL));
+    }
+    if !bot_view.mcps.contains(&server) {
+        return Err(ApiError::invalid_argument(
+            "the Bot does not have this MCP server enabled",
+        ));
+    }
+    if is_private_mailbox_server(state, &server_view) {
+        return Err(ApiError::invalid_argument(
+            "a personal mailbox plugin keeps the acting User's own sign-in",
+        ));
+    }
+    Ok(server_view)
+}
+
+/// Configures one Bot's own static credential for an enabled Space MCP server.
+pub(super) async fn bot_mcp_credential_set(
+    context: &McpEnv<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    bot: Id,
+    server: Id,
+    credential: String,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    if credential.trim().is_empty() {
+        return Err(ApiError::invalid_argument(
+            "a Bot MCP credential needs a token",
+        ));
+    }
+    if !neha::record::McpServerAdded::valid_credential(&credential) {
+        return Err(ApiError::invalid_argument(
+            "an MCP credential holds only the characters a bearer token takes",
+        ));
+    }
+    let server_view = {
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        checked_bot_credential_target(&state, account, bot, server)?
+    };
+    let secret_write = context
+        .secrets
+        .provider_keys
+        .seal_bot_mcp_credential_write(server, bot, &credential)
+        .map_err(|_| ApiError::internal("cannot store the Bot's MCP credential"))?;
+    let draft = EventDraft::new(
+        EventKind::McpServerUpdated,
+        Author::User(account.id),
+        json!({
+            "server": server,
+            "url": null,
+            "credential": true,
+            "by": account.id,
+            "scope": neha::record::McpScope::Space,
+            "bot": bot,
+        }),
+    )
+    .at_version(3);
+    let result = serde_json::to_value(BotMcpCredentialResult {
+        bot,
+        server,
+        name: server_view.name,
+        configured: true,
+    })
+    .map_err(json_error)?;
+    let appended = append_with_secrets(
+        context.core.store,
+        account.id,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        vec![secret_write],
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.core.store, command_id).await;
+    }
+    context.plugins.mcp_tools.invalidate();
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Clears one Bot's own credential for an enabled Space MCP server.
+pub(super) async fn bot_mcp_credential_clear(
+    context: &McpEnv<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    bot: Id,
+    server: Id,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let _library = context.core.locks.library().await;
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let server_view = {
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        checked_bot_credential_target(&state, account, bot, server)?
+    };
+    let secret_write = context
+        .secrets
+        .provider_keys
+        .delete_bot_mcp_credential_write(server, bot)
+        .map_err(|_| ApiError::internal("cannot remove the Bot's MCP credential"))?;
+    let draft = EventDraft::new(
+        EventKind::McpServerUpdated,
+        Author::User(account.id),
+        json!({
+            "server": server,
+            "url": null,
+            "credential": false,
+            "by": account.id,
+            "scope": neha::record::McpScope::Space,
+            "bot": bot,
+        }),
+    )
+    .at_version(3);
+    let result = serde_json::to_value(BotMcpCredentialResult {
+        bot,
+        server,
+        name: server_view.name,
+        configured: false,
+    })
+    .map_err(json_error)?;
+    let appended = append_with_secrets(
+        context.core.store,
+        account.id,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        vec![secret_write],
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.core.store, command_id).await;
+    }
+    context.plugins.mcp_tools.invalidate();
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
@@ -826,6 +1061,7 @@ async fn mcp_reader_connection_with(
             context.core.config.policy.security.clone(),
             server.server,
             reader,
+            None,
         )
         .await
         {
@@ -868,6 +1104,7 @@ async fn mcp_reader_connection_with(
                             context.secrets.oauth,
                             server.server,
                             reader,
+                            None,
                             context.core.config.policy.security.clone(),
                             deployment,
                             &resolved,
@@ -1004,11 +1241,15 @@ async fn mcp_view_with(
         "user": server.user,
         "by": server.by,
         "by_name": by_name,
-        "plugin": server.plugin,
-        "oauth_client": oauth_client,
         "credential": kind,
         "connected": connected,
     });
+    if let Some(plugin) = server.plugin {
+        row["plugin"] = json!(plugin);
+    }
+    if let Some(client) = oauth_client {
+        row["oauth_client"] = json!(client);
+    }
     if let Some(client) = space_oauth_client {
         row["space_oauth_client"] = json!(client);
     }

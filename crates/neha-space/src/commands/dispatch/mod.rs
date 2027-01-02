@@ -264,7 +264,9 @@ impl RouteCommand for CommandCall {
             | CommandCall::McpOAuthClientClear { .. }
             | CommandCall::McpOAuthInfo { .. }
             | CommandCall::BotMcpEnable { .. }
-            | CommandCall::BotMcpDisable { .. } => Routed::Mcp(self),
+            | CommandCall::BotMcpDisable { .. }
+            | CommandCall::BotMcpCredentialSet { .. }
+            | CommandCall::BotMcpCredentialClear { .. } => Routed::Mcp(self),
             CommandCall::SkillAdd(_)
             | CommandCall::SkillList { .. }
             | CommandCall::SkillDetail { .. }
@@ -587,6 +589,8 @@ mod tests {
         ("bot_create", "bots"),
         ("bot_delete", "bots"),
         ("bot_list", "bots"),
+        ("bot_mcp_credential_clear", "mcp"),
+        ("bot_mcp_credential_set", "mcp"),
         ("bot_mcp_disable", "mcp"),
         ("bot_mcp_enable", "mcp"),
         ("bot_move", "bots"),

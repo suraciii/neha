@@ -115,11 +115,12 @@ async fn build_card_scrubber(
             })
             .map(|view| view.server)
             .collect();
-        let mut secret_names = Vec::with_capacity(mcp_servers.len() * 4 + state.providers.len());
+        let mut secret_names = Vec::with_capacity(mcp_servers.len() * 5 + state.providers.len());
         for server in &mcp_servers {
             let slot = Some(ctx.acting);
             secret_names.push(crate::secrets::mcp_name(*server, slot));
             secret_names.push(crate::secrets::mcp_oauth_token_name(*server, slot));
+            secret_names.push(crate::secrets::mcp_bot_name(*server, ctx.bot));
             for slot in [None, Some(ctx.acting)] {
                 secret_names.push(crate::secrets::mcp_oauth_client_name(*server, slot));
             }
@@ -195,6 +196,7 @@ async fn build_card_scrubber(
             for (key, oauth_row) in [
                 (crate::secrets::mcp_name(*server, slot), false),
                 (crate::secrets::mcp_oauth_token_name(*server, slot), true),
+                (crate::secrets::mcp_bot_name(*server, ctx.bot), false),
             ] {
                 match opened.get(&key) {
                     Some(Ok(value)) => match crate::secrets::StoredMcpCredential::decode(value) {

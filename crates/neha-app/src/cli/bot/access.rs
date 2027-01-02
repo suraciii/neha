@@ -151,6 +151,7 @@ mod tests {
             model_name: None,
             skills: Vec::new(),
             mcps: Vec::new(),
+            mcp_bot_credentials: Vec::new(),
             picture: None,
             response_mode: Default::default(),
             usage: BotUsage::default(),

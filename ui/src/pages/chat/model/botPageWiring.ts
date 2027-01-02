@@ -32,6 +32,9 @@ export function createBotPageDeps(deps: BotPageWiringDeps): BotPageDeps {
       async read(id) {
         const shown = await deps.commands.command("bot_show", { bot: id });
         const owner = shown.bot.owner === deps.accountId();
+        // A shared reader still needs the server rows behind a Bot identity
+        // that its owner configured; the list is visible to every member.
+        const showsBotIdentity = (shown.bot.mcp_bot_credentials ?? []).length > 0;
         const [computers, models, rules, memories, users, skills, mcps, packages, capability] =
           await Promise.all([
             owner ? deps.commands.command("computer_list") : Promise.resolve([] as Computer[]),
@@ -40,7 +43,9 @@ export function createBotPageDeps(deps: BotPageWiringDeps): BotPageDeps {
             deps.commands.command("memory_list", { bot: id }),
             deps.commands.command("user_list"),
             owner ? deps.commands.command("skill_list", {}) : Promise.resolve([] as Skill[]),
-            owner ? deps.commands.command("mcp_list") : Promise.resolve([] as McpServer[]),
+            owner || showsBotIdentity
+              ? deps.commands.command("mcp_list")
+              : Promise.resolve([] as McpServer[]),
             owner ? deps.commands.command("plugin_list") : Promise.resolve([] as InstalledPlugin[]),
             owner
               ? deps.commands.command("computer_capabilities").catch(() => null)

@@ -20,6 +20,7 @@ A Bot is an intimate teammate close to the human. It remembers how the User work
 
 - **In-process loop, isolated execution**: The Bot loop runs inside the Space and acts on the world only through Computers, MCP servers, and the Record; it never reads Space host secrets.
 - **Acting User authority**: New Bots default to their owner's Default Computer and MAY start on or move to another Computer. When shared, every Action runs strictly under the Acting User's authority.
+- **Bot-configured MCP identity**: An MCP server with a static credential configured for the Bot runs under that Bot identity; all other authority and Approvals stay with the Acting User.
 - **Calm, verified output**: Tool noise stays collapsed by default. The Bot returns verified outcomes (Files, Pages, or clear answers) and pauses for a Question or Approval when human judgment matters.
 - **Natural Automations, no visual workflow maze**: Users describe Schedules, Watchers, and Webhook triggers in plain language; Watchers stay lightweight and alert the User only when something matters. A quiet check that needs no attention ends with `NO_REPLY` without a trailing reply or push.
 - **Webhook payloads stay untrusted data**: A Webhook trigger runs the saved prompt with the external payload separated as untrusted data. It reuses Automation rate limits, quiet `NO_REPLY` output, and the `UnattendedExternal` external-taint approval boundary.

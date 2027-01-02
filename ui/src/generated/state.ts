@@ -600,6 +600,11 @@ skills: Array<string>,
  */
 mcps: Array<string>,
 /**
+ * The enabled MCP servers that hold a Bot-specific credential, filled at
+ * read time for the owner and shared readers alike.
+ */
+mcp_bot_credentials?: Array<string>,
+/**
  * The picture the User chose, if any; absent leaves it to the client.
  */
 picture?: BotPicture | null,

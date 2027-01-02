@@ -460,6 +460,7 @@ async fn an_admins_space_server_oauth_login_stays_personal_and_other_members_can
         space.plane.config.policy.security.clone(),
         server,
         member.id,
+        None,
     )
     .await
     .unwrap();
@@ -2214,6 +2215,7 @@ async fn a_signed_in_confidential_client_refreshes_with_its_own_secret() {
         space.plane.config.policy.security.clone(),
         server,
         admin.id,
+        None,
     )
     .await
     .unwrap();
@@ -2222,6 +2224,7 @@ async fn a_signed_in_confidential_client_refreshes_with_its_own_secret() {
         &space.plane.oauth,
         server,
         admin.id,
+        None,
         space.plane.config.policy.security.clone(),
         &space.plane.config.mcp.oauth_clients,
         &resolved,
@@ -2496,6 +2499,7 @@ async fn a_member_confidential_override_signs_in_refreshes_and_clears_back_to_th
         space.plane.config.policy.security.clone(),
         server,
         alice.id,
+        None,
     )
     .await
     .unwrap();
@@ -2504,6 +2508,7 @@ async fn a_member_confidential_override_signs_in_refreshes_and_clears_back_to_th
         &space.plane.oauth,
         server,
         alice.id,
+        None,
         space.plane.config.policy.security.clone(),
         &space.plane.config.mcp.oauth_clients,
         &resolved,
@@ -2680,6 +2685,7 @@ async fn a_member_public_override_signs_in_refreshes_without_a_secret_and_clears
         space.plane.config.policy.security.clone(),
         server,
         bob.id,
+        None,
     )
     .await
     .unwrap();
@@ -2688,6 +2694,7 @@ async fn a_member_public_override_signs_in_refreshes_without_a_secret_and_clears
         &space.plane.oauth,
         server,
         bob.id,
+        None,
         space.plane.config.policy.security.clone(),
         &space.plane.config.mcp.oauth_clients,
         &resolved,

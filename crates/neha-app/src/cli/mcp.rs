@@ -1015,7 +1015,7 @@ fn existing_server(list: &[McpServer], name: &str, url: &str) -> Result<Option<I
     Ok(existing_server_row(list, name, url)?.map(|row| row.server))
 }
 
-/// One row per MCP server: server, name, scope, who connected it, how the
+/// One row per MCP server: server, name, scope, who added it, how the
 /// Space reaches it, and connection state.
 fn mcp_rows(list: &[McpServer]) -> Vec<String> {
     list.iter().map(mcp_row).collect()

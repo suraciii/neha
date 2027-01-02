@@ -288,6 +288,8 @@ const ARGUMENT_COMMAND_NAMES = [
   "mcp_sign_in_finish",
   "bot_mcp_enable",
   "bot_mcp_disable",
+  "bot_mcp_credential_set",
+  "bot_mcp_credential_clear",
   "plugin_install_pinned",
   "plugin_detail",
   "plugin_preview",

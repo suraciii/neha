@@ -872,6 +872,16 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("bot_mcp_disable").expect("the map answers bot_mcp_disable");
                 "bot_mcp_disable"
             }
+            CommandCall::BotMcpCredentialSet { .. } => {
+                result_type("bot_mcp_credential_set")
+                    .expect("the map answers bot_mcp_credential_set");
+                "bot_mcp_credential_set"
+            }
+            CommandCall::BotMcpCredentialClear { .. } => {
+                result_type("bot_mcp_credential_clear")
+                    .expect("the map answers bot_mcp_credential_clear");
+                "bot_mcp_credential_clear"
+            }
             CommandCall::PluginInstallPinned { .. } => {
                 result_type("plugin_install_pinned")
                     .expect("the map answers plugin_install_pinned");
@@ -1518,7 +1528,7 @@ fn a_vault_submit_answer_keeps_the_recorded_persistence() {
 fn result_map_pins_the_command_variant_count() {
     assert_eq!(
         commands().len(),
-        243,
+        245,
         "the result map and the CommandCall variants disagree; update this pin with the next variant"
     );
 }

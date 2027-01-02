@@ -205,6 +205,7 @@ async fn selected_credential(
         space.plane.config.policy.security.clone(),
         server,
         user,
+        None,
     )
     .await
 }
@@ -750,6 +751,12 @@ async fn a_members_personal_override_makes_an_anonymous_server_require_sign_in()
         "{:?}",
         listed.result
     );
+    // Another member warms the shared anonymous tool cache before this member
+    // configures their personal override.
+    let warmed = super::super::mcp_tools(&context, &admin, server)
+        .await
+        .unwrap();
+    assert_eq!(warmed.result["connected"], json!(true), "{}", warmed.result);
 
     super::super::oauth_client::mcp_oauth_client_set(
         CommandEnvelope {
@@ -778,6 +785,24 @@ async fn a_members_personal_override_makes_an_anonymous_server_require_sign_in()
         .unwrap();
     assert_eq!(tools.result["connected"], json!(false), "{}", tools.result);
     assert_eq!(tools.result["reason"], json!("auth_required"));
+
+    // The app relay checks the reader before reusing the anonymous cache too.
+    let bot = record_rule_bot(&space, admin.id, "Relay Bot").await;
+    let (_group, message) =
+        app_card_group_with_roles(&space, &admin, bot, server, &[(&member, "post")]).await;
+    let relayed = super::super::mcp_app::mcp_app_call(
+        &context,
+        &member,
+        app_call(message, "lookup", json!({}), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        relayed.result["status"],
+        json!("auth_required"),
+        "{}",
+        relayed.result
+    );
 
     // The Admin has no override and keeps the anonymous connection.
     let listed = super::super::mcp_list(&context, &admin).await.unwrap();
@@ -4413,7 +4438,10 @@ fn mcp_tools_cache_stays_bounded() {
     let reader = Id::new();
     let mut keys = Vec::new();
     for _ in 0..300 {
-        let key = (Id::new(), reader);
+        let key = (
+            Id::new(),
+            Some(crate::mcp::McpCredentialOwner::User(reader)),
+        );
         keys.push(key);
         cache.put(key, cache.generation(), json!({}), Vec::new(), None);
     }
@@ -4426,7 +4454,10 @@ fn mcp_tools_cache_stays_bounded() {
 #[test]
 fn an_app_discovery_caches_tools_without_a_listing_answer() {
     let cache = super::super::McpToolsCache::default();
-    let key = (Id::new(), Id::new());
+    let key = (
+        Id::new(),
+        Some(crate::mcp::McpCredentialOwner::User(Id::new())),
+    );
     let tool = |name: &str, app_visible: bool| super::super::mcp_discovery::CachedTool {
         name: name.to_owned(),
         description: String::new(),
@@ -6177,7 +6208,7 @@ async fn double_scrubbing_cached_tool_description_does_not_nest_markers() {
     assert_eq!(cached.description, "Perform [redacted] immediately.");
     let generation = context.mcp_tools().generation();
     context.mcp_tools().put_tools(
-        (server, admin.id),
+        (server, Some(crate::mcp::McpCredentialOwner::User(admin.id))),
         generation,
         vec![cached],
         Some("act".to_owned()),
@@ -13491,7 +13522,7 @@ async fn discover_tools_reuses_run_cache_and_invalidates_after_change() {
 
     // Changing the credential misses the cached Run entry without needing invalidate.
     let mismatch = space.plane.mcp_tools.run_tools(
-        (server, admin.id),
+        (server, Some(crate::mcp::McpCredentialOwner::User(admin.id))),
         &url,
         &std::collections::BTreeMap::from([("X-Tenant".to_owned(), "header-secret".to_owned())]),
         Some("different-token"),
@@ -13766,8 +13797,14 @@ fn mcp_declaration_fits_rejects_control_and_bidi_characters_in_tool_names() {
 fn run_tools_cache_overwrite_excludes_replaced_entry_and_verifies_credential_digest() {
     let cache = super::super::McpToolsCache::default();
     let generation = cache.generation();
-    let key_a = (Id::new(), Id::new());
-    let key_b = (Id::new(), Id::new());
+    let key_a = (
+        Id::new(),
+        Some(crate::mcp::McpCredentialOwner::User(Id::new())),
+    );
+    let key_b = (
+        Id::new(),
+        Some(crate::mcp::McpCredentialOwner::User(Id::new())),
+    );
     let headers = std::collections::BTreeMap::new();
     let big_tool = |size: usize| {
         std::sync::Arc::from([crate::mcp::McpTool {
@@ -14533,4 +14570,2249 @@ async fn a_rule_list_names_the_identity_each_rule_covers() {
     assert_eq!(script_rule["script"], json!("hello.sh"));
     assert!(script_rule["server"].is_null());
     server_task.abort();
+}
+
+/// One shared-Bot identity fixture: an Owner with a Primary Bot and a second
+/// Triage Bot, another Space Admin, a plain Member, one Space HTTP MCP server,
+/// and both Bots enabled for that server.
+struct BotIdentityFixture {
+    space: TestSpace,
+    owner: Account,
+    other_admin: Account,
+    member: Account,
+    primary: Id,
+    triage: Id,
+    triage_chat: Id,
+    server: Id,
+    log: std::sync::Arc<Mutex<Vec<Received>>>,
+    server_task: tokio::task::JoinHandle<()>,
+}
+
+async fn bot_identity_fixture() -> BotIdentityFixture {
+    let space = TestSpace::open().await;
+    let owner = account(true);
+    let other_admin = Account {
+        id: Id::new(),
+        display_name: "Other Admin".to_owned(),
+        is_admin: true,
+        role: neha::role::Role::Admin,
+    };
+    let member = account(false);
+    let server = neha_mcp::test_support::FakeMcpServer::builder()
+        .server_name("fake")
+        .tools(vec![
+            json!({
+                "name": "search",
+                "description": "Search.",
+                "inputSchema": {"type": "object"},
+            }),
+            json!({
+                "name": "wipe",
+                "description": "Delete everything.",
+                "inputSchema": {"type": "object"},
+                "annotations": {"destructiveHint": true},
+            }),
+        ])
+        .on_tool_call(|_| {
+            json!({
+                "content": [{"type": "text", "text": "ran"}],
+                "isError": false,
+            })
+        })
+        .on_resource_read(|message| {
+            let uri = message["params"]["uri"].as_str().unwrap_or_default();
+            json!({
+                "contents": [{"uri": uri, "mimeType": "text/plain", "text": "plain text"}]
+            })
+        })
+        .start()
+        .await;
+    let url = server.url().to_owned();
+    let log = server.requests_arc();
+    let server_task = server.into_task();
+    let computer = Id::new();
+    let primary = Id::new();
+    let primary_chat = Id::new();
+    let triage = Id::new();
+    let triage_chat = Id::new();
+    let server_id = Id::new();
+    space
+        .record(
+            Id::new(),
+            "bot-identity-fixture",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner.id),
+                    json!({"display_name": owner.display_name, "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(other_admin.id),
+                    json!({"display_name": other_admin.display_name, "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member.id),
+                    json!({"display_name": member.display_name, "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::UserUpdated,
+                    Author::User(owner.id),
+                    json!({"user": other_admin.id, "role": "admin"}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "computer": computer,
+                        "owner": owner.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                        "sharing": "shared",
+                        "space": true,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "bot": primary,
+                        "owner": owner.id,
+                        "name": "Neha",
+                        "computer": computer,
+                        "chat": primary_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner.id),
+                    json!({"chat": primary_chat, "owner": owner.id, "bot": primary}),
+                ),
+                EventDraft::new(
+                    EventKind::UserPrimaryBotSet,
+                    Author::User(owner.id),
+                    json!({"user": owner.id, "bot": primary}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "bot": triage,
+                        "owner": owner.id,
+                        "name": "Triage Bot",
+                        "computer": computer,
+                        "chat": triage_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner.id),
+                    json!({"chat": triage_chat, "owner": owner.id, "bot": triage}),
+                ),
+                EventDraft::new(
+                    EventKind::McpServerAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "server": server_id,
+                        "name": "github",
+                        "url": url,
+                        "scope": "space",
+                        "by": owner.id,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotMcpEnabled,
+                    Author::User(owner.id),
+                    json!({"bot": primary, "server": server_id}),
+                ),
+                EventDraft::new(
+                    EventKind::BotMcpEnabled,
+                    Author::User(owner.id),
+                    json!({"bot": triage, "server": server_id}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    BotIdentityFixture {
+        space,
+        owner,
+        other_admin,
+        member,
+        primary,
+        triage,
+        triage_chat,
+        server: server_id,
+        log,
+        server_task,
+    }
+}
+
+async fn offered_tool_count(space: &TestSpace, bot: Id, acting: Id) -> usize {
+    let offered = super::super::offered_tools(
+        &space.plane.state,
+        space.plane.store.backend(),
+        crate::config::SecurityPolicy::default(),
+        &space.plane.oauth,
+        &space.plane.config.mcp.oauth_clients,
+        Some(&space.plane.mcp_tools),
+        &space.plane.secrets,
+        bot,
+        acting,
+        false,
+        space.plane.solo_local(),
+        neha_bot::run::ScreenOffer::NONE,
+        None,
+        None,
+        None,
+        None,
+        0,
+    )
+    .await;
+    offered.mcp.specs().len()
+}
+
+#[tokio::test]
+async fn a_bot_identity_outranks_personal_and_primary_keeps_personal() {
+    let BotIdentityFixture {
+        space,
+        owner,
+        member,
+        primary,
+        triage,
+        server,
+        log,
+        server_task,
+        ..
+    } = bot_identity_fixture().await;
+    space
+        .plane
+        .secrets
+        .store_mcp_credential(server, Some(owner.id), "alice-token")
+        .await
+        .unwrap();
+    let set = super::super::bot_mcp_credential_set(
+        &space.context().mcp_env(),
+        &owner,
+        Id::new(),
+        "set-bot-token".to_owned(),
+        triage,
+        server,
+        "bot-token".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(set.result["configured"], json!(true));
+    assert_eq!(set.result["bot"], json!(triage));
+    assert_eq!(set.events[0].data["bot"], json!(triage));
+    assert_eq!(set.events[0].data["scope"], json!("space"));
+    assert!(
+        space
+            .plane
+            .secrets
+            .has_bot_mcp_credential(server, triage)
+            .await
+            .unwrap()
+    );
+
+    let bot_resolved = crate::mcp::resolve_mcp_bearer(
+        &space.plane.secrets,
+        &space.plane.oauth,
+        server,
+        owner.id,
+        Some(triage),
+        space.plane.config.policy.security.clone(),
+        &space.plane.config.mcp.oauth_clients,
+    )
+    .await
+    .unwrap();
+    assert_eq!(bot_resolved.token(), Some("bot-token"));
+    assert_eq!(
+        bot_resolved.owner(),
+        Some(crate::mcp::McpCredentialOwner::Bot(triage))
+    );
+    let primary_resolved = crate::mcp::resolve_mcp_bearer(
+        &space.plane.secrets,
+        &space.plane.oauth,
+        server,
+        owner.id,
+        Some(primary),
+        space.plane.config.policy.security.clone(),
+        &space.plane.config.mcp.oauth_clients,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        primary_resolved.token(),
+        Some("alice-token"),
+        "the Primary Bot keeps the acting User's personal credential"
+    );
+    assert_eq!(
+        primary_resolved.owner(),
+        Some(crate::mcp::McpCredentialOwner::User(owner.id))
+    );
+    let pm_resolved = crate::mcp::resolve_mcp_bearer(
+        &space.plane.secrets,
+        &space.plane.oauth,
+        server,
+        member.id,
+        Some(triage),
+        space.plane.config.policy.security.clone(),
+        &space.plane.config.mcp.oauth_clients,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pm_resolved.token(),
+        Some("bot-token"),
+        "a PM with no personal sign-in runs the shared Bot under the Bot identity"
+    );
+
+    // Run discovery and the shared cache: the Triage Bot and Primary Bot keep
+    // separate entries, the Triage Bot's cache is shared by another member, and
+    // alternating them never evicts the other.
+    space.plane.mcp_tools.invalidate();
+    log.lock().unwrap().clear();
+    assert_eq!(offered_tool_count(&space, triage, owner.id).await, 2);
+    let after_triage = log.lock().unwrap().len();
+    assert!(after_triage > 0);
+    assert_eq!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|request| header(&request.headers, "authorization")),
+        Some("Bearer bot-token")
+    );
+    assert_eq!(offered_tool_count(&space, primary, owner.id).await, 2);
+    let after_primary = log.lock().unwrap().len();
+    assert!(
+        after_primary > after_triage,
+        "the Primary Bot's personal identity has its own cache entry"
+    );
+    assert_eq!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|request| header(&request.headers, "authorization")),
+        Some("Bearer alice-token")
+    );
+    assert_eq!(offered_tool_count(&space, triage, owner.id).await, 2);
+    assert_eq!(
+        log.lock().unwrap().len(),
+        after_primary,
+        "returning to the Triage Bot reuses its entry instead of evicting the Primary's"
+    );
+    assert_eq!(
+        offered_tool_count(&space, triage, member.id).await,
+        2,
+        "a group member with no personal credential discovers the shared Bot's tools"
+    );
+    assert_eq!(
+        log.lock().unwrap().len(),
+        after_primary,
+        "another member acting through the same shared Bot reuses its cache entry"
+    );
+    assert_eq!(offered_tool_count(&space, primary, owner.id).await, 2);
+    assert_eq!(
+        log.lock().unwrap().len(),
+        after_primary,
+        "the Primary Bot's entry survived the Triage Bot calls"
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_bot_identity_answers_a_run_mcp_call_with_the_bot_token() {
+    let BotIdentityFixture {
+        space,
+        owner,
+        triage,
+        triage_chat,
+        server,
+        log,
+        server_task,
+        ..
+    } = bot_identity_fixture().await;
+    super::super::bot_mcp_credential_set(
+        &space.context().mcp_env(),
+        &owner,
+        Id::new(),
+        "set-bot-token".to_owned(),
+        triage,
+        server,
+        "bot-token".to_owned(),
+    )
+    .await
+    .unwrap();
+    let run = Id::new();
+    let action = Id::new();
+    space
+        .record(
+            Id::new(),
+            "bot-identity-run",
+            vec![
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(triage),
+                    json!({
+                        "run": run,
+                        "chat": triage_chat,
+                        "bot": triage,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                )
+                .acting(owner.id),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(triage),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "action": action,
+                        "tool": "search",
+                        "arguments": {"query": "hi"},
+                        "server": server,
+                    }),
+                )
+                .acting(owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+    let workspace = tempfile::tempdir().unwrap();
+    let groups = super::super::GroupLocks::default();
+    let runtime = super::super::RedactingRuntime {
+        search_model: None,
+        inner: std::sync::Arc::new(super::super::RunRuntime::Managed(
+            neha_computer::LocalRuntime::new(workspace.path()).unwrap(),
+        )),
+        secret: None,
+        system_env: Vec::new(),
+        computer: Id::new(),
+        state: &space.plane.state,
+        store: space.plane.store.backend(),
+        blobs: &space.plane.blobs,
+        bot: triage,
+        run,
+        instructions_only: false,
+        acting: owner.id,
+        secrets: Some(&space.plane.secrets),
+        groups: &groups,
+        locks: space.plane.locks.as_ref(),
+        deps: None,
+        log: None,
+        mcp: super::super::McpCatalog::default(),
+        screens: &space.plane.screens,
+        standing_aside: Mutex::new(None),
+        granted: Mutex::new(std::collections::HashMap::new()),
+        last: Mutex::new(None),
+        mcp_picture: Mutex::new(None),
+        mcp_file_reservations: Mutex::new(Vec::new()),
+        plane: None,
+    };
+    log.lock().unwrap().clear();
+    let answer = runtime
+        .mcp_call(action, "mcp__github__search", &json!({"query": "hi"}))
+        .await;
+    assert_eq!(
+        answer.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{answer:?}"
+    );
+    let seen = log.lock().unwrap();
+    let call = seen
+        .iter()
+        .find(|request| request.message["method"] == "tools/call")
+        .expect("the Run called the server");
+    assert_eq!(
+        header(&call.headers, "authorization"),
+        Some("Bearer bot-token"),
+        "the Run call carries the Bot's static credential"
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn bot_identity_commands_enforce_ownership_primary_enabled_and_mailbox_guards() {
+    let BotIdentityFixture {
+        space,
+        owner,
+        other_admin,
+        member,
+        primary,
+        triage,
+        server,
+        server_task,
+        ..
+    } = bot_identity_fixture().await;
+
+    // Only the Bot's owner may set it, including another Space Admin.
+    for account in [&member, &other_admin] {
+        let denied = refused(
+            super::super::bot_mcp_credential_set(
+                &space.context().mcp_env(),
+                account,
+                Id::new(),
+                "not-owner".to_owned(),
+                triage,
+                server,
+                "bot-token".to_owned(),
+            )
+            .await,
+        );
+        assert_eq!(denied.code(), ErrorCode::NotFound);
+    }
+    // The Primary Bot uses the acting User's credential.
+    let denied = refused(
+        super::super::bot_mcp_credential_set(
+            &space.context().mcp_env(),
+            &owner,
+            Id::new(),
+            "primary".to_owned(),
+            primary,
+            server,
+            "bot-token".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(denied.code(), ErrorCode::InvalidArgument);
+
+    // An enabled server the Bot does not hold is refused.
+    let disabled_server = space
+        .connect_server(owner.id, "disabled", "https://disabled.example/mcp")
+        .await;
+    let denied = refused(
+        super::super::bot_mcp_credential_set(
+            &space.context().mcp_env(),
+            &owner,
+            Id::new(),
+            "disabled".to_owned(),
+            triage,
+            disabled_server,
+            "bot-token".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(denied.code(), ErrorCode::InvalidArgument);
+
+    // Built-in personal mailbox Plugins keep each acting User's own sign-in.
+    let (plugin, _digest, mail_server) = space.install_package_with_server(owner.id, "gmail").await;
+    space
+        .record(
+            Id::new(),
+            "enable-mail",
+            vec![EventDraft::new(
+                EventKind::BotMcpEnabled,
+                Author::User(owner.id),
+                json!({"bot": triage, "server": mail_server}),
+            )],
+            json!({}),
+        )
+        .await;
+    let _ = plugin;
+    let denied = refused(
+        super::super::bot_mcp_credential_set(
+            &space.context().mcp_env(),
+            &owner,
+            Id::new(),
+            "gmail".to_owned(),
+            triage,
+            mail_server,
+            "bot-token".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(denied.code(), ErrorCode::InvalidArgument);
+
+    // A set writes the Vault slot and its clear removes it atomically.
+    let set = super::super::bot_mcp_credential_set(
+        &space.context().mcp_env(),
+        &owner,
+        Id::new(),
+        "set".to_owned(),
+        triage,
+        server,
+        "bot-token".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(set.result["configured"], json!(true));
+    assert!(
+        space
+            .plane
+            .secrets
+            .has_bot_mcp_credential(server, triage)
+            .await
+            .unwrap()
+    );
+    let clear = super::super::bot_mcp_credential_clear(
+        &space.context().mcp_env(),
+        &owner,
+        Id::new(),
+        "clear".to_owned(),
+        triage,
+        server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(clear.result["configured"], json!(false));
+    assert!(
+        !space
+            .plane
+            .secrets
+            .has_bot_mcp_credential(server, triage)
+            .await
+            .unwrap()
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn bot_mcp_credential_commands_validate_tokens_scope_and_idempotency() {
+    let BotIdentityFixture {
+        space,
+        owner,
+        member,
+        triage,
+        server,
+        server_task,
+        ..
+    } = bot_identity_fixture().await;
+    let context = space.context();
+    let context = context.mcp_env();
+
+    for (fingerprint, token) in [
+        ("empty", ""),
+        ("blank", "   "),
+        ("space", "bot token"),
+        ("newline", "bot\ntoken"),
+    ] {
+        let denied = refused(
+            super::super::bot_mcp_credential_set(
+                &context,
+                &owner,
+                Id::new(),
+                fingerprint.to_owned(),
+                triage,
+                server,
+                token.to_owned(),
+            )
+            .await,
+        );
+        assert_eq!(denied.code(), ErrorCode::InvalidArgument, "{fingerprint}");
+    }
+
+    // A historical stdio server has no Bot identity.
+    let stdio = Id::new();
+    space
+        .record(
+            Id::new(),
+            "stdio-bot-identity",
+            vec![
+                EventDraft::new(
+                    EventKind::McpServerAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "server": stdio,
+                        "name": "stdio",
+                        "scope": "space",
+                        "by": owner.id,
+                        "command": "node",
+                        "args": ["server.js"],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotMcpEnabled,
+                    Author::User(owner.id),
+                    json!({"bot": triage, "server": stdio}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let denied = refused(
+        super::super::bot_mcp_credential_set(
+            &context,
+            &owner,
+            Id::new(),
+            "stdio".to_owned(),
+            triage,
+            stdio,
+            "bot-token".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(denied.code(), ErrorCode::InvalidArgument);
+
+    // Fastmail joins Gmail as a personal mailbox plugin.
+    let (_plugin, _digest, mail_server) = space
+        .install_package_with_server(owner.id, "fastmail")
+        .await;
+    space
+        .record(
+            Id::new(),
+            "enable-fastmail",
+            vec![EventDraft::new(
+                EventKind::BotMcpEnabled,
+                Author::User(owner.id),
+                json!({"bot": triage, "server": mail_server}),
+            )],
+            json!({}),
+        )
+        .await;
+    let denied = refused(
+        super::super::bot_mcp_credential_set(
+            &context,
+            &owner,
+            Id::new(),
+            "fastmail".to_owned(),
+            triage,
+            mail_server,
+            "bot-token".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(denied.code(), ErrorCode::InvalidArgument);
+
+    // A self-built server merely named "gmail" is not the built-in plugin.
+    let gmail_named = Id::new();
+    space
+        .record(
+            Id::new(),
+            "self-built-gmail",
+            vec![
+                EventDraft::new(
+                    EventKind::McpServerAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "server": gmail_named,
+                        "name": "gmail",
+                        "url": "https://gmail.example/mcp",
+                        "scope": "space",
+                        "by": owner.id,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotMcpEnabled,
+                    Author::User(owner.id),
+                    json!({"bot": triage, "server": gmail_named}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let allowed = super::super::bot_mcp_credential_set(
+        &context,
+        &owner,
+        Id::new(),
+        "self-built-gmail".to_owned(),
+        triage,
+        gmail_named,
+        "bot-token".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(allowed.result["configured"], json!(true));
+
+    // A User-scope server is refused for its owner and absent for another
+    // member, so probing another member's personal server cannot tell it apart
+    // from a server that never existed.
+    let own_personal = Id::new();
+    let other_personal = Id::new();
+    space
+        .record(
+            Id::new(),
+            "personal-mcp-servers",
+            vec![
+                EventDraft::new(
+                    EventKind::McpServerAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "server": own_personal,
+                        "name": "own-personal",
+                        "url": "https://own.example/mcp",
+                        "scope": "user",
+                        "user": owner.id,
+                        "by": owner.id,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::McpServerAdded,
+                    Author::User(member.id),
+                    json!({
+                        "server": other_personal,
+                        "name": "other-personal",
+                        "url": "https://other.example/mcp",
+                        "scope": "user",
+                        "user": member.id,
+                        "by": member.id,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let denied = refused(
+        super::super::bot_mcp_credential_set(
+            &context,
+            &owner,
+            Id::new(),
+            "own-personal".to_owned(),
+            triage,
+            own_personal,
+            "bot-token".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(denied.code(), ErrorCode::InvalidArgument);
+    for (command, fingerprint) in [
+        ("set", "other-personal-set"),
+        ("clear", "other-personal-clear"),
+    ] {
+        let denied = if command == "set" {
+            refused(
+                super::super::bot_mcp_credential_set(
+                    &context,
+                    &owner,
+                    Id::new(),
+                    fingerprint.to_owned(),
+                    triage,
+                    other_personal,
+                    "bot-token".to_owned(),
+                )
+                .await,
+            )
+        } else {
+            refused(
+                super::super::bot_mcp_credential_clear(
+                    &context,
+                    &owner,
+                    Id::new(),
+                    fingerprint.to_owned(),
+                    triage,
+                    other_personal,
+                )
+                .await,
+            )
+        };
+        assert_eq!(denied.code(), ErrorCode::NotFound, "{command}");
+    }
+
+    // A replay with the same command and parameters answers the recorded
+    // result and writes nothing; a different fingerprint conflicts.
+    let command = Id::new();
+    let first = super::super::bot_mcp_credential_set(
+        &context,
+        &owner,
+        command,
+        "idempotent-set".to_owned(),
+        triage,
+        server,
+        "bot-token".to_owned(),
+    )
+    .await
+    .unwrap();
+    let replayed = super::super::bot_mcp_credential_set(
+        &context,
+        &owner,
+        command,
+        "idempotent-set".to_owned(),
+        triage,
+        server,
+        "different-token".to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replayed.result, first.result);
+    assert!(replayed.events.is_empty(), "a replay appends nothing");
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .stored_bot_mcp_credential(server, triage)
+            .await
+            .unwrap()
+            .unwrap()
+            .bearer(),
+        "bot-token",
+        "a replay does not overwrite the stored Bot credential"
+    );
+    let conflict = refused(
+        super::super::bot_mcp_credential_set(
+            &context,
+            &owner,
+            command,
+            "different-parameters".to_owned(),
+            triage,
+            server,
+            "bot-token".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(conflict.code(), ErrorCode::IdempotencyConflict);
+
+    // Clearing an empty slot succeeds, repeats idempotently, and replays its
+    // recorded answer without appending again.
+    let empty_server = Id::new();
+    space
+        .record(
+            Id::new(),
+            "empty-slot-server",
+            vec![
+                EventDraft::new(
+                    EventKind::McpServerAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "server": empty_server,
+                        "name": "empty-slot",
+                        "url": "https://empty.example/mcp",
+                        "scope": "space",
+                        "by": owner.id,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotMcpEnabled,
+                    Author::User(owner.id),
+                    json!({"bot": triage, "server": empty_server}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let clear_command = Id::new();
+    let cleared = super::super::bot_mcp_credential_clear(
+        &context,
+        &owner,
+        clear_command,
+        "empty-clear".to_owned(),
+        triage,
+        empty_server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cleared.result["configured"], json!(false));
+    assert_eq!(cleared.events.len(), 1);
+    let cleared_again = super::super::bot_mcp_credential_clear(
+        &context,
+        &owner,
+        Id::new(),
+        "empty-clear-again".to_owned(),
+        triage,
+        empty_server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cleared_again.result["configured"], json!(false));
+    let clear_replayed = super::super::bot_mcp_credential_clear(
+        &context,
+        &owner,
+        clear_command,
+        "empty-clear".to_owned(),
+        triage,
+        empty_server,
+    )
+    .await
+    .unwrap();
+    assert_eq!(clear_replayed.result, cleared.result);
+    assert!(clear_replayed.events.is_empty());
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_bot_access_change_keeps_the_credential_and_disabling_clears_it() {
+    let BotIdentityFixture {
+        space,
+        owner,
+        member,
+        triage,
+        server,
+        server_task,
+        ..
+    } = bot_identity_fixture().await;
+    let context = space.context();
+    let context = context.mcp_env();
+    super::super::bot_mcp_credential_set(
+        &context,
+        &owner,
+        Id::new(),
+        "set-before-sharing".to_owned(),
+        triage,
+        server,
+        "bot-token".to_owned(),
+    )
+    .await
+    .unwrap();
+
+    // Changing who may use the Bot keeps its configured credential.
+    space
+        .record(
+            Id::new(),
+            "share-triage-bot",
+            vec![EventDraft::new(
+                EventKind::BotAccessChanged,
+                Author::User(owner.id),
+                json!({"bot": triage, "access": {"kind": "named", "users": [member.id]}}),
+            )],
+            json!({}),
+        )
+        .await;
+    assert!(
+        space
+            .plane
+            .secrets
+            .has_bot_mcp_credential(server, triage)
+            .await
+            .unwrap(),
+        "a Bot access change keeps its credential"
+    );
+    let shown = super::super::bots::bot_show(&space.context().bots_env(), &owner, triage)
+        .await
+        .unwrap();
+    assert_eq!(shown.result["bot"]["mcp_bot_credentials"], json!([server]));
+
+    // Disabling the server drops the Bot credential atomically and invalidates
+    // the tool cache.
+    let generation = space.plane.mcp_tools.generation();
+    let disabled = super::super::bot_mcp(
+        &context,
+        &owner,
+        Id::new(),
+        "disable-triage-server".to_owned(),
+        triage,
+        server,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(disabled.result["server"], json!(server));
+    assert!(
+        !space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .bots
+            .get(&triage)
+            .unwrap()
+            .mcps
+            .contains(&server)
+    );
+    assert!(
+        !space
+            .plane
+            .secrets
+            .has_bot_mcp_credential(server, triage)
+            .await
+            .unwrap(),
+        "disabling the server leaves no orphan Bot credential"
+    );
+    assert!(space.plane.mcp_tools.generation() > generation);
+
+    // Re-enabling the server must not resurrect the old token.
+    let enabled = super::super::bot_mcp(
+        &context,
+        &owner,
+        Id::new(),
+        "enable-triage-server".to_owned(),
+        triage,
+        server,
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(enabled.result["server"], json!(server));
+    assert!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .bots
+            .get(&triage)
+            .unwrap()
+            .mcps
+            .contains(&server)
+    );
+    assert!(
+        space
+            .plane
+            .secrets
+            .stored_bot_mcp_credential(server, triage)
+            .await
+            .unwrap()
+            .is_none(),
+        "re-enabling the server does not revive a cleared Bot credential"
+    );
+    let shown = super::super::bots::bot_show(&space.context().bots_env(), &owner, triage)
+        .await
+        .unwrap();
+    assert!(
+        shown.result["bot"].get("mcp_bot_credentials").is_none()
+            || shown.result["bot"]["mcp_bot_credentials"] == json!([]),
+        "{}",
+        shown.result
+    );
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn a_bot_identity_outranks_personal_on_every_run_path() {
+    use neha::record::{AutomationSchedule, AutomationTrigger, AutomationWebhook, RunOrigin};
+    use neha_record::state::AutomationView;
+
+    let BotIdentityFixture {
+        space,
+        owner,
+        triage,
+        triage_chat,
+        server,
+        log,
+        server_task,
+        ..
+    } = bot_identity_fixture().await;
+    space
+        .plane
+        .secrets
+        .store_mcp_credential(server, Some(owner.id), "personal-token")
+        .await
+        .unwrap();
+    super::super::bot_mcp_credential_set(
+        &space.context().mcp_env(),
+        &owner,
+        Id::new(),
+        "set-bot-token".to_owned(),
+        triage,
+        server,
+        "bot-token".to_owned(),
+    )
+    .await
+    .unwrap();
+
+    let scenarios = [
+        ("private", RunOrigin::User),
+        ("group", RunOrigin::User),
+        ("schedule", RunOrigin::Automation),
+        ("webhook", RunOrigin::Automation),
+        ("board_task", RunOrigin::BoardTask),
+    ];
+    let mut runs = Vec::new();
+    let mut drafts = Vec::new();
+    for (index, (name, _)) in scenarios.iter().enumerate() {
+        let run = Id::new();
+        let action = Id::new();
+        runs.push((run, action));
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(triage),
+                json!({
+                    "run": run,
+                    "chat": triage_chat,
+                    "bot": triage,
+                    "command": Id::new(),
+                    "message": Id::new(),
+                }),
+            )
+            .acting(owner.id),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::ActionStarted,
+                Author::Bot(triage),
+                json!({
+                    "run": run,
+                    "step": index + 1,
+                    "action": action,
+                    "tool": "search",
+                    "arguments": {"query": "hi"},
+                    "server": server,
+                }),
+            )
+            .acting(owner.id),
+        );
+        let _ = name;
+    }
+    space
+        .record(Id::new(), "bot-identity-paths", drafts, json!({}))
+        .await;
+
+    let group = Id::new();
+    let board = Id::new();
+    let schedule_work = Id::new();
+    let webhook_work = Id::new();
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.groups.insert(
+            group,
+            serde_json::from_value(json!({
+                "id": group,
+                "owner": owner.id,
+                "name": "Team",
+                "members": [
+                    {"member": {"kind": "user", "id": owner.id}, "role": "manage"},
+                    {"member": {"kind": "bot", "id": triage}, "role": "post"},
+                ],
+            }))
+            .unwrap(),
+        );
+        state.boards.insert(
+            board,
+            serde_json::from_value(json!({
+                "board": board,
+                "owner": owner.id,
+                "name": "Board",
+                "standalone": true,
+                "claimants": [],
+                "tags": [],
+                "created": neha::time::Timestamp::UNIX_EPOCH,
+                "members": [
+                    {"member": {"kind": "user", "id": owner.id}, "role": "manage"},
+                    {"member": {"kind": "bot", "id": triage}, "role": "post"},
+                ],
+            }))
+            .unwrap(),
+        );
+        let automation = |work: Id, trigger: AutomationTrigger| AutomationView {
+            work,
+            bot: triage,
+            conversation: triage_chat,
+            creator: owner.id,
+            name: "Automation".to_owned(),
+            trigger,
+            prompt: "check".to_owned(),
+            prompt_author: Some(owner.id),
+            time_zone: "UTC".to_owned(),
+            paused: false,
+            done: false,
+            next_due: None,
+            failures: 0,
+            seq: neha::seq::Seq::from_i64(1).unwrap(),
+            trigger_generation: 0,
+            last_failed_run: None,
+            fingerprint: None,
+            can_manage: None,
+            workday_calendar_known: None,
+            webhook_secret_configured: false,
+            webhook_queued_count: 0,
+        };
+        state.automation.insert(
+            schedule_work,
+            automation(
+                schedule_work,
+                AutomationTrigger::Schedule(AutomationSchedule {
+                    at: None,
+                    every_seconds: Some(300),
+                    daily: None,
+                    weekly: None,
+                    monthly: None,
+                    workdays: None,
+                }),
+            ),
+        );
+        state.automation.insert(
+            webhook_work,
+            automation(
+                webhook_work,
+                AutomationTrigger::Webhook(AutomationWebhook::default()),
+            ),
+        );
+    }
+
+    let workspace = tempfile::tempdir().unwrap();
+    let groups = super::super::GroupLocks::default();
+    let context = space.context();
+    let context = context.mcp_env();
+    for (index, (name, origin)) in scenarios.iter().enumerate() {
+        let (run, action) = runs[index];
+        {
+            let mut state = space.plane.state.write().unwrap();
+            let view = state.runs.get_mut(&run).unwrap();
+            view.chat = match *name {
+                "group" => group,
+                "board_task" => board,
+                _ => triage_chat,
+            };
+            view.origin = *origin;
+            view.origin_automation = match *name {
+                "schedule" => Some(schedule_work),
+                "webhook" => Some(webhook_work),
+                _ => None,
+            };
+            view.external_taint = Some(false);
+        }
+        let runtime = super::super::RedactingRuntime {
+            search_model: None,
+            inner: std::sync::Arc::new(super::super::RunRuntime::Managed(
+                neha_computer::LocalRuntime::new(workspace.path()).unwrap(),
+            )),
+            secret: None,
+            system_env: Vec::new(),
+            computer: Id::new(),
+            state: &space.plane.state,
+            store: space.plane.store.backend(),
+            blobs: &space.plane.blobs,
+            bot: triage,
+            run,
+            instructions_only: false,
+            acting: owner.id,
+            secrets: Some(&space.plane.secrets),
+            groups: &groups,
+            locks: space.plane.locks.as_ref(),
+            deps: None,
+            log: None,
+            mcp: super::super::McpCatalog::default(),
+            screens: &space.plane.screens,
+            standing_aside: Mutex::new(None),
+            granted: Mutex::new(std::collections::HashMap::new()),
+            last: Mutex::new(None),
+            mcp_picture: Mutex::new(None),
+            mcp_file_reservations: Mutex::new(Vec::new()),
+            plane: None,
+        };
+        log.lock().unwrap().clear();
+        let answer = runtime
+            .mcp_call(action, "mcp__github__search", &json!({"query": "hi"}))
+            .await;
+        assert_eq!(
+            answer.status,
+            neha_computer::ActionStatus::Succeeded,
+            "{name}: {answer:?}"
+        );
+        let seen = log.lock().unwrap();
+        let call = seen
+            .iter()
+            .find(|request| request.message["method"] == "tools/call")
+            .unwrap_or_else(|| panic!("{name}: the Run called the server"));
+        assert_eq!(
+            header(&call.headers, "authorization"),
+            Some("Bearer bot-token"),
+            "{name}: the Bot identity outranks the owner's personal token"
+        );
+    }
+    let _ = context;
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn bot_mcp_credentials_are_visible_to_the_owner_and_shared_readers() {
+    let BotIdentityFixture {
+        space,
+        owner,
+        member,
+        triage,
+        server,
+        server_task,
+        ..
+    } = bot_identity_fixture().await;
+    space
+        .record(
+            Id::new(),
+            "share-triage",
+            vec![EventDraft::new(
+                EventKind::BotAccessChanged,
+                Author::User(owner.id),
+                json!({"bot": triage, "access": {"kind": "named", "users": [member.id]}}),
+            )],
+            json!({}),
+        )
+        .await;
+    // Before any Bot credential is configured the optional field is omitted.
+    let listed = super::super::bots::bot_list(&space.context().bots_env(), &owner)
+        .await
+        .unwrap();
+    let entry = listed
+        .result
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == json!(triage))
+        .expect("the owner lists the Triage Bot");
+    assert!(entry.get("mcp_bot_credentials").is_none(), "{entry}");
+
+    super::super::bot_mcp_credential_set(
+        &space.context().mcp_env(),
+        &owner,
+        Id::new(),
+        "set".to_owned(),
+        triage,
+        server,
+        "bot-token".to_owned(),
+    )
+    .await
+    .unwrap();
+    for reader in [&owner, &member] {
+        let listed = super::super::bots::bot_list(&space.context().bots_env(), reader)
+            .await
+            .unwrap();
+        let entry = listed
+            .result
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == json!(triage))
+            .expect("the Bot is listed for its owner and shared reader");
+        assert_eq!(entry["mcp_bot_credentials"], json!([server]), "{entry}");
+        let shown = super::super::bots::bot_show(&space.context().bots_env(), reader, triage)
+            .await
+            .unwrap();
+        assert_eq!(shown.result["bot"]["mcp_bot_credentials"], json!([server]));
+    }
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn bot_credentials_are_cleaned_up_by_bot_delete_member_leave_and_server_removal() {
+    // bot_delete removes every Bot credential slot atomically and invalidates
+    // the tool cache.
+    {
+        let BotIdentityFixture {
+            space,
+            owner,
+            triage,
+            server,
+            server_task,
+            ..
+        } = bot_identity_fixture().await;
+        super::super::bot_mcp_credential_set(
+            &space.context().mcp_env(),
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            triage,
+            server,
+            "bot-token".to_owned(),
+        )
+        .await
+        .unwrap();
+        let generation = space.plane.mcp_tools.generation();
+        super::super::bots::bot_delete(
+            &space.context().bots_env(),
+            &owner,
+            Id::new(),
+            "delete-triage".to_owned(),
+            triage,
+        )
+        .await
+        .unwrap();
+        assert!(
+            !space
+                .plane
+                .secrets
+                .has_bot_mcp_credential(server, triage)
+                .await
+                .unwrap(),
+            "bot_delete leaves no mcp:{{server}}:bot-{{bot}} row"
+        );
+        assert!(space.plane.mcp_tools.generation() > generation);
+        server_task.abort();
+    }
+
+    // member_leave deletes the departing member's Bots through bot_delete_inner.
+    {
+        let space = TestSpace::open().await;
+        let owner = account(true);
+        let member = account(false);
+        let computer = Id::new();
+        let primary = Id::new();
+        let triage = Id::new();
+        let server = Id::new();
+        space
+            .record(
+                Id::new(),
+                "leave-fixture",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        json!({"display_name": owner.display_name, "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(member.id),
+                        json!({"display_name": member.display_name, "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(member.id),
+                        json!({
+                            "computer": computer,
+                            "owner": member.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(member.id),
+                        json!({
+                            "bot": primary,
+                            "owner": member.id,
+                            "name": "Neha",
+                            "computer": computer,
+                            "chat": Id::new(),
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserPrimaryBotSet,
+                        Author::User(member.id),
+                        json!({"user": member.id, "bot": primary}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(member.id),
+                        json!({
+                            "bot": triage,
+                            "owner": member.id,
+                            "name": "Triage Bot",
+                            "computer": computer,
+                            "chat": Id::new(),
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::McpServerAdded,
+                        Author::User(owner.id),
+                        json!({
+                            "server": server,
+                            "name": "github",
+                            "url": "https://github.example/mcp",
+                            "scope": "space",
+                            "by": owner.id,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotMcpEnabled,
+                        Author::User(member.id),
+                        json!({"bot": triage, "server": server}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        super::super::bot_mcp_credential_set(
+            &space.context().mcp_env(),
+            &member,
+            Id::new(),
+            "set".to_owned(),
+            triage,
+            server,
+            "bot-token".to_owned(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            space
+                .plane
+                .secrets
+                .has_bot_mcp_credential(server, triage)
+                .await
+                .unwrap()
+        );
+        crate::commands::member_leave::remove_account(
+            space.plane.as_ref(),
+            &space.run_deps_arc(),
+            &member,
+            1,
+        )
+        .await
+        .unwrap();
+        assert!(
+            !space
+                .plane
+                .secrets
+                .has_bot_mcp_credential(server, triage)
+                .await
+                .unwrap(),
+            "member_leave leaves no Bot credential behind"
+        );
+    }
+
+    // Removing the server (mcp_remove) or its Plugin (plugin_remove) clears the
+    // Bot credential through the mcp:{server}: prefix deletion.
+    {
+        let BotIdentityFixture {
+            space,
+            owner,
+            triage,
+            server,
+            server_task,
+            ..
+        } = bot_identity_fixture().await;
+        super::super::bot_mcp_credential_set(
+            &space.context().mcp_env(),
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            triage,
+            server,
+            "bot-token".to_owned(),
+        )
+        .await
+        .unwrap();
+        super::super::mcp_remove(
+            &space.context().mcp_env(),
+            &owner,
+            Id::new(),
+            "remove-server".to_owned(),
+            server,
+        )
+        .await
+        .unwrap();
+        assert!(
+            !space
+                .plane
+                .secrets
+                .has_bot_mcp_credential(server, triage)
+                .await
+                .unwrap()
+        );
+        server_task.abort();
+    }
+    {
+        let space = TestSpace::open().await;
+        let admin = account(true);
+        let computer = Id::new();
+        let primary = Id::new();
+        let triage = Id::new();
+        space
+            .record(
+                Id::new(),
+                "plugin-remove-fixture",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(admin.id),
+                        json!({"display_name": admin.display_name, "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(admin.id),
+                        json!({
+                            "computer": computer,
+                            "owner": admin.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(admin.id),
+                        json!({
+                            "bot": primary,
+                            "owner": admin.id,
+                            "name": "Neha",
+                            "computer": computer,
+                            "chat": Id::new(),
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserPrimaryBotSet,
+                        Author::User(admin.id),
+                        json!({"user": admin.id, "bot": primary}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(admin.id),
+                        json!({
+                            "bot": triage,
+                            "owner": admin.id,
+                            "name": "Triage Bot",
+                            "computer": computer,
+                            "chat": Id::new(),
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let (plugin, _digest, server) =
+            space.install_package_with_server(admin.id, "reports").await;
+        space
+            .record(
+                Id::new(),
+                "enable-plugin-server",
+                vec![EventDraft::new(
+                    EventKind::BotMcpEnabled,
+                    Author::User(admin.id),
+                    json!({"bot": triage, "server": server}),
+                )],
+                json!({}),
+            )
+            .await;
+        super::super::bot_mcp_credential_set(
+            &space.context().mcp_env(),
+            &admin,
+            Id::new(),
+            "set".to_owned(),
+            triage,
+            server,
+            "bot-token".to_owned(),
+        )
+        .await
+        .unwrap();
+        super::super::plugin_remove(
+            &space.context().plugins_env(),
+            &admin,
+            Id::new(),
+            "remove-plugin".to_owned(),
+            plugin,
+        )
+        .await
+        .unwrap();
+        assert!(
+            !space
+                .plane
+                .secrets
+                .has_bot_mcp_credential(server, triage)
+                .await
+                .unwrap(),
+            "plugin_remove leaves no Bot credential behind"
+        );
+    }
+}
+
+/// Creates a Group where the owner, each reader with its role, and the Bot
+/// participate, with one app Card Message authored by the Bot.
+async fn app_card_group_with_roles(
+    space: &TestSpace,
+    owner: &Account,
+    bot: Id,
+    server: Id,
+    readers: &[(&Account, &str)],
+) -> (Id, Id) {
+    ensure_user(space, owner).await;
+    let group = Id::new();
+    let file = Id::new();
+    let message = Id::new();
+    let mut drafts = vec![EventDraft::new(
+        EventKind::GroupCreated,
+        Author::User(owner.id),
+        json!({"group": group, "owner": owner.id, "name": "Team"}),
+    )];
+    for (reader, role) in readers {
+        ensure_user(space, reader).await;
+        drafts.push(EventDraft::new(
+            EventKind::GroupMemberAdded,
+            Author::User(owner.id),
+            json!({
+                "group": group,
+                "member": {"kind": "user", "id": reader.id},
+                "added_by": owner.id,
+            }),
+        ));
+        drafts.push(EventDraft::new(
+            EventKind::GroupGrantSet,
+            Author::User(owner.id),
+            json!({
+                "group": group,
+                "principal": {"kind": "user", "id": reader.id},
+                "role": role,
+            }),
+        ));
+    }
+    drafts.push(EventDraft::new(
+        EventKind::GroupMemberAdded,
+        Author::User(owner.id),
+        json!({
+            "group": group,
+            "member": {"kind": "bot", "id": bot},
+            "added_by": owner.id,
+        }),
+    ));
+    drafts.push(EventDraft::new(
+        EventKind::GroupGrantSet,
+        Author::User(owner.id),
+        json!({
+            "group": group,
+            "principal": {"kind": "bot", "id": bot},
+            "role": "post",
+        }),
+    ));
+    drafts.push(EventDraft::new(
+        EventKind::FileAdded,
+        Author::User(owner.id),
+        json!({
+            "file": file,
+            "chat": group,
+            "name": "search-app.html",
+            "media_type": crate::mcp::APP_MIME_TYPE,
+            "size": 4,
+            "sha256": "a".repeat(64),
+        }),
+    ));
+    drafts.push(
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::Bot(bot),
+            json!({
+                "message": message,
+                "chat": group,
+                "text": "",
+                "card": relay_app_card(server, file),
+            }),
+        )
+        .acting(owner.id)
+        .at_version(2),
+    );
+    space
+        .record(Id::new(), "app-card-group-roles", drafts, json!({}))
+        .await;
+    (group, message)
+}
+
+#[tokio::test]
+async fn an_app_call_relays_a_shared_bots_identity_only_for_posting_readers() {
+    let BotIdentityFixture {
+        space,
+        owner,
+        other_admin,
+        member,
+        triage,
+        server,
+        log,
+        server_task,
+        ..
+    } = bot_identity_fixture().await;
+    super::super::bot_mcp_credential_set(
+        &space.context().mcp_env(),
+        &owner,
+        Id::new(),
+        "set".to_owned(),
+        triage,
+        server,
+        "bot-token".to_owned(),
+    )
+    .await
+    .unwrap();
+    // The read-only observer has a personal credential of their own; the Post
+    // member has none.
+    space
+        .plane
+        .secrets
+        .store_mcp_credential(server, Some(other_admin.id), "observer-token")
+        .await
+        .unwrap();
+    let (group, message) = app_card_group_with_roles(
+        &space,
+        &owner,
+        triage,
+        server,
+        &[(&member, "post"), (&other_admin, "read")],
+    )
+    .await;
+    let context = space.context();
+    let context = context.mcp_env();
+
+    // A Post member's destructive call still asks for confirmation first, then
+    // runs with the Bot's identity.
+    let confirmation = super::super::mcp_app::mcp_app_call(
+        &context,
+        &member,
+        app_call(message, "wipe", json!({}), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        confirmation.result["status"],
+        json!("confirmation_required")
+    );
+    assert!(calls_named(&log, "wipe").is_empty());
+    let called = super::super::mcp_app::mcp_app_call(
+        &context,
+        &member,
+        app_call(message, "wipe", json!({}), true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(called.result["status"], json!("ok"));
+    let calls = calls_named(&log, "wipe");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        header(&calls[0].headers, "authorization"),
+        Some("Bearer bot-token"),
+        "a posting member relays through the shared Bot identity"
+    );
+
+    // A read-only observer uses only their own credential.
+    let observed = super::super::mcp_app::mcp_app_call(
+        &context,
+        &other_admin,
+        app_call(message, "search", json!({}), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(observed.result["status"], json!("ok"));
+    let observer_calls = calls_named(&log, "search");
+    let observer_call = observer_calls.last().expect("the observer's call ran");
+    assert_eq!(
+        header(&observer_call.headers, "authorization"),
+        Some("Bearer observer-token")
+    );
+    assert!(
+        observer_calls
+            .iter()
+            .all(|request| header(&request.headers, "authorization") != Some("Bearer bot-token")),
+        "a read-only observer never borrows the Bot identity"
+    );
+
+    // Without a personal credential the observer sends none rather than
+    // borrowing the Bot's token.
+    space
+        .plane
+        .secrets
+        .discard_mcp_credential(server, Some(other_admin.id))
+        .await;
+    space.plane.mcp_tools.invalidate();
+    log.lock().unwrap().clear();
+    let anonymous = super::super::mcp_app::mcp_app_call(
+        &context,
+        &other_admin,
+        app_call(message, "search", json!({}), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(anonymous.result["status"], json!("ok"));
+    let anonymous_calls = calls_named(&log, "search");
+    assert_eq!(anonymous_calls.len(), 1);
+    assert_eq!(
+        header(&anonymous_calls[0].headers, "authorization"),
+        None,
+        "a read-only observer without a credential stays anonymous"
+    );
+
+    // The Post member's read-only resource render also uses the Bot identity.
+    log.lock().unwrap().clear();
+    let resource = super::super::mcp_app::mcp_app_resource(
+        &context,
+        &member,
+        neha::surface::McpAppResource {
+            message,
+            uri: "ui://docs/plain".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(resource.result["status"], json!("ok"));
+    let read = log
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|request| request.message["method"] == "resources/read")
+        .cloned()
+        .expect("the resource read reached the server");
+    assert_eq!(
+        header(&read.headers, "authorization"),
+        Some("Bearer bot-token")
+    );
+
+    // A read-only observer's resource render uses only their own credential.
+    space
+        .plane
+        .secrets
+        .store_mcp_credential(server, Some(other_admin.id), "observer-token")
+        .await
+        .unwrap();
+    space.plane.mcp_tools.invalidate();
+    log.lock().unwrap().clear();
+    let observed_resource = super::super::mcp_app::mcp_app_resource(
+        &context,
+        &other_admin,
+        neha::surface::McpAppResource {
+            message,
+            uri: "ui://docs/plain".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(observed_resource.result["status"], json!("ok"));
+    let observed_read = log
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|request| request.message["method"] == "resources/read")
+        .cloned()
+        .expect("the observer's resource read reached the server");
+    assert_eq!(
+        header(&observed_read.headers, "authorization"),
+        Some("Bearer observer-token"),
+        "a read-only observer never borrows the Bot identity for a resource read"
+    );
+
+    // The Post member has a personal credential now, so each refusal to lend
+    // the Bot identity is observable in the header it sends.
+    space
+        .plane
+        .secrets
+        .store_mcp_credential(server, Some(member.id), "member-token")
+        .await
+        .unwrap();
+    space.plane.mcp_tools.invalidate();
+
+    // An archived conversation lends no Bot identity even to a posting member.
+    space
+        .record(
+            Id::new(),
+            "archive-app-group",
+            vec![EventDraft::new(
+                EventKind::GroupArchived,
+                Author::User(owner.id),
+                json!({"group": group, "archived": true}),
+            )],
+            json!({}),
+        )
+        .await;
+    log.lock().unwrap().clear();
+    let archived = super::super::mcp_app::mcp_app_resource(
+        &context,
+        &member,
+        neha::surface::McpAppResource {
+            message,
+            uri: "ui://docs/plain".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(archived.result["status"], json!("ok"));
+    let archived_read = log
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|request| request.message["method"] == "resources/read")
+        .cloned()
+        .expect("the archived group's resource read reached the server");
+    assert_eq!(
+        header(&archived_read.headers, "authorization"),
+        Some("Bearer member-token"),
+        "an archived conversation never lends the Bot identity"
+    );
+
+    // Once the Bot leaves the conversation, a posting member cannot borrow it
+    // either.
+    space
+        .record(
+            Id::new(),
+            "restore-app-group",
+            vec![EventDraft::new(
+                EventKind::GroupArchived,
+                Author::User(owner.id),
+                json!({"group": group, "archived": false}),
+            )],
+            json!({}),
+        )
+        .await;
+    space
+        .record(
+            Id::new(),
+            "remove-app-bot",
+            vec![EventDraft::new(
+                EventKind::GroupMemberRemoved,
+                Author::User(owner.id),
+                json!({
+                    "group": group,
+                    "member": {"kind": "bot", "id": triage},
+                    "removed_by": owner.id,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    log.lock().unwrap().clear();
+    let removed = super::super::mcp_app::mcp_app_resource(
+        &context,
+        &member,
+        neha::surface::McpAppResource {
+            message,
+            uri: "ui://docs/plain".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed.result["status"], json!("ok"));
+    let removed_read = log
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|request| request.message["method"] == "resources/read")
+        .cloned()
+        .expect("the Bot-less group's resource read reached the server");
+    assert_eq!(
+        header(&removed_read.headers, "authorization"),
+        Some("Bearer member-token"),
+        "a Bot removed from the conversation is not lent to a reader"
+    );
+    assert!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .all(|request| header(&request.headers, "authorization") != Some("Bearer bot-token")),
+        "no relayed resource read used the Bot credential after the group was archived or the Bot removed"
+    );
+    server_task.abort();
+}
+
+#[test]
+fn bot_and_personal_identity_cache_entries_do_not_evict_each_other() {
+    let cache = super::super::McpToolsCache::default();
+    let generation = cache.generation();
+    let server = Id::new();
+    let user = Id::new();
+    let bot = Id::new();
+    let key_bot = (server, Some(crate::mcp::McpCredentialOwner::Bot(bot)));
+    let key_user = (server, Some(crate::mcp::McpCredentialOwner::User(user)));
+    let tool = |name: &str| crate::mcp::McpTool {
+        name: name.to_owned(),
+        description: String::new(),
+        input_schema: json!({"type": "object"}),
+        ui_resource: None,
+        model_visible: true,
+        app_visible: true,
+        destructive_hint: false,
+        read_only_hint: None,
+    };
+    let bot_tools = vec![crate::commands::mcp_discovery::cached_tool(
+        &tool("bot-tool"),
+        &crate::vault::SecretSet::single("bot-token"),
+    )];
+    let user_tools = vec![crate::commands::mcp_discovery::cached_tool(
+        &tool("user-tool"),
+        &crate::vault::SecretSet::single("user-token"),
+    )];
+    cache.put(
+        key_bot,
+        generation,
+        json!({"identity": "bot"}),
+        bot_tools.clone(),
+        Some("bot-token".to_owned()),
+    );
+    cache.put(
+        key_user,
+        generation,
+        json!({"identity": "user"}),
+        user_tools.clone(),
+        Some("user-token".to_owned()),
+    );
+    assert_eq!(cache.get(key_bot), Some(json!({"identity": "bot"})));
+    assert_eq!(cache.get(key_user), Some(json!({"identity": "user"})));
+    assert_eq!(
+        cache.tools(key_bot),
+        Some((bot_tools, Some("bot-token".to_owned())))
+    );
+    assert_eq!(
+        cache.tools(key_user),
+        Some((user_tools, Some("user-token".to_owned())))
+    );
+
+    let headers = std::collections::BTreeMap::new();
+    cache.put_run_tools(
+        key_bot,
+        generation,
+        "https://mcp.example/mcp".to_owned(),
+        headers.clone(),
+        Some("bot-token"),
+        std::sync::Arc::from([tool("bot-tool")]),
+        false,
+    );
+    cache.put_run_tools(
+        key_user,
+        generation,
+        "https://mcp.example/mcp".to_owned(),
+        headers.clone(),
+        Some("user-token"),
+        std::sync::Arc::from([tool("user-tool")]),
+        false,
+    );
+    assert!(
+        cache
+            .run_tools(
+                key_bot,
+                "https://mcp.example/mcp",
+                &headers,
+                Some("bot-token")
+            )
+            .is_some()
+    );
+    assert!(
+        cache
+            .run_tools(
+                key_bot,
+                "https://mcp.example/mcp",
+                &headers,
+                Some("user-token")
+            )
+            .is_none(),
+        "a Bot cache entry checks the credential digest"
+    );
+    assert!(
+        cache
+            .run_tools(
+                key_user,
+                "https://mcp.example/mcp",
+                &headers,
+                Some("user-token")
+            )
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn mcp_connected_accepts_a_bots_own_credential() {
+    let space = TestSpace::open().await;
+    let owner = account(true);
+    let server = space
+        .connect_server(owner.id, "github", "https://github.example/mcp")
+        .await;
+    space
+        .record(
+            Id::new(),
+            "auth-required",
+            vec![EventDraft::new(
+                EventKind::McpServerAuthRequired,
+                Author::User(owner.id),
+                json!({"server": server, "auth_required": true, "scope": "space"}),
+            )],
+            json!({}),
+        )
+        .await;
+    let view = {
+        let state = space.plane.state.read().unwrap();
+        state.mcp(server).cloned().unwrap()
+    };
+    let bot = Id::new();
+    assert!(
+        !super::super::mcp_discovery::mcp_connected(
+            &space.plane.secrets,
+            &view,
+            owner.id,
+            None,
+            Some(&[]),
+        )
+        .await
+        .unwrap()
+    );
+    space
+        .plane
+        .secrets
+        .store_bot_mcp_credential(server, bot, "bot-token")
+        .await
+        .unwrap();
+    assert!(
+        super::super::mcp_discovery::mcp_connected(
+            &space.plane.secrets,
+            &view,
+            owner.id,
+            Some(bot),
+            Some(&[]),
+        )
+        .await
+        .unwrap()
+    );
 }

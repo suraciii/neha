@@ -82,6 +82,8 @@ interface Options {
   skills?: Skill[];
   computeSupported?: boolean;
   onToggleTools?: (serverIds: string[], skillIds: string[], enabled: boolean) => Promise<boolean>;
+  onSetBotMcpCredential?: (server: string, credential: string) => Promise<boolean>;
+  onClearBotMcpCredential?: (server: string) => Promise<boolean>;
   voiceConfig?: VoiceConfig | null;
   voiceSpeech?: boolean;
 }
@@ -188,6 +190,8 @@ function renderPanel(options: Options = {}) {
         updateBotAccess: (access) => (options.onAccess ? options.onAccess(access) : accessAnswer()),
         setResponseMode: options.onResponseMode ?? answer,
         setBotTools: options.onToggleTools,
+        setBotMcpCredential: options.onSetBotMcpCredential,
+        clearBotMcpCredential: options.onClearBotMcpCredential,
         saveBotModel: options.onModel ?? answer,
         grantFolder: () => {},
         dropGrant: () => {},
@@ -1798,6 +1802,439 @@ describe("the Bot's Home Computer", () => {
       fireEvent.click(within(group).getByRole("button", { name: "Open Studio Laptop settings" })),
     );
     expect(onOpenComputerSettings).toHaveBeenCalledWith("p1");
+  });
+});
+
+describe("the Bot's MCP identity", () => {
+  const identityServer: McpServer = {
+    server: "s1",
+    name: "GitHub",
+    transport: "streamable-http",
+    url: "https://api.githubcopilot.com/mcp/",
+    scope: "space",
+    user: null,
+    by: "u1",
+    by_name: "Ada",
+    connected: false,
+    credential: "none",
+    reason: "auth_required",
+  };
+  const members = () => spaceUsers(member("u2", "Grace"));
+
+  async function openTools(view: View) {
+    flush(() =>
+      fireEvent.click(view.container.querySelector("[data-bot-advanced]") as HTMLButtonElement),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-bot-tab="tools"]')).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(view.container.querySelector('[data-bot-tab="tools"]') as HTMLButtonElement),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-bot-page="tools"]')).toBeTruthy(),
+    );
+  }
+
+  it("hides the Bot identity entry for the Primary Bot", async () => {
+    const view = renderPanel({
+      bot: { ...space.bot, primary: true, mcps: ["s1"] },
+      users: members(),
+      mcps: [identityServer],
+      onToggleTools: vi.fn(async () => true),
+      onSetBotMcpCredential: vi.fn(async () => true),
+      onClearBotMcpCredential: vi.fn(async () => true),
+    });
+    await openTools(view);
+    expect(view.container.querySelector("[data-bot-mcp-identity]")).toBeNull();
+    expect(view.container.textContent).not.toContain(t("bot.tools.identity.badge"));
+  });
+
+  it("hides the Bot identity entry in a single-member Space", async () => {
+    const view = renderPanel({
+      bot: { ...space.bot, mcps: ["s1"] },
+      users: spaceUsers(),
+      mcps: [identityServer],
+      onToggleTools: vi.fn(async () => true),
+      onSetBotMcpCredential: vi.fn(async () => true),
+      onClearBotMcpCredential: vi.fn(async () => true),
+    });
+    await openTools(view);
+    expect(view.container.querySelector("[data-bot-mcp-identity]")).toBeNull();
+    expect(view.container.textContent).not.toContain(t("bot.tools.identity.badge"));
+  });
+
+  it("lets the owner configure and clear a Bot identity", async () => {
+    const onSet = vi.fn(async () => true);
+    const onClear = vi.fn(async () => true);
+    const view = renderPanel({
+      bot: { ...space.bot, mcps: ["s1"] },
+      users: members(),
+      mcps: [identityServer],
+      onToggleTools: vi.fn(async () => true),
+      onSetBotMcpCredential: onSet,
+      onClearBotMcpCredential: onClear,
+    });
+    await openTools(view);
+    const row = view.container.querySelector<HTMLElement>('[data-bot-tool-server="s1"]');
+    if (!row) throw new Error("no identity row");
+    expect(row.textContent).toContain(t("plugins.connection.authRequired"));
+    flush(() =>
+      fireEvent.click(within(row).getByRole("button", { name: t("bot.tools.identity.configure") })),
+    );
+    flush(() => fireEvent.click(within(row).getByLabelText(t("bot.tools.identity.useBot"))));
+    const token = within(row).getByLabelText(t("bot.tools.identity.tokenLabel"));
+    expect((token as HTMLInputElement).placeholder).toBe("");
+    flush(() => fireEvent.input(token, { target: { value: "ghp-bot-token" } }));
+    const save = within(row).getByRole("button", { name: t("bot.tools.identity.save") });
+    expect((save as HTMLButtonElement).disabled).toBe(false);
+    flush(() => fireEvent.click(save));
+    await waitFor(() => expect(onSet).toHaveBeenCalledWith("s1", "ghp-bot-token"));
+    view.unmount();
+
+    const configured = renderPanel({
+      bot: { ...space.bot, mcps: ["s1"], mcp_bot_credentials: ["s1"] },
+      users: members(),
+      mcps: [identityServer],
+      onToggleTools: vi.fn(async () => true),
+      onSetBotMcpCredential: onSet,
+      onClearBotMcpCredential: onClear,
+    });
+    await openTools(configured);
+    const configuredRow = configured.container.querySelector<HTMLElement>(
+      '[data-bot-tool-server="s1"]',
+    );
+    if (!configuredRow) throw new Error("no configured identity row");
+    expect(within(configuredRow).getByText(t("bot.tools.identity.badge"))).toBeTruthy();
+    expect(configuredRow.textContent).not.toContain(t("plugins.connection.authRequired"));
+    flush(() =>
+      fireEvent.click(
+        within(configuredRow).getByRole("button", { name: t("bot.tools.identity.configure") }),
+      ),
+    );
+    flush(() =>
+      fireEvent.click(
+        within(configuredRow).getByRole("button", { name: t("bot.tools.identity.clear") }),
+      ),
+    );
+    await waitFor(() => expect(onClear).toHaveBeenCalledWith("s1"));
+  });
+
+  it("shows the Bot identity badge to a shared reader without owner controls", async () => {
+    const view = renderPanel({
+      bot: {
+        ...space.bot,
+        owner: "u2",
+        access: { kind: "named", users: ["u1"] },
+        mcps: ["s1"],
+        mcp_bot_credentials: ["s1"],
+      },
+      users: members(),
+      mcps: [identityServer],
+      onToggleTools: vi.fn(async () => true),
+      onSetBotMcpCredential: vi.fn(async () => true),
+      onClearBotMcpCredential: vi.fn(async () => true),
+    });
+    await openTools(view);
+    const row = view.container.querySelector<HTMLElement>('[data-bot-tool-server="s1"]');
+    if (!row) throw new Error("no shared identity row");
+    expect(row.textContent).toContain(t("bot.tools.identity.badge"));
+    expect(
+      within(row).queryByRole("button", { name: t("bot.tools.identity.configure") }),
+    ).toBeNull();
+    expect(row.textContent).not.toContain(t("plugins.connection.authRequired"));
+  });
+
+  it("hides the Bot identity entry for a public no-auth server whose OAuth fields are null", async () => {
+    const publicServer = {
+      ...identityServer,
+      name: "Public Docs",
+      connected: true,
+      credential: "none",
+      reason: undefined,
+      oauth_client: null,
+      space_oauth_client: null,
+      plugin: null,
+    } as unknown as McpServer;
+    const view = renderPanel({
+      bot: { ...space.bot, mcps: ["s1"] },
+      users: members(),
+      mcps: [publicServer],
+      onToggleTools: vi.fn(async () => true),
+      onSetBotMcpCredential: vi.fn(async () => true),
+      onClearBotMcpCredential: vi.fn(async () => true),
+    });
+    await openTools(view);
+    const row = view.container.querySelector<HTMLElement>('[data-bot-tool-server="s1"]');
+    if (!row) throw new Error("no public server row");
+    expect(row.textContent).toContain("Public Docs");
+    expect(row.querySelector("[data-bot-mcp-identity]")).toBeNull();
+    expect(row.textContent).not.toContain(t("bot.tools.identity.badge"));
+    expect(
+      within(row).queryByRole("button", { name: t("bot.tools.identity.configure") }),
+    ).toBeNull();
+  });
+
+  it("excludes personal mailbox plugin servers from Bot identity", async () => {
+    const packageOf = (plugin: string, name: string, serverId: string): InstalledPlugin => ({
+      plugin,
+      name,
+      version: "1.0.0",
+      commit: null,
+      digest: "d1",
+      source: "https://index.example.com",
+      enabled: true,
+      servers: [{ server: serverId, name: `${name}-mcp` }],
+      skills: [],
+      icon: null,
+    });
+    const pluginServer = (serverId: string, plugin: string): McpServer => ({
+      server: serverId,
+      name: `${plugin}-mcp`,
+      transport: "streamable-http",
+      url: `https://${plugin}.example.com/mcp`,
+      scope: "space",
+      user: null,
+      by: "u1",
+      by_name: "Ada",
+      connected: false,
+      credential: "none",
+      reason: "auth_required",
+      plugin,
+    });
+    const view = renderPanel({
+      bot: { ...space.bot, mcps: ["g-mail", "f-mail"] },
+      users: members(),
+      packages: [packageOf("g-mail", "gmail", "g-mail"), packageOf("f-mail", "fastmail", "f-mail")],
+      mcps: [pluginServer("g-mail", "g-mail"), pluginServer("f-mail", "f-mail")],
+      onToggleTools: vi.fn(async () => true),
+      onSetBotMcpCredential: vi.fn(async () => true),
+      onClearBotMcpCredential: vi.fn(async () => true),
+    });
+    await openTools(view);
+    for (const plugin of ["g-mail", "f-mail"]) {
+      const row = view.container.querySelector<HTMLElement>(`[data-bot-tool-package="${plugin}"]`);
+      if (!row) throw new Error(`no ${plugin} package row`);
+      expect(row.querySelector("[data-bot-mcp-identity]")).toBeNull();
+      expect(
+        within(row).queryByRole("button", { name: t("bot.tools.identity.configure") }),
+      ).toBeNull();
+      expect(row.textContent).not.toContain(t("bot.tools.identity.badge"));
+    }
+  });
+
+  it("suppresses a package server's auth-required pill when the Bot identity is configured", async () => {
+    const packageServer: McpServer = {
+      ...identityServer,
+      server: "s2",
+      name: "Reports MCP",
+      plugin: "g1",
+      reason: "auth_required",
+    };
+    const view = renderPanel({
+      bot: { ...space.bot, mcps: ["s2"], mcp_bot_credentials: ["s2"] },
+      users: members(),
+      packages: [
+        {
+          plugin: "g1",
+          name: "Reports",
+          version: "1.0.0",
+          commit: null,
+          digest: "d1",
+          source: "https://index.example.com",
+          enabled: true,
+          servers: [{ server: "s2", name: "Reports MCP" }],
+          skills: [],
+          icon: null,
+        },
+      ],
+      mcps: [packageServer],
+      onToggleTools: vi.fn(async () => true),
+      onSetBotMcpCredential: vi.fn(async () => true),
+      onClearBotMcpCredential: vi.fn(async () => true),
+    });
+    await openTools(view);
+    const row = view.container.querySelector<HTMLElement>('[data-bot-tool-package="g1"]');
+    if (!row) throw new Error("no package row");
+    expect(row.textContent).toContain(t("bot.tools.identity.badge"));
+    expect(row.textContent).not.toContain(t("plugins.connection.authRequired"));
+    expect(row.querySelector("[data-bot-mcp-identity]")).toBeTruthy();
+  });
+
+  it("keeps a configured Bot identity visible and clearable in a single-member Space", async () => {
+    const onClear = vi.fn(async () => true);
+    const view = renderPanel({
+      bot: { ...space.bot, mcps: ["s1"], mcp_bot_credentials: ["s1"] },
+      users: spaceUsers(),
+      mcps: [identityServer],
+      onToggleTools: vi.fn(async () => true),
+      onSetBotMcpCredential: vi.fn(async () => true),
+      onClearBotMcpCredential: onClear,
+    });
+    await openTools(view);
+    const row = view.container.querySelector<HTMLElement>('[data-bot-tool-server="s1"]');
+    if (!row) throw new Error("no configured identity row");
+    expect(within(row).getByText(t("bot.tools.identity.badge"))).toBeTruthy();
+    flush(() =>
+      fireEvent.click(within(row).getByRole("button", { name: t("bot.tools.identity.configure") })),
+    );
+    flush(() =>
+      fireEvent.click(within(row).getByRole("button", { name: t("bot.tools.identity.clear") })),
+    );
+    await waitFor(() => expect(onClear).toHaveBeenCalledWith("s1"));
+  });
+
+  it("names each identity control when a package has more than one identity server", async () => {
+    const suiteServer = (serverId: string, name: string): McpServer => ({
+      ...identityServer,
+      server: serverId,
+      name,
+      plugin: "g-suite",
+    });
+    const view = renderPanel({
+      bot: { ...space.bot, mcps: ["s1", "s2"] },
+      users: members(),
+      packages: [
+        {
+          plugin: "g-suite",
+          name: "Suite",
+          version: "1.0.0",
+          commit: null,
+          digest: "d1",
+          source: "https://index.example.com",
+          enabled: true,
+          servers: [
+            { server: "s1", name: "GitHub" },
+            { server: "s2", name: "Linear" },
+          ],
+          skills: [],
+          icon: null,
+        },
+      ],
+      mcps: [suiteServer("s1", "GitHub"), suiteServer("s2", "Linear")],
+      onToggleTools: vi.fn(async () => true),
+      onSetBotMcpCredential: vi.fn(async () => true),
+      onClearBotMcpCredential: vi.fn(async () => true),
+    });
+    await openTools(view);
+    const row = view.container.querySelector<HTMLElement>('[data-bot-tool-package="g-suite"]');
+    if (!row) throw new Error("no suite package row");
+    const controls = [...row.querySelectorAll<HTMLElement>("[data-bot-mcp-identity]")];
+    expect(controls.map((control) => control.getAttribute("data-bot-mcp-identity"))).toEqual([
+      "s1",
+      "s2",
+    ]);
+    for (const [id, name] of [
+      ["s1", "GitHub"],
+      ["s2", "Linear"],
+    ] as const) {
+      const control = row.querySelector<HTMLElement>(`[data-bot-mcp-identity="${id}"]`);
+      if (!control) throw new Error(`no identity control for ${id}`);
+      expect(within(control).getByText(name)).toBeTruthy();
+      flush(() =>
+        fireEvent.click(
+          within(control).getByRole("button", {
+            name: t("bot.tools.identity.configureNamed", { name }),
+          }),
+        ),
+      );
+      expect(control.querySelector("fieldset")?.getAttribute("aria-label")).toBe(
+        t("bot.tools.identity.titleNamed", { name }),
+      );
+    }
+  });
+
+  it("clears a configured Bot identity when the owner switches back to the acting User's identity", async () => {
+    const onSet = vi.fn(async () => true);
+    const onClear = vi.fn(async () => true);
+    const view = renderPanel({
+      bot: { ...space.bot, mcps: ["s1"], mcp_bot_credentials: ["s1"] },
+      users: members(),
+      mcps: [identityServer],
+      onToggleTools: vi.fn(async () => true),
+      onSetBotMcpCredential: onSet,
+      onClearBotMcpCredential: onClear,
+    });
+    await openTools(view);
+    const row = view.container.querySelector<HTMLElement>('[data-bot-tool-server="s1"]');
+    if (!row) throw new Error("no configured identity row");
+    flush(() =>
+      fireEvent.click(within(row).getByRole("button", { name: t("bot.tools.identity.configure") })),
+    );
+    flush(() => fireEvent.click(within(row).getByLabelText(t("bot.tools.identity.usingUser"))));
+    flush(() =>
+      fireEvent.click(within(row).getByRole("button", { name: t("bot.tools.identity.save") })),
+    );
+    await waitFor(() => expect(onClear).toHaveBeenCalledWith("s1"));
+    expect(onSet).not.toHaveBeenCalled();
+  });
+
+  it("shows a configured identity missing from the server list to a shared reader by its ID", async () => {
+    const view = renderPanel({
+      bot: {
+        ...space.bot,
+        owner: "u2",
+        access: { kind: "named", users: ["u1"] },
+        mcps: ["s1", "ghost"],
+        mcp_bot_credentials: ["s1", "ghost"],
+      },
+      users: members(),
+      mcps: [identityServer],
+      onToggleTools: vi.fn(async () => true),
+      onSetBotMcpCredential: vi.fn(async () => true),
+      onClearBotMcpCredential: vi.fn(async () => true),
+    });
+    await openTools(view);
+    const knownRow = view.container.querySelector<HTMLElement>('[data-bot-tool-server="s1"]');
+    if (!knownRow) throw new Error("no known shared identity row");
+    expect(knownRow.textContent).toContain(t("bot.tools.identity.badge"));
+    expect(
+      within(knownRow).queryByRole("button", { name: t("bot.tools.identity.configure") }),
+    ).toBeNull();
+
+    const ghostRow = view.container.querySelector<HTMLElement>('[data-bot-tool-server="ghost"]');
+    if (!ghostRow) throw new Error("no fallback shared identity row");
+    expect(ghostRow.textContent).toContain("ghost");
+    expect(ghostRow.querySelector('[data-bot-mcp-identity="ghost"]')).toBeTruthy();
+    expect(within(ghostRow).getByText(t("bot.tools.identity.badge"))).toBeTruthy();
+    expect(within(ghostRow).queryByRole("button")).toBeNull();
+    expect(ghostRow.querySelector("fieldset")).toBeNull();
+  });
+
+  it("submits a replacement token with Enter and hints that a saved token is replaced", async () => {
+    const onSet = vi.fn(async () => true);
+    const view = renderPanel({
+      bot: { ...space.bot, mcps: ["s1"], mcp_bot_credentials: ["s1"] },
+      users: members(),
+      mcps: [identityServer],
+      onToggleTools: vi.fn(async () => true),
+      onSetBotMcpCredential: onSet,
+      onClearBotMcpCredential: vi.fn(async () => true),
+    });
+    await openTools(view);
+    const row = view.container.querySelector<HTMLElement>('[data-bot-tool-server="s1"]');
+    if (!row) throw new Error("no configured identity row");
+    flush(() =>
+      fireEvent.click(within(row).getByRole("button", { name: t("bot.tools.identity.configure") })),
+    );
+    const token = within(row).getByLabelText(
+      t("bot.tools.identity.tokenLabel"),
+    ) as HTMLInputElement;
+    expect(token.placeholder).toBe(t("bot.tools.identity.tokenPlaceholder"));
+    const cancel = within(row).getByRole("button", { name: t("bot.tools.identity.cancel") });
+    const clear = within(row).getByRole("button", { name: t("bot.tools.identity.clear") });
+    const save = within(row).getByRole("button", { name: t("bot.tools.identity.save") });
+    expect(cancel.getAttribute("type")).toBe("button");
+    expect(clear.getAttribute("type")).toBe("button");
+    expect(save.getAttribute("type")).toBe("button");
+
+    flush(() => fireEvent.input(token, { target: { value: "new-token" } }));
+    const form = token.closest("form");
+    if (!form) throw new Error("no token form");
+    const submit = new Event("submit", { bubbles: true, cancelable: true });
+    flush(() => form.dispatchEvent(submit));
+    expect(submit.defaultPrevented).toBe(true);
+    await waitFor(() => expect(onSet).toHaveBeenCalledWith("s1", "new-token"));
   });
 });
 

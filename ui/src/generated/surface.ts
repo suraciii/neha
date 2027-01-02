@@ -2239,6 +2239,26 @@ bot: string,
 /**
  * The server.
  */
+server: string, } } | { "name": "bot_mcp_credential_set", "args": {
+/**
+ * The Bot.
+ */
+bot: string,
+/**
+ * The Space MCP server the Bot has enabled.
+ */
+server: string,
+/**
+ * The bearer token the Bot's Runs use for this server.
+ */
+credential: string, } } | { "name": "bot_mcp_credential_clear", "args": {
+/**
+ * The Bot.
+ */
+bot: string,
+/**
+ * The Space MCP server the Bot has enabled.
+ */
 server: string, } } | { "name": "plugin_install_pinned", "args": {
 /**
  * The source: a repository URL pinned to a commit, or a directory.

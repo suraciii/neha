@@ -910,6 +910,11 @@ skills: Array<string>,
  */
 mcps: Array<string>,
 /**
+ * The enabled MCP servers that hold a Bot-specific credential, filled at
+ * read time for the owner and shared readers alike.
+ */
+mcp_bot_credentials?: Array<string>,
+/**
  * The picture the User chose, if any; absent leaves it to the client.
  */
 picture?: BotPicture | null,
@@ -931,6 +936,28 @@ uses_personal_model?: boolean,
  * Model usage aggregated from the Runs the record still retains.
  */
 usage: BotUsage, };
+
+/**
+ * The Bot identity a `bot_mcp_credential_set` or `bot_mcp_credential_clear`
+ * configured or removed.
+ */
+export type BotMcpCredentialResult = {
+/**
+ * The Bot.
+ */
+bot: string,
+/**
+ * The server.
+ */
+server: string,
+/**
+ * The server's name.
+ */
+name: string,
+/**
+ * Whether the Bot now holds its own credential for the server.
+ */
+configured: boolean, };
 
 /**
  * The server a Bot enabled or disabled.
@@ -1085,6 +1112,11 @@ skills: Array<string>,
  * The MCP servers its owner enabled for it.
  */
 mcps: Array<string>,
+/**
+ * The enabled MCP servers that hold a Bot-specific credential, filled at
+ * read time for the owner and shared readers alike.
+ */
+mcp_bot_credentials?: Array<string>,
 /**
  * The picture the User chose, if any; absent leaves it to the client.
  */
@@ -1566,6 +1598,11 @@ skills: Array<string>,
  * The MCP servers its owner enabled for it.
  */
 mcps: Array<string>,
+/**
+ * The enabled MCP servers that hold a Bot-specific credential, filled at
+ * read time for the owner and shared readers alike.
+ */
+mcp_bot_credentials?: Array<string>,
 /**
  * The picture the User chose, if any; absent leaves it to the client.
  */
@@ -6166,6 +6203,8 @@ export type CommandResultMap = {
   mcp_oauth_info: McpOAuthInfoResult;
   bot_mcp_enable: BotMcpResult;
   bot_mcp_disable: BotMcpResult;
+  bot_mcp_credential_set: BotMcpCredentialResult;
+  bot_mcp_credential_clear: BotMcpCredentialResult;
   plugin_install_pinned: PluginInstallResult;
   plugin_detail: PluginView;
   plugin_preview: PluginView;

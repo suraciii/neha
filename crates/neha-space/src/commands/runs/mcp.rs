@@ -5,7 +5,9 @@
 //! block the server sent, and an accepted answer may stage its app as a Card.
 //! Every string passes the run's redaction rule before it enters the record.
 
-use crate::mcp::{McpCredentialError, ResolvedMcpCredential, refresh_after_rejection};
+use crate::mcp::{
+    McpCredentialError, McpCredentialOwner, ResolvedMcpCredential, refresh_after_rejection,
+};
 use crate::secrets::Secrets;
 use neha_bot::run::{
     ExposedMcpTool, McpCatalog, OfferedTools, PendingComputerMcp, ScreenOffer, UnavailableMcp,
@@ -318,12 +320,24 @@ impl RedactingRuntime<'_> {
                 self.security(),
                 server,
                 self.acting,
+                Some(self.bot),
             )
             .await;
         }
         // A test runtime holds no command plane: there is no authorization
         // configuration to refresh an envelope with, so a stored token is used
         // as it is. No production path reaches this fallback.
+        let bot = self.bot;
+        match secrets.stored_bot_mcp_credential(server, bot).await {
+            Ok(Some(stored)) => {
+                return Ok(
+                    ResolvedMcpCredential::static_token(Some(stored.bearer().to_owned()))
+                        .with_owner(Some(McpCredentialOwner::Bot(bot))),
+                );
+            }
+            Ok(None) => {}
+            Err(error) => return Err(stored_credential_error(error)),
+        }
         let stored = match secrets
             .stored_mcp_credential(server, Some(self.acting))
             .await
@@ -332,9 +346,11 @@ impl RedactingRuntime<'_> {
             Ok(None) => None,
             Err(error) => return Err(stored_credential_error(error)),
         };
-        Ok(ResolvedMcpCredential::static_token(
-            stored.map(|stored| stored.bearer().to_owned()),
-        ))
+        let token = stored.as_ref().map(|stored| stored.bearer().to_owned());
+        let owner = stored
+            .as_ref()
+            .map(|_| McpCredentialOwner::User(self.acting));
+        Ok(ResolvedMcpCredential::static_token(token).with_owner(owner))
     }
 
     /// Renews one HTTP call's credential after the server refused it.
@@ -354,6 +370,7 @@ impl RedactingRuntime<'_> {
             &plane.oauth,
             server,
             self.acting,
+            Some(self.bot),
             self.security(),
             &deployment.oauth_clients,
             stale,
@@ -870,7 +887,7 @@ pub(crate) async fn discover_tools(
     // Servers are discovered together, and each discovery gets one budget:
     // a server that pages or stalls cannot keep the Model waiting behind it.
     let discovered = futures_util::future::join_all(servers.into_iter().map(|server| async move {
-        let found = discover_server_tools(secrets, acting, &server, mcp).await;
+        let found = discover_server_tools(secrets, acting, Some(bot), &server, mcp).await;
         (server, found)
     }))
     .await;

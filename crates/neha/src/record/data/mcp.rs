@@ -678,6 +678,15 @@ pub struct McpServerUpdated {
     /// this field has none and stays its author's.
     #[serde(default)]
     pub scope: Option<McpScope>,
+    /// The Bot whose own credential this update set or cleared, when the
+    /// update belongs to a Bot identity rather than a User's slot.
+    ///
+    /// The event stream uses its presence to keep a Bot credential clear
+    /// visible to the Bot's owner and shared readers instead of mistaking it
+    /// for the Admin-only notice that a retired Space-shared credential was
+    /// cleared. The projection ignores this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<Id>,
 }
 
 /// The data of `neha.mcp.server.auth_required`.
@@ -827,6 +836,24 @@ impl McpOAuthClientCleared {
 impl McpServerUpdated {
     /// Checks the configuration fields without knowing the server's old values.
     pub fn validate(&self) -> Result<(), EventDataError> {
+        if self.bot.is_some() {
+            if self.scope != Some(McpScope::Space) {
+                return Err(EventDataError::Data(
+                    "a Bot MCP credential belongs to a Space server".to_owned(),
+                ));
+            }
+            if self.url.is_some()
+                || self.command.is_some()
+                || self
+                    .headers
+                    .as_ref()
+                    .is_some_and(|headers| !headers.is_empty())
+            {
+                return Err(EventDataError::Data(
+                    "a Bot MCP credential update carries no server configuration".to_owned(),
+                ));
+            }
+        }
         match (self.url.as_ref(), self.command.as_ref()) {
             (Some(url), None) => {
                 if !McpServerAdded::valid_url(url) {
@@ -1378,6 +1405,24 @@ mod tests {
         let mut unknown = old.clone();
         unknown["scope"] = serde_json::json!("somewhere");
         assert!(EventKind::McpServerUpdated.decode(&unknown).is_err());
+
+        // A Bot credential update carries the Bot it belongs to; an older
+        // record without it decodes as absent, and a Bot update requires a
+        // Space scope.
+        let bot = Id::new();
+        let mut with_bot = old.clone();
+        with_bot["scope"] = serde_json::json!("space");
+        with_bot["bot"] = serde_json::json!(bot);
+        let EventData::McpServerUpdated(updated) =
+            EventKind::McpServerUpdated.decode(&with_bot).unwrap()
+        else {
+            panic!("the data is a server update");
+        };
+        assert_eq!(updated.bot, Some(bot));
+        assert_eq!(updated.scope, Some(McpScope::Space));
+        let mut wrong_scope = with_bot.clone();
+        wrong_scope["scope"] = serde_json::json!("user");
+        assert!(EventKind::McpServerUpdated.decode(&wrong_scope).is_err());
 
         let removed = serde_json::json!({"server": server});
         let EventData::McpServerRemoved(removal) =

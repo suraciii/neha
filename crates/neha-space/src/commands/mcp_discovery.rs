@@ -16,18 +16,22 @@ use serde_json::Value;
 
 use crate::config::OAuthClientConfig;
 use crate::error::ApiError;
-use crate::mcp::{McpCredentialError, ResolvedMcpCredential, resolve_mcp_bearer};
+use crate::mcp::{
+    McpCredentialError, McpCredentialOwner, ResolvedMcpCredential, resolve_mcp_bearer,
+};
 use crate::secrets::Secrets;
 use neha_record::state::McpServerView;
 use neha_record_sql::store::SecretWrite;
 
-/// The credential a call by `acting` would find for one server.
+/// The credential a call by `acting` (or the named `bot`) would find for one
+/// server.
 ///
-/// Only the acting User's personal credential is read; the retired Space-shared
-/// slot is never consulted. A static token passes through unchanged, and an
-/// OAuth credential is refreshed first when it reached its refresh window. Only
-/// a successfully read `None` means no credential: a Vault read that fails is
-/// not an absent one, so it is refused rather than calling as another account.
+/// A named Bot's static credential wins over the acting User's personal slot;
+/// the retired Space-shared slot is never consulted. A static token passes
+/// through unchanged, and an OAuth credential is refreshed first when it
+/// reached its refresh window. Only a successfully read `None` means no
+/// credential: a Vault read that fails is not an absent one, so it is refused
+/// rather than calling as another account.
 pub(crate) async fn selected_mcp_credential(
     secrets: &Secrets,
     oauth: &crate::oauth::OAuthClient,
@@ -35,8 +39,38 @@ pub(crate) async fn selected_mcp_credential(
     security: crate::config::SecurityPolicy,
     server: Id,
     acting: Id,
+    bot: Option<Id>,
 ) -> Result<ResolvedMcpCredential, McpCredentialError> {
-    resolve_mcp_bearer(secrets, oauth, server, acting, security, deployment).await
+    resolve_mcp_bearer(secrets, oauth, server, acting, bot, security, deployment).await
+}
+
+/// The credential slot a call by `acting` or `bot` selects, without decrypting
+/// any value.
+///
+/// The selection follows the same order as [`selected_mcp_credential`]: the
+/// named Bot's static slot first, then the acting User's personal slot.
+pub(crate) async fn selected_mcp_credential_owner(
+    secrets: &Secrets,
+    server: Id,
+    acting: Id,
+    bot: Option<Id>,
+) -> Result<Option<McpCredentialOwner>, ApiError> {
+    if let Some(bot_id) = bot
+        && secrets
+            .has_bot_mcp_credential(server, bot_id)
+            .await
+            .map_err(|_| ApiError::internal("cannot read the MCP credential"))?
+    {
+        return Ok(Some(McpCredentialOwner::Bot(bot_id)));
+    }
+    if secrets
+        .has_mcp_credential(server, Some(acting))
+        .await
+        .map_err(|_| ApiError::internal("cannot read the MCP credential"))?
+    {
+        return Ok(Some(McpCredentialOwner::User(acting)));
+    }
+    Ok(None)
 }
 
 /// The object-safe asynchronous MCP credential read used by discovery.
@@ -60,12 +94,14 @@ pub(crate) trait RunMcpCapabilities: Send + Sync {
     /// Returns the Deployment Operator's preconfigured OAuth clients.
     fn deployment_oauth_clients(&self) -> &[crate::config::OAuthClientConfig];
 
-    /// Returns the credential a call by the acting User would find.
+    /// Returns the credential a call by the acting User or the named Bot would
+    /// find.
     fn selected_mcp_credential<'a>(
         &'a self,
         secrets: &'a Secrets,
         server: Id,
         acting: Id,
+        bot: Option<Id>,
     ) -> McpCredentialFuture<'a>;
 
     /// Returns the Space's process-local MCP tool cache, when available.
@@ -103,6 +139,7 @@ impl RunMcpCapabilities for CommandMcp<'_> {
         secrets: &'a Secrets,
         server: Id,
         acting: Id,
+        bot: Option<Id>,
     ) -> McpCredentialFuture<'a> {
         Box::pin(selected_mcp_credential(
             secrets,
@@ -111,6 +148,7 @@ impl RunMcpCapabilities for CommandMcp<'_> {
             self.security.clone(),
             server,
             acting,
+            bot,
         ))
     }
 
@@ -184,7 +222,8 @@ pub(crate) struct DiscoveredMcpTools {
     pub(crate) tools: std::sync::Arc<[crate::mcp::McpTool]>,
     /// Whether the server listed more tools than the client's per-server cap.
     pub(crate) truncated: bool,
-    /// The acting User's personal credential, when they have one.
+    /// The credential discovery used: the named Bot's static token, or the
+    /// acting User's personal credential.
     pub(crate) credential: crate::mcp::ResolvedMcpCredential,
 }
 
@@ -254,6 +293,7 @@ pub(crate) fn mcp_tool_fits_run(
 pub(crate) async fn discover_server_tools(
     secrets: &Secrets,
     acting: Id,
+    bot: Option<Id>,
     server: &neha_record::state::McpServerView,
     capabilities: &dyn RunMcpCapabilities,
 ) -> Result<DiscoveredMcpTools, McpDiscoveryFailure> {
@@ -265,10 +305,10 @@ pub(crate) async fn discover_server_tools(
             // invalidates this write cleanly.
             let cache = capabilities.mcp_tools_cache();
             let generation = cache.map(McpToolsCache::generation);
-            // Only the acting User's personal credential is read; a server
-            // without one is still discovered anonymously.
+            // The Bot's static credential wins over the acting User's personal
+            // slot; a server without either is still discovered anonymously.
             let mut credential = capabilities
-                .selected_mcp_credential(secrets, server.server, acting)
+                .selected_mcp_credential(secrets, server.server, acting, bot)
                 .await
                 .map_err(credential_discovery_failure)?;
             let url = server.url.as_deref().ok_or(McpDiscoveryFailure::Failed)?;
@@ -285,7 +325,7 @@ pub(crate) async fn discover_server_tools(
             {
                 return Err(McpDiscoveryFailure::AuthRequired);
             }
-            let cache_key = (server.server, acting);
+            let cache_key = (server.server, credential.owner());
             if let Some((tools, truncated)) =
                 cache.and_then(|c| c.run_tools(cache_key, url, &server.headers, credential.token()))
             {
@@ -325,6 +365,7 @@ pub(crate) async fn discover_server_tools(
                         capabilities.oauth(),
                         server.server,
                         acting,
+                        bot,
                         capabilities.security(),
                         capabilities.deployment_oauth_clients(),
                         &credential,
@@ -400,13 +441,15 @@ pub(crate) struct AppliedCapabilities {
 ///
 /// A server that needs no sign-in is connected; one that declares a sign-in or
 /// has a configured OAuth client is connected once the acting User holds a
-/// personal credential for it. When the Deployment snapshot could not be read,
-/// an unproven server is reported unconnected unless a credential is stored,
-/// so a failed read never claims a sign-in server is ready.
+/// personal credential for it or the named Bot holds its own credential. When
+/// the Deployment snapshot could not be read, an unproven server is reported
+/// unconnected unless a credential is stored, so a failed read never claims a
+/// sign-in server is ready.
 pub(crate) async fn mcp_connected(
     secrets: &crate::secrets::Secrets,
     server: &McpServerView,
     acting: Id,
+    bot: Option<Id>,
     oauth_clients: Option<&[OAuthClientConfig]>,
 ) -> Result<bool, ApiError> {
     if let Some(oauth_clients) = oauth_clients
@@ -418,5 +461,14 @@ pub(crate) async fn mcp_connected(
         .has_mcp_credential(server.server, Some(acting))
         .await
         .map_err(|_| ApiError::internal("cannot read the MCP credential"))?;
-    Ok(personal)
+    if personal {
+        return Ok(true);
+    }
+    match bot {
+        Some(bot) => secrets
+            .has_bot_mcp_credential(server.server, bot)
+            .await
+            .map_err(|_| ApiError::internal("cannot read the MCP credential")),
+        None => Ok(false),
+    }
 }

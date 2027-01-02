@@ -1467,6 +1467,27 @@ pub enum CommandCall {
         /// The server.
         server: Id,
     },
+    /// Configures the Bot's own static credential for one enabled Space MCP
+    /// server.
+    ///
+    /// Only the Bot's owner may configure it, the Bot cannot be a Primary Bot,
+    /// and personal mailbox plugins are excluded. The credential is sealed in
+    /// the Space Vault and never enters the record.
+    BotMcpCredentialSet {
+        /// The Bot.
+        bot: Id,
+        /// The Space MCP server the Bot has enabled.
+        server: Id,
+        /// The bearer token the Bot's Runs use for this server.
+        credential: String,
+    },
+    /// Clears the Bot's own credential for one enabled Space MCP server.
+    BotMcpCredentialClear {
+        /// The Bot.
+        bot: Id,
+        /// The Space MCP server the Bot has enabled.
+        server: Id,
+    },
     /// Installs a package whose bytes were already read and shown.
     ///
     /// The digest is a precondition: a directory source can change between the

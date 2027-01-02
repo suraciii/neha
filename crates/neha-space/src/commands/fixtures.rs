@@ -894,6 +894,7 @@ pub(crate) fn bot_view() -> BotView {
         model_name: None,
         skills: Vec::new(),
         mcps: Vec::new(),
+        mcp_bot_credentials: Vec::new(),
         picture: None,
         response_mode: neha::surface::BotResponseMode::Mentions,
         usage: Default::default(),

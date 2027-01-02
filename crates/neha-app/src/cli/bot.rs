@@ -1,6 +1,7 @@
 //! The `neha bot` command family.
 
 use std::io::{BufRead, IsTerminal as _, Write};
+use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
@@ -12,12 +13,12 @@ use neha::surface::{
 };
 use neha_record::state::BotView;
 use neha_space_api::responses::{
-    BotCreateResult, BotDeleteResult, BotListEntry, BotMcpResult, BotMoveResult, BotSharingResult,
-    BotShowResult, BotSkillResult, BotUpdateResult, MemoryListResult, MemoryRemoveResult,
-    MemorySaveResult,
+    BotCreateResult, BotDeleteResult, BotListEntry, BotMcpCredentialResult, BotMcpResult,
+    BotMoveResult, BotSharingResult, BotShowResult, BotSkillResult, BotUpdateResult,
+    MemoryListResult, MemoryRemoveResult, MemorySaveResult,
 };
 
-use super::resolve::{resolve_bot, resolve_computer, resolve_mcp, resolve_skill};
+use super::resolve::{read_secret, resolve_bot, resolve_computer, resolve_mcp, resolve_skill};
 use super::{parse_thinking, visible_text};
 use crate::client;
 use crate::client::Credential;
@@ -240,6 +241,38 @@ pub(super) enum BotMcpCommand {
     },
     /// Take an MCP server's tools away from a Bot.
     Disable {
+        /// The Bot identifier or exact name.
+        bot: String,
+        /// The MCP server identifier or exact name.
+        server: String,
+    },
+    /// Configure or clear the Bot's own credential for an MCP server.
+    Credential {
+        #[command(subcommand)]
+        command: BotMcpCredentialCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum BotMcpCredentialCommand {
+    /// Configure the Bot's own bearer token for one enabled Space MCP server.
+    ///
+    /// Reads the token from `--token-stdin`, `--token-file`, `NEHA_MCP_TOKEN`,
+    /// or a hidden terminal prompt; it is never an argument.
+    Set {
+        /// The Bot identifier or exact name.
+        bot: String,
+        /// The MCP server identifier or exact name.
+        server: String,
+        /// Read the Bot token from stdin.
+        #[arg(long, conflicts_with = "token_file")]
+        token_stdin: bool,
+        /// Read the Bot token from a file.
+        #[arg(long, value_name = "PATH", conflicts_with = "token_stdin")]
+        token_file: Option<PathBuf>,
+    },
+    /// Clear the Bot's own credential for one MCP server.
+    Clear {
         /// The Bot identifier or exact name.
         bot: String,
         /// The MCP server identifier or exact name.
@@ -980,9 +1013,13 @@ async fn bot_skill(command: BotSkillCommand) -> Result<()> {
 /// Gives a Bot an MCP server, or takes one away.
 async fn bot_mcp(command: BotMcpCommand) -> Result<()> {
     let credential = Credential::load()?;
+    if let BotMcpCommand::Credential { command } = command {
+        return bot_mcp_credential(&credential, command).await;
+    }
     let (bot, server, enabled) = match command {
         BotMcpCommand::Enable { bot, server } => (bot, server, true),
         BotMcpCommand::Disable { bot, server } => (bot, server, false),
+        BotMcpCommand::Credential { .. } => unreachable!("credential is handled above"),
     };
     let bot = resolve_bot(&credential, &bot).await?;
     let server = resolve_mcp(&credential, &server).await?;
@@ -999,6 +1036,57 @@ async fn bot_mcp(command: BotMcpCommand) -> Result<()> {
         println!("Bot {bot} no longer uses MCP server {server} ({name}).");
     }
 
+    Ok(())
+}
+
+/// Configures or clears one Bot's own MCP credential.
+async fn bot_mcp_credential(
+    credential: &Credential,
+    command: BotMcpCredentialCommand,
+) -> Result<()> {
+    match command {
+        BotMcpCredentialCommand::Set {
+            bot,
+            server,
+            token_stdin,
+            token_file,
+        } => {
+            let bot = resolve_bot(credential, &bot).await?;
+            let server = resolve_mcp(credential, &server).await?;
+            let token = read_secret(
+                "MCP token",
+                "NEHA_MCP_TOKEN",
+                token_stdin,
+                token_file.as_deref(),
+            )?;
+            let result: BotMcpCredentialResult = client::command_typed(
+                credential,
+                CommandCall::BotMcpCredentialSet {
+                    bot,
+                    server,
+                    credential: token,
+                },
+            )
+            .await?;
+            println!(
+                "Configured the Bot identity for Bot {} on MCP server {} ({}).",
+                result.bot, result.server, result.name
+            );
+        }
+        BotMcpCredentialCommand::Clear { bot, server } => {
+            let bot = resolve_bot(credential, &bot).await?;
+            let server = resolve_mcp(credential, &server).await?;
+            let result: BotMcpCredentialResult = client::command_typed(
+                credential,
+                CommandCall::BotMcpCredentialClear { bot, server },
+            )
+            .await?;
+            println!(
+                "Cleared the Bot identity for Bot {} on MCP server {} ({}).",
+                result.bot, result.server, result.name
+            );
+        }
+    }
     Ok(())
 }
 

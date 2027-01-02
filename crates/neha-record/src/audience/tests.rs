@@ -2620,6 +2620,148 @@ fn clearing_a_retired_space_credential_reaches_only_admins() {
 }
 
 #[test]
+fn bot_mcp_credential_events_follow_the_bots_sharing() {
+    let fixture = fixture();
+    let mut state = fixture.state.clone();
+    let owner_only = Id::new();
+    let everyone_bot = Id::new();
+    for (id, access) in [
+        (owner_only, json!({"kind": "owner_only"})),
+        (everyone_bot, json!({"kind": "everyone"})),
+    ] {
+        let bot_view: BotView = serde_json::from_value(json!({
+            "id": id,
+            "owner": fixture.owner,
+            "access": access,
+            "name": "Other",
+            "computer": Id::new(),
+            "chat": Id::new(),
+            "response_mode": "all",
+        }))
+        .unwrap();
+        state.bots.insert(id, bot_view);
+    }
+    let context = AudienceContext::FullState(&state);
+    // The fixture's Bot is shared with `member` only; `admin` and `stranger`
+    // are not its readers.
+    let cases = [
+        (
+            fixture.bot,
+            "named",
+            HashSet::from([fixture.owner, fixture.member]),
+            vec![fixture.owner, fixture.member],
+        ),
+        (
+            owner_only,
+            "owner-only",
+            HashSet::from([fixture.owner]),
+            vec![fixture.owner],
+        ),
+    ];
+    for (bot, label, expected_candidates, expected_visible) in cases {
+        for credential in [false, true] {
+            let updated = event(
+                EventKind::McpServerUpdated,
+                Author::User(fixture.owner),
+                json!({
+                    "server": Id::new(),
+                    "url": null,
+                    "credential": credential,
+                    "by": fixture.owner,
+                    "scope": "space",
+                    "bot": bot,
+                }),
+            );
+            assert_eq!(
+                candidate_accounts(&updated, &context),
+                Audience::Accounts(expected_candidates.clone()),
+                "{label}: a Bot credential event only reaches its Bot's audience"
+            );
+            for account in [
+                fixture.owner,
+                fixture.admin,
+                fixture.member,
+                fixture.stranger,
+            ] {
+                let view = full_view(&state, account, &updated);
+                assert_eq!(
+                    visible_to(account, &updated, &view),
+                    expected_visible.contains(&account),
+                    "{label}: visibility for {account}"
+                );
+            }
+        }
+    }
+
+    // An Everyone Bot's credential change reaches every member like any other
+    // Space server event.
+    for credential in [false, true] {
+        let updated = event(
+            EventKind::McpServerUpdated,
+            Author::User(fixture.owner),
+            json!({
+                "server": Id::new(),
+                "url": null,
+                "credential": credential,
+                "by": fixture.owner,
+                "scope": "space",
+                "bot": everyone_bot,
+            }),
+        );
+        assert_eq!(
+            candidate_accounts(&updated, &context),
+            Audience::Everyone,
+            "an Everyone Bot's credential event reaches every member"
+        );
+        for account in [
+            fixture.owner,
+            fixture.admin,
+            fixture.member,
+            fixture.stranger,
+        ] {
+            let view = full_view(&state, account, &updated);
+            assert!(
+                visible_to(account, &updated, &view),
+                "an Everyone Bot's credential event reaches {account}"
+            );
+        }
+    }
+
+    // The retired Space-shared credential clear has no Bot field and stays
+    // Admin-only.
+    let legacy = event(
+        EventKind::McpServerUpdated,
+        Author::User(fixture.admin),
+        json!({
+            "server": Id::new(),
+            "url": null,
+            "credential": false,
+            "by": fixture.admin,
+            "scope": "space",
+        }),
+    );
+    assert_eq!(
+        candidate_accounts(&legacy, &context),
+        Audience::Accounts(administrators(&state)),
+        "the legacy Space credential clear only queues for Admins"
+    );
+    for account in [fixture.member, fixture.stranger] {
+        let view = full_view(&state, account, &legacy);
+        assert!(
+            !visible_to(account, &legacy, &view),
+            "the legacy Space credential clear stays Admin-only for {account}"
+        );
+    }
+    for account in [fixture.admin, fixture.owner] {
+        let view = full_view(&state, account, &legacy);
+        assert!(
+            visible_to(account, &legacy, &view),
+            "an Admin sees the legacy Space credential clear: {account}"
+        );
+    }
+}
+
+#[test]
 fn a_paused_entry_reaches_its_owner() {
     let viewer = Id::new();
     let view = empty_view();

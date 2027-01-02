@@ -277,3 +277,29 @@ describe("fakeSpace mcp_disconnect ownership", () => {
     });
   });
 });
+
+describe("fakeSpace Bot MCP credentials", () => {
+  it("clears a Bot credential when its server is disabled and keeps it cleared on re-enable", async () => {
+    const fake = createFakeSpace();
+    const commands = fake.createCommands();
+    const bot = fake.space.otherBot.id;
+    await commands.command("bot_mcp_enable", { bot, server: "s1" });
+    await commands.command("bot_mcp_credential_set", {
+      bot,
+      server: "s1",
+      credential: "bot-token",
+    });
+    expect(fake.space.otherBot.mcp_bot_credentials).toEqual(["s1"]);
+
+    await commands.command("bot_mcp_disable", { bot, server: "s1" });
+    expect(fake.space.otherBot.mcps).not.toContain("s1");
+    expect(fake.space.otherBot.mcp_bot_credentials ?? []).not.toContain("s1");
+    const disabled = await commands.command("bot_show", { bot });
+    expect(disabled.bot.mcp_bot_credentials ?? []).toEqual([]);
+
+    await commands.command("bot_mcp_enable", { bot, server: "s1" });
+    expect(fake.space.otherBot.mcps).toContain("s1");
+    const enabled = await commands.command("bot_show", { bot });
+    expect(enabled.bot.mcp_bot_credentials ?? []).not.toContain("s1");
+  });
+});

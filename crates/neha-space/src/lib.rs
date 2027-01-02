@@ -55,7 +55,8 @@ pub mod mcp {
     pub(crate) use auth::anonymous_requires_sign_in;
     mod refresh;
     pub(crate) use refresh::{
-        McpCredentialError, ResolvedMcpCredential, refresh_after_rejection, resolve_mcp_bearer,
+        McpCredentialError, McpCredentialOwner, ResolvedMcpCredential, refresh_after_rejection,
+        resolve_mcp_bearer,
     };
 }
 #[cfg(feature = "postgres")]

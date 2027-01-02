@@ -161,24 +161,49 @@ pub(crate) async fn bot_list(
         .owner_memory_counts(account.id)
         .await
         .map_err(store_error)?;
-    read_json(context.core.state, |state| {
+    let (mut entries, pairs) = {
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
         let primary = state.primary_bot(account.id);
-        state
+        let mut entries = Vec::new();
+        let mut pairs = Vec::new();
+        for bot in state
             .bots
             .values()
             .filter(|bot| bot.access.allows(bot.owner, account.id))
-            .map(|bot| {
-                viewed_bot(
-                    state,
-                    bot,
-                    account.id,
-                    primary,
-                    usages.get(&bot.id).copied().unwrap_or_default(),
-                    &owner_memory_counts,
-                )
-            })
-            .collect::<Result<Vec<BotListEntry>, ApiError>>()
-    })
+        {
+            pairs.extend(bot.mcps.iter().map(|server| (*server, bot.id)));
+            entries.push(viewed_bot(
+                &state,
+                bot,
+                account.id,
+                primary,
+                usages.get(&bot.id).copied().unwrap_or_default(),
+                &owner_memory_counts,
+            )?);
+        }
+        (entries, pairs)
+    };
+    let present = context
+        .secrets
+        .provider_keys
+        .bot_mcp_credentials_present(&pairs)
+        .await
+        .map_err(|_| ApiError::internal("cannot read the Bot's MCP credentials"))?;
+    for entry in &mut entries {
+        let credentials: Vec<Id> = entry
+            .bot
+            .mcps
+            .iter()
+            .copied()
+            .filter(|server| present.contains(&(*server, entry.bot.id)))
+            .collect();
+        entry.bot.mcp_bot_credentials = credentials;
+    }
+    Outcome::read(entries)
 }
 
 /// Reads one Bot with its Computer and the caller's Chat.
@@ -195,7 +220,12 @@ pub(crate) async fn bot_show(
         .owner_memory_counts(account.id)
         .await
         .map_err(store_error)?;
-    read_json(context.core.state, |state| {
+    let (mut shown, pairs) = {
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
         let bot = state
             .can_use_bot(bot, account.id)
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
@@ -219,11 +249,42 @@ pub(crate) async fn bot_show(
             bot.owner,
             account.id,
         );
-        crate::computer::roster::fill_computer_roster(state, &mut computer, account.id);
-        Ok(BotShowResult {
-            bot: viewed_bot(state, bot, account.id, primary, usage, &owner_memory_counts)?,
-            computer,
-            chat,
-        })
-    })
+        crate::computer::roster::fill_computer_roster(&state, &mut computer, account.id);
+        let pairs = bot
+            .mcps
+            .iter()
+            .map(|server| (*server, bot.id))
+            .collect::<Vec<_>>();
+        (
+            BotShowResult {
+                bot: viewed_bot(
+                    &state,
+                    bot,
+                    account.id,
+                    primary,
+                    usage,
+                    &owner_memory_counts,
+                )?,
+                computer,
+                chat,
+            },
+            pairs,
+        )
+    };
+    let present = context
+        .secrets
+        .provider_keys
+        .bot_mcp_credentials_present(&pairs)
+        .await
+        .map_err(|_| ApiError::internal("cannot read the Bot's MCP credentials"))?;
+    let credentials: Vec<Id> = shown
+        .bot
+        .bot
+        .mcps
+        .iter()
+        .copied()
+        .filter(|server| present.contains(&(*server, shown.bot.bot.id)))
+        .collect();
+    shown.bot.bot.mcp_bot_credentials = credentials;
+    Outcome::read(shown)
 }

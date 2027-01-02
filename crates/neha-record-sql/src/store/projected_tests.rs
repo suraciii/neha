@@ -1188,6 +1188,7 @@ async fn automation_wakeup_from_the_plan_matches_the_full_state() {
             model_name: None,
             skills: Vec::new(),
             mcps: Vec::new(),
+            mcp_bot_credentials: Vec::new(),
             picture: None,
             response_mode: neha::surface::BotResponseMode::Mentions,
             usage: Default::default(),

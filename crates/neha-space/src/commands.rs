@@ -298,8 +298,8 @@ pub(crate) use file_quota::{FileQuota, FileReservation};
 #[cfg(test)]
 use mcp::mcp_view;
 use mcp::{
-    bot_mcp, mcp_add, mcp_connect, mcp_disconnect, mcp_list, mcp_preview_url, mcp_reader_reachable,
-    mcp_remove,
+    bot_mcp, bot_mcp_credential_clear, bot_mcp_credential_set, mcp_add, mcp_connect,
+    mcp_disconnect, mcp_list, mcp_preview_url, mcp_reader_reachable, mcp_remove,
 };
 pub(crate) use mcp_discovery::McpToolsCache;
 #[cfg(test)]
@@ -746,6 +746,8 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::McpOAuthClientClear { .. }
         | CommandCall::BotMcpEnable { .. }
         | CommandCall::BotMcpDisable { .. }
+        | CommandCall::BotMcpCredentialSet { .. }
+        | CommandCall::BotMcpCredentialClear { .. }
         | CommandCall::PluginInstallPinned { .. }
         | CommandCall::PluginInstallIndex { .. }
         | CommandCall::PluginInstallUrl(_)

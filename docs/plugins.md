@@ -478,6 +478,17 @@ neha bot mcp enable <bot-id> <server-id>
 neha bot skill enable <bot-id> <skill-id>
 ```
 
+The owner of a shared non-Primary Bot in a multi-member Space can also give it
+its own static credential for one enabled Space HTTP MCP server from the Bot's
+**Tools & credentials** page, or with
+`neha bot mcp credential set <bot-id> <server-id>` and
+`neha bot mcp credential clear <bot-id> <server-id>`. That Bot's Runs then call
+the server with the Bot identity instead of the acting User's personal
+credential; personal mailbox plugins (`gmail` and `fastmail`) stay with each
+acting User's own sign-in.
+For a team-wide public Bot, have the Space Owner create the Bot: a Bot owned by
+an ordinary member is deleted when that member leaves the Space.
+
 The Primary Bot can bind installed Plugins and Skills to a Bot it creates or
 updates, so a dedicated Bot can start with the capabilities the User asks for.
 An Admin's same request can also install an uninstalled official built-in
@@ -756,13 +767,16 @@ preview keeps the real source and digest visible above that fold.
 An installed Plugin's page lists its connections, including OAuth client
 settings (a personal OAuth app for every member and a Space OAuth app in the
 Admin's folded section), and the Tools of each connected server by name and
-description. Connections are always personal: a connected server offers
-**Sign in again** and **Replace token**, or only **Replace token** when
-discovery requires a preconfigured OAuth client, plus **Disconnect**, which
-confirms inline and keeps the server and its Bot enablement. Tools read from a
-server stay separate from the static Features. A long tool description shows
-two lines and expands in place. Before connection, the view asks you to connect
-the server to view its tools.
+description. Connections are always personal: a connected server always offers
+**Sign in again** and **Replace token**, plus **Disconnect**, which confirms
+inline and keeps the server and its Bot enablement. An unconnected server whose
+discovery requires a preconfigured OAuth client shows **Configure OAuth app**
+with **Use access token** (or **Replace token** when a credential is already
+stored) as the secondary choice; GitHub and custom servers open the
+access-token form automatically instead of **Sign in**.
+Tools read from a server stay separate from the static Features. A long tool
+description shows two lines and expands in place. Before connection, the view
+asks you to connect the server to view its tools.
 
 Installing a Plugin in the Space does not connect it or enable it for a Bot.
 When the Plugin needs a connection, the page offers the connection entry below

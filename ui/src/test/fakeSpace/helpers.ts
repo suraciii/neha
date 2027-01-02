@@ -361,8 +361,12 @@ export function viewerBot(
   const usesPersonalModel =
     known.uses_personal_model ??
     (model !== undefined && (model.scope ?? provider?.scope ?? "space") === "personal");
+  const botCredentials = (known.mcp_bot_credentials ?? []).filter((server) =>
+    (known.mcps ?? []).includes(server),
+  );
   return {
     ...botView(known),
+    ...(botCredentials.length > 0 ? { mcp_bot_credentials: botCredentials } : {}),
     // The owner reads how many owner memories the Bot saved and whether it uses
     // a Personal Model; another reader learns neither.
     ...(owned
