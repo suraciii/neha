@@ -107,9 +107,6 @@ pub enum FeatureFlag {
     /// Enables Webhook triggers for Automations: per-Automation access secrets
     /// and the `/hooks/v1/{automation_id}` inbound endpoint.
     WebhookTriggers,
-    /// Enables cross-Run Bot Conversation context: prior terminal Runs' tool
-    /// traces are replayed into the next Run of the same Chat or Thread.
-    BotConversationContinuity,
     /// Test-only unfinished WIP flag used to prove hiding and activation behavior.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
@@ -135,7 +132,6 @@ impl FeatureFlag {
         Self::InteractiveWidgets,
         Self::BotTempChatLink,
         Self::WebhookTriggers,
-        Self::BotConversationContinuity,
         #[cfg(any(test, feature = "test-support"))]
         Self::TestWip,
         #[cfg(any(test, feature = "test-support"))]
@@ -223,14 +219,6 @@ impl FeatureFlag {
                 owner: "automations",
                 introduced_in: "2026.12",
                 review_by: Some("2027.03"),
-            },
-            Self::BotConversationContinuity => FlagMeta {
-                key: "bot_conversation_continuity",
-                stage: FlagStage::Wip,
-                default: false,
-                owner: "bots",
-                introduced_in: "2027.01",
-                review_by: Some("2027.04"),
             },
             #[cfg(any(test, feature = "test-support"))]
             Self::TestWip => FlagMeta {

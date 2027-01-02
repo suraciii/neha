@@ -850,8 +850,7 @@ async fn a_proactive_compaction_followed_by_context_too_large_still_recovers() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_background_compaction_summarizes_the_prior_tool_trace_it_covers() {
-    let (_dir, running, invite) =
-        running_with_config("[features]\nbot_conversation_continuity = true\n").await;
+    let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let second_reply = "y".repeat(2_600);
     let (base, provider_task, _gates, recorded) = gated_provider(vec![

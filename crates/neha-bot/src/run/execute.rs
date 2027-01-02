@@ -1536,7 +1536,6 @@ async fn steered_continuation(
     mcp: &McpCatalog,
     memory_cutoff_seq: Option<neha::seq::Seq>,
     yielded_run: Option<Id>,
-    conversation_continuity: bool,
 ) -> Result<Option<SteeredContinuation>, BotError> {
     let current = state
         .read()
@@ -1551,7 +1550,7 @@ async fn steered_continuation(
         return Ok(None);
     }
     let pictures = replay_pictures(blobs, computer, &current).await;
-    let plan = super::recovery::prepare_recovery_snapshot_with_memory_cutoff_and_trace(
+    let plan = super::recovery::prepare_recovery_snapshot_with_memory_cutoff(
         store,
         state,
         &current,
@@ -1560,7 +1559,6 @@ async fn steered_continuation(
         memory_cutoff_seq,
         yielded_run,
         &pending.allowed_origins,
-        conversation_continuity,
     )
     .await
     .map_err(BotError::internal)?;
@@ -2307,15 +2305,7 @@ async fn background_compaction_inner(
         job.locale.as_deref(),
         job.capabilities,
     );
-    let conversation_continuity = deps.plane.flags.is_enabled(
-        neha::flags::FeatureFlag::BotConversationContinuity,
-        job.acting,
-    );
-    let tool_traces = if conversation_continuity {
-        super::prompt::load_post_run_tool_traces(store.backend(), &snapshot).await
-    } else {
-        Vec::new()
-    };
+    let tool_traces = super::prompt::load_post_run_tool_traces(store.backend(), &snapshot).await;
     let (post_run_history, history_cursors, memory_window) = {
         let Ok(state_guard) = state.read() else {
             return Failed(None);
@@ -2733,10 +2723,6 @@ pub async fn execute_run<R: RunActionRuntime>(
     // the Model guard and the loop select below observe it, so an in-flight
     // request or Action aborts instead of holding the Bot's lane.
     let (_cancel_hold, mut cancel) = runs.hold_cancel(pending.run);
-    let conversation_continuity = deps.plane.flags.is_enabled(
-        neha::flags::FeatureFlag::BotConversationContinuity,
-        pending.acting,
-    );
     // The prompt history the recorder must name: a recovery plan below may
     // replace the initial history, so track its cursors until the recorder is
     // built.
@@ -2788,7 +2774,7 @@ pub async fn execute_run<R: RunActionRuntime>(
                             .cloned()
                             .ok_or_else(|| BotError::internal("the run is gone"))?;
                         let pictures = replay_pictures(blobs, computer, &current).await;
-                        match super::recovery::prepare_recovery_snapshot_with_memory_cutoff_and_trace(
+                        match super::recovery::prepare_recovery_snapshot_with_memory_cutoff(
                             store,
                             state,
                             &current,
@@ -2797,7 +2783,6 @@ pub async fn execute_run<R: RunActionRuntime>(
                             log.parts.capabilities.memory_cutoff_seq,
                             yielded_run,
                             &pending.allowed_origins,
-                            conversation_continuity,
                         )
                         .await
                         {
@@ -2859,7 +2844,6 @@ pub async fn execute_run<R: RunActionRuntime>(
                                             &offered.mcp,
                                             log.parts.capabilities.memory_cutoff_seq,
                                             yielded_run,
-                                            conversation_continuity,
                                         )
                                         .await?
                                         else {
@@ -3336,7 +3320,6 @@ pub async fn execute_run<R: RunActionRuntime>(
                     &recorder.mcp,
                     recorder.log.parts.capabilities.memory_cutoff_seq,
                     yielded_run,
-                    conversation_continuity,
                 )
                 .await?
                 else {

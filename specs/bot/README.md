@@ -38,7 +38,6 @@ A Bot is an intimate teammate close to the human. It remembers how the User work
 
 ## Gaps
 
-- Bot Conversation continuity across Runs is specified but not yet implemented.
 - Uploading or generating custom Bot pictures is not yet specified.
 - A Watcher still compares output deterministically before waking the Bot; it cannot ask a Model to judge an unchanged check.
 - The Model cannot initiate a standalone Approval on its own; only built-in gates and Ask rules trigger Approvals.

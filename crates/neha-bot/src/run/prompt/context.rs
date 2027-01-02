@@ -1157,9 +1157,8 @@ pub struct PriorRunToolTrace {
 /// Loads bounded tool traces of prior terminal Runs in the same Bot
 /// Conversation (same Chat or Thread), shared across Acting Users.
 ///
-/// The caller decides whether the feature is enabled. This loader itself is
-/// fail-closed: a missing Thread for a Group, a missing Run, or an unreadable
-/// prior Run contributes nothing.
+/// This loader is fail-closed: a missing Thread for a Group, a missing Run, or
+/// an unreadable prior Run contributes nothing.
 pub async fn load_prior_tool_traces(
     store: &dyn neha_record::store::RecordBackend,
     snapshot: &HistorySnapshot,
