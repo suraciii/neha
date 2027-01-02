@@ -1019,4 +1019,28 @@ async fn current_progress_anchor_reads_the_surface_and_skips_subagents() {
         progress.contains("- [doing] Draft — in progress"),
         "{progress}"
     );
+
+    // A Run anchored at the Group Thread root has no explicit thread_id; its
+    // Group summary still derives from the Thread work plan.
+    let shown = execute(
+        &fixture.space,
+        &fixture.member,
+        Id::new(),
+        CommandCall::GroupShow {
+            group: fixture.group,
+        },
+    )
+    .await
+    .unwrap();
+    let active = shown.result["active_runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|run| run["run"] == json!(group_run))
+        .expect("the active Group Run");
+    assert_eq!(active["work_plan_summary"]["total"], json!(1));
+    assert_eq!(active["work_plan_summary"]["done"], json!(0));
+    assert_eq!(active["work_plan_summary"]["doing_count"], json!(1));
+    assert_eq!(active["work_plan_summary"]["current_title"], json!("Draft"));
+    assert_eq!(active["plan"], json!({"done": 0, "total": 1}));
 }

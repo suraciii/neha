@@ -68,33 +68,38 @@ async fn work_plan_summaries_for_threads(
         .collect())
 }
 
-/// Fills one Group's active Run summaries from their Threads' work plans.
-fn apply_group_work_plan_summaries(
-    group: &mut neha_record::state::GroupView,
-    summaries: &std::collections::HashMap<Id, neha_record::state::WorkPlanSummary>,
-) {
-    for run in &mut group.active_runs {
-        if let Some(thread) = run.thread_id
-            && let Some(summary) = summaries.get(&thread)
-        {
-            run.work_plan_summary = Some(summary.clone());
-            run.plan = summary.progress();
-        }
-    }
-}
-
-/// Fills every active Run summary of the listed Groups from one batched Thread read.
+/// Fills every active Run summary of the listed Groups from one batched Thread
+/// read. A Run anchored at a Thread root carries no `thread_id`, so its work
+/// surface is the Run's anchor Message (`State::run_thread`).
 async fn decorate_group_work_plans(
     store: &ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
     groups: &mut [neha_record::state::GroupView],
 ) -> Result<(), ApiError> {
-    let thread_ids: Vec<Id> = groups
-        .iter()
-        .flat_map(|group| group.active_runs.iter().filter_map(|run| run.thread_id))
-        .collect();
+    let thread_for: std::collections::HashMap<Id, Id> = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        groups
+            .iter()
+            .flat_map(|group| group.active_runs.iter())
+            .filter_map(|run| {
+                let thread = run
+                    .thread_id
+                    .or_else(|| state.runs.get(&run.run).map(|view| state.run_thread(view)));
+                thread.map(|thread| (run.run, thread))
+            })
+            .collect()
+    };
+    let thread_ids: Vec<Id> = thread_for.values().copied().collect();
     let summaries = work_plan_summaries_for_threads(store, &thread_ids).await?;
     for group in groups {
-        apply_group_work_plan_summaries(group, &summaries);
+        for run in &mut group.active_runs {
+            if let Some(thread) = thread_for.get(&run.run)
+                && let Some(summary) = summaries.get(thread)
+            {
+                run.work_plan_summary = Some(summary.clone());
+                run.plan = summary.progress();
+            }
+        }
     }
     Ok(())
 }
@@ -1470,25 +1475,18 @@ pub(crate) async fn conversation_list(
         }
         (conversations, preview_ids, active_run_ids)
     };
-    let group_thread_ids: Vec<Id> = conversations
+    let mut groups: Vec<neha_record::state::GroupView> = conversations
         .iter()
         .filter_map(|conversation| match conversation {
-            ConversationView::Group(group) => Some(
-                group
-                    .active_runs
-                    .iter()
-                    .filter_map(|run| run.thread_id)
-                    .collect::<Vec<_>>(),
-            ),
+            ConversationView::Group(group) => Some(group.clone()),
             _ => None,
         })
-        .flatten()
         .collect();
-    let group_work_plans =
-        work_plan_summaries_for_threads(context.core.store, &group_thread_ids).await?;
+    decorate_group_work_plans(context.core.store, context.core.state, &mut groups).await?;
+    let mut decorated = groups.into_iter();
     for conversation in &mut conversations {
         if let ConversationView::Group(group) = conversation {
-            apply_group_work_plan_summaries(group, &group_work_plans);
+            *group = decorated.next().expect("one decorated Group");
         }
     }
     let mut previews = context
@@ -1574,7 +1572,7 @@ pub(crate) async fn group_list(
             })
             .collect::<Vec<_>>()
     };
-    decorate_group_work_plans(context.core.store, &mut groups).await?;
+    decorate_group_work_plans(context.core.store, context.core.state, &mut groups).await?;
     let group_ids = groups.iter().map(|group| group.id).collect::<Vec<_>>();
     let active_run_ids = groups
         .iter()
@@ -1645,7 +1643,7 @@ pub(crate) async fn group_show(
         view.has_archived_tasks = Some(true);
     }
     let mut group_view = vec![view];
-    decorate_group_work_plans(context.core.store, &mut group_view).await?;
+    decorate_group_work_plans(context.core.store, context.core.state, &mut group_view).await?;
     let mut view = group_view.pop().expect("one group");
     let active_run_ids = view
         .active_runs
