@@ -76,6 +76,7 @@ describe("a Board Task's lane", () => {
           "claimed",
           "in_progress",
           "blocked",
+          "paused",
           "failed",
           "completed",
           "canceled",
@@ -87,6 +88,7 @@ describe("a Board Task's lane", () => {
       "todo",
       "doing",
       "doing",
+      "attention",
       "attention",
       "attention",
       "done",
@@ -102,6 +104,7 @@ describe("a Board Task's lane", () => {
     expect(taskStateTone("blocked")).toBe("danger");
     expect(taskStateTone("failed")).toBe("danger");
     expect(taskStateTone("completed")).toBe("success");
+    expect(taskStateTone("paused")).toBe("warning");
     for (const state of [
       "draft",
       "waiting",

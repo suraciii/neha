@@ -463,9 +463,14 @@ pub fn format_task_context(task: &neha_record::state::TaskView) -> Option<String
                  keep the Task blocked and reply concisely. Ending this turn does not complete \
                  the Task: call `task_set_state(task=\"{id}\", state=\"blocked\", reason=\"...\")` \
                  when you still need the User's decision, or call `task_complete(task=\"{id}\")` \
-                 only after delivery is verified.{title_note}"
+                only after delivery is verified.{title_note}"
             ))
         }
+        TaskState::Paused => Some(format!(
+            "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is `paused` because the User stopped \
+             its Run. Wait for the User to continue; if the User explicitly asks to continue, \
+             call `task_set_state(task=\"{id}\", state=\"in_progress\")` and continue."
+        )),
         TaskState::Completed => Some(format!(
             "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is `completed`. If the User is only \
              thanking you or asking a brief follow-up, keep it completed and reply concisely. \
@@ -504,6 +509,12 @@ pub fn format_task_reminder(task: &neha_record::state::TaskView) -> Option<Strin
             "{TASK_REMINDER_PREFIX} Task {title_part}({id}) is `blocked`. If work has resumed, \
              call `task_set_state(task=\"{id}\", state=\"in_progress\")`; if verified done, call \
              `task_complete(task=\"{id}\")`; otherwise continue.{title_tail}"
+        ),
+        TaskState::Paused => format!(
+            "{TASK_REMINDER_PREFIX} Task {title_part}({id}) is `paused` because the User stopped \
+             its Run. If the User has asked to continue, call \
+             `task_set_state(task=\"{id}\", state=\"in_progress\")`; otherwise wait for the \
+             User.{title_tail}"
         ),
         TaskState::Ready
         | TaskState::Waiting

@@ -202,6 +202,10 @@ export interface ChatSessionPort {
   activity: Accessor<RunActivity | null>;
   // The last Run this Chat stopped, if any: one quiet row that shows the end.
   stopped: Accessor<RunActivity | null>;
+  // The Thread's latest User-stopped Run, for a Group or Board Thread.
+  threadStopped?: (chat: string, thread: string) => RunActivity | null;
+  // Retires a Thread stop row when the User sends that Bot another Message.
+  retireThreadStoppedForBot?: (chat: string, thread: string, bot: string) => void;
   // The card the User asked to see, an approval or a credential request, so the
   // Chat scrolls to it.
   focus: Accessor<string | null>;

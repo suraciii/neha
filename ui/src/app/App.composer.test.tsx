@@ -114,14 +114,14 @@ describe("App live composer", () => {
       expect(view.getByRole("button", { name: "Queued · 1 ahead" })).toBeTruthy(),
     );
     expect(space.runs.r7.status).toBe("running");
-    expect(element(view, ".activity").textContent).not.toContain("Stopped");
+    expect(element(view, ".activity").textContent).not.toContain(t("chat.activity.stopped.title"));
     expect(stoppedRow(view)).toBe("");
     expect(space.asked.filter((name) => name === "message_send")).toHaveLength(1);
 
     // Stop still ends the working predecessor, never the queued target.
     flush(() => fireEvent.click(stopControl(view) as HTMLButtonElement));
     await waitFor(() => expect(space.stoppedRuns).toEqual(["r7"]));
-    await waitFor(() => expect(stoppedRow(view)).toContain("Stopped"));
+    await waitFor(() => expect(stoppedRow(view)).toContain(t("chat.activity.stopped.title")));
     expect(space.runs.r1?.status).toBe("queued");
     // With no working predecessor left, the queue row stays the way into the
     // shared worklist; L0 carries no management actions.
@@ -187,7 +187,7 @@ describe("App live composer", () => {
     await waitFor(() => expect(space.stoppedRuns).toEqual(["r1"]));
     // The record's end reaches the page before the answer here, and the stopped
     // row expands to the work the Run did.
-    await waitFor(() => expect(stoppedRow(view)).toContain("Stopped"));
+    await waitFor(() => expect(stoppedRow(view)).toContain(t("chat.activity.stopped.title")));
     flush(() => fireEvent.click(element(view, ".activity--stopped .activity__head")));
     await waitFor(() =>
       expect(element(view, ".activity--stopped .activity__flow").textContent).toContain(
@@ -236,7 +236,7 @@ describe("App live composer", () => {
     space.holdStopEvents();
     flush(() => fireEvent.click(stopControl(view) as HTMLButtonElement));
     const stopped = () => view.baseElement.querySelector(".activity--stopped");
-    await waitFor(() => expect(stoppedRow(view)).toContain("Stopped"));
+    await waitFor(() => expect(stoppedRow(view)).toContain(t("chat.activity.stopped.title")));
     flush(() => fireEvent.click(element(view, ".activity--stopped .activity__head")));
     // The Stop answer lands before the transaction's action end, so the row
     // still holds the status the action had when Stop was answered.
@@ -369,7 +369,7 @@ describe("App live composer", () => {
     flush(() => fireEvent.click(stop as HTMLButtonElement));
 
     await waitFor(() => expect(space.stoppedRuns).toEqual(["r7"]));
-    await waitFor(() => expect(stoppedRow(view)).toContain("Stopped"));
+    await waitFor(() => expect(stoppedRow(view)).toContain(t("chat.activity.stopped.title")));
     expect(space.decisions).toEqual([]);
     // The Run ended, so the Stop control goes and the composer stays live.
     await waitFor(() => expect(stopControl(view)).toBeNull());
@@ -393,7 +393,7 @@ describe("App live composer", () => {
     // A stop is not an approval answer, and the Card it leaves takes none.
     expect(space.decisions).toEqual([]);
     await waitFor(() => expect(view.baseElement.querySelector(".approval")).toBeNull());
-    expect(stoppedRow(view)).toContain("Stopped");
+    expect(stoppedRow(view)).toContain(t("chat.activity.stopped.title"));
   });
 
   it("drops a receipt for a Run that already finished", async () => {

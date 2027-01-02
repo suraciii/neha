@@ -806,6 +806,23 @@ describe("App run activity", () => {
     expect(view.container.querySelector(".activity--stopped")).toBeNull();
   });
 
+  it("offers Continue on a stopped row and sends the continuation", async () => {
+    workingChat();
+    const view = await openChat();
+    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    record("neha.run.finished", { run: "r1", status: "cancelled", reply: null, usage: null });
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: t("chat.activity.continue") })).toBeTruthy(),
+    );
+    const button = view.getByRole("button", {
+      name: t("chat.activity.continue"),
+    }) as HTMLButtonElement;
+    expect(button.textContent).toBe(t("chat.activity.continue"));
+    flush(() => fireEvent.click(button));
+    await waitFor(() => expect(space.sent).toContainEqual({ chat: "h1", text: "Continue" }));
+  });
+
   it("retires the stopped row when the next Run finishes on its own", async () => {
     workingChat();
     space.runs["r1"] = { status: "running" };

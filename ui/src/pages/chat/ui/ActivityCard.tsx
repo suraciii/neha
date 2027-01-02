@@ -906,7 +906,9 @@ export default function ActivityCard(props: ActivityCardProps) {
       if (doing) return doing.title;
       return t("chat.activity.thinking");
     }
-    if (props.stopped) return t("chat.stopped");
+    if (props.stopped) {
+      return `${t("chat.activity.stopped.title")} · ${t("chat.activity.stopped.kept")}`;
+    }
     if (props.failed) return t("chat.failed");
     if (props.activity.completed) return completedLabel();
     return t("chat.working");
@@ -1536,6 +1538,18 @@ export default function ActivityCard(props: ActivityCardProps) {
               {t("runDetails.openModels")}
             </Button>
           </Show>
+        </div>
+      </Show>
+      <Show when={props.stopped && !observer() && props.onContinue}>
+        <div class="activity__stopped">
+          <Button
+            variant="ghost"
+            class="activity__details"
+            disabled={continuing() || props.continueDisabled === true}
+            onClick={handleContinue}
+          >
+            {continueLabel()}
+          </Button>
         </div>
       </Show>
       <Show when={props.expanded && hasDetails()}>

@@ -1660,7 +1660,7 @@ export default function ThreadView(props: ThreadViewProps) {
         return view.chrome.onRetired;
       },
       get stopped() {
-        return null;
+        return view.session.threadStopped?.(props.group.id, props.thread) ?? null;
       },
       get thread() {
         return props.thread;
@@ -1718,6 +1718,16 @@ export default function ThreadView(props: ThreadViewProps) {
       if (outcome !== "failed" && wasArchived) {
         setLocalArchived(false);
         props.onTaskChanged();
+      }
+      if (outcome !== "failed") {
+        const targets = route?.allBots
+          ? props.group.members.flatMap((member) =>
+              member.member.kind === "bot" ? [member.member.id] : [],
+            )
+          : (route?.mentions ?? []);
+        for (const bot of targets) {
+          view.session.retireThreadStoppedForBot?.(props.group.id, thread, bot);
+        }
       }
       if (outcome !== "failed" && !disposed) await load(thread);
       return outcome;
@@ -2268,7 +2278,7 @@ export default function ThreadView(props: ThreadViewProps) {
       stopping: () => workStop.stopping(),
       onStop: () => void workStop.stop(),
       activity: () => null,
-      stopped: () => null,
+      stopped: () => view.session.threadStopped?.(props.group.id, props.thread) ?? null,
       focus: () => null,
       waiting: () => null,
       waitingRun: () => null,

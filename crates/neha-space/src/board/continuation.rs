@@ -17,8 +17,8 @@ use std::collections::{HashMap, HashSet};
 
 use neha::id::Id;
 use neha::record::{
-    Author, ControlAnswer, EventDraft, EventKind, RunOrigin, RunStatus, RunWaitReason, TaskState,
-    TaskStateChanged, TaskTransitionSource,
+    Author, ControlAnswer, EventDraft, EventKind, RunOrigin, RunStatus, RunStopCause,
+    RunWaitReason, TaskState, TaskStateChanged, TaskTransitionSource,
 };
 
 use neha_record::state::task_chain::{self, Relation, TaskChain};
@@ -56,6 +56,8 @@ pub(crate) struct Snapshot {
     pub(crate) chain: TaskChain,
     /// The bound Run's status; `None` when the record no longer holds it.
     pub(crate) bound: Option<RunStatus>,
+    /// Why the bound Run was stopped, when this batch stopped it.
+    pub(crate) bound_stop_cause: Option<RunStopCause>,
     /// `W`: a participant still waits for a person this batch does not answer.
     pub(crate) waiting: bool,
     /// `C`: the claim still has a queued, running, or waiting child (a live
@@ -85,6 +87,16 @@ impl Snapshot {
     pub(crate) fn state(&self) -> TaskState {
         self.chain.task.state
     }
+
+    /// Whether the claim still has other work that must outlive a User Stop
+    /// of its binding Run.
+    fn has_other_claim_work(&self) -> bool {
+        self.waiting
+            || self.active_children > 0
+            || self.undelivered > 0
+            || self.delivery.is_some()
+            || self.process_wake.is_some()
+    }
 }
 
 /// The batch facts Hot state does not hold yet.
@@ -92,6 +104,8 @@ impl Snapshot {
 pub(crate) struct Batch {
     /// Runs this batch makes terminal, with the status the batch records.
     pub(crate) ending: HashMap<Id, RunStatus>,
+    /// Why a Run this batch ends was stopped, when it was a User Stop.
+    pub(crate) stop_causes: HashMap<Id, Option<RunStopCause>>,
     /// Runs this batch queues, in record order.
     pub(crate) queued: Vec<QueuedRun>,
     /// Runs this batch starts.
@@ -155,14 +169,27 @@ pub(crate) fn steps(snapshot: &Snapshot) -> Vec<Step> {
         // partial claim would hand the Task to a Run that may not own it.
         return Vec::new();
     }
+    // A paused Task waits for the User. Continuation, scheduler, and automatic
+    // wakes never settle or rebind it; only the User's reply in its Thread or
+    // an explicit state change resumes it.
+    if snapshot.state() == TaskState::Paused {
+        return Vec::new();
+    }
     // Termination outranks every human wait. A stop, a failure, or a binding
     // the record no longer holds ends the claim while children still wait:
     // their cards close with the cascade instead of staying answerable for a
     // Task that already settled.
     let ended = match snapshot.bound {
         Some(RunStatus::Failed) => settle(TaskState::Failed, None),
-        // A stopped Run, or a binding the record no longer holds, returns
-        // the Task to the Board instead of keeping a dead claim.
+        // A User Stop pauses the Task only when no other claim work remains.
+        // Every other stopped Run, and a binding the record no longer holds,
+        // returns the Task to the Board instead of keeping a dead claim.
+        Some(RunStatus::Cancelled)
+            if snapshot.bound_stop_cause == Some(RunStopCause::UserStop)
+                && !snapshot.has_other_claim_work() =>
+        {
+            settle(TaskState::Paused, None)
+        }
         Some(RunStatus::Cancelled) | None => settle(TaskState::Ready, None),
         // A Run still working, or one that succeeded, continues below.
         Some(
@@ -358,23 +385,28 @@ pub(crate) async fn snapshot(
         let state = state.read().map_err(|_| {
             neha_record_sql::store::StoreError::Corrupt("the Space state is locked".to_owned())
         })?;
-        let bound = binding.and_then(|run| {
-            batch
-                .ending
-                .get(&run)
-                .copied()
-                .or_else(|| state.runs.get(&run).map(|run| run.status))
-                .or_else(|| projected.get(&run).copied())
-        });
+        let (bound, bound_stop_cause) = binding
+            .map(|run| {
+                let from_batch = batch.ending.get(&run).copied();
+                let status = from_batch
+                    .or_else(|| state.runs.get(&run).map(|run| run.status))
+                    .or_else(|| projected.get(&run).copied());
+                let cause = from_batch.and_then(|_| batch.stop_causes.get(&run).copied().flatten());
+                (status, cause)
+            })
+            .unwrap_or((None, None));
         let waiting = claim_waits(&state, &chain, batch, &latest_approvals, &vault_requests);
         let active_children = claim_children(&state, &chain, batch);
-        (bound, waiting, active_children)
+        (bound, bound_stop_cause, waiting, active_children)
     };
     // A binding that ended before this batch lives only in the projection. One
     // point read answers it; startup passes the batch it already read.
-    let bound = match (hot.0, binding) {
-        (None, Some(run)) => store.reader().run_by_id(run).await?.map(|run| run.status),
-        (bound, _) => bound,
+    let (bound, bound_stop_cause) = match (hot.0, binding) {
+        (None, Some(run)) => (
+            store.reader().run_by_id(run).await?.map(|run| run.status),
+            None,
+        ),
+        (bound, _) => (bound, hot.1),
     };
     let delivery = delivery_candidate(task, &chain, batch);
     let undelivered = undelivered_results(store, state, &chain, batch).await?;
@@ -391,14 +423,15 @@ pub(crate) async fn snapshot(
         let state = state.read().map_err(|_| {
             neha_record_sql::store::StoreError::Corrupt("the Space state is locked".to_owned())
         })?;
-        process_wake_candidate(&state, task, &chain, batch, hot.2 == 0 && undelivered == 0)
+        process_wake_candidate(&state, task, &chain, batch, hot.3 == 0 && undelivered == 0)
     };
     Ok(Snapshot {
         resolved: chain.is_complete(),
         chain,
         bound,
-        waiting: hot.1,
-        active_children: hot.2.saturating_add(active_background),
+        bound_stop_cause,
+        waiting: hot.2,
+        active_children: hot.3.saturating_add(active_background),
         undelivered,
         delivery,
         process_wake,
@@ -889,6 +922,7 @@ mod tests {
         Snapshot {
             chain: state.task_chain(task),
             bound,
+            bound_stop_cause: None,
             waiting,
             active_children: 1,
             undelivered: 0,
@@ -947,6 +981,59 @@ mod tests {
     }
 
     #[test]
+    fn a_user_stopped_binding_pauses_only_when_no_other_claim_work_remains() {
+        let (state, task) = blocked_on_a_child();
+        let snapshot = Snapshot {
+            chain: state.task_chain(&task),
+            bound: Some(RunStatus::Cancelled),
+            bound_stop_cause: Some(RunStopCause::UserStop),
+            waiting: false,
+            active_children: 0,
+            undelivered: 0,
+            delivery: None,
+            process_wake: None,
+            budget_exhausted: None,
+            resolved: true,
+            expired_wait: false,
+            honest_writable: true,
+        };
+        assert_eq!(
+            steps(&snapshot),
+            vec![Step::Settle {
+                state: TaskState::Paused,
+                reason: None,
+            }],
+            "a User Stop pauses the Task when no other claim work remains"
+        );
+
+        let other_cancel = Snapshot {
+            bound_stop_cause: None,
+            ..snapshot.clone()
+        };
+        assert_eq!(
+            steps(&other_cancel),
+            vec![Step::Settle {
+                state: TaskState::Ready,
+                reason: None,
+            }],
+            "another cancellation still returns the Task to the Board"
+        );
+
+        let other_work = Snapshot {
+            active_children: 1,
+            ..snapshot
+        };
+        assert_eq!(
+            steps(&other_work),
+            vec![Step::Settle {
+                state: TaskState::Ready,
+                reason: None,
+            }],
+            "another active Run keeps the Task off Paused"
+        );
+    }
+
+    #[test]
     fn a_live_binding_still_waits_for_the_person() {
         for bound in [RunStatus::Queued, RunStatus::Running, RunStatus::Waiting] {
             let (state, task) = blocked_on_a_child();
@@ -975,6 +1062,19 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_task_is_never_auto_settled() {
+        let (state, mut task) = blocked_on_a_child();
+        task.state = TaskState::Paused;
+        task.active_run = None;
+        task.claimed_by = None;
+        let snapshot = snapshot_with(&state, &task, None, true);
+        assert!(
+            steps(&snapshot).is_empty(),
+            "only an explicit state change may resume a paused Task"
+        );
+    }
+
+    #[test]
     fn a_succeeded_claim_settles_in_progress_and_never_completes() {
         let mut state = State::default();
         let binding = run(1, RunOrigin::BoardTask, None, false);
@@ -983,6 +1083,7 @@ mod tests {
         let snapshot = Snapshot {
             chain: state.task_chain(&task),
             bound: Some(RunStatus::Succeeded),
+            bound_stop_cause: None,
             waiting: false,
             active_children: 0,
             undelivered: 0,
@@ -1033,6 +1134,7 @@ mod tests {
         let snapshot = Snapshot {
             chain: state.task_chain(&task),
             bound: Some(RunStatus::Succeeded),
+            bound_stop_cause: None,
             waiting: false,
             active_children: 0,
             undelivered: 0,
@@ -1175,6 +1277,7 @@ mod tests {
         let snapshot = Snapshot {
             chain: state.task_chain(&task),
             bound: Some(RunStatus::Succeeded),
+            bound_stop_cause: None,
             waiting: false,
             active_children: 1,
             undelivered: 0,
@@ -1205,7 +1308,7 @@ mod tests {
 #[cfg(test)]
 mod proptests {
     use neha::id::Id;
-    use neha::record::{RunStatus, TaskState};
+    use neha::record::{RunStatus, RunStopCause, TaskState};
     use proptest::prelude::*;
     use proptest::test_runner::RngSeed;
 
@@ -1252,6 +1355,7 @@ mod proptests {
             has_process_wake in any::<bool>(),
             budget_exhausted in prop::option::of(1_u32..=10),
             resolved in any::<bool>(),
+            user_stopped in any::<bool>(),
         ) {
             let state = State::default();
             let active_run = Id::new();
@@ -1281,9 +1385,12 @@ mod proptests {
             };
             let delivery = has_delivery.then(Id::new);
             let process_wake = has_process_wake.then(Id::new);
+            let stop_cause = (bound == Some(RunStatus::Cancelled) && user_stopped)
+                .then_some(RunStopCause::UserStop);
             let snapshot = Snapshot {
                 chain: state.task_chain(&task),
                 bound,
+                bound_stop_cause: stop_cause,
                 waiting,
                 active_children,
                 undelivered,
@@ -1312,7 +1419,20 @@ mod proptests {
                     return Ok(());
                 }
                 Some(RunStatus::Cancelled) | None => {
-                    prop_assert_eq!(result, vec![Step::Settle { state: TaskState::Ready, reason: None }]);
+                    let other_work = waiting
+                        || active_children > 0
+                        || undelivered > 0
+                        || has_delivery
+                        || has_process_wake;
+                    let expected = if bound == Some(RunStatus::Cancelled)
+                        && user_stopped
+                        && !other_work
+                    {
+                        TaskState::Paused
+                    } else {
+                        TaskState::Ready
+                    };
+                    prop_assert_eq!(result, vec![Step::Settle { state: expected, reason: None }]);
                     return Ok(());
                 }
                 _ => {}

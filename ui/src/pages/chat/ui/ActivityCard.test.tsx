@@ -416,7 +416,9 @@ describe("ActivityCard L0 phrase", () => {
       }),
       { stopped: true, expanded: true },
     );
-    expect(titleOf(stopped.view)).toBe(t("chat.stopped"));
+    expect(titleOf(stopped.view)).toBe(
+      `${t("chat.activity.stopped.title")} · ${t("chat.activity.stopped.kept")}`,
+    );
 
     const failed = renderCard(
       activity({
@@ -430,6 +432,20 @@ describe("ActivityCard L0 phrase", () => {
     for (const view of [completed.view, one.view, stopped.view, failed.view]) {
       expect(cardText(view)).not.toMatch(/Step\s*\d|第\s*\d+\s*步/);
     }
+  });
+
+  it("offers Continue on a stopped row without a failure reason", () => {
+    const onContinue = vi.fn();
+    const { view } = renderCard(
+      activity({ actions: [toolAction({ action: "a1", status: "unknown" })] }),
+      { stopped: true, onContinue },
+    );
+    expect(within(view.container).queryByRole("alert")).toBeNull();
+    const button = within(view.container).getByRole("button", {
+      name: t("chat.activity.continue"),
+    });
+    fireEvent.click(button);
+    expect(onContinue).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -2778,7 +2794,9 @@ describe("ActivityCard failure codes", () => {
     // A finished or stopped row keeps its own outcome rather than becoming a
     // generic details entry.
     const stopped = renderCard(running, { jobline: true, voiceJobline: true, stopped: true });
-    expect(titleOf(stopped.view)).toBe(t("chat.stopped"));
+    expect(titleOf(stopped.view)).toBe(
+      `${t("chat.activity.stopped.title")} · ${t("chat.activity.stopped.kept")}`,
+    );
   });
 
   it("explains a coded failure in the reader's language", () => {
@@ -3409,7 +3427,9 @@ describe("ActivityCard queued Hosted Computer wake", () => {
     expect(view.container.querySelector(".activity__queue-hint")).not.toBeNull();
     setStopped(true);
     flush();
-    expect(titleOf(view)).toBe(t("chat.stopped"));
+    expect(titleOf(view)).toBe(
+      `${t("chat.activity.stopped.title")} · ${t("chat.activity.stopped.kept")}`,
+    );
     expect(view.container.querySelector(".activity__queue-hint")).toBeNull();
 
     // Another queued target starts its own fresh five-second wait.

@@ -23,6 +23,9 @@ export function rank(step: RunStep): number {
 export interface RunOutcome {
   failed: boolean;
   stopped: boolean;
+  // Whether the record says a User stopped the Run. A `cancelled` Run from a
+  // queue yield or cascade is not a User Stop.
+  userStopped?: boolean;
   error: string | null;
   // The stable failure class, when the record names one.
   errorCode?: string | null;
@@ -57,6 +60,7 @@ export function outcomeFrom(data: Record<string, unknown>): RunOutcome {
   return {
     failed: data.status === "failed",
     stopped: data.status === "cancelled",
+    userStopped: data.stop_cause === "user_stop",
     error: data.status === "failed" ? error : null,
     errorCode: data.status === "failed" ? errorCode : null,
   };

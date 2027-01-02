@@ -960,6 +960,12 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
           tone: "blocked",
           icon: "message",
         };
+      case "paused":
+        return {
+          text: t("task.state.paused"),
+          tone: "blocked",
+          icon: "pause",
+        };
       case "failed":
         return {
           text: task.state_reason?.trim() || t("boards.task.failed"),
