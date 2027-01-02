@@ -1113,6 +1113,75 @@ fn a_space_settings_answer_omits_optional_fields_it_does_not_know() {
 }
 
 #[test]
+fn a_bounded_run_action_omits_optional_fields_when_they_are_unset() {
+    let action = RunShowAction {
+        id: Id::new(),
+        step: 2,
+        tool: "shell".to_owned(),
+        arguments: Some(json!({"command": "true"})),
+        server: None,
+        computer: None,
+        skill: None,
+        script: None,
+        script_sha256: None,
+        status: neha::record::ActionStatus::Succeeded,
+        summary: None,
+        result_hint: None,
+        output: Some("ok".to_owned()),
+        truncated: true,
+        omitted_bytes: None,
+        error: None,
+        image: None,
+        refused_reason: None,
+        refused_computer: None,
+    };
+    let value = serde_json::to_value(action).unwrap();
+    assert_eq!(value["status"], json!("succeeded"));
+    assert_eq!(value["truncated"], json!(true));
+    assert_eq!(value["arguments"], json!({"command": "true"}));
+    for omitted in [
+        "server",
+        "computer",
+        "skill",
+        "script",
+        "script_sha256",
+        "summary",
+        "result_hint",
+        "omitted_bytes",
+        "error",
+        "image",
+        "refused_reason",
+        "refused_computer",
+    ] {
+        assert!(
+            value.get(omitted).is_none(),
+            "{omitted} must be omitted when unset: {value}"
+        );
+    }
+}
+
+#[test]
+fn a_bot_template_status_omits_optional_fields_and_names_its_plugin_states() {
+    let bot = Id::new();
+    let status = BotTemplateStatusResult {
+        bot,
+        url: None,
+        published_at: None,
+        updated_at: None,
+        revoked_at: None,
+        snapshot: None,
+    };
+    assert_eq!(serde_json::to_value(status).unwrap(), json!({"bot": bot}));
+    for (state, wire) in [
+        (BotTemplatePluginState::Installed, "installed"),
+        (BotTemplatePluginState::Available, "available"),
+        (BotTemplatePluginState::Unknown, "unknown"),
+    ] {
+        assert_eq!(serde_json::to_value(state).unwrap(), json!(wire));
+    }
+}
+
+#[test]
 fn a_preference_list_answer_from_before_review_models_decodes_and_names_sources() {
     let answer: PreferenceListResult = serde_json::from_value(json!({
         "in_flight_mode": "steer",

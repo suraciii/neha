@@ -1218,6 +1218,11 @@ async fn a_refused_delete_credential_keeps_reaching_later_actions() {
     );
 
     let events = live_record(&running).await;
+    let event_values: Vec<Value> = events
+        .iter()
+        .map(|event| serde_json::to_value(event).unwrap())
+        .collect();
+    assert_no_plaintext("the record", value, &event_values);
     let finished_actions = events_of_run(&events, EventKind::ActionFinished, run);
     assert_eq!(finished_actions.len(), 2);
     assert_eq!(

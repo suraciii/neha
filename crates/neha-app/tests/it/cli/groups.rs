@@ -491,10 +491,12 @@ async fn board_task_thread_and_grant_commands_round_trip_through_a_fake_space() 
     let library_removed = Arc::new(AtomicBool::new(false));
     let claimants_cleared = Arc::new(AtomicBool::new(false));
     let canceled = Arc::new(AtomicBool::new(false));
+    let archive_states = Arc::new(Mutex::new(Vec::new()));
     let canvas_state = Arc::clone(&canvas);
     let library_removed_state = Arc::clone(&library_removed);
     let claimants_cleared_state = Arc::clone(&claimants_cleared);
     let canceled_state = Arc::clone(&canceled);
+    let archive_states_state = Arc::clone(&archive_states);
     let (url, commands, space) = fake_space(move |command| match command {
         CommandCall::BotList => Ok(json!([bot_entry(
             scout, owner, computer, scout_chat, "Scout", None
@@ -594,8 +596,12 @@ async fn board_task_thread_and_grant_commands_round_trip_through_a_fake_space() 
             claimants_cleared_state.store(true, Ordering::SeqCst);
             Ok(json!({"board": board}))
         }
-        CommandCall::BoardArchive { board: asked, .. } => {
+        CommandCall::BoardArchive {
+            board: asked,
+            archived,
+        } => {
             assert_eq!(asked, board);
+            archive_states_state.lock().unwrap().push(archived);
             Ok(json!({"board": board}))
         }
         CommandCall::BoardCanvasSave {
@@ -967,6 +973,7 @@ async fn board_task_thread_and_grant_commands_round_trip_through_a_fake_space() 
         "{commands:?}"
     );
     drop(commands);
+    assert_eq!(*archive_states.lock().unwrap(), vec![true, false]);
     space.abort();
 }
 
@@ -975,6 +982,7 @@ struct BoardUploadRequest {
     method: String,
     path: String,
     authorization: Option<String>,
+    content_type: Option<String>,
     body: Vec<u8>,
 }
 
@@ -996,6 +1004,10 @@ async fn board_upload_stub(
         path,
         authorization: headers
             .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned),
+        content_type: headers
+            .get("content-type")
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned),
         body: body.to_vec(),
@@ -1063,8 +1075,17 @@ async fn board_library_upload_posts_the_file_and_prints_the_summary() {
         upload.path
     );
     assert!(upload.path.contains("name=notes.md"), "{}", upload.path);
+    assert!(
+        upload.path.contains("media_type=text%2Fplain"),
+        "{}",
+        upload.path
+    );
     assert_eq!(upload.body, b"Launch plan");
     assert_eq!(upload.authorization.as_deref(), Some("Bearer token"));
+    assert_eq!(
+        upload.content_type.as_deref(),
+        Some("application/octet-stream")
+    );
     drop(requests);
     server.abort();
 }

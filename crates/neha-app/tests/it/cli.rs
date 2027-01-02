@@ -3350,6 +3350,17 @@ fn the_cli_saves_lists_and_removes_a_vault_entry() {
         assert!(row.contains(shown), "the row names {shown}: {row}");
     }
     assert!(!listed.contains(VAULT_VALUE), "{listed}");
+    let listed_json: serde_json::Value =
+        serde_json::from_str(&run(&home, &credential, &["vault", "list", "--json"]))
+            .expect("vault list JSON");
+    let entries = listed_json.as_array().expect("entries array");
+    assert_eq!(entries.len(), 1, "{listed_json}");
+    assert_eq!(entries[0]["entry"], json!(entry));
+    assert_eq!(
+        entries[0]["last_used"],
+        serde_json::Value::Null,
+        "an unused entry spells last_used as null: {listed_json}"
+    );
     assert!(
         run(&home, &credential, &["vault", "requests"])
             .trim()

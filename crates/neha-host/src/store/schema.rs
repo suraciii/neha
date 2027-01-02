@@ -1489,7 +1489,8 @@ mod tests {
         let reread = store
             .deployment_config()
             .await
-            .expect("the config after the default is gone");
+            .expect("the config after the default is gone")
+            .with_rate_default(None);
         assert_eq!(
             reread.hosted_compute_rate_micro_usd_per_hour, 0,
             "removing the environment default leaves Hosted Compute Free"

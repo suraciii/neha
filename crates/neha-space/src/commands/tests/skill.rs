@@ -950,6 +950,20 @@ async fn rule_add_validates_script_pairs_and_refuses_record_tools() {
     );
     assert_eq!(missing_script.code(), ErrorCode::InvalidArgument);
 
+    let missing_skill = refused(
+        rule_add_for_test(
+            &approvals,
+            &owner,
+            bot,
+            "rule-add:missing-skill",
+            "run_skill_script",
+            Some("missing"),
+            Some("hello.sh"),
+        )
+        .await,
+    );
+    assert_eq!(missing_skill.code(), ErrorCode::NotFound);
+
     let wrong_tool = refused(
         rule_add_for_test(
             &approvals,

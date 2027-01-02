@@ -316,7 +316,7 @@ async fn catalog_and_provider_previews_render_resolved_models() {
                 "default_model": "catalog-tool",
             }))
         }
-        CommandCall::ProviderPreview(preview) => {
+        CommandCall::ProviderPreview(preview) if !preview.discover => {
             assert_eq!(preview.vendor, None);
             assert_eq!(preview.base_url, "http://127.0.0.1:8/v1");
             assert_eq!(preview.protocol, Some(ProviderProtocol::ChatCompletions));
@@ -340,6 +340,48 @@ async fn catalog_and_provider_previews_render_resolved_models() {
                 "default_model": "catalog-tool",
             }))
         }
+        CommandCall::ProviderPreview(preview) => {
+            assert_eq!(preview.vendor, None);
+            assert_eq!(preview.base_url, "http://127.0.0.1:5/v1");
+            assert_eq!(preview.protocol, Some(ProviderProtocol::ChatCompletions));
+            assert!(preview.discover);
+            assert!(preview.models.is_empty());
+            assert_eq!(preview.api_key.as_deref(), Some("sk-test"));
+            Ok(json!({
+                "protocol": "chat_completions",
+                "base_url": "http://127.0.0.1:5/v1",
+                "metadata_vendor": null,
+                "discovery_mode": "discover",
+                "models": [preview_model(
+                    "discovered",
+                    "discovered",
+                    128000,
+                    8192,
+                    false,
+                    false,
+                    true,
+                    None,
+                    Some(json!({"kind": "discovered"})),
+                    None,
+                )],
+                "default_model": "discovered",
+            }))
+        }
+        CommandCall::CatalogRefresh => Ok(json!({
+            "status": {
+                "source": "fake",
+                "builtin": false,
+                "etag": null,
+                "fetched_at": 1,
+                "checked_at": 1,
+                "age_seconds": 0,
+                "stale": false,
+                "provider_count": 2,
+                "model_count": 3,
+                "cache_path": "/tmp/catalog.json",
+            },
+            "changed": true,
+        })),
         other => Err((
             neha::error::ErrorCode::InvalidArgument,
             format!("the fake Space did not expect {other:?}"),
@@ -404,24 +446,77 @@ async fn catalog_and_provider_previews_render_resolved_models() {
     assert!(preview.contains("display_name Catalog Tool"), "{preview}");
     assert!(preview.contains("No Provider was connected."), "{preview}");
 
+    let discovered_preview = run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "preview",
+            "--base-url",
+            "http://127.0.0.1:5/v1",
+            "--discover",
+            "--default-thinking",
+            "low",
+        ],
+    );
+    assert!(
+        discovered_preview.contains("Discovery: discover"),
+        "{discovered_preview}"
+    );
+    assert!(
+        discovered_preview.contains("discovered"),
+        "{discovered_preview}"
+    );
+    assert!(
+        discovered_preview.contains("source discovered"),
+        "{discovered_preview}"
+    );
+    assert!(
+        discovered_preview.contains("Default thinking: low (runs at none)"),
+        "{discovered_preview}"
+    );
+    assert!(
+        discovered_preview.contains("No Provider was connected."),
+        "{discovered_preview}"
+    );
+
+    let refreshed = run(&home, &credential, &["catalog", "refresh"]);
+    assert_eq!(
+        refreshed.trim(),
+        "Catalog refreshed: 2 Providers, 3 Models (changed: true)."
+    );
+
     let commands = commands.lock().unwrap();
-    assert_eq!(commands.len(), 2, "{commands:?}");
+    assert_eq!(commands.len(), 4, "{commands:?}");
     assert!(matches!(commands[0], CommandCall::CatalogShow { .. }));
-    assert!(matches!(commands[1], CommandCall::ProviderPreview(_)));
+    assert!(matches!(
+        &commands[1],
+        CommandCall::ProviderPreview(preview) if !preview.discover
+    ));
+    assert!(matches!(
+        &commands[2],
+        CommandCall::ProviderPreview(preview) if preview.discover
+    ));
+    assert!(matches!(commands[3], CommandCall::CatalogRefresh));
     drop(commands);
     space.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn model_list_set_reset_and_default_handle_sparse_edits() {
-    use neha::surface::{CommandCall, ModelOverrideField, ModelOverrides, ThinkingOverride};
+    use neha::surface::{
+        CommandCall, ModelOverrideField, ModelOverrides, ProviderProtocol, Thinking, ThinkingApi,
+        ThinkingLevel, ThinkingOption, ThinkingOverride,
+    };
 
     let provider = Id::new();
     let other_provider = Id::new();
     let catalog_tool = Id::new();
     let catalog_plain = Id::new();
+    let custom_model = Id::new();
     let dup_a = Id::new();
     let dup_b = Id::new();
+    let discovered = Id::new();
     let listed_models = move || {
         let mut tool = model_view(catalog_tool, provider, "catalog-tool", true, None);
         tool["context_limit"] = json!(1000);
@@ -441,15 +536,25 @@ async fn model_list_set_reset_and_default_handle_sparse_edits() {
         plain["source"] = json!({"kind": "catalog", "vendor": "fake", "model": "catalog-plain"});
         plain["display_name"] = json!("Catalog Plain");
         plain["status"] = json!("deprecated");
+        let mut custom = model_view(custom_model, provider, "custom-model", false, None);
+        custom["overrides"] = json!({"context_limit": 4321});
+        let mut discovered_model =
+            model_view(discovered, other_provider, "discovered", false, None);
+        discovered_model["context_limit"] = json!(128000);
+        discovered_model["max_output"] = json!(8192);
+        discovered_model["source"] = json!({"kind": "discovered"});
         json!([
             tool,
             plain,
+            custom,
             model_view(dup_a, other_provider, "shared", false, None),
             model_view(dup_b, other_provider, "shared", false, None),
+            discovered_model,
         ])
     };
     let (url, commands, space) = fake_space(move |command| match command {
         CommandCall::ModelList => Ok(listed_models()),
+        CommandCall::ProviderList => Ok(json!([provider_view(provider, "chat_completions")])),
         CommandCall::SpaceSettings => Ok(json!({
             "welcome_bot": true,
             "automations_paused": false,
@@ -460,23 +565,60 @@ async fn model_list_set_reset_and_default_handle_sparse_edits() {
             "your_spaces_url": null,
             "space_name": null,
         })),
+        CommandCall::ProviderAdd(add) if add.discover => {
+            assert_eq!(add.base_url, "http://127.0.0.1:7/v1");
+            assert_eq!(add.protocol, ProviderProtocol::ChatCompletions);
+            assert!(add.declarations.is_empty());
+            assert_eq!(add.selected_models, vec!["discovered"]);
+            assert_eq!(add.api_key, "sk-test");
+            Ok(json!({
+                "provider": other_provider,
+                "protocol": "chat_completions",
+                "base_url": "http://127.0.0.1:7/v1",
+                "models": [recorded_model(discovered, "discovered")],
+                "default_model": null,
+                "scope": "space",
+            }))
+        }
         CommandCall::ModelSet(set) if set.model == catalog_tool => {
-            match set.overrides.context_limit {
-                Some(4321) => assert_eq!(
+            if let Some(limit) = set.overrides.context_limit {
+                assert_eq!(limit, 4321);
+                assert_eq!(
                     set.overrides,
                     ModelOverrides {
                         context_limit: Some(4321),
                         ..Default::default()
                     }
-                ),
-                None => assert_eq!(
+                );
+            } else if let Some(ThinkingOverride::Mapping(mapping)) = &set.overrides.thinking {
+                let expected = Thinking {
+                    levels: vec![
+                        ThinkingOption {
+                            level: ThinkingLevel::Low,
+                            api: Some(ThinkingApi::Text("minimal".to_owned())),
+                        },
+                        ThinkingOption {
+                            level: ThinkingLevel::High,
+                            api: Some(ThinkingApi::Text("xhigh".to_owned())),
+                        },
+                    ],
+                };
+                assert_eq!(mapping, &expected);
+                assert_eq!(
+                    set.overrides,
+                    ModelOverrides {
+                        thinking: Some(ThinkingOverride::Mapping(expected)),
+                        ..Default::default()
+                    }
+                );
+            } else {
+                assert_eq!(
                     set.overrides,
                     ModelOverrides {
                         thinking: Some(ThinkingOverride::Disabled),
                         ..Default::default()
                     }
-                ),
-                other => panic!("unexpected context limit {other:?}"),
+                );
             }
             Ok(models_updated_result(
                 provider,
@@ -484,7 +626,12 @@ async fn model_list_set_reset_and_default_handle_sparse_edits() {
             ))
         }
         CommandCall::ModelReset { model, fields } if model == catalog_tool => {
-            assert_eq!(fields, vec![ModelOverrideField::ContextLimit]);
+            assert!(
+                fields.is_empty()
+                    || fields == vec![ModelOverrideField::ContextLimit]
+                    || fields == vec![ModelOverrideField::Thinking],
+                "unexpected ModelReset fields: {fields:?}"
+            );
             Ok(models_updated_result(provider, &[(model, "catalog-tool")]))
         }
         CommandCall::ModelDefault { model } if model == catalog_tool => Ok(json!({
@@ -526,6 +673,8 @@ async fn model_list_set_reset_and_default_handle_sparse_edits() {
         plain.contains("no images") && plain.contains("no tools") && plain.contains("no thinking"),
         "{plain}"
     );
+    let custom_row = model_row(&listed, "custom-model");
+    assert!(custom_row.ends_with("  custom"), "{custom_row}");
 
     let empty = cli(&home, &credential, &["model", "set", "catalog-tool"]);
     assert!(!empty.status.success());
@@ -534,33 +683,30 @@ async fn model_list_set_reset_and_default_handle_sparse_edits() {
         "{}",
         String::from_utf8_lossy(&empty.stderr)
     );
-    let set = run(
-        &home,
-        &credential,
-        &["model", "set", "catalog-tool", "--context-limit", "4321"],
-    );
-    assert_eq!(
-        set.trim(),
-        format!("Updated Model {catalog_tool} (catalog-tool).")
-    );
-    let set = run(
-        &home,
-        &credential,
-        &["model", "set", "catalog-tool", "--no-thinking"],
-    );
-    assert_eq!(
-        set.trim(),
-        format!("Updated Model {catalog_tool} (catalog-tool).")
-    );
-    let reset = run(
-        &home,
-        &credential,
-        &["model", "reset", "catalog-tool", "--field", "context_limit"],
-    );
-    assert_eq!(
-        reset.trim(),
-        format!("Updated Model {catalog_tool} (catalog-tool).")
-    );
+    for arguments in [
+        vec!["model", "set", "catalog-tool", "--context-limit", "4321"],
+        vec![
+            "model",
+            "set",
+            "catalog-tool",
+            "--level",
+            "low=minimal",
+            "--level",
+            "high=xhigh",
+        ],
+        vec!["model", "set", "catalog-tool", "--no-thinking"],
+        vec!["model", "reset", "catalog-tool", "--field", "context_limit"],
+        vec!["model", "reset", "catalog-tool", "--field", "thinking"],
+        vec!["model", "reset", "catalog-tool"],
+    ] {
+        let updated = run(&home, &credential, &arguments);
+        assert_eq!(
+            updated.trim(),
+            format!("Updated Model {catalog_tool} (catalog-tool)."),
+            "{arguments:?}"
+        );
+    }
+
     let default = run(&home, &credential, &["model", "default", "catalog-tool"]);
     assert_eq!(
         default.trim(),
@@ -582,6 +728,38 @@ async fn model_list_set_reset_and_default_handle_sparse_edits() {
         format!("The default Model is now {dup_a} (shared).")
     );
 
+    let added = run(
+        &home,
+        &credential,
+        &[
+            "provider",
+            "add",
+            "--base-url",
+            "http://127.0.0.1:7/v1",
+            "--discover",
+            "--select",
+            "discovered",
+        ],
+    );
+    assert!(
+        added.contains(&format!(
+            "Connected Provider {other_provider} to http://127.0.0.1:7/v1."
+        )),
+        "{added}"
+    );
+    assert!(added.contains("  Model discovered"), "{added}");
+    let listed = run(&home, &credential, &["model", "list"]);
+    let discovered_row = model_row(&listed, "discovered");
+    assert!(
+        discovered_row.contains("context 128000  max output 8192"),
+        "{discovered_row}"
+    );
+    assert!(
+        discovered_row.contains("source discovered"),
+        "{discovered_row}"
+    );
+    assert!(!discovered_row.contains("custom"), "{discovered_row}");
+
     let commands = commands.lock().unwrap();
     let sets = commands
         .iter()
@@ -590,7 +768,7 @@ async fn model_list_set_reset_and_default_handle_sparse_edits() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(sets.len(), 2, "{commands:?}");
+    assert_eq!(sets.len(), 3, "{commands:?}");
     assert_eq!(
         sets[0].overrides,
         ModelOverrides {
@@ -600,6 +778,24 @@ async fn model_list_set_reset_and_default_handle_sparse_edits() {
     );
     assert_eq!(
         sets[1].overrides,
+        ModelOverrides {
+            thinking: Some(ThinkingOverride::Mapping(Thinking {
+                levels: vec![
+                    ThinkingOption {
+                        level: ThinkingLevel::Low,
+                        api: Some(ThinkingApi::Text("minimal".to_owned())),
+                    },
+                    ThinkingOption {
+                        level: ThinkingLevel::High,
+                        api: Some(ThinkingApi::Text("xhigh".to_owned())),
+                    },
+                ],
+            })),
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        sets[2].overrides,
         ModelOverrides {
             thinking: Some(ThinkingOverride::Disabled),
             ..Default::default()
@@ -614,7 +810,11 @@ async fn model_list_set_reset_and_default_handle_sparse_edits() {
         .collect::<Vec<_>>();
     assert_eq!(
         resets,
-        vec![(catalog_tool, vec![ModelOverrideField::ContextLimit])]
+        vec![
+            (catalog_tool, vec![ModelOverrideField::ContextLimit]),
+            (catalog_tool, vec![ModelOverrideField::Thinking]),
+            (catalog_tool, Vec::new()),
+        ]
     );
     let defaults = commands
         .iter()
@@ -624,6 +824,16 @@ async fn model_list_set_reset_and_default_handle_sparse_edits() {
         })
         .collect::<Vec<_>>();
     assert_eq!(defaults, vec![catalog_tool, dup_a], "{commands:?}");
+    let adds = commands
+        .iter()
+        .filter_map(|command| match command {
+            CommandCall::ProviderAdd(add) => Some(add),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(adds.len(), 1, "{commands:?}");
+    assert!(adds[0].discover);
+    assert_eq!(adds[0].selected_models, vec!["discovered"]);
     drop(commands);
     space.abort();
 }
