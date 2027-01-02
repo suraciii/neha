@@ -1518,7 +1518,7 @@ fn a_vault_submit_answer_keeps_the_recorded_persistence() {
 fn result_map_pins_the_command_variant_count() {
     assert_eq!(
         commands().len(),
-        242,
+        243,
         "the result map and the CommandCall variants disagree; update this pin with the next variant"
     );
 }

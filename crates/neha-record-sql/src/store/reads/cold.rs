@@ -552,8 +552,9 @@ async fn read_cold_rows(
         }
     }
     // Load the Tasks bound to requested `(group, thread)` pairs, so a
-    // `ThreadArchived` event can mirror its archive state onto the Task in the
-    // same transaction.
+    // `ThreadArchived` event can mirror its archive state onto the Task and a
+    // human `PlanUpdated` clear can refuse a Task-bound Thread in the same
+    // transaction.
     let task_thread_pairs: Vec<(Id, Id)> = request.sql_tasks_by_threads.iter().copied().collect();
     for chunk in task_thread_pairs.chunks(COLD_READ_PAIR_CHUNK) {
         let mut q = exec.sql();

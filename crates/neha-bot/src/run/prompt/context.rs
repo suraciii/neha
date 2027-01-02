@@ -706,6 +706,10 @@ pub fn append_task_context(history: &mut Vec<LoopMessage>, note: Option<&str>) {
 /// User turn.
 pub(super) const CURRENT_PROGRESS_PREFIX: &str = "[Current progress]";
 
+/// The fixed opening of one rendered progress block, used to recognize a block
+/// without mistaking a User turn that merely starts with the bare prefix.
+const CURRENT_PROGRESS_BLOCK_PREFIX: &str = "[Current progress]\n- [";
+
 /// The character ceiling of the current-progress anchor.
 pub const MAX_CURRENT_PROGRESS_CHARS: usize = 1_600;
 
@@ -890,11 +894,11 @@ pub fn strip_current_progress_from_message(message: &mut LoopMessage) -> bool {
     };
     let mut removed = false;
     loop {
-        let start = if content.starts_with(CURRENT_PROGRESS_PREFIX) {
+        let start = if content.starts_with(CURRENT_PROGRESS_BLOCK_PREFIX) {
             Some(0)
         } else {
             content
-                .find(&format!("\n\n{CURRENT_PROGRESS_PREFIX}"))
+                .find(&format!("\n\n{CURRENT_PROGRESS_BLOCK_PREFIX}"))
                 .map(|index| index + 2)
         };
         let Some(start) = start else {
