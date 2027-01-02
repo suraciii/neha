@@ -1322,7 +1322,11 @@ pub fn candidate_accounts(event: &Event, context: &AudienceContext<'_>) -> Audie
             if clears_legacy_space_credential(event) {
                 return Audience::Accounts(administrators(state));
             }
-            return Audience::Everyone;
+            // A Bot credential update names its Bot, so its audience follows
+            // that Bot's sharing instead of broadcasting the Bot to the Space.
+            if event.kind != EventKind::McpServerUpdated || event_bot(event).is_none() {
+                return Audience::Everyone;
+            }
         }
         Kind::Skill if event.data.get("library").and_then(Value::as_str) == Some("space") => {
             return Audience::Everyone;
@@ -2111,6 +2115,11 @@ pub fn visible_to(account: Id, event: &Event, view: &Visibility) -> bool {
         }
         Kind::Provider => event.data.get("owner").is_none_or(Value::is_null) || own(account, event),
         Kind::McpScope => {
+            if event.kind == EventKind::McpServerUpdated
+                && let Some(bot) = event_bot(event)
+            {
+                return own(account, event) || view.usable_bots.contains(&bot);
+            }
             if event.data.get("scope").and_then(Value::as_str) == Some("space") {
                 return !clears_legacy_space_credential(event) || view.administers;
             }

@@ -83,22 +83,7 @@ pub(super) async fn mcp_app_call(
     let started = std::time::Instant::now();
     let deployment = context.plugins.snapshot(context.core.config).await?;
     let deployment = deployment.oauth_clients.as_slice();
-    let (view, card_bot, chat) = app_server(context, account, arguments.message).await?;
-    // Only a reader who may post in this conversation may borrow the Bot's
-    // identity. A read-only observer uses only their own credential.
-    let card_bot = match card_bot {
-        Some(bot) => {
-            let state = context
-                .core
-                .state
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            state
-                .can_act_in_conversation(chat, bot, account.id)
-                .then_some(bot)
-        }
-        None => None,
-    };
+    let (view, card_bot) = app_server(context, account, arguments.message).await?;
     let server = view.server;
     let confirmed = arguments.confirmed;
     let (tools, credential) = match app_tools(context, account, &view, card_bot, deployment).await?
@@ -282,7 +267,7 @@ pub(super) async fn mcp_app_resource(
     let started = std::time::Instant::now();
     let deployment = context.plugins.snapshot(context.core.config).await?;
     let deployment = deployment.oauth_clients.as_slice();
-    let (view, card_bot, _chat) = app_server(context, account, arguments.message).await?;
+    let (view, card_bot) = app_server(context, account, arguments.message).await?;
     let server = view.server;
     // The shared steps discover the server before either relaying command
     // reads it; a resource read tells the app whether its account is
@@ -411,8 +396,9 @@ pub(super) async fn mcp_app_resource(
 }
 
 /// Reads the Message's app Card, checks the server it names is visible to the
-/// caller, and returns the server the relay may reach, the Bot identity of its
-/// author when that Bot still holds the server, and the conversation.
+/// caller, and returns the server the relay may reach and the Bot identity of
+/// its author when that Bot still holds the server and the caller may act in
+/// the conversation.
 ///
 /// The Message is the authority for the server: the client never names one. A
 /// Message the caller cannot read, a server the caller cannot see, and a
@@ -422,7 +408,7 @@ async fn app_server(
     context: &McpEnv<'_>,
     account: &Account,
     message: Id,
-) -> Result<(McpServerView, Option<Id>, Id), ApiError> {
+) -> Result<(McpServerView, Option<Id>), ApiError> {
     let message_view = context
         .core
         .store
@@ -473,14 +459,20 @@ async fn app_server(
                     .get(&bot)
                     .is_some_and(|bot| bot.mcps.contains(&server)) =>
             {
-                Some(bot)
+                // Only a reader who may act in this conversation may borrow
+                // the Bot's identity. A read-only observer, an archived
+                // conversation, or a Bot since removed from the conversation
+                // uses only the reader's own credential.
+                state
+                    .can_act_in_conversation(chat, bot, account.id)
+                    .then_some(bot)
             }
             _ => None,
         };
         (view, card_bot)
     };
     let (server_view, card_bot) = server_view;
-    Ok((server_view, card_bot, chat))
+    Ok((server_view, card_bot))
 }
 
 /// Returns the server's tool declarations, reusing one fresh discovery.
@@ -510,6 +502,14 @@ async fn app_tools(
         Err(McpCredentialError::AuthRequired) => return Ok(AppTools::AuthRequired),
         Err(_) => return Err(ApiError::unavailable(MCP_APP_UNAVAILABLE)),
     };
+    // The anonymous cache entry is shared by every reader without a
+    // credential, but a member's personal OAuth client override makes the
+    // server require their sign-in. Check the reader before reusing it.
+    if credential.token().is_none()
+        && crate::mcp::anonymous_requires_sign_in(view, deployment, Some(account.id))
+    {
+        return Ok(AppTools::AuthRequired);
+    }
     let key = (view.server, credential.owner());
     if let Some((tools, discovered_with)) = context.plugins.mcp_tools.tools(key) {
         // A cached declaration list belongs to the credential that discovered

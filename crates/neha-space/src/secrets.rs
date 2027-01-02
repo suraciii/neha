@@ -593,10 +593,12 @@ impl Secrets {
         if pairs.is_empty() {
             return Ok(std::collections::HashSet::new());
         }
-        let names: Vec<String> = pairs
+        let mut names: Vec<String> = pairs
             .iter()
             .map(|&(server, bot)| mcp_bot_name(server, bot))
             .collect();
+        names.sort_unstable();
+        names.dedup();
         let rows = self.store.secrets_for(&names).await?;
         Ok(pairs
             .iter()
@@ -630,6 +632,11 @@ impl Secrets {
         let plain = self.open_named(&name, &sealed)?;
         let stored = String::from_utf8(plain).map_err(|_| SecretsError::Corrupt)?;
         let credential = StoredMcpCredential::decode(&stored)?;
+        // A Bot slot holds only a static bearer token; an OAuth envelope there
+        // is a torn or planted value, not a credential to use.
+        if !matches!(credential, StoredMcpCredential::Static(_)) {
+            return Err(SecretsError::Corrupt);
+        }
         Ok(Some((credential, sealed)))
     }
 
@@ -2656,5 +2663,138 @@ mod tests {
                 bad_bytes.len()
             );
         }
+    }
+
+    fn test_oauth_credential() -> OAuthCredential {
+        OAuthCredential {
+            v: 1,
+            authorization: Id::new(),
+            client_source: super::OAuthClientSource::Dynamic,
+            access_token: "access-token".to_owned(),
+            refresh_token: Some("refresh-token".to_owned()),
+            expires_at: Some(1_900_000_000),
+            token_endpoint: "https://auth.example/token".to_owned(),
+            client_id: "client".to_owned(),
+            resource: "https://mcp.example/mcp".to_owned(),
+            send_resource: true,
+            scope: Some("mail".to_owned()),
+            auth_method: OAuthTokenAuthMethod::None,
+            refresh_failed: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn bot_mcp_credentials_present_reads_presence_without_decrypting() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::for_test(&home).await.unwrap();
+        let server = Id::new();
+        let bot = Id::new();
+        let corrupt_bot = Id::new();
+
+        assert!(
+            secrets
+                .bot_mcp_credentials_present(&[])
+                .await
+                .unwrap()
+                .is_empty(),
+            "an empty lookup asks for nothing"
+        );
+        secrets
+            .store_bot_mcp_credential(server, bot, "bot-token")
+            .await
+            .unwrap();
+        // A row whose ciphertext cannot be opened still counts as present:
+        // the presence lookup never decrypts it.
+        secrets
+            .store
+            .put_secret(super::mcp_bot_name(server, corrupt_bot), vec![1, 2, 3])
+            .await
+            .unwrap();
+
+        let pairs = [
+            (server, bot),
+            (server, bot),
+            (server, corrupt_bot),
+            (server, Id::new()),
+        ];
+        let present = secrets.bot_mcp_credentials_present(&pairs).await.unwrap();
+        assert_eq!(
+            present,
+            std::collections::HashSet::from([(server, bot), (server, corrupt_bot)])
+        );
+        assert!(
+            secrets
+                .has_bot_mcp_credential(server, corrupt_bot)
+                .await
+                .unwrap()
+        );
+        assert!(matches!(
+            secrets.stored_bot_mcp_credential(server, corrupt_bot).await,
+            Err(SecretsError::Corrupt)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_bot_slot_refuses_an_oauth_envelope() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::for_test(&home).await.unwrap();
+        let server = Id::new();
+        let bot = Id::new();
+        let encoded = StoredMcpCredential::OAuth(test_oauth_credential()).encode();
+        secrets
+            .put_named_secret(&super::mcp_bot_name(server, bot), encoded.as_bytes())
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            secrets.stored_bot_mcp_credential_slot(server, bot).await,
+            Err(SecretsError::Corrupt)
+        ));
+        assert!(matches!(
+            secrets.stored_bot_mcp_credential(server, bot).await,
+            Err(SecretsError::Corrupt)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_bot_credential_ciphertext_cannot_be_moved_to_another_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::for_test(&home).await.unwrap();
+        let server = Id::new();
+        let bot = Id::new();
+        let other_bot = Id::new();
+        let user = Id::new();
+        let SecretWrite::Upsert { ciphertext, .. } = secrets
+            .seal_bot_mcp_credential_write(server, bot, "bot-token")
+            .unwrap()
+        else {
+            panic!("a Bot credential write is an upsert");
+        };
+
+        // The ciphertext authenticates its row name, so copying it to another
+        // Bot slot or a User slot cannot make it readable there.
+        secrets
+            .store
+            .put_secret(super::mcp_bot_name(server, other_bot), ciphertext.clone())
+            .await
+            .unwrap();
+        assert!(matches!(
+            secrets
+                .stored_bot_mcp_credential_slot(server, other_bot)
+                .await,
+            Err(SecretsError::Decrypt)
+        ));
+        secrets
+            .store
+            .put_secret(super::mcp_name(server, Some(user)), ciphertext)
+            .await
+            .unwrap();
+        assert!(matches!(
+            secrets.stored_mcp_credential_slot(server, Some(user)).await,
+            Err(SecretsError::Decrypt)
+        ));
     }
 }

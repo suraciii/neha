@@ -94,7 +94,8 @@ pub(crate) trait RunMcpCapabilities: Send + Sync {
     /// Returns the Deployment Operator's preconfigured OAuth clients.
     fn deployment_oauth_clients(&self) -> &[crate::config::OAuthClientConfig];
 
-    /// Returns the credential a call by the acting User would find.
+    /// Returns the credential a call by the acting User or the named Bot would
+    /// find.
     fn selected_mcp_credential<'a>(
         &'a self,
         secrets: &'a Secrets,
@@ -221,7 +222,8 @@ pub(crate) struct DiscoveredMcpTools {
     pub(crate) tools: std::sync::Arc<[crate::mcp::McpTool]>,
     /// Whether the server listed more tools than the client's per-server cap.
     pub(crate) truncated: bool,
-    /// The acting User's personal credential, when they have one.
+    /// The credential discovery used: the named Bot's static token, or the
+    /// acting User's personal credential.
     pub(crate) credential: crate::mcp::ResolvedMcpCredential,
 }
 

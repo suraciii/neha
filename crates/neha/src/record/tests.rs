@@ -151,7 +151,7 @@ fn skill_added_accepts_v1_and_v2_but_rejects_a_future_version() {
     assert_eq!(EventKind::PluginUpdated.supported_version(), 2);
     assert_eq!(EventKind::PluginInstalled.supported_version(), 2);
     assert_eq!(EventKind::McpServerAdded.supported_version(), 2);
-    assert_eq!(EventKind::McpServerUpdated.supported_version(), 2);
+    assert_eq!(EventKind::McpServerUpdated.supported_version(), 3);
     assert!(
         EventDraft::new(EventKind::SkillAdded, author, data.clone())
             .validate()
@@ -237,6 +237,82 @@ fn skill_added_accepts_v1_and_v2_but_rejects_a_future_version() {
             .validate(),
         Err(EventDataError::Data(_))
     ));
+}
+
+#[test]
+fn a_bot_mcp_credential_update_requires_version_three() {
+    let by = Id::new();
+    let author = Author::User(by);
+    let bot = Id::new();
+    let with_bot = serde_json::json!({
+        "server": Id::new(),
+        "url": null,
+        "credential": true,
+        "by": by,
+        "scope": "space",
+        "bot": bot,
+    });
+    assert_eq!(EventKind::McpServerUpdated.supported_version(), 3);
+    assert!(matches!(
+        EventKind::McpServerUpdated.check_version(1, &with_bot),
+        Err(EventDataError::Version(3))
+    ));
+    assert!(matches!(
+        EventKind::McpServerUpdated.check_version(2, &with_bot),
+        Err(EventDataError::Version(3))
+    ));
+    assert!(
+        EventKind::McpServerUpdated
+            .check_version(3, &with_bot)
+            .is_ok()
+    );
+    assert!(matches!(
+        EventDraft::new(EventKind::McpServerUpdated, author, with_bot.clone()).validate(),
+        Err(EventDataError::Version(3))
+    ));
+    assert!(matches!(
+        EventDraft::new(EventKind::McpServerUpdated, author, with_bot.clone())
+            .at_version(2)
+            .validate(),
+        Err(EventDataError::Version(3))
+    ));
+    assert!(
+        EventDraft::new(EventKind::McpServerUpdated, author, with_bot.clone())
+            .at_version(3)
+            .validate()
+            .is_ok()
+    );
+    assert!(matches!(
+        EventDraft::new(EventKind::McpServerUpdated, author, with_bot)
+            .at_version(4)
+            .validate(),
+        Err(EventDataError::Version(4))
+    ));
+
+    // A historical update without a Bot stays valid at every version.
+    let plain = serde_json::json!({
+        "server": Id::new(),
+        "url": null,
+        "credential": false,
+        "by": by,
+        "scope": "space",
+    });
+    for version in 1..=3 {
+        assert!(
+            EventKind::McpServerUpdated
+                .check_version(version, &plain)
+                .is_ok(),
+            "a server update without a Bot stays valid at version {version}"
+        );
+    }
+    let mut null_bot = plain;
+    null_bot["bot"] = serde_json::Value::Null;
+    assert!(
+        EventKind::McpServerUpdated
+            .check_version(1, &null_bot)
+            .is_ok(),
+        "a null Bot field is no Bot marker"
+    );
 }
 
 #[test]

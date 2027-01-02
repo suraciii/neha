@@ -446,10 +446,14 @@ export function mcpCommand(ctx: FakeContext, name: string, args: unknown): unkno
         (candidate) => candidate.id === asked.bot,
       );
       if (known) {
-        known.mcps =
-          name === "bot_mcp_enable"
-            ? [...new Set([...(known.mcps ?? []), asked.server])]
-            : (known.mcps ?? []).filter((id) => id !== asked.server);
+        if (name === "bot_mcp_enable") {
+          known.mcps = [...new Set([...(known.mcps ?? []), asked.server])];
+        } else {
+          known.mcps = (known.mcps ?? []).filter((id) => id !== asked.server);
+          known.mcp_bot_credentials = (known.mcp_bot_credentials ?? []).filter(
+            (id) => id !== asked.server,
+          );
+        }
       }
       const serverName = space.servers.find((server) => server.server === asked.server)?.name;
       return {

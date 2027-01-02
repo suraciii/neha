@@ -25,8 +25,7 @@ use super::remote_mcp_url::{
     discovery_error, preview_url_tools, verify_directory_provenance,
 };
 use super::{
-    McpEnv, Outcome, append, append_with_secrets, json_error, recorded_outcome, replay_owned,
-    store_error,
+    McpEnv, Outcome, append_with_secrets, json_error, recorded_outcome, replay_owned, store_error,
 };
 
 /// Whether the Space reaches one server with an optional credential.
@@ -313,19 +312,31 @@ pub(super) async fn bot_mcp(
         name: server_view.name.clone(),
     })
     .map_err(json_error)?;
-    let appended = append(
+    // Turning a server off drops the Bot's credential in the same transaction:
+    // a disabled server must not leave an orphan token that would silently
+    // revive when the server is enabled again. Enabling a server from off also
+    // clears any orphan left by an older build before the credential is used.
+    let secret_writes = vec![
+        context
+            .secrets
+            .provider_keys
+            .delete_bot_mcp_credential_write(server, bot)
+            .map_err(|_| ApiError::internal("cannot remove the Bot's MCP credential"))?,
+    ];
+    let appended = append_with_secrets(
         context.core.store,
         account.id,
         command_id,
         fingerprint,
         vec![draft],
         Some(result.clone()),
-        None,
+        secret_writes,
     )
     .await?;
     if appended.existing {
         return recorded_outcome(context.core.store, command_id).await;
     }
+    context.plugins.mcp_tools.invalidate();
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -373,6 +384,9 @@ fn checked_bot_credential_target(
         .mcp(server)
         .cloned()
         .ok_or_else(|| ApiError::not_found("no such MCP server"))?;
+    if server_view.scope == neha::record::McpScope::User && server_view.user != Some(account.id) {
+        return Err(ApiError::not_found("no such MCP server"));
+    }
     if server_view.scope != neha::record::McpScope::Space {
         return Err(ApiError::invalid_argument(
             "a Bot identity belongs to a Space MCP server",
@@ -449,7 +463,8 @@ pub(super) async fn bot_mcp_credential_set(
             "scope": neha::record::McpScope::Space,
             "bot": bot,
         }),
-    );
+    )
+    .at_version(3);
     let result = serde_json::to_value(BotMcpCredentialResult {
         bot,
         server,
@@ -523,7 +538,8 @@ pub(super) async fn bot_mcp_credential_clear(
             "scope": neha::record::McpScope::Space,
             "bot": bot,
         }),
-    );
+    )
+    .at_version(3);
     let result = serde_json::to_value(BotMcpCredentialResult {
         bot,
         server,
@@ -1225,11 +1241,15 @@ async fn mcp_view_with(
         "user": server.user,
         "by": server.by,
         "by_name": by_name,
-        "plugin": server.plugin,
-        "oauth_client": oauth_client,
         "credential": kind,
         "connected": connected,
     });
+    if let Some(plugin) = server.plugin {
+        row["plugin"] = json!(plugin);
+    }
+    if let Some(client) = oauth_client {
+        row["oauth_client"] = json!(client);
+    }
     if let Some(client) = space_oauth_client {
         row["space_oauth_client"] = json!(client);
     }

@@ -515,10 +515,11 @@ impl EventKind {
             // refuses the event instead of silently running the tool without
             // its draft gate; the MCP server events it accompanies carry the
             // same version so no component lands alone.
-            Self::PluginInstalled
-            | Self::PluginUpdated
-            | Self::McpServerAdded
-            | Self::McpServerUpdated => 2,
+            // Version 3 adds the Bot credential marker to an MCP server
+            // update. A reader that predates it refuses the event instead of
+            // failing to decode its payload.
+            Self::PluginInstalled | Self::PluginUpdated | Self::McpServerAdded => 2,
+            Self::McpServerUpdated => 3,
             // Version 2 added the app Card's server and sandbox permissions.
             // Version 3 adds the app context a Message carries for its Run. A
             // reader that predates either refuses the event as a newer version
@@ -802,6 +803,15 @@ impl EventKind {
             return Err(EventDataError::Data(
                 "a RunContext with a configured directory requires version 2".to_owned(),
             ));
+        }
+        if self == Self::McpServerUpdated
+            && version < 3
+            && data
+                .as_object()
+                .and_then(|event| event.get("bot"))
+                .is_some_and(|bot| !bot.is_null())
+        {
+            return Err(EventDataError::Version(3));
         }
         Ok(())
     }

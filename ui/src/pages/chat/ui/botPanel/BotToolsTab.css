@@ -13,6 +13,7 @@
 
   .bot-tools__row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-3);
@@ -22,6 +23,7 @@
 
   .bot-tools__copy {
     display: flex;
+    flex: 1 1 0;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--sp-2);

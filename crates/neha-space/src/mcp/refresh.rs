@@ -165,12 +165,13 @@ impl McpCredentialError {
 
 /// Resolves the bearer one MCP call by `acting` carries for `server`.
 ///
-/// Only the acting User's own slot is read; a retired Space-shared slot never
-/// answers. A static token is sent unchanged, a live OAuth token is sent as it
-/// is, and one inside its refresh window is renewed first. `deployment`
-/// supplies a preconfigured client's secret for a refresh when the Vault holds
-/// none, and `security` is the transport rule the stored token endpoint is
-/// checked against.
+/// The named Bot's static slot is read first when one is named, otherwise the
+/// acting User's own slot; a retired Space-shared slot never answers. A static
+/// token is sent unchanged, a live OAuth token is sent as it is, and one
+/// inside its refresh window is renewed first. `deployment` supplies a
+/// preconfigured client's secret for a refresh when the Vault holds none, and
+/// `security` is the transport rule the stored token endpoint is checked
+/// against.
 ///
 /// # Errors
 ///
@@ -280,6 +281,11 @@ pub(crate) async fn refresh_after_rejection(
     stale: &ResolvedMcpCredential,
 ) -> Result<ResolvedMcpCredential, McpCredentialError> {
     let resolved = async {
+        // A static token has nothing to renew: retrying a refused request with
+        // a rotated static token would run it under a different credential.
+        let Some(stale_auth) = stale.authorization() else {
+            return Err(McpCredentialError::AuthRequired);
+        };
         let (owner, stored, _sealed) = read_slot(secrets, server, acting, bot).await?;
         let Some(stored) = stored else {
             return Err(McpCredentialError::AuthRequired);
@@ -293,7 +299,7 @@ pub(crate) async fn refresh_after_rejection(
             // Only the same authorization may rotate under a refused request.
             // A new sign-in, a static token, or another mailbox is a different
             // identity: retrying the approved request would run it as that one.
-            if stored.oauth().map(|credential| credential.authorization) != stale.authorization() {
+            if stored.oauth().map(|credential| credential.authorization) != Some(stale_auth) {
                 return Err(McpCredentialError::AuthRequired);
             }
             return resolve_stored(secrets, server, &stored, owner, deployment).await;
@@ -320,7 +326,7 @@ pub(crate) async fn refresh_after_rejection(
         // A new sign-in, a replacement, or a delete that won the race is a
         // different authorization: the refused request must not run again
         // under it.
-        if renewed.authorization() != stale.authorization() {
+        if renewed.authorization() != Some(stale_auth) {
             return Err(McpCredentialError::AuthRequired);
         }
         Ok(renewed)
@@ -2109,6 +2115,174 @@ mod tests {
             requests[0].0.get("authorization").is_none()
                 && !requests[0].1.contains_key("client_secret"),
             "the refresh still uses only the dynamic client's authentication"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_bot_slot_fails_closed_without_falling_back_to_the_user_slot() {
+        let (_directory, secrets) = space().await;
+        let server = Id::new();
+        let bot = Id::new();
+        secrets
+            .store_mcp_credential(server, Some(acting()), "user-token")
+            .await
+            .unwrap();
+        // Plant an OAuth envelope in the Bot's static slot: the Bot slot is
+        // corrupt and must refuse the call instead of using the User token.
+        let envelope =
+            StoredMcpCredential::OAuth(credential("https://auth.example/token", None)).encode();
+        secrets
+            .put_named_secret(
+                &crate::secrets::mcp_bot_name(server, bot),
+                envelope.as_bytes(),
+            )
+            .await
+            .unwrap();
+
+        let error = resolve_mcp_bearer(
+            &secrets,
+            &OAuthClient::new(),
+            server,
+            acting(),
+            Some(bot),
+            SecurityPolicy::default(),
+            &[],
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(error, McpCredentialError::Corrupt);
+        assert_eq!(
+            secrets
+                .stored_mcp_credential(server, Some(acting()))
+                .await
+                .unwrap()
+                .unwrap()
+                .bearer(),
+            "user-token",
+            "the personal slot stays untouched"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rejected_static_bot_credential_never_retries_or_touches_the_user_slot() {
+        let (_directory, secrets) = space().await;
+        let server = Id::new();
+        let bot = Id::new();
+        secrets
+            .store_mcp_credential(server, Some(acting()), "personal-token")
+            .await
+            .unwrap();
+        secrets
+            .store_bot_mcp_credential(server, bot, "bot-token")
+            .await
+            .unwrap();
+        let stale = resolve_mcp_bearer(
+            &secrets,
+            &OAuthClient::new(),
+            server,
+            acting(),
+            Some(bot),
+            SecurityPolicy::default(),
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(stale.token(), Some("bot-token"));
+
+        // Unchanged Bot slot: a static token has nothing to renew.
+        assert_eq!(
+            refresh_after_rejection(
+                &secrets,
+                &OAuthClient::new(),
+                server,
+                acting(),
+                Some(bot),
+                SecurityPolicy::default(),
+                &[],
+                &stale,
+            )
+            .await,
+            Err(McpCredentialError::AuthRequired)
+        );
+        assert_eq!(
+            secrets
+                .stored_mcp_credential(server, Some(acting()))
+                .await
+                .unwrap()
+                .unwrap()
+                .bearer(),
+            "personal-token"
+        );
+
+        // Concurrently rotated Bot slot: retrying would run under a different
+        // credential, and the personal slot must not be touched.
+        secrets
+            .store_bot_mcp_credential(server, bot, "rotated-bot-token")
+            .await
+            .unwrap();
+        assert_eq!(
+            refresh_after_rejection(
+                &secrets,
+                &OAuthClient::new(),
+                server,
+                acting(),
+                Some(bot),
+                SecurityPolicy::default(),
+                &[],
+                &stale,
+            )
+            .await,
+            Err(McpCredentialError::AuthRequired)
+        );
+        assert_eq!(
+            secrets
+                .stored_bot_mcp_credential(server, bot)
+                .await
+                .unwrap()
+                .unwrap()
+                .bearer(),
+            "rotated-bot-token"
+        );
+        assert_eq!(
+            secrets
+                .stored_mcp_credential(server, Some(acting()))
+                .await
+                .unwrap()
+                .unwrap()
+                .bearer(),
+            "personal-token"
+        );
+
+        // Cleared Bot slot: the absent Bot slot must not fall through to the
+        // acting User's personal credential.
+        secrets.discard_mcp_server(server).await.unwrap();
+        secrets
+            .store_mcp_credential(server, Some(acting()), "personal-after-clear")
+            .await
+            .unwrap();
+        assert_eq!(
+            refresh_after_rejection(
+                &secrets,
+                &OAuthClient::new(),
+                server,
+                acting(),
+                Some(bot),
+                SecurityPolicy::default(),
+                &[],
+                &stale,
+            )
+            .await,
+            Err(McpCredentialError::AuthRequired)
+        );
+        assert_eq!(
+            secrets
+                .stored_mcp_credential(server, Some(acting()))
+                .await
+                .unwrap()
+                .unwrap()
+                .bearer(),
+            "personal-after-clear"
         );
     }
 }

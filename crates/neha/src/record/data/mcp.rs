@@ -836,10 +836,23 @@ impl McpOAuthClientCleared {
 impl McpServerUpdated {
     /// Checks the configuration fields without knowing the server's old values.
     pub fn validate(&self) -> Result<(), EventDataError> {
-        if self.bot.is_some() && self.scope != Some(McpScope::Space) {
-            return Err(EventDataError::Data(
-                "a Bot MCP credential belongs to a Space server".to_owned(),
-            ));
+        if self.bot.is_some() {
+            if self.scope != Some(McpScope::Space) {
+                return Err(EventDataError::Data(
+                    "a Bot MCP credential belongs to a Space server".to_owned(),
+                ));
+            }
+            if self.url.is_some()
+                || self.command.is_some()
+                || self
+                    .headers
+                    .as_ref()
+                    .is_some_and(|headers| !headers.is_empty())
+            {
+                return Err(EventDataError::Data(
+                    "a Bot MCP credential update carries no server configuration".to_owned(),
+                ));
+            }
         }
         match (self.url.as_ref(), self.command.as_ref()) {
             (Some(url), None) => {

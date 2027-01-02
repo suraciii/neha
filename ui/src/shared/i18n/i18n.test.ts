@@ -509,6 +509,13 @@ describe("i18n", () => {
     }
   });
 
+  it("names the Bot in Chinese and never says 机器人", () => {
+    const chinese = catalogs["zh-CN"] as Record<string, string>;
+    for (const [key, value] of Object.entries(chinese)) {
+      expect(value, key).not.toContain("机器人");
+    }
+  });
+
   it("keeps 定时任务 out of Automation copy and keeps 定时 for scheduled times", () => {
     const chinese = catalogs["zh-CN"] as Record<string, string>;
     for (const key of [

@@ -56,10 +56,28 @@ pub(super) async fn mcp_tools(
         selected_mcp_credential_owner(context.secrets.provider_keys, server, account.id, None)
             .await?,
     );
+    let deployment = context.plugins.snapshot(context.core.config).await?;
+    // The anonymous cache entry is shared by every reader without a
+    // credential, but a member's personal OAuth client override makes the
+    // server require their sign-in. Check the reader before reusing it.
+    if key.1.is_none()
+        && crate::mcp::anonymous_requires_sign_in(
+            &view,
+            &deployment.oauth_clients,
+            Some(account.id),
+        )
+    {
+        return Outcome::read(McpToolsResult {
+            server,
+            connected: false,
+            tools: Vec::new(),
+            reason: Some("auth_required".to_owned()),
+            truncated: None,
+        });
+    }
     if let Some(result) = context.plugins.mcp_tools.get(key) {
         return Ok(read_outcome(result));
     }
-    let deployment = context.plugins.snapshot(context.core.config).await?;
     let discovered = discover_server_tools(
         context.secrets.provider_keys,
         account.id,

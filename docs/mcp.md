@@ -357,6 +357,8 @@ without a personal sign-in can still trigger the shared Bot. The Bot's Tools
 page shows a quiet **Bot identity** badge to the owner and shared readers.
 Personal mailbox plugins (`gmail` and `fastmail`) stay on the acting User's own
 sign-in, and the credential is cleared when the Bot or its server is removed.
+For a team-wide public Bot, have the Space Owner create the Bot: a Bot owned by
+an ordinary member is deleted when that member leaves the Space.
 
 The Bot calls a server's tool as `mcp__<server>__<tool>`. A name the Model could
 not take is folded to letters, digits, `_`, and `-`, and a folded or too long
@@ -391,8 +393,10 @@ server is absent.
 
 A connected server with your personal credential always offers **Sign in
 again** and **Replace token**, plus **Disconnect**. An unconnected server whose
-discovery requires a preconfigured OAuth client offers **Use access token** (or
-**Replace token** when a credential is already stored) instead of **Sign in**.
+discovery requires a preconfigured OAuth client shows **Configure OAuth app**
+with **Use access token** (or **Replace token** when a credential is already
+stored) as the secondary choice; GitHub and custom servers open the
+access-token form automatically instead of **Sign in**.
 Disconnect confirms inline, removes only your own credential, and keeps the
 server and its Bot enablement. Admins and members see the same controls. When a
 server still holds a retired Space-shared credential, an Admin also sees one
