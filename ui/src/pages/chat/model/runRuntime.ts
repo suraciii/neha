@@ -99,7 +99,10 @@ export interface RunDeps {
   activeId(): string | null;
   activeConversation(): Conversation | null;
   accountId(): string | null;
-  registry: Pick<RunRegistry, "chatOf" | "botOf" | "threadOf" | "isSeeded" | "unseed">;
+  registry: Pick<
+    RunRegistry,
+    "chatOf" | "botOf" | "threadOf" | "isSeeded" | "unseed" | "isRootRun"
+  >;
   isSubagentRun(run: string | null | undefined): boolean;
   forgetSubagentRun(run: string): void;
   planOf(run: string): PlanEntry[];
@@ -131,7 +134,7 @@ export interface RunDeps {
   setActivity: Setter<RunActivity | null>;
   setStoppedActivity: Setter<RunActivity | null>;
   noteThreadStopped(run: string, activity: RunActivity): void;
-  retireThreadStopped(run: string): void;
+  retireThreadStopped(run: string, threadId?: string | null): void;
   activity(): RunActivity | null;
   stoppedActivity(): RunActivity | null;
   plans(): Record<string, PlanEntry[]>;
@@ -496,15 +499,22 @@ export function createRunRuntime(deps: RunDeps) {
     settledRuns.add(run);
     const chat = deps.activeConversation();
     const groupRun = chat !== null && isGroup(chat);
+    // A Group root Run leaves its stopped row in the Group's main stream as
+    // well as its Thread; a Group Thread Run stays on its own Thread.
+    const rootRun = groupRun && deps.registry.isRootRun(run);
     // Another Run that finished on its own retires the stopped row an earlier
     // Run left behind: the reader is now at the newer end (or its reply). A
     // stopped Run's own end, and a Stop that lands while its queued successor
     // is followed, keep theirs.
     const stopped = deps.stoppedActivity();
-    if (!groupRun && !outcome.stopped && stopped !== null && stopped.run !== run) {
+    if ((!groupRun || rootRun) && !outcome.stopped && stopped !== null && stopped.run !== run) {
       deps.setStoppedActivity(null);
     }
-    if (groupRun && !outcome.stopped) deps.retireThreadStopped(run);
+    if (groupRun && !outcome.stopped) {
+      const finishing =
+        deps.activity()?.run === run ? deps.activity() : deps.groupActivities()[run];
+      deps.retireThreadStopped(run, finishing?.threadId ?? null);
+    }
     const wasFollowing = isFollowing(run);
     if (wasFollowing) {
       followed = null;
@@ -563,7 +573,9 @@ export function createRunRuntime(deps: RunDeps) {
       if (!yieldedRuns.delete(run)) {
         if (groupRun) {
           if (outcome.userStopped) {
-            deps.noteThreadStopped(run, attachState(stopActivity(stoppedSource, run, plan, usage)));
+            const row = attachState(stopActivity(stoppedSource, run, plan, usage));
+            deps.noteThreadStopped(run, row);
+            if (rootRun) deps.setStoppedActivity(row);
           }
         } else {
           deps.setStoppedActivity(attachState(stopActivity(current, run, plan, usage)));
@@ -791,6 +803,13 @@ export function createRunRuntime(deps: RunDeps) {
       const restored: RunActivity = {
         run: view.id,
         bot: view.bot,
+        ...(stopped
+          ? {
+              acting:
+                mine?.acting ??
+                (typeof view.acting === "string" && view.acting !== "" ? view.acting : null),
+            }
+          : {}),
         step: steps.reduce((highest, step) => Math.max(highest, step.index), mine?.step ?? 0),
         actions: merged,
         ...(webActivities.length > 0
@@ -816,7 +835,7 @@ export function createRunRuntime(deps: RunDeps) {
     };
     const groupRun = deps.registry.threadOf(view.id) !== undefined;
     if (stopped) {
-      if (!groupRun) deps.setStoppedActivity(restore(null));
+      if (!groupRun || deps.registry.isRootRun(view.id)) deps.setStoppedActivity(restore(null));
     } else {
       deps.setActivity(restore);
       deps.updateGroupActivity(view.id, (current) => restore(current));
@@ -835,6 +854,7 @@ export function createRunRuntime(deps: RunDeps) {
       return;
     }
     const groupRun = deps.registry.threadOf(run) !== undefined;
+    const rootRun = groupRun && deps.registry.isRootRun(run);
     const previous = deps.groupActivities()[run] ?? null;
     endRun(chat, run, outcome);
     forgetRunAttention(deps.setChatState, run);
@@ -847,10 +867,9 @@ export function createRunRuntime(deps: RunDeps) {
             (deps.stoppedActivity()?.run === run ? deps.stoppedActivity() : deps.activity()));
       if (groupRun) {
         if (outcome.userStopped) {
-          deps.noteThreadStopped(
-            run,
-            attachState(stopActivity(source, run, deps.planOf(run), usage)),
-          );
+          const row = attachState(stopActivity(source, run, deps.planOf(run), usage));
+          deps.noteThreadStopped(run, row);
+          if (rootRun && deps.activeId() === chat) deps.setStoppedActivity(row);
         }
         return;
       }
@@ -858,7 +877,7 @@ export function createRunRuntime(deps: RunDeps) {
       deps.setStoppedActivity(attachState(stopActivity(source, run, deps.planOf(run), usage)));
       return;
     }
-    if (groupRun) deps.retireThreadStopped(run);
+    if (groupRun) deps.retireThreadStopped(run, previous?.threadId ?? null);
     // A Chat on screen keeps a stopped Run's quiet row even when the page
     // follows a newer queued Run: a stop's end may arrive after the send's
     // answer, and the end is the only trace of the work.

@@ -5,7 +5,7 @@
 //! the database and is upgraded in place.
 //!
 //! The fresh baseline is the schema 69 layout folded into one canonical DDL
-//! list. The additive schema 70 through 84 rollout objects upgrade an existing
+//! list. The additive schema 70 through 85 rollout objects upgrade an existing
 //! database; anything older than the oldest supported baseline (schema 69) is
 //! refused instead of half-upgraded.
 
@@ -1279,6 +1279,11 @@ pub const VERSION_EIGHTY_FOUR_STATEMENTS: &[&str] = &[
     "UPDATE tasks SET state_changed_at = COALESCE((SELECT t.last_activity FROM threads t WHERE t.group_id = tasks.group_id AND t.thread_id = tasks.thread_id), created) WHERE state_changed_at IS NULL",
 ];
 
+/// Version 85 adds no SQL objects: it advances the Space schema for the
+/// event-only `RunFinished.stop_cause` and `TaskState::Paused` changes. The
+/// writers gate those values on `min_reader_version` reaching this version.
+pub const VERSION_EIGHTY_FIVE_STATEMENTS: &[&str] = &[];
+
 /// Backfills one Space's schema 84 `tasks.state_changed_at` from each bound
 /// Thread's last activity (or the Task's creation time when no Thread row
 /// exists), leaving already-populated timestamps untouched.
@@ -1747,6 +1752,7 @@ const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) a
     VERSION_EIGHTY_TWO_STATEMENTS,
     VERSION_EIGHTY_THREE_STATEMENTS,
     VERSION_EIGHTY_FOUR_STATEMENTS,
+    VERSION_EIGHTY_FIVE_STATEMENTS,
 ];
 
 async fn read_version_and_gate(

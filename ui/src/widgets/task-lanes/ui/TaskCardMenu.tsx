@@ -38,9 +38,9 @@ export interface TaskCardMenuProps {
   onEdit?: (task: TaskView) => void;
   // Copies the Task's Thread link; always offered as the first menu item.
   onCopyLink: (task: TaskView) => void;
-  // Optional override for Draft -> Ready transitions (e.g. guiding assignee
-  // selection on plain Groups before releasing a Draft Task). A Promise keeps
-  // the menu's busy state held until the host finishes the transition.
+  // Optional override for Draft/Paused -> Ready transitions (e.g. guiding
+  // assignee selection on plain Groups before releasing a Draft Task). A
+  // Promise keeps the menu's busy state held until the host finishes it.
   onSetReady?: (task: TaskView) => Promise<void> | void;
   // Called after a Task command succeeds so the list can reread its Tasks.
   onChanged?: (task: TaskView) => void;
@@ -233,7 +233,7 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
   function setReady(): void {
     if (busy() || permissions()?.canSetState !== true) return;
     const task = props.task;
-    if (task.state !== "draft") return;
+    if (task.state !== "draft" && task.state !== "paused") return;
     if (props.onSetReady) {
       // The host owns the Ready transition (assignee planning and refresh).
       void run(

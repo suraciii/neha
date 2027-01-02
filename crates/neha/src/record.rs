@@ -558,7 +558,13 @@ impl EventKind {
             // Version 2 adds `TaskState::Draft` and readable Task `title` /
             // `clear_title`. Writers stay on version 1 until
             // `UNIFIED_GROUP_TASK_SCHEMA_VERSION` contracts.
-            Self::TaskCreated | Self::TaskUpdated | Self::TaskStateChanged => 2,
+            // Version 3 adds `TaskState::Paused`; writers wait for
+            // `PAUSED_TASK_SCHEMA_VERSION`.
+            Self::TaskCreated | Self::TaskUpdated => 2,
+            Self::TaskStateChanged => 3,
+            // Version 2 adds `RunFinished.stop_cause`; writers wait for
+            // `PAUSED_TASK_SCHEMA_VERSION`.
+            Self::RunFinished => 2,
             // Version 2 marks an explicit owner Computer Grant (and revoke)
             // that settles (or clears) Local first-use consent for that Bot.
             // Pairing auto-grants and mixed-version rollouts keep version 1
@@ -1502,6 +1508,29 @@ impl EventDraft {
     /// Checks the kind, version, author, and data before the record holds it.
     pub fn validate(&self) -> Result<(), EventDataError> {
         self.kind.check_version(self.version, &self.data)?;
+        // Version gates for newly added values are writer-side: an N-1 build
+        // wrote them at version 1 before this build assigned them version 2/3,
+        // and those records must stay readable. New writers must use the
+        // version that names the value.
+        if self.kind == EventKind::TaskStateChanged
+            && self.version < 3
+            && self.data.get("state").and_then(serde_json::Value::as_str) == Some("paused")
+        {
+            return Err(EventDataError::Data(
+                "a Task state change to paused requires version 3".to_owned(),
+            ));
+        }
+        if self.kind == EventKind::RunFinished
+            && self.version < 2
+            && self
+                .data
+                .get("stop_cause")
+                .is_some_and(|cause| !cause.is_null())
+        {
+            return Err(EventDataError::Data(
+                "a Run stopped by a User requires version 2".to_owned(),
+            ));
+        }
         self.kind.validate_author(self.author, self.acting)?;
         self.kind.decode(&self.data)?;
         match self.kind {

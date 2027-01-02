@@ -777,3 +777,25 @@ describe("restart-closed unknown actions", () => {
     expect(run.activity()?.actions[0]).toMatchObject({ status: "succeeded", error: null });
   });
 });
+
+describe("Acting User on Run activity", () => {
+  it("stamps the Acting User and retires a stopped Thread row through its Thread fallback", () => {
+    const run = createRunActivity({
+      activeId: () => "g1",
+      runChatOf: () => "g1",
+      runThreadOf: () => undefined,
+      botOf: () => "bot-1",
+      actingOf: () => "u1",
+      usageOf: () => null,
+    });
+    expect(run.attachRunState(emptyActivity({ stopped: true })).acting).toBe("u1");
+
+    run.noteThreadStopped("r1", emptyActivity({ stopped: true, threadId: "t1" }));
+    flush();
+    expect(run.threadStopped("g1", "t1")?.acting).toBe("u1");
+
+    run.retireThreadStopped("r1", "t1");
+    flush();
+    expect(run.threadStopped("g1", "t1")).toBeNull();
+  });
+});

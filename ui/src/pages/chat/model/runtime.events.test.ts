@@ -1288,6 +1288,13 @@ describe("the runtime's stopped Thread row for Group Runs", () => {
       seq,
     );
   }
+  function startedRoot(run: string, root: string, seq: string, bot = "b1") {
+    return event(
+      "neha.run.started",
+      { run, chat: "g1", message: root, thread_id: root, bot, origin: "user" },
+      seq,
+    );
+  }
 
   it("keeps a User-stopped Group Run as its Thread's quiet row", () => {
     const { value, record } = groupRuntime();
@@ -1345,6 +1352,50 @@ describe("the runtime's stopped Thread row for Group Runs", () => {
     await value.stopRun();
     flush();
     expect(value.threadStopped("g1", "t1")?.run).toBe("r-stop");
+  });
+
+  it("stamps the stopped Thread row with its Acting User from the Run events", () => {
+    const { value, record } = groupRuntime();
+    record().handleRecordEvent({ ...started("r-stop", "t1", "2"), acting: "u1" });
+    record().handleRecordEvent(finished("r-stop", "cancelled", "3", "user_stop"));
+    flush();
+    expect(value.threadStopped("g1", "t1")?.acting).toBe("u1");
+  });
+
+  it("records a User-stopped Group root Run as the main chat's stopped row", () => {
+    const { value, record } = groupRuntime();
+    record().handleRecordEvent(startedRoot("r-root", "t1", "2"));
+    record().handleRecordEvent(finished("r-root", "cancelled", "3", "user_stop"));
+    flush();
+    expect(value.stoppedActivity()?.run).toBe("r-root");
+    expect(value.threadStopped("g1", "t1")?.run).toBe("r-root");
+  });
+
+  it("keeps a User-stopped Group Thread Run out of the main chat's stopped row", () => {
+    const { value, record } = groupRuntime();
+    record().handleRecordEvent(started("r-thread", "t1", "2"));
+    record().handleRecordEvent(finished("r-thread", "cancelled", "3", "user_stop"));
+    flush();
+    expect(value.threadStopped("g1", "t1")?.run).toBe("r-thread");
+    expect(value.stoppedActivity()).toBeNull();
+  });
+
+  it("retires the root stopped row only when a newer root Run completes", () => {
+    const { value, record } = groupRuntime();
+    record().handleRecordEvent(startedRoot("r-root", "t1", "2"));
+    record().handleRecordEvent(finished("r-root", "cancelled", "3", "user_stop"));
+    flush();
+    expect(value.stoppedActivity()?.run).toBe("r-root");
+
+    record().handleRecordEvent(started("r-thread", "t1", "4"));
+    record().handleRecordEvent(finished("r-thread", "succeeded", "5"));
+    flush();
+    expect(value.stoppedActivity()?.run).toBe("r-root");
+
+    record().handleRecordEvent(startedRoot("r-next", "t2", "6"));
+    record().handleRecordEvent(finished("r-next", "succeeded", "7"));
+    flush();
+    expect(value.stoppedActivity()).toBeNull();
   });
 });
 

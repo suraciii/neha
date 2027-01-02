@@ -728,6 +728,28 @@ describe("ThreadView stopped Thread row", () => {
     await waitFor(() => expect(view.container.textContent).toContain(stoppedTitle()));
     expect(view.queryByRole("button", { name: t("chat.activity.continue") })).toBeNull();
   });
+
+  it("offers Continue to the Acting User when no User Message names the Run", async () => {
+    const claimedActivity: RunActivity = { ...stoppedActivity, acting: "u1" };
+    const view = threadView({
+      messages: [root],
+      threadStopped: (chat, thread) => (chat === "g1" && thread === "t1" ? claimedActivity : null),
+    });
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: t("chat.activity.continue") })).toBeTruthy(),
+    );
+    expect(view.container.textContent).toContain(stoppedTitle());
+  });
+
+  it("keeps the observer row when the stopped Run acts for another User", async () => {
+    const otherActivity: RunActivity = { ...stoppedActivity, acting: "u2" };
+    const view = threadView({
+      messages: [root],
+      threadStopped: (chat, thread) => (chat === "g1" && thread === "t1" ? otherActivity : null),
+    });
+    await waitFor(() => expect(view.container.textContent).toContain(stoppedTitle()));
+    expect(view.queryByRole("button", { name: t("chat.activity.continue") })).toBeNull();
+  });
 });
 
 describe("ThreadView copy link feedback", () => {
@@ -4343,6 +4365,32 @@ describe("ThreadView detail task menu", () => {
     await waitFor(() =>
       expect(noBot.container.querySelector('[role="alert"]')?.textContent).toContain("Bot"),
     );
+  });
+
+  it("starts a paused Task from its notice by setting it Ready", async () => {
+    const onTaskChanged = vi.fn();
+    const view = threadView({
+      tasks: [taskOf({ state: "paused" })],
+      messages: [root],
+      background: [],
+      onTaskChanged,
+    });
+    const row = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>("[data-kind]");
+      if (!found) throw new Error("no paused notice row");
+      return found;
+    });
+    expect(row.textContent).toContain("Paused");
+    const start = within(row).getByRole("button", { name: "Start" });
+    flush(() => fireEvent.click(start));
+    await waitFor(() =>
+      expect(view.command).toHaveBeenCalledWith("task_set_state", {
+        task: "task-1",
+        state: "ready",
+      }),
+    );
+    expect(view.command).not.toHaveBeenCalledWith("task_update", expect.anything());
+    expect(onTaskChanged).toHaveBeenCalled();
   });
 
   it("navigates the task menu from the keyboard, yields Tab from the trigger, and does not steal focus outside", async () => {

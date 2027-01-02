@@ -482,7 +482,14 @@ export default function ThreadView(props: ThreadViewProps) {
   async function startBoundTask() {
     const task = boundTask();
     const permissions = boundTaskPermissions();
-    if (!task || !permissions?.canSetState || task.state !== "draft" || taskBusy()) return;
+    if (
+      !task ||
+      !permissions?.canSetState ||
+      (task.state !== "draft" && task.state !== "paused") ||
+      taskBusy()
+    ) {
+      return;
+    }
     const plan = planPlainGroupReady(props.group, task, view.team.bots() ?? []);
     if (plan.kind === "no_assignee") {
       setTaskActionError(t("task.create.noAssignee"));
@@ -512,7 +519,7 @@ export default function ThreadView(props: ThreadViewProps) {
       if (
         latest?.task !== task.task ||
         !latestPermissions?.canSetState ||
-        latest.state !== "draft"
+        (latest.state !== "draft" && latest.state !== "paused")
       ) {
         if (updatedAssignee && !disposed && currentVisit === visitGeneration) {
           props.onTaskChanged();

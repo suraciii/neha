@@ -58,15 +58,15 @@ export function taskMenuShortcut(
 ): TaskMenuShortcut | null {
   if (permissions === null) return null;
   if (state === "failed" && permissions.canReopen) return "retry";
-  if (state === "draft" && permissions.canSetState) return "start";
+  if ((state === "draft" || state === "paused") && permissions.canSetState) return "start";
   return null;
 }
 
 // One ordered, permission-gated menu definition shared by the Thread menu,
 // Board card menu, Task dialog, and the conditional Task row's direct action.
-// `canSetState` only adds Start while the Task is a Draft; it no longer counts
-// a Move-to-Draft entry (D3). History follows Task readability, not whether a
-// read has succeeded or whether the reader may write.
+// `canSetState` only adds Start while the Task is a Draft or Paused; it no
+// longer counts a Move-to-Draft entry (D3). History follows Task readability,
+// not whether a read has succeeded or whether the reader may write.
 export function taskMenuGroups(input: TaskMenuActionInput): TaskMenuGroups {
   // Copy link is always the first item for a readable Thread/Task, regardless
   // of write permission or binding state.
@@ -78,7 +78,9 @@ export function taskMenuGroups(input: TaskMenuActionInput): TaskMenuGroups {
   const permissions = input.permissions;
   if (permissions !== null) {
     if (permissions.canComplete) primary.push("complete");
-    if (permissions.canSetState && input.state === "draft") primary.push("set-ready");
+    if (permissions.canSetState && (input.state === "draft" || input.state === "paused")) {
+      primary.push("set-ready");
+    }
     if (permissions.canReopen) {
       if (input.state === "failed") primary.push("retry");
       else if (input.state === "completed") primary.push("reopen");

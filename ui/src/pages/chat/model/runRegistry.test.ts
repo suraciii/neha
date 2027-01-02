@@ -93,4 +93,24 @@ describe("RunRegistry thread tracking and bounds", () => {
     expect(registry.reviewContextOf?.("r-wake-ext")).toBeUndefined();
     expect(registry.reviewContextOf?.("r-auto")).toBeUndefined();
   });
+
+  it("tracks a Run's Acting User and clears it with the Run or its Conversation", () => {
+    const registry = createRunRegistry();
+    registry.noteActing("r1", "u1");
+    expect(registry.actingOf("r1")).toBe("u1");
+    registry.noteActing("r1", "u2");
+    expect(registry.actingOf("r1")).toBe("u2");
+    registry.noteActing("r-empty", null);
+    registry.noteActing("r-empty", "");
+    expect(registry.actingOf("r-empty")).toBeUndefined();
+
+    registry.noteRun("r1", "c1", "b1");
+    registry.forgetRun("r1");
+    expect(registry.actingOf("r1")).toBeUndefined();
+
+    registry.noteActing("r2", "u1");
+    registry.noteRun("r2", "c1", "b1");
+    registry.forgetConversation("c1");
+    expect(registry.actingOf("r2")).toBeUndefined();
+  });
 });

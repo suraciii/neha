@@ -87,16 +87,6 @@ impl Snapshot {
     pub(crate) fn state(&self) -> TaskState {
         self.chain.task.state
     }
-
-    /// Whether the claim still has other work that must outlive a User Stop
-    /// of its binding Run.
-    fn has_other_claim_work(&self) -> bool {
-        self.waiting
-            || self.active_children > 0
-            || self.undelivered > 0
-            || self.delivery.is_some()
-            || self.process_wake.is_some()
-    }
 }
 
 /// The batch facts Hot state does not hold yet.
@@ -181,13 +171,12 @@ pub(crate) fn steps(snapshot: &Snapshot) -> Vec<Step> {
     // Task that already settled.
     let ended = match snapshot.bound {
         Some(RunStatus::Failed) => settle(TaskState::Failed, None),
-        // A User Stop pauses the Task only when no other claim work remains.
-        // Every other stopped Run, and a binding the record no longer holds,
-        // returns the Task to the Board instead of keeping a dead claim.
-        Some(RunStatus::Cancelled)
-            if snapshot.bound_stop_cause == Some(RunStopCause::UserStop)
-                && !snapshot.has_other_claim_work() =>
-        {
+        // A User Stop pauses the Task. The batch's settlement cascade ends
+        // every other live participant of the claim in the same transaction,
+        // so no other Run remains active when the pause commits. Every other
+        // stopped Run, and a binding the record no longer holds, returns the
+        // Task to the Board instead of keeping a dead claim.
+        Some(RunStatus::Cancelled) if snapshot.bound_stop_cause == Some(RunStopCause::UserStop) => {
             settle(TaskState::Paused, None)
         }
         Some(RunStatus::Cancelled) | None => settle(TaskState::Ready, None),
@@ -840,6 +829,13 @@ fn bound_change(
     source: Option<TaskTransitionSource>,
 ) -> Result<EventDraft, neha_record_sql::store::StoreError> {
     let bound = is_bound(state) && run.is_some();
+    // A User Stop pauses the Task; name the User as the source even though the
+    // reactor writes the Bot-authored transition.
+    let source = if state == TaskState::Paused {
+        Some(TaskTransitionSource::User)
+    } else {
+        source
+    };
     let data = serde_json::to_value(TaskStateChanged {
         task: task.task,
         state,
@@ -850,7 +846,12 @@ fn bound_change(
         source,
     })
     .map_err(|error| neha_record_sql::store::StoreError::Corrupt(error.to_string()))?;
-    Ok(EventDraft::new(EventKind::TaskStateChanged, Author::Bot(bot), data).acting(task.owner))
+    let version = if state == TaskState::Paused { 3 } else { 1 };
+    Ok(
+        EventDraft::new(EventKind::TaskStateChanged, Author::Bot(bot), data)
+            .at_version(version)
+            .acting(task.owner),
+    )
 }
 
 #[cfg(test)]
@@ -981,9 +982,9 @@ mod tests {
     }
 
     #[test]
-    fn a_user_stopped_binding_pauses_only_when_no_other_claim_work_remains() {
+    fn a_user_stopped_binding_always_pauses_the_task() {
         let (state, task) = blocked_on_a_child();
-        let snapshot = Snapshot {
+        let base = Snapshot {
             chain: state.task_chain(&task),
             bound: Some(RunStatus::Cancelled),
             bound_stop_cause: Some(RunStopCause::UserStop),
@@ -997,18 +998,58 @@ mod tests {
             expired_wait: false,
             honest_writable: true,
         };
-        assert_eq!(
-            steps(&snapshot),
-            vec![Step::Settle {
-                state: TaskState::Paused,
-                reason: None,
-            }],
-            "a User Stop pauses the Task when no other claim work remains"
-        );
+        let cases = [
+            ("no other claim work", base.clone()),
+            (
+                "a waiting participant",
+                Snapshot {
+                    waiting: true,
+                    ..base.clone()
+                },
+            ),
+            (
+                "an active child",
+                Snapshot {
+                    active_children: 1,
+                    ..base.clone()
+                },
+            ),
+            (
+                "an undelivered result",
+                Snapshot {
+                    undelivered: 1,
+                    ..base.clone()
+                },
+            ),
+            (
+                "a queued delivery",
+                Snapshot {
+                    delivery: Some(Id::new()),
+                    ..base.clone()
+                },
+            ),
+            (
+                "a queued process wake",
+                Snapshot {
+                    process_wake: Some(Id::new()),
+                    ..base.clone()
+                },
+            ),
+        ];
+        for (label, snapshot) in cases {
+            assert_eq!(
+                steps(&snapshot),
+                vec![Step::Settle {
+                    state: TaskState::Paused,
+                    reason: None,
+                }],
+                "a User Stop pauses the Task even with {label}"
+            );
+        }
 
         let other_cancel = Snapshot {
             bound_stop_cause: None,
-            ..snapshot.clone()
+            ..base
         };
         assert_eq!(
             steps(&other_cancel),
@@ -1017,19 +1058,6 @@ mod tests {
                 reason: None,
             }],
             "another cancellation still returns the Task to the Board"
-        );
-
-        let other_work = Snapshot {
-            active_children: 1,
-            ..snapshot
-        };
-        assert_eq!(
-            steps(&other_work),
-            vec![Step::Settle {
-                state: TaskState::Ready,
-                reason: None,
-            }],
-            "another active Run keeps the Task off Paused"
         );
     }
 
@@ -1419,15 +1447,7 @@ mod proptests {
                     return Ok(());
                 }
                 Some(RunStatus::Cancelled) | None => {
-                    let other_work = waiting
-                        || active_children > 0
-                        || undelivered > 0
-                        || has_delivery
-                        || has_process_wake;
-                    let expected = if bound == Some(RunStatus::Cancelled)
-                        && user_stopped
-                        && !other_work
-                    {
+                    let expected = if bound == Some(RunStatus::Cancelled) && user_stopped {
                         TaskState::Paused
                     } else {
                         TaskState::Ready

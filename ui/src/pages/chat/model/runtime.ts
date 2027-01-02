@@ -1047,6 +1047,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     runChatOf: (run) => registry.chatOf(run),
     runThreadOf: (run) => registry.threadOf(run),
     botOf: (run) => registry.botOf(run),
+    actingOf: (run) => registry.actingOf(run),
     usageOf: (run) => acceptedUsage(run),
   });
   const {

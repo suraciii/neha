@@ -2058,6 +2058,11 @@ fn task_list_bucket(
     let activity = live.map_or(neha_record::state::LiveActivity::Idle, |live| {
         live.viewer_activity
     });
+    // A paused Task waits for the User to continue it, so it joins the
+    // attention bucket, matching the Board's `boardTaskLane`.
+    if state == TaskState::Paused {
+        return Some(TaskListBucket::NeedsYou);
+    }
     if activity == neha_record::state::LiveActivity::Waiting
         || state == TaskState::Blocked
         || summoned
@@ -2089,15 +2094,14 @@ fn task_list_bucket(
         return Some(TaskListBucket::Running);
     }
     match state {
-        TaskState::Waiting | TaskState::Ready | TaskState::Draft | TaskState::Paused => {
-            Some(TaskListBucket::Backlog)
-        }
+        TaskState::Waiting | TaskState::Ready | TaskState::Draft => Some(TaskListBucket::Backlog),
         TaskState::Completed => Some(TaskListBucket::Completed),
         TaskState::Canceled
         | TaskState::Claimed
         | TaskState::InProgress
         | TaskState::Blocked
-        | TaskState::Failed => None,
+        | TaskState::Failed
+        | TaskState::Paused => None,
     }
 }
 
@@ -2540,6 +2544,11 @@ pub(crate) async fn complete_from_bot(
             "a canceled Task cannot be completed",
         ));
     }
+    if view.state == TaskState::Paused {
+        return Err(ApiError::invalid_argument(
+            "a paused Task must be continued before it can be completed",
+        ));
+    }
     if view.state == TaskState::Completed {
         return Ok((
             json!({"task": task_id, "state": TaskState::Completed}),
@@ -2788,4 +2797,51 @@ pub(crate) async fn complete_from_bot(
     )
     .await?;
     Ok((result, queued))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neha::id::Id;
+    use neha::record::TaskState;
+    use neha::seq::Seq;
+    use neha::time::Timestamp;
+    use neha_record::state::TaskView;
+
+    fn task(state: TaskState) -> TaskView {
+        TaskView {
+            task: Id::new(),
+            group: Id::new(),
+            root_message: Id::new(),
+            origin_message: None,
+            external_taint: None,
+            state_changed_at: None,
+            thread: Id::new(),
+            title: None,
+            owner: Id::new(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+            state,
+            active_run: None,
+            claimed_by: None,
+            created: Timestamp::UNIX_EPOCH,
+            changed_seq: Seq::from_i64(1).unwrap(),
+            state_reason: None,
+            state_history: None,
+            archived_at: None,
+        }
+    }
+
+    #[test]
+    fn a_paused_task_counts_as_attention_not_backlog() {
+        assert_eq!(
+            task_list_bucket(&task(TaskState::Paused), None, false, Timestamp::UNIX_EPOCH),
+            Some(TaskListBucket::NeedsYou)
+        );
+        assert_eq!(
+            task_list_bucket(&task(TaskState::Ready), None, false, Timestamp::UNIX_EPOCH),
+            Some(TaskListBucket::Backlog)
+        );
+    }
 }

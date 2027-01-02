@@ -74,8 +74,14 @@ describe("taskMenu", () => {
     expect(taskMenuActionCount({ ...base, canOpen: true, hasSource: true })).toBe(8);
   });
 
-  it("adds Start only for Draft and Retry/Reopen only through canReopen", () => {
+  it("adds Start only for Draft and Paused and Retry/Reopen only through canReopen", () => {
     expect(taskMenuGroups({ ...base, state: "draft" }).primary).toEqual([
+      "copyLink",
+      "complete",
+      "set-ready",
+      "stop",
+    ]);
+    expect(taskMenuGroups({ ...base, state: "paused" }).primary).toEqual([
       "copyLink",
       "complete",
       "set-ready",
@@ -122,9 +128,11 @@ describe("taskMenu", () => {
   it("derives the conditional row shortcut from the same permissions", () => {
     expect(taskMenuShortcut(owner, "failed")).toBe("retry");
     expect(taskMenuShortcut(owner, "draft")).toBe("start");
+    expect(taskMenuShortcut(owner, "paused")).toBe("start");
     expect(taskMenuShortcut(owner, "blocked")).toBeNull();
     expect(taskMenuShortcut(reader, "failed")).toBeNull();
     expect(taskMenuShortcut(reader, "draft")).toBeNull();
+    expect(taskMenuShortcut(reader, "paused")).toBeNull();
     expect(taskMenuShortcut(null, "draft")).toBeNull();
   });
 });

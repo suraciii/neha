@@ -2059,7 +2059,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         continueLabel={continueLabel()}
         continueDisabled={chat.session.submitting()}
         onOpenRun={
-          canReadRun(chat.session.messages(), chat.workspace.account().id, run())
+          canReadRun(chat.session.messages(), accountOf().id, run()) ||
+          (activity().acting ?? null) === accountOf().id
             ? (runId, trigger, focusAction) => chat.actions.onOpenRun?.(runId, trigger, focusAction)
             : undefined
         }

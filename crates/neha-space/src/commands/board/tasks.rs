@@ -387,7 +387,13 @@ pub(super) fn task_state_changed_event_draft(
     acting: Option<Id>,
     data: TaskStateChanged,
 ) -> Result<EventDraft, ApiError> {
-    let version = if data.state == TaskState::Draft { 2 } else { 1 };
+    let version = if data.state == TaskState::Paused {
+        3
+    } else if data.state == TaskState::Draft {
+        2
+    } else {
+        1
+    };
     let draft = EventDraft::new(
         EventKind::TaskStateChanged,
         author,
@@ -1955,6 +1961,11 @@ pub(in crate::commands) async fn task_complete(
         if view.state == TaskState::Canceled {
             return Err(ApiError::invalid_argument(
                 "a canceled Task cannot be completed",
+            ));
+        }
+        if view.state == TaskState::Paused {
+            return Err(ApiError::invalid_argument(
+                "a paused Task must be continued before it can be completed",
             ));
         }
         if view.state == TaskState::Completed {

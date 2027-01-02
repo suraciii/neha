@@ -894,6 +894,10 @@ fn task_status_word(
             ChannelLocale::Zh => "草稿",
             ChannelLocale::En => "Draft",
         },
+        Some(TaskState::Paused) => match locale {
+            ChannelLocale::Zh => "已暂停",
+            ChannelLocale::En => "Paused",
+        },
         Some(TaskState::Completed) => match locale {
             ChannelLocale::Zh => "已完成",
             ChannelLocale::En => "Completed",
@@ -1096,6 +1100,11 @@ fn task_summary_bucket(
     );
     let summoned = entry.is_some_and(|entry| entry.has_active_summon) && !terminal;
     if activity == LiveActivity::Waiting || state == Some(TaskState::Blocked) || summoned {
+        return Some(TaskSummaryBucket::NeedsYou);
+    }
+    // A paused Task waits for the User to continue it: it needs the User, not
+    // an in-progress bucket.
+    if state == Some(TaskState::Paused) {
         return Some(TaskSummaryBucket::NeedsYou);
     }
     if state == Some(TaskState::Failed) {
@@ -1376,4 +1385,48 @@ fn render_task_status_detail(
         }
     }
     Some(lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neha::record::TaskState;
+    use neha::surface::{LiveActivity, TaskStatusTargetKind};
+    use neha::time::Timestamp;
+
+    #[test]
+    fn a_paused_task_reads_paused_in_both_locales() {
+        for (locale, expected) in [(ChannelLocale::En, "Paused"), (ChannelLocale::Zh, "已暂停")]
+        {
+            let word = task_status_word(
+                locale,
+                "compact",
+                TaskStatusTargetKind::Task,
+                Some(TaskState::Paused),
+                LiveActivity::Idle,
+                None,
+                None,
+                None,
+                None,
+                Timestamp::UNIX_EPOCH,
+            );
+            assert_eq!(word, expected);
+        }
+    }
+
+    #[test]
+    fn a_paused_task_is_counted_as_needs_you() {
+        assert!(matches!(
+            task_summary_bucket(
+                None,
+                TaskStatusTargetKind::Task,
+                Some(TaskState::Paused),
+                LiveActivity::Idle,
+                None,
+                None,
+                Timestamp::UNIX_EPOCH,
+            ),
+            Some(TaskSummaryBucket::NeedsYou)
+        ));
+    }
 }
