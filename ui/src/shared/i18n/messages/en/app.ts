@@ -2861,6 +2861,8 @@ const app = {
   "plugins.add.nothingToEnable":
     "Installed with no active Skills or MCP servers. View details to check skipped items.",
   "plugins.add.undo": "Undo",
+  "plugins.added.connect": "Connect",
+  "plugins.added.connectNamed": "Connect {name}",
   "plugins.added.empty": "No plugins installed yet.",
   "plugins.added.filter.all": "All Bots",
   "plugins.added.filter.none": "Not enabled",
@@ -2880,10 +2882,12 @@ const app = {
   "plugins.cleanup.incomplete": "Some files could not be cleaned up: {detail}",
   "plugins.connection.authHint": "Sign in or connect with a token to use this server.",
   "plugins.connection.authRequired": "Sign-in required",
+  "plugins.connection.checking": "Checking sign-in options…",
   "plugins.connection.clearLegacySpace": "Clear legacy shared credential",
   "plugins.connection.clearLegacySpaceHint":
     "This cannot be undone. It permanently deletes the retired Space-shared credential from the Vault and leaves every member's personal connection unchanged.",
   "plugins.connection.clearLegacySpaceNamed": "Clear the legacy shared credential for {name}",
+  "plugins.connection.configureOAuth": "Configure OAuth app",
   "plugins.connection.connected": "Connected",
   "plugins.connection.disconnect": "Disconnect",
   "plugins.connection.disconnectHint":
@@ -2912,10 +2916,14 @@ const app = {
   "plugins.connection.oauth.clearPersonalNamed": "Remove the personal OAuth app for {name}",
   "plugins.connection.oauth.clientId": "Client ID",
   "plugins.connection.oauth.clientRequired":
-    "Browser sign-in needs an OAuth client configured here, or connect directly with Use access token and a personal access token.",
+    "Browser sign-in needs an OAuth client configured here.",
+  "plugins.connection.oauth.clientRequiredToken":
+    "Browser sign-in needs an OAuth client configured here, or use the access token field above to connect.",
   "plugins.connection.oauth.clientSecret": "Client secret",
   "plugins.connection.oauth.clientSecretHint":
     "Kept in the Vault. Leave it empty for a public client.",
+  "plugins.connection.oauth.configureRequired":
+    "Browser sign-in needs an OAuth app configured. Configure an OAuth client to continue.",
   "plugins.connection.oauth.copied": "Redirect URI copied",
   "plugins.connection.oauth.copy": "Copy redirect URI",
   "plugins.connection.oauth.copyFailed":
@@ -2929,6 +2937,8 @@ const app = {
   "plugins.connection.oauth.githubGuideLink": "Open GitHub developer settings",
   "plugins.connection.oauth.githubGuideScopes":
     "Recommended scopes: {scopes}. Add {offlineAccess} when you need refresh tokens.",
+  "plugins.connection.oauth.gmailRequired":
+    "Browser sign-in needs a Google OAuth app configured. Contact an Admin, or configure your own app in OAuth app settings.",
   "plugins.connection.oauth.infoFailed": "The OAuth settings for this server could not be read.",
   "plugins.connection.oauth.loading": "Reading the OAuth settings…",
   "plugins.connection.oauth.method.basic": "Client secret (Basic)",
@@ -2963,6 +2973,7 @@ const app = {
   "plugins.connection.oauth.source.user": "You",
   "plugins.connection.oauth.title": "OAuth client settings",
   "plugins.connection.oauth.titleNamed": "OAuth client settings for {name}",
+  "plugins.connection.reopen": "Reopen authorization page",
   "plugins.connection.scope": "Connection access",
   "plugins.connection.scope.space": "Everyone in this Space",
   "plugins.connection.scope.user": "Only me",
@@ -2974,6 +2985,7 @@ const app = {
   "plugins.connection.tokenPreferredHint":
     "Browser sign-in requires a preconfigured OAuth app on this server. Connect with an access token, or open OAuth client settings to configure one.",
   "plugins.connection.useToken": "Use access token",
+  "plugins.connection.waiting": "Waiting for the browser to finish signing in…",
   "plugins.customMcp.removeHint":
     "Remove {name}? Bots that use it lose access, and its saved credentials are cleared.",
   "plugins.customMcp.removeNamed": "Remove {name}",
@@ -3076,10 +3088,8 @@ const app = {
   "plugins.tab.discover": "Discover",
   "plugins.technical": "Technical details",
   "plugins.title": "Plugins",
-  "plugins.tools.authRequired": "Sign in to view this server's tools.",
   "plugins.tools.collapse": "Hide tools",
   "plugins.tools.connect": "Connect this server to view its tools.",
-  "plugins.tools.connectionFailed": "The server connection failed. Try again.",
   "plugins.tools.count.many": "{count} tools",
   "plugins.tools.count.one": "1 tool",
   "plugins.tools.count.truncated": "{count}+ tools",
@@ -3090,11 +3100,8 @@ const app = {
   "plugins.tools.loading": "Loading tools…",
   "plugins.tools.more": "Show more",
   "plugins.tools.retryNamed": "Try again for {name}",
-  "plugins.tools.signInNamed": "Sign in to {name}",
   "plugins.tools.title": "Tools",
-  "plugins.tools.tokenPreferred": "Connect with an access token in Connections above.",
   "plugins.tools.truncated": "The tool list is shortened.",
-  "plugins.tools.unreachable": "This server cannot be reached. Check the address and try again.",
   "plugins.returnToChat.action": "Return to chat with {bot}",
   "plugins.tryWithBot.action": "Try with {bot}",
   "plugins.tryWithBot.prompt": "Try using {name} and show me what you can do with it.",
