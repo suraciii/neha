@@ -90,6 +90,9 @@ struct ProjectedStoreInner {
     /// Makes the next checkpoint fail before writing, for drain tests.
     #[cfg(any(test, feature = "test-support"))]
     fail_next_checkpoint: AtomicBool,
+    /// Overrides schema-85 paused-Task writability for rolling-upgrade tests.
+    #[cfg(any(test, feature = "test-support"))]
+    paused_task_writable_override: Mutex<Option<bool>>,
 }
 
 /// The only production append path and the sole owner of the live State.
@@ -195,6 +198,8 @@ impl ProjectedStore {
                 before_state_write: Mutex::new(None),
                 #[cfg(any(test, feature = "test-support"))]
                 fail_next_checkpoint: AtomicBool::new(false),
+                #[cfg(any(test, feature = "test-support"))]
+                paused_task_writable_override: Mutex::new(None),
             }),
         });
         // Archive ledger mutations refresh `space_next_wakeups` through the
@@ -577,6 +582,16 @@ impl ProjectedStore {
     #[cfg(any(test, feature = "test-support"))]
     pub fn fail_after_apply_for_test(&self) {
         self.inner.fail_after_apply.store(true, Ordering::SeqCst);
+    }
+
+    /// Overrides schema-85 paused-Task writability for rolling-upgrade tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_paused_task_writable_for_test(&self, writable: Option<bool>) {
+        *self
+            .inner
+            .paused_task_writable_override
+            .lock()
+            .expect("paused writable test hook") = writable;
     }
 
     /// Adds a synchronous fatal-close hook without replacing the server signal.
@@ -969,6 +984,15 @@ impl ProjectedStore {
     }
 
     pub async fn paused_task_writable(&self) -> Result<bool, StoreError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(writable) = *self
+            .inner
+            .paused_task_writable_override
+            .lock()
+            .map_err(|_| StoreError::Corrupt("paused writable test hook poisoned".to_owned()))?
+        {
+            return Ok(writable);
+        }
         self.inner.record.paused_task_writable().await
     }
 

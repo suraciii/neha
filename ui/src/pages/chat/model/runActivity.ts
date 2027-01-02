@@ -14,6 +14,7 @@ import type {
 } from "@/shared/api";
 import { normalizeWindowPreviews } from "@/shared/api";
 import { isRestartRecoveredError } from "@/shared/lib/errors";
+import { stoppedActivityHasWork } from "./runs";
 
 interface RunActivityDeps {
   activeId: Accessor<string | null>;
@@ -188,10 +189,22 @@ export function createRunActivity(deps: RunActivityDeps) {
       ...(bot === null ? {} : { bot }),
       threadId: thread,
     };
-    setThreadStoppedActivities((current) => ({
-      ...current,
-      [threadStoppedKey(chat, thread)]: withRunState(run, stamped) ?? stamped,
-    }));
+    setThreadStoppedActivities((current) => {
+      const key = threadStoppedKey(chat, thread);
+      const existing = current[key];
+      if (
+        existing !== undefined &&
+        existing.run !== run &&
+        !stoppedActivityHasWork(stamped) &&
+        stoppedActivityHasWork(existing)
+      ) {
+        return current;
+      }
+      return {
+        ...current,
+        [key]: withRunState(run, stamped) ?? stamped,
+      };
+    });
   }
 
   // Retires the Thread's stopped row when a new Run of the same Bot finishes

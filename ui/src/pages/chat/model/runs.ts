@@ -9,6 +9,7 @@ import type {
   ToolAction,
   Usage,
 } from "@/shared/api";
+import { hasUsage } from "@/shared/lib/usage";
 
 // Where the followed Run is: in the queue, working, or waiting for an approval.
 export type RunStep = "queued" | "running" | "waiting";
@@ -160,6 +161,21 @@ export function stopActivity(
     stopped: true,
     usage: usage ?? mine?.usage ?? null,
   };
+}
+
+// Whether a stopped row keeps work the reader would lose if a later empty
+// queued Run's row replaced it.
+export function stoppedActivityHasWork(activity: RunActivity): boolean {
+  return (
+    activity.step > 0 ||
+    activity.actions.length > 0 ||
+    activity.plan.length > 0 ||
+    activity.files.length > 0 ||
+    (activity.webActivities?.length ?? 0) > 0 ||
+    (activity.subagents?.length ?? 0) > 0 ||
+    (activity.windowPreviews?.length ?? 0) > 0 ||
+    hasUsage(activity.usage)
+  );
 }
 
 // What a Chat's Run is doing, read from its activity once.
