@@ -383,6 +383,13 @@ describe("Group Thread directory", () => {
       title: "Sync summon",
       seq: "5",
     };
+    const failedOnlyRequest: TaskRequestAttentionItem = {
+      ...failedRequest,
+      task: "tk-failed-only",
+      thread: "t-failed-only",
+      title: "Sync failed alone",
+      seq: "7",
+    };
     const summon: SummonAttentionItem = {
       summon: "s-blocked",
       message: "m-blocked",
@@ -422,6 +429,7 @@ describe("Group Thread directory", () => {
           summary("t-summon", "Blocked summon topic", "u1", "idle"),
           summary("t-wait", "Blocked wait topic", "u1", "idle"),
           summary("t-failed", "Blocked failure topic", "u1", "idle"),
+          summary("t-failed-only", "Sync alone topic", "u1", "idle"),
           summary("t-root", "Root summon topic", "u1", "idle"),
         ],
         tasks: [
@@ -429,13 +437,14 @@ describe("Group Thread directory", () => {
           taskOf("tk-summon", "t-summon", "blocked"),
           taskOf("tk-wait", "t-wait", "blocked"),
           taskOf("tk-failed", "t-failed", "failed"),
+          taskOf("tk-failed-only", "t-failed-only", "failed"),
         ],
         waitingByThread: new Map([
           ["t-wait", { prompt: "Approve?", bot: "b1", kind: "approval" as const }],
           ["t-failed", { prompt: "Approve failed?", bot: "b1", kind: "approval" as const }],
         ]),
         summons: [summon, rootSummon, summonOnWait],
-        taskRequests: [blockedRequest, failedRequest, blockedOnSummon],
+        taskRequests: [blockedRequest, failedRequest, blockedOnSummon, failedOnlyRequest],
       });
 
       const blocked = matching(view, "Blocked request topic")!;
@@ -460,20 +469,30 @@ describe("Group Thread directory", () => {
         "warning",
       );
       const failedRow = matching(view, "Blocked failure topic")!;
-      expect(failedRow.textContent).toContain("Failed");
-      expect(failedRow.textContent).not.toContain("Approval needed");
-      expect(failedRow.textContent?.match(/Failed/g)).toHaveLength(1);
+      expect(failedRow.textContent).toContain("Approval needed");
+      expect(failedRow.textContent).not.toContain("Failed");
+      expect(failedRow.textContent?.match(/Approval needed/g)).toHaveLength(1);
       expect(failedRow.querySelector("[data-thread-dot]")?.getAttribute("data-thread-dot")).toBe(
-        "danger",
+        "warning",
       );
-      expect(failedRow.getAttribute("aria-label")?.match(/Failed/g)).toHaveLength(1);
+      expect(failedRow.getAttribute("aria-label")).toContain("Approval needed");
+      expect(failedRow.getAttribute("aria-label")).not.toContain("Failed");
+      const failedOnlyRow = matching(view, "Sync alone topic")!;
+      expect(failedOnlyRow.textContent).toContain("Failed");
+      expect(failedOnlyRow.textContent).not.toContain("Approval needed");
+      expect(failedOnlyRow.textContent?.match(/Failed/g)).toHaveLength(1);
+      expect(
+        failedOnlyRow.querySelector("[data-thread-dot]")?.getAttribute("data-thread-dot"),
+      ).toBe("danger");
+      expect(failedOnlyRow.getAttribute("aria-label")?.match(/Failed/g)).toHaveLength(1);
+      expect(failedOnlyRow.getAttribute("aria-label")).not.toContain("Approval needed");
       expect(matching(view, "Root summon topic")?.textContent).toContain("@you · Input");
       cleanup();
     }
     viewport.setWidth(390);
   });
 
-  it("returns to All and hides the waiting chip when the last waiting item resolves", async () => {
+  it("returns to All when the last waiting item resolves", async () => {
     const summon: SummonAttentionItem = {
       summon: "s-last",
       message: "m-last",
@@ -510,13 +529,13 @@ describe("Group Thread directory", () => {
         summons={extra().summons}
       />
     ));
-    expect(view.container.querySelector(".group-reading__choice--waiting")).toBeTruthy();
+    expect(view.queryByRole("button", { name: /Waiting on you/ })).toBeNull();
     await chooseFilter(view, "Waiting on you");
     expect(rowIds(view)).toEqual(["t1"]);
 
     flush(() => setExtra({ summons: [], waiting: new Map() }));
     await waitFor(() => expect(rowIds(view)).toEqual(["t1", "t2", "t3"]));
-    expect(view.container.querySelector(".group-reading__choice--waiting")).toBeNull();
+    expect(view.queryByRole("button", { name: /Waiting on you/ })).toBeNull();
   });
 
   it("sinks unarchived completed and canceled task threads below active work", () => {
@@ -662,11 +681,15 @@ describe("Group Thread directory", () => {
     expect(working.getAttribute("data-thread-unread")).toBe("true");
     expect(working.textContent).toContain("Working");
     expect(working.textContent).toContain("Working now");
-    expect(working.querySelector("[data-thread-signal='working'] circle")).toBeTruthy();
-    // Task state stays in the accessible name and detail, not the visible byline.
+    expect(working.querySelector("[data-thread-signal='working']")?.textContent).toContain(
+      "Working",
+    );
+    expect(working.querySelector("[data-thread-signal='working'] circle")).toBeNull();
+    // Task state and coding counts no longer appear in the directory.
     expect(working.textContent).not.toContain("Task");
-    expect(working.getAttribute("aria-label")).toContain("Task");
-    expect(working.getAttribute("aria-label")).toContain("1 running");
+    expect(working.getAttribute("aria-label")).not.toContain("Task");
+    expect(working.getAttribute("aria-label")).not.toContain("running");
+    expect(working.getAttribute("aria-label")).toContain("Working");
 
     const request = matching(view, "Request topic")!;
     expect(request.textContent).toContain("Approval needed");
@@ -688,14 +711,16 @@ describe("Group Thread directory", () => {
     const done = matching(view, "Done topic")!;
     expect(done.textContent).toContain("Done reply");
     expect(done.querySelector("[data-thread-signal]")).toBeNull();
-    expect(done.getAttribute("aria-label")).toContain("Task · Completed");
+    expect(done.getAttribute("aria-label")).not.toContain("Task");
+    expect(done.getAttribute("aria-label")).not.toContain("Completed");
 
     const quiet = matching(view, "Quiet topic")!;
     expect(quiet.textContent).toContain("Blocked");
     expect(quiet.textContent).not.toContain("Draft");
     expect(quiet.textContent).not.toContain("Working");
-    expect(quiet.getAttribute("aria-label")).toContain("Task · Blocked");
-    expect(quiet.getAttribute("aria-label")).toContain("Draft");
+    expect(quiet.getAttribute("aria-label")).toContain("Blocked");
+    expect(quiet.getAttribute("aria-label")).not.toContain("Task");
+    expect(quiet.getAttribute("aria-label")).not.toContain("Draft");
 
     const noReply = matching(view, "No reply topic")!;
     expect(noReply.textContent).toContain("No reply topic");
@@ -705,6 +730,88 @@ describe("Group Thread directory", () => {
     expect(noReply.textContent).not.toContain("Draft");
     const emptyRoot = rowButtons(view).find((row) => row.dataset.threadId === "empty-root")!;
     expect(emptyRoot.textContent).toContain("No replies yet");
+  });
+
+  it("keeps desktop titles when the waiting prompt matches the preview", () => {
+    for (const width of [1024, 390]) {
+      viewport.setWidth(width);
+      const view = directory({
+        threads: [
+          summary("t-wait-same", "Approve budget?", "u1", "idle", {
+            latest: { author: { kind: "user", id: "u2" }, preview: "Approve budget?" },
+          }),
+        ],
+        waitingByThread: new Map([
+          ["t-wait-same", { prompt: "Approve budget?", bot: "b1", kind: "approval" as const }],
+        ]),
+      });
+      const row = matching(view, width > 900 ? "Approve budget?" : "Threads")!;
+      const title = row.querySelector(".group-threads__title")?.textContent;
+      if (width > 900) {
+        expect(title).toBe("Approve budget?");
+      } else {
+        expect(title).toBe("Threads");
+      }
+      expect(row.getAttribute("aria-label")).toContain(title ?? "");
+      expect(row.getAttribute("aria-label")).toContain("Approval needed");
+      cleanup();
+    }
+    viewport.setWidth(390);
+  });
+
+  it("deduplicates preview and title and names author and time in the accessible label", () => {
+    for (const width of [1024, 390]) {
+      viewport.setWidth(width);
+      const view = directory({
+        threads: [
+          summary("t-same", "Same title", "u2", "idle", {
+            latest: { author: { kind: "user", id: "u2" }, preview: "Same title" },
+          }),
+        ],
+        waitingByThread: new Map(),
+      });
+      const row = matching(view, "Same title")!;
+      expect(row.querySelector("[data-thread-preview]")).toBeNull();
+      expect(row.textContent).toContain("Grace");
+      const label = row.getAttribute("aria-label") ?? "";
+      expect(label.match(/Same title/g)).toHaveLength(1);
+      expect(label).toContain("Grace");
+      expect(label).toContain("Last message");
+      cleanup();
+    }
+    viewport.setWidth(390);
+  });
+
+  it("keeps a filtered Working or Draft word out of the visible row and accessible name", async () => {
+    const view = directory({
+      threads: [
+        summary("t-working", "Live topic", "u2", "working", {
+          latest: { preview: "Live update" },
+        }),
+        summary("t-draft", "Notes topic", "u2", "idle", {
+          latest: { preview: "Notes preview" },
+        }),
+      ],
+      drafts: { "t-draft": "Unsent reply" },
+      waitingByThread: new Map(),
+    });
+    const workingRow = matching(view, "Live topic")!;
+    expect(workingRow.textContent).toContain("Working");
+    expect(workingRow.getAttribute("aria-label")).toContain("Working");
+
+    await chooseFilter(view, "Working");
+    const filteredWorking = matching(view, "Live topic")!;
+    expect(filteredWorking.textContent).not.toContain("Working");
+    expect(filteredWorking.getAttribute("aria-label")).not.toContain("Working");
+    flush(() =>
+      fireEvent.click(view.getByRole<HTMLButtonElement>("button", { name: /Clear filter/ })),
+    );
+
+    await chooseFilter(view, "Drafts");
+    const filteredDraft = matching(view, "Notes topic")!;
+    expect(filteredDraft.textContent).toContain("Notes topic");
+    expect(filteredDraft.textContent).not.toContain("Draft");
+    expect(filteredDraft.getAttribute("aria-label")).not.toContain("Draft");
   });
 
   it("filters the full list as a subset in the same time order", async () => {
@@ -732,10 +839,10 @@ describe("Group Thread directory", () => {
       "Approval needed",
     );
     expect(view.container.querySelector("[data-reading-filter-info]")).toBeNull();
-    // The shortcut appears beside the filter while unfiltered and there are requests.
-    const shortcut = view.getByRole("button", { name: "Waiting on you 1" });
-    expect(shortcut.textContent).toContain("Waiting on you");
-    flush(() => fireEvent.click(shortcut));
+    // The waiting condition lives in the filter sheet; no shortcut row sits
+    // above the directory.
+    expect(view.queryByRole("button", { name: "Waiting on you 1" })).toBeNull();
+    await chooseFilter(view, "Waiting on you");
     expect(rowIds(view)).toEqual(["t1"]);
     // Clicking the active condition clears the whole filter block.
     const current = view.getByRole<HTMLButtonElement>("button", { name: /Clear filter/ });
@@ -840,7 +947,7 @@ describe("Group Thread directory", () => {
     expect(count("Waiting on you")).toBe("Waiting on you0");
   });
 
-  it("uses the unified Chinese task state words and approval copy", () => {
+  it("keeps task state words out of the Chinese directory", () => {
     flush(() => setLocale("zh-CN"));
     const view = directory({
       threads: [
@@ -869,9 +976,11 @@ describe("Group Thread directory", () => {
         .find((row) => row.dataset.threadId === id)
         ?.getAttribute("aria-label") ?? "";
     expect(label("plain")).not.toContain("未运行");
-    expect(label("claimed")).toContain("任务 · 未运行");
-    expect(label("blocked")).toContain("任务 · 受阻");
-    expect(label("waiting")).toContain("任务 · 待开始");
+    expect(label("claimed")).not.toContain("未运行");
+    expect(label("claimed")).not.toContain("任务 ·");
+    expect(label("blocked")).toContain("受阻");
+    expect(label("blocked")).not.toContain("任务 ·");
+    expect(label("waiting")).not.toContain("任务 · 待开始");
     expect(view.container.textContent).not.toContain("最新消息在前");
     expect(view.container.textContent).not.toContain("已认领");
   });
@@ -900,15 +1009,16 @@ describe("Group Thread directory", () => {
       runningProcessesByThread: new Map([["bg-task", 1]]),
       waitingByThread: new Map(),
     });
-    expect(matching(view, "Idle task")?.textContent).toContain("Task · Not running");
-    expect(matching(view, "Idle task")?.getAttribute("aria-label")).toContain("Task · Not running");
+    expect(matching(view, "Idle task")?.textContent).not.toContain("Task ·");
+    expect(matching(view, "Idle task")?.textContent).not.toContain("Not running");
+    expect(matching(view, "Idle task")?.getAttribute("aria-label")).not.toContain("Task ·");
+    expect(matching(view, "Idle task")?.getAttribute("aria-label")).not.toContain("Not running");
     expect(matching(view, "Failed run task")?.textContent).toContain("Run failed");
     expect(matching(view, "Failed run task")?.textContent).not.toContain("Task · In progress");
     expect(matching(view, "Background process task")?.textContent).toContain("Working");
     expect(matching(view, "Background process task")?.textContent).not.toContain("Not running");
     expect(matching(view, "Plain conversation")?.textContent).not.toContain("Not running");
 
-    expect(view.getByRole("button", { name: "Not running 2" })).toBeTruthy();
     flush(() => fireEvent.click(filterButton(view)));
     await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
     const notRunning = filterOptions().find((option) =>
@@ -933,9 +1043,12 @@ describe("Group Thread directory", () => {
     });
     expect(matching(loading, "Idle task")?.textContent).not.toContain("Not running");
     expect(matching(loading, "Idle task")?.getAttribute("aria-label")).not.toContain("Not running");
-    expect(loading.queryByRole("button", { name: /Not running/ })).toBeNull();
+    flush(() => fireEvent.click(filterButton(loading)));
+    expect(filterOptions().some((option) => option.textContent?.includes("Not running"))).toBe(
+      false,
+    );
 
-    // Waiting and Not running shortcuts sit together in the reading bar.
+    // The filter sheet keeps both counts available.
     cleanup();
     const both = directory({
       threads: [
@@ -951,12 +1064,12 @@ describe("Group Thread directory", () => {
         ["wait-thread", { kind: "question", bot: "b1", prompt: "Confirm?" }],
       ]),
     });
-    expect(both.getByRole("button", { name: "Waiting on you 1" })).toBeTruthy();
-    expect(both.getByRole("button", { name: "Not running 1" })).toBeTruthy();
     flush(() => fireEvent.click(filterButton(both)));
-    expect(filterOptions().some((option) => option.textContent?.includes("Not running"))).toBe(
-      true,
+    const bothOptions = filterOptions().map((option) =>
+      option.textContent?.replace(/\s+/g, " ").trim(),
     );
+    expect(bothOptions).toContain("Waiting on you1");
+    expect(bothOptions).toContain("Not running1");
 
     // When no unattended active Task exists, the shortcut pill and filter option stay hidden.
     cleanup();
@@ -971,7 +1084,7 @@ describe("Group Thread directory", () => {
     );
   });
 
-  it("keeps scheduled and recent Tasks In progress and shows a stalled age", () => {
+  it("keeps scheduled and recent Tasks out of the directory pills and filters stalled Tasks", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T10:00:00.000Z"));
     try {
@@ -999,34 +1112,45 @@ describe("Group Thread directory", () => {
         ],
         waitingByThread: new Map(),
       });
-      expect(matching(view, "Scheduled task")?.textContent).toContain("Task · In progress");
-      expect(matching(view, "Scheduled task")?.textContent).not.toContain("Not running");
-      expect(matching(view, "Scheduled task")?.dataset.threadStalled).toBeUndefined();
-      expect(matching(view, "Recent task")?.textContent).toContain("Task · In progress");
-      expect(matching(view, "Recent task")?.textContent).not.toContain("Not running");
-      expect(matching(view, "Edge task")?.textContent).toContain("Task · In progress");
-      expect(matching(view, "Edge task")?.textContent).not.toContain("Not running");
-      expect(matching(view, "Edge task")?.dataset.threadStalled).toBeUndefined();
-      expect(matching(view, "Stale task")?.textContent).toContain("Task · Not running · 2h ago");
-      expect(matching(view, "Stale task")?.dataset.threadStalled).toBe("true");
+      for (const title of ["Scheduled task", "Recent task", "Edge task", "Stale task"]) {
+        expect(matching(view, title)?.textContent).not.toContain("Task ·");
+        expect(matching(view, title)?.textContent).not.toContain("Not running");
+        expect(matching(view, title)?.getAttribute("aria-label")).not.toContain("Not running");
+      }
       expect(matching(view, "Failed task")?.textContent).toContain("Run failed");
-      expect(view.getByRole("button", { name: "Not running 2" })).toBeTruthy();
+      flush(() => fireEvent.click(filterButton(view)));
+      expect(
+        filterOptions()
+          .find((option) => option.textContent?.includes("Not running"))
+          ?.textContent?.replace(/\s+/g, " ")
+          .trim(),
+      ).toBe("Not running2");
+      flush(() =>
+        fireEvent.click(
+          document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Close"]')!,
+        ),
+      );
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
 
       // 9m59s is still inside the grace period; the next 30s tick crosses 10m
-      // and the shared ticker refreshes the row without a reload.
+      // and the shared ticker refreshes the filter count without a reload.
       vi.advanceTimersByTime(30_000);
       flush();
-      expect(matching(view, "Edge task")?.textContent).toContain("Task · Not running · 10m ago");
-      expect(matching(view, "Edge task")?.getAttribute("aria-label")).toContain("Not running");
-      expect(matching(view, "Edge task")?.dataset.threadStalled).toBe("true");
-      expect(view.getByRole("button", { name: "Not running 3" })).toBeTruthy();
+      expect(matching(view, "Edge task")?.textContent).not.toContain("Not running");
+      flush(() => fireEvent.click(filterButton(view)));
+      expect(
+        filterOptions()
+          .find((option) => option.textContent?.includes("Not running"))
+          ?.textContent?.replace(/\s+/g, " ")
+          .trim(),
+      ).toBe("Not running3");
     } finally {
       cleanup();
       vi.useRealTimers();
     }
   });
 
-  it("shows the waiting shortcut only when there is a request for me and no filter is active", () => {
+  it("offers the waiting filter through the filter sheet", () => {
     const view = directory({
       threads: [summary("t1", "Waiting", "u2", "idle")],
       waitingByThread: new Map(),
@@ -1090,7 +1214,7 @@ describe("Group Thread directory", () => {
     expect(document.activeElement).toBe(filterButton(view));
   });
 
-  it("keeps the desktop reading bar and task pills outside the phone breakpoint", () => {
+  it("keeps the desktop filter bar and drops the task pills", () => {
     viewport.setWidth(1024);
     const view = directory({
       threads: [
@@ -1101,16 +1225,16 @@ describe("Group Thread directory", () => {
       tasks: [taskOf("tk-idle", "t1", "in_progress")],
       waitingByThread: new Map(),
     });
-    expect(view.container.querySelector("[data-reading-bar]")?.textContent).toContain(
+    expect(view.container.querySelector("[data-reading-bar]")?.textContent).not.toContain(
       "Newest messages first",
     );
-    expect(view.getByRole("button", { name: "Not running 1" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: /Not running/ })).toBeNull();
     expect(
       view.container
         .querySelector("[data-reading-bar]")
         ?.contains(view.getByRole("button", { name: "Filter" })),
     ).toBe(true);
-    expect(matching(view, "Idle task")?.textContent).toContain("Task · Not running");
+    expect(matching(view, "Idle task")?.textContent).not.toContain("Task · Not running");
   });
 
   it("omits the phone reading bar when there is no condition or request", () => {
@@ -1250,12 +1374,7 @@ describe("Group Thread directory", () => {
         return button;
       });
       expect(view.queryByRole("button", { name: "Filter" })).toBeNull();
-      expect(view.container.querySelector("[data-reading-bar]")?.textContent).toContain(
-        "Waiting on you",
-      );
-      expect(
-        view.container.querySelector('[data-reading-bar] button[aria-label="Filter"]'),
-      ).toBeNull();
+      expect(view.container.querySelector("[data-reading-bar]")).toBeNull();
       expect(portaled.getAttribute("aria-label")).toBe("Filter");
       expect(portaled.getAttribute("aria-haspopup")).toBe("dialog");
       expect(portaled.getAttribute("aria-expanded")).toBe("false");

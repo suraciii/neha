@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, onCleanup, onSettled, Show } from "solid-js";
 import {
   BotAvatar,
@@ -118,6 +119,8 @@ interface ChatHeaderProps {
   exportBusy?: boolean;
   groupView: GroupView;
   onGroupView: (view: GroupView) => void;
+  /** The active view's filter trigger, shown in the Group header on desktop. */
+  viewFilter?: JSX.Element;
   taskCount?: number;
   /** Whether the Group already has Threads or root Messages to list. */
   hasThreads?: boolean;
@@ -462,7 +465,9 @@ export default function ChatHeader(props: ChatHeaderProps) {
         ariaHasPopup="menu"
         ariaExpanded={moreMenu()}
         badge={
-          view.team.group() && (props.hasWaitingThread || (props.unreadThreadCount ?? 0) > 0) ? (
+          view.team.group() &&
+          !groupSwitchVisible() &&
+          (props.hasWaitingThread || (props.unreadThreadCount ?? 0) > 0) ? (
             <span
               class={`chat__group-view-dot${props.hasWaitingThread ? " chat__group-view-dot--waiting" : ""}`}
               aria-hidden="true"
@@ -837,6 +842,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
             onChange={(next) => props.onGroupView(next)}
           />
         </Show>
+        {props.viewFilter}
         {/* The pill hides its trigger and popover when no process is running,
           while the phone overflow menu item is gated by the running list
           above. */}
@@ -930,7 +936,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           <Show when={view.team.group()}>{overflowMenu("chat__group-menu-wrap")}</Show>
           <Show when={moreAvailable()}>{overflowMenu("chat__more-wrap")}</Show>
         </div>
-        <Show when={available() && status.failed()}>
+        <Show when={available() && status.failed() && !view.team.group()}>
           <span class="chat__state-wrap" role="status" aria-label={t("chat.failed")}>
             <StatePill
               class="chat__state chat__state--failed"
