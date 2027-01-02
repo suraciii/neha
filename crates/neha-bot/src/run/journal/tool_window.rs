@@ -1184,7 +1184,6 @@ mod tests {
             mcp: catalog,
             unavailable_mcps: unavailable,
             screens: ScreenOffer::NONE,
-            interactive_widgets: false,
         }
     }
 

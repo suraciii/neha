@@ -127,15 +127,6 @@ impl TestSpaceBuilder {
         self
     }
 
-    /// Installs a Deployment feature flag seam on both [`CommandPlane`] and
-    /// [`TestSpace`] so runtime handlers and commands observe live ruleset
-    /// updates.
-    #[cfg(test)]
-    pub(crate) fn deployment_flags(mut self, flags: Arc<dyn crate::seam::DeploymentFlags>) -> Self {
-        self.deployment_flags = Some(flags);
-        self
-    }
-
     /// Installs a custom Control Plane Space directory seam.
     pub(crate) fn directory(mut self, directory: Arc<dyn crate::seam::SpaceDirectory>) -> Self {
         self.directory = directory;

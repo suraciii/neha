@@ -23,9 +23,6 @@ pub struct GuideScene {
     /// those references are advertised there and nowhere else; an unattended or
     /// quiet Run in the same Chat cannot call either tool.
     pub owner_chat: bool,
-    /// Whether the acting User opted into the `interactive_widgets`
-    /// experimental feature (`visual-page`).
-    pub interactive_widgets: bool,
 }
 
 /// Reads the run's context to decide which guides its index may advertise.
@@ -38,7 +35,6 @@ pub fn guide_scene(
     chat: Option<Id>,
     screen_tools: bool,
     hosted_browser: bool,
-    interactive_widgets: bool,
 ) -> GuideScene {
     guide_scene_for_run_view(
         state,
@@ -48,7 +44,6 @@ pub fn guide_scene(
         chat,
         screen_tools,
         hosted_browser,
-        interactive_widgets,
     )
 }
 
@@ -63,7 +58,6 @@ pub(super) fn guide_scene_for_run_view(
     chat: Option<Id>,
     screen_tools: bool,
     hosted_browser: bool,
-    interactive_widgets: bool,
 ) -> GuideScene {
     let home = run
         .and_then(|run| run.computer)
@@ -97,7 +91,6 @@ pub(super) fn guide_scene_for_run_view(
                     .get(&chat)
                     .is_some_and(|chat| chat.owner == acting && chat.bot == bot)
             }),
-        interactive_widgets,
     }
 }
 
@@ -156,9 +149,8 @@ pub(super) fn reference_visible(
         // never saves one, and a Run that read outside content still reads
         // the guide: the save itself decides whether to ask for confirmation.
         ("neha:doc", "skill-authoring") => scene.owner_chat && !scene.threaded && !scene.subagent,
-        // Interactive inline views are offered to non-Subagent Runs only when
-        // the acting User opted into `interactive_widgets`.
-        ("neha:doc", "visual-page") => !scene.subagent && scene.interactive_widgets,
+        // Interactive inline views are offered to every non-Subagent Run.
+        ("neha:doc", "visual-page") => !scene.subagent,
         _ => false,
     }
 }
@@ -201,19 +193,9 @@ pub fn guide_visible(
     chat: Option<Id>,
     screen_tools: bool,
     hosted_browser: bool,
-    interactive_widgets: bool,
     name: &str,
 ) -> bool {
-    let scene = guide_scene(
-        state,
-        bot,
-        acting,
-        run,
-        chat,
-        screen_tools,
-        hosted_browser,
-        interactive_widgets,
-    );
+    let scene = guide_scene(state, bot, acting, run, chat, screen_tools, hosted_browser);
     if let Some(guide) = neha::guides::get(name) {
         return !visible_references(scene, guide).is_empty();
     }
@@ -287,7 +269,6 @@ pub fn run_tools_and_skills(
         chat,
         links,
         0,
-        false,
     )
 }
 
@@ -313,7 +294,6 @@ pub fn run_tools_and_skills_with_budget(
     chat: Option<Id>,
     links: Option<&dyn BotLinksPort>,
     context_window: u32,
-    interactive_widgets: bool,
 ) -> (Vec<neha_loop::ToolSpec>, String) {
     let run_view = run.and_then(|run| {
         state
@@ -332,7 +312,6 @@ pub fn run_tools_and_skills_with_budget(
         chat,
         links,
         context_window,
-        interactive_widgets,
     )
 }
 
@@ -351,7 +330,6 @@ pub(crate) fn run_tools_and_skills_with_budget_for_run_view(
     chat: Option<Id>,
     links: Option<&dyn BotLinksPort>,
     context_window: u32,
-    interactive_widgets: bool,
 ) -> (Vec<neha_loop::ToolSpec>, String) {
     let max_skill_chars = skill_index_chars(context_window);
     let manages_space = state
@@ -403,7 +381,6 @@ pub(crate) fn run_tools_and_skills_with_budget_for_run_view(
                 chat,
                 screen_tools,
                 hosted_browser,
-                interactive_widgets,
             );
             let tracked_work =
                 scene.owner_chat && !scene.threaded && !scene.manages_space && !scene.subagent;
@@ -444,7 +421,7 @@ pub(crate) fn run_tools_and_skills_with_budget_for_run_view(
     tools.retain(|tool| match tool.name.as_str() {
         neha_loop::tools::SKILL => !skills.is_empty() || !guides.is_empty(),
         neha_loop::tools::RUN_SKILL_SCRIPT => has_scripts && !instructions_only,
-        neha_loop::tools::PRESENT_WIDGET => interactive_widgets && !subagent,
+        neha_loop::tools::PRESENT_WIDGET => !subagent,
         name if ssh_only && neha_loop::tools::PROCESS_NAMES.contains(&name) => false,
         _ => true,
     });

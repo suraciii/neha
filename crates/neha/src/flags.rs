@@ -98,9 +98,6 @@ pub enum FeatureFlag {
     /// Enables Local Computer native app control tools (`app_windows`,
     /// `app_observe`, `app_act`).
     LocalAppControl,
-    /// Enables inline interactive HTML/SVG/chart views (`present_widget`)
-    /// and the `visual-page` guide.
-    InteractiveWidgets,
     /// Enables 24-hour unauthenticated temporary chat links (`/c/`) for shared
     /// Bots on Hosted deployments.
     BotTempChatLink,
@@ -129,7 +126,6 @@ impl FeatureFlag {
         Self::VoiceRealtime,
         Self::VoiceLiveTalker,
         Self::LocalAppControl,
-        Self::InteractiveWidgets,
         Self::BotTempChatLink,
         Self::WebhookTriggers,
         #[cfg(any(test, feature = "test-support"))]
@@ -189,16 +185,6 @@ impl FeatureFlag {
                 owner: "computer",
                 introduced_in: "2026.12",
                 review_by: Some("2027.06"),
-            },
-            Self::InteractiveWidgets => FlagMeta {
-                key: "interactive_widgets",
-                stage: FlagStage::Labs {
-                    scope: LabsScope::User,
-                },
-                default: false,
-                owner: "ui",
-                introduced_in: "2026.12",
-                review_by: Some("2027.03"),
             },
             Self::BotTempChatLink => FlagMeta {
                 key: "bot_temp_chat_link",
