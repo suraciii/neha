@@ -442,4 +442,66 @@ describe("snapshot cursor persistence", () => {
     expect(onResumed).toHaveBeenCalledTimes(1);
     expect(refreshAfterResume).toHaveBeenCalledTimes(1);
   });
+
+  it("marks resumed page events historical for the mute fold", async () => {
+    const apply = vi.fn();
+    const { record, handlers } = feed(apply);
+    await record.startFollowing();
+
+    handlers().onSnapshot?.([eventAt("8", "neha.notification.muted")], "9", true);
+
+    expect(apply).toHaveBeenCalledWith(expect.anything(), { historical: true });
+  });
+
+  it("does not replay mute events after calibration overwrites the page", async () => {
+    let handlers!: SubscriptionHandlers;
+    let releaseCalibration!: () => void;
+    const apply = vi.fn();
+    const record = createRecordFeed({
+      commands: {
+        subscribe: vi.fn(async (value: SubscriptionHandlers) => {
+          handlers = value;
+        }),
+        supportsAutomations: () => false,
+      } as unknown as Commands,
+      updateShell: vi.fn(),
+      updateChat: vi.fn(),
+      applyRecordEvent: apply,
+      applyMutedEvent: vi.fn(),
+      calibrate: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseCalibration = resolve;
+          }),
+      ),
+      refreshAfterResume: vi.fn(async () => {}),
+      loadMutes: vi.fn(async () => {}),
+      startPresence: vi.fn(),
+      setAutomationsSupported: vi.fn(),
+      markMutesLoaded: vi.fn(),
+      orderBots: (bots) => bots,
+      seedChats: vi.fn(),
+      seedGroups: vi.fn(),
+      activeConversation: () => null,
+      activeId: () => null,
+      isMobile: () => false,
+      remember: vi.fn(),
+      selectConversation: vi.fn(async () => {}),
+    });
+    await record.startFollowing();
+    handlers.onSnapshot?.([], "1", false);
+    await Promise.resolve();
+    apply.mockClear();
+
+    // The live mute event lands while calibration is reading; it is folded
+    // immediately and must not be replayed over the answer afterwards.
+    const muted = eventAt("2", "neha.notification.muted");
+    handlers.onEvent?.(muted);
+    expect(apply).toHaveBeenCalledTimes(1);
+    releaseCalibration();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(apply).toHaveBeenCalledWith(muted);
+  });
 });

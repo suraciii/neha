@@ -79,8 +79,9 @@ export interface RecordFeedDeps {
   /** Applies a single authoritative `labs_set` result without clobbering sibling keys. */
   applyLabFlag?: (lab: LabFlagView) => void;
   updateChat: (patch: Partial<ChatState>) => void;
-  /** Applies one record event to the page. */
-  applyRecordEvent(event: RecordEvent): void;
+  /** Applies one record event to the page. A historical page event comes from
+   * a resumed snapshot that predates this generation's mute table read. */
+  applyRecordEvent(event: RecordEvent, options?: { historical?: boolean }): void;
   /** Applies a mute event that arrived in a snapshot that was not resumed. */
   applyMutedEvent(event: RecordEvent): void;
   /** Reads every waiting answer after a resumed snapshot. */
@@ -451,7 +452,11 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
                 let applied: string | null = null;
                 try {
                   for (const event of page) {
-                    handleRecordEvent(event);
+                    // A resumed page replays record history from before this
+                    // generation's mute table read: its mutes may hide a scope
+                    // conservatively, but cannot prove a current-generation
+                    // unmute or block the table merge.
+                    applyRecordEvent(event, { historical: true });
                     applied = event.seq;
                   }
                 } catch (reason) {
@@ -577,8 +582,14 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
         calibrating = false;
         if (calibrateEvents === during) calibrateEvents = null;
         // What landed while the reads ran is replayed over the answer, so an
-        // answer the User has already given stays given.
-        for (const event of during) handleRecordEvent(event);
+        // answer the User has already given stays given. Mute events were
+        // already folded into the notification state, which calibration does
+        // not replace; replaying them would apply a historical fact after the
+        // newer table answer and let it win.
+        for (const event of during) {
+          if (event.kind === "neha.notification.muted") continue;
+          handleRecordEvent(event);
+        }
         if (calibrateAgain) {
           const runFull = calibrateAgainFull;
           calibrateAgain = false;

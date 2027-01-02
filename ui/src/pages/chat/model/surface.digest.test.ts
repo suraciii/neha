@@ -28,6 +28,7 @@ function surfaceFor(options: {
   waiting?: number;
   previews?: string[];
   shownFingerprint?: string | null;
+  batchMembers?: () => string[];
 }) {
   const chat = { ...emptyChatState(), ...options.chat } as ChatState;
   const noop = () => undefined;
@@ -37,6 +38,7 @@ function surfaceFor(options: {
       digestWaiting: () => options.waiting ?? 0,
       digestWaitingPreviews: () => options.previews ?? [],
       digestShownFingerprint: () => options.shownFingerprint ?? null,
+      digestBatchMembers: () => options.batchMembers?.() ?? [],
       digestToggleCollapsed: noop,
       digestDismiss: noop,
     } as Record<PropertyKey, unknown>,
@@ -104,6 +106,21 @@ describe("digest card view guards", () => {
     expect(card?.waitingRequests).toBe(1);
     expect(card?.waitingPreviews).toEqual(["Which environment?"]);
     expect(card?.attention.done).toHaveLength(1);
+  });
+
+  it("hides a replaced batch even when the new projection keeps one actionable item", () => {
+    // members [q1, q2] was replaced by [x1 (confirmed unmuted), x2 (unknown)]:
+    // the surface keeps no old fingerprint while the model parks the batch.
+    const surface = surfaceFor({
+      chat: {
+        digest: openDigest({ members: ["q1", "q2"] }),
+        attentionLoaded: true,
+      },
+      waiting: 1,
+      shownFingerprint: "fp-1",
+      batchMembers: () => ["x1", "x2"],
+    });
+    expect(surface.digest.card()).toBeNull();
   });
 
   it("applies the shared first-opening and keep-last gate before mounting", () => {

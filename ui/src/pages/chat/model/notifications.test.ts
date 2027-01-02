@@ -508,4 +508,88 @@ describe("notification mute restoration", () => {
     await Promise.resolve();
     expect(mutes.muteState(group)).toBe("unmuted");
   });
+
+  it("keeps a historical mute conservative without letting it block the table or admit an unmute", async () => {
+    const answers: ((list: NotificationList) => void)[] = [];
+    const mutes = harness(
+      () =>
+        new Promise<NotificationList>((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    const group = { kind: "group", group: "g1" } as const;
+    mutes.invalidate();
+    // A historical mute may hide its scope, but it is not a current-generation
+    // fact: previews stay withheld and the table can still clear it.
+    mutes.applyEvent(mutedEvent(group, true), { historical: true });
+    expect(mutes.muteState(group)).toBe("muted");
+    expect(mutes.muteIsCurrent(group)).toBe(false);
+    expect(mutes.muteFact(group)).toEqual({ state: "unknown", revision: null });
+    const loading = mutes.loadMutes();
+    answers[0]!({ mutes: [] });
+    await loading;
+    expect(mutes.muteState(group)).toBe("unmuted");
+    expect(mutes.muteFact(group)).toEqual({ state: "unmuted", revision: null });
+
+    // A historical unmute never grants a current-generation admission and
+    // never erases a mute before the table answers.
+    mutes.invalidate();
+    mutes.applyEvent(mutedEvent(group, false), { historical: true });
+    expect(mutes.muteState(group)).toBe("unknown");
+    expect(mutes.muteFact(group)).toEqual({ state: "unknown", revision: null });
+    mutes.applyEvent(mutedEvent(group, true));
+    expect(mutes.muteState(group)).toBe("muted");
+    mutes.invalidate();
+    mutes.applyEvent(mutedEvent(group, false), { historical: true });
+    expect(mutes.muteState(group)).toBe("muted");
+    expect(mutes.muteIsCurrent(group)).toBe(false);
+  });
+
+  it("drops an attention count crossed by a live mute fact and re-baselines the next read", async () => {
+    const answers: ((list: NotificationList) => void)[] = [];
+    const mutes = harness(
+      () =>
+        new Promise<NotificationList>((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    const group = { kind: "group", group: "g1" } as const;
+    const loading = mutes.loadMutes();
+    answers[0]!({ mutes: [] });
+    await loading;
+    expect(mutes.commitAttentionProjection(mutes.captureAttentionProjection())).not.toBeNull();
+    const token = mutes.captureAttentionProjection();
+    // A live mute lands while the attention read is on the wire: the old
+    // count cannot prove whether the Space already excluded the scope.
+    mutes.applyEvent(mutedEvent(group, true));
+    expect(mutes.commitAttentionProjection(token)).toBeNull();
+    expect(mutes.muteStateAtProjection(group)).toBe("unmuted");
+
+    // A fresh read captured after the mute records the scope as already muted
+    // at projection time, so a repeat event cannot subtract it again.
+    const next = mutes.captureAttentionProjection();
+    expect(mutes.commitAttentionProjection(next)).not.toBeNull();
+    expect(mutes.muteStateAtProjection(group)).toBe("muted");
+    mutes.applyEvent(mutedEvent(group, true));
+    expect(mutes.muteFact(group).state).toBe("muted");
+    expect(mutes.muteStateAtProjection(group)).toBe("muted");
+  });
+
+  it("commits a projection whose table lands between the attention send and answer", async () => {
+    let answer!: (list: NotificationList) => void;
+    const mutes = harness(
+      () =>
+        new Promise<NotificationList>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const group = { kind: "group", group: "g1" } as const;
+    const loading = mutes.loadMutes();
+    const token = mutes.captureAttentionProjection();
+    expect(mutes.muteStateAtProjection(group)).toBe("unknown");
+    answer({ mutes: [{ scope: group, muted: true }] });
+    await loading;
+    expect(mutes.commitAttentionProjection(token)).not.toBeNull();
+    expect(mutes.muteStateAtProjection(group)).toBe("muted");
+  });
 });

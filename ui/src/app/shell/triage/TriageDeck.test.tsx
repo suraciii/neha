@@ -1679,6 +1679,126 @@ describe("the triage deck", () => {
     expect(document.querySelector('[data-triage-card="q2"]')).toBeTruthy();
   });
 
+  it("keeps a temporarily unconfirmed current card out of handled counts and restores it in place", async () => {
+    const [suspended, setSuspended] = createSignal(false);
+    const [entries, setEntries] = createSignal([
+      questionEntry("q1", "h1"),
+      questionEntry("q2", "h2"),
+    ]);
+    const [muteState, setMuteState] = createSignal<"unmuted" | "unknown">("unmuted");
+    const reports: Array<{ remaining: number; currentHandled: boolean }> = [];
+    const world = makeCommands();
+    render(() => (
+      <BoardRequestsSheet
+        entries={entries()}
+        outcomes={[]}
+        boards={[]}
+        chats={
+          [
+            { id: "h1", bot: "b1" },
+            { id: "h2", bot: "b1" },
+          ] as never
+        }
+        account={account}
+        commands={world.commands}
+        notificationMuteState={() => muteState()}
+        notificationMuteCurrent={() => true}
+        waitingRequests={2}
+        suspended={suspended()}
+        onTriageState={(state) => reports.push(state)}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    expect(deckDialog().textContent).toContain("1 / 2");
+
+    // A reconnect invalidates the mute table: both items are temporarily
+    // withheld, not handled. The suspended return bar stays neutral.
+    flush(() => setSuspended(true));
+    flush(() => setMuteState("unknown"));
+    await waitFor(() =>
+      expect(reports[reports.length - 1]).toEqual({ remaining: 2, currentHandled: false }),
+    );
+    flush(() => setSuspended(false));
+    await waitFor(() =>
+      expect(
+        document.querySelector("[data-triage-finish]")?.getAttribute("data-triage-finish-state"),
+      ).toBe("preview"),
+    );
+    expect(document.querySelector("[data-triage-finish-title]")?.textContent).toBe(
+      t("attention.sheet.title"),
+    );
+    expect(document.querySelector("[data-triage-finish-mark]")).toBeNull();
+    expect(screen.queryByText(t("triage.status.elsewhere"))).toBeNull();
+    expect(deckDialog().textContent).not.toContain("+1");
+
+    // The table confirms: the selected q1 returns in place, with no flash.
+    flush(() => setMuteState("unmuted"));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    expect(deckDialog().textContent).toContain("1 / 2");
+    expect(screen.queryByText(t("triage.status.elsewhere"))).toBeNull();
+    expect(deckDialog().textContent).not.toContain("+1");
+
+    // Positive control: a real removal while suspended still deducts q1.
+    flush(() => setSuspended(true));
+    flush(() => setEntries([questionEntry("q2", "h2")]));
+    await waitFor(() =>
+      expect(reports[reports.length - 1]).toEqual({ remaining: 1, currentHandled: true }),
+    );
+    flush(() => setSuspended(false));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q2"]')).toBeTruthy());
+  });
+
+  it("keeps an unconfirmed open card neutral without announcing handled elsewhere", async () => {
+    const [entries, setEntries] = createSignal([questionEntry("q1", "h1")]);
+    const [muteState, setMuteState] = createSignal<"unmuted" | "unknown">("unmuted");
+    const world = makeCommands();
+    render(() => (
+      <BoardRequestsSheet
+        entries={entries()}
+        outcomes={[]}
+        boards={[]}
+        chats={[{ id: "h1", bot: "b1" }] as never}
+        account={account}
+        commands={world.commands}
+        notificationMuteState={() => muteState()}
+        notificationMuteCurrent={() => true}
+        waitingRequests={1}
+        onOpen={vi.fn()}
+        onOpenOutcome={vi.fn()}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+      />
+    ));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    expect(deckDialog().textContent).toContain("1 / 1");
+
+    flush(() => setMuteState("unknown"));
+    await waitFor(() =>
+      expect(
+        document.querySelector("[data-triage-finish]")?.getAttribute("data-triage-finish-state"),
+      ).toBe("preview"),
+    );
+    expect(document.querySelector("[data-triage-finish-title]")?.textContent).toBe(
+      t("attention.sheet.title"),
+    );
+    expect(screen.queryByText(t("triage.status.elsewhere"))).toBeNull();
+    expect(deckDialog().textContent).not.toContain("+1");
+
+    flush(() => setMuteState("unmuted"));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    expect(deckDialog().textContent).toContain("1 / 1");
+    expect(screen.queryByText(t("triage.status.elsewhere"))).toBeNull();
+    expect(deckDialog().textContent).not.toContain("+1");
+
+    // Positive control: a real removal still reports handled elsewhere.
+    flush(() => setEntries([]));
+    await waitFor(() => expect(screen.getByText(t("triage.status.elsewhere"))).toBeTruthy());
+  });
+
   it("does not show a removed current card as handled elsewhere while suspended", async () => {
     const [suspended, setSuspended] = createSignal(false);
     const [entries, setEntries] = createSignal([

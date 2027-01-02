@@ -59,10 +59,16 @@ export interface CalibrationDeps {
   vaultRevisionOf(id: string): number;
   vaultAnswered(id: string): boolean;
   readVault(): Promise<VaultList | null>;
-  // Captures the confirmed notification-mute facts and returns their revision
-  // for the attention answer being applied, so newer mutes can correct a stale
-  // count without double-subtracting mutes the Space already excluded.
-  noteAttentionProjection(): number;
+  // Captures the confirmed notification-mute facts and fact watermark when
+  // the attention read is sent, and installs that snapshot when its answer
+  // lands (returning the revision newer mutes must pass). A live mute fact
+  // crossing the read makes the count unprovable: commit returns null and the
+  // caller drops the stale count and asks for a fresh calibration.
+  captureAttentionProjection(): import("./notifications").AttentionProjectionToken;
+  commitAttentionProjection(
+    token: import("./notifications").AttentionProjectionToken,
+  ): number | null;
+  requeueAttention(): void;
   attentionUnsupported(): boolean;
   markAttentionUnsupported(): void;
   applyApprovalEvents(): void;
@@ -286,6 +292,10 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         return;
       }
       let attention: AttentionListResult;
+      // Bind the projection to the session, mute generation, and fact
+      // watermark when the read leaves. A mute fact that lands while it is in
+      // flight cannot prove whether the Space already excluded the scope.
+      const projectionToken = deps.captureAttentionProjection();
       try {
         // One read names every request that waits for this User in every Chat
         // and Group, so calibration hydrates one authoritative list instead of
@@ -307,6 +317,14 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         return;
       }
       if (session !== deps.epochs.session()) return;
+      const projectionRevision = deps.commitAttentionProjection(projectionToken);
+      if (projectionRevision === null) {
+        // A newer mute fact (or generation) crossed this read. Drop the stale
+        // count and re-read instead of letting it overwrite the newer effective
+        // number or double-subtract a scope the Space may already exclude.
+        deps.requeueAttention();
+        return;
+      }
       const items = attention.items;
       // The one authoritative list hydrates every projection the attention
       // entries, the waiting-Bot count, and the title read. Each item also
@@ -387,7 +405,6 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         ...Object.keys(deps.chat.groupApprovals),
         ...groupCards.keys(),
       ]);
-      const projectionRevision = deps.noteAttentionProjection();
       deps.setChatState((draft) => {
         // Only the ids this page held before the read may be retired by it. An
         // id a concurrent path added while the answer was in flight (a Vault
@@ -429,6 +446,7 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
             ? 0
             : null;
         draft.attentionProjectionRevision = projectionRevision;
+        draft.attentionGeneration += 1;
         // The Local Computers the Space says need attention, if any. An older
         // Space omits the field and the page treats it as none.
         draft.computerUpdates = attention.computer_updates ?? [];

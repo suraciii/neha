@@ -278,8 +278,12 @@ function foldBoardMessageUnread(
   }
 }
 
-export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
-  if (host.notifications.applyEvent(event)) {
+export function handleRecordEvent(
+  host: RecordHost,
+  event: RecordEvent,
+  options?: { historical?: boolean },
+): void {
+  if (host.notifications.applyEvent(event, options)) {
     if (event.kind === "neha.notification.muted") host.scheduler.queueAttentionRefresh?.();
     return;
   }

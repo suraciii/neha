@@ -1542,7 +1542,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     vaultRevisionOf: (id) => vault.revisionOf(id),
     vaultAnswered: (id) => vault.isAnswered(id),
     readVault: () => vault.readVault(),
-    noteAttentionProjection: notifications.noteAttentionProjection,
+    captureAttentionProjection: notifications.captureAttentionProjection,
+    commitAttentionProjection: notifications.commitAttentionProjection,
+    requeueAttention: () => scheduler.queueAttentionRefresh(),
     attentionUnsupported: () => scheduler.attentionUnsupported(),
     markAttentionUnsupported: () => scheduler.markAttentionUnsupported(),
     applyApprovalEvents: () => applyApprovalEvents(),
@@ -2479,6 +2481,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     retryableCount: () => digestRetryable(),
     unknownWaitingCount: () => digestWaitingUnknown(),
     batchMembers: digestBatchMembers,
+    attentionGeneration: () => chatState.attentionGeneration,
     activeConversation,
     refreshAttention: () => scheduler.queueAttentionRefresh(),
   });
@@ -2502,6 +2505,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   createEffect(
     () => {
       const loaded = chatState.attentionLoaded;
+      // Track the projection generation so a return waiting for a fresh
+      // projection is re-evaluated as soon as calibration lands.
+      const attentionGeneration = chatState.attentionGeneration;
       const waiting = digestWaiting();
       const unknown = digestWaitingUnknown();
       const outcomes = chatState.recentOutcomes;
@@ -2525,6 +2531,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         unresolved: unknown > 0,
         shownFingerprint: digestShownFingerprint(),
         uncertain,
+        generation: attentionGeneration,
         signature: [
           `wait:${waiting}`,
           `backlog:${backlog}`,
@@ -2803,8 +2810,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshApprovalPreferences,
     refreshFeatureFlags,
   };
-  function handleRecordEvent(event: RecordEvent) {
-    foldRecordEvent(recordHost, event);
+  function handleRecordEvent(event: RecordEvent, options?: { historical?: boolean }) {
+    foldRecordEvent(recordHost, event, options);
   }
 
   // The port the app model's record feed consumes: this page's event fold and
@@ -2814,8 +2821,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     commands,
     updateShell,
     updateChat,
-    applyRecordEvent: handleRecordEvent,
-    applyMutedEvent: (event: RecordEvent) => notifications.applyEvent(event),
+    applyRecordEvent: (event: RecordEvent, options?: { historical?: boolean }) =>
+      handleRecordEvent(event, options),
+    applyMutedEvent: (event: RecordEvent) => notifications.applyEvent(event, { historical: true }),
     calibrate,
     snapshotActiveRuns: () => snapshotActiveRuns(chatState.runs),
     reconcileRunsFromLists,

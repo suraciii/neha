@@ -298,6 +298,10 @@ export interface ChatState {
   // may explain part of its stale explicit count; older facts were already
   // reflected by the Space and must not be subtracted twice.
   attentionProjectionRevision: number;
+  // Monotonic count of applied attention projections. A digest trigger that
+  // returned across a reconnect waits for this to move before judging the new
+  // projection, so pre-disconnect cache never consumes the return.
+  attentionGeneration: number;
   // Whether this Space answers the new attention fields. New Spaces omit a zero
   // waiting_requests, so this tells that zero apart from an older Space.
   attentionWaitingRequestsSupported: boolean;
@@ -421,6 +425,7 @@ export function emptyChatState(): ChatState {
     attentionItems: [],
     attentionWaitingRequests: null,
     attentionProjectionRevision: 0,
+    attentionGeneration: 0,
     attentionWaitingRequestsSupported: false,
     handledSummons: {},
     recentOutcomes: [],

@@ -8,6 +8,7 @@
 // the User asks the Primary Bot about progress. The Space decides the backlog
 // and generates the summary; a page that is signed in and active stays quiet.
 
+import { untrack } from "solid-js";
 import type { Commands, Conversation, DigestSnapshotResult } from "@/shared/api";
 import { isGroup } from "@/shared/api";
 import { locale } from "@/shared/i18n";
@@ -97,6 +98,9 @@ export interface DigestDeps {
   // record them so a complete calibration can tell the same members apart
   // from a fully replaced batch.
   batchMembers: () => readonly string[];
+  // Monotonic count of applied attention projections, so a return across a
+  // reconnect can wait for the projection that corresponds to the return.
+  attentionGeneration: () => number;
 }
 
 // One gate shared by the model effect and the page's view exit: a card shows
@@ -188,9 +192,15 @@ function writeLastActive(accountId: string | null, at: number): void {
   }
 }
 
+interface TriggerQualification {
+  trigger: DigestTrigger | "refresh";
+  members: string[];
+  generation: number;
+}
+
 export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   let inflight = false;
-  let nextTrigger: DigestTrigger | "refresh" | null = null;
+  let nextTrigger: TriggerQualification | null = null;
   // Closing or marking the batch seen retires every read and queued trigger
   // that belonged to the batch the User dismissed; a later trigger opens a
   // fresh one.
@@ -200,8 +210,19 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   let lastActive = 0;
   let lastSaved = 0;
   // An away return that could not read the snapshot while the command
-  // connection was down; the next reconnect runs it once.
+  // connection was down (or before the projection of the return landed); the
+  // reconnect/calibration runs it once.
   let pendingAwayRefresh = false;
+  // A projection from before a disconnect is stale: an away trigger waits for
+  // the next applied attention projection instead of consuming the trigger
+  // against the old cache.
+  let projectionStale = false;
+  let staleGeneration: number | null = null;
+  let awaitingGeneration: number | null = null;
+  // The qualification of the first-open read currently on the wire: its
+  // trigger, original projection members, and generation. A complete
+  // calibration that replaces every original member revokes it before commit.
+  let inflightQualification: TriggerQualification | null = null;
   // A legitimate trigger (away/asked) that arrived while the mute table was
   // unconfirmed on an older Space. It is not rendered or counted; once the
   // table confirms, the same trigger is judged once against the trusted count,
@@ -214,6 +235,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     nextTrigger = null;
     pendingAwayRefresh = false;
     pendingQualification = null;
+    inflightQualification = null;
   }
 
   // An open card may keep its last actionable item after the backlog falls
@@ -268,6 +290,15 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     const requestEpoch = epoch;
     const requestBatch = trigger === "refresh" ? (deps.chat.digest?.fingerprint ?? null) : null;
     if (trigger === "refresh" && requestBatch === null) return;
+    const qualification: TriggerQualification | null =
+      trigger === "refresh"
+        ? null
+        : {
+            trigger,
+            members: [...deps.batchMembers()],
+            generation: deps.attentionGeneration(),
+          };
+    if (qualification !== null) inflightQualification = qualification;
     let snapshot: DigestSnapshotResult;
     try {
       snapshot = await deps.commands.command(
@@ -290,6 +321,19 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     if (trigger === "refresh") {
       const current = deps.chat.digest;
       if (current === null || current.fingerprint !== requestBatch) return;
+    }
+    if (qualification !== null) {
+      // Revalidate the original qualification before committing: a complete
+      // calibration that replaced every member of the projection this read
+      // described revokes the trigger; an unconfirmed replacement cannot be
+      // painted under the old answer either.
+      if (
+        inflightQualification !== qualification ||
+        digestBatchReplaced(qualification.members, deps.batchMembers()) ||
+        (deps.attentionGeneration() !== qualification.generation && deps.unknownWaitingCount() > 0)
+      ) {
+        return;
+      }
     }
     if (trigger === "away") pendingAwayRefresh = false;
     if (
@@ -336,6 +380,20 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
 
   async function refresh(trigger: DigestTrigger | "refresh"): Promise<void> {
     if (trigger === "away") {
+      const loaded = untrack(() => deps.chat.attentionLoaded);
+      const generation = untrack(() => deps.attentionGeneration());
+      if (loaded && (projectionStale || deps.commands.isConnected?.() === false)) {
+        // The only projection we hold predates the return's reconnect. Keep
+        // the real away trigger until the projection for this return lands;
+        // never judge it against the pre-disconnect cache.
+        if (!projectionStale) {
+          projectionStale = true;
+          staleGeneration = generation;
+        }
+        pendingAwayRefresh = true;
+        awaitingGeneration = staleGeneration ?? generation;
+        return;
+      }
       // A return with nothing to summarize and an attention table already read
       // needs no Model or command at all.
       const backlog = localBacklog();
@@ -383,8 +441,16 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     }
     if (inflight) {
       // A refresh that arrives while a read is on its way runs once after it;
-      // an explicit open outranks the refresh it interrupted.
-      if (nextTrigger === null || trigger !== "refresh") nextTrigger = trigger;
+      // an explicit open outranks the refresh it interrupted. A queued open
+      // keeps its own original qualification so a replaced batch cannot be
+      // opened by the trigger that waited behind the first read.
+      if (nextTrigger === null || trigger !== "refresh") {
+        nextTrigger = {
+          trigger,
+          members: trigger === "refresh" ? [] : [...deps.batchMembers()],
+          generation: deps.attentionGeneration(),
+        };
+      }
       return;
     }
     inflight = true;
@@ -392,9 +458,21 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       await runRefresh(trigger);
     } finally {
       inflight = false;
+      inflightQualification = null;
       const queued = nextTrigger;
       nextTrigger = null;
-      if (queued !== null) void refresh(queued);
+      if (queued !== null) {
+        if (
+          queued.trigger !== "refresh" &&
+          (digestBatchReplaced(queued.members, deps.batchMembers()) ||
+            (deps.attentionGeneration() !== queued.generation && deps.unknownWaitingCount() > 0))
+        ) {
+          // The queued trigger's original projection was replaced while it
+          // waited; revoke it instead of opening a card for the new batch.
+        } else {
+          void refresh(queued.trigger);
+        }
+      }
     }
   }
 
@@ -508,7 +586,20 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   }
 
   function connectionChanged(connected: boolean): void {
-    if (!connected || !pendingAwayRefresh) return;
+    if (!connected) {
+      if (untrack(() => deps.chat.attentionLoaded)) {
+        projectionStale = true;
+        staleGeneration = untrack(() => deps.attentionGeneration());
+      }
+      return;
+    }
+    if (!pendingAwayRefresh) return;
+    if (projectionStale && untrack(() => deps.chat.attentionLoaded)) {
+      // A reconnect notifies the connection before the recovery page lands.
+      // Keep the away trigger until the new projection answers.
+      awaitingGeneration = staleGeneration ?? untrack(() => deps.attentionGeneration());
+      return;
+    }
     pendingAwayRefresh = false;
     void refresh("away");
   }
@@ -551,6 +642,9 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     if (!started) return;
     started = false;
     hiddenAt = null;
+    projectionStale = false;
+    staleGeneration = null;
+    awaitingGeneration = null;
     cleanup?.();
   }
 
@@ -564,6 +658,31 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   }
 
   function recheckQualification(): void {
+    const generation = deps.attentionGeneration();
+    if (projectionStale && staleGeneration !== null && generation !== staleGeneration) {
+      projectionStale = false;
+      staleGeneration = null;
+    }
+    if (
+      pendingAwayRefresh &&
+      awaitingGeneration !== null &&
+      deps.chat.attentionLoaded &&
+      generation !== awaitingGeneration
+    ) {
+      awaitingGeneration = null;
+      pendingAwayRefresh = false;
+      void refresh("away");
+      return;
+    }
+    if (inflightQualification !== null) {
+      if (
+        digestBatchReplaced(inflightQualification.members, deps.batchMembers()) &&
+        deps.unknownWaitingCount() === 0
+      ) {
+        inflightQualification = null;
+        pendingQualification = null;
+      }
+    }
     if (pendingQualification === null) return;
     if (unknownAffectsThreshold()) return;
     const pending = pendingQualification;

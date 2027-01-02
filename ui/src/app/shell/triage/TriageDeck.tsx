@@ -92,7 +92,7 @@ import PageViewer from "@/widgets/page-viewer";
 import ConversationSlice, { type TriageConversationActions } from "./ConversationSlice";
 import {
   approvalCanLast,
-  buildTriageItems,
+  buildTriageProjection,
   EXPIRY_SOON_MS,
   evaluateVerticalSwipe,
   moveKeyToEnd,
@@ -224,8 +224,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   const reducedMotion = useReducedMotion();
   const now = createNowTicker(30_000);
 
-  const items = createMemo(() =>
-    buildTriageItems({
+  const queueProjection = createMemo(() =>
+    buildTriageProjection({
       entries: props.entries,
       summons: props.summons,
       taskRequests: props.taskRequests,
@@ -241,6 +241,8 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       now: now(),
     }),
   );
+  const items = createMemo(() => queueProjection().items);
+  const withheld = createMemo(() => queueProjection().withheld);
   const unconfirmed = createMemo(() =>
     unconfirmedAttentionCount({
       entries: props.entries,
@@ -259,6 +261,34 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   );
   const itemsByKey = createMemo(() => new Map(items().map((item) => [item.key, item])));
   const liveKeys = createMemo(() => items().map((item) => item.key));
+  const withheldByKey = createMemo(() => new Map(withheld().map((item) => [item.key, item])));
+  // Items temporarily hidden by an unconfirmed or muted scope stay known: they
+  // keep their order slot and selected key, never render, and restore in place
+  // once the projection confirms them. Only an item gone from both lists is a
+  // real removal (answered elsewhere, expired, or dismissed).
+  const hiddenKeys = createMemo(() => {
+    const visible = itemsByKey();
+    const hidden = new Set<string>();
+    for (const item of withheld()) {
+      if (!visible.has(item.key)) hidden.add(item.key);
+    }
+    return hidden;
+  });
+  const knownKeys = createMemo(() => {
+    const seen = new Set<string>();
+    const keys: string[] = [];
+    for (const key of liveKeys()) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      keys.push(key);
+    }
+    for (const item of withheld()) {
+      if (seen.has(item.key)) continue;
+      seen.add(item.key);
+      keys.push(item.key);
+    }
+    return keys;
+  });
   const projection = createMemo<AttentionGroups>(() => {
     if (props.attentionGroups !== undefined) return props.attentionGroups;
     return projectAttentionGroups({
@@ -271,10 +301,11 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   });
 
   const [order, setOrder] = createSignal<string[]>([]);
+  const visibleOrder = createMemo(() => order().filter((key) => !hiddenKeys().has(key)));
   const [currentKey, setCurrentKey] = createSignal<string | null>(
     untrack(() => {
       const focus = props.focusAttentionId ?? null;
-      return focus !== null && liveKeys().includes(focus) ? focus : null;
+      return focus !== null && knownKeys().includes(focus) ? focus : null;
     }),
   );
   const [handledKeys, setHandledKeys] = createSignal<Set<string>>(new Set());
@@ -315,7 +346,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     () => props.focusAttentionId,
     (focus) => {
       if (focus === null || focus === undefined) return;
-      if (untrack(() => liveKeys()).includes(focus) && !untrack(() => handledKeys()).has(focus)) {
+      if (untrack(() => knownKeys()).includes(focus) && !untrack(() => handledKeys()).has(focus)) {
         setCurrentKey(focus);
         setFinishPreview(false);
         setDirectoryOpen(false);
@@ -392,8 +423,9 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   const orderedItems = createMemo(() => {
     const map = itemsByKey();
     const snapshots = itemSnapshots();
-    return order()
-      .map((key) => map.get(key) ?? snapshots.get(key))
+    const settlingKey = settling()?.key ?? null;
+    return visibleOrder()
+      .map((key) => map.get(key) ?? (key === settlingKey ? snapshots.get(key) : undefined))
       .filter((item): item is TriageItem => item !== undefined);
   });
   const focusedKey = createMemo(() => {
@@ -432,7 +464,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   );
   const currentItem = createMemo(() => {
     const key = currentKey();
-    if (key === null) return null;
+    if (key === null || hiddenKeys().has(key)) return null;
     return itemsByKey().get(key) ?? itemSnapshots().get(key) ?? null;
   });
   const motionItems = createMemo(() => {
@@ -440,15 +472,17 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     if (state === null) return null;
     return { outgoing: state.outgoing, incoming: state.incoming };
   });
-  const progress = createMemo(() => triageProgress(order(), currentKey(), handledCount()));
-  const showFinish = () => order().length === 0 || finishPreview();
+  const progress = createMemo(() => triageProgress(visibleOrder(), currentKey(), handledCount()));
+  const showFinish = () => visibleOrder().length === 0 || finishPreview() || currentItem() === null;
   const canMoveEnd = () => {
-    const list = order();
+    const list = visibleOrder();
     const key = currentKey();
-    return key !== null && list.length > 1 && list[list.length - 1] !== key;
+    return (
+      key !== null && !hiddenKeys().has(key) && list.length > 1 && list[list.length - 1] !== key
+    );
   };
   const previousKey = () => {
-    const list = order();
+    const list = visibleOrder();
     const index = list.indexOf(currentKey() ?? "");
     return index > 0 ? (list[index - 1] ?? null) : null;
   };
@@ -474,7 +508,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   const hasResults = () =>
     done().length > 0 || failedOutcomes().length > 0 || (props.computerUpdates?.length ?? 0) > 0;
   const sectionAvailable = (section: AttentionSheetTarget): boolean => {
-    if (section === "waiting") return order().length > 0;
+    if (section === "waiting") return visibleOrder().length > 0;
     if (section === "retryable") return projection().retryable.length > 0;
     if (section === "progress") return projection().progress.length > 0;
     if (section === "computers") return (props.computerUpdates?.length ?? 0) > 0;
@@ -492,9 +526,10 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   // newer than its projection (the card and inbox read the same number). Any
   // part the visible queue cannot explain keeps the round neutral; a pending
   // or unconfirmed mute is not allowed to explain it away.
-  const unexplainedWaiting = () => Math.max(0, (props.waitingRequests ?? 0) - order().length);
+  const unexplainedWaiting = () =>
+    Math.max(0, (props.waitingRequests ?? 0) - visibleOrder().length);
   const finishCleared = () =>
-    order().length === 0 &&
+    visibleOrder().length === 0 &&
     failedOutcomes().length === 0 &&
     (props.computerUpdates?.length ?? 0) === 0 &&
     unconfirmed() === 0 &&
@@ -582,10 +617,17 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   // with a gentle +1, an item answered elsewhere or expired leaves the queue,
   // and the current card moves to its nearest remaining neighbour.
   createEffect(
-    () => ({ keys: liveKeys(), map: itemsByKey(), busy: busyKey() }),
-    ({ keys, map, busy }) => {
+    () => ({
+      keys: knownKeys(),
+      map: itemsByKey(),
+      withheldMap: withheldByKey(),
+      hidden: hiddenKeys(),
+      busy: busyKey(),
+    }),
+    ({ keys, map, withheldMap, hidden, busy }) => {
       setItemSnapshots((current) => {
         const next = new Map(current);
+        for (const [key, item] of withheldMap) next.set(key, item);
         for (const [key, item] of map) next.set(key, item);
         return next;
       });
@@ -610,11 +652,21 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         settlingKey: untrack(settling)?.key ?? null,
         initialized: wasInitialized,
       });
+      const visibleCandidate = result.order.find((key) => !hidden.has(key)) ?? null;
+      let nextCurrent = result.currentKey;
+      if (nextCurrent === null) {
+        nextCurrent = previousCurrent === null ? visibleCandidate : null;
+      } else if (hidden.has(nextCurrent) && previousCurrent === null) {
+        // No selection existed before the hidden key became known: land on a
+        // visible card instead of selecting a temporarily hidden item.
+        nextCurrent = visibleCandidate;
+      }
       setInitialized(result.initialized);
       setOrder(result.order);
-      setCurrentKey(result.currentKey);
-      if (wasInitialized && result.added.length > 0) {
-        setPlusFlash(result.added.length);
+      setCurrentKey(nextCurrent);
+      const visibleAdded = result.added.filter((key) => map.has(key));
+      if (wasInitialized && visibleAdded.length > 0) {
+        setPlusFlash(visibleAdded.length);
         setFinishPreview(false);
         setPreviewSection(null);
         if (flashTimer !== undefined) window.clearTimeout(flashTimer);
@@ -1134,20 +1186,20 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   }
 
   function goNext(): void {
-    const list = order();
+    const list = visibleOrder();
     const index = list.indexOf(currentKey() ?? "");
     if (index >= 0 && index < list.length - 1) selectKey(list[index + 1] ?? null);
   }
 
   function goPrevious(): void {
-    const list = order();
+    const list = visibleOrder();
     const index = list.indexOf(currentKey() ?? "");
     if (index > 0) selectKey(list[index - 1] ?? null);
   }
 
   function moveCurrentToEnd(): void {
     const key = currentKey();
-    if (key === null || !canMoveEnd()) return;
+    if (key === null || hiddenKeys().has(key) || !canMoveEnd()) return;
     if (moving() || busyKey() !== null || settling() !== null) return;
     const currentOrder = order();
     const nextOrder = moveKeyToEnd(currentOrder, key);
@@ -1964,7 +2016,9 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     key: string,
     options: { pending?: boolean; active?: boolean; class?: string },
   ): JSX.Element => {
-    const item = createMemo(() => itemsByKey().get(key) ?? itemSnapshots().get(key) ?? null);
+    const item = createMemo(() =>
+      hiddenKeys().has(key) ? null : (itemsByKey().get(key) ?? itemSnapshots().get(key) ?? null),
+    );
     return (
       <Show when={item()}>
         {(resolved) => (
@@ -2033,7 +2087,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
               <header class="triage__top">
                 <div class="triage__top-lead">
                   <h2 class="triage__heading">{t("triage.title")}</h2>
-                  <Show when={!showFinish() || order().length > 0}>
+                  <Show when={!showFinish() || visibleOrder().length > 0}>
                     <span class="triage__progress triage__progress--static">
                       <span>
                         {progress().position} / {progress().total}
@@ -2066,7 +2120,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
                     <kbd>Esc</kbd>
                   </button>
                 </div>
-                <Show when={!showFinish() || order().length > 0}>
+                <Show when={!showFinish() || visibleOrder().length > 0}>
                   <div class="triage__meter" aria-hidden="true">
                     <i style={{ width: `${progressPercent()}%` }} />
                   </div>
@@ -2118,7 +2172,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
                   <span>{t("triage.fullChat")}</span>
                 </button>
               </Show>
-              <Show when={!showFinish() || order().length > 0}>
+              <Show when={!showFinish() || visibleOrder().length > 0}>
                 <div class="triage__meter" aria-hidden="true">
                   <i style={{ width: `${progressPercent()}%` }} />
                 </div>
@@ -2127,7 +2181,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
           </Show>
 
           <div class="triage__body">
-            <Show when={!phone() && order().length > 0 && !showFinish()}>
+            <Show when={!phone() && visibleOrder().length > 0 && !showFinish()}>
               <aside class="triage__queue" aria-label={t("triage.queue.label")}>
                 {queuePanel(true)}
               </aside>

@@ -1,15 +1,16 @@
 // The Primary Bot digest card's local decisions: which messages ask about
 // progress, when a return counts as away, when a refresh or acknowledgement
 // runs, and how an offline away return flushes after reconnect.
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Commands, Conversation, DigestSnapshotResult } from "@/shared/api";
+import type { BoardTaskOutcome, Commands, Conversation, DigestSnapshotResult } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import {
   createDigestRuntime,
   DIGEST_AWAY_MS,
   DIGEST_LAST_ACTIVE_KEY,
   type DigestRuntime,
+  digestBatchReplaced,
   digestLastActiveKey,
   looksLikeProgressAsk,
 } from "./digest";
@@ -37,6 +38,22 @@ function state(overrides: Partial<ChatState> = {}): ChatState {
   } as unknown as ChatState;
 }
 
+function outcome(task: string, seq: string): BoardTaskOutcome {
+  return {
+    board: "bd1",
+    board_name: "Launch Board",
+    task,
+    thread: `th-${task}`,
+    title: task,
+    state: "completed",
+    result_hint: "",
+    files: [],
+    pages: [],
+    at: "2026-01-01T00:00:00.000Z",
+    seq,
+  };
+}
+
 function snapshot(overrides: Partial<DigestSnapshotResult> = {}): DigestSnapshotResult {
   return {
     waiting: 0,
@@ -56,6 +73,7 @@ function setup(options: {
   retryableCount?: () => number;
   unknownWaitingCount?: () => number;
   batchMembers?: () => readonly string[];
+  attentionGeneration?: () => number;
   activeConversation?: () => Conversation | null;
   connected?: boolean;
   reply?: (name: string, args?: unknown) => Promise<unknown> | unknown;
@@ -86,6 +104,7 @@ function setup(options: {
     retryableCount: options.retryableCount ?? (() => 0),
     unknownWaitingCount: options.unknownWaitingCount ?? (() => 0),
     batchMembers: options.batchMembers ?? (() => []),
+    attentionGeneration: options.attentionGeneration ?? (() => 0),
     activeConversation: options.activeConversation ?? (() => null),
     refreshAttention,
   });
@@ -218,6 +237,48 @@ describe("away detection", () => {
     await settle();
     expect(attempts).toBe(1);
     expect(chat.digest?.fingerprint).toBe("fp-1");
+  });
+
+  it("keeps an away return until the projection for the reconnect lands", async () => {
+    vi.useFakeTimers();
+    const start = new Date("2026-01-01T09:00:00Z").getTime();
+    vi.setSystemTime(start);
+    const [waiting, setWaiting] = createSignal(2);
+    const [members, setMembers] = createSignal<readonly string[]>(["q1", "q2"]);
+    const [generation, setGeneration] = createSignal(0);
+    const chat = state({ attentionLoaded: true });
+    const { runtime, command, setConnected } = setup({
+      chat,
+      waitingCount: () => waiting(),
+      batchMembers: () => members(),
+      attentionGeneration: () => generation(),
+    });
+    runtime.start();
+    flush(() => window.dispatchEvent(new Event("blur")));
+    vi.setSystemTime(start + DIGEST_AWAY_MS + 60_000);
+    runtime.connectionChanged(false);
+    setConnected(false);
+    flush(() => window.dispatchEvent(new Event("focus")));
+    await settle();
+    // The pre-disconnect cache must not consume the return: no snapshot yet.
+    expect(command).not.toHaveBeenCalled();
+
+    // The connection returns before the recovery page; the trigger still
+    // waits for the new projection instead of opening the old batch.
+    setConnected(true);
+    runtime.connectionChanged(true);
+    await settle();
+    expect(command).not.toHaveBeenCalled();
+
+    setWaiting(2);
+    setMembers(["x1", "x2"]);
+    setGeneration(1);
+    flush();
+    runtime.recheckQualification();
+    await settle();
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(chat.digest?.fingerprint).toBe("fp-1");
+    expect(chat.digest?.members).toEqual(["x1", "x2"]);
   });
 
   it("retries an away read that failed while connected on the next reconnect", async () => {
@@ -836,16 +897,20 @@ describe("keeping the last actionable item", () => {
 
     // The two original waits were answered and two unrelated results landed
     // before the held mute table confirmed: the old trigger is not reused.
-    chat.recentOutcomes = [
-      { task: "t-new", seq: "21" },
-      { task: "t-next", seq: "22" },
-    ] as never;
+    chat.recentOutcomes = [outcome("t-new", "21"), outcome("t-next", "22")];
     unknown = 0;
     members = ["outcome:t-new:21", "outcome:t-next:22"];
     runtime.recheckQualification();
     await settle();
     expect(command).not.toHaveBeenCalled();
     expect(chat.digest).toBeNull();
+  });
+
+  it("treats an empty current projection as a replaced batch", () => {
+    expect(digestBatchReplaced(["q1", "q2"], [])).toBe(true);
+    expect(digestBatchReplaced(["q1", "q2"], ["q1"])).toBe(false);
+    expect(digestBatchReplaced(["q1", "q2"], ["x1", "x2"])).toBe(true);
+    expect(digestBatchReplaced([], ["q1"])).toBe(false);
   });
 
   it("opens a deferred trigger when an original member still remains", async () => {

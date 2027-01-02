@@ -1091,7 +1091,7 @@ describe("AppCard fullscreen display mode and focus", () => {
     await waitFor(() => expect(document.activeElement).toBe(restoredAfterApp));
   });
 
-  it("registers a modal layer only in fullscreen and releases it on exit, navigation and unmount", async () => {
+  it("registers a modal layer only in fullscreen and releases it on exit and navigation", async () => {
     const { frame, spy, view } = await mountedCard();
     await handshake(frame, spy);
     expect(modalStackDepth()).toBe(0);

@@ -41,6 +41,19 @@ interface MuteWrite {
   resolve: (saved: boolean) => void;
 }
 
+// A historical record event comes from a resumed/gap snapshot page: it is
+// older than the generation's mute table read. It may conservatively hide a
+// scope, but it can never grant a current-generation unmuted admission.
+const HISTORICAL_GENERATION = -1;
+
+export interface AttentionProjectionToken {
+  readonly generation: number;
+  readonly revision: number;
+  readonly eventRevision: number;
+  readonly tableLoaded: boolean;
+  readonly facts: Map<string, { value: boolean; generation: number }>;
+}
+
 interface MuteQueue {
   epoch: number;
   writes: MuteWrite[];
@@ -80,6 +93,11 @@ export function createNotificationMutes(deps: {
   // mute fact can be told apart from one the Space had already excluded when
   // that projection was taken.
   let recordRevision = 0;
+  // Bumped only by live mute events and accepted writes (not by table reads):
+  // an attention read that crosses one of these facts cannot prove whether the
+  // Space already excluded the scope, so its count must not overwrite a newer
+  // effective number.
+  let eventRevision = 0;
   const confirmed = new Map<string, { value: boolean; generation: number; revision: number }>();
   // The confirmed facts as they stood when the last attention_list projection
   // was applied, so a later mute can be attributed only when the scope was
@@ -144,23 +162,68 @@ export function createNotificationMutes(deps: {
     }
     return { state: "unknown", revision: null };
   };
-  // Captures the confirmed facts at the moment an attention projection lands
-  // and returns the revision newer mute facts must pass to correct its count.
-  const noteAttentionProjection = (): number => {
-    projectionSnapshot = {
-      revision: recordRevision,
-      generation: confirmationGeneration,
-      tableLoaded: tableLoadedGeneration === confirmationGeneration,
+  // Captures the confirmed facts and fact watermark when an attention read is
+  // sent. A response is attributed against the facts as they stood when the
+  // read left, not when it landed.
+  const captureAttentionProjection = (): AttentionProjectionToken => ({
+    generation: confirmationGeneration,
+    revision: recordRevision,
+    eventRevision,
+    tableLoaded: tableLoadedGeneration === confirmationGeneration,
+    facts: new Map(
+      [...confirmed].map(([key, entry]) => [
+        key,
+        { value: entry.value, generation: entry.generation },
+      ]),
+    ),
+  });
+  // Installs a captured projection when no live mute fact crossed the read.
+  // Returns null when a newer fact (or a new confirmation generation) landed
+  // while the read was in flight: the caller drops the stale count and asks
+  // for a fresh projection instead of guessing whether the Space excluded the
+  // scope already.
+  const commitAttentionProjection = (token: AttentionProjectionToken): number | null => {
+    if (token.generation !== confirmationGeneration || token.eventRevision !== eventRevision) {
+      return null;
+    }
+    const snapshot: NonNullable<typeof projectionSnapshot> = {
+      revision: token.revision,
+      generation: token.generation,
+      tableLoaded: token.tableLoaded,
       facts: new Map(
-        [...confirmed].map(([key, entry]) => [
+        [...token.facts].map(([key, entry]) => [
           key,
           { value: entry.value, generation: entry.generation },
         ]),
       ),
     };
+    if (!snapshot.tableLoaded && tableLoadedGeneration === confirmationGeneration) {
+      // The table landed between the attention read leaving and its answer.
+      // Fold what the table proves into the projection snapshot exactly as a
+      // table read landing after a projection does: listed mutes may already
+      // have been excluded from the count; unlisted scopes were unmuted.
+      snapshot.tableLoaded = true;
+      for (const [key, entry] of confirmed) {
+        if (entry.value !== true || entry.generation !== confirmationGeneration) continue;
+        const existing = snapshot.facts.get(key);
+        if (existing === undefined || existing.generation !== snapshot.generation) {
+          snapshot.facts.set(key, { value: true, generation: snapshot.generation });
+        }
+      }
+      for (const [key, entry] of [...snapshot.facts]) {
+        if (entry.value !== true || entry.generation === snapshot.generation) continue;
+        const current = confirmed.get(key);
+        if (current === undefined || current.value !== true) snapshot.facts.delete(key);
+        else snapshot.facts.set(key, { value: true, generation: snapshot.generation });
+      }
+    }
+    projectionSnapshot = snapshot;
     setConfirmedRevision((revision) => revision + 1);
-    return recordRevision;
+    return token.revision;
   };
+  // Convenience for callers with no await between capture and commit.
+  const noteAttentionProjection = (): number =>
+    commitAttentionProjection(captureAttentionProjection())!;
   const muteStateAtProjection = (scope: NotificationScope): AttentionMuteState => {
     confirmedRevision();
     const snapshot = projectionSnapshot;
@@ -203,8 +266,33 @@ export function createNotificationMutes(deps: {
     const key = notificationScopeKey(scope);
     versions.set(key, (versions.get(key) ?? 0) + 1);
     recordVersions.set(key, (recordVersions.get(key) ?? 0) + 1);
+    eventRevision += 1;
     confirmFact(key, event.muted);
     writeDisplay(scope, event.muted);
+  }
+
+  // A mute event from a resumed or gap snapshot page describes the record
+  // before this generation's table read. A historical mute may keep a scope
+  // hidden conservatively, but a historical unmute must not admit content and
+  // must not erase a known mute before the table answers; it is also not a
+  // newer fact that can block the table merge.
+  function applyHistorical(data: unknown): void {
+    if (typeof data !== "object" || data === null) return;
+    const event = data as { user?: unknown; scope?: unknown; muted?: unknown };
+    if (event.user !== deps.account()?.id || typeof event.muted !== "boolean") return;
+    const scope = readScope(event.scope);
+    if (scope === null) return;
+    if (!event.muted) return;
+    const key = notificationScopeKey(scope);
+    const existing = confirmed.get(key);
+    if (existing !== undefined && existing.generation === confirmationGeneration) return;
+    writeDisplay(scope, true);
+    confirmed.set(key, {
+      value: true,
+      generation: HISTORICAL_GENERATION,
+      revision: recordRevision,
+    });
+    setConfirmedRevision((revision) => revision + 1);
   }
 
   // A list answer describes the record when the command ran. Merge it only
@@ -277,17 +365,25 @@ export function createNotificationMutes(deps: {
           // the remaining scopes were confirmed unmuted there.
           if (projectionSnapshot !== null) {
             projectionSnapshot.tableLoaded = true;
+            const listedMuted = new Set<string>();
             for (const item of list.mutes) {
               if (typeof item !== "object" || item === null || item.muted !== true) continue;
               const scope = readScope(item.scope);
               if (scope === null) continue;
               const key = notificationScopeKey(scope);
+              listedMuted.add(key);
               const existing = projectionSnapshot.facts.get(key);
               if (existing === undefined || existing.generation !== projectionSnapshot.generation) {
                 projectionSnapshot.facts.set(key, {
                   value: true,
                   generation: projectionSnapshot.generation,
                 });
+              }
+            }
+            for (const [key, entry] of [...projectionSnapshot.facts]) {
+              if (listedMuted.has(key)) continue;
+              if (entry.value === true && entry.generation !== projectionSnapshot.generation) {
+                projectionSnapshot.facts.delete(key);
               }
             }
           }
@@ -319,9 +415,10 @@ export function createNotificationMutes(deps: {
     setConfirmedRevision((revision) => revision + 1);
   }
 
-  function applyEvent(event: RecordEvent): boolean {
+  function applyEvent(event: RecordEvent, options?: { historical?: boolean }): boolean {
     if (event.kind !== "neha.notification.muted") return false;
-    apply(event.data);
+    if (options?.historical === true) applyHistorical(event.data);
+    else apply(event.data);
     return true;
   }
 
@@ -355,11 +452,13 @@ export function createNotificationMutes(deps: {
         // accepted command is enough to confirm the value the User chose.
         if (queue.epoch === epoch && (versions.get(key) ?? 0) === version) {
           if (writeGeneration === confirmationGeneration) {
+            eventRevision += 1;
             confirmFact(key, write.value);
             recordVersions.set(key, (recordVersions.get(key) ?? 0) + 1);
           } else if (write.value) {
             // A known mute is always safe to keep; an old unmute cannot confirm
             // the new generation.
+            eventRevision += 1;
             confirmFact(key, true);
             recordVersions.set(key, (recordVersions.get(key) ?? 0) + 1);
           }
@@ -388,6 +487,7 @@ export function createNotificationMutes(deps: {
     epoch += 1;
     confirmationGeneration += 1;
     tableLoadedGeneration = null;
+    eventRevision = 0;
     inFlightLoad = null;
     for (const queue of queues.values()) {
       for (const write of queue.writes) write.resolve(false);
@@ -409,6 +509,8 @@ export function createNotificationMutes(deps: {
     muteState,
     muteIsCurrent,
     muteFact,
+    captureAttentionProjection,
+    commitAttentionProjection,
     noteAttentionProjection,
     muteStateAtProjection,
     busy,

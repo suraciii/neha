@@ -53,6 +53,7 @@ import { createPaneWidths } from "@/app/shell/paneWidths";
 import ReconnectNotice from "@/app/shell/ReconnectNotice";
 import Roster from "@/app/shell/Roster";
 import ThisComputerBanner from "@/app/shell/ThisComputerBanner";
+import TriageReturnBar from "@/app/shell/triage/TriageReturnBar";
 import { BotAvatar } from "@/entities/bot";
 import { FileLightbox, PdfPreview } from "@/entities/file";
 import {
@@ -171,7 +172,6 @@ import {
 } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
 import FaultBoundary from "@/shared/ui/FaultBoundary";
-import Icon from "@/shared/ui/Icon";
 import { EntityRefProvider } from "@/shared/ui/Markdown";
 import PushPromptBanner, {
   createPushPromptAttempt,
@@ -840,8 +840,8 @@ export default function App() {
       chatRuntime.recordHooks.markAllGapped();
       boards.detailCache.markAllGapped();
     },
-    applyRecordEvent: (event) => {
-      chatRuntime.recordHooks.applyRecordEvent(event);
+    applyRecordEvent: (event, options) => {
+      chatRuntime.recordHooks.applyRecordEvent(event, options);
       // A deleted or revoked Board must not hydrate from its old detail
       // snapshot on the next open.
       const revokedBoardId = revokedBoardIdForViewer(event, shellState.account?.id);
@@ -3546,31 +3546,11 @@ export default function App() {
                       </Show>
                       <Portal>
                         <Show when={triageSuspended()}>
-                          <div
-                            class="triage-return"
-                            data-triage-return
-                            data-inert-exempt
-                            role="status"
-                          >
-                            <button
-                              type="button"
-                              class="triage-return__button"
-                              onClick={resumeTriage}
-                            >
-                              <Icon name="arrow-left" size="sm" />
-                              <span>
-                                {triageReturn()?.currentHandled
-                                  ? (triageReturn()?.remaining ?? 0) > 0
-                                    ? t("triage.return.handledNext", {
-                                        count: triageReturn()?.remaining ?? 0,
-                                      })
-                                    : t("triage.return.handledDone")
-                                  : t("triage.return.resume", {
-                                      count: triageReturn()?.remaining ?? 0,
-                                    })}
-                              </span>
-                            </button>
-                          </div>
+                          <TriageReturnBar
+                            currentHandled={triageReturn()?.currentHandled === true}
+                            remaining={triageReturn()?.remaining ?? 0}
+                            onResume={resumeTriage}
+                          />
                         </Show>
                       </Portal>
                     </EntityRefProvider>

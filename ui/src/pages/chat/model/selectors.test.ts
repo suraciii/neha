@@ -18,7 +18,11 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import type { AttentionMuteLookup } from "@/shared/lib/domain";
+import type {
+  AttentionMuteFact,
+  AttentionMuteLookup,
+  AttentionMuteState,
+} from "@/shared/lib/domain";
 import { botUsageOf } from "@/test/builders";
 import { createRunRegistry } from "./runRegistry";
 import {
@@ -182,6 +186,10 @@ function setup(
   muted?: AttentionMuteLookup,
   boards: readonly BoardView[] = [],
   muteCurrent?: (scope: NotificationScope) => boolean,
+  facts?: {
+    muteFact?: (scope: NotificationScope) => AttentionMuteFact;
+    muteAtProjection?: (scope: NotificationScope) => AttentionMuteState;
+  },
 ) {
   const [chatState, setChatState] = createStore<ChatState>({ ...emptyChatState(), ...overrides });
   const [account] = createSignal<Account | null>({
@@ -215,6 +223,8 @@ function setup(
     workingPredecessor: () => null,
     muted,
     muteCurrent,
+    muteFact: facts?.muteFact,
+    muteAtProjection: facts?.muteAtProjection,
     boards: () => boards,
   });
   return {
@@ -947,6 +957,121 @@ describe("chat selectors", () => {
         flush();
         // A current-generation Space mute remains the newest fact.
         expect(selectors.digestWaiting()).toBe(0);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+      },
+    );
+  });
+
+  it("never subtracts a post-projection mute that was already unknown at projection time", () => {
+    const [factRevision, setFactRevision] = createSignal(5);
+    const [projected, setProjected] = createSignal<AttentionMuteState>("unknown");
+    inRoot(
+      () =>
+        setup(
+          {
+            chats: [chat("h1")],
+            groups: [group("g1")],
+            questions: {
+              "a-muted": question("a-muted", { chat: "g1", input: { text: "Muted question" } }),
+            },
+            attention: {
+              questions: { "a-muted": "g1" },
+              approvals: {},
+              requests: {},
+              takeovers: {},
+            },
+            attentionItems: [
+              {
+                id: "a-muted",
+                kind: "question",
+                conversation: "g1",
+                conversation_kind: "group",
+                bot: "b1",
+                run: "r1",
+                created_at: at,
+                waiting_on: "u1",
+                summary: "Muted question",
+              } as AttentionItem,
+            ],
+            attentionWaitingRequests: 1,
+            attentionProjectionRevision: 4,
+          },
+          {},
+          {},
+          (scope) => (scope.kind === "group" && scope.group === "g1" ? "muted" : "unmuted"),
+          [],
+          () => true,
+          {
+            muteFact: (scope) =>
+              scope.kind === "group" && scope.group === "g1"
+                ? { state: "muted", revision: factRevision() }
+                : { state: "unmuted", revision: null },
+            muteAtProjection: (scope) =>
+              scope.kind === "group" && scope.group === "g1" ? projected() : "unmuted",
+          },
+        ),
+      ({ selectors }) => {
+        // The late table confirmed g1 muted, but the projection was taken
+        // while g1 was still unknown: the Space may already have excluded it,
+        // so the explicit count of the other live wait must not be reduced.
+        expect(selectors.digestWaiting()).toBe(1);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+        setFactRevision(6);
+        flush();
+        expect(selectors.digestWaiting()).toBe(1);
+        setProjected("muted");
+        flush();
+        expect(selectors.digestWaiting()).toBe(1);
+      },
+    );
+  });
+
+  it("counts one overlapping Group and Bot mute once per waiting entry", () => {
+    inRoot(
+      () =>
+        setup(
+          {
+            chats: [chat("h1")],
+            groups: [group("g1")],
+            questions: {
+              q1: question("q1", { chat: "g1", bot: "b1", input: { text: "One" } }),
+              q2: question("q2", { chat: "g1", bot: "b1", input: { text: "Two" } }),
+            },
+            attention: {
+              questions: { q1: "g1", q2: "g1" },
+              approvals: {},
+              requests: {},
+              takeovers: {},
+            },
+            attentionWaitingRequests: 3,
+            attentionProjectionRevision: 4,
+          },
+          {},
+          {},
+          (scope) =>
+            (scope.kind === "group" && scope.group === "g1") ||
+            (scope.kind === "bot" && scope.bot === "b1")
+              ? "muted"
+              : "unmuted",
+          [],
+          () => true,
+          {
+            muteFact: (scope) =>
+              (scope.kind === "group" && scope.group === "g1") ||
+              (scope.kind === "bot" && scope.bot === "b1")
+                ? { state: "muted", revision: 5 }
+                : { state: "unmuted", revision: null },
+            muteAtProjection: (scope) =>
+              (scope.kind === "group" && scope.group === "g1") ||
+              (scope.kind === "bot" && scope.bot === "b1")
+                ? "unmuted"
+                : "unmuted",
+          },
+        ),
+      ({ selectors }) => {
+        // Explicit three waits; two local entries each overlap Group and Bot
+        // mutes but each entry explains one count, leaving the third neutral.
+        expect(selectors.digestWaiting()).toBe(1);
         expect(selectors.digestWaitingPreviews()).toEqual([]);
       },
     );
