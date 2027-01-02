@@ -6,6 +6,7 @@
 //! kept within [`MAX_CONVERSATION_SNAPSHOT_BYTES`].
 
 use neha::coding_conversation::{CodingConversationTurn, is_safe_session_id};
+use neha::coding_transcript::fit_conversation_turn;
 
 use crate::run::redaction::Scrubbed;
 
@@ -81,109 +82,14 @@ pub fn decode_snapshot(json: &str) -> Option<CodingConversationTurn> {
 /// the tail. A prompt or failure reason still over the budget is trimmed the
 /// same way, and a session id is dropped entirely rather than shortened. Every
 /// change sets `truncated`.
-pub fn fit_turn(mut turn: CodingConversationTurn) -> CodingConversationTurn {
-    if turn.reply_times.len() != turn.replies.len() {
-        turn.reply_times.clear();
-    }
-    if serialized_len(&turn) <= MAX_CONVERSATION_SNAPSHOT_BYTES {
-        return turn;
-    }
-    turn.truncated = true;
-    let reply_times_tracked = !turn.reply_times.is_empty();
-    // Earliest reply paragraphs go first; always keep at least the newest one
-    // until only its tail needs trimming.
-    while turn.replies.len() > 1 && serialized_len(&turn) > MAX_CONVERSATION_SNAPSHOT_BYTES {
-        turn.replies.remove(0);
-        if reply_times_tracked {
-            turn.reply_times.remove(0);
-        }
-    }
-    if serialized_len(&turn) > MAX_CONVERSATION_SNAPSHOT_BYTES
-        && let Some(last) = turn.replies.pop()
-    {
-        let at = if reply_times_tracked {
-            turn.reply_times.pop().flatten()
-        } else {
-            None
-        };
-        let fitted = longest_fitting_prefix(&last, |prefix| {
-            let mut probe = turn.clone();
-            probe.replies.push(prefix.to_owned());
-            if reply_times_tracked {
-                probe.reply_times.push(at);
-            }
-            serialized_len(&probe) <= MAX_CONVERSATION_SNAPSHOT_BYTES
-        });
-        if !fitted.is_empty() {
-            turn.replies.push(fitted);
-            if reply_times_tracked {
-                turn.reply_times.push(at);
-            }
-        }
-    }
-    if serialized_len(&turn) > MAX_CONVERSATION_SNAPSHOT_BYTES
-        && let Some(prompt) = turn.prompt.clone()
-    {
-        let fitted = longest_fitting_prefix(&prompt, |prefix| {
-            let mut probe = turn.clone();
-            probe.prompt = (!prefix.is_empty()).then(|| prefix.to_owned());
-            serialized_len(&probe) <= MAX_CONVERSATION_SNAPSHOT_BYTES
-        });
-        turn.prompt = (!fitted.is_empty()).then_some(fitted);
-    }
-    if serialized_len(&turn) > MAX_CONVERSATION_SNAPSHOT_BYTES
-        && let Some(error) = turn.error.clone()
-    {
-        let fitted = longest_fitting_prefix(&error, |prefix| {
-            let mut probe = turn.clone();
-            probe.error = (!prefix.is_empty()).then(|| prefix.to_owned());
-            serialized_len(&probe) <= MAX_CONVERSATION_SNAPSHOT_BYTES
-        });
-        turn.error = (!fitted.is_empty()).then_some(fitted);
-    }
-    if serialized_len(&turn) > MAX_CONVERSATION_SNAPSHOT_BYTES {
-        turn.prompt_source = None;
-    }
-    if serialized_len(&turn) > MAX_CONVERSATION_SNAPSHOT_BYTES {
-        turn.agent_session_id = None;
-    }
-    if !turn.reply_times.iter().any(Option::is_some) {
-        turn.reply_times.clear();
-    }
-    debug_assert!(
-        serialized_len(&turn) <= MAX_CONVERSATION_SNAPSHOT_BYTES,
-        "a turn without replies, prompt, error, or session id must fit the snapshot budget"
-    );
-    turn
+pub fn fit_turn(turn: CodingConversationTurn) -> CodingConversationTurn {
+    fit_conversation_turn(turn, MAX_CONVERSATION_SNAPSHOT_BYTES)
 }
 
 /// Returns the byte length of one turn's JSON serialization.
+#[cfg(test)]
 fn serialized_len(turn: &CodingConversationTurn) -> usize {
     serde_json::to_string(turn).map_or(usize::MAX, |json| json.len())
-}
-
-/// Returns the longest character-boundary prefix of `text` that `fits`.
-fn longest_fitting_prefix(text: &str, fits: impl Fn(&str) -> bool) -> String {
-    if fits(text) {
-        return text.to_owned();
-    }
-    let ends: Vec<usize> = text
-        .char_indices()
-        .map(|(index, _)| index)
-        .skip(1)
-        .chain(std::iter::once(text.len()))
-        .collect();
-    let (mut low, mut high) = (0_usize, ends.len());
-    while low < high {
-        let mid = (low + high) / 2;
-        if fits(&text[..ends[mid]]) {
-            low = mid + 1;
-        } else {
-            high = mid;
-        }
-    }
-    low.checked_sub(1)
-        .map_or_else(String::new, |index| text[..ends[index]].to_owned())
 }
 
 #[cfg(test)]
@@ -330,6 +236,40 @@ mod tests {
         turn.reply_times = vec![None, None, None, None];
         let fitted = fit_turn(turn);
         assert_eq!(fitted.replies.last().map(String::as_str), Some("newest"));
+        assert!(fitted.reply_times.is_empty());
+    }
+
+    #[test]
+    fn fitting_folds_all_unknown_reply_times_even_under_budget() {
+        let mut turn = turn_with_replies(&["one", "two"]);
+        turn.reply_times = vec![None, None];
+        let fitted = fit_turn(turn);
+        assert!(!fitted.truncated);
+        assert_eq!(fitted.replies, vec!["one".to_owned(), "two".to_owned()]);
+        assert!(fitted.reply_times.is_empty());
+    }
+
+    #[test]
+    fn fitting_drops_all_unknown_reply_times_before_deciding_to_truncate() {
+        let mut reply = "x".repeat(14_000);
+        let mut turn = turn_with_replies(&[reply.as_str()]);
+        loop {
+            turn.replies[0] = reply.clone();
+            let mut with_nulls = turn.clone();
+            with_nulls.reply_times = vec![None];
+            let with_nulls_len = serde_json::to_string(&with_nulls).unwrap().len();
+            let without_nulls_len = serialized_len(&turn);
+            if with_nulls_len > MAX_CONVERSATION_SNAPSHOT_BYTES
+                && without_nulls_len <= MAX_CONVERSATION_SNAPSHOT_BYTES
+            {
+                break;
+            }
+            reply.push('x');
+        }
+        turn.reply_times = vec![None];
+        let fitted = fit_turn(turn);
+        assert!(!fitted.truncated);
+        assert_eq!(fitted.replies, vec![reply]);
         assert!(fitted.reply_times.is_empty());
     }
 }

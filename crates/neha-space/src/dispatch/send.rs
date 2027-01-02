@@ -2224,6 +2224,13 @@ async fn yielded_end_drafts(
     )
     .await
     .map_err(store_error)?;
+    let mut taints = std::collections::HashMap::new();
+    for run in &runs {
+        let taint =
+            neha_bot::run::auto_review::run_taint(context.core.store, context.core.state, run.id)
+                .await;
+        taints.insert(run.id, taint);
+    }
     let state = context
         .core
         .state
@@ -2231,10 +2238,12 @@ async fn yielded_end_drafts(
         .map_err(|_| ApiError::internal("state lock"))?;
     let mut drafts = Vec::new();
     for run in &runs {
-        drafts.extend(neha_bot::run::drafts::stop_run_drafts_with(
+        drafts.extend(neha_bot::run::drafts::stop_run_drafts_with_cause_and_taint(
             &state,
             run,
             pending.get(&run.id),
+            None,
+            taints[&run.id],
         ));
     }
     Ok(drafts)

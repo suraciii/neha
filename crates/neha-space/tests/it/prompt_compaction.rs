@@ -277,9 +277,16 @@ async fn sqlite_compaction_cut_and_recovery_follow_the_prompt_last_wins_set() {
         "the repeated ID's earlier cursor is not a boundary candidate"
     );
     // The start-of-run compaction summarizes the same last-wins prefix.
-    let plan =
-        neha_bot::run::compaction_span_from_snapshot(&snapshot, &State::default(), None, true, 1)
-            .expect("a start-of-run span");
+    let plan = neha_bot::run::compaction_span_from_snapshot(
+        &snapshot,
+        &State::default(),
+        None,
+        true,
+        1,
+        &[],
+        &neha_bot::run::journal::McpCatalog::default(),
+    )
+    .expect("a start-of-run span");
     assert_eq!(plan.up_to_seq, Seq::from_i64(7).unwrap());
 
     // Record the boundary through the real append path, then add the turn the

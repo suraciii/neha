@@ -2467,6 +2467,22 @@ async fn long_run_persists_run_actions_and_hydrates_active_screenshot_generation
             .actions
             .is_empty()
     );
+    let traces = record
+        .reader()
+        .run_traces(&[run, Id::new()], 10)
+        .await
+        .unwrap();
+    assert_eq!(traces.runs.len(), 1, "unknown Run ids are ignored");
+    assert_eq!(traces.runs[0].run.id, run);
+    assert_eq!(traces.runs[0].run.actions.len(), 10);
+    assert_eq!(traces.runs[0].run.actions.first().unwrap().step, 91);
+    assert_eq!(traces.runs[0].run.actions.last().unwrap().step, 100);
+    assert!(
+        record.reader().run_traces(&[run], 0).await.unwrap().runs[0]
+            .run
+            .actions
+            .is_empty()
+    );
     pool.close().await;
 }
 

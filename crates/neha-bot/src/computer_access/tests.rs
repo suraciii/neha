@@ -1773,6 +1773,9 @@ fn a_subagent_inherits_its_parents_taint_for_cross_computer_pivot() {
     let laptop = computer(&mut state, owner, "Laptop");
     let bot = bot(&mut state, owner, home);
     let parent = run(&mut state, &bot, RunOrigin::User);
+    // The live Run start path resolves prior-trace inheritance before the
+    // parent can spawn a Subagent.
+    state.prior_trace_taint_resolved.insert(parent.id);
     let mut child = run(&mut state, &bot, RunOrigin::Subagent);
     child.subagent = Some(Id::new());
     child.subagent_parent = Some(parent.id);

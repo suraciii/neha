@@ -37,9 +37,9 @@ use super::read::FromDbRow;
 use super::read::{
     ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, ActiveMainRun, ActiveSubagentRun,
     AutomationBaselineRequest, AutomationHistoryRow, AutomationOccurrence,
-    BOT_TEMPLATE_LINK_COLUMNS, BotReplyQuery, BotTemplateLinkRow, DeliveryContext,
-    DeliveryContextQuery, FILE_COLUMNS, FailedRunMark, FileSearch, FileSearchMatch,
-    HandoffBudgetRequest, HistoryRequest, HistorySearchRequest, HistorySnapshot,
+    BOT_TEMPLATE_LINK_COLUMNS, BotReplyQuery, BotTemplateLinkRow, ConversationUserRunsQuery,
+    DeliveryContext, DeliveryContextQuery, FILE_COLUMNS, FailedRunMark, FileSearch,
+    FileSearchMatch, HandoffBudgetRequest, HistoryRequest, HistorySearchRequest, HistorySnapshot,
     HistoryWindowRequest, LaneRunQuery, LaneRuns, MEMORY_COLUMNS, MESSAGE_COLUMNS, MessagePageRows,
     MessageSearch, PAGE_COLUMNS, PAGE_PUBLIC_LINK_COLUMNS, PAGE_VERSION_COLUMNS, PageCursor,
     PageLibraryRows, PagePublicLinkRow, PageVersionReadRow, PageWindow, PendingDeliveryQuery,
