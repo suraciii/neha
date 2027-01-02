@@ -2725,6 +2725,8 @@ const app: Record<AppKey, string> = {
   "plugins.add.nothingToEnable":
     "已安装，但没有可启用的技能或 MCP 服务器。请查看详情了解被跳过的项目。",
   "plugins.add.undo": "撤销",
+  "plugins.added.connect": "去连接",
+  "plugins.added.connectNamed": "去连接 {name}",
   "plugins.added.empty": "还没有安装插件。",
   "plugins.added.filter.all": "全部 Bot",
   "plugins.added.filter.none": "未启用",
@@ -2744,10 +2746,13 @@ const app: Record<AppKey, string> = {
   "plugins.cleanup.incomplete": "部分文件未能清理：{detail}",
   "plugins.connection.authHint": "登录或使用令牌连接后即可使用这个服务器。",
   "plugins.connection.authRequired": "待登录",
+  "plugins.connection.cancel": "取消",
+  "plugins.connection.checking": "正在检查登录方式…",
   "plugins.connection.clearLegacySpace": "清除旧共享凭证",
   "plugins.connection.clearLegacySpaceHint":
     "清除后无法恢复，将永久删除凭证库中已停用的旧版 Space 共享凭证，不影响任何成员的个人连接。",
   "plugins.connection.clearLegacySpaceNamed": "清除 {name} 的旧共享凭证",
+  "plugins.connection.configureOAuth": "配置 OAuth 应用",
   "plugins.connection.connected": "已连接",
   "plugins.connection.disconnect": "断开连接",
   "plugins.connection.disconnectHint":
@@ -2789,6 +2794,8 @@ const app: Record<AppKey, string> = {
   "plugins.connection.oauth.githubGuideLink": "打开 GitHub 开发者设置",
   "plugins.connection.oauth.githubGuideScopes":
     "推荐授权范围：{scopes}；如需刷新令牌，再加上 {offlineAccess}。",
+  "plugins.connection.oauth.gmailRequired":
+    "需要配置 Google OAuth 应用后才能通过浏览器登录（可联系管理员，或在 OAuth 应用设置中配置个人应用）",
   "plugins.connection.oauth.infoFailed": "无法读取这个服务器的 OAuth 设置。",
   "plugins.connection.oauth.loading": "正在读取 OAuth 设置…",
   "plugins.connection.oauth.method.basic": "客户端密钥（基本认证）",
@@ -2822,6 +2829,7 @@ const app: Record<AppKey, string> = {
   "plugins.connection.oauth.source.user": "你",
   "plugins.connection.oauth.title": "OAuth 客户端设置",
   "plugins.connection.oauth.titleNamed": "{name} 的 OAuth 客户端设置",
+  "plugins.connection.reopen": "重新打开授权页",
   "plugins.connection.scope": "连接使用范围",
   "plugins.connection.scope.space": "Space 全体成员",
   "plugins.connection.scope.user": "仅自己",
@@ -2833,6 +2841,7 @@ const app: Record<AppKey, string> = {
   "plugins.connection.tokenPreferredHint":
     "此服务器需要先配置 OAuth 应用才能通过浏览器登录。建议使用访问令牌连接，或在 OAuth 客户端设置中配置。",
   "plugins.connection.useToken": "使用访问令牌",
+  "plugins.connection.waiting": "等待浏览器完成登录…",
   "plugins.customMcp.removeHint":
     "移除 {name}？使用它的 Bot 将失去访问权限，已保存的凭证也会清除。",
   "plugins.customMcp.removeNamed": "移除 {name}",

@@ -166,6 +166,29 @@ describe("AddedView", () => {
     expect(onPackageOpen).toHaveBeenCalledWith("g1");
   });
 
+  it("offers Connect on an unconnected installed plugin row instead of Sign in", () => {
+    const { view, onPackageOpen } = renderView();
+    const row = element(view, '[data-package="g1"]');
+    const connect = [...row.querySelectorAll("button")].find(
+      (known) => known.textContent?.trim() === "Connect",
+    );
+    if (!connect) throw new Error("no Connect button on the unconnected row");
+    expect(connect.getAttribute("aria-label")).toBe("Connect reports");
+    expect(row.textContent).not.toContain("Sign in");
+    flush(() => fireEvent.click(connect));
+    expect(onPackageOpen).toHaveBeenCalledWith("g1");
+    view.unmount();
+
+    flush(() => setLocale("zh-CN"));
+    const localized = renderView();
+    const localizedRow = element(localized.view, '[data-package="g1"]');
+    expect(
+      [...localizedRow.querySelectorAll("button")].some(
+        (known) => known.textContent?.trim() === "去连接",
+      ),
+    ).toBe(true);
+  });
+
   it("opens a custom server's connection and Bot controls in place", () => {
     const { view, onBotServer } = renderView();
     const row = element(view, '[data-server="s1"]');

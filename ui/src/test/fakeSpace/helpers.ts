@@ -198,7 +198,9 @@ export function installPreview(
       by_name: existing?.by_name ?? space.account.display_name,
       plugin,
       connected: state.connected,
-      credential: existing?.credential ?? (state.connected ? "user" : "none"),
+      // Context7 is public: a connected public server stores no credential.
+      credential:
+        existing?.credential ?? (state.connected && entry.name !== "context7" ? "user" : "none"),
       ...(state.connected ? {} : { reason: state.reason ?? ("auth_required" as const) }),
     };
   });

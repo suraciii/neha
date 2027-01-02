@@ -120,6 +120,9 @@ export function createLibrary(deps: LibraryDeps) {
   const [libraryBusy, setLibraryBusy] = createSignal(false);
   const [libraryError, setLibraryError] = createSignal<string | null>(null);
   const [signInFallback, setSignInFallback] = createSignal<string | null>(null);
+  const [signingInServer, setSigningInServer] = createSignal<string | null>(null);
+  const [signingInUrl, setSigningInUrl] = createSignal<string | null>(null);
+  const [activeSignIn, setActiveSignIn] = createSignal<string | null>(null);
   const [serverOAuthInfos, setServerOAuthInfos] = createSignal<Record<string, ServerOAuthInfo>>({});
 
   let packageDetailToken = 0;
@@ -145,6 +148,7 @@ export function createLibrary(deps: LibraryDeps) {
     timer: number;
     url: string;
     popup: Window | null;
+    server: string | null;
   }
   const signInWatches = new Map<string, SignInWatch>();
   const signInAsking = new Set<string>();
@@ -1446,6 +1450,9 @@ export function createLibrary(deps: LibraryDeps) {
     if (libraryBusy()) return Promise.resolve();
     const popup = openSignInWindow();
     setSignInFallback(null);
+    setSigningInServer(null);
+    setSigningInUrl(null);
+    setActiveSignIn(null);
     const existing = servers().find(
       (server) => server.name === input.name && server.url === input.url,
     );
@@ -1459,13 +1466,17 @@ export function createLibrary(deps: LibraryDeps) {
     if (libraryBusy()) return Promise.resolve();
     const popup = openSignInWindow();
     setSignInFallback(null);
-    return runSignIn({ server }, popup);
+    setSigningInServer(server);
+    setSigningInUrl(null);
+    setActiveSignIn(null);
+    return runSignIn({ server }, popup, undefined, server);
   }
 
   async function runSignIn(
     args: { server: string } | { name: string; url: string; scope: "space" | "user" },
     popup: Window | null,
     onCompleted?: (result: { server: string; connected: boolean }) => void,
+    server: string | null = null,
   ): Promise<void> {
     beginLibraryWork();
     setLibraryError(null);
@@ -1479,11 +1490,18 @@ export function createLibrary(deps: LibraryDeps) {
         // safe to repeat against another node after a handoff.
         { idempotent: false },
       );
+      setActiveSignIn(started.sign_in);
+      if (server !== null && signingInServer() === server) setSigningInUrl(started.url);
       deliverSignInUrl(started.url, popup);
-      watchSignIn(started.sign_in, started.url, popup, onCompleted);
+      watchSignIn(started.sign_in, started.url, popup, onCompleted, server);
     } catch (reason) {
       closeSignInWindow(popup);
       setLibraryError(messageFor(reason));
+      if (server !== null && signingInServer() === server) {
+        setSigningInServer(null);
+        setSigningInUrl(null);
+        setActiveSignIn(null);
+      }
     } finally {
       endLibraryWork();
     }
@@ -1494,11 +1512,14 @@ export function createLibrary(deps: LibraryDeps) {
     url: string,
     popup: Window | null,
     onCompleted?: (result: { server: string; connected: boolean }) => void,
+    server: string | null = null,
   ): void {
     stopSignIn(signIn);
     const deadline = Date.now() + SIGN_IN_WINDOW_MS;
     const timer = window.setInterval(() => {
-      if (popup?.closed && signInFallback() !== url) setSignInFallback(url);
+      if (activeSignIn() === signIn && popup?.closed && signInFallback() !== url) {
+        setSignInFallback(url);
+      }
       if (signInAsking.has(signIn)) return;
       signInAsking.add(signIn);
       void (async () => {
@@ -1506,12 +1527,12 @@ export function createLibrary(deps: LibraryDeps) {
           const status = await commands.command("mcp_sign_in_status", { sign_in: signIn }, 10_000);
           if (status.state === "pending") {
             if (Date.now() >= deadline) {
-              settleSignIn(signIn, url);
+              settleSignIn(signIn, url, server);
               setLibraryError(t("error.generic"));
             }
             return;
           }
-          settleSignIn(signIn, url);
+          settleSignIn(signIn, url, server);
           if (status.state === "failed") {
             setLibraryError(status.reason ?? t("error.generic"));
             queueLibraryRefresh();
@@ -1526,19 +1547,40 @@ export function createLibrary(deps: LibraryDeps) {
           }
           queueLibraryRefresh();
         } catch (reason) {
-          settleSignIn(signIn, url);
+          settleSignIn(signIn, url, server);
           setLibraryError(messageFor(reason));
         } finally {
           signInAsking.delete(signIn);
         }
       })();
     }, SIGN_IN_POLL_MS);
-    signInWatches.set(signIn, { timer, url, popup });
+    signInWatches.set(signIn, { timer, url, popup, server });
   }
 
-  function settleSignIn(signIn: string, url: string): void {
+  function settleSignIn(signIn: string, url: string, server: string | null): void {
     stopSignIn(signIn);
-    if (signInFallback() === url) setSignInFallback(null);
+    if (activeSignIn() === signIn) {
+      setActiveSignIn(null);
+      if (signInFallback() === url) setSignInFallback(null);
+    }
+    if (server !== null && signingInServer() === server && signingInUrl() === url) {
+      setSigningInServer(null);
+      setSigningInUrl(null);
+    }
+  }
+
+  function cancelServerSignIn(server: string): void {
+    for (const [signIn, watch] of signInWatches) {
+      if (watch.server !== server) continue;
+      stopSignIn(signIn);
+      closeSignInWindow(watch.popup);
+      if (activeSignIn() === signIn) setActiveSignIn(null);
+    }
+    if (signingInServer() === server) {
+      setSigningInServer(null);
+      setSigningInUrl(null);
+      setSignInFallback(null);
+    }
   }
 
   function stopSignIn(signIn: string): void {
@@ -1567,6 +1609,8 @@ export function createLibrary(deps: LibraryDeps) {
     libraryBusy,
     libraryError,
     signInFallback,
+    signingInServer,
+    signingInUrl,
     serverTools: capabilities.serverTools,
     skillDetails: capabilities.skillDetails,
     skillUpdates: capabilities.skillUpdates,
@@ -1617,6 +1661,7 @@ export function createLibrary(deps: LibraryDeps) {
       setBotSkill,
       startSignIn,
       startServerSignIn,
+      cancelServerSignIn,
       clearError: () => setLibraryError(null),
       clearBrowseError: () => setBrowseError(null),
       reloadLibraries: () => refreshLibraries(true),

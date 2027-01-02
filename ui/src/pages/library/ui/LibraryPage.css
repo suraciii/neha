@@ -275,6 +275,20 @@
     overflow-wrap: anywhere;
   }
 
+  .plugin-manual__fallback {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+    overflow-wrap: anywhere;
+  }
+
+  .plugin-manual__fallback a {
+    color: inherit;
+    text-decoration: underline;
+    overflow-wrap: anywhere;
+  }
+
   .plugin-manual__preview-tools {
     display: grid;
     gap: var(--sp-1);
@@ -331,6 +345,48 @@
     display: grid;
   }
 
+  .plugin-connections__server {
+    display: grid;
+    gap: var(--sp-2);
+    padding: var(--sp-3) 0;
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .plugin-connections__head {
+    display: grid;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .plugin-connections__actions,
+  .plugin-connections__waiting,
+  .plugin-connections__secondary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .plugin-connections__fallback {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+    overflow-wrap: anywhere;
+  }
+
+  .plugin-connections__fallback a {
+    color: inherit;
+    text-decoration: underline;
+    overflow-wrap: anywhere;
+  }
+
+  .plugin-connections__checking {
+    margin: 0;
+    font-size: var(--text-sm);
+  }
+
   .plugin-connections__legacy {
     display: flex;
     flex-wrap: wrap;
@@ -351,6 +407,7 @@
     flex-wrap: wrap;
     align-items: flex-end;
     gap: var(--sp-2);
+    width: 100%;
     max-width: 560px;
   }
 
@@ -386,10 +443,25 @@
   .plugin-connections__oauth {
     display: grid;
     gap: var(--sp-3);
+    width: 100%;
     max-width: 560px;
-    margin: 0 0 var(--sp-3);
+    min-width: 0;
+    margin: 0;
     padding: var(--sp-3);
     border-radius: var(--r-md);
+    background: var(--sunken);
+  }
+
+  /* The panel is already sunken; its controls sit on the raised surface with
+     a hairline edge so they do not disappear into the panel. */
+  .plugin-connections__oauth .copyable-value,
+  .plugin-connections__oauth .segmented {
+    border: 1px solid var(--line);
+    background: var(--raised);
+  }
+
+  .plugin-connections__oauth .segmented__item[aria-pressed="true"],
+  .plugin-connections__oauth .segmented__item[aria-selected="true"] {
     background: var(--sunken);
   }
 
@@ -476,10 +548,6 @@
   .plugin-bot__state {
     color: var(--ink-3);
     font-size: var(--text-sm);
-  }
-
-  .library__signin {
-    margin-top: var(--sp-3);
   }
 
   .library__row {

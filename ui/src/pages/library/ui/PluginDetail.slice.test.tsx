@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Bot, Commands } from "@/shared/api";
 import {
+  bindUrl,
   browseView,
   createFakeSpace,
   type FakeSpace,
@@ -119,7 +120,9 @@ describe("PluginDetail slice", () => {
     expect(view.baseElement.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
     expect(view.baseElement.textContent).not.toContain("Connected by");
 
-    click(button(view, "Use access token"));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('input[name="connection_token_s2"]')).toBeTruthy(),
+    );
     const token = element<HTMLInputElement>(view, 'input[name="connection_token_s2"]');
     type(token, "admin-token");
     flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
@@ -142,7 +145,9 @@ describe("PluginDetail slice", () => {
     });
     expect(view.baseElement.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
 
-    click(button(view, "Use access token"));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('input[name="connection_token_s2"]')).toBeTruthy(),
+    );
     type(element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'), "solo-token");
     flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
 
@@ -166,7 +171,9 @@ describe("PluginDetail slice", () => {
     });
     expect(view.baseElement.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
 
-    click(button(view, "Use access token"));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('input[name="connection_token_s2"]')).toBeTruthy(),
+    );
     type(element<HTMLInputElement>(view, 'input[name="connection_token_s2"]'), "user-server-token");
     flush(() => fireEvent.submit(element(view, '[data-connection-server="s2"] form')));
 
@@ -347,6 +354,80 @@ describe("PluginDetail slice", () => {
     expect(space.asked).not.toContain("mcp_connect");
   });
 
+  it("shows the waiting state and blocked-popup link inside the connection row, then cancels", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const { view } = await mountDetail({
+      setup: (s) => {
+        s.servers = s.servers.map((server) =>
+          server.server === "s2"
+            ? { ...server, connected: true, credential: "user", reason: undefined }
+            : server,
+        );
+      },
+    });
+    click(button(view, "Sign in again"));
+    await waitFor(() =>
+      expect(
+        view.baseElement.querySelector('[data-connection-server="s2"] [data-sign-in-waiting="s2"]'),
+      ).toBeTruthy(),
+    );
+    await waitFor(() =>
+      expect(
+        view.baseElement.querySelector('[data-connection-server="s2"] [data-sign-in-fallback] a'),
+      ).toBeTruthy(),
+    );
+    const row = element(view, '[data-connection-server="s2"]');
+    const waiting = row.querySelector<HTMLElement>("[data-sign-in-waiting]");
+    expect(waiting?.querySelector('[role="status"]')?.textContent).toContain(
+      "Waiting for the browser to finish signing in…",
+    );
+    expect(waiting?.querySelector("a")?.getAttribute("href")).toBe(bindUrl("i1"));
+    expect(row.querySelector("[data-sign-in-fallback] a")?.getAttribute("href")).toBe(
+      bindUrl("i1"),
+    );
+    expect(element(view, "[data-sign-in-fallback]").closest('[data-connection-server="s2"]')).toBe(
+      row,
+    );
+
+    click(button(view, "Cancel"));
+    expect(view.baseElement.querySelector("[data-sign-in-waiting]")).toBeNull();
+    expect(view.baseElement.querySelector("[data-sign-in-fallback]")).toBeNull();
+    expect(button(view, "Sign in again")).toBeTruthy();
+  });
+
+  it("clears the waiting state when the browser sign-in finishes", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const { view, space } = await mountDetail({
+      setup: (s) => {
+        s.servers = s.servers.map((server) =>
+          server.server === "s2"
+            ? { ...server, connected: true, credential: "user", reason: undefined }
+            : server,
+        );
+      },
+    });
+    vi.useFakeTimers();
+    try {
+      click(button(view, "Sign in again"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        view.baseElement.querySelector('[data-connection-server="s2"] [data-sign-in-waiting="s2"]'),
+      ).toBeTruthy();
+      expect(
+        view.baseElement.querySelector('[data-connection-server="s2"] [data-sign-in-fallback] a'),
+      ).toBeTruthy();
+
+      space.signInState = "finished";
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(space.asked).toContain("mcp_sign_in_status");
+      expect(view.baseElement.querySelector("[data-sign-in-waiting]")).toBeNull();
+      expect(view.baseElement.querySelector("[data-sign-in-fallback]")).toBeNull();
+      expect(button(view, "Sign in again")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("enables and disables the package from its own more menu", async () => {
     const { view, space } = await mountDetail();
 
@@ -388,6 +469,64 @@ describe("PluginDetail slice", () => {
     expect(details.textContent).toContain("https://github.com/example/reports");
   });
 
+  it("hides a connected public Context7 plugin's connection section through the page", async () => {
+    const { view } = await mountDetail({
+      name: "g-c7",
+      setup: (s) => {
+        s.packages = [
+          ...s.packages,
+          {
+            plugin: "g-c7",
+            name: "context7",
+            version: "1.0.0",
+            commit: null,
+            digest: `sha256:${"7".repeat(64)}`,
+            source: "builtin://official",
+            enabled: true,
+            servers: [
+              {
+                server: "s-c7",
+                name: "mcp",
+                transport: "streamable-http",
+                url: "https://mcp.context7.com/mcp",
+              },
+            ],
+            skills: [],
+          },
+        ];
+        s.servers = [
+          ...s.servers,
+          {
+            server: "s-c7",
+            name: "mcp",
+            url: "https://mcp.context7.com/mcp",
+            scope: "space",
+            user: null,
+            by: "u1",
+            by_name: "Ada",
+            plugin: "g-c7",
+            connected: true,
+            credential: "none",
+          },
+        ];
+        s.mcpTools["s-c7"] = [{ name: "resolve-library-id", description: "Look up docs." }];
+      },
+    });
+    expect(view.baseElement.querySelector('[data-group="connections"]')).toBeNull();
+    expect(view.baseElement.querySelector("[data-connection-server]")).toBeNull();
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-group="tools"]')?.textContent).toContain(
+        "1 tool",
+      ),
+    );
+    showTools(view);
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-group="tools"]')?.textContent).toContain(
+        "resolve-library-id",
+      ),
+    );
+  });
+
   it("loads tools and Skill contents only for the open package", async () => {
     const { view, space } = await mountDetail({
       setup: (s) => {
@@ -427,7 +566,7 @@ describe("PluginDetail slice", () => {
     expect(space.frames).toContainEqual({ name: "skill_detail", args: { skill: "k1" } });
   });
 
-  it("keeps an unreachable server's tools behind the connection prompt", async () => {
+  it("shows an unreachable server's connection failure without a duplicate tools prompt", async () => {
     const { view } = await mountDetail({
       setup: (s) => {
         s.servers = s.servers.map((server) =>
@@ -437,11 +576,14 @@ describe("PluginDetail slice", () => {
     });
 
     await waitFor(() =>
-      expect(view.baseElement.querySelector('[data-tool-server="s2"]')?.textContent).toContain(
-        "This server cannot be reached. Check the address and try again.",
-      ),
+      expect(
+        view.baseElement.querySelector('[data-connection-server="s2"]')?.textContent,
+      ).toContain("Connection failed"),
     );
-    expect(view.baseElement.textContent).toContain("Connection failed");
+    expect(view.baseElement.querySelector('[data-tool-server="s2"]')).toBeNull();
+    expect(view.baseElement.querySelector('[data-connection-server="s2"]')?.textContent).toContain(
+      "The server could not be reached. Check the address and try again.",
+    );
   });
 
   it("rereads tools when details reopen after the server recovers", async () => {
@@ -451,16 +593,23 @@ describe("PluginDetail slice", () => {
       },
     });
     await waitFor(() =>
-      expect(view.baseElement.querySelector('[data-tool-server="s2"]')?.textContent).toContain(
-        "Sign in to view this server's tools.",
-      ),
+      expect(view.baseElement.querySelector('[data-connection-server="s2"]')).toBeTruthy(),
     );
+    expect(view.baseElement.querySelector('[data-tool-server="s2"]')).toBeNull();
     const reads = space.frames.filter(
       (frame) => frame.name === "mcp_tools" && (frame.args as { server?: string })?.server === "s2",
     ).length;
 
     space.servers = space.servers.map((server) =>
       server.server === "s2" ? { ...server, connected: true, reason: undefined } : server,
+    );
+    fake.emit("neha.mcp.server.updated", { server: "s2" });
+    await waitFor(() =>
+      expect(
+        view.baseElement
+          .querySelector('[data-connection-server="s2"] [data-connection-state]')
+          ?.getAttribute("data-connection-state"),
+      ).toBe("connected"),
     );
     click(element(view, "[data-plugins-back]"));
     await waitFor(() => expect(view.baseElement.querySelector("[data-package-detail]")).toBeNull());
@@ -855,7 +1004,11 @@ describe("OAuth client settings slice", () => {
   }
 
   async function openOAuth(view: View, space: FakeSpace, server = "s2"): Promise<HTMLElement> {
-    const toggle = element<HTMLElement>(view, `[data-oauth-toggle="${server}"]`);
+    const toggle = await waitFor(() => {
+      const found = view.baseElement.querySelector<HTMLElement>(`[data-oauth-toggle="${server}"]`);
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     click(toggle);
     await waitFor(() => expect(space.asked).toContain("mcp_oauth_info"));
@@ -867,8 +1020,12 @@ describe("OAuth client settings slice", () => {
   it("lets an Admin save and clear a client without keeping the secret", async () => {
     const { view, space } = await mountDetail();
 
-    // The row still offers the one-button sign-in; only the settings fold away.
-    expect(button(view, "Sign in")).toBeTruthy();
+    // Discovery needs a client, so the row opens the token form without
+    // flashing Sign in; the OAuth settings entry stays explicit.
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('input[name="connection_token_s2"]')).toBeTruthy(),
+    );
+    expect(maybeButton(view, "Sign in")).toBeNull();
     expect(view.baseElement.querySelector('[data-oauth-toggle="s3"]')).toBeNull();
 
     const panel = await openOAuth(view, space);
@@ -969,8 +1126,14 @@ describe("OAuth client settings slice", () => {
       },
     });
 
-    expect(button(view, "Sign in")).toBeTruthy();
-    const toggle = element<HTMLElement>(view, '[data-oauth-toggle="s2"]');
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('input[name="connection_token_s2"]')).toBeTruthy(),
+    );
+    const toggle = await waitFor(() => {
+      const found = view.baseElement.querySelector<HTMLElement>('[data-oauth-toggle="s2"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
     click(toggle);
     await waitFor(() =>
       expect(element(view, '[data-oauth-settings="s2"]').textContent).toContain("My OAuth app"),
@@ -1087,7 +1250,12 @@ describe("OAuth client settings slice", () => {
         s.refuse.mcp_oauth_info = "OAuth discovery is unavailable";
       },
     });
-    click(element<HTMLElement>(view, '[data-oauth-toggle="s2"]'));
+    const toggle = await waitFor(() => {
+      const found = view.baseElement.querySelector<HTMLElement>('[data-oauth-toggle="s2"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    click(toggle);
     await waitFor(() =>
       expect(element(view, '[data-oauth-settings="s2"]').textContent).toContain(
         "The OAuth settings for this server could not be read.",
