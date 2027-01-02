@@ -116,6 +116,19 @@ pub(super) struct ReadyWaiting {
     pub(super) card: PendingCard,
 }
 
+impl ReadyWaiting {
+    /// Returns the stable identifier of the card this waiting entry carries.
+    pub(super) fn key(&self) -> Id {
+        match &self.card {
+            PendingCard::Approval { approval, .. } => *approval,
+            PendingCard::Question { question, .. } => *question,
+            PendingCard::Credential { request, .. } => *request,
+            PendingCard::ControlRequest { request, .. } => *request,
+            PendingCard::SkillSave { message, .. } => *message,
+        }
+    }
+}
+
 /// SQL-loaded row for an Approval or Credential card so channel checks never
 /// read evicted Hot `State::approvals` / `State::vault_requests`.
 #[derive(Default)]
@@ -471,7 +484,7 @@ pub(super) async fn enqueue_waiting(
     let Some(payload) = waiting_payload(server, event).await else {
         return;
     };
-    enqueue_waiting_payload(server, payload, batch, escalating, None).await;
+    enqueue_waiting_payload(server, payload, batch, escalating, None, false).await;
 }
 
 /// Re-enqueues every still-pending blocking card after a restart so a card
@@ -502,57 +515,66 @@ pub(super) async fn enqueue_pending_cards(
                 .await,
         );
     }
-    let mut payloads: Vec<WaitingPayload> = Vec::new();
-    if let Ok(approvals) = server.store.reader().pending_approvals(None, false).await {
-        for view in approvals {
-            let lasting_scope = if view.outgoing_draft.is_none() {
-                lasting_scope_display_for_view(&view)
-            } else {
-                None
-            };
-            payloads.push(WaitingPayload {
-                run: view.run,
-                chat: view.chat,
-                bot: view.bot,
-                acting: view.acting,
-                source: String::new(),
-                card: PendingCard::Approval {
-                    approval: view.approval,
-                    tool: view.tool,
-                    summary: view.summary,
-                    cwd: view.cwd,
-                    cautions: view.cautions,
-                    lasting_scope,
-                    outgoing_draft: view.outgoing_draft.map(Box::new),
-                },
-            });
-        }
-    }
-    if let Ok(requests) = server
+    let approvals = server.store.reader().pending_approvals(None, false).await;
+    let requests = server
         .store
         .reader()
         .pending_vault_requests(None, None, false)
-        .await
+        .await;
+    let mut payloads: Vec<WaitingPayload> = Vec::new();
     {
-        for view in requests {
-            payloads.push(WaitingPayload {
-                run: view.run,
-                chat: view.chat,
-                bot: view.bot,
-                acting: view.acting,
-                source: String::new(),
-                card: PendingCard::Credential {
-                    request: view.request,
-                    label: view.label,
-                    purpose: view.purpose,
-                },
-            });
-        }
-    }
-    let (questions, takeovers) = {
         let Ok(state) = server.state.read() else {
             return;
         };
+        let run_thread = |run: Id| -> Option<Id> {
+            state
+                .runs
+                .get(&run)
+                .and_then(|view| state.run_thread_id(view))
+        };
+        if let Ok(approvals) = approvals {
+            for view in approvals {
+                let lasting_scope = if view.outgoing_draft.is_none() {
+                    lasting_scope_display_for_view(&view)
+                } else {
+                    None
+                };
+                payloads.push(WaitingPayload {
+                    run: view.run,
+                    chat: view.chat,
+                    thread: run_thread(view.run),
+                    bot: view.bot,
+                    acting: view.acting,
+                    source: String::new(),
+                    card: PendingCard::Approval {
+                        approval: view.approval,
+                        tool: view.tool,
+                        summary: view.summary,
+                        cwd: view.cwd,
+                        cautions: view.cautions,
+                        lasting_scope,
+                        outgoing_draft: view.outgoing_draft.map(Box::new),
+                    },
+                });
+            }
+        }
+        if let Ok(requests) = requests {
+            for view in requests {
+                payloads.push(WaitingPayload {
+                    run: view.run,
+                    chat: view.chat,
+                    thread: run_thread(view.run),
+                    bot: view.bot,
+                    acting: view.acting,
+                    source: String::new(),
+                    card: PendingCard::Credential {
+                        request: view.request,
+                        label: view.label,
+                        purpose: view.purpose,
+                    },
+                });
+            }
+        }
         let questions: Vec<_> = state
             .questions
             .values()
@@ -564,6 +586,24 @@ pub(super) async fn enqueue_pending_cards(
             })
             .cloned()
             .collect();
+        for view in questions {
+            payloads.push(WaitingPayload {
+                run: view.run,
+                chat: view.chat,
+                thread: run_thread(view.run),
+                bot: view.bot,
+                acting: view.acting,
+                source: String::new(),
+                card: PendingCard::Question {
+                    question: view.question,
+                    text: view.input.text,
+                    options: view.input.options.unwrap_or_default(),
+                    multi: view.input.multi.unwrap_or(false),
+                    fields: view.input.fields.unwrap_or_default(),
+                    detail: view.input.detail,
+                },
+            });
+        }
         let takeovers: Vec<_> = state
             .runs
             .values()
@@ -579,40 +619,24 @@ pub(super) async fn enqueue_pending_cards(
                     run.clone(),
                     wait.request?,
                     wait.text.clone().unwrap_or_default(),
+                    state.run_thread_id(run),
                 ))
             })
             .collect();
-        (questions, takeovers)
-    };
-    for view in questions {
-        payloads.push(WaitingPayload {
-            run: view.run,
-            chat: view.chat,
-            bot: view.bot,
-            acting: view.acting,
-            source: String::new(),
-            card: PendingCard::Question {
-                question: view.question,
-                text: view.input.text,
-                options: view.input.options.unwrap_or_default(),
-                multi: view.input.multi.unwrap_or(false),
-                fields: view.input.fields.unwrap_or_default(),
-                detail: view.input.detail,
-            },
-        });
-    }
-    for (run, request, text) in takeovers {
-        payloads.push(WaitingPayload {
-            run: run.id,
-            chat: run.chat,
-            bot: run.bot,
-            acting: run.acting,
-            source: String::new(),
-            card: PendingCard::ControlRequest { request, text },
-        });
+        for (run, request, text, thread) in takeovers {
+            payloads.push(WaitingPayload {
+                run: run.id,
+                chat: run.chat,
+                thread,
+                bot: run.bot,
+                acting: run.acting,
+                source: String::new(),
+                card: PendingCard::ControlRequest { request, text },
+            });
+        }
     }
     for payload in payloads {
-        enqueue_waiting_payload(server, payload, batch, escalating, Some(&delivered)).await;
+        enqueue_waiting_payload(server, payload, batch, escalating, Some(&delivered), true).await;
     }
 }
 
@@ -622,6 +646,7 @@ async fn enqueue_waiting_payload(
     batch: &mut WaitingBatch<WaitingEntry>,
     escalating: &mut WaitingBatch<WaitingEntry>,
     delivered: Option<&HashMap<Id, Vec<DeliveredCard>>>,
+    startup_scan: bool,
 ) {
     let facts = load_card_facts(server, payload.chat, &payload.card).await;
     let recipients = {
@@ -671,6 +696,7 @@ async fn enqueue_waiting_payload(
             server.presence.is_run_ui_interacted(payload.run),
             waiting_presence_viewing(&server.presence, user, payload.chat, payload.thread),
             server.presence.has_active_lease(user),
+            startup_scan,
         );
         let entry = WaitingEntry {
             user,
@@ -739,12 +765,17 @@ pub(super) enum WaitingRoute {
 /// `origin` is whether this connection started the Run, `taken_over` whether
 /// the User already answered it in a Neha client, `viewing` whether the User
 /// looks at the card's Conversation in Neha right now, and `active_lease`
-/// whether the User holds any fresh lease, focused or not.
+/// whether the User holds any fresh lease, focused or not. `startup_scan`
+/// marks a card re-enqueued from the Record at startup: a cold Presence cannot
+/// tell an absent desktop from one whose WebSocket has not reconnected yet, so
+/// a non-origin startup card enters the escalation window instead of the
+/// four-second batch.
 pub(super) fn waiting_route(
     origin: bool,
     taken_over: bool,
     viewing: bool,
     active_lease: bool,
+    startup_scan: bool,
 ) -> WaitingRoute {
     if origin {
         // A Run the channel started answers there unless the User already
@@ -759,7 +790,7 @@ pub(super) fn waiting_route(
         // already on the screen they are watching.
         return WaitingRoute::Suppressed;
     }
-    if active_lease {
+    if active_lease || startup_scan {
         return WaitingRoute::Escalating;
     }
     WaitingRoute::Immediate
@@ -981,7 +1012,7 @@ async fn deliver_waiting_connection_mode(
                     let (kind, summary) = missed_waiting_summary(&entry, locale);
                     server
                         .channels
-                        .record_missed_notice(connection.id, kind, summary)
+                        .record_missed_notice_for_card(connection.id, entry.key(), kind, summary)
                         .await;
                 }
                 tracing::debug!(

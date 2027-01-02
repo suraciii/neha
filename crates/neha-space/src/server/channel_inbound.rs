@@ -514,6 +514,9 @@ async fn deliver_missed_notices(
     if connection.kind != ChannelKind::Weixin {
         return Ok(());
     }
+    // Hold the per-connection send guard across read, send, and delete so two
+    // concurrent inbound deliveries cannot both send the same digest.
+    let _send = server.channels.lock_send(connection.id).await;
     let missed = server.channels.missed_notices(connection.id).await;
     if missed.is_empty() {
         return Ok(());
@@ -521,7 +524,7 @@ async fn deliver_missed_notices(
     let ids: Vec<Id> = missed.iter().map(|notice| notice.id).collect();
     let summaries: Vec<String> = missed.into_iter().map(|notice| notice.summary).collect();
     let digest = copy::missed_notices_digest(locale, &summaries);
-    send_channel_text(server, connection, &digest).await?;
+    outbound::send_text_inner(server, connection, &digest).await?;
     server
         .channels
         .delete_missed_notices(connection.id, &ids)
@@ -4134,6 +4137,33 @@ mod tests {
                 .await
                 .is_empty(),
             "a successful digest clears exactly the delivered notices"
+        );
+
+        // A card-keyed missed notice records once even when a restart rescan
+        // sees the same still-pending card again.
+        let card = Id::new();
+        server
+            .channels
+            .record_missed_notice_for_card(
+                connection.id,
+                card,
+                "approval",
+                "Approval waiting".to_owned(),
+            )
+            .await;
+        server
+            .channels
+            .record_missed_notice_for_card(
+                connection.id,
+                card,
+                "approval",
+                "Approval waiting".to_owned(),
+            )
+            .await;
+        assert_eq!(
+            server.channels.missed_notices(connection.id).await.len(),
+            1,
+            "a repeated startup rescan updates the same card's missed notice"
         );
 
         mock_task.abort();

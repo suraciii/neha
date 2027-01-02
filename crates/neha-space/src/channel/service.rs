@@ -1039,7 +1039,7 @@ impl Channels {
 
     /// Atomically reads and removes every persisted delivered-card row matching
     /// `(kind, card_id)` across connections (also pruning process memory).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) async fn take_delivered_cards_for_card(
         &self,
         kind: DeliveredCardKind,
@@ -1138,13 +1138,46 @@ impl Channels {
     /// Records one bounded, desensitized WeChat missed notice while the 24-hour
     /// proactive window is closed.
     pub(crate) async fn record_missed_notice(&self, connection: Id, kind: &str, summary: String) {
+        self.record_missed_notice_with_id(connection, Id::new(), kind, summary)
+            .await;
+    }
+
+    /// Records one missed notice keyed by its card so a restart rescan updates
+    /// the same row instead of appending another copy of the same pending card.
+    pub(crate) async fn record_missed_notice_for_card(
+        &self,
+        connection: Id,
+        card_id: Id,
+        kind: &str,
+        summary: String,
+    ) {
+        let id = Id::from_deterministic(
+            0,
+            &[
+                b"channel-missed-notice",
+                connection.as_uuid().as_bytes(),
+                card_id.as_uuid().as_bytes(),
+                kind.as_bytes(),
+            ],
+        );
+        self.record_missed_notice_with_id(connection, id, kind, summary)
+            .await;
+    }
+
+    async fn record_missed_notice_with_id(
+        &self,
+        connection: Id,
+        id: Id,
+        kind: &str,
+        summary: String,
+    ) {
         let trimmed = summary.trim();
         if trimmed.is_empty() {
             return;
         }
         let bounded: String = trimmed.chars().take(160).collect();
         let notice = StoredChannelMissedNotice {
-            id: Id::new(),
+            id,
             connection_id: connection,
             kind: kind.to_owned(),
             summary: bounded,
