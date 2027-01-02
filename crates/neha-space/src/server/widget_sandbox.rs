@@ -400,8 +400,8 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:transparent}
   function buildSrcdoc(data) {
     var theme = data.resolvedTheme === "dark" ? "dark" : "light";
     // Only whitelisted literals reach this attribute (escaped defensively).
-    // HTML5 merges attributes from a later `<html>` tag in widget markup, so a
-    // model-authored `<html lang>` overrides this default (acceptable).
+    // HTML5 only adds attributes from a later `<html>` start tag when the root
+    // element lacks them, so this host-supplied locale stays authoritative.
     var lang = escapeAttribute(normalizeLang(data.locale));
     var cspMeta =
       '<meta charset="utf-8">' +
@@ -1133,10 +1133,105 @@ pub(crate) fn assemble_standalone_widget_html(
     // any subsequent `<html>`/`<head>` tags, so comments, `<title>`, `<header>`,
     // or missing `<html>` tags can never shadow or bypass the CSP or shim.
     let stripped = strip_leading_doctype(raw_html);
-    // Promote carries no locale context, so standalone Pages default to `en`;
-    // HTML5 merges attributes from a later `<html>` tag in widget markup, so a
-    // model-authored `<html lang>` overrides this default (acceptable).
-    format!("<!doctype html>\n<html lang=\"en\">\n{head}{stripped}\n")
+    // Promote carries no locale context, so standalone Pages default to `en`.
+    // HTML5 never overwrites an attribute already present on the root `<html>`,
+    // so emitting `lang="en"` would lock out a model-authored `<html lang>`.
+    // Omit the default when the widget markup declares its own `lang`.
+    let html_open = if leading_html_declares_lang(stripped) {
+        "<html>"
+    } else {
+        "<html lang=\"en\">"
+    };
+    format!("<!doctype html>\n{html_open}\n{head}{stripped}\n")
+}
+
+/// Returns whether `html` opens with an `<html>` start tag that declares its
+/// own `lang` attribute, skipping leading whitespace and HTML comments.
+fn leading_html_declares_lang(html: &str) -> bool {
+    let mut rest = html.trim_start();
+    while let Some(after) = rest.strip_prefix("<!--") {
+        let Some(end) = after.find("-->") else {
+            return false;
+        };
+        rest = after[end + 3..].trim_start();
+    }
+    let bytes = rest.as_bytes();
+    if bytes.len() < 5 || !bytes[..5].eq_ignore_ascii_case(b"<html") {
+        return false;
+    }
+    let after_name = &rest[5..];
+    if !after_name
+        .as_bytes()
+        .first()
+        .is_some_and(|byte| byte.is_ascii_whitespace() || matches!(*byte, b'>' | b'/'))
+    {
+        return false;
+    }
+    let Some(tag_end) = after_name.find('>') else {
+        return false;
+    };
+    let attrs = &after_name[..tag_end];
+    let attr_bytes = attrs.as_bytes();
+    let mut index = 0;
+    while index < attr_bytes.len() {
+        while index < attr_bytes.len()
+            && (attr_bytes[index].is_ascii_whitespace() || attr_bytes[index] == b'/')
+        {
+            index += 1;
+        }
+        if index >= attr_bytes.len() {
+            break;
+        }
+        let name_start = index;
+        while index < attr_bytes.len()
+            && !attr_bytes[index].is_ascii_whitespace()
+            && !matches!(attr_bytes[index], b'=' | b'>' | b'/')
+        {
+            index += 1;
+        }
+        let name = &attrs[name_start..index];
+        let mut next = index;
+        while next < attr_bytes.len() && attr_bytes[next].is_ascii_whitespace() {
+            next += 1;
+        }
+        if next < attr_bytes.len() && attr_bytes[next] == b'=' {
+            next += 1;
+            while next < attr_bytes.len() && attr_bytes[next].is_ascii_whitespace() {
+                next += 1;
+            }
+            if next < attr_bytes.len() && matches!(attr_bytes[next], b'"' | b'\'') {
+                let quote = attr_bytes[next];
+                next += 1;
+                let value_start = next;
+                while next < attr_bytes.len() && attr_bytes[next] != quote {
+                    next += 1;
+                }
+                let value = &attrs[value_start..next];
+                if next < attr_bytes.len() {
+                    next += 1;
+                }
+                if name.eq_ignore_ascii_case("lang") && !value.trim().is_empty() {
+                    return true;
+                }
+            } else {
+                let value_start = next;
+                while next < attr_bytes.len()
+                    && !attr_bytes[next].is_ascii_whitespace()
+                    && attr_bytes[next] != b'>'
+                {
+                    next += 1;
+                }
+                let value = &attrs[value_start..next];
+                if name.eq_ignore_ascii_case("lang") && !value.trim().is_empty() {
+                    return true;
+                }
+            }
+            index = next;
+        } else {
+            index = next;
+        }
+    }
+    false
 }
 
 fn strip_leading_doctype(html: &str) -> &str {
@@ -1322,6 +1417,24 @@ mod tests {
         assert!(!isolated_doc.contains("::-webkit-scrollbar"));
         assert!(isolated_doc.contains("<body>ok</body>"));
 
+        // A Chinese standalone Page keeps its model-authored `<html lang="zh-CN">`
+        // instead of being locked to the default `en`.
+        let chinese = assemble_standalone_widget_html(
+            "<!doctype html><html lang=\"zh-CN\"><head></head><body><p>你好</p></body></html>",
+            &isolated,
+            &[],
+            &[],
+        );
+        assert!(chinese.starts_with("<!doctype html>\n<html>\n"));
+        assert!(!chinese.starts_with("<!doctype html>\n<html lang=\"en\">\n"));
+        assert!(chinese.contains("<html lang=\"zh-CN\">"));
+        assert!(leading_html_declares_lang(
+            "<!-- comment --> <HTML LANG='zh-CN'>"
+        ));
+        assert!(!leading_html_declares_lang("<html><head></head>"));
+        assert!(!leading_html_declares_lang("<html data-lang=\"zh-CN\">"));
+        assert!(!leading_html_declares_lang("<div>no html</div>"));
+
         // Tricky HTML edge cases: missing <html>/<head>, comment-shadowed <head>,
         // <header> tag, and `$&`/`$`/`$1` replacement tokens in bundled JS.
         for tricky in [
@@ -1457,8 +1570,23 @@ mod tests {
         assert!(NEHA_WIDGET_BASE_CSS.contains("background-clip: padding-box;"));
         assert!(NEHA_WIDGET_BASE_CSS.contains("h1 {\n  font-size: 20px;\n}"));
         assert!(NEHA_WIDGET_BASE_CSS.contains("table:has(tr > :nth-child(4))"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains(":where(table:has(tr > :nth-child(4)))"));
         assert!(NEHA_WIDGET_BASE_CSS.contains(".table-wrap {"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains(":where(.table-wrap > table)"));
         assert!(NEHA_WIDGET_BASE_CSS.contains("button:disabled"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains("button:hover:not(:disabled)"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains("button.primary:hover:not(:disabled)"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains(".seg > button:hover:not(:disabled)"));
+        let range_idx = NEHA_WIDGET_BASE_CSS
+            .find("input[type=\"range\"]")
+            .expect("range input rule");
+        let disabled_idx = NEHA_WIDGET_BASE_CSS
+            .find("button:disabled,")
+            .expect("disabled control rule");
+        assert!(
+            range_idx < disabled_idx,
+            "disabled controls must win over the range pointer cursor"
+        );
         assert!(NEHA_WIDGET_BASE_CSS.contains("input[type=\"date\"]"));
         assert!(NEHA_WIDGET_BASE_CSS.contains("input[type=\"email\"]"));
         assert!(NEHA_WIDGET_BASE_CSS.contains("@media (pointer: coarse)"));
@@ -1470,6 +1598,13 @@ mod tests {
             .find("@media print")
             .expect("print block");
         assert!(coarse_idx < forced_idx && print_idx < forced_idx);
+        let print_block = &NEHA_WIDGET_BASE_CSS[print_idx..forced_idx];
+        assert!(print_block.contains(":root:not([data-neha-theme=\"light\"])"));
+        assert!(print_block.contains("--chart-1: #0a0a0a;"));
+        assert!(print_block.contains("--tint-blue-bg: #eff5fd;"));
+        assert!(print_block.contains("--success: #166f30;"));
+        assert!(print_block.contains("--ink-4: #606060;"));
+        assert!(print_block.contains("  tr,\n  pre {"));
 
         for selector in [".panel", ".seg", ".callout", ".badge", ".bench-track"] {
             assert!(
