@@ -14,6 +14,7 @@ import {
   type Group,
   isGroup,
   type Message,
+  type NotificationScope,
   type PlanEntry,
   type PlanProgress,
   type RunActivity,
@@ -269,6 +270,10 @@ export interface ChatSelectorInputs {
   // has no confirmed mute table yet; callers keep authoritative counts but
   // omit previews/content they cannot prove unmuted.
   muted?: AttentionMuteLookup;
+  // Whether a known mute is a fact of the current generation rather than an
+  // old-generation conservative carry. Omitted means every known state is
+  // current, which keeps pure selector tests simple.
+  muteCurrent?: (scope: NotificationScope) => boolean;
   // The reader's visible Boards, so an older Space's item without raw
   // metadata can confirm a Board container instead of guessing its kind.
   boards?: () => readonly BoardView[];
@@ -291,6 +296,7 @@ export function createChatSelectors({
   isRootRun,
   workingPredecessor,
   muted,
+  muteCurrent,
   boards,
 }: ChatSelectorInputs) {
   const uncertain = connectionUncertain ?? (() => false);
@@ -536,6 +542,7 @@ export function createChatSelectors({
   // visibility and dismissal. Retryable failed Task outcomes stay out.
   const unmutedWaiting = createMemo<{
     trustedCount: number;
+    unknownCount: number;
     entries: AttentionEntry[];
     previewableEntries: AttentionEntry[];
     summons: SummonAttentionItem[];
@@ -543,9 +550,12 @@ export function createChatSelectors({
     taskRequests: TaskRequestAttentionItem[];
     previewableTaskRequests: TaskRequestAttentionItem[];
   }>(() => {
-    if (muted?.({ kind: "space" }) === "muted") {
+    const space = muted?.({ kind: "space" });
+    const spaceCurrent = space === "muted" && (muteCurrent?.({ kind: "space" }) ?? true);
+    if (spaceCurrent) {
       return {
         trustedCount: 0,
+        unknownCount: 0,
         entries: [],
         previewableEntries: [],
         summons: [],
@@ -570,6 +580,7 @@ export function createChatSelectors({
       boards: localBoards(),
     };
     let trustedCount = 0;
+    let unknownCount = 0;
     for (const entry of attentionEntries()) {
       const id = attentionId(entry);
       if (seen.has(id)) continue;
@@ -583,12 +594,14 @@ export function createChatSelectors({
         },
         scopeLists,
       );
-      const mute = attentionScopeMuteState(muted, scope);
+      const mute = attentionScopeMuteState(muted, scope, muteCurrent);
       if (mute === "muted") continue;
       entries.push(entry);
       if (mute === "unmuted") {
         trustedCount += 1;
         if (scope.conversationKind !== null) previewableEntries.push(entry);
+      } else {
+        unknownCount += 1;
       }
     }
     const summons: SummonAttentionItem[] = [];
@@ -609,12 +622,15 @@ export function createChatSelectors({
           },
           scopeLists,
         ),
+        muteCurrent,
       );
       if (mute === "muted") continue;
       summons.push(item);
       if (mute === "unmuted") {
         trustedCount += 1;
         previewableSummons.push(item);
+      } else {
+        unknownCount += 1;
       }
     }
     const taskRequests: TaskRequestAttentionItem[] = [];
@@ -635,16 +651,20 @@ export function createChatSelectors({
           },
           scopeLists,
         ),
+        muteCurrent,
       );
       if (mute === "muted") continue;
       taskRequests.push(item);
       if (mute === "unmuted") {
         trustedCount += 1;
         previewableTaskRequests.push(item);
+      } else {
+        unknownCount += 1;
       }
     }
     return {
       trustedCount,
+      unknownCount,
       entries,
       previewableEntries,
       summons,
@@ -660,13 +680,20 @@ export function createChatSelectors({
   // are intentionally excluded: they appear in the Triage deck's Failed
   // section with Retry, and never light the Roster Inbox, title, or Dock count.
   const waitingRequests = createMemo(() => {
-    if (muted?.({ kind: "space" }) === "muted") return 0;
+    const space = muted?.({ kind: "space" });
+    const spaceCurrent = space === "muted" && (muteCurrent?.({ kind: "space" }) ?? true);
     // The Space's attention_list answer is the authority: it already applies
     // visibility, dismissal, and mutes, and it counts summons and Task
     // requests the page may not have hydrated yet. Older Spaces omit the field
     // and fall back to the local projection above.
     const authoritative = chatState.attentionWaitingRequests;
-    if (typeof authoritative === "number") return authoritative;
+    if (typeof authoritative === "number") {
+      // A current-generation Space mute is the newest fact and still hides a
+      // stale explicit count; an old-generation carry cannot deny a fresh
+      // authoritative answer.
+      return spaceCurrent ? 0 : authoritative;
+    }
+    if (space === "muted") return 0;
     // Without an explicit authoritative count (an older Space, or a modern
     // zero answer before its field support is known) only locally confirmed
     // unmuted requests are a definite wait. An unconfirmed scope cannot fill
@@ -679,6 +706,10 @@ export function createChatSelectors({
   // previews read only the safe field each request kind declares for the
   // reader: never an Approval's command detail, path, or credential value.
   const digestWaiting = waitingRequests;
+  const digestWaitingUnknown = createMemo(() => {
+    if (typeof chatState.attentionWaitingRequests === "number") return 0;
+    return unmutedWaiting().unknownCount;
+  });
   const digestWaitingPreviews = createMemo(() => {
     const limit = Math.min(2, digestWaiting());
     if (limit <= 0) return [] as string[];
@@ -883,6 +914,7 @@ export function createChatSelectors({
     shownActivities,
     shownActivity,
     digestWaiting,
+    digestWaitingUnknown,
     digestWaitingPreviews,
     waitingBots,
     waitingRequests,

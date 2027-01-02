@@ -141,9 +141,18 @@ export function resolveAttentionScope(
 export function attentionScopeMuteState(
   lookup: AttentionMuteLookup | undefined,
   scope: AttentionMuteScope,
+  current?: (scope: NotificationScope) => boolean,
 ): AttentionMuteState {
   if (lookup === undefined) return "unmuted";
-  const space = lookup({ kind: "space" });
+  // An old-generation conservative mute hides content until the new
+  // generation confirms it, but it is not a current fact: callers that must
+  // decide counts or completion treat it as unknown rather than muted.
+  const resolve = (candidate: NotificationScope): AttentionMuteState => {
+    const state = lookup(candidate);
+    if (state === "muted" && current !== undefined && !current(candidate)) return "unknown";
+    return state;
+  };
+  const space = resolve({ kind: "space" });
   if (space === "muted") return "muted";
   let unknown = space === "unknown";
   if (scope.conversationId !== null) {
@@ -151,8 +160,8 @@ export function attentionScopeMuteState(
     if (kind === "group" || kind === "board") {
       const container =
         kind === "group"
-          ? lookup({ kind: "group", group: scope.conversationId })
-          : lookup({ kind: "board", board: scope.conversationId });
+          ? resolve({ kind: "group", group: scope.conversationId })
+          : resolve({ kind: "board", board: scope.conversationId });
       if (container === "muted") return "muted";
       if (container === "unknown") unknown = true;
     } else if (kind === null) {
@@ -162,7 +171,7 @@ export function attentionScopeMuteState(
     }
   }
   if (scope.botId !== null) {
-    const bot = lookup({ kind: "bot", bot: scope.botId });
+    const bot = resolve({ kind: "bot", bot: scope.botId });
     if (bot === "muted") return "muted";
     if (bot === "unknown") unknown = true;
   }

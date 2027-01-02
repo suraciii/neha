@@ -20,6 +20,7 @@ import {
   firstFocusable,
   holdFocusIn,
   openShortcutLayer,
+  useModalLayer,
   useReducedMotion,
 } from "@/shared/lib/interaction";
 import { createHistoryDialog } from "@/shared/lib/navigation";
@@ -84,6 +85,7 @@ export default function FileLightbox(props: FileLightboxProps) {
   const desktop = () => !narrow();
   const reduced = useReducedMotion();
   const titleId = createUniqueId();
+  useModalLayer(() => true);
 
   let rootLayer: HTMLDivElement | undefined;
   let stage: HTMLDivElement | undefined;

@@ -443,7 +443,15 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
             // Any snapshot after the first, a resumed snapshot, or a gap
             // snapshot starts a new mute-confirmation generation before its
             // events and the calibration that follows are applied.
-            if (wasInitialHandled || resumed) invalidateMutes?.();
+            const invalidatedMutes = wasInitialHandled || resumed;
+            if (invalidatedMutes) {
+              invalidateMutes?.();
+              // A generation change is bound to a read for that generation:
+              // the first resumed snapshot, a cursor gap, and a repeated
+              // snapshot while an earlier read is still unsettled all ensure
+              // the newest generation asks for its own table.
+              void loadMutes();
+            }
             const page = events ?? [];
             if (resumed) {
               let applied: string | null = null;
@@ -488,7 +496,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
               onResumed?.();
               void refreshAfterResume();
               if (mutesLoadedThisSession) {
-                void Promise.all([loadMutes(), loadReadState?.()]);
+                void loadReadState?.();
               }
               if (wasInitialHandled) {
                 void loadFeatureFlags();
@@ -506,6 +514,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
           },
           onCursorExpired: () => {
             invalidateMutes?.();
+            void loadMutes();
             clearCursor();
           },
           onError: (reason) => {

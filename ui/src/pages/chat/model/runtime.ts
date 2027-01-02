@@ -2274,6 +2274,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     chatStatus,
     computerUpdates,
     digestWaiting,
+    digestWaitingUnknown,
     digestWaitingPreviews,
     groupProgress,
     groupStates,
@@ -2302,6 +2303,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     isRootRun: (run) => registry.isRootRun(run),
     workingPredecessor,
     muted: notifications.muteState,
+    muteCurrent: notifications.muteIsCurrent,
     boards: () => deps.boards?.() ?? [],
   });
 
@@ -2451,6 +2453,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     accountId: () => account()?.id ?? null,
     waitingCount: () => digestWaiting(),
     retryableCount: () => digestRetryable(),
+    unknownWaitingCount: () => digestWaitingUnknown(),
     activeConversation,
     refreshAttention: () => scheduler.queueAttentionRefresh(),
   });
@@ -2473,14 +2476,18 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // looping a refresh on every answer.
   createEffect(
     () => {
-      const current = chatState.digest;
-      if (current === null || !chatState.attentionLoaded) return null;
-      const entries = attentionEntries();
-      const outcomes = chatState.recentOutcomes;
+      const loaded = chatState.attentionLoaded;
       const waiting = digestWaiting();
+      const unknown = digestWaitingUnknown();
+      const outcomes = chatState.recentOutcomes;
+      digestRuntime?.recheckQualification();
+      const current = chatState.digest;
+      if (current === null || !loaded) return null;
+      const entries = attentionEntries();
       const retryable = digestRetryable();
       const backlog = waiting + outcomes.length;
       const keep = waiting > 0 || retryable > 0;
+      const uncertain = digestRuntime?.isUncertain() ?? false;
       return {
         current,
         fingerprint: current.fingerprint,
@@ -2488,11 +2495,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         shown: current.waiting + current.unreadOutcomes,
         keepLast: keep,
         shownFingerprint: digestShownFingerprint(),
+        uncertain,
         signature: [
           `wait:${waiting}`,
           `backlog:${backlog}`,
           `retry:${retryable}`,
           `keep:${keep ? 1 : 0}`,
+          `unknown:${unknown}`,
           entries.map(attentionId).join(","),
           outcomes.map((outcome) => `${outcome.task}:${outcome.seq}`).join(","),
           chatState.attentionSummons.map((summon) => `summon:${summon.summon}`).join(","),
@@ -2528,6 +2537,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         })
       ) {
         digestSignature = value.signature;
+        // Unconfirmed candidates may still restore the threshold or the last
+        // actionable item: keep the unrevoked batch parked instead of retiring
+        // it and losing the legitimate trigger.
+        if (value.uncertain) return;
         setDigestShownFingerprint(null);
         digestRuntime?.retire();
         updateChat({ digest: null });
@@ -2811,6 +2824,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     attentionEntries,
     computerUpdates,
     digestWaiting,
+    digestWaitingUnknown,
     digestWaitingPreviews,
     digestShownFingerprint,
     digestReportShown,
@@ -2899,10 +2913,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     notificationBusy: notifications.busy,
     notificationMuted: notifications.muted,
     notificationMuteState: notifications.muteState,
+    notificationMuteCurrent: notifications.muteIsCurrent,
     mutesLoaded,
     setNotificationMuted: async (scope: NotificationScope, value: boolean) => {
       const saved = await notifications.setMuted(scope, value);
-      if (saved) scheduler.queueAttentionRefresh();
+      // A refused write rolls back to the trusted fact and then re-reads the
+      // table and attention projection so a concurrent list answer that was
+      // skipped for this write is confirmed instead of leaving a stale mute
+      // as an unmuted admission.
+      if (!saved) void notifications.loadMutes();
+      scheduler.queueAttentionRefresh();
       return saved;
     },
     noteThreads,

@@ -946,6 +946,7 @@ export default function App() {
     notificationBusy,
     notificationMuted,
     notificationMuteState,
+    notificationMuteCurrent,
     setNotificationMuted,
     openBotChat,
     pageEvents,
@@ -2683,6 +2684,8 @@ export default function App() {
                                 attentionItems={chatState.attentionItems}
                                 notificationMuted={notificationMuted}
                                 notificationMuteState={notificationMuteState}
+                                notificationMuteCurrent={notificationMuteCurrent}
+                                waitingRequests={chatRuntime.waitingRequests()}
                                 tasks={boards.tasks()}
                                 pageEvents={pageEvents()}
                                 soloLocal={soloLocal()}

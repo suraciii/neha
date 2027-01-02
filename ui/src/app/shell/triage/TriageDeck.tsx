@@ -93,6 +93,7 @@ import ConversationSlice, { type TriageConversationActions } from "./Conversatio
 import {
   approvalCanLast,
   buildTriageItems,
+  currentMutedAttentionCount,
   EXPIRY_SOON_MS,
   evaluateVerticalSwipe,
   moveKeyToEnd,
@@ -136,6 +137,11 @@ export interface BoardRequestsSheetProps {
   attentionItems?: AttentionItem[];
   notificationMuted?: (scope: NotificationScope) => boolean;
   notificationMuteState?: AttentionMuteLookup;
+  notificationMuteCurrent?: (scope: NotificationScope) => boolean;
+  // The page's effective authoritative waiting count. A positive count that
+  // the local queue cannot show (for example an old-generation mute whose
+  // unmute event was missed) must not be reported as a cleared round.
+  waitingRequests?: number;
   tasks?: TaskView[];
   pageEvents?: number;
   soloLocal?: boolean;
@@ -232,6 +238,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       attentionItems: props.attentionItems,
       notificationMuted: props.notificationMuted,
       notificationMuteState: props.notificationMuteState,
+      notificationMuteCurrent: props.notificationMuteCurrent,
       now: now(),
     }),
   );
@@ -248,6 +255,23 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       attentionItems: props.attentionItems,
       notificationMuted: props.notificationMuted,
       notificationMuteState: props.notificationMuteState,
+      notificationMuteCurrent: props.notificationMuteCurrent,
+    }),
+  );
+  const currentMuted = createMemo(() =>
+    currentMutedAttentionCount({
+      entries: props.entries,
+      summons: props.summons,
+      taskRequests: props.taskRequests,
+      boards: props.boards,
+      groups: props.groups,
+      chats: props.chats,
+      bots: props.bots,
+      tasks: props.tasks,
+      attentionItems: props.attentionItems,
+      notificationMuted: props.notificationMuted,
+      notificationMuteState: props.notificationMuteState,
+      notificationMuteCurrent: props.notificationMuteCurrent,
     }),
   );
   const itemsByKey = createMemo(() => new Map(items().map((item) => [item.key, item])));
@@ -481,11 +505,14 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
   // The finish card is a results preview while the queue still waits or a
   // failure/update remains unresolved; only a genuinely cleared round shows
   // the success title, check mark, and receipt.
+  const unexplainedWaiting = () =>
+    Math.max(0, (props.waitingRequests ?? 0) - order().length - currentMuted());
   const finishCleared = () =>
     order().length === 0 &&
     failedOutcomes().length === 0 &&
     (props.computerUpdates?.length ?? 0) === 0 &&
-    unconfirmed() === 0;
+    unconfirmed() === 0 &&
+    unexplainedWaiting() === 0;
   const finishNeutralTitle = () => {
     const section = activePreviewSection();
     if (section === "computers") return t("attention.section.computers");
@@ -494,7 +521,9 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
     }
     if (failedOutcomes().length > 0) return t("triage.finish.failedHeading");
     if ((props.computerUpdates?.length ?? 0) > 0) return t("attention.section.computers");
-    if (unconfirmed() > 0) return t("attention.sheet.title");
+    if (unconfirmed() > 0 || unexplainedWaiting() > 0) {
+      return t("attention.sheet.title");
+    }
     if (done().length > 0) return t("attention.section.done");
     return t("attention.sheet.title");
   };

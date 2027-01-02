@@ -24,6 +24,7 @@ import {
   holdFocusIn,
   openShortcutLayer,
   resolvedTheme,
+  useModalLayer,
 } from "@/shared/lib/interaction";
 import { downloadPageHtml, pageContentUrl } from "@/shared/lib/navigation";
 import ActionMenu from "@/shared/ui/ActionMenu";
@@ -286,6 +287,10 @@ export default function PageViewer(props: PageViewerProps) {
   // A phone viewer, and the presentation on any viewport, is modal; a wide
   // overlay and a docked pane leave the Roster keyboard-reachable.
   const holdsKeyboard = () => modal() || presenting();
+  // A docked pane stands beside the Chat and keeps it usable; a covering
+  // viewer (phone, presentation, or a non-docked overlay) registers the same
+  // shared layer as a dialog so the stream behind it is not reported shown.
+  useModalLayer(() => props.docked !== true || presenting());
   onSettled(() => {
     back()?.focus();
     return openShortcutLayer({ id: "page-viewer", close: closeTop });

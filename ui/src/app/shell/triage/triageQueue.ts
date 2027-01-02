@@ -104,6 +104,9 @@ export interface TriageQueueInput {
   // The three-state mute lookup used by the shell: a scope whose table read has
   // not succeeded stays unconfirmed and is not surfaced in the deck.
   notificationMuteState?: AttentionMuteLookup;
+  // Whether a known mute is a current-generation fact; an old-generation
+  // conservative carry is treated as unconfirmed rather than as a resolved mute.
+  notificationMuteCurrent?: (scope: NotificationScope) => boolean;
   // Board Tasks, so a Board question resolves its Task Thread root.
   tasks?: readonly TaskView[];
   // The current instant used to classify expiring items.
@@ -210,7 +213,7 @@ function muteStateOf(input: TriageQueueInput, scope: AttentionMuteScope): Attent
   const lookup: AttentionMuteLookup | undefined =
     input.notificationMuteState ??
     (muted === undefined ? undefined : (scope) => (muted(scope) ? "muted" : "unmuted"));
-  return attentionScopeMuteState(lookup, scope);
+  return attentionScopeMuteState(lookup, scope, input.notificationMuteCurrent);
 }
 
 function suppressionKey(
@@ -576,6 +579,76 @@ export function unconfirmedAttentionCount(input: TriageQueueInput): number {
     if (state === "muted") continue;
     seen.add(key);
     if (state === "unknown") count += 1;
+  }
+  return count;
+}
+
+// How many live requests are hidden by a current-generation mute fact (a
+// fresh event, accepted write, or confirmed list). Those can explain an
+// explicit authoritative count without leaving the round unclear.
+export function currentMutedAttentionCount(input: TriageQueueInput): number {
+  const raw = rawItemMap(input.attentionItems);
+  const seen = new Set<string>();
+  let count = 0;
+  for (const entry of input.entries) {
+    const key = attentionId(entry);
+    if (seen.has(key)) continue;
+    const meta = raw.get(key);
+    const scope = resolveAttentionScope(
+      {
+        raw: meta,
+        conversationId: attentionEntryConversationId(entry),
+        botId: attentionEntryBotId(entry),
+      },
+      input,
+    );
+    if (scope.conversationId === null) continue;
+    seen.add(key);
+    if (muteStateOf(input, scope) === "muted") count += 1;
+  }
+  for (const summon of input.summons ?? []) {
+    const key = `summon:${summon.summon}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (
+      muteStateOf(
+        input,
+        resolveAttentionScope(
+          {
+            raw: {
+              conversation: summon.conversation,
+              conversation_kind: summon.conversation_kind,
+              bot: summon.bot,
+            },
+          },
+          input,
+        ),
+      ) === "muted"
+    ) {
+      count += 1;
+    }
+  }
+  for (const request of input.taskRequests ?? []) {
+    const key = `task:${request.task}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (
+      muteStateOf(
+        input,
+        resolveAttentionScope(
+          {
+            raw: {
+              conversation: request.board,
+              conversation_kind: request.conversation_kind,
+              bot: request.bot ?? null,
+            },
+          },
+          input,
+        ),
+      ) === "muted"
+    ) {
+      count += 1;
+    }
   }
   return count;
 }

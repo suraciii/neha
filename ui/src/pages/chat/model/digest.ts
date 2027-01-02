@@ -84,6 +84,10 @@ export interface DigestDeps {
   waitingCount: () => number;
   // How many failed requests the User can retry in the current projection.
   retryableCount: () => number;
+  // How many waiting candidates have an unconfirmed mute scope on an older
+  // Space without an authoritative count. They are never counted or shown,
+  // but a legitimate trigger or an open batch waits for confirmation.
+  unknownWaitingCount: () => number;
   // Which Conversation is on screen, so an ask in another Chat opens nothing.
   activeConversation: () => Conversation | null;
   // Re-reads the authoritative attention list after the watermark moves.
@@ -121,6 +125,11 @@ export interface DigestRuntime {
   // Retires the current batch's in-flight reads and queued triggers without
   // acknowledging anything; a later independent trigger opens fresh.
   retire(): void;
+  // Re-evaluates a deferred qualification after the mute table confirms.
+  recheckQualification(): void;
+  // Whether unconfirmed candidates can still change the opening threshold or
+  // the keep-last decision for the current projection.
+  isUncertain(): boolean;
 }
 
 // The Primary Bot's own Chat for this account, when the page knows it. A card
@@ -174,12 +183,17 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   // An away return that could not read the snapshot while the command
   // connection was down; the next reconnect runs it once.
   let pendingAwayRefresh = false;
+  // A legitimate trigger (away/asked) that arrived while the mute table was
+  // unconfirmed on an older Space. It is not rendered or counted; once the
+  // table confirms, the same trigger is judged once against the trusted count.
+  let pendingQualification: DigestTrigger | null = null;
   let cleanup: (() => void) | null = null;
 
   function retireBatch(): void {
     epoch += 1;
     nextTrigger = null;
     pendingAwayRefresh = false;
+    pendingQualification = null;
   }
 
   // An open card may keep its last actionable item after the backlog falls
@@ -204,6 +218,18 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   // share. A snapshot that only counts muted waits must not open a card.
   function localBacklog(): number {
     return deps.waitingCount() + deps.chat.recentOutcomes.length;
+  }
+
+  // Unknown candidates can change the threshold only when the trusted backlog
+  // is below two and at least one unknown candidate could still make it reach
+  // two (or, for an open batch, could keep its last actionable item alive).
+  function unknownAffectsThreshold(): boolean {
+    const unknown = deps.unknownWaitingCount();
+    if (unknown <= 0) return false;
+    const backlog = localBacklog();
+    if (backlog >= 2) return false;
+    if (deps.chat.digest !== null) return true;
+    return backlog + unknown >= 2;
   }
 
   async function runRefresh(trigger: DigestTrigger | "refresh"): Promise<void> {
@@ -246,6 +272,14 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       snapshot.fingerprint === null ||
       snapshot.fingerprint === undefined
     ) {
+      if (unknownAffectsThreshold()) {
+        if (deps.chat.digest === null && trigger !== "refresh") {
+          if (pendingQualification === null || trigger === "asked") {
+            pendingQualification = trigger;
+          }
+        }
+        return;
+      }
       if (keepLast(deps.chat.digest)) {
         keepCard(trigger);
         return;
@@ -270,6 +304,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       computerUpdates: snapshot.computer_updates ?? [],
     };
     deps.updateChat({ digest: next });
+    pendingQualification = null;
   }
 
   async function refresh(trigger: DigestTrigger | "refresh"): Promise<void> {
@@ -278,6 +313,12 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       // needs no Model or command at all.
       const backlog = localBacklog();
       if (deps.chat.attentionLoaded && backlog < 2) {
+        if (unknownAffectsThreshold()) {
+          if (deps.chat.digest === null) {
+            if (pendingQualification === null) pendingQualification = trigger;
+          }
+          return;
+        }
         pendingAwayRefresh = false;
         if (keepLast(deps.chat.digest)) {
           keepCard(trigger);
@@ -295,6 +336,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       if (current === null) return;
       const backlog = localBacklog();
       if (backlog < 2) {
+        if (unknownAffectsThreshold()) return;
         if (keepLast(current)) {
           keepCard(trigger);
           return;
@@ -486,6 +528,18 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     retireBatch();
   }
 
+  function recheckQualification(): void {
+    if (pendingQualification === null) return;
+    if (unknownAffectsThreshold()) return;
+    const trigger = pendingQualification;
+    pendingQualification = null;
+    if (localBacklog() >= 2) void refresh(trigger);
+  }
+
+  function isUncertain(): boolean {
+    return unknownAffectsThreshold();
+  }
+
   return {
     refresh,
     ack,
@@ -497,5 +551,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     stop,
     dispose,
     retire,
+    recheckQualification,
+    isUncertain,
   };
 }

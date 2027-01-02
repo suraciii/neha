@@ -70,6 +70,11 @@ export function createNotificationMutes(deps: {
   // Display values may be optimistic; confirmed values are the last record or
   // command answer. A failed write always rolls back to that confirmed value.
   const versions = new Map<string, number>();
+  // Trusted record facts change only on a real event, an accepted command, or
+  // a merged list answer. An optimistic write start bumps `versions` but not
+  // this map, so an in-flight list can still establish the fallback fact for
+  // a scope whose write later fails without overwriting a newer event.
+  const recordVersions = new Map<string, number>();
   const confirmed = new Map<string, { value: boolean; generation: number }>();
   const pending = new Set<string>();
   const queues = new Map<string, MuteQueue>();
@@ -91,6 +96,17 @@ export function createNotificationMutes(deps: {
     const entry = confirmed.get(key);
     if (entry !== undefined && entry.generation === confirmationGeneration) return "unmuted";
     return "unknown";
+  };
+  // Whether a scope's known mute/unmute is a fact of the current generation
+  // rather than an old-generation conservative carry. Carried mutes still hide
+  // content, but they must not deny a fresh authoritative count or a cleared
+  // round as if they were this generation's word.
+  const muteIsCurrent = (scope: NotificationScope): boolean => {
+    confirmedRevision();
+    const key = notificationScopeKey(scope);
+    if (tableLoadedGeneration === confirmationGeneration) return true;
+    const entry = confirmed.get(key);
+    return entry !== undefined && entry.generation === confirmationGeneration;
   };
   const busy = (scope: NotificationScope): boolean =>
     busyScopes()[notificationScopeKey(scope)] === true;
@@ -115,6 +131,7 @@ export function createNotificationMutes(deps: {
     if (scope === null) return;
     const key = notificationScopeKey(scope);
     versions.set(key, (versions.get(key) ?? 0) + 1);
+    recordVersions.set(key, (recordVersions.get(key) ?? 0) + 1);
     confirmed.set(key, { value: event.muted, generation: confirmationGeneration });
     setConfirmedRevision((revision) => revision + 1);
     writeDisplay(scope, event.muted);
@@ -125,7 +142,7 @@ export function createNotificationMutes(deps: {
   // or a local write always remains the newest word. The record keeps no
   // unmuted tombstones, so a scope the list omits was unmuted: clear a stale
   // local mute that missed the event while disconnected.
-  function mergeList(list: NotificationList, sent: Map<string, number>): boolean {
+  function mergeList(list: NotificationList, sentRecord: Map<string, number>): boolean {
     if (typeof list !== "object" || list === null || !Array.isArray(list.mutes)) return false;
     const listed = new Set<string>();
     for (const item of list.mutes) {
@@ -134,20 +151,24 @@ export function createNotificationMutes(deps: {
       if (scope === null) continue;
       const key = notificationScopeKey(scope);
       listed.add(key);
-      if (pending.has(key) || (versions.get(key) ?? 0) !== (sent.get(key) ?? 0)) continue;
-      versions.set(key, (versions.get(key) ?? 0) + 1);
+      // A newer event or accepted command is the newest word. A pending or
+      // failed optimistic write is not: keep the list's fact as the trusted
+      // fallback so a refused write rolls back to it instead of leaking an
+      // explicitly muted scope as unmuted.
+      if ((recordVersions.get(key) ?? 0) !== (sentRecord.get(key) ?? 0)) continue;
+      recordVersions.set(key, (recordVersions.get(key) ?? 0) + 1);
       confirmed.set(key, { value: item.muted, generation: confirmationGeneration });
       setConfirmedRevision((revision) => revision + 1);
-      writeDisplay(scope, item.muted);
+      if (!pending.has(key)) writeDisplay(scope, item.muted);
     }
     for (const key of new Set([...Object.keys(mutes()), ...confirmed.keys()])) {
-      if (listed.has(key) || pending.has(key)) continue;
-      if ((versions.get(key) ?? 0) !== (sent.get(key) ?? 0)) continue;
+      if (listed.has(key)) continue;
+      if ((recordVersions.get(key) ?? 0) !== (sentRecord.get(key) ?? 0)) continue;
       if (mutes()[key] !== true && confirmed.get(key)?.value !== true) continue;
-      versions.set(key, (versions.get(key) ?? 0) + 1);
+      recordVersions.set(key, (recordVersions.get(key) ?? 0) + 1);
       confirmed.set(key, { value: false, generation: confirmationGeneration });
       setConfirmedRevision((revision) => revision + 1);
-      writeDisplayKey(key, false);
+      if (!pending.has(key)) writeDisplayKey(key, false);
     }
     return true;
   }
@@ -166,19 +187,22 @@ export function createNotificationMutes(deps: {
       return inFlightLoad.promise;
     }
     const requested = epoch;
-    const sent = new Map(versions);
+    const sentRecord = new Map(recordVersions);
     const promise = (async () => {
       try {
         const list = await deps.listMutes!();
-        if (
-          epoch === requested &&
-          generation === confirmationGeneration &&
-          untrack(() => deps.account()?.id) === account
-        ) {
-          if (mergeList(list, sent)) {
-            tableLoadedGeneration = generation;
-            setConfirmedRevision((revision) => revision + 1);
-          }
+        if (epoch !== requested || untrack(() => deps.account()?.id) !== account) return;
+        if (generation !== confirmationGeneration) {
+          // The generation changed while this read was in flight (a resumed
+          // snapshot, a cursor gap, or a reconnect). The answer belongs to the
+          // old generation; make sure the new one has its own read instead of
+          // leaving every scope unconfirmed until another reconnect.
+          void loadMutes();
+          return;
+        }
+        if (mergeList(list, sentRecord)) {
+          tableLoadedGeneration = generation;
+          setConfirmedRevision((revision) => revision + 1);
         }
       } catch {
         // An older Space has no list command, or the read failed: every scope
@@ -230,9 +254,6 @@ export function createNotificationMutes(deps: {
     while (queue.writes.length > 0 && queue.epoch === epoch) {
       const write = queue.writes[0];
       if (write === undefined) break;
-      // Rollback uses the last confirmed record value, never another write's
-      // optimistic display value.
-      const previous = confirmed.get(key)?.value === true;
       const version = (versions.get(key) ?? 0) + 1;
       versions.set(key, version);
       const writeGeneration = confirmationGeneration;
@@ -246,17 +267,22 @@ export function createNotificationMutes(deps: {
         if (queue.epoch === epoch && (versions.get(key) ?? 0) === version) {
           if (writeGeneration === confirmationGeneration) {
             confirmed.set(key, { value: write.value, generation: confirmationGeneration });
+            recordVersions.set(key, (recordVersions.get(key) ?? 0) + 1);
           } else if (write.value) {
             // A known mute is always safe to keep; an old unmute cannot confirm
             // the new generation.
             confirmed.set(key, { value: true, generation: confirmationGeneration });
+            recordVersions.set(key, (recordVersions.get(key) ?? 0) + 1);
           }
           setConfirmedRevision((revision) => revision + 1);
           writeDisplay(scope, write.value);
         }
       } catch {
         if (queue.epoch === epoch && (versions.get(key) ?? 0) === version) {
-          writeDisplay(scope, previous);
+          // Rollback uses the newest confirmed record fact, never another
+          // write's optimistic display value. A list answer that landed while
+          // the write was pending may have established the fallback fact.
+          writeDisplay(scope, confirmed.get(key)?.value === true);
         }
       }
       queue.writes.shift();
@@ -281,6 +307,7 @@ export function createNotificationMutes(deps: {
     }
     queues.clear();
     versions.clear();
+    recordVersions.clear();
     pending.clear();
     confirmed.clear();
     setConfirmedRevision((revision) => revision + 1);
@@ -288,7 +315,17 @@ export function createNotificationMutes(deps: {
     setMutes({});
   }
 
-  return { muted, muteState, busy, setMuted, applyEvent, loadMutes, invalidate, reset };
+  return {
+    muted,
+    muteState,
+    muteIsCurrent,
+    busy,
+    setMuted,
+    applyEvent,
+    loadMutes,
+    invalidate,
+    reset,
+  };
 }
 
 // One mute control's pending and refused states. The caller owns the scope and
