@@ -164,15 +164,15 @@ export function cardsIn(container: ParentNode, lane: string): string[] {
   ].map((card) => card.dataset.task ?? "");
 }
 
-export function installNarrow(reduced = false): void {
-  stubMatchMedia({
+export function installNarrow(reduced = false) {
+  return stubMatchMedia({
     matches: (query) =>
       query.includes("prefers-reduced-motion") ? reduced : query.includes("max-width: 900px"),
   });
 }
 
-export function installWide(): void {
-  stubMatchMedia({
+export function installWide() {
+  return stubMatchMedia({
     matches: (query) => (query.includes("prefers-reduced-motion") ? false : false),
   });
 }

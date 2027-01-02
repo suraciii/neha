@@ -1,6 +1,6 @@
 // A Page in the Chat: the Page Card reads the Page's metadata without its
 // content, the viewer loads the current version sandboxed, and the owner's
-// rename, sharing, and deletion reach every surface that shows it.
+// sharing and deletion reach every surface that shows it.
 import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
@@ -10,7 +10,6 @@ import { dispatchPageLink, resolveEntity } from "@/test/threadNavigation";
 import {
   desktop,
   element,
-  maybeButton,
   mobile,
   openChat,
   openComputerPanel,
@@ -332,6 +331,24 @@ describe("the owner's Page controls", () => {
     await waitFor(() =>
       expect(element(view, ".page-viewer__meta").textContent).toContain("Only you"),
     );
+  });
+
+  it("deletes the Page after confirmation, and its Card turns generic", async () => {
+    const view = await openPageViewer();
+    flush(() => fireEvent.click(element(view, '[aria-label="More actions"]')));
+    await waitFor(() => expect(portal('[role="menu"]')).toBeTruthy());
+    flush(() => fireEvent.click(portalButton("Delete")));
+    await waitFor(() => expect(portal(".page-viewer__confirm")).toBeTruthy());
+    expect(portal(".page-viewer__confirm").textContent).toContain("Delete this page?");
+    flush(() => fireEvent.click(portalButton("Delete page")));
+
+    await waitFor(() => expect(view.container.querySelector(".page-viewer")).toBeNull());
+    expect(space.pageDeletes).toEqual(["pg1"]);
+    // The Page is gone: its Card says only that it is unavailable.
+    await waitFor(() =>
+      expect(element(view, ".page-card--private").textContent).toContain("Private page"),
+    );
+    expect(view.container.textContent).not.toContain("Q3 report");
   });
 
   it("offers the public link only where the Space's bootstrap serves public Pages", async () => {

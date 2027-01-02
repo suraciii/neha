@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { Account, BoardView, Bot, Commands, TaskView } from "@/shared/api";
+import type { Account, BoardView, Commands, TaskView } from "@/shared/api";
 import {
   type TaskLiveInfo,
   type TaskPermissions,
@@ -1803,11 +1803,11 @@ describe("BoardTaskLanes Group reading variant", () => {
   });
 
   it("keeps focus outside the board when Archived closes on return", async () => {
-    const scenarios: Array<{ name: string; run: () => Promise<void> }> = [
+    const scenarios: Array<{ name: string; narrow: boolean; run: () => Promise<void> }> = [
       {
         name: "a container reset closes Archived",
+        narrow: false,
         run: async () => {
-          installWide();
           mockWidth(900);
           const onLoadArchived = vi.fn();
           const [containerKey, setContainerKey] = createSignal("g1");
@@ -1858,8 +1858,8 @@ describe("BoardTaskLanes Group reading variant", () => {
       },
       {
         name: "the reader moved focus before returning",
+        narrow: true,
         run: async () => {
-          installNarrow();
           mockWidth(700);
           const view = render(() => (
             <Harness
@@ -1890,8 +1890,8 @@ describe("BoardTaskLanes Group reading variant", () => {
       },
       {
         name: "a standalone Board archive keeps its baseline focus",
+        narrow: false,
         run: async () => {
-          installWide();
           mockWidth(900);
           const view = render(() => (
             <Harness tasks={[task("todo-1", "ready")]} onLoadArchived={vi.fn()} />
@@ -1921,9 +1921,16 @@ describe("BoardTaskLanes Group reading variant", () => {
       },
     ];
     for (const scenario of scenarios) {
-      await scenario.run();
-      cleanup();
-      vi.restoreAllMocks();
+      const media = scenario.narrow ? installNarrow() : installWide();
+      try {
+        await scenario.run();
+      } catch (error) {
+        throw new Error(`focus scenario failed: ${scenario.name}`, { cause: error });
+      } finally {
+        cleanup();
+        media.restore();
+        vi.restoreAllMocks();
+      }
     }
   });
 

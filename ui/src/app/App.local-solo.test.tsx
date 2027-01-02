@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type BoardView, type HostMe, ProtocolError } from "@/shared/api";
 import { ApiError, api } from "@/shared/http";
 import { createPasskey, passkeySupported } from "@/shared/lib/browser";
-import { fileOf, pageOf, space } from "@/test/fakeSpace";
+import { space } from "@/test/fakeSpace";
 import {
   button,
   drain,
@@ -17,7 +17,6 @@ import {
   maybeButton,
   mobile,
   openBotPanel,
-  openComputerPanel,
   openSettingsSurface,
   record,
   renderApp,
@@ -127,14 +126,6 @@ function menuLabels(view: View): string[] {
   );
 }
 
-function menuItem(view: View, label: string): HTMLElement {
-  const item = [...view.baseElement.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-    (known) => known.textContent?.trim() === label,
-  );
-  if (!item) throw new Error(`no ${label} menu item`);
-  return item;
-}
-
 async function openAccountMenu(view: View): Promise<HTMLElement> {
   flush(() => fireEvent.click(element(view, '[aria-label="Account menu for Ada"]')));
   await waitFor(() => expect(accountMenu(view)).toBeTruthy());
@@ -167,22 +158,6 @@ async function openPasskeys(view: View): Promise<void> {
   flush(() => fireEvent.click(manage));
   await waitFor(() =>
     expect(view.baseElement.querySelector("#settings-account-passkeys")).toBeTruthy(),
-  );
-}
-
-async function openPasswordForm(view: View, label: "Set password" | "Change password") {
-  const fold = view.baseElement.querySelector<HTMLDetailsElement>(
-    "details.settings-account__login-methods",
-  );
-  if (!fold) throw new Error("no login methods fold");
-  flush(() => fireEvent.click(fold.querySelector("summary") as HTMLElement));
-  const action = button(view, label);
-  await waitFor(() => expect(action.disabled).toBe(false));
-  flush(() => fireEvent.click(action));
-  await waitFor(() =>
-    expect(
-      view.baseElement.querySelector<HTMLInputElement>('input[name="new_password"]'),
-    ).toBeTruthy(),
   );
 }
 
@@ -564,6 +539,74 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
         item.textContent?.trim(),
       ),
     ).toContain("Sign out");
+  });
+
+  it("keeps sign-out hidden while the identity read is pending and after it fails", async () => {
+    soloUsers();
+    installDesktopBridge();
+    const pending = deferred<HostMe>();
+    const hostMe = vi.spyOn(api, "hostMe").mockReturnValue(pending.promise);
+    const view = await openLocal();
+    await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
+
+    const accountTrigger = element<HTMLButtonElement>(view, '[aria-label="Account menu for Ada"]');
+    expect(accountTrigger.getAttribute("aria-haspopup")).toBeNull();
+    flush(() => fireEvent.click(accountTrigger));
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
+    expect(view.baseElement.querySelector('[role="menu"]')).toBeNull();
+
+    expect(maybeButton(view, "Sign out this client")).toBeNull();
+    expect(maybeButton(view, "Sign out everywhere")).toBeNull();
+    expect(view.baseElement.textContent).toContain(
+      "This Account’s password or passkey could not be confirmed yet. Reopen this page or try again before signing out this client.",
+    );
+    // The read is still in flight; opening the pane must not start a second one.
+    expect(hostMe).toHaveBeenCalledOnce();
+
+    pending.reject(new ApiError(500, "internal", "read failed"));
+    await drain();
+    flush();
+    // The cold read failed while the pane was open: the pane retries once,
+    // then stays fail-closed when that retry also cannot answer.
+    await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(2));
+    expect(maybeButton(view, "Sign out this client")).toBeNull();
+    expect(maybeButton(view, "Sign out everywhere")).toBeNull();
+
+    await closeSettings(view);
+    flush(() => fireEvent.click(element(view, '[aria-label="Account menu for Ada"]')));
+    await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
+    expect(view.baseElement.querySelector('[role="menu"]')).toBeNull();
+    expect(maybeButton(view, "Sign out this client")).toBeNull();
+  });
+
+  it("retries a failed identity read when the Account pane opens", async () => {
+    soloUsers();
+    installDesktopBridge();
+    const hostMe = vi
+      .spyOn(api, "hostMe")
+      .mockRejectedValueOnce(new ApiError(500, "internal", "read failed"))
+      .mockResolvedValue({ ...hostIdentity({ has_password: true }) });
+    const view = await openLocal();
+    await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
+    await drain();
+    flush();
+
+    flush(() => fireEvent.click(element(view, '[aria-label="Account menu for Ada"]')));
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".settings-account")).toBeTruthy());
+    expect(view.baseElement.querySelector('[role="menu"]')).toBeNull();
+
+    await waitFor(() => expect(hostMe).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(maybeButton(view, "Sign out this client")).toBeTruthy());
+    expect(maybeButton(view, "Sign out everywhere")).toBeTruthy();
+    expect(view.baseElement.textContent).not.toContain(
+      "Set a password or passkey under Password & sign-in before signing out this client.",
+    );
+
+    await closeSettings(view);
+    await openAccountMenu(view);
+    expect(menuLabels(view)).toContain("Sign out");
   });
 
   it("ignores a slow cold-start identity read after a newer passkey change", async () => {

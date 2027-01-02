@@ -165,6 +165,61 @@ describe("NewBotPictureDialog", () => {
     expect(colourChanged).toBe(false);
   });
 
+  it("creates each illustrated series with its own options and Done payload", async () => {
+    const brand = open(gummy);
+    await waitFor(() => expect(document.querySelector(".new-bot-picture")).toBeTruthy());
+    press('[data-avatar-series="vermilion"]');
+    expect(document.querySelectorAll("[data-vermilion-preview]")).toHaveLength(5);
+    click(buttonNamed(t("bot.picture.done")));
+    expect(brand.onDone.mock.calls[0]?.[0]).toEqual({ engine: "vermilion" });
+    cleanup();
+    document.body.replaceChildren();
+
+    const grok = open(gummy);
+    await waitFor(() => expect(document.querySelector(".new-bot-picture")).toBeTruthy());
+    press('[data-avatar-series="grokbot"]');
+    await waitFor(() =>
+      expect(document.querySelector('[data-grokbot-shape-option="cloud"]')).toBeTruthy(),
+    );
+    press('[data-grokbot-shape-option="cloud"]');
+    press('[data-trait="variant"]');
+    press('[data-grokbot-gaze-option="left"]');
+    click(buttonNamed(t("bot.picture.done")));
+    expect(grok.onDone.mock.calls[0]?.[0]).toMatchObject({
+      engine: "grokbot",
+      shape: "cloud",
+      gaze: "left",
+    });
+    cleanup();
+    document.body.replaceChildren();
+
+    const cats = open(gummy);
+    await waitFor(() => expect(document.querySelector(".new-bot-picture")).toBeTruthy());
+    press('[data-avatar-series="cat_coats"]');
+    await waitFor(() => expect(document.querySelector('[data-cat-option="calico"]')).toBeTruthy());
+    press('[data-cat-option="calico"]');
+    click(buttonNamed(t("bot.picture.done")));
+    expect(cats.onDone.mock.calls[0]?.[0]).toEqual({ engine: "cat_coats", cat: "calico" });
+    cleanup();
+    document.body.replaceChildren();
+
+    const pixel = open(gummy);
+    await waitFor(() => expect(document.querySelector(".new-bot-picture")).toBeTruthy());
+    press('[data-avatar-series="pixel_guild"]');
+    await waitFor(() =>
+      expect(document.querySelectorAll("[data-pixel-companion-option]")).toHaveLength(16),
+    );
+    press('[data-pixel-companion-option="dragon"]');
+    press('[data-trait="variant"]');
+    press('[data-pixel-variant-option="b"]');
+    click(buttonNamed(t("bot.picture.done")));
+    expect(pixel.onDone.mock.calls[0]?.[0]).toEqual({
+      engine: "pixel_guild",
+      companion: "dragon",
+      variant: "b",
+    });
+  });
+
   it("remembers pose, colour, and panel per style while the subpage is open", async () => {
     open(gummy);
     await waitFor(() => expect(document.querySelector(".new-bot-picture")).toBeTruthy());

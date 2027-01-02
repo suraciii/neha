@@ -2,7 +2,7 @@
 // the reader, the way to end them, and the password form. The fake Space keeps
 // the sessions and the sign-out route, so a test reads what the page asked of it.
 
-import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Account, type DeploymentConfig, ProtocolError } from "@/shared/api";
@@ -10,13 +10,7 @@ import { ApiError, api } from "@/shared/http";
 import { locale, setLocale } from "@/shared/i18n";
 import { clearPwaShellCache } from "@/shared/lib/browser";
 import { browserLocation } from "@/shared/lib/navigation";
-import {
-  PASSWORD,
-  SESSION_LAST_SEEN,
-  SESSION_SIGNED_IN,
-  serveFiles,
-  space,
-} from "@/test/fakeSpace";
+import { PASSWORD, serveFiles, space } from "@/test/fakeSpace";
 import {
   button,
   drain,
@@ -93,15 +87,6 @@ function stamp(microseconds: number): string {
 // The session rows the Account panel lists.
 function sessionRows(view: View): HTMLElement[] {
   return Array.from(view.baseElement.querySelectorAll<HTMLElement>(".rows .row"));
-}
-
-// The row the test names, found by the client it shows.
-function sessionRow(view: View, label: string): HTMLElement {
-  const row = sessionRows(view).find((known) =>
-    (known.querySelector(".row__name")?.textContent ?? "").includes(label),
-  );
-  if (!row) throw new Error(`no ${label} session row in the view`);
-  return row;
 }
 
 // The Sessions block, without the passkeys or terminal form beside it.

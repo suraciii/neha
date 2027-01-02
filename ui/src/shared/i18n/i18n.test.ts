@@ -657,13 +657,13 @@ describe("i18n", () => {
   });
 
   it("names voice input and voice conversation consistently", () => {
-    const english = catalogs["en-US"] as Record<string, string>;
     const chinese = catalogs["zh-CN"] as Record<string, string>;
     for (const key of [
       "companion.bar.voiceCall",
       "companion.bar.voiceEnded",
       "chatActions.dictation.start",
       "settings.voice.dictation",
+      "settings.providers.role.transcribe",
     ]) {
       expect(chinese[key], key).toMatch(/语音对话|语音输入/);
       expect(chinese[key], key).not.toContain("语音通话");

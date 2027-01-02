@@ -6,6 +6,7 @@ import { ApiError, api } from "@/shared/http";
 
 import { setLocale } from "@/shared/i18n";
 import { createPasskey, passkeySupported } from "@/shared/lib/browser";
+import { closeShortcutLayer, shortcutFor } from "@/shared/lib/interaction";
 import AccountPasskeys from "./AccountPasskeys";
 
 vi.mock("@/shared/lib/browser", async (importOriginal) => {
@@ -308,28 +309,48 @@ describe("AccountPasskeys identity", () => {
   it("waits for composition to end before Escape cancels a Rename", async () => {
     vi.spyOn(api, "passkeys").mockResolvedValue([{ ...key, name: "Old name" }]);
     const renamePasskey = vi.spyOn(api, "renamePasskey").mockResolvedValue(undefined);
-    const view = renderPasskeys();
-    await waitFor(() => expect(view.getByText("Old name")).toBeTruthy());
+    const outerClose = vi.fn();
+    const escapedToDocument = vi.fn();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") escapedToDocument();
+      const press = shortcutFor(event);
+      if (press?.id !== "escape" || event.defaultPrevented) return;
+      if (!closeShortcutLayer()) outerClose();
+      event.preventDefault();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    try {
+      const view = renderPasskeys();
+      await waitFor(() => expect(view.getByText("Old name")).toBeTruthy());
 
-    fireEvent.click(
-      within(passkeyRow(view, "Old name")).getByRole("button", { name: "Rename Old name" }),
-    );
-    flush();
-    const input = renameField(view);
-    fireEvent.compositionStart(input);
-    fireEvent.input(input, { target: { value: "下書き" } });
-    flush();
-    fireEvent.keyDown(input, { key: "Escape" });
-    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
-    expect(renameField(view).value).toBe("下書き");
-    expect(renamePasskey).not.toHaveBeenCalled();
+      fireEvent.click(
+        within(passkeyRow(view, "Old name")).getByRole("button", { name: "Rename Old name" }),
+      );
+      flush();
+      const input = renameField(view);
+      fireEvent.compositionStart(input);
+      fireEvent.input(input, { target: { value: "下書き" } });
+      flush();
+      fireEvent.keyDown(input, { key: "Escape" });
+      fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+      expect(renameField(view).value).toBe("下書き");
+      expect(renamePasskey).not.toHaveBeenCalled();
+      expect(escapedToDocument).not.toHaveBeenCalled();
+      expect(outerClose).not.toHaveBeenCalled();
 
-    fireEvent.compositionEnd(input);
-    fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
-    expect(renameField(view).value).toBe("下書き");
-    fireEvent.keyDown(input, { key: "Escape" });
-    await waitFor(() => expect(view.queryByText("下書き")).toBeNull());
-    expect(view.getByText("Old name")).toBeTruthy();
+      fireEvent.compositionEnd(input);
+      fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
+      expect(renameField(view).value).toBe("下書き");
+      expect(escapedToDocument).not.toHaveBeenCalled();
+      expect(outerClose).not.toHaveBeenCalled();
+      expect(fireEvent.keyDown(input, { key: "Escape" })).toBe(false);
+      expect(escapedToDocument).not.toHaveBeenCalled();
+      expect(outerClose).not.toHaveBeenCalled();
+      await waitFor(() => expect(view.queryByText("下書き")).toBeNull());
+      expect(view.getByText("Old name")).toBeTruthy();
+    } finally {
+      document.removeEventListener("keydown", onKeyDown);
+    }
   });
 
   it("keeps the Rename draft and focus after a refused write", async () => {

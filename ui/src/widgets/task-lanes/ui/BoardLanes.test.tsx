@@ -6,7 +6,7 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { Account, BoardView, Bot, Commands, TaskView } from "@/shared/api";
+import type { Account, BoardView, Commands, TaskView } from "@/shared/api";
 import {
   noTaskFilter,
   setSpaceExternalOrigin,

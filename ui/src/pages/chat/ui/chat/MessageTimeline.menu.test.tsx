@@ -2004,10 +2004,29 @@ describe("transient failure recovery action", () => {
     });
     expect(view.container.textContent).toContain("Partial answer kept");
     expect(view.container.querySelector("[data-run]")).toBeTruthy();
+    expect(element<HTMLElement>(view.container, ".activity__reason").textContent).toContain(
+      t("chat.failure.truncated.partial"),
+    );
     expect(view.getAllByRole("button", { name: t("chat.failure.continue") })).toHaveLength(1);
     expect(view.queryByRole("button", { name: t("chat.activity.continue") })).toBeNull();
     flush(() => fireEvent.click(view.getByRole("button", { name: t("chat.failure.continue") })));
     expect(onSend).toHaveBeenCalledWith(t("chat.failure.continuePrompt"), [], undefined);
+  });
+
+  it("renders the non-partial truncated reason when the Bot reply is only the failure sentence", () => {
+    setLocale("zh-CN");
+    const raw = "I could not answer: the Provider cut the reply at its output limit";
+    const view = renderTimeline({
+      status: "failed",
+      activities: [failedActivity("r1", raw, "truncated")],
+      messages: [
+        userMessage("u1", "Do the task", { seq: "10" }),
+        botMessage("b1", raw, { seq: "20", run: "r1" }),
+      ],
+    });
+    const reason = element<HTMLElement>(view.container, ".activity__reason").textContent ?? "";
+    expect(reason).toContain(t("chat.failure.truncated"));
+    expect(reason).not.toContain(t("chat.failure.truncated.partial"));
   });
 
   it("labels a first empty_reply ActivityCard Retry and resends the preceding User message", () => {

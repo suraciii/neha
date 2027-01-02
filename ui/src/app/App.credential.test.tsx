@@ -493,4 +493,52 @@ describe("App with credential requests", () => {
     });
     await waitFor(() => expect(card(view)).toContain("Provided"));
   });
+
+  it("keeps the modal and draft open with an inline error banner when a submit fails", async () => {
+    waitingFor("v1", "Bastion SSH key", {
+      name: "prod-bastion",
+      purpose: "Reach the production bastion.",
+      template: "ssh",
+      schema: VAULT_SSH_SCHEMA,
+      defaults: { host: "10.0.1.5", username: "ubuntu" },
+    });
+    space.vaultScopedSupported = false;
+    const view = await openChat();
+    openForm(view);
+    flush(() =>
+      fireEvent.input(element<HTMLTextAreaElement>(view, '[name="credential-v1-private_key"]'), {
+        target: { value: "-----BEGIN KEY-----" },
+      }),
+    );
+    flush(() => fireEvent.click(button(view, "Save and provide")));
+
+    await waitFor(() => expect(element(view, ".banner--error")).toBeTruthy());
+    const dialog = await waitFor(() => {
+      const found = view.baseElement.querySelector<HTMLElement>('[class~="credential-dialog"]');
+      if (!found) throw new Error("no credential dialog");
+      return found;
+    });
+    await waitFor(() =>
+      expect(dialog.querySelector('[class~="credential__submit-error"]')).toBeTruthy(),
+    );
+    expect(
+      dialog.querySelector<HTMLTextAreaElement>('[name="credential-v1-private_key"]')?.value,
+    ).toBe("-----BEGIN KEY-----");
+    expect(dialog.querySelector('[class~="credential__submit-error"]')?.textContent).toBe(
+      "The Space cannot complete this request.",
+    );
+    expect(space.vaultScopedSubmits).toHaveLength(0);
+    expect(space.vaultSubmits).toHaveLength(0);
+    // The request is still the User's to answer.
+    expect(card(view)).not.toContain("Provided");
+    // Closing the dialog leaves the waiting Card and the outer error fallback.
+    const close = dialog.querySelector<HTMLButtonElement>(".dialog__close");
+    if (!close) throw new Error("no close button");
+    flush(() => fireEvent.click(close));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[class~="credential-dialog"]')).toBeNull(),
+    );
+    expect(button(view, "Open")).toBeTruthy();
+    expect(element(view, ".banner--error")).toBeTruthy();
+  });
 });
