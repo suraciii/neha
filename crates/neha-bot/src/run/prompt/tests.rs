@@ -166,6 +166,9 @@ fn presentation_guidance_is_static_and_scoped_to_main_runs() {
             && hosted.contains(
                 "`text` 1–2 sentence note/source—never paste a report or Page into a Card"
             )
+            && hosted.contains(
+                "never paste a report or Page into a Card (summarize, link the Page; `ask_user` for choices)"
+            )
             && hosted.contains("`ask_user` for choices")
             && hosted.contains("plain labels, no boilerplate"),
         "presentation guidance names row/meter/badge, blocks long reports in Cards, and asks for plain labels: {hosted}"
@@ -217,8 +220,12 @@ fn presentation_guidance_is_static_and_scoped_to_main_runs() {
             && ssh_prompt.contains("```vega-lite")
             && ssh_prompt.contains("Will it rain tomorrow?")
             && ssh_prompt.contains("bullet list of 3+ `label: value` facts or items")
+            && ssh_prompt.contains(
+                "never paste a long report into a Card (summarize; `ask_user` for choices)",
+            )
             && !ssh_prompt.contains("neha file put")
-            && !ssh_prompt.contains("as a Page"),
+            && !ssh_prompt.contains("as a Page")
+            && !ssh_prompt.contains("link the Page"),
         "SSH main prompt keeps Card/Mermaid/Vega-Lite guidance and omits CLI-only `neha file put` and Pages"
     );
 
@@ -1985,6 +1992,9 @@ fn every_guide_body_fits_and_names_only_real_tools() {
         // Interactive widget fields and runtime terms used by the
         // `visual-page` guide.
         "visual-page",
+        // Mermaid fenced-diagram language name used by the `visual-page`
+        // guide; it is a diagram language, not a tool.
+        "mermaid",
         "libs",
         "theme",
         "app",
@@ -8814,7 +8824,10 @@ fn first_turn_base_system_prompt_stays_within_budget_and_owns_vault_schema_once(
     // graduated `present_widget` to GA and measured 6,313 chars (+129 for
     // the always-on widget sentence); PR-B added node selection, anti-long-text
     // guidance, chart routing, and plain-label guidance and measured 6,578
-    // chars (+265); the ceiling stays 6,600.
+    // chars (+265); PR-C split the SSH-only Page clause and merged the repeated
+    // row/meter/badge list, measuring 6,556 chars (-22; 44 chars headroom) for
+    // the base prompt and 5,166 chars for the SSH prompt; the ceiling stays
+    // 6,600.
     const FIRST_TURN_BASE_PROMPT_CHAR_CEILING: usize = 6_600;
 
     let base = fixture(false, false);
