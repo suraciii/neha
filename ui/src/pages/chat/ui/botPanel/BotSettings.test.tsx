@@ -1904,7 +1904,7 @@ describe("the Bot's MCP identity", () => {
       '[data-bot-tool-server="s1"]',
     );
     if (!configuredRow) throw new Error("no configured identity row");
-    expect(configuredRow.querySelector(".badge")?.textContent).toBe(t("bot.tools.identity.badge"));
+    expect(within(configuredRow).getByText(t("bot.tools.identity.badge"))).toBeTruthy();
     expect(configuredRow.textContent).not.toContain(t("plugins.connection.authRequired"));
     flush(() =>
       fireEvent.click(
