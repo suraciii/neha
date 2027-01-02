@@ -14,6 +14,7 @@ import type {
   VaultRequest,
   VaultSchema,
   VaultSubmission,
+  VaultSubmitResult,
   VaultTemplate,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -75,18 +76,17 @@ export async function submitCredentialAnswer(
   commands: Commands,
   request: VaultRequest,
   submission: CredentialSubmission,
-): Promise<void> {
+): Promise<VaultSubmitResult> {
   const legacy =
     submission.value !== undefined &&
     submission.secrets === undefined &&
     submission.values === undefined &&
     !submission.ephemeral;
   if (legacy) {
-    await commands.command("vault_submit", {
+    return await commands.command("vault_submit", {
       request: request.request,
       value: submission.value ?? "",
     });
-    return;
   }
   const input: VaultSubmission = {
     request: request.request,
@@ -95,7 +95,7 @@ export async function submitCredentialAnswer(
   if (submission.value !== undefined) input.value = submission.value;
   if (submission.secrets !== undefined) input.secrets = submission.secrets;
   if (submission.values !== undefined) input.values = submission.values;
-  await commands.command("vault_submit_scoped", input);
+  return await commands.command("vault_submit_scoped", input);
 }
 
 /** Whether a field's value is write-only. */

@@ -22,6 +22,7 @@ import {
   isWaitingApproval,
   mergeGroupApprovals,
 } from "@/shared/lib/chat";
+import { attentionMemberIdentities, migrateLocalHandled } from "@/shared/lib/domain";
 import { isRequestAnswered } from "./credentials";
 import { mergeQuestions } from "./questions";
 import type { RuntimeEpochs } from "./runtimeEpochs";
@@ -59,6 +60,16 @@ export interface CalibrationDeps {
   vaultRevisionOf(id: string): number;
   vaultAnswered(id: string): boolean;
   readVault(): Promise<VaultList | null>;
+  // Captures the confirmed notification-mute facts and fact watermark when
+  // the attention read is sent, and installs that snapshot when its answer
+  // lands (returning the revision newer mutes must pass). A live mute fact
+  // crossing the read makes the count unprovable: commit returns null and the
+  // caller drops the stale count and asks for a fresh calibration.
+  captureAttentionProjection(): import("./notifications").AttentionProjectionToken;
+  commitAttentionProjection(
+    token: import("./notifications").AttentionProjectionToken,
+  ): number | null;
+  requeueAttention(): void;
   attentionUnsupported(): boolean;
   markAttentionUnsupported(): void;
   applyApprovalEvents(): void;
@@ -282,6 +293,10 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         return;
       }
       let attention: AttentionListResult;
+      // Bind the projection to the session, mute generation, and fact
+      // watermark when the read leaves. A mute fact that lands while it is in
+      // flight cannot prove whether the Space already excluded the scope.
+      const projectionToken = deps.captureAttentionProjection();
       try {
         // One read names every request that waits for this User in every Chat
         // and Group, so calibration hydrates one authoritative list instead of
@@ -303,6 +318,14 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         return;
       }
       if (session !== deps.epochs.session()) return;
+      const projectionRevision = deps.commitAttentionProjection(projectionToken);
+      if (projectionRevision === null) {
+        // A newer mute fact (or generation) crossed this read. Drop the stale
+        // count and re-read instead of letting it overwrite the newer effective
+        // number or double-subtract a scope the Space may already exclude.
+        deps.requeueAttention();
+        return;
+      }
       const items = attention.items;
       // The one authoritative list hydrates every projection the attention
       // entries, the waiting-Bot count, and the title read. Each item also
@@ -406,19 +429,43 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         draft.attentionTaskRequests = attention.task_requests ?? [];
         draft.attentionItems = items;
         const hasWaitingCount = typeof attention.waiting_requests === "number";
+        // A modern Space omits empty summons/task_requests and a zero
+        // waiting_requests; an older Space omits all three unconditionally.
+        // Any observed modern field records that capability so a later omitted
+        // zero means zero. Before that history exists, a missing count stays
+        // null: selectors treat the local projection as provisional and count
+        // only confirmed unmuted items, never unconfirmed candidates.
         const supportsWaitingCount =
           hasWaitingCount ||
           attention.summons !== undefined ||
           attention.task_requests !== undefined ||
           draft.attentionWaitingRequestsSupported;
         draft.attentionWaitingRequestsSupported = supportsWaitingCount;
-        // A new Space omits a zero waiting_requests; an older Space omits the
-        // field entirely. The new-field presence separates the two.
         draft.attentionWaitingRequests = hasWaitingCount
           ? attention.waiting_requests!
           : supportsWaitingCount
             ? 0
             : null;
+        draft.attentionProjectionRevision = projectionRevision;
+        const previousGeneration = draft.attentionGeneration;
+        const nextGeneration = previousGeneration + 1;
+        // Reconcile local successes by the new list's request identities: a
+        // request still named with the same identity is still contained in
+        // the new explicit total and stays deducted once; one the new list
+        // dropped, or a new round of the same Task, lets the explicit total
+        // take over without a second deduction.
+        const identities = attentionMemberIdentities({
+          entries: [],
+          summons: attention.summons ?? [],
+          taskRequests: attention.task_requests ?? [],
+          attentionItems: items,
+        });
+        draft.attentionGeneration = nextGeneration;
+        draft.attentionLocalHandled = migrateLocalHandled(
+          draft.attentionLocalHandled,
+          nextGeneration,
+          identities,
+        );
         // The Local Computers the Space says need attention, if any. An older
         // Space omits the field and the page treats it as none.
         draft.computerUpdates = attention.computer_updates ?? [];

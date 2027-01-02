@@ -1,32 +1,68 @@
-import { createSignal, createUniqueId, For, Show } from "solid-js";
-import { spaceEndpoints } from "@/generated/endpoints";
+import {
+  createSignal,
+  createTrackedEffect,
+  createUniqueId,
+  For,
+  onCleanup,
+  Show,
+  untrack,
+} from "solid-js";
 import type { DigestCardView } from "@/pages/chat/model/surface";
-import { openSpaceFileInDesktop, spacePageBridge } from "@/shared/desktop";
+import type { BoardTaskOutcome } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { computerUpdateBlocksConnection } from "@/shared/lib/computers";
-import { outcomeDeliverables } from "@/shared/lib/domain";
-import Button from "@/shared/ui/Button";
-import Icon from "@/shared/ui/Icon";
+import type { AttentionSheetTarget } from "@/shared/lib/domain";
+import { useReducedMotion } from "@/shared/lib/interaction";
+import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import "./DigestCard.css";
 
 interface DigestCardProps {
   digest: DigestCardView;
+  // Whether the main stream is interactive and uncovered; a collapsed card or
+  // a card behind an overlay must not report its batch as shown.
+  interactive?: boolean;
   onToggle: () => void;
   onDismiss: () => void;
-  onOpenSheet: () => void;
-  onOpenPage: (page: string) => void;
+  onOpenWaiting: (target: AttentionSheetTarget) => void;
+  onOpenOutcome: (outcome: BoardTaskOutcome) => void;
+  // Reports the batch this card actually rendered in the ready main stream.
+  onShown?: (fingerprint: string) => void;
+  // Reports the mounted card element so the timeline can watch its height.
+  onCardElement?: (element: HTMLElement | null) => void;
 }
 
-// The Primary Bot's one digest card. It is not a Chat Message: it sits between
-// the stream and the composer, refreshes in place for the same window, and
-// leaves no trace when folded away or handled. Its groups come from the same
-// projection the roster entry and waiting sheet read.
+const OUTCOME_PREVIEW_LIMIT = 3;
+
+// One completed Task is one row in the digest: its title (or its Board's name
+// when the Task has no title), never a cross-task file or page list.
+function outcomeTitle(outcome: BoardTaskOutcome): string {
+  return outcome.title?.trim() || outcome.board_name;
+}
+
+// The Primary Bot's one digest card. It is not a Chat Message: it ends the
+// stream in place, refreshes for the same window, and leaves no trace when
+// folded away or handled. Its groups come from the same projection the roster
+// entry and waiting sheet read; its waiting count and safe previews come from
+// the same unmuted waiting set the title and Dock count.
 export default function DigestCard(props: DigestCardProps) {
   const bodyId = createUniqueId();
+  const reducedMotion = useReducedMotion();
+  const [showDone, setShowDone] = createSignal(false);
+  const [showAll, setShowAll] = createSignal(false);
+  // True only while a collapse animation still paints the body it clips.
+  const [folding, setFolding] = createSignal(false);
+  let cardEl: HTMLElement | undefined;
+  let foldEl: HTMLButtonElement | undefined;
+  let bodyEl: HTMLDivElement | undefined;
+  let pendingFoldHeight: number | null = null;
+  let previousCollapsed = untrack(() => props.digest.collapsed);
+  let foldAnimation: Animation | null = null;
+  let foldIconAnimation: Animation | null = null;
+
   const attention = () => props.digest.attention;
   const counts = () => attention().counts;
-  const waitingCount = () => props.digest.waitingRequests ?? counts().waiting;
+  const waitingCount = () => props.digest.waitingRequests;
   const blockingUpdates = () =>
     (props.digest.computerUpdates ?? []).filter((notice) =>
       computerUpdateBlocksConnection(notice.status),
@@ -47,263 +83,422 @@ export default function DigestCard(props: DigestCardProps) {
       ? t("attention.roster.computerUpdates.one")
       : t("attention.roster.computerUpdates.other", { count: computerRequired });
   };
-  const deliverables = () => outcomeDeliverables(attention().done, 4);
-  const progressLabel = (count: number) =>
-    t(count === 1 ? "attention.count.progress.one" : "attention.count.progress.other", { count });
-  const [fileBusy, setFileBusy] = createSignal<string | null>(null);
-  const [fileNotice, setFileNotice] = createSignal<string | null>(null);
-  // The desktop shell opens a Space File itself. A browser keeps its plain
-  // download link because it has no shell to ask.
-  const desktopFiles = () => typeof spacePageBridge()?.openSpaceFile === "function";
+  const done = () => attention().done;
+  const hasOutcomes = () => counts().done + counts().retryable + counts().progress > 0;
+  // A card exists only for a real attention group; a blocking Computer update
+  // is a row on that card, never a reason to paint a card of its own.
+  const hasAttention = () =>
+    waitingCount() > 0 || counts().retryable > 0 || counts().progress > 0 || counts().done > 0;
+  const quiet = () =>
+    waitingCount() === 0 &&
+    counts().retryable === 0 &&
+    counts().progress === 0 &&
+    blockingUpdates().length === 0;
+  const hasGroups = () => hasAttention() || blockingUpdates().length > 0;
+  // A quiet card has only completed Tasks: its header carries the count beside
+  // the context. With anything more urgent, the count stays in the folded
+  // header or on its own group row.
+  const headerShowsGroup = () => props.digest.collapsed || quiet();
 
-  // What the folded header names: the most important real group and its own
-  // count, never a mixed backlog total that could pass for waiting requests.
-  const foldedLabel = () => {
-    const current = counts();
-    const waiting = waitingCount();
-    if (waiting > 0) return t("attention.roster.waiting", { count: waiting });
-    if (current.retryable > 0) {
-      return t("attention.roster.retryable", { count: current.retryable });
+  // The view confirms a batch as shown only once its expanded card is painted
+  // in the ready, interactive, uncovered main stream; the model keeps
+  // keep-last for that batch alone. Expanding or uncovering a still-valid
+  // batch reports it then.
+  createTrackedEffect(() => {
+    if (!hasAttention() || props.digest.collapsed || props.interactive === false) return;
+    props.onShown?.(props.digest.fingerprint);
+  });
+
+  const restoreFocusFromBody = () => {
+    const active = document.activeElement;
+    if (bodyEl !== undefined && active instanceof Node && bodyEl.contains(active)) {
+      foldEl?.focus();
     }
-    if (current.done > 0) return t("attention.count.done", { count: current.done });
-    if (current.progress > 0) return progressLabel(current.progress);
-    if (blockingUpdates().length > 0) return updateLabel();
-    return "";
   };
 
-  const hasGroups = () => {
+  // What a folded header names: the most important real group and its own
+  // count, in the same order as the expanded card. Never a mixed backlog total
+  // that could pass for waiting requests.
+  const foldedGroup = (): { label: string; icon: IconName | null; tone: string } | null => {
     const current = counts();
-    return (
-      waitingCount() + current.retryable + current.progress + current.done > 0 ||
-      blockingUpdates().length > 0
-    );
+    const waiting = waitingCount();
+    if (waiting > 0) {
+      return {
+        label: t("attention.roster.waiting", { count: waiting }),
+        icon: "inbox",
+        tone: "digest-card__icon--warning",
+      };
+    }
+    if (current.retryable > 0) {
+      return {
+        label: t("attention.roster.retryable", { count: current.retryable }),
+        icon: "alert",
+        tone: "digest-card__icon--danger",
+      };
+    }
+    if (current.progress > 0) {
+      return {
+        label: t("digest.failedCount", { count: current.progress }),
+        icon: "alert",
+        tone: "digest-card__icon--danger",
+      };
+    }
+    if (blockingUpdates().length > 0) {
+      return {
+        label: updateLabel(),
+        icon: "monitor",
+        tone: "digest-card__icon--danger",
+      };
+    }
+    if (current.done > 0) {
+      return {
+        label: t("attention.count.done", { count: current.done }),
+        icon: null,
+        tone: "",
+      };
+    }
+    return null;
+  };
+
+  // The fold button names its action, the visible context, and the group the
+  // header shows, in the same order the mockup labels it. With the body hidden
+  // this is the only state a screen reader hears before expanding.
+  const foldName = () => {
+    const action = t(props.digest.collapsed ? "digest.expand" : "digest.collapse");
+    const context = t(props.digest.trigger === "asked" ? "digest.latest" : "digest.away");
+    const group = headerShowsGroup() && hasGroups() ? foldedGroup() : null;
+    return group === null ? `${action} · ${context}` : `${action} · ${context} · ${group.label}`;
   };
 
   const firstLabel = (kind: "retryable" | "progress") => {
     const first = attention()[kind][0];
-    if (first === undefined) return null;
-    return first.title ?? first.board_name;
+    return first === undefined ? null : outcomeTitle(first);
   };
 
-  async function openFile(entry: { id: string; label: string }) {
-    if (fileBusy() !== null) return;
-    const label = entry.label || t("digest.file");
-    setFileBusy(entry.id);
-    setFileNotice(null);
-    try {
-      const answer = await openSpaceFileInDesktop(entry.id, label);
-      if (answer.revealed) setFileNotice(t("file.revealed"));
-      else if (answer.ok === false) {
-        setFileNotice(answer.error ?? t("digest.fileError"));
-      }
-    } finally {
-      setFileBusy(null);
-    }
-  }
+  const visibleDone = () => (showAll() ? done() : done().slice(0, OUTCOME_PREVIEW_LIMIT));
 
-  return (
-    <section
-      class="digest-card"
-      data-digest-card
-      data-digest-fingerprint={props.digest.fingerprint}
-      aria-label={t("digest.title")}
-    >
-      <header class="digest-card__head">
-        <span class="digest-card__mark" aria-hidden="true">
-          <Icon name="sparkles" size="sm" />
-        </span>
-        <span class="digest-card__title">{t("digest.title")}</span>
-        <Show when={props.digest.collapsed && hasGroups()}>
-          <span class="digest-card__count">{foldedLabel()}</span>
-        </Show>
-        <IconButton
-          icon={props.digest.collapsed ? "chevron-down" : "chevron-up"}
-          label={t(props.digest.collapsed ? "digest.expand" : "digest.collapse")}
-          size="sm"
-          ariaExpanded={!props.digest.collapsed}
-          ariaControls={bodyId}
-          class="digest-card__fold"
-          onClick={props.onToggle}
-        />
-        <IconButton
-          icon="x"
-          label={t("digest.dismiss")}
-          size="sm"
-          class="digest-card__dismiss"
-          onClick={props.onDismiss}
-        />
-      </header>
-      <div class="digest-card__body" id={bodyId} hidden={props.digest.collapsed}>
-        <p class="digest-card__summary">{props.digest.summary}</p>
-        <Show when={blockingUpdates().length > 0}>
-          <button
-            type="button"
-            class="digest-card__group-row digest-card__group-row--computers"
-            data-digest-open
-            data-digest-group="computers"
-            onClick={props.onOpenSheet}
-          >
-            <Icon name="monitor" size="sm" />
-            <span class="digest-card__group-title">{updateLabel()}</span>
-            <Icon name="chevron-right" size="sm" class="digest-card__group-chevron" />
-          </button>
-        </Show>
-        <Show when={waitingCount() > 0}>
-          <button
-            type="button"
-            class="digest-card__group-row digest-card__group-row--waiting"
-            data-digest-open
-            data-digest-group="waiting"
-            onClick={props.onOpenSheet}
-          >
-            <Icon name="inbox" size="sm" />
-            <span class="digest-card__group-title">
-              {t("attention.roster.waiting", { count: waitingCount() })}
-            </span>
-            <Icon name="chevron-right" size="sm" class="digest-card__group-chevron" />
-          </button>
-        </Show>
-        <Show when={counts().retryable > 0}>
-          <button
-            type="button"
-            class="digest-card__group-row digest-card__group-row--retryable"
-            data-digest-open
-            data-digest-group="retryable"
-            onClick={props.onOpenSheet}
-          >
-            <Icon name="repeat" size="sm" />
-            <span class="digest-card__group-copy">
-              <span class="digest-card__group-title">
-                {t("attention.roster.retryable", { count: counts().retryable })}
-              </span>
-              <Show when={firstLabel("retryable")}>
-                {(title) => <span class="digest-card__group-hint">{title()}</span>}
-              </Show>
-            </span>
-            <Icon name="chevron-right" size="sm" class="digest-card__group-chevron" />
-          </button>
-        </Show>
-        <Show when={counts().progress > 0}>
-          <button
-            type="button"
-            class="digest-card__group-row digest-card__group-row--progress"
-            data-digest-open
-            data-digest-group="progress"
-            onClick={props.onOpenSheet}
-          >
-            <Icon name="alert" size="sm" />
-            <span class="digest-card__group-copy">
-              <span class="digest-card__group-title">{progressLabel(counts().progress)}</span>
-              <Show when={firstLabel("progress")}>
-                {(title) => <span class="digest-card__group-hint">{title()}</span>}
-              </Show>
-            </span>
-            <Icon name="chevron-right" size="sm" class="digest-card__group-chevron" />
-          </button>
-        </Show>
-        <Show when={counts().done > 0}>
-          <div class="digest-card__group digest-card__group--done">
-            <div class="digest-card__group-head">
-              <span class="digest-card__group-title">
-                {t("attention.count.done", { count: counts().done })}
-              </span>
-              <Button
-                variant="quiet"
-                size="sm"
-                class="digest-card__group-all"
-                iconEnd="chevron-right"
-                data-digest-open
-                data-digest-group="done"
-                onClick={props.onOpenSheet}
-              >
-                {t("digest.openAll")}
-              </Button>
-            </div>
-            <Show when={deliverables().length > 0}>
-              <ul class="digest-card__deliverables" aria-label={t("digest.deliverables")}>
-                <For each={deliverables()}>
-                  {(entry) => {
-                    const label = () =>
-                      entry.label || t(entry.kind === "file" ? "digest.file" : "digest.page");
-                    return (
-                      <li class="digest-card__deliverable">
-                        <Show
-                          when={entry.kind === "file"}
-                          fallback={
-                            <Button
-                              variant="quiet"
-                              size="sm"
-                              icon="presentation"
-                              class="digest-card__entry"
-                              data-digest-page={entry.id}
-                              onClick={() => props.onOpenPage(entry.id)}
-                            >
-                              <span class="digest-card__entry-label">{label()}</span>
-                            </Button>
-                          }
-                        >
-                          <Show
-                            when={desktopFiles()}
-                            fallback={
-                              <Button
-                                variant="quiet"
-                                size="sm"
-                                icon="file"
-                                class="digest-card__entry"
-                                href={spaceEndpoints.filesById(entry.id)}
-                                download={label()}
-                                data-digest-file={entry.id}
-                              >
-                                <span class="digest-card__entry-label">{label()}</span>
-                              </Button>
-                            }
-                          >
-                            <Button
-                              variant="quiet"
-                              size="sm"
-                              icon="file"
-                              class="digest-card__entry"
-                              loading={fileBusy() === entry.id}
-                              data-digest-file={entry.id}
-                              onClick={() => void openFile({ id: entry.id, label: label() })}
-                            >
-                              <span class="digest-card__entry-label">{label()}</span>
-                            </Button>
-                          </Show>
-                        </Show>
-                      </li>
-                    );
-                  }}
-                </For>
-              </ul>
-            </Show>
-          </div>
-        </Show>
-        <Show when={fileNotice()}>
-          {(notice) => (
-            <p class="digest-card__notice" role="status">
-              {notice()}
-            </p>
+  // Entering quiet or switching between quiet and mixed clears the internal
+  // "show all" expansion, and an empty completed group forgets its open state.
+  let previousQuiet = untrack(quiet);
+  createTrackedEffect(() => {
+    const nextQuiet = quiet();
+    if (nextQuiet === previousQuiet) return;
+    previousQuiet = nextQuiet;
+    setShowAll(false);
+    if (nextQuiet) setShowDone(false);
+  });
+  createTrackedEffect(() => {
+    if (props.digest.collapsed) setShowAll(false);
+  });
+  createTrackedEffect(() => {
+    if (done().length === 0) setShowDone(false);
+  });
+
+  // A collapse keeps the body painted while its height animates, then hides
+  // it; expansion animates from the folded header to the full body. Reduced
+  // motion switches at once, and browsers without Web Animations skip it.
+  createTrackedEffect(() => {
+    const collapsed = props.digest.collapsed;
+    if (collapsed === previousCollapsed) return;
+    previousCollapsed = collapsed;
+    if (collapsed) restoreFocusFromBody();
+    // Record the height currently painted before removing the old animation's
+    // size constraint; a rapid reversal must animate from what the reader
+    // sees, not from the previous animation's start or a constrained measure.
+    const oldHeight = pendingFoldHeight ?? cardEl?.getBoundingClientRect().height ?? null;
+    pendingFoldHeight = null;
+    const previousAnimation = foldAnimation;
+    foldAnimation = null;
+    previousAnimation?.cancel();
+    const previousIcon = foldIconAnimation;
+    foldIconAnimation = null;
+    previousIcon?.cancel();
+    const settle = () => {
+      foldAnimation = null;
+      foldIconAnimation?.cancel();
+      foldIconAnimation = null;
+      setFolding(false);
+    };
+    if (
+      oldHeight === null ||
+      cardEl === undefined ||
+      typeof cardEl.animate !== "function" ||
+      reducedMotion()
+    ) {
+      settle();
+      return;
+    }
+    // With the old animation cancelled the card lays out naturally. For a
+    // collapse whose body is still painted, subtract the body height to get
+    // the settled folded height instead of the expanded height.
+    const naturalCardHeight = cardEl.getBoundingClientRect().height;
+    const bodyVisible = bodyEl !== undefined && !bodyEl.hidden;
+    const endHeight = collapsed
+      ? bodyVisible
+        ? naturalCardHeight - (bodyEl?.getBoundingClientRect().height ?? 0)
+        : naturalCardHeight
+      : naturalCardHeight;
+    const style = getComputedStyle(cardEl);
+    const duration = Number.parseInt(style.getPropertyValue("--dur-fast"), 10) || 140;
+    const easing = style.getPropertyValue("--ease-soft").trim() || "cubic-bezier(0.2, 0.7, 0.3, 1)";
+    if (endHeight <= 0 || Math.abs(endHeight - oldHeight) < 0.5) {
+      settle();
+      return;
+    }
+    if (collapsed) setFolding(true);
+    const animation = cardEl.animate(
+      [
+        { height: `${oldHeight}px`, overflow: "hidden" },
+        { height: `${endHeight}px`, overflow: "hidden" },
+      ],
+      { duration, easing },
+    );
+    foldAnimation = animation;
+    const icon = cardEl.querySelector<SVGElement>(".digest-card__fold > .icon");
+    const iconAnimation =
+      icon?.animate?.(
+        [{ transform: `rotate(${collapsed ? "-" : ""}180deg)` }, { transform: "rotate(0deg)" }],
+        { duration, easing },
+      ) ?? null;
+    foldIconAnimation = iconAnimation;
+    const finish = () => {
+      if (foldAnimation !== animation) return;
+      foldAnimation = null;
+      if (foldIconAnimation === iconAnimation) foldIconAnimation = null;
+      setFolding(false);
+    };
+    animation.onfinish = finish;
+    animation.oncancel = finish;
+  });
+  onCleanup(() => {
+    const animation = foldAnimation;
+    foldAnimation = null;
+    animation?.cancel();
+    const iconAnimation = foldIconAnimation;
+    foldIconAnimation = null;
+    iconAnimation?.cancel();
+    props.onCardElement?.(null);
+  });
+
+  const toggleDone = () => {
+    if (showDone()) setShowAll(false);
+    setShowDone(!showDone());
+  };
+
+  const toggleCollapsed = () => {
+    if (!props.digest.collapsed) {
+      restoreFocusFromBody();
+      setShowAll(false);
+    }
+    pendingFoldHeight = cardEl?.getBoundingClientRect().height ?? null;
+    props.onToggle();
+  };
+
+  const rows = () => {
+    const visible = visibleDone();
+    if (visible.length === 0) return null;
+    return (
+      <div class="digest-card__rows digest-card__seam" data-digest-rows>
+        <For each={visible}>
+          {(outcome) => (
+            <button
+              type="button"
+              class="digest-card__task"
+              data-digest-outcome={outcome.task}
+              onClick={() => props.onOpenOutcome(outcome)}
+            >
+              <Icon name="check" size="sm" />
+              <span class="digest-card__task-title">{outcomeTitle(outcome)}</span>
+              <Icon name="chevron-right" size="sm" />
+            </button>
           )}
-        </Show>
-        <Show when={waitingCount() > 0 || counts().done > 0}>
-          <Button
-            variant="primary"
-            class="digest-card__primary"
-            data-digest-start={waitingCount() > 0 ? true : undefined}
-            data-digest-completed={waitingCount() === 0 && counts().done > 0 ? true : undefined}
-            onClick={props.onOpenSheet}
+        </For>
+        <Show when={done().length > OUTCOME_PREVIEW_LIMIT}>
+          <button
+            type="button"
+            class="digest-card__more"
+            data-digest-more
+            aria-expanded={showAll() ? "true" : "false"}
+            onClick={() => setShowAll(!showAll())}
           >
-            {waitingCount() > 0
-              ? t(waitingCount() === 1 ? "triage.start.one" : "triage.start.other", {
-                  count: waitingCount(),
-                })
-              : t(counts().done === 1 ? "triage.viewCompleted.one" : "triage.viewCompleted.other", {
-                  count: counts().done,
-                })}
-          </Button>
+            {showAll()
+              ? t("boards.lane.collapseDone")
+              : t("boards.lane.showMoreDone", { count: done().length - OUTCOME_PREVIEW_LIMIT })}
+            <Icon name={showAll() ? "chevron-up" : "chevron-down"} size="sm" />
+          </button>
         </Show>
       </div>
-    </section>
+    );
+  };
+
+  return (
+    <Show when={hasAttention()}>
+      <section
+        class="digest-card"
+        data-digest-card
+        data-digest-fingerprint={props.digest.fingerprint}
+        aria-label={t("digest.title")}
+        ref={(element) => {
+          cardEl = element;
+          props.onCardElement?.(element);
+        }}
+      >
+        <header class="digest-card__head">
+          <button
+            type="button"
+            class="digest-card__fold"
+            ref={(element) => {
+              foldEl = element;
+            }}
+            aria-expanded={!props.digest.collapsed ? "true" : "false"}
+            aria-controls={bodyId}
+            aria-label={foldName()}
+            onClick={toggleCollapsed}
+          >
+            <span class="digest-card__label">
+              <span class="digest-card__when">
+                {t(props.digest.trigger === "asked" ? "digest.latest" : "digest.away")}
+              </span>
+              <Show when={headerShowsGroup() && hasGroups()}>
+                <Show when={foldedGroup()}>
+                  {(group) => (
+                    <b class="digest-card__count" data-digest-folded>
+                      <Show when={group().icon}>
+                        {(icon) => <Icon name={icon()} size="sm" class={group().tone} />}
+                      </Show>
+                      {group().label}
+                    </b>
+                  )}
+                </Show>
+              </Show>
+            </span>
+            <Icon name={props.digest.collapsed ? "chevron-down" : "chevron-up"} size="md" />
+          </button>
+          <IconButton
+            icon="x"
+            size="lg"
+            label={t(hasOutcomes() ? "digest.dismissAndMarkSeen" : "digest.dismiss")}
+            class="digest-card__dismiss"
+            onClick={props.onDismiss}
+          />
+        </header>
+        <div
+          class="digest-card__body"
+          id={bodyId}
+          ref={(element) => {
+            bodyEl = element;
+          }}
+          hidden={props.digest.collapsed && !folding()}
+          inert={props.digest.collapsed}
+        >
+          <Show
+            when={quiet()}
+            fallback={
+              <>
+                <Show when={waitingCount() > 0}>
+                  <button
+                    type="button"
+                    class="digest-card__waiting"
+                    data-digest-waiting
+                    onClick={() => props.onOpenWaiting("waiting")}
+                  >
+                    <Icon name="inbox" size="md" class="digest-card__icon--warning" />
+                    <span class="digest-card__waiting-copy">
+                      <b>{t("attention.roster.waiting", { count: waitingCount() })}</b>
+                      <Show when={props.digest.waitingPreviews.length > 0}>
+                        <span class="digest-card__peek">
+                          <For each={props.digest.waitingPreviews}>
+                            {(preview) => <span class="digest-card__peek-line">{preview}</span>}
+                          </For>
+                        </span>
+                      </Show>
+                    </span>
+                    <span class="digest-card__cta">
+                      {t("group.waiting.jump")}
+                      <Icon name="chevron-right" size="xs" />
+                    </span>
+                  </button>
+                </Show>
+                <div class="digest-card__mixer">
+                  <Show when={counts().retryable > 0}>
+                    <button
+                      type="button"
+                      class="digest-card__status"
+                      data-digest-group="retryable"
+                      onClick={() => props.onOpenWaiting("retryable")}
+                    >
+                      <Icon name="alert" size="md" class="digest-card__icon--danger" />
+                      <span class="digest-card__status-copy">
+                        <span class="digest-card__status-count">
+                          {t("attention.roster.retryable", { count: counts().retryable })}
+                        </span>
+                        <Show when={firstLabel("retryable")}>
+                          {(title) => <span class="digest-card__status-hint">{title()}</span>}
+                        </Show>
+                      </span>
+                      <Icon name="chevron-right" size="sm" />
+                    </button>
+                  </Show>
+                  <Show when={counts().progress > 0}>
+                    <button
+                      type="button"
+                      class="digest-card__status"
+                      data-digest-group="progress"
+                      onClick={() => props.onOpenWaiting("progress")}
+                    >
+                      <Icon name="alert" size="md" class="digest-card__icon--danger" />
+                      <span class="digest-card__status-copy">
+                        <span class="digest-card__status-count">
+                          {t("digest.failedCount", { count: counts().progress })}
+                        </span>
+                        <Show when={firstLabel("progress")}>
+                          {(title) => <span class="digest-card__status-hint">{title()}</span>}
+                        </Show>
+                      </span>
+                      <Icon name="chevron-right" size="sm" />
+                    </button>
+                  </Show>
+                  <Show when={blockingUpdates().length > 0}>
+                    <button
+                      type="button"
+                      class="digest-card__status"
+                      data-digest-group="computers"
+                      onClick={() => props.onOpenWaiting("computers")}
+                    >
+                      <Icon name="monitor" size="md" class="digest-card__icon--danger" />
+                      <span class="digest-card__status-copy">
+                        <span class="digest-card__status-count">{updateLabel()}</span>
+                      </span>
+                      <Icon name="chevron-right" size="sm" />
+                    </button>
+                  </Show>
+                  <Show when={counts().done > 0}>
+                    <button
+                      type="button"
+                      class="digest-card__status"
+                      data-digest-group="done"
+                      data-digest-done-toggle
+                      aria-expanded={showDone() ? "true" : "false"}
+                      onClick={toggleDone}
+                    >
+                      <Icon name="check" size="md" class="digest-card__icon--neutral" />
+                      <span class="digest-card__status-copy">
+                        <span class="digest-card__status-count">
+                          {t("attention.count.done", { count: counts().done })}
+                        </span>
+                      </span>
+                      <Icon name={showDone() ? "chevron-up" : "chevron-down"} size="sm" />
+                    </button>
+                  </Show>
+                </div>
+                <Show when={showDone()}>{rows()}</Show>
+              </>
+            }
+          >
+            {rows()}
+          </Show>
+        </div>
+      </section>
+    </Show>
   );
 }

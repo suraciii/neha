@@ -37,6 +37,7 @@ import type {
 } from "@/shared/api";
 import {
   type AttentionGroups,
+  type AttentionSheetTarget,
   EMPTY_ATTENTION_GROUPS,
   projectAttentionGroups,
 } from "@/shared/lib/domain";
@@ -44,6 +45,7 @@ import type { ActionTarget } from "@/shared/lib/navigation";
 import type { TaskOpenWaitFocus, TaskRefCardReference } from "@/widgets/answer-cards";
 import type { ProviderPreviewInput } from "@/widgets/provider-connect";
 import type { BotTemplateImportResult } from "./botTemplate";
+import { digestBatchReplaced, digestCardShouldShow } from "./digest";
 import type { GroupMembersRequest } from "./groupView";
 import type { BotPanelEntry, BotPanelIntent } from "./panels";
 import type { PlanPeekSource } from "./planPeek";
@@ -56,9 +58,13 @@ import type { ChatSetter, ChatState, DigestCardState } from "./store";
 // keeps the same object and the same counts everywhere.
 export interface DigestCardView extends DigestCardState {
   attention: AttentionGroups;
-  // The authoritative attention_list waiting count when the Space supplies it;
-  // older Spaces and manual test fixtures fall back to attention.counts.waiting.
-  waitingRequests?: number;
+  // The unmuted waiting count the digest uses for its threshold, keep-last,
+  // header, and preview cap; the Space's authoritative attention_list count
+  // when it supplies one, else the same local muted/deduplicated projection.
+  waitingRequests: number;
+  // Safe, localized preview lines for at most min(2, waitingRequests) unmuted
+  // waiting requests, never an Approval's command detail or path.
+  waitingPreviews: string[];
 }
 
 // The thread a Search result or a Board opens inside its Group.
@@ -126,6 +132,9 @@ export interface ChatShellPorts {
     chatView: Accessor<boolean>;
     showChat: Accessor<boolean>;
     chatSurface: Accessor<boolean>;
+    // Another shell surface (an overlay, dialog, or the independent inbox)
+    // covers the main stream, so the digest card cannot report itself shown.
+    chatCovered?: Accessor<boolean>;
   };
 
   viewport: {
@@ -189,8 +198,11 @@ export interface ChatShellPorts {
     // Opens Settings → Computers at one Computer's detail page.
     onOpenComputerSettings?: (computer: string) => void;
     // Opens the Space's on-demand waiting sheet from the Primary Bot's one
-    // digest card.
-    onOpenAttentionSheet: () => void;
+    // digest card, optionally bringing one target group forward for that
+    // opening only.
+    onOpenAttentionSheet: (target?: AttentionSheetTarget) => void;
+    // Opens one completed or failed Task result from the digest card.
+    onOpenOutcome?: (outcome: BoardTaskOutcome) => void;
     // Moves when the record reports an invitation or member change.
     peopleEvents: Accessor<number>;
     // Opens one action Card's navigation target.
@@ -301,6 +313,7 @@ export interface ChatPageSurface {
     outcomes: Accessor<BoardTaskOutcome[]>;
     toggle: () => void;
     dismiss: () => void;
+    reportShown: (fingerprint: string) => void;
   };
 
   actions: {
@@ -486,7 +499,11 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
     digest: {
       card: () => {
         const current = deps.chat.digest;
-        if (current === null) return null;
+        if (current === null || !deps.chat.attentionLoaded) return null;
+        // A batch whose recorded members have all left the projection is
+        // parked or revoked: never paint its old fingerprint over the new
+        // members while the model effect decides whether to clear it.
+        if (digestBatchReplaced(current.members, runtime.digestBatchMembers())) return null;
         const account = deps.account?.() ?? null;
         const attention =
           deps.attentionGroups?.() ??
@@ -501,11 +518,35 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
                 groups: deps.chat.groups,
                 account,
               }));
-        return { ...current, attention, waitingRequests: runtime.waitingRequests() };
+        const waitingRequests = runtime.digestWaiting();
+        // The view exit uses the same first-opening/keep-last gate as the
+        // model effect, so a snapshot that does not qualify never inserts a
+        // card node only to withdraw it on the next microtask.
+        const backlog = waitingRequests + deps.chat.recentOutcomes.length;
+        const keepLast = waitingRequests > 0 || attention.retryable.length > 0;
+        const shown = runtime.digestShownFingerprint() === current.fingerprint;
+        if (!digestCardShouldShow({ backlog, shown, keepLast })) return null;
+        // An empty projection never paints a shell card; a blocking Computer
+        // update is only a row on a card another group already opened.
+        if (
+          waitingRequests === 0 &&
+          attention.retryable.length === 0 &&
+          attention.progress.length === 0 &&
+          attention.done.length === 0
+        ) {
+          return null;
+        }
+        return {
+          ...current,
+          attention,
+          waitingRequests,
+          waitingPreviews: runtime.digestWaitingPreviews(),
+        };
       },
       outcomes: () => deps.chat.recentOutcomes,
       toggle: () => runtime.digestToggleCollapsed(),
       dismiss: () => runtime.digestDismiss(),
+      reportShown: (fingerprint) => runtime.digestReportShown(fingerprint),
     },
     actions: {
       send: runtime.sendMessage,

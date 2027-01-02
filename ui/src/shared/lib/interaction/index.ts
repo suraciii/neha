@@ -5,6 +5,7 @@ export * from "./dataAttrs";
 export * from "./focusTrap";
 export * from "./inputModality";
 export * from "./longPress";
+export * from "./modalStack";
 export * from "./nowTicker";
 export * from "./paneStorage";
 export * from "./reducedMotion";

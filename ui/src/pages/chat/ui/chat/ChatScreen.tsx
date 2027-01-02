@@ -12,7 +12,7 @@ import type {
   VaultEntry,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { holdFocusIn, openShortcutLayer } from "@/shared/lib/interaction";
+import { holdFocusIn, openShortcutLayer, useModalLayer } from "@/shared/lib/interaction";
 import IconButton from "@/shared/ui/IconButton";
 import { computerCanControl } from "../../model/computer";
 import type { ScreenState } from "../../model/screen";
@@ -66,6 +66,9 @@ function ChunkFallback(props: {
   let close: HTMLButtonElement | undefined;
   const title = () =>
     props.botName ? t("screen.titleFor", { name: props.botName }) : t("screen.title");
+  // The phone's loading or failed surface is the same covering room the
+  // loaded panel will register.
+  useModalLayer(() => props.mobile);
 
   // A chunk that is still loading reports starting; a failed chunk reports
   // failed, so the Computer panel never claims an unopened screen is live.

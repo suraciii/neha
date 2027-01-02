@@ -60,7 +60,9 @@ export interface RecordHost {
   record(): RecordPort;
   groupEvents: GroupEventHost;
 
-  notifications: { applyEvent(event: RecordEvent): boolean };
+  notifications: {
+    applyEvent(event: RecordEvent, options?: { historical?: boolean }): boolean;
+  };
   registry: RunRegistry;
   retention: LiveRetention;
   // The snapshots of inactive Conversations the record patches and invalidates.

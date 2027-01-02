@@ -683,9 +683,12 @@
     flex: none;
     flex-direction: column;
     gap: var(--gap-cluster);
-    max-height: 62%;
+    /* Keep a small history strip while letting a long form use the empty
+       space above it, so the approval/credential actions stay on screen. */
+    max-height: calc(100% - 72px);
     overflow-y: auto;
     overscroll-behavior: contain;
+    scrollbar-width: thin;
     padding: var(--sp-2) var(--inset-dialog-inline) var(--sp-3);
   }
 
@@ -1322,7 +1325,7 @@
     }
 
     .triage__request {
-      max-height: 64%;
+      max-height: calc(100% - 56px);
       padding: var(--sp-2) var(--sp-4);
     }
 

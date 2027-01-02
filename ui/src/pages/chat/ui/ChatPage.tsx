@@ -4,6 +4,7 @@ import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { loadStoredDrafts, persistDraft } from "@/shared/lib/browser";
 import { isFeatureEnabled } from "@/shared/lib/flags";
+import { isModalOpen } from "@/shared/lib/interaction";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import { type ActiveWorkFocus, createActiveWorkController } from "../model/activeWork";
@@ -487,6 +488,15 @@ export default function ChatPage(props: ChatPageProps) {
   });
   const fullDetail = () => paneLayout().panelPlacement === "full";
   const overlayDetail = () => paneLayout().panelPlacement === "overlay";
+  // The digest card may report a batch shown only while the main stream is
+  // really interactive: the Chat surface is visible, no detail or shell
+  // overlay covers it.
+  const digestSurfaceInteractive = () =>
+    props.shell.frame.chatSurface() &&
+    !(props.shell.frame.chatCovered?.() ?? false) &&
+    !isModalOpen() &&
+    !fullDetail() &&
+    !overlayDetail();
   let focusAfterClose = false;
   // Crossing into the phone/tablet shell keeps a detail the reader already
   // chose open as a navigation step. The desktop preference is not rewritten.
@@ -715,6 +725,7 @@ export default function ChatPage(props: ChatPageProps) {
             return leaving !== null && leaving.id === pane.id ? leaving.frozen : null;
           };
           const retiring = () => frozen() !== null;
+          const digestInteractive = () => digestSurfaceInteractive() && !retiring();
           // One value the view renders: the page's live state while
           // the Chat is on screen, the frozen copy once it leaves.
           const shown = <T,>(live: () => T, fromFrozen: (values: FrozenChat) => T): (() => T) => {
@@ -1194,10 +1205,20 @@ export default function ChatPage(props: ChatPageProps) {
             },
             chrome: {
               mobile: isMobile,
-              digest: () => (!group() && pane.id === primaryChat() ? digest.card() : null),
+              digest: () =>
+                !group() &&
+                pane.id === primaryChat() &&
+                !retiring() &&
+                !fullDetail() &&
+                !overlayDetail()
+                  ? digest.card()
+                  : null,
+              digestInteractive,
               onDigestToggle: digest.toggle,
               onDigestDismiss: digest.dismiss,
-              onDigestOpenSheet: () => props.shell.navigate.onOpenAttentionSheet(),
+              onDigestShown: digest.reportShown,
+              onDigestOpenWaiting: (target) => props.shell.navigate.onOpenAttentionSheet(target),
+              onDigestOpenOutcome: (outcome) => props.shell.navigate.onOpenOutcome?.(outcome),
               screenOpen: () => !leavingChat() && screenOpen(),
               onScreenPhaseChange: (state) => {
                 if (untrack(() => leavingChat())) return;

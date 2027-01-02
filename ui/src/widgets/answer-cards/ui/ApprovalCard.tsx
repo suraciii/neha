@@ -130,6 +130,12 @@ interface ApprovalCardProps {
   // Whether this Space can accept edited outgoing draft values. An older Space
   // keeps the draft read-only and only sends it as written.
   draftEditable?: boolean;
+  // Reads that same capability at call time, so a change that did not re-render
+  // the card still stops a send of local edits.
+  draftEditableCheck?: () => boolean;
+  initialDraft?: Partial<OutgoingDraftValues>;
+  onDraftChange?: (values: OutgoingDraftValues) => void;
+  onTakeOver?: () => void;
   // The source Thread a Group main-stream card belongs to. Absent in a
   // one-to-one Chat, inside a Thread, and on a Board, so those draw nothing.
   threadSource?: ApprovalThreadSource;
@@ -528,6 +534,8 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   };
 
   const pivot = () => props.approval.reason === "cross_computer_pivot";
+  const draftEditableNow = () =>
+    props.draftEditable !== false && (props.draftEditableCheck?.() ?? true);
 
   const fallbackHeadline = () =>
     t(headlineOf(props.approval, targetName() !== null, targetIsWindows()), {
@@ -1558,6 +1566,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
             pending={props.pending}
             offline={props.offline === true}
             editable={props.draftEditable !== false}
+            editingAllowed={props.draftEditableCheck}
             showOldServerHint={props.draftEditable === false}
             canAnswer={isAnswerable(props.approval)}
             unavailable={props.readOnly === true}
@@ -1566,13 +1575,11 @@ export default function ApprovalCard(props: ApprovalCardProps) {
             subagentTitle={props.approval.subagent_title}
             threadSource={props.threadSource}
             headerAction={settingsButton()}
+            initialValues={props.initialDraft}
+            onDraftChange={props.onDraftChange}
+            onTakeOver={props.onTakeOver}
             onSend={(values) =>
-              props.onDecide(
-                props.approval,
-                true,
-                false,
-                props.draftEditable === false ? undefined : values,
-              )
+              props.onDecide(props.approval, true, false, draftEditableNow() ? values : undefined)
             }
             onDecline={() => props.onDecide(props.approval, false, false)}
           />

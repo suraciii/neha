@@ -39,6 +39,10 @@ export interface OutgoingDraftCardProps {
   // Whether the fields may be edited. False keeps them read-only but still
   // lets the reader send the original draft or discard it.
   editable?: boolean;
+  // Reports whether the Space still accepts edited values at call time, even
+  // when no reactive update announced a capability change. Absent keeps the
+  // `editable` prop as the only gate.
+  editingAllowed?: () => boolean;
   // An older Space cannot accept edited values; say so plainly.
   showOldServerHint?: boolean;
   // Whether the reader may answer this card at all.
@@ -60,6 +64,9 @@ export interface OutgoingDraftCardProps {
   onSend?: (values: OutgoingDraftValues) => void;
   onDecline?: () => void;
   onOpenConversation?: () => void;
+  initialValues?: Partial<OutgoingDraftValues>;
+  onDraftChange?: (values: OutgoingDraftValues) => void;
+  onTakeOver?: () => void;
 }
 
 // One editable outgoing draft: the User checks recipient, subject, and body,
@@ -67,26 +74,62 @@ export interface OutgoingDraftCardProps {
 // fields read-only and sends the original draft. Once answered, the card
 // freezes on the final values and can only be copied.
 export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
-  const [to, setTo] = createSignal(untrack(() => props.draft.values.to));
-  const [subject, setSubject] = createSignal(untrack(() => props.draft.values.subject ?? ""));
-  const [body, setBody] = createSignal(untrack(() => props.draft.values.body));
+  const mapped = (field: "to" | "subject" | "body") =>
+    outgoingDraftMapsField(props.draft.binding, field);
+  const seededValues = (
+    draft: OutgoingDraft,
+    initial: Partial<OutgoingDraftValues> | undefined,
+  ): { to: string; subject: string; body: string } => {
+    const mapsTo = outgoingDraftMapsField(draft.binding, "to");
+    const mapsSubject = outgoingDraftMapsField(draft.binding, "subject");
+    const mapsBody = outgoingDraftMapsField(draft.binding, "body");
+    return {
+      to: mapsTo && initial?.to !== undefined ? initial.to : draft.values.to,
+      subject:
+        mapsSubject && initial?.subject !== undefined
+          ? initial.subject
+          : (draft.values.subject ?? ""),
+      body: mapsBody && initial?.body !== undefined ? initial.body : draft.values.body,
+    };
+  };
+  const initial = untrack(() => seededValues(props.draft, props.initialValues));
+  const [to, setTo] = createSignal(initial.to);
+  const [subject, setSubject] = createSignal(initial.subject);
+  const [body, setBody] = createSignal(initial.body);
+  // Synchronous shadow values: SolidJS 2.0 defers signal commits across one
+  // task, so the draft cache and a following field event in the same task must
+  // read the value this event just produced, never the previous signal value.
+  let localTo = initial.to;
+  let localSubject = initial.subject;
+  let localBody = initial.body;
 
   let shownCard = untrack(() => props.cardKey);
   createEffect(
-    () => ({ key: props.cardKey, values: props.draft.values }),
+    () => ({
+      key: props.cardKey,
+      values: props.draft.values,
+      draft: props.draft,
+      initial: props.initialValues,
+    }),
     (next) => {
       if (next.key === undefined || next.key === shownCard) return;
       shownCard = next.key;
-      setTo(next.values.to);
-      setSubject(next.values.subject ?? "");
-      setBody(next.values.body);
+      const seeded = seededValues({ ...next.draft, values: next.values }, next.initial);
+      localTo = seeded.to;
+      localSubject = seeded.subject;
+      localBody = seeded.body;
+      setTo(localTo);
+      setSubject(localSubject);
+      setBody(localBody);
     },
   );
 
   const frozen = () => props.expired === true || props.decided === true || props.decided === false;
   const waiting = () => !frozen();
   const canAnswerNow = () => props.canAnswer !== false && !props.unavailable;
-  const editableNow = () => waiting() && canAnswerNow() && props.editable !== false;
+  const editingAllowedNow = () => props.editingAllowed?.() ?? true;
+  const editableNow = () =>
+    waiting() && canAnswerNow() && props.editable !== false && editingAllowedNow();
   const shownNotice = (): ApprovalNoticeKind | null => {
     if (!waiting() || props.waitingName === undefined || props.unavailable) return null;
     if (props.noticeKind !== undefined) {
@@ -104,28 +147,94 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
   };
 
   const finalValues = () => props.decidedValues ?? props.draft.values;
-  const shownTo = () => (frozen() ? finalValues().to : to());
-  const shownSubject = () => (frozen() ? (finalValues().subject ?? "") : subject());
-  const shownBody = () => (frozen() ? finalValues().body : body());
-  const mapped = (field: "to" | "subject" | "body") =>
-    outgoingDraftMapsField(props.draft.binding, field);
-
-  const currentValues = (): OutgoingDraftValues => ({
+  const originalValues = (): OutgoingDraftValues => ({
+    to: props.draft.values.to,
+    subject: mapped("subject") ? (props.draft.values.subject ?? "") : undefined,
+    body: props.draft.values.body,
+  });
+  const localValues = (): OutgoingDraftValues => ({
     to: mapped("to") ? to() : props.draft.values.to,
     subject: mapped("subject") ? subject() : undefined,
     body: mapped("body") ? body() : "",
   });
-  const validation = () =>
-    validateOutgoingDraft(currentValues(), props.draft.kind, {
+  const latestLocalValues = (): OutgoingDraftValues => ({
+    to: mapped("to") ? localTo : props.draft.values.to,
+    subject: mapped("subject") ? localSubject : undefined,
+    body: mapped("body") ? localBody : "",
+  });
+  // What the card shows and sends. When the Space no longer accepts edits
+  // (older capability or a read-only role change) the original draft is shown
+  // and sent instead of leaving an unsubmitted edit looking like the payload.
+  const displayedValues = (): OutgoingDraftValues => {
+    if (frozen()) return finalValues();
+    if (!editableNow()) return originalValues();
+    return localValues();
+  };
+  const latestDisplayedValues = (): OutgoingDraftValues => {
+    if (frozen()) return finalValues();
+    if (!editableNow()) return originalValues();
+    return latestLocalValues();
+  };
+  const shownTo = () => displayedValues().to;
+  const shownSubject = () => displayedValues().subject ?? "";
+  const shownBody = () => displayedValues().body;
+  const hasLocalEdits = () => {
+    const original = originalValues();
+    return (
+      (mapped("to") ? to() : original.to) !== original.to ||
+      (mapped("subject") ? subject() : (original.subject ?? "")) !== (original.subject ?? "") ||
+      (mapped("body") ? body() : original.body) !== original.body
+    );
+  };
+  // Whether the last render showed the reader's local edits. A reactive
+  // capability change redraws the original draft and clears this; a capability
+  // change without a notification leaves it set until send() reconciles.
+  let shownLocalEdits = false;
+  createEffect(
+    () => !frozen() && editableNow() && hasLocalEdits(),
+    (shown) => {
+      shownLocalEdits = shown;
+    },
+  );
+  const resetToOriginal = () => {
+    const original = originalValues();
+    localTo = original.to;
+    localSubject = original.subject ?? "";
+    localBody = original.body;
+    setTo(localTo);
+    setSubject(localSubject);
+    setBody(localBody);
+    shownLocalEdits = false;
+  };
+  const commitEdit = (change: Partial<Pick<OutgoingDraftValues, "to" | "subject" | "body">>) => {
+    props.onTakeOver?.();
+    if (change.to !== undefined) {
+      localTo = change.to;
+      setTo(change.to);
+    }
+    if (change.subject !== undefined) {
+      localSubject = change.subject;
+      setSubject(change.subject);
+    }
+    if (change.body !== undefined) {
+      localBody = change.body;
+      setBody(change.body);
+    }
+    const next = latestLocalValues();
+    props.onDraftChange?.(next);
+  };
+  const validateDraft = (values: OutgoingDraftValues) =>
+    validateOutgoingDraft(values, props.draft.kind, {
       requireTo: mapped("to") || props.draft.kind !== "post",
     });
+  const validation = () => validateDraft(displayedValues());
   const errorText = (error: keyof typeof OUTGOING_DRAFT_ERROR_KEYS | null) =>
     editableNow() && error !== null && error !== undefined
       ? t(OUTGOING_DRAFT_ERROR_KEYS[error])
       : undefined;
 
   const copyValues = (): OutgoingDraftValues =>
-    frozen() ? finalValues() : normalizeOutgoingDraftValues(currentValues());
+    frozen() ? finalValues() : normalizeOutgoingDraftValues(latestDisplayedValues());
   const copyText = () => outgoingDraftCopyText(copyValues());
 
   const headline = () =>
@@ -161,8 +270,15 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
 
   const offline = () => props.offline === true;
   const send = () => {
-    if (frozen() || !canAnswerNow() || props.pending || offline() || !validation().valid) return;
-    props.onSend?.(normalizeOutgoingDraftValues(currentValues()));
+    if (frozen() || !canAnswerNow() || props.pending || offline()) return;
+    const allowedNow = untrack(() => editingAllowedNow());
+    if (!allowedNow && shownLocalEdits) {
+      resetToOriginal();
+      return;
+    }
+    const values = latestDisplayedValues();
+    if (!validateDraft(values).valid) return;
+    props.onSend?.(normalizeOutgoingDraftValues(values));
   };
   const decline = () => {
     if (frozen() || !canAnswerNow() || props.pending || offline()) return;
@@ -241,7 +357,9 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
                   ? "outgoingDraft.to.placeholder"
                   : "outgoingDraft.to.placeholder.other",
               )}
-              onInput={(event) => setTo(event.currentTarget.value)}
+              onInput={(event) => {
+                commitEdit({ to: event.currentTarget.value });
+              }}
             />
           </Field>
         </Show>
@@ -255,7 +373,9 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
               readonly={!editableNow()}
               disabled={props.pending === true && editableNow()}
               placeholder={t("outgoingDraft.subject.placeholder")}
-              onInput={(event) => setSubject(event.currentTarget.value)}
+              onInput={(event) => {
+                commitEdit({ subject: event.currentTarget.value });
+              }}
             />
           </Field>
         </Show>
@@ -269,7 +389,9 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
               readonly={!editableNow()}
               disabled={props.pending === true && editableNow()}
               placeholder={t("outgoingDraft.body.placeholder")}
-              onInput={(event) => setBody(event.currentTarget.value)}
+              onInput={(event) => {
+                commitEdit({ body: event.currentTarget.value });
+              }}
             />
           </Field>
         </Show>

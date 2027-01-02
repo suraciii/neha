@@ -254,6 +254,9 @@ export interface MessageTimelineProps {
   // Content pinned at the stream's leading edge, such as a phone Thread's
   // source block so it scrolls with the replies.
   leading?: () => JSX.Element;
+  // Content at the stream's trailing edge, such as the Primary Bot's digest
+  // card, so it scrolls with the messages and leaves no trace in history.
+  trailing?: () => JSX.Element;
   // The A5 phone dock renders the reading entries above the composer; desktop
   // keeps the in-flow row inside the timeline.
   inlineReturns?: boolean;
@@ -1454,6 +1457,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             pending={chat.session.deciding() === approval().approval}
             readOnly={unavailable()}
             draftEditable={draftEditable()}
+            draftEditableCheck={draftEditable}
             onOpenApprovalsSettings={chat.actions.onOpenApprovalsSettings}
             onPermissionGuide={(approval, permission) =>
               requestComputerPermissionGuide(chat.workspace.commands, approval, permission)
@@ -1501,6 +1505,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             }
             pending={chat.session.deciding() === card().approval}
             draftEditable={draftEditable()}
+            draftEditableCheck={draftEditable}
             computer={chat.session.computer()}
             computers={chat.session.computers()}
             onPermissionGuide={(approval, permission) =>
@@ -2542,6 +2547,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             );
           }}
         </Show>
+        {props.trailing?.()}
         {/* A one-pixel end mark at the very end of a Group's stream. One
           IntersectionObserver rooted at the stream watches only this element:
           any row that grows (an image group opening, a chart painting, a

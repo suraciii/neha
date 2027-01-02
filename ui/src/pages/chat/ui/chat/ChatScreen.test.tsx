@@ -6,6 +6,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Account, Bot, Computer, ComputerCapability } from "@/shared/api";
+import { modalStackDepth } from "@/shared/lib/interaction";
 import type { ScreenState } from "../../model/screen";
 import { preloadScreenPanelWhenIdle } from "../preloadScreenPanel";
 import type { ScreenPanelProps } from "../ScreenPanel";
@@ -138,6 +139,35 @@ afterEach(async () => {
 });
 
 describe("a phone pane's Screen step", () => {
+  it("registers the phone loading fallback as a modal layer and releases it", async () => {
+    const chunk = pendingPanel();
+    loadScreenPanel.mockReturnValue(chunk.promise);
+    const view = render(() => screen(false));
+    flush();
+    expect(view.getByRole("dialog", { name: "The Bot's screen" })).toBeTruthy();
+    expect(modalStackDepth()).toBe(1);
+    history.replaceState(null, "");
+    view.unmount();
+    flush();
+    expect(modalStackDepth()).toBe(0);
+    history.replaceState(null, "");
+  });
+
+  it("keeps the desktop loading fallback non-modal", () => {
+    const chunk = pendingPanel();
+    loadScreenPanel.mockReturnValue(chunk.promise);
+    const view = render(() =>
+      reactiveScreen(
+        () => true,
+        () => {},
+      ),
+    );
+    flush();
+    expect(view.getByLabelText("The Bot's screen")).toBeTruthy();
+    expect(modalStackDepth()).toBe(0);
+    view.unmount();
+  });
+
   it("stays with the Chat on screen and leaves a retiring pane alone", () => {
     history.replaceState(null, "");
     const before = history.length;

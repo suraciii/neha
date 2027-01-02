@@ -53,6 +53,7 @@ import { createPaneWidths } from "@/app/shell/paneWidths";
 import ReconnectNotice from "@/app/shell/ReconnectNotice";
 import Roster from "@/app/shell/Roster";
 import ThisComputerBanner from "@/app/shell/ThisComputerBanner";
+import TriageReturnBar from "@/app/shell/triage/TriageReturnBar";
 import { BotAvatar } from "@/entities/bot";
 import { FileLightbox, PdfPreview } from "@/entities/file";
 import {
@@ -104,6 +105,7 @@ import {
 } from "@/pages/settings";
 import { type VaultHead, VaultPage } from "@/pages/vault";
 import {
+  type BoardTaskOutcome,
   type Bot,
   Commands,
   computerComputeSupported,
@@ -139,6 +141,7 @@ import {
 import { computerUpdateBlocksConnection } from "@/shared/lib/computers";
 import {
   type AttentionGroups,
+  type AttentionSheetTarget,
   EMPTY_ATTENTION_GROUPS,
   isSoloOwnerBoard,
   isSoloOwnerContainer,
@@ -170,7 +173,6 @@ import {
 } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
 import FaultBoundary from "@/shared/ui/FaultBoundary";
-import Icon from "@/shared/ui/Icon";
 import { EntityRefProvider } from "@/shared/ui/Markdown";
 import PushPromptBanner, {
   createPushPromptAttempt,
@@ -361,6 +363,9 @@ export default function App() {
     remaining: number;
     currentHandled: boolean;
   } | null>(null);
+  // A one-shot group the digest asked the waiting sheet to bring forward for
+  // this opening only; closing or consuming the deck clears it.
+  const [triageTarget, setTriageTarget] = createSignal<AttentionSheetTarget | null>(null);
   const [triageStatus, setTriageStatus] = createSignal<string | null>(null);
   let triageStatusTimer: number | undefined;
   let pendingTriageResume: BoundedHistoryBackHandle | null = null;
@@ -836,8 +841,8 @@ export default function App() {
       chatRuntime.recordHooks.markAllGapped();
       boards.detailCache.markAllGapped();
     },
-    applyRecordEvent: (event) => {
-      chatRuntime.recordHooks.applyRecordEvent(event);
+    applyRecordEvent: (event, options) => {
+      chatRuntime.recordHooks.applyRecordEvent(event, options);
       // A deleted or revoked Board must not hydrate from its old detail
       // snapshot on the next open.
       const revokedBoardId = revokedBoardIdForViewer(event, shellState.account?.id);
@@ -941,6 +946,8 @@ export default function App() {
     mutesLoaded,
     notificationBusy,
     notificationMuted,
+    notificationMuteState,
+    notificationMuteCurrent,
     setNotificationMuted,
     openBotChat,
     pageEvents,
@@ -1023,7 +1030,8 @@ export default function App() {
     }
     flashTriageStatus(t("triage.shortcut.empty"));
   }
-  function showTriageDeck(): void {
+  function showTriageDeck(target?: AttentionSheetTarget): void {
+    setTriageTarget(target ?? null);
     if (triageSuspended()) {
       resumeTriage();
       return;
@@ -1239,6 +1247,7 @@ export default function App() {
         triageResumeHops = 0;
         setTriageSuspended(false);
         setTriageReturn(null);
+        setTriageTarget(null);
         clearTriageStatus();
         clearBoardInboxFocus();
       }
@@ -2228,12 +2237,57 @@ export default function App() {
       .catch(() => {});
   }
 
+  // Opens a Task result from the triage finish card or the digest card. The
+  // finish card owns its temporary history step; the digest card is in the
+  // chat stream, so it replaces nothing and keeps the current history entry.
+  function openAttentionOutcome(
+    outcome: BoardTaskOutcome,
+    options: { replaceHistory: boolean },
+  ): void {
+    if (chatState.groups.some((group) => group.id === outcome.board)) {
+      void openGroupThreadTarget(outcome.board, outcome.thread, {
+        replace: options.replaceHistory,
+      });
+      return;
+    }
+    const snapshot = boards.tasks().find((task) => task.task === outcome.task) ?? null;
+    openTaskCard(
+      {
+        container: outcome.board,
+        kind: "board",
+        task: outcome.task,
+        thread: outcome.thread,
+      },
+      {
+        origin: "sheet",
+        replaceHistory: options.replaceHistory,
+        initialTitle: outcome.title ?? undefined,
+      },
+      snapshot,
+    );
+  }
+
   const chatShellPorts = (account: ChatShellPorts["session"]["account"]): ChatShellPorts => {
     const surfaces = createChatSurfaces({
       shellBusy: () => shellState.busy,
       retryWorkspace: () => void retryWorkspace(),
       paneWidths,
     });
+    // Any shell dialog or the independent inbox covers the main Chat while
+    // open; a suspended deck has yielded the stage back to the conversation.
+    const chatCovered = () =>
+      (boardInbox.open() && !triageSuspended()) ||
+      settingsOpen() ||
+      searchOpen() ||
+      fileOverlay() !== null ||
+      taskCard.state() !== null ||
+      runDetails.run() !== null ||
+      strayPage() !== null ||
+      newBoardOpen() ||
+      boardSettings() !== null ||
+      boardInfo() !== null ||
+      boardConfirm() !== null ||
+      pendingDeleteBot() !== null;
     return {
       soloLocal,
       publicPagesEnabled,
@@ -2256,7 +2310,7 @@ export default function App() {
         refreshQuotaStatus: () => recordFeed.refreshQuotaStatus(),
         spaceSettings,
       },
-      frame: { chatView, showChat, chatSurface },
+      frame: { chatView, showChat, chatSurface, chatCovered },
       viewport: { isMobile: route.isMobile, isWide: route.isWide },
       pane: {
         layout: paneWidths.layout,
@@ -2293,7 +2347,8 @@ export default function App() {
         onAutomations: () => chooseSettingsSection("automations"),
         onOpenComputers: openComputerPairing,
         onOpenComputerSettings: openComputerSettings,
-        onOpenAttentionSheet: () => showTriageDeck(),
+        onOpenAttentionSheet: (target) => showTriageDeck(target),
+        onOpenOutcome: (outcome) => openAttentionOutcome(outcome, { replaceHistory: false }),
         peopleEvents,
         onOpenAction: openActionTarget,
         onGroupSettings: (group) => setGroupSettings(group),
@@ -2630,6 +2685,15 @@ export default function App() {
                                 vaultEntries={settingsState.vault}
                                 attentionItems={chatState.attentionItems}
                                 notificationMuted={notificationMuted}
+                                notificationMuteState={notificationMuteState}
+                                notificationMuteCurrent={notificationMuteCurrent}
+                                waitingRequests={chatRuntime.waitingRequests()}
+                                waitingRequestsAuthoritative={chatRuntime.waitingRequestsAuthoritative()}
+                                waitingRequestsGeneration={chatState.attentionGeneration}
+                                waitingRequestsReconciled={true}
+                                onWaitingHandled={(key, context) => {
+                                  chatRuntime.markWaitingHandled(key, context);
+                                }}
                                 tasks={boards.tasks()}
                                 pageEvents={pageEvents()}
                                 soloLocal={soloLocal()}
@@ -2638,6 +2702,8 @@ export default function App() {
                                 threadCache={chatRuntime.threadCache}
                                 offline={offline()}
                                 suspended={triageSuspended()}
+                                targetSection={triageTarget()}
+                                onTargetConsumed={() => setTriageTarget(null)}
                                 onTriageState={(state) => setTriageReturn(state)}
                                 onRegisterBack={(handler) => {
                                   triageBackHandler = handler;
@@ -2692,31 +2758,7 @@ export default function App() {
                                 onOpenOutcome={(outcome) => {
                                   const replaces = boardInbox.recorded();
                                   boardInbox.dismiss();
-                                  if (
-                                    chatState.groups.some((group) => group.id === outcome.board)
-                                  ) {
-                                    void openGroupThreadTarget(outcome.board, outcome.thread, {
-                                      replace: replaces,
-                                    });
-                                    return;
-                                  }
-                                  const snapshot =
-                                    boards.tasks().find((task) => task.task === outcome.task) ??
-                                    null;
-                                  openTaskCard(
-                                    {
-                                      container: outcome.board,
-                                      kind: "board",
-                                      task: outcome.task,
-                                      thread: outcome.thread,
-                                    },
-                                    {
-                                      origin: "sheet",
-                                      replaceHistory: replaces,
-                                      initialTitle: outcome.title ?? undefined,
-                                    },
-                                    snapshot,
-                                  );
+                                  openAttentionOutcome(outcome, { replaceHistory: replaces });
                                 }}
                                 onChanged={() => refreshAttention()}
                                 onMarkSeen={() => void digestAck()}
@@ -3532,31 +3574,11 @@ export default function App() {
                       </Show>
                       <Portal>
                         <Show when={triageSuspended()}>
-                          <div
-                            class="triage-return"
-                            data-triage-return
-                            data-inert-exempt
-                            role="status"
-                          >
-                            <button
-                              type="button"
-                              class="triage-return__button"
-                              onClick={resumeTriage}
-                            >
-                              <Icon name="arrow-left" size="sm" />
-                              <span>
-                                {triageReturn()?.currentHandled
-                                  ? (triageReturn()?.remaining ?? 0) > 0
-                                    ? t("triage.return.handledNext", {
-                                        count: triageReturn()?.remaining ?? 0,
-                                      })
-                                    : t("triage.return.handledDone")
-                                  : t("triage.return.resume", {
-                                      count: triageReturn()?.remaining ?? 0,
-                                    })}
-                              </span>
-                            </button>
-                          </div>
+                          <TriageReturnBar
+                            currentHandled={triageReturn()?.currentHandled === true}
+                            remaining={triageReturn()?.remaining ?? 0}
+                            onResume={resumeTriage}
+                          />
                         </Show>
                       </Portal>
                     </EntityRefProvider>

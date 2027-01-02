@@ -7,6 +7,7 @@ import { createMemo } from "solid-js";
 import {
   type Account,
   type AttentionEntry,
+  type BoardView,
   type Chat,
   type ChatStatus,
   type Conversation,
@@ -19,11 +20,29 @@ import {
   type RunActivity,
   type RunView,
   type RunWait,
+  type SummonAttentionItem,
+  type TaskRequestAttentionItem,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { approvalConversation, isAudienceApproval, isWaitingApproval } from "@/shared/lib/chat";
-import { type GroupWaiting, groupWaitingForMe as waitingForGroup } from "@/shared/lib/domain";
-import { actionDetail } from "@/shared/lib/tools";
+import {
+  type AttentionMuteFact,
+  type AttentionMuteLookup,
+  type AttentionMuteScope,
+  type AttentionMuteState,
+  attentionEntryBotId,
+  attentionEntryConversationId,
+  attentionMemberIdentities,
+  attentionScopeMuteFact,
+  attentionScopeMuteState,
+  type GroupWaiting,
+  reconcileLocalHandled,
+  resolveAttentionScope,
+  summonKindLabel,
+  groupWaitingForMe as waitingForGroup,
+  waitingKindActionLabel,
+} from "@/shared/lib/domain";
+import { actionDetail, isBuiltInTool, toolDisplayName } from "@/shared/lib/tools";
 import { attentionId } from "./attention";
 import { isRequestAnswered } from "./credentials";
 import { planProgress, type RunStep } from "./runs";
@@ -253,8 +272,24 @@ export interface ChatSelectorInputs {
   isRootRun?: (run: string) => boolean;
   // The Run a queued follow works behind, when the Chat still has one.
   workingPredecessor: Accessor<string | null>;
-  // Whether one notification scope is muted for the signed-in User.
-  muted?: (scope: NotificationScope) => boolean;
+  // The notification mute state for one scope. "unknown" means the session
+  // has no confirmed mute table yet; callers keep authoritative counts but
+  // omit previews/content they cannot prove unmuted.
+  muted?: AttentionMuteLookup;
+  // Whether a known mute is a fact of the current generation rather than an
+  // old-generation conservative carry. Omitted means every known state is
+  // current, which keeps pure selector tests simple.
+  muteCurrent?: (scope: NotificationScope) => boolean;
+  // Confirmed mute facts with the revision each landed at. When omitted,
+  // `muted` is read as the confirmed lookup with no revision information.
+  muteFact?: (scope: NotificationScope) => AttentionMuteFact;
+  // The confirmed mute state of a scope when the last attention projection
+  // was applied. A post-projection mute only corrects the explicit count when
+  // this scope was confirmed unmuted then (so the Space counted it).
+  muteAtProjection?: (scope: NotificationScope) => AttentionMuteState;
+  // The reader's visible Boards, so an older Space's item without raw
+  // metadata can confirm a Board container instead of guessing its kind.
+  boards?: () => readonly BoardView[];
 }
 
 export function createChatSelectors({
@@ -274,8 +309,20 @@ export function createChatSelectors({
   isRootRun,
   workingPredecessor,
   muted,
+  muteCurrent,
+  muteFact,
+  muteAtProjection,
+  boards,
 }: ChatSelectorInputs) {
   const uncertain = connectionUncertain ?? (() => false);
+  const factOf = (scope: NotificationScope): AttentionMuteFact => {
+    if (muteFact !== undefined) return muteFact(scope);
+    const state = muted !== undefined ? muted(scope) : "unmuted";
+    if (state === "muted" && muteCurrent !== undefined && !muteCurrent(scope)) {
+      return { state: "unknown", revision: null };
+    }
+    return { state, revision: null };
+  };
   // While the page is out of touch, a local Run it cannot confirm must not be
   // presented as live work. The stored projection stays intact so a reconnect
   // reconciles it and restores the true state.
@@ -512,71 +559,361 @@ export function createChatSelectors({
     return waiting.size;
   });
 
-  // The unmuted, undismissed T1 request item count the window title and Dock
-  // badge show: every hard wait, soft summon, and blocked/failed Task request
-  // counts once; Computer updates stay out. The Space already applies
-  // visibility and dismissal, while mutes are filtered here from the same
-  // four-level scope table the push layer uses. Retryable failed Task outcomes
-  // are intentionally excluded: they appear in the Triage deck's Failed
-  // section with Retry, and never light the Roster Inbox, title, or Dock count.
-  const waitingRequests = createMemo(() => {
-    const isMuted = (scope: NotificationScope) => muted?.(scope) === true;
-    if (isMuted({ kind: "space" })) return 0;
-    // The Space's attention_list answer is the authority: it already applies
-    // visibility, dismissal, and mutes, and it counts summons and Task
-    // requests the page may not have hydrated yet. Older Spaces omit the field
-    // and fall back to the local projection below.
-    const authoritative = chatState.attentionWaitingRequests;
-    if (typeof authoritative === "number") return authoritative;
+  // The unmuted, undismissed T1 waiting items in display order: every hard
+  // wait, soft summon, and blocked/failed Task request once, after the same
+  // four-level mute table the push layer uses. The Space already applies
+  // visibility and dismissal. Retryable failed Task outcomes stay out.
+  const unmutedWaiting = createMemo<{
+    trustedCount: number;
+    unknownCount: number;
+    postProjectionMutedCount: number;
+    postProjectionMutedKeys: string[];
+    includedKeys: string[];
+    excludedKeys: string[];
+    uncertainKeys: string[];
+    memberKeys: string[];
+    trustedMemberKeys: string[];
+    entries: AttentionEntry[];
+    previewableEntries: AttentionEntry[];
+    summons: SummonAttentionItem[];
+    previewableSummons: SummonAttentionItem[];
+    taskRequests: TaskRequestAttentionItem[];
+    previewableTaskRequests: TaskRequestAttentionItem[];
+  }>(() => {
+    if (factOf({ kind: "space" }).state === "muted") {
+      return {
+        trustedCount: 0,
+        unknownCount: 0,
+        postProjectionMutedCount: 0,
+        postProjectionMutedKeys: [],
+        includedKeys: [],
+        excludedKeys: [],
+        uncertainKeys: [],
+        memberKeys: [],
+        trustedMemberKeys: [],
+        entries: [],
+        previewableEntries: [],
+        summons: [],
+        previewableSummons: [],
+        taskRequests: [],
+        previewableTaskRequests: [],
+      };
+    }
+    // The raw attention_list item is the authority for a hard wait's
+    // container kind, container id, and Bot. The local lists are only a
+    // fallback for an older Space whose items carry no kind; a scope neither
+    // source confirms stays out of previews instead of guessing another mute
+    // key.
+    const rawItems = new Map(chatState.attentionItems.map((item) => [item.id, item]));
     const seen = new Set<string>();
-    let count = 0;
+    const entries: AttentionEntry[] = [];
+    const previewableEntries: AttentionEntry[] = [];
+    const localBoards = () => boards?.() ?? [];
+    const scopeLists = {
+      groups: chatState.groups,
+      chats: chatState.chats,
+      boards: localBoards(),
+    };
+    let trustedCount = 0;
+    let unknownCount = 0;
+    let postProjectionMutedCount = 0;
+    const postProjectionMutedKeys: string[] = [];
+    const includedKeys: string[] = [];
+    const excludedKeys: string[] = [];
+    const uncertainKeys: string[] = [];
+    const memberKeys: string[] = [];
+    const trustedMemberKeys: string[] = [];
+    const projectionRevision = chatState.attentionProjectionRevision ?? 0;
+    const tally = (fact: AttentionMuteFact, scope: AttentionMuteScope, memberKey: string): void => {
+      const projected: AttentionMuteState =
+        muteAtProjection === undefined
+          ? fact.state === "muted"
+            ? "unknown"
+            : "unmuted"
+          : attentionScopeMuteState(muteAtProjection, scope);
+      if (fact.state === "muted") {
+        if (
+          fact.revision !== null &&
+          fact.revision > projectionRevision &&
+          projected === "unmuted"
+        ) {
+          postProjectionMutedCount += 1;
+          postProjectionMutedKeys.push(memberKey);
+        } else if (projected === "muted") {
+          // The Space's explicit total was computed while this scope was
+          // already muted: the raw row still lists the request, but the total
+          // already excluded it and a local receipt must not deduct again.
+          excludedKeys.push(memberKey);
+        } else {
+          // The projection predates a confirmed table or its state at
+          // projection time is unknown: inclusion is not proven.
+          uncertainKeys.push(memberKey);
+        }
+        return;
+      }
+      memberKeys.push(memberKey);
+      if (fact.state === "unmuted") {
+        trustedCount += 1;
+        trustedMemberKeys.push(memberKey);
+      } else unknownCount += 1;
+      if (projected === "muted") excludedKeys.push(memberKey);
+      else if (projected === "unmuted" && fact.state !== "unknown") includedKeys.push(memberKey);
+      else uncertainKeys.push(memberKey);
+    };
     for (const entry of attentionEntries()) {
       const id = attentionId(entry);
       if (seen.has(id)) continue;
       seen.add(id);
-      const conversationId = entry.conversationId ?? entry.conversation?.id ?? null;
-      if (conversationId !== null) {
-        const isGroup = chatState.groups.some((group) => group.id === conversationId);
-        const isChat = chatState.chats.some((chat) => chat.id === conversationId);
-        if (isGroup && isMuted({ kind: "group", group: conversationId })) continue;
-        if (!isGroup && !isChat && isMuted({ kind: "board", board: conversationId })) continue;
+      const raw = rawItems.get(id);
+      const scope = resolveAttentionScope(
+        {
+          raw,
+          conversationId: attentionEntryConversationId(entry),
+          botId: attentionEntryBotId(entry),
+        },
+        scopeLists,
+      );
+      const mute = attentionScopeMuteState(muted, scope, muteCurrent);
+      tally(attentionScopeMuteFact(factOf, scope), scope, id);
+      if (mute === "muted") continue;
+      entries.push(entry);
+      if (mute === "unmuted") {
+        if (scope.conversationKind !== null) previewableEntries.push(entry);
       }
-      if (entry.bot !== null && isMuted({ kind: "bot", bot: entry.bot })) continue;
-      count += 1;
     }
+    const summons: SummonAttentionItem[] = [];
+    const previewableSummons: SummonAttentionItem[] = [];
     for (const item of chatState.attentionSummons) {
       const id = `summon:${item.summon}`;
       if (seen.has(id)) continue;
       seen.add(id);
-      if (
-        item.conversation_kind === "group" &&
-        isMuted({ kind: "group", group: item.conversation })
-      ) {
-        continue;
+      const scope = resolveAttentionScope(
+        {
+          raw: {
+            conversation: item.conversation,
+            conversation_kind: item.conversation_kind,
+            bot: item.bot,
+          },
+        },
+        scopeLists,
+      );
+      const mute = attentionScopeMuteState(muted, scope, muteCurrent);
+      tally(attentionScopeMuteFact(factOf, scope), scope, id);
+      if (mute === "muted") continue;
+      summons.push(item);
+      if (mute === "unmuted") {
+        previewableSummons.push(item);
       }
-      if (
-        item.conversation_kind === "board" &&
-        isMuted({ kind: "board", board: item.conversation })
-      ) {
-        continue;
-      }
-      if (isMuted({ kind: "bot", bot: item.bot })) continue;
-      count += 1;
     }
+    const taskRequests: TaskRequestAttentionItem[] = [];
+    const previewableTaskRequests: TaskRequestAttentionItem[] = [];
     for (const item of chatState.attentionTaskRequests) {
       const id = `task:${item.task}`;
       if (seen.has(id)) continue;
       seen.add(id);
-      if (item.conversation_kind === "group" && isMuted({ kind: "group", group: item.board })) {
-        continue;
+      const scope = resolveAttentionScope(
+        {
+          raw: {
+            conversation: item.board,
+            conversation_kind: item.conversation_kind,
+            bot: item.bot ?? null,
+          },
+        },
+        scopeLists,
+      );
+      const mute = attentionScopeMuteState(muted, scope, muteCurrent);
+      tally(attentionScopeMuteFact(factOf, scope), scope, id);
+      if (mute === "muted") continue;
+      taskRequests.push(item);
+      if (mute === "unmuted") {
+        previewableTaskRequests.push(item);
       }
-      if (item.conversation_kind === "board" && isMuted({ kind: "board", board: item.board })) {
-        continue;
-      }
-      if (item.bot != null && isMuted({ kind: "bot", bot: item.bot })) continue;
-      count += 1;
     }
-    return count;
+    // A raw row whose hydrated entry already left (for example the local
+    // answer's event landed before the next attention list) still belongs to
+    // this projection's identity set. Classify it with the same mute-at-
+    // projection rule so a cross-generation receipt cannot deduct it as if
+    // the explicit total were proven to include it.
+    for (const raw of chatState.attentionItems) {
+      if (seen.has(raw.id)) continue;
+      const scope = resolveAttentionScope(
+        {
+          raw,
+          conversationId: raw.conversation,
+          botId: raw.bot,
+        },
+        scopeLists,
+      );
+      const fact = attentionScopeMuteFact(factOf, scope);
+      const projected: AttentionMuteState =
+        muteAtProjection === undefined
+          ? fact.state === "muted"
+            ? "unknown"
+            : "unmuted"
+          : attentionScopeMuteState(muteAtProjection, scope);
+      if (fact.state === "muted") {
+        if (
+          fact.revision !== null &&
+          fact.revision > projectionRevision &&
+          projected === "unmuted"
+        ) {
+          // Already subtracted from the explicit total by the post-projection
+          // mute correction; the receipt must not subtract it again.
+          postProjectionMutedKeys.push(raw.id);
+        } else if (projected === "muted") {
+          excludedKeys.push(raw.id);
+        } else {
+          uncertainKeys.push(raw.id);
+        }
+      } else if (projected === "muted") {
+        excludedKeys.push(raw.id);
+      } else if (projected === "unmuted" && fact.state !== "unknown") {
+        includedKeys.push(raw.id);
+      } else {
+        uncertainKeys.push(raw.id);
+      }
+    }
+    return {
+      trustedCount,
+      unknownCount,
+      postProjectionMutedCount,
+      postProjectionMutedKeys,
+      includedKeys,
+      excludedKeys,
+      uncertainKeys,
+      memberKeys,
+      trustedMemberKeys,
+      entries,
+      previewableEntries,
+      summons,
+      previewableSummons,
+      taskRequests,
+      previewableTaskRequests,
+    };
+  });
+
+  // The request identity of each unmuted member in the current projection.
+  // Local successes compare against this so a cross-generation receipt only
+  // deducts while the newer total still names the same valid request.
+  const unmutedIdentities = createMemo(() => {
+    return attentionMemberIdentities({
+      entries: attentionEntries(),
+      summons: chatState.attentionSummons,
+      taskRequests: chatState.attentionTaskRequests,
+      attentionItems: chatState.attentionItems,
+    });
+  });
+
+  // One reconciliation feeds both the effective count and previews: a local
+  // success is skipped in previews while the projection still names it, and
+  // deducted from the total only when that total provably counted it.
+  const localHandledReconciliation = createMemo(() => {
+    const items = unmutedWaiting();
+    return reconcileLocalHandled(chatState.attentionLocalHandled, {
+      generation: chatState.attentionGeneration,
+      identities: unmutedIdentities(),
+      mutedKeys: new Set(items.postProjectionMutedKeys),
+      trustedKeys: new Set(items.trustedMemberKeys),
+      excludedKeys: new Set(items.excludedKeys),
+      uncertainKeys: new Set(items.uncertainKeys),
+    });
+  });
+  const localHandledWaitingKeys = createMemo(() => localHandledReconciliation().handledKeys);
+
+  // The unmuted, undismissed T1 request item count the window title and Dock
+  // badge show: every hard wait, soft summon, and blocked/failed Task request
+  // counts once; Computer updates stay out. Retryable failed Task outcomes
+  // are intentionally excluded: they appear in the Triage deck's Failed
+  // section with Retry, and never light the Roster Inbox, title, or Dock count.
+  const waitingRequests = createMemo(() => {
+    const spaceCurrent = factOf({ kind: "space" }).state === "muted";
+    // The Space's attention_list answer is the authority: it already applies
+    // visibility, dismissal, and mutes, and it counts summons and Task
+    // requests the page may not have hydrated yet. Older Spaces omit the field
+    // and fall back to the local projection above.
+    const authoritative = chatState.attentionWaitingRequests;
+    const items = unmutedWaiting();
+    const handled = localHandledReconciliation();
+    if (typeof authoritative === "number") {
+      // A current-generation Space mute is the newest fact and still hides a
+      // stale explicit count; an old-generation carry cannot deny a fresh
+      // authoritative answer.
+      if (spaceCurrent) return 0;
+      // A confirmed mute that truly postdates this projection removes its
+      // local waiting members from the stale explicit total. Facts the Space
+      // had already excluded are not subtracted again, and confirmed unmuted
+      // local items are always a floor. The same effective count feeds the
+      // digest card, the roster inbox, and the triage deck.
+      return Math.max(
+        0,
+        authoritative - items.postProjectionMutedCount - handled.active,
+        items.trustedCount - handled.trusted,
+      );
+    }
+    if (spaceCurrent) return 0;
+    // Without an explicit authoritative count (an older Space, or a modern
+    // zero answer before its field support is known) only locally confirmed
+    // unmuted requests are a definite wait. An unconfirmed scope cannot fill
+    // the first-opening threshold or be reported as a total.
+    return Math.max(0, items.trustedCount - handled.trusted);
+  });
+  // Whether waitingRequests is a current-generation explicit total from the
+  // Space rather than the older Space's local fallback. Consumers that report
+  // a suspended remainder use this to prefer the explicit number without
+  // discarding the fallback's trusted unknown members.
+  const waitingRequestsAuthoritative = createMemo(
+    () => typeof chatState.attentionWaitingRequests === "number",
+  );
+  const digestWaitingMemberKeys = createMemo(() => unmutedWaiting().memberKeys);
+
+  // The digest card uses the same unmuted count and the same filtered items
+  // for its threshold, keep-last, signature, previews, and dismissal. Its
+  // previews read only the safe field each request kind declares for the
+  // reader: never an Approval's command detail, path, or credential value.
+  const digestWaiting = waitingRequests;
+  const digestWaitingUnknown = createMemo(() => {
+    if (typeof chatState.attentionWaitingRequests === "number") return 0;
+    return unmutedWaiting().unknownCount;
+  });
+  const digestWaitingPreviews = createMemo(() => {
+    const limit = Math.min(2, digestWaiting());
+    if (limit <= 0) return [] as string[];
+    const previews: string[] = [];
+    const items = unmutedWaiting();
+    const localHandled = localHandledWaitingKeys();
+    const push = (text: string | null | undefined) => {
+      const trimmed = text?.trim() ?? "";
+      if (trimmed !== "" && previews.length < limit) previews.push(trimmed);
+    };
+    for (const entry of items.previewableEntries) {
+      if (previews.length >= limit) break;
+      if (localHandled.has(attentionId(entry))) continue;
+      if (entry.kind === "question") {
+        push(entry.question.input.text || entry.detail);
+      } else if (entry.kind === "approval") {
+        const external = entry.approval.server != null;
+        push(
+          isBuiltInTool(entry.approval.tool) && !external
+            ? toolDisplayName(entry.approval.tool, false)
+            : waitingKindActionLabel("approval"),
+        );
+      } else if (entry.kind === "credential") {
+        push(waitingKindActionLabel("credential"));
+      } else {
+        push(waitingKindActionLabel("control_request"));
+      }
+    }
+    for (const summon of items.previewableSummons) {
+      if (previews.length >= limit) break;
+      if (localHandled.has(`summon:${summon.summon}`)) continue;
+      push(summon.reason || summonKindLabel(summon.kind));
+    }
+    for (const request of items.previewableTaskRequests) {
+      if (previews.length >= limit) break;
+      if (localHandled.has(`task:${request.task}`)) continue;
+      push(request.title || request.board_name);
+    }
+    return previews;
   });
 
   const chatStatus = (): ChatStatus => {
@@ -745,8 +1082,13 @@ export function createChatSelectors({
     shellWorkJobline,
     shownActivities,
     shownActivity,
+    digestWaiting,
+    digestWaitingUnknown,
+    digestWaitingMemberKeys,
+    digestWaitingPreviews,
     waitingBots,
     waitingRequests,
+    waitingRequestsAuthoritative,
     waitingOf,
     waitingRunOf,
   };

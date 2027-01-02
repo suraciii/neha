@@ -39,7 +39,15 @@ import {
   persistDraft,
 } from "@/shared/lib/browser";
 import { approvalConversation } from "@/shared/lib/chat";
-import { attentionId, compareBotIds, isSoloOwnerContainer, orderBots } from "@/shared/lib/domain";
+import {
+  type AttentionLocalHandled,
+  attentionId,
+  attentionMemberIdentities,
+  compareBotIds,
+  isSoloOwnerContainer,
+  orderBots,
+  projectAttentionGroups,
+} from "@/shared/lib/domain";
 import { providerWriteError } from "@/shared/lib/errors";
 import {
   type CustomProviderInput,
@@ -61,7 +69,12 @@ import { createControlRuntime } from "./controlRuntime";
 import { createConversationCache } from "./conversationCache";
 import { createConversationRuntime } from "./conversationRuntime";
 import { createDesktopNotifications } from "./desktopNotifications";
-import { createDigestRuntime, type DigestRuntime } from "./digest";
+import {
+  createDigestRuntime,
+  type DigestRuntime,
+  digestBatchReplaced,
+  digestCardShouldShow,
+} from "./digest";
 import type { GroupEventHost } from "./groupEvents";
 import { createGroupRuntime } from "./groupRuntime";
 import { createNotificationMutes } from "./notifications";
@@ -349,6 +362,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // the record feed reach it through this holder.
   let digestRuntime: DigestRuntime | null = null;
   let digestSignature = "";
+  // The fingerprint of the current card the view reported in the ready main
+  // Chat stream; keep-last only preserves a batch the User has already seen.
+  const [digestShownFingerprint, setDigestShownFingerprint] = createSignal<string | null>(null, {
+    ownedWrite: true,
+  });
 
   // The Space's authoritative identity for one request: calibration writes the
   // whole table, a record event adds the one request the Space just sent, and
@@ -753,6 +771,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   };
   const removeConnectionListener = commands.addConnectionListener?.((connected) => {
     presence.connectionChanged(connected);
+    if (!connected) notifications.invalidate();
     if (connected && mutesLoaded()) {
       void Promise.all([notifications.loadMutes(), loadReadState()]);
     }
@@ -1542,6 +1561,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     vaultRevisionOf: (id) => vault.revisionOf(id),
     vaultAnswered: (id) => vault.isAnswered(id),
     readVault: () => vault.readVault(),
+    captureAttentionProjection: notifications.captureAttentionProjection,
+    commitAttentionProjection: notifications.commitAttentionProjection,
+    requeueAttention: () => scheduler.queueAttentionRefresh(),
     attentionUnsupported: () => scheduler.attentionUnsupported(),
     markAttentionUnsupported: () => scheduler.markAttentionUnsupported(),
     applyApprovalEvents: () => applyApprovalEvents(),
@@ -2285,6 +2307,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     chatStates,
     chatStatus,
     computerUpdates,
+    digestWaiting,
+    digestWaitingUnknown,
+    digestWaitingMemberKeys,
+    digestWaitingPreviews,
     groupProgress,
     groupStates,
     queuedCancelTarget,
@@ -2293,6 +2319,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     shownActivity,
     waitingBots,
     waitingRequests,
+    waitingRequestsAuthoritative,
     waitingOf,
     waitingRunOf,
   } = createChatSelectors({
@@ -2311,7 +2338,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     runThreadOf: (run) => registry.threadOf(run),
     isRootRun: (run) => registry.isRootRun(run),
     workingPredecessor,
-    muted: (scope) => notifications.muted(scope),
+    muted: notifications.muteState,
+    muteCurrent: notifications.muteIsCurrent,
+    muteFact: notifications.muteFact,
+    muteAtProjection: notifications.muteStateAtProjection,
+    boards: () => deps.boards?.() ?? [],
   });
 
   // An empty Work jobline with no Activity card and no waiting card is only a
@@ -2439,49 +2470,227 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     },
   );
 
+  const digestRetryable = createMemo(() => {
+    const acc = account();
+    if (acc === null) return 0;
+    return projectAttentionGroups({
+      entries: attentionEntries(),
+      summons: chatState.attentionSummons,
+      taskRequests: chatState.attentionTaskRequests,
+      outcomes: chatState.recentOutcomes,
+      boards: deps.boards?.() ?? [],
+      groups: chatState.groups,
+      account: acc,
+    }).retryable.length;
+  });
+
+  // The verifiable members of the current projection: waiting request keys
+  // (including unconfirmed candidates) plus outcome task:seq identities. A
+  // deferred trigger and a shown batch record these so a complete calibration
+  // can tell the same members apart from a fully replaced batch.
+  const digestBatchMembers = (): string[] => [
+    ...digestWaitingMemberKeys(),
+    ...chatState.recentOutcomes.map((outcome) => `outcome:${outcome.task}:${outcome.seq}`),
+  ];
+  // The projection key a background refresh describes. A second refresh with
+  // the same key is a duplicate of the read already in flight; a different
+  // key means the projection changed while that read was on the wire.
+  const digestBackgroundRefreshKey = (): string => {
+    const waiting = digestWaiting();
+    const unknown = digestWaitingUnknown();
+    const outcomes = chatState.recentOutcomes;
+    return [
+      `wait:${waiting}`,
+      `backlog:${waiting + outcomes.length}`,
+      `retry:${digestRetryable()}`,
+      `unknown:${unknown}`,
+      attentionEntries().map(attentionId).join(","),
+      outcomes.map((outcome) => `${outcome.task}:${outcome.seq}`).join(","),
+      chatState.attentionSummons.map((summon) => `summon:${summon.summon}`).join(","),
+      chatState.attentionTaskRequests.map((request) => `task:${request.task}`).join(","),
+      chatState.attentionItems
+        .map(
+          (item) =>
+            `${item.id}:${item.kind}:${item.conversation}:${item.created_at}:${
+              item.expires_at ?? ""
+            }:${item.summary}`,
+        )
+        .join(","),
+      chatState.computerUpdates.map((notice) => `${notice.computer_id}:${notice.status}`).join(","),
+    ].join("|");
+  };
+  const digestContentKey = (): string => {
+    return [
+      attentionEntries().map(attentionId).join(","),
+      chatState.recentOutcomes.map((outcome) => `${outcome.task}:${outcome.seq}`).join(","),
+      chatState.attentionSummons.map((summon) => `summon:${summon.summon}`).join(","),
+      chatState.attentionTaskRequests.map((request) => `task:${request.task}`).join(","),
+      chatState.attentionItems
+        .map(
+          (item) =>
+            `${item.id}:${item.kind}:${item.conversation}:${item.created_at}:${
+              item.expires_at ?? ""
+            }:${item.summary}`,
+        )
+        .join(","),
+      chatState.computerUpdates.map((notice) => `${notice.computer_id}:${notice.status}`).join(","),
+    ].join("|");
+  };
   digestRuntime = createDigestRuntime({
     commands,
     chat: chatState,
     updateChat,
     accountId: () => account()?.id ?? null,
-    waitingCount: () => attentionEntries().length,
+    waitingCount: () => digestWaiting(),
+    retryableCount: () => digestRetryable(),
+    unknownWaitingCount: () => digestWaitingUnknown(),
+    batchMembers: digestBatchMembers,
+    backgroundRefreshKey: digestBackgroundRefreshKey,
+    contentKey: digestContentKey,
+    attentionGeneration: () => chatState.attentionGeneration,
     activeConversation,
     refreshAttention: () => scheduler.queueAttentionRefresh(),
   });
-  // One card refreshes in place when the backlog it describes moves; a card
-  // whose backlog fell below two leaves the view and the roster with no trace.
-  // The composition signature catches a same-count swap (answering one request
-  // while one Task finishes, or a full page of new Tasks pushing old ones out)
-  // that a total alone would miss, and keeps an answer whose counts mismatch
-  // the page from looping a refresh on every answer.
+  // The view reports the card it actually mounted in the ready main Chat
+  // stream. A report for a withdrawn or replaced batch is ignored.
+  function digestReportShown(fingerprint: string): void {
+    const current = chatState.digest;
+    if (current === null || current.fingerprint !== fingerprint || !chatState.attentionLoaded) {
+      return;
+    }
+    setDigestShownFingerprint(fingerprint);
+  }
+  // One card refreshes in place when the backlog it describes moves; an open
+  // card keeps only its last actionable waiting request or retryable failure
+  // below two, and leaves the view once only non-actionable results remain.
+  // The composition signature covers the unmuted waiting count, backlog,
+  // retryable eligibility, keep-last eligibility, and raw attention item
+  // identity so a count-only change or a permission/mute shift is never
+  // swallowed, while keeping an answer whose counts mismatch the page from
+  // looping a refresh on every answer.
   createEffect(
     () => {
-      const current = chatState.digest;
-      if (current === null || !chatState.attentionLoaded) return null;
-      const entries = attentionEntries();
+      const loaded = chatState.attentionLoaded;
+      // Track the projection generation so a return waiting for a fresh
+      // projection is re-evaluated as soon as calibration lands.
+      const attentionGeneration = chatState.attentionGeneration;
+      const waiting = digestWaiting();
+      const unknown = digestWaitingUnknown();
       const outcomes = chatState.recentOutcomes;
+      const current = chatState.digest;
+      if (current === null || !loaded) {
+        return null;
+      }
+      const entries = attentionEntries();
+      const retryable = digestRetryable();
+      const backlog = waiting + outcomes.length;
+      const batchMembers = digestBatchMembers();
+      const replaced = digestBatchReplaced(current.members, batchMembers);
+      const keep = waiting > 0 || retryable > 0;
+      const uncertain = digestRuntime?.isUncertain() ?? false;
       return {
         current,
-        backlog: entries.length + outcomes.length,
+        fingerprint: current.fingerprint,
+        backlog,
+        devices: chatState.computerUpdates.map((notice) => ({ ...notice })),
+        currentDevices: (current.computerUpdates ?? []).map((notice) => ({ ...notice })),
         shown: current.waiting + current.unreadOutcomes,
-        signature:
-          entries.map(attentionId).join(",") +
-          "|" +
+        keepLast: keep && !replaced,
+        replaced,
+        unresolved: unknown > 0,
+        shownFingerprint: digestShownFingerprint(),
+        uncertain,
+        generation: attentionGeneration,
+        signature: [
+          `wait:${waiting}`,
+          `backlog:${backlog}`,
+          `retry:${retryable}`,
+          `keep:${keep ? 1 : 0}`,
+          `unknown:${unknown}`,
+          `replaced:${replaced ? 1 : 0}`,
+          entries.map(attentionId).join(","),
           outcomes.map((outcome) => `${outcome.task}:${outcome.seq}`).join(","),
+          chatState.attentionSummons.map((summon) => `summon:${summon.summon}`).join(","),
+          chatState.attentionTaskRequests.map((request) => `task:${request.task}`).join(","),
+          chatState.attentionItems
+            .map(
+              (item) =>
+                `${item.id}:${item.kind}:${item.conversation}:${item.created_at}:${
+                  item.expires_at ?? ""
+                }:${item.summary}`,
+            )
+            .join(","),
+          chatState.computerUpdates
+            .map((notice) => `${notice.computer_id}:${notice.status}`)
+            .join(","),
+        ].join("|"),
       };
     },
     (value) => {
+      // Consume parked qualifications only in the effect's side-effect phase:
+      // the tracking computation above must stay read-only so a keep-last title
+      // update never writes into an owned reactive scope.
       if (value === null) {
+        digestRuntime?.recheckQualification();
         digestSignature = "";
+        setDigestShownFingerprint(null);
         return;
       }
-      if (value.signature === digestSignature) return;
+      if (!value.replaced) digestRuntime?.recheckQualification();
+      const shown = value.shownFingerprint;
+      if (shown !== null && shown !== value.fingerprint) {
+        setDigestShownFingerprint(null);
+      }
+      const wasShown = shown === value.fingerprint;
       const first = digestSignature === "";
-      digestSignature = value.signature;
-      if (value.backlog < 2) {
+      if (value.replaced) {
+        digestSignature = value.signature;
+        // While candidates are still unconfirmed the original members are only
+        // temporarily unverifiable: keep the batch parked. Once the
+        // calibration completes with every original member gone, the old
+        // qualification and any in-flight response are revoked; an ordinary
+        // background replacement never becomes a new trigger by itself.
+        if (value.unresolved) return;
+        setDigestShownFingerprint(null);
+        // Retire the old card and its own reads first, then let the runtime
+        // dispatch any away trigger that was waiting for this new projection.
+        digestRuntime?.retireCard();
         updateChat({ digest: null });
+        queueMicrotask(() => {
+          digestRuntime?.recheckQualification();
+        });
         return;
       }
+      if (
+        !digestCardShouldShow({
+          backlog: value.backlog,
+          shown: wasShown,
+          keepLast: value.keepLast,
+        })
+      ) {
+        digestSignature = value.signature;
+        // Unconfirmed candidates may still restore the threshold or the last
+        // actionable item: keep the unrevoked batch parked instead of retiring
+        // it and losing the legitimate trigger.
+        if (value.uncertain) return;
+        setDigestShownFingerprint(null);
+        digestRuntime?.retire();
+        updateChat({ digest: null });
+        queueMicrotask(() => {
+          digestRuntime?.recheckQualification();
+        });
+        return;
+      }
+      if (value.backlog < 2) {
+        digestSignature = value.signature;
+        digestRuntime?.syncKeepLastDevices(value.devices);
+        digestRuntime?.confirmKeepLast();
+        return;
+      }
+      if (!first && value.signature === digestSignature) {
+        return;
+      }
+      digestSignature = value.signature;
       // A freshly opened card already describes the snapshot its own counts
       // came from; only a disagreement with the page asks for a re-read.
       if (first && value.backlog === value.shown) return;
@@ -2524,12 +2733,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     groupStreamVisible = true;
     setOpenReadSeq(null);
     presence.stop();
+    digestRuntime?.retire();
     digestRuntime?.stop();
     digestSignature = "";
+    setDigestShownFingerprint(null);
     updateChat({
       digest: null,
       recentOutcomes: [],
       computerUpdates: [],
+      attentionLocalHandled: {},
       latestSeqs: {},
       latestMainSeqs: {},
       mainUnreadSeq: {},
@@ -2559,6 +2771,30 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     vendorsRead = false;
     setVendors([]);
     setVendorsLoaded(false);
+  }
+
+  function markWaitingHandled(key: string, context?: AttentionLocalHandled): void {
+    const entry =
+      context ??
+      (() => {
+        const identities = attentionMemberIdentities({
+          entries: attentionEntries(),
+          summons: chatState.attentionSummons,
+          taskRequests: chatState.attentionTaskRequests,
+          attentionItems: chatState.attentionItems,
+        });
+        return {
+          generation: chatState.attentionGeneration,
+          identity: identities.get(key) ?? key,
+          members: [...identities.keys()],
+        };
+      })();
+    setChatState((draft) => {
+      draft.attentionLocalHandled = {
+        ...draft.attentionLocalHandled,
+        [key]: entry,
+      };
+    });
   }
 
   function invalidateBotReads(): void {
@@ -2688,8 +2924,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshApprovalPreferences,
     refreshFeatureFlags,
   };
-  function handleRecordEvent(event: RecordEvent) {
-    foldRecordEvent(recordHost, event);
+  function handleRecordEvent(event: RecordEvent, options?: { historical?: boolean }) {
+    foldRecordEvent(recordHost, event, options);
   }
 
   // The port the app model's record feed consumes: this page's event fold and
@@ -2699,8 +2935,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     commands,
     updateShell,
     updateChat,
-    applyRecordEvent: handleRecordEvent,
-    applyMutedEvent: (event: RecordEvent) => notifications.applyEvent(event),
+    applyRecordEvent: (event: RecordEvent, options?: { historical?: boolean }) =>
+      handleRecordEvent(event, options),
+    applyMutedEvent: (event: RecordEvent) => notifications.applyEvent(event, { historical: true }),
     calibrate,
     snapshotActiveRuns: () => snapshotActiveRuns(chatState.runs),
     reconcileRunsFromLists,
@@ -2712,6 +2949,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       threadCache.markAllGapped();
     },
     loadMutes: () => notifications.loadMutes(),
+    invalidateMutes: () => notifications.invalidate(),
     loadReadState,
     startPresence: () => {
       presence.start();
@@ -2750,6 +2988,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshAttention: () => scheduler.queueAttentionRefresh(),
     attentionEntries,
     computerUpdates,
+    digestWaiting,
+    digestWaitingUnknown,
+    digestBatchMembers,
+    digestWaitingPreviews,
+    digestShownFingerprint,
+    digestReportShown,
     digestAck: () => digestRuntime?.ack() ?? Promise.resolve(),
     digestDismiss: () => digestRuntime?.dismiss(),
     digestRefresh: (trigger: DigestTrigger | "refresh" = "refresh") =>
@@ -2834,10 +3078,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setBotTools: botPage.setBotTools,
     notificationBusy: notifications.busy,
     notificationMuted: notifications.muted,
+    notificationMuteState: notifications.muteState,
+    notificationMuteCurrent: notifications.muteIsCurrent,
     mutesLoaded,
     setNotificationMuted: async (scope: NotificationScope, value: boolean) => {
       const saved = await notifications.setMuted(scope, value);
-      if (saved) scheduler.queueAttentionRefresh();
+      // A refused write rolls back to the trusted fact and then re-reads the
+      // table and attention projection so a concurrent list answer that was
+      // skipped for this write is confirmed instead of leaving a stale mute
+      // as an unmuted admission.
+      if (!saved) void notifications.loadMutes();
+      scheduler.queueAttentionRefresh();
       return saved;
     },
     noteThreads,
@@ -2922,6 +3173,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     vendorsLoaded,
     waitingBots,
     waitingRequests,
+    markWaitingHandled,
+    waitingRequestsAuthoritative,
     waitingOf,
     waitingRunOf,
   };

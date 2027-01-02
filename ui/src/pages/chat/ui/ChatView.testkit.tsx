@@ -6,6 +6,7 @@ import type {
   Account,
   Approval,
   AttentionEntry,
+  BoardTaskOutcome,
   Bot,
   BotActiveRunsResult,
   CatalogVendor,
@@ -24,6 +25,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { clearQuotaDismissals, clearStoredDrafts } from "@/shared/lib/browser";
+import type { AttentionSheetTarget } from "@/shared/lib/domain";
 import { EntityRefProvider, type EntityRefResolver } from "@/shared/ui/Markdown";
 import type { VoiceSessionCallbacks } from "@/shared/voice";
 import { botUsageOf, fileOf } from "@/test/builders";
@@ -371,6 +373,13 @@ export interface Overrides {
   onReadQuoteSource?: ChatViewProps["onReadQuoteSource"];
   onCreatedBot?: ChatViewProps["onCreatedBot"];
   openReadSeq?: ChatViewProps["openReadSeq"];
+  digest?: ChatFlatProps["digest"] | Accessor<ChatFlatProps["digest"]>;
+  digestInteractive?: boolean | Accessor<boolean>;
+  onDigestToggle?: () => void;
+  onDigestDismiss?: () => void;
+  onDigestShown?: (fingerprint: string) => void;
+  onDigestOpenWaiting?: (target?: AttentionSheetTarget) => void;
+  onDigestOpenOutcome?: (outcome: BoardTaskOutcome) => void;
 }
 
 export type ChatViewProps = ChatFlatProps;
@@ -507,6 +516,21 @@ export function view(overrides: Overrides = {}) {
         ? overrides.activity()
         : (overrides.activity ?? null);
     },
+    get digest() {
+      return typeof overrides.digest === "function"
+        ? overrides.digest()
+        : (overrides.digest ?? null);
+    },
+    get digestInteractive() {
+      return typeof overrides.digestInteractive === "function"
+        ? overrides.digestInteractive()
+        : (overrides.digestInteractive ?? true);
+    },
+    onDigestToggle: overrides.onDigestToggle,
+    onDigestDismiss: overrides.onDigestDismiss,
+    onDigestShown: overrides.onDigestShown,
+    onDigestOpenWaiting: overrides.onDigestOpenWaiting,
+    onDigestOpenOutcome: overrides.onDigestOpenOutcome,
     get bot() {
       return typeof overrides.bot === "function" ? overrides.bot() : (overrides.bot ?? bot);
     },

@@ -107,8 +107,15 @@ function createFakeSpaceState(
     // command that names its own wait.
     timeouts: {} as Record<string, number | undefined>,
     handlers: null as SubscriptionHandlers | null,
+    // A test that needs a snapshot to arrive after subscribe resolves (for
+    // example a saved-cursor resumed first frame) defers the fake's opening
+    // snapshot and sends it explicitly through `handlers`.
+    deferSubscribeSnapshot: false,
     // The gates a test holds one command behind, by name, until it releases them.
     holds: {} as Record<string, Promise<void>[]>,
+    // Gates that hold an evaluated answer before delivery, so a test can make
+    // the Space compute an older count and then deliver it after a newer fact.
+    resultHolds: {} as Record<string, Promise<void>[]>,
     // A command the Space refuses, with the error it answers. A test sets one to
     // see what the page does when the Space says no.
     refuse: {} as Record<string, unknown>,
@@ -118,6 +125,9 @@ function createFakeSpaceState(
     outdatedRelease: null as string | null,
     // Whether the Space advertises the multi-File Message capability.
     messageFilesSupported: true,
+    // An older Space's attention_list omits raw item kind metadata and the
+    // modern waiting_requests/summons/task_requests fields.
+    legacyAttention: false,
     // Whether the Space advertises `feature_flags` in its hello capabilities.
     featureFlagsSupported: true,
     // Whether the Space advertises `labs` in its hello capabilities (protocol 44+).
@@ -137,6 +147,7 @@ function createFakeSpaceState(
       space.helloRelease = null;
       space.outdatedRelease = null;
       space.messageFilesSupported = true;
+      space.legacyAttention = false;
       space.featureFlagsSupported = true;
       space.labsSupported = true;
       space.outgoingDraftEditsSupported = true;
@@ -164,12 +175,14 @@ function createFakeSpaceState(
       space.sent = [];
       space.timeouts = {};
       space.holds = {};
+      space.resultHolds = {};
       resetPages(space);
       resetChats(space);
       resetBoardTask(space);
       resetGroups(space);
       resetPlugins(space);
       space.handlers = null;
+      space.deferSubscribeSnapshot = false;
       resetRuns(space);
       resetMessages(space);
       resetVault(space);
@@ -274,6 +287,25 @@ function createFakeSpaceState(
         release = resolve;
       });
       space.holds[name] = [...(space.holds[name] ?? []), gate];
+      return release;
+    },
+    // Holds the next evaluated answer of one command until the test releases
+    // it, so the Space has already computed it from the older state.
+    holdCommandResult(
+      name:
+        | "attention_list"
+        | "digest_snapshot"
+        | "question_decide"
+        | "summon_dismiss"
+        | "vault_submit"
+        | "vault_submit_scoped"
+        | "vault_decline",
+    ): () => void {
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      space.resultHolds[name] = [...(space.resultHolds[name] ?? []), gate];
       return release;
     },
     // Lets the held memory read at `which` answer, counted from the oldest.

@@ -74,6 +74,7 @@ interface CredentialCardProps {
   // Shows a quiet Decline beside Open for surfaces that answer without opening
   // the dialog. Defaults off, so the chat stream keeps its single Open control.
   showInlineDecline?: boolean;
+  onTakeOver?: () => void;
 }
 
 export interface CredentialDialogProps {
@@ -86,7 +87,12 @@ export interface CredentialDialogProps {
   pending: boolean;
   readOnly?: boolean;
   offline?: boolean;
+  // The host temporarily cannot confirm this request (for example a mute
+  // table recovery made its item unknown). Keep the editing context and its
+  // focus, but pause submit and decline until the item is confirmed again.
+  paused?: boolean;
   restoreFocus?: () => HTMLElement | undefined;
+  onTakeOver?: () => void;
   onClose: () => void;
   onSave: (request: VaultRequest, submission: CredentialSubmission) => CredentialActionOutcome;
   onGrant: (request: VaultRequest, entry: string, persistent: boolean) => CredentialActionOutcome;
@@ -131,6 +137,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
   const schema = createMemo(() => credentialDialogSchema(props.request));
   const structured = () => schema() !== null;
   const blocked = () => props.pending || props.offline === true;
+  const submitBlocked = () => blocked() || props.paused === true;
   const ephemeralOnly = () => props.request.ephemeral_only === true;
   const waiting = () => isRequestWaiting(props.request);
   // A replacing request updates one entry the User already holds: the entry's
@@ -163,6 +170,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
     untrack(() =>
       vaultDefaults(schema(), props.request.defaults, replacing() ? replacedEntry()?.values : null),
     ),
+    { ownedWrite: true },
   );
   const [secrets, setSecrets] = createSignal<Record<string, string>>({}, { ownedWrite: true });
   const [errors, setErrors] = createSignal<Record<string, string>>({}, { ownedWrite: true });
@@ -174,6 +182,13 @@ export function CredentialDialog(props: CredentialDialogProps) {
 
   let dialogPanel: HTMLDivElement | undefined;
   let disposed = false;
+  // Every control the form has shown this session, so a field subtree that is
+  // unmounted before a mode/schema switch is still scrubbed through its real
+  // element reference rather than only through the last mounted panel.
+  const seenControls = new Set<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>();
+  let panelObserver: MutationObserver | undefined;
+  let observedPanel: HTMLDivElement | undefined;
+  let panelTrackListener: ((event: Event) => void) | undefined;
 
   // The chosen entry, or the best compatible match until the User picks
   // another one. The dialog does not copy the choice into state when entries
@@ -231,7 +246,45 @@ export function CredentialDialog(props: CredentialDialogProps) {
     props.request.template !== "card" &&
     props.request.template !== "contact";
 
+  function scrubControl(control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): void {
+    if (
+      control instanceof HTMLInputElement &&
+      (control.type === "checkbox" || control.type === "radio")
+    ) {
+      control.checked = false;
+    } else {
+      control.value = "";
+      if (control instanceof HTMLInputElement) control.removeAttribute("value");
+    }
+  }
+
+  function scrubTree(node: Node): void {
+    if (!(node instanceof Element)) return;
+    if (
+      node instanceof HTMLInputElement ||
+      node instanceof HTMLTextAreaElement ||
+      node instanceof HTMLSelectElement
+    ) {
+      scrubControl(node);
+    }
+    for (const control of node.querySelectorAll<
+      HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+    >("input, textarea, select")) {
+      scrubControl(control);
+    }
+  }
+
+  // Scrub the actual form controls before they detach: clearing only the
+  // signals can leave the old value on a detached input node that a reference
+  // still holds. Seen controls cover subtrees that unmounted earlier.
+  function scrubDomControls(): void {
+    if (dialogPanel !== undefined) scrubTree(dialogPanel);
+    for (const control of seenControls) scrubControl(control);
+  }
+
   function clearDraftSecrets(): void {
+    scrubDomControls();
+    setValues({});
     setSecrets({});
     setValue("");
     setErrors({});
@@ -257,7 +310,21 @@ export function CredentialDialog(props: CredentialDialogProps) {
   );
   onCleanup(() => {
     disposed = true;
-    clearDraftSecrets();
+    scrubDomControls();
+    panelObserver?.disconnect();
+    panelObserver = undefined;
+    if (observedPanel !== undefined && panelTrackListener !== undefined) {
+      observedPanel.removeEventListener("input", panelTrackListener, true);
+      observedPanel.removeEventListener("change", panelTrackListener, true);
+      observedPanel.removeEventListener("focusin", panelTrackListener, true);
+    }
+    observedPanel = undefined;
+    panelTrackListener = undefined;
+    setValues({});
+    setSecrets({});
+    setValue("");
+    setErrors({});
+    setSubmitError(null);
   });
 
   function findInitialFocus(): HTMLElement | undefined {
@@ -305,7 +372,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
 
   async function submitNew(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    if (blocked() || !waiting()) return;
+    if (submitBlocked() || !waiting()) return;
     const isEphemeral = ephemeralOnly() || (!replacing() && !saveToVault());
     if (structured()) {
       const current = schema();
@@ -353,7 +420,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
   async function submitExisting(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     const entry = selected();
-    if (blocked() || ephemeralOnly() || entry === null || !canGrant()) return;
+    if (submitBlocked() || ephemeralOnly() || entry === null || !canGrant()) return;
     const lasting = persistent();
     await runCredentialAction(() => props.onGrant(props.request, entry, lasting));
   }
@@ -367,7 +434,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
   }
 
   async function declineFromModal(): Promise<void> {
-    if (blocked() || !waiting()) return;
+    if (submitBlocked() || !waiting()) return;
     setSubmitError(null);
     let outcome: unknown;
     try {
@@ -386,6 +453,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
   }
 
   function updateValues(next: Record<string, unknown>, nextSecrets: Record<string, string>): void {
+    props.onTakeOver?.();
     setValues(next);
     setSecrets(nextSecrets);
     if (Object.keys(errors()).length > 0) setErrors({});
@@ -407,10 +475,10 @@ export function CredentialDialog(props: CredentialDialogProps) {
   };
 
   const confirmDisabled = () => {
-    if (activeMode() === "existing") return blocked() || !canGrant();
+    if (activeMode() === "existing") return submitBlocked() || !canGrant();
     const current = schema();
     return (
-      blocked() ||
+      submitBlocked() ||
       !waiting() ||
       (!structured() || current === null
         ? blank()
@@ -459,25 +527,65 @@ export function CredentialDialog(props: CredentialDialogProps) {
       busy={props.pending && props.offline !== true}
       panelRef={(element) => {
         dialogPanel = element;
+        if (observedPanel !== element) {
+          panelObserver?.disconnect();
+          if (observedPanel !== undefined && panelTrackListener !== undefined) {
+            observedPanel.removeEventListener("input", panelTrackListener, true);
+            observedPanel.removeEventListener("change", panelTrackListener, true);
+            observedPanel.removeEventListener("focusin", panelTrackListener, true);
+          }
+          observedPanel = element;
+          panelObserver = undefined;
+          panelTrackListener = undefined;
+          if (element !== undefined && typeof MutationObserver !== "undefined") {
+            const track = (event: Event) => {
+              const target = event.target;
+              if (
+                target instanceof HTMLInputElement ||
+                target instanceof HTMLTextAreaElement ||
+                target instanceof HTMLSelectElement
+              ) {
+                seenControls.add(target);
+              }
+            };
+            panelTrackListener = track;
+            element.addEventListener("input", track, true);
+            element.addEventListener("change", track, true);
+            element.addEventListener("focusin", track, true);
+            panelObserver = new MutationObserver((records) => {
+              for (const record of records) {
+                for (const removed of Array.from(record.removedNodes)) scrubTree(removed);
+              }
+            });
+            panelObserver.observe(element, { childList: true, subtree: true });
+          }
+        }
       }}
       initialFocus={findInitialFocus}
       restoreFocus={props.restoreFocus}
       onClose={closeModal}
       onSubmit={submitForm}
       customFooter={
-        <Show when={submitError()}>
-          {(message) => (
-            <Banner tone="error" class="credential__submit-error">
-              {message()}
-            </Banner>
-          )}
-        </Show>
+        <>
+          <Show when={props.paused === true}>
+            <p class="credential__warning credential__paused" role="status">
+              {t("chat.credential.paused")}
+            </p>
+          </Show>
+          <Show when={submitError()}>
+            {(message) => (
+              <Banner tone="error" class="credential__submit-error">
+                {message()}
+              </Banner>
+            )}
+          </Show>
+        </>
       }
       footer={{
         cancel: {
           label: t("chat.credential.decline"),
           onClick: () => void declineFromModal(),
-          disabled: blocked() || !waiting(),
+          disabled: submitBlocked() || !waiting(),
         },
         confirm: {
           label: confirmLabel(),
@@ -543,6 +651,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
             { value: "existing", label: t("chat.credential.tab.existing") },
           ]}
           onChange={(nextMode) => {
+            if (nextMode !== activeMode()) scrubDomControls();
             setMode(nextMode);
             setSubmitError(null);
           }}
@@ -584,6 +693,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
                   value={value()}
                   disabled={blocked()}
                   onInput={(event) => {
+                    props.onTakeOver?.();
                     setValue(event.currentTarget.value);
                     if (submitError() !== null) setSubmitError(null);
                   }}
@@ -764,6 +874,7 @@ export default function CredentialCard(props: CredentialCardProps) {
     if (!waiting() || props.readOnly || props.offline === true || props.pending || declining())
       return;
     setDeclineError(null);
+    props.onTakeOver?.();
     if (props.onOpen) {
       props.onOpen(openTrigger);
       return;
@@ -911,6 +1022,7 @@ export default function CredentialCard(props: CredentialCardProps) {
           readOnly={props.readOnly}
           offline={props.offline === true}
           restoreFocus={() => (openTrigger?.isConnected ? openTrigger : cardEl)}
+          onTakeOver={props.onTakeOver}
           onClose={() => setOpen(false)}
           onSave={props.onSave}
           onGrant={props.onGrant}

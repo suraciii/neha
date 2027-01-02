@@ -79,8 +79,9 @@ export interface RecordFeedDeps {
   /** Applies a single authoritative `labs_set` result without clobbering sibling keys. */
   applyLabFlag?: (lab: LabFlagView) => void;
   updateChat: (patch: Partial<ChatState>) => void;
-  /** Applies one record event to the page. */
-  applyRecordEvent(event: RecordEvent): void;
+  /** Applies one record event to the page. A historical page event comes from
+   * a resumed snapshot that predates this generation's mute table read. */
+  applyRecordEvent(event: RecordEvent, options?: { historical?: boolean }): void;
   /** Applies a mute event that arrived in a snapshot that was not resumed. */
   applyMutedEvent(event: RecordEvent): void;
   /** Reads every waiting answer after a resumed snapshot. */
@@ -106,6 +107,8 @@ export interface RecordFeedDeps {
   onResumed?: () => void;
   /** Reads this User's notification mutes. */
   loadMutes(): Promise<void>;
+  /** Drops the previous connection's unmuted admissions before new state lands. */
+  invalidateMutes?: () => void;
   /** Reads this User's persisted read watermarks and direct-unread projections. */
   loadReadState?: () => Promise<void>;
   /** Starts the presence reporter. */
@@ -169,6 +172,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     markAllGapped,
     onResumed,
     loadMutes,
+    invalidateMutes,
     loadReadState,
     startPresence,
     setAutomationsSupported,
@@ -434,39 +438,62 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
           // instead of reading the whole record.
           onSnapshot: (events, cursor, resumed) => {
             if (hiddenSince !== null) reconnectedWhileHidden = true;
-            const page = events ?? [];
-            if (resumed) {
-              let applied: string | null = null;
-              try {
-                for (const event of page) {
-                  handleRecordEvent(event);
-                  applied = event.seq;
-                }
-              } catch (reason) {
-                // Keep the progress of the events this page applied. Persisting
-                // the page cursor here would skip every event after the one
-                // that failed when the next page resumes from it.
-                if (applied !== null) saveCursor(applied);
-                throw reason;
-              }
-              // The page cursor also counts the events the Space filtered out
-              // of the page; a page without one resumes after its last event.
-              saveCursor(isCursor(cursor) ? cursor : (applied ?? cursor));
-            } else {
-              // A page that did not resume from its cursor missed an unknown
-              // span of the record: no cached Conversation may accept live
-              // patches until a full read replaces it.
-              markAllGapped?.();
-              for (const event of page) {
-                if (event.kind === "neha.notification.muted") {
-                  applyMutedEvent(event);
-                }
-              }
-              saveCursor(cursor);
-            }
             const wasInitialHandled = initialSnapshotHandled;
             const isInitialWorkspaceSnapshot =
               !wasInitialHandled && (workspaceLoading || workspaceRead);
+            // Any snapshot after the first, a resumed snapshot, or a gap
+            // snapshot starts a new mute-confirmation generation before its
+            // events and the calibration that follows are applied.
+            const invalidatedMutes = wasInitialHandled || resumed;
+            if (invalidatedMutes) invalidateMutes?.();
+            const page = events ?? [];
+            try {
+              if (resumed) {
+                let applied: string | null = null;
+                try {
+                  for (const event of page) {
+                    // A resumed page replays record history from before this
+                    // generation's mute table read: its mutes may hide a scope
+                    // conservatively, but cannot prove a current-generation
+                    // unmute or block the table merge.
+                    applyRecordEvent(event, { historical: true });
+                    applied = event.seq;
+                  }
+                } catch (reason) {
+                  // Keep the progress of the events this page applied. Persisting
+                  // the page cursor here would skip every event after the one
+                  // that failed when the next page resumes from it.
+                  if (applied !== null) saveCursor(applied);
+                  throw reason;
+                }
+                // The page cursor also counts the events the Space filtered out
+                // of the page; a page without one resumes after its last event.
+                saveCursor(isCursor(cursor) ? cursor : (applied ?? cursor));
+              } else {
+                // A page that did not resume from its cursor missed an unknown
+                // span of the record: no cached Conversation may accept live
+                // patches until a full read replaces it.
+                markAllGapped?.();
+                for (const event of page) {
+                  if (event.kind === "neha.notification.muted") {
+                    applyMutedEvent(event);
+                  }
+                }
+                saveCursor(cursor);
+              }
+            } finally {
+              if (invalidatedMutes) {
+                // A generation change is bound to a read for that generation:
+                // the first resumed snapshot, a cursor gap, and a repeated
+                // snapshot while an earlier read is still unsettled all ensure
+                // the newest generation asks for its own table. Taking the
+                // read's record baseline after the page's historical events
+                // are folded keeps a pre-request event from being mistaken for
+                // a newer event that skips the table merge; a page that throws
+                // still ensures the new generation asks for its table.
+                void loadMutes();
+              }
+            }
             initialSnapshotHandled = true;
             queueCalibrate(isInitialWorkspaceSnapshot);
             if (clearSyncError) clearSyncError();
@@ -481,7 +508,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
               onResumed?.();
               void refreshAfterResume();
               if (mutesLoadedThisSession) {
-                void Promise.all([loadMutes(), loadReadState?.()]);
+                void loadReadState?.();
               }
               if (wasInitialHandled) {
                 void loadFeatureFlags();
@@ -497,7 +524,11 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
             if (clearSyncError) clearSyncError();
             else updateShell({ syncError: false });
           },
-          onCursorExpired: clearCursor,
+          onCursorExpired: () => {
+            invalidateMutes?.();
+            void loadMutes();
+            clearCursor();
+          },
           onError: (reason) => {
             initialSnapshotHandled = true;
             updateShell({ error: reason, syncError: true });
@@ -551,8 +582,14 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
         calibrating = false;
         if (calibrateEvents === during) calibrateEvents = null;
         // What landed while the reads ran is replayed over the answer, so an
-        // answer the User has already given stays given.
-        for (const event of during) handleRecordEvent(event);
+        // answer the User has already given stays given. Mute events were
+        // already folded into the notification state, which calibration does
+        // not replace; replaying them would apply a historical fact after the
+        // newer table answer and let it win.
+        for (const event of during) {
+          if (event.kind === "neha.notification.muted") continue;
+          handleRecordEvent(event);
+        }
         if (calibrateAgain) {
           const runFull = calibrateAgainFull;
           calibrateAgain = false;

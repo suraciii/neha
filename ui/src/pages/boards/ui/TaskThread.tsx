@@ -1743,6 +1743,7 @@ export default function TaskThread(props: TaskThreadProps) {
                         }
                         pending={pending()}
                         draftEditable={draftEditable()}
+                        draftEditableCheck={draftEditable}
                         computers={props.computers}
                         onPermissionGuide={(card, permission) =>
                           requestComputerPermissionGuide(props.commands, card, permission)
@@ -1763,6 +1764,7 @@ export default function TaskThread(props: TaskThreadProps) {
                         canLasting={soloOwner()}
                         readOnly={archived()}
                         draftEditable={draftEditable()}
+                        draftEditableCheck={draftEditable}
                         computers={props.computers}
                         stack={active() && total() > 1 ? waitingApprovals() : undefined}
                         position={active() ? place() : undefined}

@@ -227,7 +227,8 @@ describe("snapshot cursor persistence", () => {
     expect(calibrate).toHaveBeenCalledWith({ skipListsAndActive: true });
     expect(refreshAfterResume).not.toHaveBeenCalled();
     expect(onResumed).not.toHaveBeenCalled();
-    expect(loadMutes).toHaveBeenCalledTimes(1);
+    // The initial read and the new generation opened by the resumed snapshot.
+    expect(loadMutes).toHaveBeenCalledTimes(2);
     expect(command.mock.calls.filter(([name]) => name === "feature_flags")).toHaveLength(1);
 
     // Mid-session reconnect: `resumed = true` after initial boot must still run full calibration.
@@ -238,8 +239,105 @@ describe("snapshot cursor persistence", () => {
     expect(calibrate).toHaveBeenLastCalledWith(undefined);
     expect(refreshAfterResume).toHaveBeenCalledTimes(1);
     expect(onResumed).toHaveBeenCalledTimes(1);
-    expect(loadMutes).toHaveBeenCalledTimes(2);
+    expect(loadMutes).toHaveBeenCalledTimes(3);
     expect(command.mock.calls.filter(([name]) => name === "feature_flags")).toHaveLength(2);
+  });
+
+  it("starts a fresh mute read when the cursor expires", async () => {
+    let handlers!: SubscriptionHandlers;
+    const loadMutes = vi.fn(async () => {});
+    const invalidateMutes = vi.fn();
+    const record = createRecordFeed({
+      commands: {
+        command: vi.fn(async () => []),
+        subscribe: vi.fn(async (value: SubscriptionHandlers) => {
+          handlers = value;
+        }),
+        supportsAutomations: () => false,
+      } as unknown as Commands,
+      updateShell: vi.fn(),
+      updateChat: vi.fn(),
+      applyRecordEvent: vi.fn(),
+      applyMutedEvent: vi.fn(),
+      calibrate: vi.fn(async () => {}),
+      refreshAfterResume: vi.fn(async () => {}),
+      loadMutes,
+      invalidateMutes,
+      startPresence: vi.fn(),
+      setAutomationsSupported: vi.fn(),
+      markMutesLoaded: vi.fn(),
+      orderBots: (bots) => bots,
+      seedChats: vi.fn(),
+      seedGroups: vi.fn(),
+      activeConversation: () => null,
+      activeId: () => null,
+      isMobile: () => false,
+      remember: vi.fn(),
+      selectConversation: vi.fn(async () => {}),
+    });
+    await record.startFollowing();
+    expect(loadMutes).toHaveBeenCalledTimes(1);
+
+    handlers.onCursorExpired?.();
+
+    expect(invalidateMutes).toHaveBeenCalledTimes(1);
+    expect(loadMutes).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem(CURSOR_KEY)).toBeNull();
+  });
+
+  it("folds a resumed page before taking the generation's mute read baseline", async () => {
+    let handlers!: SubscriptionHandlers;
+    const order: string[] = [];
+    let failReplay = false;
+    const record = createRecordFeed({
+      commands: {
+        command: vi.fn(async () => []),
+        subscribe: vi.fn(async (value: SubscriptionHandlers) => {
+          handlers = value;
+        }),
+        supportsAutomations: () => false,
+      } as unknown as Commands,
+      updateShell: vi.fn(),
+      updateChat: vi.fn(),
+      applyRecordEvent: vi.fn(() => {
+        order.push("event");
+        if (failReplay) throw new Error("replay failed");
+      }),
+      applyMutedEvent: vi.fn(() => order.push("muted")),
+      calibrate: vi.fn(async () => {}),
+      refreshAfterResume: vi.fn(async () => {}),
+      loadMutes: vi.fn(async () => {
+        order.push("mutes");
+      }),
+      invalidateMutes: vi.fn(() => order.push("invalidate")),
+      startPresence: vi.fn(),
+      setAutomationsSupported: vi.fn(),
+      markMutesLoaded: vi.fn(),
+      orderBots: (bots) => bots,
+      seedChats: vi.fn(),
+      seedGroups: vi.fn(),
+      activeConversation: () => null,
+      activeId: () => null,
+      isMobile: () => false,
+      remember: vi.fn(),
+      selectConversation: vi.fn(async () => {}),
+    });
+    await record.startFollowing();
+    handlers.onSnapshot?.([], "1", false);
+    order.length = 0;
+
+    handlers.onSnapshot?.([eventAt("8", "neha.notification.muted")], "9", true);
+    expect(order).toEqual(["invalidate", "event", "mutes"]);
+    for (let tick = 0; tick < 8; tick += 1) await Promise.resolve();
+
+    // A page whose replay throws still ensures the new generation asks for
+    // its own table after the events it did fold.
+    order.length = 0;
+    failReplay = true;
+    expect(() =>
+      handlers.onSnapshot?.([eventAt("10", "neha.notification.muted")], "10", true),
+    ).toThrow("replay failed");
+    expect(order).toEqual(["invalidate", "event", "mutes"]);
   });
 
   it("treats a post-error reconnect snapshot as a real resume even if no boot snapshot landed", async () => {
@@ -343,5 +441,67 @@ describe("snapshot cursor persistence", () => {
     expect(markAllGapped).toHaveBeenCalledTimes(2);
     expect(onResumed).toHaveBeenCalledTimes(1);
     expect(refreshAfterResume).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks resumed page events historical for the mute fold", async () => {
+    const apply = vi.fn();
+    const { record, handlers } = feed(apply);
+    await record.startFollowing();
+
+    handlers().onSnapshot?.([eventAt("8", "neha.notification.muted")], "9", true);
+
+    expect(apply).toHaveBeenCalledWith(expect.anything(), { historical: true });
+  });
+
+  it("does not replay mute events after calibration overwrites the page", async () => {
+    let handlers!: SubscriptionHandlers;
+    let releaseCalibration!: () => void;
+    const apply = vi.fn();
+    const record = createRecordFeed({
+      commands: {
+        subscribe: vi.fn(async (value: SubscriptionHandlers) => {
+          handlers = value;
+        }),
+        supportsAutomations: () => false,
+      } as unknown as Commands,
+      updateShell: vi.fn(),
+      updateChat: vi.fn(),
+      applyRecordEvent: apply,
+      applyMutedEvent: vi.fn(),
+      calibrate: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseCalibration = resolve;
+          }),
+      ),
+      refreshAfterResume: vi.fn(async () => {}),
+      loadMutes: vi.fn(async () => {}),
+      startPresence: vi.fn(),
+      setAutomationsSupported: vi.fn(),
+      markMutesLoaded: vi.fn(),
+      orderBots: (bots) => bots,
+      seedChats: vi.fn(),
+      seedGroups: vi.fn(),
+      activeConversation: () => null,
+      activeId: () => null,
+      isMobile: () => false,
+      remember: vi.fn(),
+      selectConversation: vi.fn(async () => {}),
+    });
+    await record.startFollowing();
+    handlers.onSnapshot?.([], "1", false);
+    await Promise.resolve();
+    apply.mockClear();
+
+    // The live mute event lands while calibration is reading; it is folded
+    // immediately and must not be replayed over the answer afterwards.
+    const muted = eventAt("2", "neha.notification.muted");
+    handlers.onEvent?.(muted);
+    expect(apply).toHaveBeenCalledTimes(1);
+    releaseCalibration();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(apply).toHaveBeenCalledWith(muted);
   });
 });

@@ -443,8 +443,6 @@ const app = {
   "attention.roster.computerUpdates.one": "1 computer needs an update",
   "attention.roster.computerUpdates.other": "{count} computers need an update",
   "attention.count.done": "{count} completed",
-  "attention.count.progress.one": "{count} progress update",
-  "attention.count.progress.other": "{count} progress updates",
   "attention.retry.queued": "Requeued to retry",
   "attention.markSeen": "Mark seen",
   "attention.empty": "Nothing waits for you right now.",
@@ -452,10 +450,6 @@ const app = {
   "attention.settled": "Handled",
   "attention.outcome.failed": "Failed",
   "triage.title": "Needs you",
-  "triage.start.one": "Review 1 item",
-  "triage.start.other": "Review {count} items",
-  "triage.viewCompleted.one": "View completed (1 item)",
-  "triage.viewCompleted.other": "View completed ({count} items)",
   "triage.fullChat": "Full chat",
   "triage.scrollEarlier": "Scroll up for earlier messages",
   "triage.tailLabel": "Conversation tail",
@@ -519,6 +513,7 @@ const app = {
   "triage.accepted": "Accepted",
   "triage.sent": "Sent",
   "triage.return.resume": "Back to triage ({count} left)",
+  "triage.return.resumeZero": "Back to triage",
   "triage.return.handledNext": "Handled · Next ({count} left)",
   "triage.return.handledDone": "Handled · View wrap-up",
   "triage.shortcut.empty": "Nothing is waiting for you right now",
@@ -526,11 +521,12 @@ const app = {
   "digest.collapse": "Collapse digest",
   "digest.expand": "Expand digest",
   "digest.dismiss": "Dismiss digest",
-  "digest.deliverables": "Deliverables",
+  "digest.dismissAndMarkSeen": "Dismiss digest · Mark seen",
+  "digest.away": "While you were away",
+  "digest.latest": "Latest updates",
+  "digest.failedCount": "{count} failed",
   "digest.file": "File",
   "digest.page": "Page",
-  "digest.openAll": "All materials",
-  "digest.fileError": "This file could not be opened.",
   "boards.info": "Board information",
   "boards.info.title": "About this Board",
   "boards.lanes.jump": "Jump to Task groups",
@@ -1683,10 +1679,13 @@ const app = {
   "chat.credential.grant.persistent.hint":
     "{name} can use this entry from now on, until you revoke it in the Vault. Its value never enters the Chat.",
   "chat.credential.granted": "Granted",
+  "chat.credential.invalidated":
+    "This request is no longer available. The unsent entry was cleared.",
   "chat.credential.hostMismatch":
     "This request also names {host}. Make sure the address is the one you expect.",
   "chat.credential.open": "Open",
   "chat.credential.openFor": "Open {label}",
+  "chat.credential.paused": "Paused until this request is confirmed again.",
   "chat.credential.provideOnce": "Provide once",
   "chat.credential.provided": "Provided",
   "chat.credential.replace":
@@ -2015,6 +2014,21 @@ const app = {
   "chat.question.options": "Choices",
   "chat.question.partialHint": "You can answer just some of these.",
   "chat.question.remaining": "Expires in {minutes} min",
+  "chat.question.restoreHint.choice":
+    "Choose an option again or focus the answer field to edit it, then send your answer.",
+  "chat.question.restoreHint.choice.folded":
+    "Choose an option again or use Add a note to write one, then send your answer.",
+  "chat.question.restoreHint.form": "Focus a field you want to edit, then send your answer.",
+  "chat.question.restoreHint.form.choice":
+    "Choose the option you want to change, then send your answer.",
+  "chat.question.restoreHint.form.mixed":
+    "Choose an option or focus a field to edit what you need, then send your answer.",
+  "chat.question.restoreHint.form.text": "Focus the field you want to edit, then send your answer.",
+  "chat.question.restoreHint.multi":
+    "Select the options again or focus the answer field to edit it, then send your answer.",
+  "chat.question.restoreHint.multi.folded":
+    "Select the options again or use Add a note to write one, then send your answer.",
+  "chat.question.restoreHint.text": "Focus the answer field to edit it, then send your answer.",
   "chat.question.send": "Send",
   "chat.question.skip": "Skip",
   "chat.question.skipped": "Skipped",
@@ -2589,6 +2603,7 @@ const app = {
   "group.waiting.controlRequest": "Take control requested",
   "group.waiting.many": "{count} pending",
   "group.waiting.more": "{count} more pending",
+  "group.waiting.jump": "View",
   "folder.choose": "Choose folder…",
   "folder.placeholder": "Folder path",
   "integrations.add": "Add",

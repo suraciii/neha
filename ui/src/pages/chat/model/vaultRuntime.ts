@@ -284,6 +284,8 @@ export function createVaultRuntime(deps: VaultDeps): VaultRuntime {
       if (answer.status === "expired") {
         deps.setChatState((draft) => {
           delete draft.requests[answer.request];
+          const card = draft.credentials.find((candidate) => candidate.request === answer.request);
+          if (card) card.expired = true;
         });
       } else {
         if (request.replace != null) {
@@ -325,6 +327,8 @@ export function createVaultRuntime(deps: VaultDeps): VaultRuntime {
       if (answer.status === "expired") {
         deps.setChatState((draft) => {
           delete draft.requests[answer.request];
+          const card = draft.credentials.find((candidate) => candidate.request === answer.request);
+          if (card) card.expired = true;
         });
       } else {
         applyCredentialAnswer(answer.request, "granted", answer.run, undefined, entry);
@@ -354,6 +358,8 @@ export function createVaultRuntime(deps: VaultDeps): VaultRuntime {
       if (answer.status === "expired") {
         deps.setChatState((draft) => {
           delete draft.requests[answer.request];
+          const card = draft.credentials.find((candidate) => candidate.request === answer.request);
+          if (card) card.expired = true;
         });
       } else applyCredentialAnswer(answer.request, "declined", answer.run);
       return null;

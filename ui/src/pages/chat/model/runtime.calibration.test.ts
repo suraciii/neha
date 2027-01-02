@@ -12,11 +12,13 @@ import type {
   Computer,
   Group,
   GroupApproval,
+  NotificationList,
   QuestionView,
   RecordEvent,
   SubscriptionHandlers,
   VaultRequest,
 } from "@/shared/api";
+import { CURSOR_KEY } from "@/shared/lib/browser";
 import { createChatRuntime } from "./runtime";
 import { emptyChatState } from "./store";
 
@@ -71,12 +73,14 @@ const disposers: (() => void)[] = [];
 
 beforeEach(() => {
   vi.useFakeTimers();
+  localStorage.removeItem(CURSOR_KEY);
 });
 
 afterEach(() => {
   for (const dispose of disposers.splice(0)) dispose();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  localStorage.removeItem(CURSOR_KEY);
 });
 
 // Advances pending microtasks and debounce timers deterministically without
@@ -105,6 +109,42 @@ function event(kind: RecordEvent["kind"], data: Record<string, unknown>, seq = "
   } as unknown as RecordEvent;
 }
 
+function summonDismissedEvent(
+  seq: string,
+  summon = "s-other",
+  chat: string | null = "c1",
+): RecordEvent {
+  return event(
+    "neha.summon.dismissed",
+    { user: "u1", summon, ...(chat === null ? {} : { chat }) },
+    seq,
+  );
+}
+
+function questionItemForTest(id: string, text: string, conversation: "c1" | "g1"): AttentionItem {
+  const base = chatQuestionItemFor(id, `r-${id}`, `m-${id}`);
+  const kind = conversation === "g1" ? "group" : "chat";
+  const bot = conversation === "g1" ? "b2" : "b1";
+  return {
+    ...base,
+    conversation,
+    conversation_kind: kind,
+    bot,
+    summary: text,
+    question: {
+      ...(base.question as Record<string, unknown>),
+      chat: conversation,
+      bot,
+      input: { text },
+    },
+  } as AttentionItem;
+}
+
+function legacyQuestionForTest(id: string, text: string): AttentionItem {
+  const { conversation_kind: _kind, ...rest } = questionItemForTest(id, text, "c1");
+  return rest as AttentionItem;
+}
+
 /// Builds one runtime over a fake command surface.
 function runtimeWith(
   command: ReturnType<typeof vi.fn>,
@@ -116,12 +156,19 @@ function runtimeWith(
   } = {},
 ) {
   let handlers = {} as SubscriptionHandlers;
+  const connectionListeners = new Set<(connected: boolean) => void>();
   const commands = {
     command,
     subscribe: vi.fn(async (value: SubscriptionHandlers) => {
       handlers = value;
     }),
     supportsAutomations: () => true,
+    addConnectionListener: vi.fn((listener: (connected: boolean) => void) => {
+      connectionListeners.add(listener);
+      return () => {
+        connectionListeners.delete(listener);
+      };
+    }),
   } as unknown as Commands;
   const [chatState, setChatState] = createStore(emptyChatState());
   const setBoardContentEvents = options.setBoardContentEvents ?? vi.fn();
@@ -170,7 +217,16 @@ function runtimeWith(
     };
   });
   disposers.push(dispose);
-  return { value, chatState, setChatState, handlers: () => handlers, setBoardContentEvents };
+  return {
+    value,
+    chatState,
+    setChatState,
+    handlers: () => handlers,
+    setBoardContentEvents,
+    connection: (connected: boolean) => {
+      for (const listener of [...connectionListeners]) listener(connected);
+    },
+  };
 }
 
 /// The commands every runtime start reads before calibration.
@@ -300,6 +356,202 @@ describe("calibration", () => {
     // waiting-Bot count names both Bots.
     expect(value.waitingBots()).toBe(2);
     expect(value.attentionEntries().map((entry) => entry.bot)).toEqual(["b2", "b1"]);
+  });
+  it("keeps a muted Group's wait out of digest previews when the Group list read fails", async () => {
+    let groupReadFails = true;
+    const mutedGroupQuestion = {
+      kind: "question",
+      conversation: "g1",
+      conversation_kind: "group",
+      bot: "b2",
+      run: "r-g1",
+      id: "q1",
+      created_at: "2026-01-01T00:00:01.000Z",
+      waiting_on: "u1",
+      summary: "Muted question",
+      question: {
+        ...question,
+        question: "q1",
+        message: "m-g1",
+        run: "r-g1",
+        chat: "g1",
+        bot: "b2",
+        input: { text: "Muted question" },
+      },
+    } as AttentionItem;
+    const liveChatQuestion = {
+      ...chatQuestionItemFor("q2", "r2", "m2"),
+      summary: "Live question",
+      question: {
+        ...chatQuestionItemFor("q2", "r2", "m2").question!,
+        input: { text: "Live question" },
+      },
+    } as AttentionItem;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        return { mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }] };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") {
+        if (groupReadFails) throw new Error("group_list unavailable");
+        return [group];
+      }
+      if (name === "attention_list") {
+        return {
+          items: [mutedGroupQuestion, liveChatQuestion],
+          waiting_requests: 1,
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    await value.loadMutes();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+
+    // The Group list failed, but the authoritative attention item names the
+    // muted Group; only the unmuted Chat question is previewed.
+    expect(chatState.groups).toEqual([]);
+    expect(value.digestWaiting()).toBe(1);
+    expect(value.digestWaitingPreviews()).toEqual(["Live question"]);
+
+    // The recovered Group list gives the same body text and accessible count.
+    groupReadFails = false;
+    await value.recordHooks.calibrate();
+    await settle(() => expect(chatState.groups.map((known) => known.id)).toEqual(["g1"]));
+    expect(value.digestWaiting()).toBe(1);
+    expect(value.digestWaitingPreviews()).toEqual(["Live question"]);
+  });
+  it("withholds digest previews until a delayed mute table read succeeds", async () => {
+    let release!: (list: NotificationList) => void;
+    const list: NotificationList = {
+      mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }],
+    };
+    const mutedQuestion = {
+      kind: "question",
+      conversation: "g1",
+      conversation_kind: "group",
+      bot: "b2",
+      run: "r-g1",
+      id: "q1",
+      created_at: "2026-01-01T00:00:01.000Z",
+      waiting_on: "u1",
+      summary: "Muted question",
+      question: {
+        ...question,
+        question: "q1",
+        message: "m-g1",
+        run: "r-g1",
+        chat: "g1",
+        bot: "b2",
+        input: { text: "Muted question" },
+      },
+    } as AttentionItem;
+    const liveBase = chatQuestionItemFor("q2", "r2", "m2");
+    const liveQuestion = {
+      ...liveBase,
+      summary: "Live question",
+      question: {
+        ...(liveBase.question ?? question),
+        input: { text: "Live question" },
+      },
+    } as AttentionItem;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        return new Promise<NotificationList>((resolve) => {
+          release = resolve;
+        });
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        return {
+          items: [mutedQuestion, liveQuestion],
+          waiting_requests: 1,
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    const started = value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    // The authoritative count is available before the mute table; previews
+    // stay empty because neither scope is confirmed unmuted yet.
+    expect(value.digestWaiting()).toBe(1);
+    expect(value.digestWaitingPreviews()).toEqual([]);
+
+    release(list);
+    await started;
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Live question"]));
+    expect(value.digestWaiting()).toBe(1);
+  });
+  it("withholds digest previews when the mute read fails and restores on retry", async () => {
+    let fail = true;
+    const mutedQuestion = {
+      kind: "question",
+      conversation: "g1",
+      conversation_kind: "group",
+      bot: "b2",
+      run: "r-g1",
+      id: "q1",
+      created_at: "2026-01-01T00:00:01.000Z",
+      waiting_on: "u1",
+      summary: "Muted question",
+      question: {
+        ...question,
+        question: "q1",
+        message: "m-g1",
+        run: "r-g1",
+        chat: "g1",
+        bot: "b2",
+        input: { text: "Muted question" },
+      },
+    } as AttentionItem;
+    const liveBase = chatQuestionItemFor("q2", "r2", "m2");
+    const liveQuestion = {
+      ...liveBase,
+      summary: "Live question",
+      question: {
+        ...(liveBase.question ?? question),
+        input: { text: "Live question" },
+      },
+    } as AttentionItem;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        if (fail) throw new Error("notification_list unavailable");
+        return { mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }] };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        return {
+          items: [mutedQuestion, liveQuestion],
+          waiting_requests: 1,
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    expect(value.digestWaiting()).toBe(1);
+    expect(value.digestWaitingPreviews()).toEqual([]);
+
+    // A reconnect-style retry confirms the table and reveals only the live
+    // Chat question.
+    fail = false;
+    await value.loadMutes();
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Live question"]));
+    expect(value.digestWaiting()).toBe(1);
   });
   it("re-reads attention when another member's Group Question arrives", async () => {
     let include = false;
@@ -1789,7 +2041,7 @@ describe("calibration", () => {
     expect(value.threadCache.getGroup("g1")).toBeUndefined();
     expect(value.threadCache.getThread("board1", "t1")).toBeDefined();
   });
-  it("distinguishes an older Space's omitted waiting count from a new Space's omitted zero", async () => {
+  it("distinguishes an older Space's omitted waiting count from a modern omitted zero once capability is known", async () => {
     const response: AttentionListResult = { items: [] };
     const legacyCommand = vi.fn(async (name: string) => {
       const base = baseCommands(name);
@@ -1806,7 +2058,11 @@ describe("calibration", () => {
     expect(legacy.chatState.attentionWaitingRequests).toBeNull();
     expect(legacy.chatState.attentionWaitingRequestsSupported).toBe(false);
 
-    let modernResponse: AttentionListResult = { items: [], summons: [] };
+    // A modern Space advertises its count when it is non-zero (or sends a
+    // non-empty summons/task list); the real serde omits a zero count and
+    // empty lists, so only that observed capability can read a later omission
+    // as zero.
+    let modernResponse: AttentionListResult = { items: [], waiting_requests: 1 };
     const modernCommand = vi.fn(async (name: string) => {
       const base = baseCommands(name);
       if (base !== undefined) return base;
@@ -1819,14 +2075,1949 @@ describe("calibration", () => {
     await modern.value.startFollowing();
     modern.handlers().onSnapshot?.([], "1", false);
     await settle(() => expect(modern.chatState.attentionLoaded).toBe(true));
-    expect(modern.chatState.attentionWaitingRequests).toBe(0);
+    expect(modern.chatState.attentionWaitingRequests).toBe(1);
     expect(modern.chatState.attentionWaitingRequestsSupported).toBe(true);
 
     modernResponse = { items: [] };
-    modern.handlers().onEvent?.(event("neha.summon.dismissed", { summon: "s1", user: "u1" }, "5"));
+    modern.handlers().onEvent?.(summonDismissedEvent("5", "s1", null));
     await settle(() => expect(modern.chatState.attentionWaitingRequests).toBe(0));
     expect(modern.chatState.attentionWaitingRequestsSupported).toBe(true);
   });
+
+  it("counts only confirmed unmuted local waits when the Space omits waiting_requests", async () => {
+    const mutedItem = (id: string, run: string, message: string, text: string) =>
+      ({
+        ...chatQuestionItemFor(id, run, message),
+        conversation: "g1",
+        conversation_kind: "group",
+        summary: text,
+        question: {
+          ...(chatQuestionItemFor(id, run, message).question as Record<string, unknown>),
+          chat: "g1",
+          input: { text },
+        },
+      }) as AttentionItem;
+    const liveItem = (() => {
+      const base = chatQuestionItemFor("q-live", "r-live", "m-live");
+      return {
+        ...base,
+        summary: "Live question",
+        question: {
+          ...(base.question as Record<string, unknown>),
+          input: { text: "Live question" },
+        },
+      } as AttentionItem;
+    })();
+    const mutedOne = mutedItem("q-muted-1", "r-m1", "m-m1", "Muted question one");
+    const mutedTwo = mutedItem("q-muted-2", "r-m2", "m-m2", "Muted question two");
+
+    let attention: AttentionListResult = { items: [mutedOne, mutedTwo, liveItem] };
+    let mutesFail = true;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        if (mutesFail) throw new Error("notification_list unavailable");
+        return { mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }] };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") return attention;
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+
+    // No explicit count and no mute confirmation: unconfirmed candidates are
+    // not a definite wait and are not previewed.
+    expect(chatState.attentionWaitingRequests).toBeNull();
+    expect(value.digestWaiting()).toBe(0);
+    expect(value.digestWaitingPreviews()).toEqual([]);
+
+    // A successful table confirms the Group mute; only the live Chat wait
+    // counts and previews.
+    mutesFail = false;
+    await value.loadMutes();
+    await settle(() => expect(value.digestWaiting()).toBe(1));
+    expect(value.digestWaitingPreviews()).toEqual(["Live question"]);
+
+    // Modern zero omission: every waiting item is muted and the Space omits
+    // the zero count and empty lists. It stays zero before and after the
+    // table confirms the mute.
+    attention = { items: [mutedOne, mutedTwo] };
+    await value.recordHooks.calibrate();
+    await settle(() => expect(value.digestWaiting()).toBe(0));
+    expect(value.digestWaitingPreviews()).toEqual([]);
+
+    // Contrast: an explicit authoritative count is used as-is even while the
+    // mute table is unconfirmed, while previews still wait for confirmation.
+    const explicitCommand = vi.fn(async (name: string) => {
+      if (name === "notification_list") throw new Error("notification_list unavailable");
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") return { items: [liveItem], waiting_requests: 1 };
+      throw new Error(`unexpected command ${name}`);
+    });
+    const explicit = runtimeWith(explicitCommand);
+    await explicit.value.startFollowing();
+    explicit.handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(explicit.chatState.attentionLoaded).toBe(true));
+    expect(explicit.value.digestWaiting()).toBe(1);
+    expect(explicit.value.digestWaitingPreviews()).toEqual([]);
+  });
+
+  it("invalidates unmuted previews when the connection drops and restores them after a fresh read", async () => {
+    const groupMuted = {
+      ...chatQuestionItemFor("q-muted", "r-muted", "m-muted"),
+      conversation: "g1",
+      conversation_kind: "group",
+      summary: "Muted question",
+      question: {
+        ...(chatQuestionItemFor("q-muted", "r-muted", "m-muted").question as Record<
+          string,
+          unknown
+        >),
+        chat: "g1",
+        input: { text: "Muted question" },
+      },
+    } as AttentionItem;
+    const liveBase = chatQuestionItemFor("q-live", "r-live", "m-live");
+    const live = {
+      ...liveBase,
+      summary: "Live question",
+      question: {
+        ...(liveBase.question as Record<string, unknown>),
+        input: { text: "Live question" },
+      },
+    } as AttentionItem;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        return { mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }] };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        return { items: [groupMuted, live], waiting_requests: 1 } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers, connection } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Live question"]));
+
+    // A dropped connection retires the old unmuted admission; the explicit
+    // authoritative count remains, previews stay hidden until a fresh read.
+    connection(false);
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual([]));
+    expect(value.digestWaiting()).toBe(1);
+
+    connection(true);
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Live question"]));
+    expect(value.digestWaiting()).toBe(1);
+  });
+
+  it("loads the resumed first snapshot's mute table without waiting for a second reconnect", async () => {
+    localStorage.setItem(CURSOR_KEY, "146");
+    const groupMuted = questionItemForTest("q-muted", "Muted question", "g1");
+    const live = questionItemForTest("q-live", "Live question", "c1");
+    const answers: ((list: NotificationList) => void)[] = [];
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        return new Promise<NotificationList>((resolve) => {
+          answers.push(resolve);
+        });
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        return { items: [groupMuted, live], waiting_requests: 1 } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+
+    const following = value.startFollowing();
+    await settle(() => expect(answers).toHaveLength(1));
+    // The saved cursor makes the first frame a resumed snapshot that lands
+    // while the opening mute read is still unsettled.
+    handlers().onSnapshot?.([], "150", true);
+    await settle(() => expect(answers).toHaveLength(2));
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    expect(value.digestWaitingPreviews()).toEqual([]);
+
+    // The old generation's answer arrives first and is discarded; the new
+    // generation's read is already in flight and is not duplicated.
+    answers[0]!({ mutes: [] });
+    await settle(() => expect(answers).toHaveLength(2));
+    expect(value.digestWaitingPreviews()).toEqual([]);
+    answers[1]!({
+      mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }],
+    });
+    await following;
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Live question"]));
+    expect(value.digestWaiting()).toBe(1);
+  });
+
+  it("re-reads the mute table after a cursor expiry and the resumed tail snapshot", async () => {
+    localStorage.setItem(CURSOR_KEY, "146");
+    const groupQuestion = questionItemForTest("q-muted", "Muted question", "g1");
+    const live = questionItemForTest("q-live", "Live question", "c1");
+    let table: NotificationList = {
+      mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }],
+    };
+    let listReads = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        listReads += 1;
+        return table;
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        return { items: [groupQuestion, live], waiting_requests: 2 } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "150", true);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Live question"]));
+
+    // The cursor expired and the Space's table no longer mutes g1; the
+    // resubscribe's tail frame must not leave the old mute in force.
+    table = { mutes: [] };
+    const before = listReads;
+    handlers().onCursorExpired?.();
+    await settle(() => expect(listReads).toBe(before + 1));
+    await settle(() => expect(value.digestWaitingPreviews()).toContain("Muted question"));
+    handlers().onSnapshot?.([], "tail", true);
+    await settle(() => expect(value.digestWaitingPreviews()).toContain("Muted question"));
+  });
+
+  it("re-reads the mute table when the first read answers after a reconnect", async () => {
+    const groupMuted = questionItemForTest("q-muted", "Muted question", "g1");
+    const live = questionItemForTest("q-live", "Live question", "c1");
+    let releaseFirst!: (list: NotificationList) => void;
+    let calls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        calls += 1;
+        if (calls === 1) {
+          return new Promise<NotificationList>((resolve) => {
+            releaseFirst = resolve;
+          });
+        }
+        return { mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }] };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        return { items: [groupMuted, live], waiting_requests: 1 } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers, connection } = runtimeWith(command);
+
+    const following = value.startFollowing();
+    await settle(() => expect(calls).toBe(1));
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    expect(value.digestWaitingPreviews()).toEqual([]);
+
+    connection(false);
+    connection(true);
+    // The old read answers for the previous generation: it is dropped, and a
+    // fresh read is issued without waiting for another reconnect.
+    releaseFirst({ mutes: [] });
+    await following;
+    await settle(() => expect(calls).toBe(2));
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Live question"]));
+    expect(value.digestWaiting()).toBe(1);
+  });
+
+  it("defers an older Space's away qualification until the mute table confirms", async () => {
+    let releaseMutes!: (list: NotificationList) => void;
+    let listCalls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        listCalls += 1;
+        return new Promise<NotificationList>((resolve) => {
+          releaseMutes = resolve;
+        });
+      }
+      if (name === "digest_snapshot") {
+        return {
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          summary: "Two waits.",
+          summary_source: "fallback",
+          fingerprint: "fp-legacy",
+          computer_updates: [],
+        };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        return {
+          items: [
+            legacyQuestionForTest("q1", "First question"),
+            legacyQuestionForTest("q2", "Second question"),
+          ],
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    const following = value.startFollowing();
+    await settle(() => expect(listCalls).toBe(1));
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    expect(chatState.attentionWaitingRequests).toBeNull();
+    expect(value.digestWaiting()).toBe(0);
+    expect(value.digestWaitingUnknown()).toBe(2);
+
+    // The away trigger arrives before the mute table answers: it is parked,
+    // not consumed, and no card or count is rendered.
+    await value.digestRefresh("away");
+    expect(command.mock.calls.filter(([name]) => name === "digest_snapshot")).toHaveLength(0);
+    expect(chatState.digest).toBeNull();
+
+    releaseMutes({ mutes: [] });
+    await following;
+    await settle(() => expect(chatState.digest?.fingerprint).toBe("fp-legacy"));
+    expect(value.digestWaiting()).toBe(2);
+    expect(value.digestWaitingUnknown()).toBe(0);
+  });
+
+  it("keeps an older Space batch parked through a reconnect until the table confirms", async () => {
+    let mutesHeld = false;
+    let releaseMutes!: (list: NotificationList) => void;
+    let snapshotCalls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        if (!mutesHeld) return { mutes: [] };
+        return new Promise<NotificationList>((resolve) => {
+          releaseMutes = resolve;
+        });
+      }
+      if (name === "digest_snapshot") {
+        snapshotCalls += 1;
+        return {
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          summary: "Two waits.",
+          summary_source: "fallback",
+          fingerprint: "fp-legacy",
+          computer_updates: [],
+        };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        return {
+          items: [
+            legacyQuestionForTest("q1", "First question"),
+            legacyQuestionForTest("q2", "Second question"),
+          ],
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    await value.digestRefresh("away");
+    await settle(() => expect(chatState.digest?.fingerprint).toBe("fp-legacy"));
+    expect(snapshotCalls).toBe(1);
+
+    // Reconnect invalidates the old unmute proof while the new mute read is
+    // still held: the unrevoked batch is parked (hidden by the surface gate),
+    // not retired, and no count is invented from unknown candidates.
+    mutesHeld = true;
+    handlers().onSnapshot?.([], "2", true);
+    await settle(() => expect(value.digestWaitingUnknown()).toBe(2));
+    expect(value.digestWaiting()).toBe(0);
+    expect(chatState.digest?.fingerprint).toBe("fp-legacy");
+
+    mutesHeld = false;
+    releaseMutes({ mutes: [] });
+    await settle(() => expect(value.digestWaiting()).toBe(2));
+    await settle(() => expect(chatState.digest?.fingerprint).toBe("fp-legacy"));
+    expect(snapshotCalls).toBe(2);
+  });
+
+  it("never opens an older Space card for fully muted waits", async () => {
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        return { mutes: [{ scope: { kind: "space" }, muted: true }] };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        return {
+          items: [
+            legacyQuestionForTest("q1", "First question"),
+            legacyQuestionForTest("q2", "Second question"),
+          ],
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    expect(value.digestWaiting()).toBe(0);
+    expect(value.digestWaitingUnknown()).toBe(0);
+    await value.digestRefresh("away");
+    expect(chatState.digest).toBeNull();
+    expect(command.mock.calls.filter(([name]) => name === "digest_snapshot")).toHaveLength(0);
+  });
+
+  it("folds a resumed page's historical unmute before reading the new mute table", async () => {
+    localStorage.setItem(CURSOR_KEY, "146");
+    const aMuted = questionItemForTest("a-muted", "Muted question", "g1");
+    const zLive = questionItemForTest("z-live", "Live question", "c1");
+    const answers: ((list: NotificationList) => void)[] = [];
+    let listCalls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        listCalls += 1;
+        return new Promise<NotificationList>((resolve) => answers.push(resolve));
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        return { items: [aMuted, zLive], waiting_requests: 1 } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    const following = value.startFollowing();
+    await settle(() => expect(answers).toHaveLength(1));
+
+    // Resume page 150 carries a historical unmute of g1; the table read now
+    // reflects a newer mute frame that has not arrived as an event yet.
+    handlers().onSnapshot?.(
+      [
+        event(
+          "neha.notification.muted",
+          { user: "u1", scope: { kind: "group", group: "g1" }, muted: false },
+          "150",
+        ),
+      ],
+      "150",
+      true,
+    );
+    await settle(() => expect(answers).toHaveLength(2));
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+
+    // The old opening read answers first (empty) and belongs to the old
+    // generation; the new read still answers with the current muted table.
+    answers[0]!({ mutes: [] });
+    await settle(() => expect(answers).toHaveLength(2));
+    answers[1]!({ mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }] });
+    await following;
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Live question"]));
+    expect(value.digestWaiting()).toBe(1);
+    expect(value.digestWaitingUnknown()).toBe(0);
+    expect(listCalls).toBe(2);
+  });
+
+  it("ignores a historical unmute on a gap page while the new mute table is unconfirmed", async () => {
+    let tableCalls = 0;
+    const tableReleases: ((list: NotificationList) => void)[] = [];
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        tableCalls += 1;
+        if (tableCalls === 1) {
+          return {
+            mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }],
+          } satisfies NotificationList;
+        }
+        return new Promise<NotificationList>((resolve) => {
+          tableReleases.push(resolve);
+        });
+      }
+      if (name === "attention_list") {
+        return {
+          items: [questionItemForTest("g-q", "Group question", "g1")],
+        } satisfies AttentionListResult;
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    const following = value.startFollowing();
+    await following;
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    expect(value.digestWaiting()).toBe(0);
+    expect(value.digestWaitingPreviews()).toEqual([]);
+
+    // A gap page (resumed=false) replays a historical unmute of g1 while the
+    // new generation's mute table is still held. It must not admit the wait.
+    handlers().onSnapshot?.(
+      [
+        event(
+          "neha.notification.muted",
+          { user: "u1", scope: { kind: "group", group: "g1" }, muted: false },
+          "2",
+        ),
+      ],
+      "32",
+      false,
+    );
+    await settle(() => expect(tableCalls).toBe(2));
+    await flush();
+    await flush();
+    const groupScope = { kind: "group", group: "g1" } as const;
+    expect(value.notificationMuteState(groupScope)).toBe("muted");
+    expect(value.notificationMuteCurrent(groupScope)).toBe(false);
+    expect(value.digestWaiting()).toBe(0);
+    expect(value.digestWaitingPreviews()).toEqual([]);
+
+    // The fresh table confirms the unmute; only then does the wait admit.
+    tableReleases.shift()?.({ mutes: [] });
+    await settle(() => expect(value.digestWaiting()).toBe(1));
+    await settle(() => expect(value.notificationMuteState(groupScope)).toBe("unmuted"));
+    expect(value.notificationMuteCurrent(groupScope)).toBe(true);
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Group question"]));
+  });
+
+  it("lets a mute event sent after the generation read win over its stale table answer", async () => {
+    localStorage.setItem(CURSOR_KEY, "146");
+    const aMuted = questionItemForTest("a-muted", "Muted question", "g1");
+    const zLive = questionItemForTest("z-live", "Live question", "c1");
+    const answers: ((list: NotificationList) => void)[] = [];
+    let listCalls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        listCalls += 1;
+        return new Promise<NotificationList>((resolve) => answers.push(resolve));
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        return { items: [aMuted, zLive], waiting_requests: 1 } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    const following = value.startFollowing();
+    await settle(() => expect(answers).toHaveLength(1));
+    handlers().onSnapshot?.([], "150", true);
+    await settle(() => expect(answers).toHaveLength(2));
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+
+    // The unmute event lands after the generation's read was sent; the table
+    // answer still carries the older muted row and must not roll it back.
+    value.handleRecordEvent(
+      event(
+        "neha.notification.muted",
+        { user: "u1", scope: { kind: "group", group: "g1" }, muted: false },
+        "151",
+      ),
+    );
+    answers[1]!({ mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }] });
+    await settle(() =>
+      expect(value.digestWaitingPreviews()).toEqual(["Muted question", "Live question"]),
+    );
+    expect(value.digestWaiting()).toBe(2);
+
+    // Releasing the old read after the current table already succeeded must
+    // not trigger a third notification_list read.
+    answers[0]!({ mutes: [] });
+    await following;
+    await settle(() => expect(listCalls).toBe(2));
+    expect(value.digestWaitingPreviews()).toEqual(["Muted question", "Live question"]);
+  });
+
+  for (const variant of [
+    {
+      name: "reverse historical mute and empty table",
+      pageMuted: true,
+      oldTable: [] as NotificationList["mutes"],
+      newTable: [] as NotificationList["mutes"],
+      waiting: 2,
+      previews: ["Muted question", "Live question"],
+    },
+    {
+      name: "both reads mute the historical unmute",
+      pageMuted: false,
+      oldTable: [
+        { scope: { kind: "group", group: "g1" }, muted: true },
+      ] as NotificationList["mutes"],
+      newTable: [
+        { scope: { kind: "group", group: "g1" }, muted: true },
+      ] as NotificationList["mutes"],
+      waiting: 1,
+      previews: ["Live question"],
+    },
+  ]) {
+    it(`merges a resumed page history: ${variant.name}`, async () => {
+      localStorage.setItem(CURSOR_KEY, "146");
+      const aMuted = questionItemForTest("a-muted", "Muted question", "g1");
+      const zLive = questionItemForTest("z-live", "Live question", "c1");
+      const answers: ((list: NotificationList) => void)[] = [];
+      const command = vi.fn(async (name: string) => {
+        if (name === "notification_list") {
+          return new Promise<NotificationList>((resolve) => answers.push(resolve));
+        }
+        const base = baseCommands(name);
+        if (base !== undefined) return base;
+        if (name === "chat_list") return [chat];
+        if (name === "group_list") return [group];
+        if (name === "attention_list") {
+          return {
+            items: [aMuted, zLive],
+            waiting_requests: variant.waiting,
+          } satisfies AttentionListResult;
+        }
+        throw new Error(`unexpected command ${name}`);
+      });
+      const { value, chatState, handlers } = runtimeWith(command);
+      const following = value.startFollowing();
+      await settle(() => expect(answers).toHaveLength(1));
+      handlers().onSnapshot?.(
+        [
+          event(
+            "neha.notification.muted",
+            { user: "u1", scope: { kind: "group", group: "g1" }, muted: variant.pageMuted },
+            "150",
+          ),
+        ],
+        "150",
+        true,
+      );
+      await settle(() => expect(answers).toHaveLength(2));
+      await settle(() => expect(chatState.attentionLoaded).toBe(true));
+      answers[0]!({ mutes: variant.oldTable });
+      await settle(() => expect(answers).toHaveLength(2));
+      answers[1]!({ mutes: variant.newTable });
+      await following;
+      await settle(() => expect(value.digestWaitingPreviews()).toEqual(variant.previews));
+      expect(value.digestWaiting()).toBe(variant.waiting);
+      expect(value.digestWaitingUnknown()).toBe(0);
+    });
+  }
+
+  it("attributes a post-projection mute when the table lands after the projection", async () => {
+    const groupOnly = questionItemForTest("g-only", "Group question", "g1");
+    let releaseMutes!: (list: NotificationList) => void;
+    let listCalls = 0;
+    let refuseAttention = false;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        listCalls += 1;
+        return new Promise<NotificationList>((resolve) => {
+          releaseMutes = resolve;
+        });
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        if (refuseAttention) throw new Error("attention_list unavailable");
+        return { items: [groupOnly], waiting_requests: 1 } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    const following = value.startFollowing();
+    await settle(() => expect(listCalls).toBe(1));
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    expect(value.digestWaiting()).toBe(1);
+    expect(value.digestWaitingPreviews()).toEqual([]);
+
+    // The table lands after the projection and confirms the scope unmuted.
+    releaseMutes({ mutes: [] });
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Group question"]));
+    await following;
+
+    // A mute event after that is attributable to the stale explicit count
+    // even when the queued attention refresh fails.
+    refuseAttention = true;
+    value.handleRecordEvent(
+      event(
+        "neha.notification.muted",
+        { user: "u1", scope: { kind: "group", group: "g1" }, muted: true },
+        "2",
+      ),
+    );
+    await settle(() => expect(value.digestWaiting()).toBe(0));
+    expect(value.digestWaitingPreviews()).toEqual([]);
+  });
+
+  it("counts only confirmed post-projection mutes and keeps a pending write neutral", async () => {
+    const groupOnly = questionItemForTest("g-only", "Group question", "g1");
+    let serverMuted = false;
+    let refuseAttention = false;
+    let finishWrite: (ok: boolean) => void = () => {};
+    const command = vi.fn(async (name: string, args?: unknown) => {
+      if (name === "notification_list") {
+        return {
+          mutes: serverMuted ? [{ scope: { kind: "group", group: "g1" }, muted: true }] : [],
+        };
+      }
+      if (name === "notification_mute") {
+        await new Promise<void>((resolve, reject) => {
+          finishWrite = (ok) => (ok ? resolve() : reject(new Error("refused")));
+        });
+        serverMuted = true;
+        return args;
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        if (refuseAttention) throw new Error("attention_list unavailable");
+        return {
+          items: [groupOnly],
+          waiting_requests: serverMuted ? 0 : 1,
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Group question"]));
+    expect(value.digestWaiting()).toBe(1);
+
+    // A pending write hides the preview immediately but is not a confirmed
+    // change: the effective count stays one and the round is not cleared.
+    refuseAttention = true;
+    const pending = value.setNotificationMuted({ kind: "group", group: "g1" }, true);
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual([]));
+    expect(value.digestWaiting()).toBe(1);
+    expect(value.digestWaitingUnknown()).toBe(0);
+
+    // Accepting the write is a confirmed post-projection mute and explains
+    // the stale explicit count even while the attention refresh fails.
+    finishWrite(true);
+    await expect(pending).resolves.toBe(true);
+    await settle(() => expect(value.digestWaiting()).toBe(0));
+    expect(value.digestWaitingPreviews()).toEqual([]);
+  });
+
+  it("rolls a refused mute write back to the visible count", async () => {
+    const groupOnly = questionItemForTest("g-only", "Group question", "g1");
+    let finishWrite: (ok: boolean) => void = () => {};
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") return { mutes: [] };
+      if (name === "notification_mute") {
+        await new Promise<void>((resolve, reject) => {
+          finishWrite = (ok) => (ok ? resolve() : reject(new Error("refused")));
+        });
+        return {};
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        return { items: [groupOnly], waiting_requests: 1 } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Group question"]));
+
+    const pending = value.setNotificationMuted({ kind: "group", group: "g1" }, true);
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual([]));
+    expect(value.digestWaiting()).toBe(1);
+    finishWrite(false);
+    await expect(pending).resolves.toBe(false);
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Group question"]));
+    expect(value.digestWaiting()).toBe(1);
+  });
+
+  it("revokes a shown legacy batch when its members were all replaced", async () => {
+    let items = [
+      legacyQuestionForTest("q1", "First question"),
+      legacyQuestionForTest("q2", "Second question"),
+    ];
+    let mutesHeld = false;
+    let releaseMutes!: (list: NotificationList) => void;
+    let snapshotCalls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        if (!mutesHeld) return { mutes: [] };
+        return new Promise<NotificationList>((resolve) => {
+          releaseMutes = resolve;
+        });
+      }
+      if (name === "digest_snapshot") {
+        snapshotCalls += 1;
+        return {
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          summary: "Two waits.",
+          summary_source: "fallback",
+          fingerprint: "fp-legacy",
+          computer_updates: [],
+        };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        return { items } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    await value.digestRefresh("away");
+    await settle(() => expect(chatState.digest?.fingerprint).toBe("fp-legacy"));
+    value.digestReportShown("fp-legacy");
+    expect(snapshotCalls).toBe(1);
+
+    // Reconnect with a held mute table; the projection now holds only a new
+    // member. While unconfirmed the batch parks, then revokes on confirmation.
+    mutesHeld = true;
+    items = [legacyQuestionForTest("x1", "Replacement question")];
+    handlers().onSnapshot?.([], "2", true);
+    await settle(() => expect(value.digestWaitingUnknown()).toBe(1));
+    expect(chatState.digest?.fingerprint).toBe("fp-legacy");
+
+    mutesHeld = false;
+    releaseMutes({ mutes: [] });
+    await settle(() => expect(chatState.digest).toBeNull());
+    expect(snapshotCalls).toBe(1);
+  });
+
+  it("keeps a shown legacy batch when an original member remains", async () => {
+    let items = [
+      legacyQuestionForTest("q1", "First question"),
+      legacyQuestionForTest("q2", "Second question"),
+    ];
+    let mutesHeld = false;
+    let releaseMutes!: (list: NotificationList) => void;
+    let snapshotCalls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        if (!mutesHeld) return { mutes: [] };
+        return new Promise<NotificationList>((resolve) => {
+          releaseMutes = resolve;
+        });
+      }
+      if (name === "digest_snapshot") {
+        snapshotCalls += 1;
+        return {
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          summary: "Two waits.",
+          summary_source: "fallback",
+          fingerprint: "fp-legacy",
+          computer_updates: [],
+        };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        return { items } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    await value.digestRefresh("away");
+    await settle(() => expect(chatState.digest?.fingerprint).toBe("fp-legacy"));
+    value.digestReportShown("fp-legacy");
+
+    mutesHeld = true;
+    items = [legacyQuestionForTest("q1", "First question")];
+    handlers().onSnapshot?.([], "2", true);
+    await settle(() => expect(value.digestWaitingUnknown()).toBe(1));
+    mutesHeld = false;
+    releaseMutes({ mutes: [] });
+    await settle(() => expect(value.digestWaiting()).toBe(1));
+    expect(chatState.digest?.fingerprint).toBe("fp-legacy");
+    expect(snapshotCalls).toBe(1);
+  });
+
+  it("does not open a deferred legacy trigger after all its members were replaced", async () => {
+    let items = [
+      legacyQuestionForTest("q1", "First question"),
+      legacyQuestionForTest("q2", "Second question"),
+    ];
+    let releaseMutes!: (list: NotificationList) => void;
+    let listCalls = 0;
+    let attentionCalls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        listCalls += 1;
+        if (listCalls === 1) return { mutes: [] };
+        return new Promise<NotificationList>((resolve) => {
+          releaseMutes = resolve;
+        });
+      }
+      if (name === "digest_snapshot") {
+        return {
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          summary: "Two waits.",
+          summary_source: "fallback",
+          fingerprint: "fp-legacy",
+          computer_updates: [],
+        };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        attentionCalls += 1;
+        return { items } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    const following = value.startFollowing();
+    await settle(() => expect(listCalls).toBe(1));
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+
+    // A resumed page starts a new generation while the mute table is held;
+    // the away trigger is deferred against the original two members.
+    handlers().onSnapshot?.([], "2", true);
+    await settle(() => expect(listCalls).toBe(2));
+    await value.digestRefresh("away");
+    expect(chatState.digest).toBeNull();
+
+    // Both original members are replaced; a record event triggers a plain
+    // attention_list calibration that confirms the new batch, but the old
+    // away trigger must not open a card for it.
+    items = [
+      legacyQuestionForTest("x1", "Replacement one"),
+      legacyQuestionForTest("x2", "Replacement two"),
+    ];
+    value.handleRecordEvent(summonDismissedEvent("3"));
+    await settle(() => expect(attentionCalls).toBeGreaterThan(1));
+    await settle(() =>
+      expect(Object.keys(chatState.attention.questions).sort()).toEqual(["x1", "x2"]),
+    );
+    await settle(() => expect(value.digestWaitingUnknown()).toBe(2));
+    releaseMutes({ mutes: [] });
+    await following;
+    await settle(() => expect(value.digestWaiting()).toBe(2));
+    expect(chatState.digest).toBeNull();
+    expect(command.mock.calls.filter(([name]) => name === "digest_snapshot")).toHaveLength(0);
+  });
+
+  for (const order of ["page-before-table", "table-before-page"] as const) {
+    it(`keeps a two-page historical unmute from blocking the new mute table (${order})`, async () => {
+      localStorage.setItem(CURSOR_KEY, "146");
+      const aMuted = questionItemForTest("a-muted", "Muted question", "g1");
+      const zLive = questionItemForTest("z-live", "Live question", "c1");
+      const tableAnswers: ((list: NotificationList) => void)[] = [];
+      let releaseFirstAttention!: (result: AttentionListResult) => void;
+      let attentionCalls = 0;
+      const command = vi.fn(async (name: string) => {
+        if (name === "notification_list") {
+          return new Promise<NotificationList>((resolve) => {
+            tableAnswers.push(resolve);
+          });
+        }
+        if (name === "attention_list") {
+          attentionCalls += 1;
+          if (attentionCalls === 1) {
+            return new Promise<AttentionListResult>((resolve) => {
+              releaseFirstAttention = resolve;
+            });
+          }
+          return {
+            items: [aMuted, zLive],
+            waiting_requests: 1,
+          } satisfies AttentionListResult;
+        }
+        const base = baseCommands(name);
+        if (base !== undefined) return base;
+        if (name === "chat_list") return [chat];
+        if (name === "group_list") return [group];
+        throw new Error(`unexpected command ${name}`);
+      });
+      const { value, chatState, handlers } = runtimeWith(command);
+      const following = value.startFollowing();
+      await settle(() => expect(tableAnswers).toHaveLength(1));
+
+      // Page 149 starts a generation and its calibration while the first page
+      // is still reading.
+      handlers().onSnapshot?.([], "149", true);
+      await settle(() => expect(attentionCalls).toBe(1));
+      await settle(() => expect(tableAnswers).toHaveLength(2));
+
+      // Page 150 replays a historical unmute of g1 while calibration 1 is
+      // still in flight. The old calibration's replay must not fold it again.
+      handlers().onSnapshot?.(
+        [
+          event(
+            "neha.notification.muted",
+            { user: "u1", scope: { kind: "group", group: "g1" }, muted: false },
+            "150",
+          ),
+        ],
+        "150",
+        true,
+      );
+      await settle(() => expect(tableAnswers).toHaveLength(3));
+
+      if (order === "table-before-page") {
+        // The current table answers before calibration 2 starts.
+        tableAnswers[2]!({ mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }] });
+        await flush();
+        releaseFirstAttention({ items: [aMuted, zLive], waiting_requests: 1 });
+      } else {
+        // Calibration 1 finishes and calibration 2 starts before the table
+        // answers; the late table backfills the projection.
+        releaseFirstAttention({ items: [aMuted, zLive], waiting_requests: 1 });
+        await settle(() => expect(attentionCalls).toBe(2));
+        await flush();
+        tableAnswers[2]!({ mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }] });
+      }
+      await flush();
+      tableAnswers[0]!({ mutes: [] });
+      tableAnswers[1]!({ mutes: [] });
+      await following;
+      await settle(() => expect(chatState.attentionLoaded).toBe(true));
+      await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Live question"]));
+      expect(value.digestWaiting()).toBe(1);
+      expect(value.digestWaitingUnknown()).toBe(0);
+    });
+  }
+
+  it("keeps a reverse historical Space mute from consuming a deferred away trigger", async () => {
+    const gOnly = questionItemForTest("g-only", "Group question", "g1");
+    const done = { task: "t1", board: "bd1", seq: "10", state: "completed" } as never;
+    let releaseMutes!: (list: NotificationList) => void;
+    let listCalls = 0;
+    let snapshotCalls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        listCalls += 1;
+        if (listCalls === 1) return { mutes: [] };
+        return new Promise<NotificationList>((resolve) => {
+          releaseMutes = resolve;
+        });
+      }
+      if (name === "digest_snapshot") {
+        snapshotCalls += 1;
+        return {
+          waiting: 1,
+          unread_outcomes: 1,
+          backlog: 2,
+          summary: "One wait.",
+          summary_source: "fallback",
+          fingerprint: "fp-space",
+          computer_updates: [],
+        };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        return {
+          items: [gOnly],
+          recent_outcomes: [done],
+          waiting_requests: 1,
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    const following = value.startFollowing();
+    await settle(() => expect(listCalls).toBe(1));
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    await settle(() => expect(value.digestWaiting()).toBe(1));
+
+    // A resumed page carries an old Space mute while the new table is held;
+    // the trigger is judged against the fresh table rather than lost.
+    handlers().onSnapshot?.(
+      [
+        event(
+          "neha.notification.muted",
+          { user: "u1", scope: { kind: "space" }, muted: true },
+          "150",
+        ),
+      ],
+      "150",
+      true,
+    );
+    await settle(() => expect(listCalls).toBe(2));
+    await value.digestRefresh("away");
+    expect(value.digestWaitingPreviews()).toEqual([]);
+    releaseMutes({ mutes: [] });
+    await following;
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Group question"]));
+    await settle(() => expect(chatState.digest?.fingerprint).toBe("fp-space"));
+    expect(snapshotCalls).toBe(1);
+  });
+
+  it("drops an older attention count that crossed a newer mute event and keeps the cleared result", async () => {
+    const gOnly = questionItemForTest("g-only", "Group question", "g1");
+    const done = [
+      { task: "t1", board: "bd1", seq: "10", state: "completed" } as never,
+      { task: "t2", board: "bd1", seq: "11", state: "completed" } as never,
+    ];
+    let serverMuted = false;
+    let releaseStale!: (result: AttentionListResult) => void;
+    let attentionCalls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        return {
+          mutes: serverMuted ? [{ scope: { kind: "group", group: "g1" }, muted: true }] : [],
+        };
+      }
+      if (name === "digest_snapshot") {
+        return {
+          waiting: serverMuted ? 0 : 1,
+          unread_outcomes: 2,
+          backlog: serverMuted ? 2 : 3,
+          summary: "Done.",
+          summary_source: "fallback",
+          fingerprint: "fp-zero",
+          computer_updates: [],
+        };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        attentionCalls += 1;
+        if (attentionCalls === 1) {
+          return {
+            items: [gOnly],
+            recent_outcomes: done,
+            waiting_requests: 1,
+          } satisfies AttentionListResult;
+        }
+        if (attentionCalls === 2) {
+          // The Space computed this count before the mute event arrived; its
+          // delivery is held until after the user's confirmed zero.
+          return new Promise<AttentionListResult>((resolve) => {
+            releaseStale = resolve;
+          });
+        }
+        return {
+          items: [gOnly],
+          recent_outcomes: done,
+          waiting_requests: 0,
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    const following = value.startFollowing();
+    await following;
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(attentionCalls).toBe(1));
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Group question"]));
+    await value.digestRefresh("away");
+    await settle(() => expect(chatState.digest?.fingerprint).toBe("fp-zero"));
+    value.digestReportShown("fp-zero");
+
+    // An unrelated event starts a calibration; the server's stale count is
+    // computed and held. Then the newer mute arrives and clears the wait.
+    value.handleRecordEvent(summonDismissedEvent("5"));
+    await settle(() => expect(attentionCalls).toBe(2));
+    serverMuted = true;
+    value.handleRecordEvent(
+      event(
+        "neha.notification.muted",
+        { user: "u1", scope: { kind: "group", group: "g1" }, muted: true },
+        "6",
+      ),
+    );
+    await settle(() => expect(value.digestWaiting()).toBe(0));
+    expect(value.digestWaitingPreviews()).toEqual([]);
+
+    // Releasing the older count must not flip the confirmed zero back to one.
+    releaseStale({ items: [gOnly], recent_outcomes: done, waiting_requests: 1 });
+    await settle(() => expect(attentionCalls).toBe(3));
+    await settle(() => expect(value.digestWaiting()).toBe(0));
+    expect(value.digestWaitingPreviews()).toEqual([]);
+    expect(value.digestWaitingUnknown()).toBe(0);
+    await following;
+  });
+
+  it("does not subtract a scope the Space already excluded when a repeated mute lands during a read", async () => {
+    const gMuted = questionItemForTest("a-muted", "Muted question", "g1");
+    const live = questionItemForTest("z-live", "Live question", "c1");
+    let releaseStale!: (result: AttentionListResult) => void;
+    let attentionCalls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        return { mutes: [{ scope: { kind: "group", group: "g1" }, muted: true }] };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [group];
+      if (name === "attention_list") {
+        attentionCalls += 1;
+        if (attentionCalls === 2) {
+          return new Promise<AttentionListResult>((resolve) => {
+            releaseStale = resolve;
+          });
+        }
+        return {
+          items: [gMuted, live],
+          waiting_requests: 1,
+        } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    const following = value.startFollowing();
+    await following;
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(attentionCalls).toBe(1));
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Live question"]));
+    expect(value.digestWaiting()).toBe(1);
+
+    value.handleRecordEvent(summonDismissedEvent("5"));
+    await settle(() => expect(attentionCalls).toBe(2));
+    // Another device repeats the already-effective mute while the read is in
+    // flight. The Space's count (one live wait) already excludes g1.
+    value.handleRecordEvent(
+      event(
+        "neha.notification.muted",
+        { user: "u1", scope: { kind: "group", group: "g1" }, muted: true },
+        "6",
+      ),
+    );
+    await settle(() => expect(value.digestWaiting()).toBe(1));
+    releaseStale({ items: [gMuted, live], waiting_requests: 1 });
+    await settle(() => expect(attentionCalls).toBe(3));
+    await settle(() => expect(value.digestWaitingPreviews()).toEqual(["Live question"]));
+    expect(value.digestWaiting()).toBe(1);
+    expect(value.digestWaitingUnknown()).toBe(0);
+    await following;
+  });
+
+  for (const modern of [false, true]) {
+    it(`revokes a frozen first digest snapshot when the batch is fully replaced (${modern ? "modern" : "legacy"})`, async () => {
+      let items = modern
+        ? [
+            questionItemForTest("q1", "First question", "c1"),
+            questionItemForTest("q2", "Second question", "c1"),
+          ]
+        : [
+            legacyQuestionForTest("q1", "First question"),
+            legacyQuestionForTest("q2", "Second question"),
+          ];
+      let releaseMutes!: (list: NotificationList) => void;
+      let releaseSnapshot!: (value: unknown) => void;
+      let listCalls = 0;
+      let snapshotCalls = 0;
+      let frozen = true;
+      let opening: Promise<void> | null = null;
+      const command = vi.fn(async (name: string) => {
+        if (name === "notification_list") {
+          listCalls += 1;
+          if (!modern && listCalls === 1) {
+            return new Promise<NotificationList>((resolve) => {
+              releaseMutes = resolve;
+            });
+          }
+          return { mutes: [] };
+        }
+        if (name === "digest_snapshot") {
+          snapshotCalls += 1;
+          if (frozen) {
+            frozen = false;
+            return new Promise((resolve) => {
+              releaseSnapshot = resolve;
+            });
+          }
+          return {
+            waiting: 2,
+            unread_outcomes: 0,
+            backlog: 2,
+            summary: "Fresh.",
+            summary_source: "fallback",
+            fingerprint: "fresh-x",
+            computer_updates: [],
+          };
+        }
+        const base = baseCommands(name);
+        if (base !== undefined) return base;
+        if (name === "chat_list") return [chat];
+        if (name === "group_list") return [];
+        if (name === "attention_list") {
+          return modern
+            ? ({ items, waiting_requests: 2 } satisfies AttentionListResult)
+            : ({ items } satisfies AttentionListResult);
+        }
+        throw new Error(`unexpected command ${name}`);
+      });
+      const { value, chatState, handlers } = runtimeWith(command);
+      const following = value.startFollowing();
+      await settle(() => expect(listCalls).toBe(1));
+      handlers().onSnapshot?.([], "1", false);
+      await settle(() => expect(chatState.attentionLoaded).toBe(true));
+      if (modern) {
+        await settle(() => expect(value.digestWaiting()).toBe(2));
+        await following;
+        opening = value.digestRefresh("away");
+      } else {
+        releaseMutes({ mutes: [] });
+        await following;
+        await settle(() => expect(value.digestWaiting()).toBe(2));
+        opening = value.digestRefresh("away");
+      }
+
+      // The away qualification passed and the first snapshot read is on the
+      // wire, frozen with its old answer.
+      await settle(() => expect(snapshotCalls).toBe(1));
+
+      // An unrelated calibration fully replaces the batch before the frozen
+      // response lands. The old response must not open a card for x1/x2.
+      items = modern
+        ? [
+            questionItemForTest("x1", "Replacement one", "c1"),
+            questionItemForTest("x2", "Replacement two", "c1"),
+          ]
+        : [
+            legacyQuestionForTest("x1", "Replacement one"),
+            legacyQuestionForTest("x2", "Replacement two"),
+          ];
+      value.handleRecordEvent(summonDismissedEvent("5"));
+      await settle(() =>
+        expect(Object.keys(chatState.attention.questions).sort()).toEqual(["x1", "x2"]),
+      );
+      await settle(() => expect(value.digestWaitingUnknown()).toBe(0));
+      releaseSnapshot({
+        waiting: 2,
+        unread_outcomes: 0,
+        backlog: 2,
+        summary: "Frozen.",
+        summary_source: "fallback",
+        fingerprint: "frozen-A",
+        computer_updates: [],
+      });
+      await (opening ?? Promise.resolve());
+      await flush();
+      expect(chatState.digest).toBeNull();
+      expect(snapshotCalls).toBe(1);
+
+      // A fresh legitimate trigger can still open a card for the new batch.
+      await value.digestRefresh("away");
+      await settle(() => expect(chatState.digest?.fingerprint).toBe("fresh-x"));
+      expect(snapshotCalls).toBe(2);
+    });
+  }
+
+  it("revokes an in-flight background refresh when a shown legacy batch is replaced", async () => {
+    let items = [
+      legacyQuestionForTest("q1", "First question"),
+      legacyQuestionForTest("q2", "Second question"),
+    ];
+    let mutesHeld = false;
+    let releaseMutes!: (list: NotificationList) => void;
+    let releaseRefresh!: (value: unknown) => void;
+    let snapshotCalls = 0;
+    let refreshFrozen = false;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") {
+        if (!mutesHeld) return { mutes: [] };
+        return new Promise<NotificationList>((resolve) => {
+          releaseMutes = resolve;
+        });
+      }
+      if (name === "digest_snapshot") {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) {
+          return {
+            waiting: 2,
+            unread_outcomes: 0,
+            backlog: 2,
+            summary: "Two waits.",
+            summary_source: "fallback",
+            fingerprint: "fp-legacy",
+            computer_updates: [],
+          };
+        }
+        if (!refreshFrozen) {
+          refreshFrozen = true;
+          return new Promise((resolve) => {
+            releaseRefresh = resolve;
+          });
+        }
+        return {
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          summary: "Two waits.",
+          summary_source: "fallback",
+          fingerprint: "fp-legacy",
+          computer_updates: [],
+        };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        return { items } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    await value.digestRefresh("away");
+    await settle(() => expect(chatState.digest?.fingerprint).toBe("fp-legacy"));
+    value.digestReportShown("fp-legacy");
+    expect(snapshotCalls).toBe(1);
+
+    // A background refresh is in flight when the reconnect replaces the batch.
+    const refreshing = value.digestRefresh("refresh");
+    await settle(() => expect(snapshotCalls).toBe(2));
+    mutesHeld = true;
+    items = [legacyQuestionForTest("x1", "Replacement question")];
+    handlers().onSnapshot?.([], "2", true);
+    await settle(() => expect(value.digestWaitingUnknown()).toBe(1));
+    mutesHeld = false;
+    releaseMutes({ mutes: [] });
+    await settle(() => expect(chatState.digest).toBeNull());
+    expect(value.digestShownFingerprint()).toBeNull();
+
+    releaseRefresh({
+      waiting: 2,
+      unread_outcomes: 0,
+      backlog: 2,
+      summary: "Two waits.",
+      summary_source: "fallback",
+      fingerprint: "fp-legacy",
+      computer_updates: [],
+    });
+    await refreshing;
+    await flush();
+    expect(chatState.digest).toBeNull();
+    expect(value.digestShownFingerprint()).toBeNull();
+    expect(snapshotCalls).toBe(2);
+  });
+
+  it("keeps an away return across a reconnect until the new projection lands", async () => {
+    const start = new Date("2026-01-01T09:00:00Z").getTime();
+    vi.setSystemTime(start);
+    localStorage.removeItem("neha.attention.lastActive.v1:u1");
+    let items = [
+      questionItemForTest("q1", "First question", "c1"),
+      questionItemForTest("q2", "Second question", "c1"),
+    ];
+    let snapshotCalls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") return { mutes: [] };
+      if (name === "digest_snapshot") {
+        snapshotCalls += 1;
+        return {
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          summary: "Two waits.",
+          summary_source: "fallback",
+          fingerprint: "fp-new-batch",
+          computer_updates: [],
+        };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        return { items, waiting_requests: 2 } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers, connection } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    await settle(() => expect(value.digestWaiting()).toBe(2));
+    expect(chatState.digest).toBeNull();
+
+    flush(() => window.dispatchEvent(new Event("blur")));
+    vi.setSystemTime(start + 16 * 60_000);
+    connection(false);
+    items = [
+      questionItemForTest("x1", "Replacement one", "c1"),
+      questionItemForTest("x2", "Replacement two", "c1"),
+    ];
+    flush(() => window.dispatchEvent(new Event("focus")));
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    expect(snapshotCalls).toBe(0);
+    expect(chatState.digest).toBeNull();
+
+    // The connection returns before the first recovery page: the trigger
+    // still waits for the recovery projection instead of using q1/q2.
+    connection(true);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    expect(snapshotCalls).toBe(0);
+    expect(chatState.digest).toBeNull();
+
+    handlers().onSnapshot?.([], "32", true);
+    await settle(() => expect(chatState.digest?.fingerprint).toBe("fp-new-batch"));
+    expect(snapshotCalls).toBe(1);
+    expect(chatState.digest?.members).toEqual(["x1", "x2"]);
+    expect(chatState.digest?.waiting).toBe(2);
+  });
+
+  for (const modern of [false, true]) {
+    it(`defers a cold-start away trigger until the first projection binds its batch (${modern ? "modern" : "legacy"})`, async () => {
+      const start = new Date("2026-01-01T09:00:00Z").getTime();
+      vi.setSystemTime(start);
+      localStorage.setItem("neha.attention.lastActive.v1:u1", String(start - 16 * 60_000));
+      let items = modern
+        ? [
+            questionItemForTest("q1", "First question", "c1"),
+            questionItemForTest("q2", "Second question", "c1"),
+          ]
+        : [
+            legacyQuestionForTest("q1", "First question"),
+            legacyQuestionForTest("q2", "Second question"),
+          ];
+      let attentionCalls = 0;
+      let releaseAttention!: (result: AttentionListResult) => void;
+      let releaseSnapshot!: (value: unknown) => void;
+      let snapshotCalls = 0;
+      let frozen = true;
+      const command = vi.fn(async (name: string) => {
+        if (name === "notification_list") return { mutes: [] };
+        if (name === "attention_list") {
+          attentionCalls += 1;
+          if (attentionCalls === 1) {
+            return new Promise<AttentionListResult>((resolve) => {
+              releaseAttention = resolve;
+            });
+          }
+          return modern
+            ? ({ items, waiting_requests: 2 } satisfies AttentionListResult)
+            : ({ items } satisfies AttentionListResult);
+        }
+        if (name === "digest_snapshot") {
+          snapshotCalls += 1;
+          if (frozen) {
+            frozen = false;
+            return new Promise((resolve) => {
+              releaseSnapshot = resolve;
+            });
+          }
+          return {
+            waiting: 2,
+            unread_outcomes: 0,
+            backlog: 2,
+            summary: "Fresh.",
+            summary_source: "fallback",
+            fingerprint: "fresh-x",
+            computer_updates: [],
+          };
+        }
+        const base = baseCommands(name);
+        if (base !== undefined) return base;
+        if (name === "chat_list") return [chat];
+        if (name === "group_list") return [];
+        throw new Error(`unexpected command ${name}`);
+      });
+      try {
+        const { value, chatState, handlers } = runtimeWith(command);
+        const following = value.startFollowing();
+        await settle(() => expect(handlers().onSnapshot).toBeTypeOf("function"));
+        handlers().onSnapshot?.([], "1", false);
+        await settle(() => expect(attentionCalls).toBe(1));
+        // The cold-start away trigger waits for the first projection instead
+        // of reading a snapshot with no bound members.
+        expect(snapshotCalls).toBe(0);
+        expect(chatState.digest).toBeNull();
+        releaseAttention(modern ? { items, waiting_requests: 2 } : { items });
+        await settle(() => expect(chatState.attentionLoaded).toBe(true));
+        await settle(() => expect(value.digestWaiting()).toBe(2));
+        await settle(() => expect(snapshotCalls).toBe(1));
+
+        // The batch is fully replaced before the frozen first answer lands.
+        items = modern
+          ? [
+              questionItemForTest("x1", "Replacement one", "c1"),
+              questionItemForTest("x2", "Replacement two", "c1"),
+            ]
+          : [
+              legacyQuestionForTest("x1", "Replacement one"),
+              legacyQuestionForTest("x2", "Replacement two"),
+            ];
+        value.handleRecordEvent(summonDismissedEvent("5"));
+        await settle(() =>
+          expect(Object.keys(chatState.attention.questions).sort()).toEqual(["x1", "x2"]),
+        );
+        await settle(() => expect(value.digestWaitingUnknown()).toBe(0));
+        releaseSnapshot({
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          summary: "Frozen.",
+          summary_source: "fallback",
+          fingerprint: "frozen-A",
+          computer_updates: [],
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+        flush();
+        expect(chatState.digest).toBeNull();
+        expect(snapshotCalls).toBe(1);
+
+        // A fresh legitimate trigger opens the replacement batch.
+        await value.digestRefresh("away");
+        await settle(() => expect(chatState.digest?.fingerprint).toBe("fresh-x"));
+        expect(chatState.digest?.members).toEqual(["x1", "x2"]);
+        expect(snapshotCalls).toBe(2);
+        await following;
+      } finally {
+        localStorage.removeItem("neha.attention.lastActive.v1:u1");
+      }
+    });
+  }
+
+  for (const modern of [false, true]) {
+    for (const answerFirst of [true, false]) {
+      it(`keeps a same-batch trigger across a resumed generation (${modern ? "modern" : "legacy"}, ${answerFirst ? "answer-first" : "table-first"})`, async () => {
+        const items = modern
+          ? [
+              questionItemForTest("q1", "First question", "c1"),
+              questionItemForTest("q2", "Second question", "c1"),
+            ]
+          : [
+              legacyQuestionForTest("q1", "First question"),
+              legacyQuestionForTest("q2", "Second question"),
+            ];
+        let attentionCalls = 0;
+        let tableCalls = 0;
+        let holdTable = false;
+        const tableReleases: ((list: NotificationList) => void)[] = [];
+        let releaseSnapshot!: (value: unknown) => void;
+        let snapshotCalls = 0;
+        let frozen = true;
+        const command = vi.fn(async (name: string) => {
+          if (name === "notification_list") {
+            tableCalls += 1;
+            if (holdTable) {
+              return new Promise<NotificationList>((resolve) => {
+                tableReleases.push(resolve);
+              });
+            }
+            return { mutes: [] };
+          }
+          if (name === "attention_list") {
+            attentionCalls += 1;
+            return modern
+              ? ({ items, waiting_requests: 2 } satisfies AttentionListResult)
+              : ({ items } satisfies AttentionListResult);
+          }
+          if (name === "digest_snapshot") {
+            snapshotCalls += 1;
+            if (frozen) {
+              frozen = false;
+              return new Promise((resolve) => {
+                releaseSnapshot = resolve;
+              });
+            }
+            return {
+              waiting: 2,
+              unread_outcomes: 0,
+              backlog: 2,
+              summary: "Fresh.",
+              summary_source: "fallback",
+              fingerprint: "fresh-B",
+              computer_updates: [],
+            };
+          }
+          const base = baseCommands(name);
+          if (base !== undefined) return base;
+          if (name === "chat_list") return [chat];
+          if (name === "group_list") return [];
+          throw new Error(`unexpected command ${name}`);
+        });
+        const { value, chatState, handlers } = runtimeWith(command);
+        const following = value.startFollowing();
+        await following;
+        handlers().onSnapshot?.([], "1", false);
+        await settle(() => expect(chatState.attentionLoaded).toBe(true));
+        await settle(() => expect(value.digestWaiting()).toBe(2));
+        const opening = value.digestRefresh("away");
+        await settle(() => expect(snapshotCalls).toBe(1));
+
+        // A resumed page invalidates the mute table and applies a new
+        // generation with the same two members while the table is held.
+        holdTable = true;
+        handlers().onSnapshot?.([], "32", true);
+        await settle(() => expect(attentionCalls).toBe(2));
+        await settle(() => expect(chatState.attentionGeneration).toBeGreaterThanOrEqual(2));
+        await settle(() => expect(tableCalls).toBe(2));
+
+        if (!answerFirst) {
+          tableReleases.shift()?.({ mutes: [] });
+          await settle(() => expect(value.digestWaitingUnknown()).toBe(0));
+        }
+        releaseSnapshot({
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          summary: "Frozen.",
+          summary_source: "fallback",
+          fingerprint: "frozen-A",
+          computer_updates: [],
+        });
+        await opening;
+        await flush();
+        if (!modern && answerFirst) {
+          // The stale generation answer is not committed, but the original
+          // trigger stays parked with its original members.
+          expect(chatState.digest).toBeNull();
+          expect(snapshotCalls).toBe(1);
+          tableReleases.shift()?.({ mutes: [] });
+          await settle(() => expect(value.digestWaitingUnknown()).toBe(0));
+          await settle(() => expect(chatState.digest?.fingerprint).toBe("fresh-B"));
+          expect(chatState.digest?.members).toEqual(["q1", "q2"]);
+          expect(snapshotCalls).toBe(2);
+        } else {
+          expect(chatState.digest?.fingerprint).toBe("frozen-A");
+          expect(chatState.digest?.members).toEqual(["q1", "q2"]);
+          expect(snapshotCalls).toBe(1);
+          tableReleases.shift()?.({ mutes: [] });
+        }
+        await following;
+      });
+    }
+  }
+
+  it("opens the new batch after retiring a shown card across an away return", async () => {
+    const start = new Date("2026-01-01T09:00:00Z").getTime();
+    vi.setSystemTime(start);
+    localStorage.removeItem("neha.attention.lastActive.v1:u1");
+    let items = [
+      questionItemForTest("q1", "First question", "c1"),
+      questionItemForTest("q2", "Second question", "c1"),
+    ];
+    let snapshotCalls = 0;
+    const command = vi.fn(async (name: string) => {
+      if (name === "notification_list") return { mutes: [] };
+      if (name === "digest_snapshot") {
+        snapshotCalls += 1;
+        return {
+          waiting: 2,
+          unread_outcomes: 0,
+          backlog: 2,
+          summary: "Two waits.",
+          summary_source: "fallback",
+          fingerprint: snapshotCalls === 1 ? "fp-old" : "fp-new-batch",
+          computer_updates: [],
+        };
+      }
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return [];
+      if (name === "attention_list") {
+        return { items, waiting_requests: 2 } satisfies AttentionListResult;
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, chatState, handlers, connection } = runtimeWith(command);
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    await settle(() => expect(value.digestWaiting()).toBe(2));
+    await value.digestRefresh("away");
+    await settle(() => expect(chatState.digest?.fingerprint).toBe("fp-old"));
+    value.digestReportShown("fp-old");
+    flush();
+    expect(value.digestShownFingerprint()).toBe("fp-old");
+
+    flush(() => window.dispatchEvent(new Event("blur")));
+    vi.setSystemTime(start + 16 * 60_000);
+    connection(false);
+    items = [
+      questionItemForTest("x1", "Replacement one", "c1"),
+      questionItemForTest("x2", "Replacement two", "c1"),
+    ];
+    flush(() => window.dispatchEvent(new Event("focus")));
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    expect(snapshotCalls).toBe(1);
+    expect(chatState.digest?.fingerprint).toBe("fp-old");
+
+    connection(true);
+    await settle(() => expect(chatState.attentionLoaded).toBe(true));
+    expect(snapshotCalls).toBe(1);
+    handlers().onSnapshot?.([], "32", true);
+    await settle(() => expect(chatState.digest?.fingerprint).toBe("fp-new-batch"));
+    expect(snapshotCalls).toBe(2);
+    expect(chatState.digest?.members).toEqual(["x1", "x2"]);
+    expect(chatState.digest?.waiting).toBe(2);
+    expect(value.digestShownFingerprint()).toBeNull();
+    value.digestReportShown("fp-new-batch");
+    flush();
+    expect(value.digestShownFingerprint()).toBe("fp-new-batch");
+  });
+
+  for (const deliverBefore of [true, false]) {
+    it(`waits for a fresh projection before committing an unshown first-open read across a disconnect (${deliverBefore ? "answer-first" : "projection-first"})`, async () => {
+      localStorage.removeItem("neha.attention.lastActive.v1:u1");
+      let items = [
+        questionItemForTest("q1", "First question", "c1"),
+        questionItemForTest("q2", "Second question", "c1"),
+      ];
+      let attentionCalls = 0;
+      let holdAttention = false;
+      const attentionReleases: ((result: AttentionListResult) => void)[] = [];
+      let snapshotCalls = 0;
+      let frozen = true;
+      let releaseSnapshot!: (value: unknown) => void;
+      const command = vi.fn(async (name: string) => {
+        if (name === "notification_list") return { mutes: [] };
+        if (name === "attention_list") {
+          attentionCalls += 1;
+          if (holdAttention) {
+            return new Promise<AttentionListResult>((resolve) => {
+              attentionReleases.push(resolve);
+            });
+          }
+          return { items, waiting_requests: 2 } satisfies AttentionListResult;
+        }
+        if (name === "digest_snapshot") {
+          snapshotCalls += 1;
+          if (frozen) {
+            frozen = false;
+            return new Promise((resolve) => {
+              releaseSnapshot = resolve;
+            });
+          }
+          return {
+            waiting: 2,
+            unread_outcomes: 0,
+            backlog: 2,
+            summary: "Fresh.",
+            summary_source: "fallback",
+            fingerprint: "fresh-batch",
+            computer_updates: [],
+          };
+        }
+        const base = baseCommands(name);
+        if (base !== undefined) return base;
+        if (name === "chat_list") return [chat];
+        if (name === "group_list") return [];
+        throw new Error(`unexpected command ${name}`);
+      });
+      const { value, chatState, handlers, connection } = runtimeWith(command);
+      await value.startFollowing();
+      handlers().onSnapshot?.([], "1", false);
+      await settle(() => expect(chatState.attentionLoaded).toBe(true));
+      await settle(() => expect(value.digestWaiting()).toBe(2));
+      const opening = value.digestRefresh("away");
+      await settle(() => expect(snapshotCalls).toBe(1));
+
+      // A brief disconnect marks the projection stale; the service now holds
+      // a different batch.
+      connection(false);
+      items = [
+        questionItemForTest("x1", "Replacement one", "c1"),
+        questionItemForTest("x2", "Replacement two", "c1"),
+      ];
+      connection(true);
+      holdAttention = true;
+      handlers().onSnapshot?.([], "32", true);
+      await settle(() => expect(attentionCalls).toBe(2));
+
+      if (!deliverBefore) {
+        attentionReleases.shift()?.({ items, waiting_requests: 2 });
+        await settle(() =>
+          expect(Object.keys(chatState.attention.questions).sort()).toEqual(["x1", "x2"]),
+        );
+        await settle(() => expect(chatState.attentionGeneration).toBeGreaterThanOrEqual(2));
+      }
+      releaseSnapshot({
+        waiting: 2,
+        unread_outcomes: 0,
+        backlog: 2,
+        summary: "Frozen.",
+        summary_source: "fallback",
+        fingerprint: "frozen-A",
+        computer_updates: [],
+      });
+      await opening;
+      await Promise.resolve();
+      await Promise.resolve();
+      flush();
+      expect(chatState.digest).toBeNull();
+      expect(value.digestShownFingerprint()).toBeNull();
+      expect(snapshotCalls).toBe(1);
+
+      if (deliverBefore) {
+        attentionReleases.shift()?.({ items, waiting_requests: 2 });
+        await settle(() =>
+          expect(Object.keys(chatState.attention.questions).sort()).toEqual(["x1", "x2"]),
+        );
+        await settle(() => expect(chatState.attentionGeneration).toBeGreaterThanOrEqual(2));
+        await Promise.resolve();
+        await Promise.resolve();
+        flush();
+      }
+      expect(chatState.digest).toBeNull();
+      expect(snapshotCalls).toBe(1);
+    });
+  }
 });
 
 const bot = {

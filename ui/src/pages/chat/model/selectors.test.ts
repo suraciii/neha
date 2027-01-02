@@ -1,19 +1,28 @@
 import { createMemo, createRoot, createSignal, createStore, flush } from "solid-js";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type {
   Account,
   Approval,
   AttentionEntry,
+  AttentionItem,
   Author,
+  BoardView,
   Bot,
   Chat,
   Group,
   Message,
+  NotificationScope,
   PlanEntry,
   QuestionView,
   RunActivity,
   VaultRequest,
 } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
+import type {
+  AttentionMuteFact,
+  AttentionMuteLookup,
+  AttentionMuteState,
+} from "@/shared/lib/domain";
 import { botUsageOf } from "@/test/builders";
 import { createRunRegistry } from "./runRegistry";
 import {
@@ -29,6 +38,10 @@ import {
 import { type ChatState, emptyChatState } from "./store";
 
 const at = "2026-01-01T00:00:00.000Z";
+
+afterEach(() => {
+  flush(() => setLocale("en-US"));
+});
 
 function chat(id: string, overrides: Partial<Chat> = {}): Chat {
   return {
@@ -170,7 +183,13 @@ function setup(
   overrides: Partial<ChatState> = {},
   runsByChat: Record<string, string> = {},
   runBots: Record<string, string> = {},
-  muted?: (scope: import("@/shared/api").NotificationScope) => boolean,
+  muted?: AttentionMuteLookup,
+  boards: readonly BoardView[] = [],
+  muteCurrent?: (scope: NotificationScope) => boolean,
+  facts?: {
+    muteFact?: (scope: NotificationScope) => AttentionMuteFact;
+    muteAtProjection?: (scope: NotificationScope) => AttentionMuteState;
+  },
 ) {
   const [chatState, setChatState] = createStore<ChatState>({ ...emptyChatState(), ...overrides });
   const [account] = createSignal<Account | null>({
@@ -203,6 +222,10 @@ function setup(
     runBotOf: (run) => runBots[run] ?? null,
     workingPredecessor: () => null,
     muted,
+    muteCurrent,
+    muteFact: facts?.muteFact,
+    muteAtProjection: facts?.muteAtProjection,
+    boards: () => boards,
   });
   return {
     selectors,
@@ -553,10 +576,15 @@ describe("chat selectors", () => {
           {},
           (scope) => {
             const current = muted();
-            if (scope.kind === "space") return current.has("space");
-            if (scope.kind === "group") return current.has(`group:${scope.group}`);
-            if (scope.kind === "board") return current.has(`board:${scope.board}`);
-            return current.has(`bot:${scope.bot}`);
+            const key =
+              scope.kind === "space"
+                ? "space"
+                : scope.kind === "group"
+                  ? `group:${scope.group}`
+                  : scope.kind === "board"
+                    ? `board:${scope.board}`
+                    : `bot:${scope.bot}`;
+            return current.has(key) ? "muted" : "unmuted";
           },
         ),
       ({ selectors }) => {
@@ -571,6 +599,644 @@ describe("chat selectors", () => {
         setMuted(new Set(["space"]));
         flush();
         expect(selectors.waitingRequests()).toBe(0);
+      },
+    );
+  });
+
+  it("builds digest previews from safe fields only and never from an approval detail", () => {
+    inRoot(
+      () =>
+        setup({
+          chats: [chat("h1")],
+          pending: {
+            a1: approval("a1", {
+              tool: "shell",
+              summary: "shell: printf 42",
+              chat: "h1",
+              bot: "b1",
+            }),
+          },
+          questions: {
+            q1: question("q1", {
+              input: { text: "Which environment?", options: ["Staging", "Production"] },
+            }),
+            q2: question("q2", { input: { text: "" } }),
+          },
+          requests: { v1: request("v1", { label: "Site login" }) },
+          waits: {
+            "r-control": {
+              reason: "control_request",
+              text: "Sign in to the bank.",
+              request: "req-1",
+              answer: null,
+            },
+          },
+          attention: {
+            questions: { q1: "h1", q2: "h1" },
+            approvals: { a1: "h1" },
+            requests: { v1: "h1" },
+            takeovers: { "r-control": "h1" },
+          },
+          attentionWaitingRequests: 5,
+        }),
+      ({ selectors }) => {
+        expect(selectors.digestWaiting()).toBe(5);
+        // The cap is min(2, unmuted waiting); the first two attention entries
+        // in id order are the shell approval and the first question.
+        const previews = selectors.digestWaitingPreviews();
+        expect(previews).toEqual(["Shell command", "Which environment?"]);
+        expect(previews.join(" ")).not.toContain("printf 42");
+        expect(previews.join(" ")).not.toContain("Site login");
+        expect(previews.join(" ")).not.toContain("Sign in to the bank");
+        flush(() => setLocale("zh-CN"));
+        expect(selectors.digestWaitingPreviews()).toEqual(["终端命令", "Which environment?"]);
+      },
+    );
+  });
+
+  it("filters muted requests out of digest previews and falls back to safe labels", () => {
+    const [muted, setMuted] = createSignal<ReadonlySet<string>>(new Set(["group:g1"]));
+    inRoot(
+      () =>
+        setup(
+          {
+            chats: [chat("h1")],
+            groups: [group("g1")],
+            pending: {
+              a1: approval("a1", { chat: "h1", bot: "b1" }),
+              a2: approval("a2", { chat: "g1", bot: "b1" }),
+            },
+            questions: {
+              "q-empty": question("q-empty", { chat: "h1", input: { text: "" } }),
+            },
+            attention: {
+              questions: { "q-empty": "h1" },
+              approvals: { a1: "h1", a2: "g1" },
+              requests: {},
+              takeovers: {},
+            },
+            attentionSummons: [
+              {
+                summon: "s1",
+                message: "m1",
+                conversation: "g1",
+                conversation_kind: "group",
+                bot: "b1",
+                run: "r1",
+                kind: "decision",
+                reason: "",
+                users: [],
+                tasks: [],
+                waiting_on: "u1",
+                created_at: at,
+                seq: "1",
+              },
+            ],
+            attentionTaskRequests: [
+              {
+                task: "t1",
+                board: "bd1",
+                conversation_kind: "board",
+                board_name: "Launch Board",
+                thread: "th1",
+                title: "",
+                kind: "blocked",
+                state: "blocked",
+                bot: "b1",
+                waiting_on: "u1",
+                created_at: at,
+                seq: "2",
+              },
+            ],
+          },
+          {},
+          {},
+          (scope) => {
+            const current = muted();
+            const key =
+              scope.kind === "space"
+                ? "space"
+                : scope.kind === "group"
+                  ? `group:${scope.group}`
+                  : scope.kind === "board"
+                    ? `board:${scope.board}`
+                    : `bot:${scope.bot}`;
+            return current.has(key) ? "muted" : "unmuted";
+          },
+        ),
+      ({ selectors }) => {
+        // a2 and s1 live in the muted Group; a1, q-empty, and t1 remain.
+        expect(selectors.digestWaiting()).toBe(3);
+        expect(selectors.digestWaitingPreviews()).toEqual(["Shell command", "Bot has a question"]);
+        setMuted(new Set(["group:g1", "bot:b1"]));
+        flush();
+        expect(selectors.digestWaiting()).toBe(0);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+      },
+    );
+  });
+
+  it("uses the raw attention item scope for digest previews when the Group list is cold", () => {
+    const [muted] = createSignal<ReadonlySet<string>>(new Set(["group:g1"]));
+    inRoot(
+      () =>
+        setup(
+          {
+            chats: [chat("h1")],
+            questions: {
+              q1: question("q1", { chat: "g1", bot: "b1", input: { text: "Muted question" } }),
+              q2: question("q2", { chat: "h1", bot: "b1", input: { text: "Live question" } }),
+            },
+            attention: {
+              questions: { q1: "g1", q2: "h1" },
+              approvals: {},
+              requests: {},
+              takeovers: {},
+            },
+            attentionItems: [
+              {
+                id: "q1",
+                kind: "question",
+                conversation: "g1",
+                conversation_kind: "group",
+                bot: "b1",
+                run: "r1",
+                created_at: at,
+                waiting_on: "u1",
+                summary: "Muted question",
+              } as AttentionItem,
+              {
+                id: "q2",
+                kind: "question",
+                conversation: "h1",
+                conversation_kind: "chat",
+                bot: "b1",
+                run: "r2",
+                created_at: at,
+                waiting_on: "u1",
+                summary: "Live question",
+              } as AttentionItem,
+            ],
+            attentionWaitingRequests: 1,
+          },
+          {},
+          {},
+          (scope) => {
+            const current = muted();
+            const key =
+              scope.kind === "space"
+                ? "space"
+                : scope.kind === "group"
+                  ? `group:${scope.group}`
+                  : scope.kind === "board"
+                    ? `board:${scope.board}`
+                    : `bot:${scope.bot}`;
+            return current.has(key) ? "muted" : "unmuted";
+          },
+        ),
+      ({ selectors, setChatState }) => {
+        // The Group list has not answered (or its read failed): the raw item
+        // still names the Group, so the muted Group's preview stays hidden and
+        // the unmuted Chat's preview remains.
+        expect(selectors.digestWaiting()).toBe(1);
+        expect(selectors.digestWaitingPreviews()).toEqual(["Live question"]);
+
+        // Once the Group list recovers, the same preview and count remain.
+        flush(() =>
+          setChatState((draft) => {
+            draft.groups = [group("g1")];
+          }),
+        );
+        expect(selectors.digestWaiting()).toBe(1);
+        expect(selectors.digestWaitingPreviews()).toEqual(["Live question"]);
+      },
+    );
+  });
+
+  it("uses the raw attention item's conversation and bot over mismatched entry fields", () => {
+    const [muted, setMuted] = createSignal<ReadonlySet<string>>(new Set(["group:g1"]));
+    const lookup = (scope: Parameters<AttentionMuteLookup>[0]) => {
+      const current = muted();
+      const key =
+        scope.kind === "space"
+          ? "space"
+          : scope.kind === "group"
+            ? `group:${scope.group}`
+            : scope.kind === "board"
+              ? `board:${scope.board}`
+              : `bot:${scope.bot}`;
+      return current.has(key) ? "muted" : "unmuted";
+    };
+    inRoot(
+      () =>
+        setup(
+          {
+            chats: [chat("h1")],
+            groups: [group("g1")],
+            questions: {
+              q1: question("q1", { chat: "h1", bot: "b1", input: { text: "Raw scope" } }),
+            },
+            attention: {
+              questions: { q1: "h1" },
+              approvals: {},
+              requests: {},
+              takeovers: {},
+            },
+            attentionItems: [
+              {
+                id: "q1",
+                kind: "question",
+                conversation: "g1",
+                conversation_kind: "group",
+                bot: "b2",
+                run: "r1",
+                created_at: at,
+                waiting_on: "u1",
+                summary: "Raw scope",
+              } as AttentionItem,
+            ],
+          },
+          {},
+          {},
+          lookup,
+        ),
+      ({ selectors }) => {
+        // The raw item names Group g1 while the entry says Chat h1; the raw
+        // conversation scope wins, so the Group mute hides it.
+        expect(selectors.digestWaiting()).toBe(0);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+        // The raw Bot b2 wins over the entry's b1.
+        setMuted(new Set(["bot:b2"]));
+        flush();
+        expect(selectors.digestWaiting()).toBe(0);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+        setMuted(new Set<string>());
+        flush();
+        expect(selectors.digestWaiting()).toBe(1);
+        expect(selectors.digestWaitingPreviews()).toEqual(["Raw scope"]);
+      },
+    );
+  });
+
+  it("does not count or preview an unconfirmed scope on an older Space without an authoritative count", () => {
+    const [muted, setMuted] = createSignal<ReadonlySet<string>>(new Set(["board:unknown"]));
+    inRoot(
+      () =>
+        setup(
+          {
+            questions: {
+              q1: question("q1", { chat: "unknown", input: { text: "Unknown scope" } }),
+            },
+            attention: {
+              questions: { q1: "unknown" },
+              approvals: {},
+              requests: {},
+              takeovers: {},
+            },
+          },
+          {},
+          {},
+          (scope) => {
+            const current = muted();
+            const key =
+              scope.kind === "space"
+                ? "space"
+                : scope.kind === "group"
+                  ? `group:${scope.group}`
+                  : scope.kind === "board"
+                    ? `board:${scope.board}`
+                    : `bot:${scope.bot}`;
+            return current.has(key) ? "muted" : "unmuted";
+          },
+        ),
+      ({ selectors }) => {
+        // No raw item, no local list, and no explicit waiting_requests: the
+        // container kind is unconfirmed, so the candidate is not a definite
+        // wait and stays out of the count and previews rather than guessing
+        // that the unknown container is a muted Board.
+        expect(selectors.digestWaiting()).toBe(0);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+        setMuted(new Set(["bot:b1"]));
+        flush();
+        expect(selectors.digestWaiting()).toBe(0);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+      },
+    );
+  });
+
+  it("uses a fresh explicit count over an old-generation conservative mute", () => {
+    const [spaceCurrent, setSpaceCurrent] = createSignal(false);
+    inRoot(
+      () =>
+        setup(
+          {
+            chats: [chat("h1")],
+            questions: {
+              q1: question("q1", { chat: "h1", input: { text: "Live question" } }),
+            },
+            attention: {
+              questions: { q1: "h1" },
+              approvals: {},
+              requests: {},
+              takeovers: {},
+            },
+            attentionWaitingRequests: 1,
+          },
+          {},
+          {},
+          (scope) => (scope.kind === "space" ? "muted" : "unmuted"),
+          [],
+          (scope) => (scope.kind === "space" ? spaceCurrent() : true),
+        ),
+      ({ selectors }) => {
+        // The old-generation carry hides content but cannot deny the fresh
+        // explicit total.
+        expect(selectors.digestWaiting()).toBe(1);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+        setSpaceCurrent(true);
+        flush();
+        // A current-generation Space mute remains the newest fact.
+        expect(selectors.digestWaiting()).toBe(0);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+      },
+    );
+  });
+
+  it("never subtracts a post-projection mute that was already unknown at projection time", () => {
+    const [factRevision, setFactRevision] = createSignal(5);
+    const [projected, setProjected] = createSignal<AttentionMuteState>("unknown");
+    inRoot(
+      () =>
+        setup(
+          {
+            chats: [chat("h1")],
+            groups: [group("g1")],
+            questions: {
+              "a-muted": question("a-muted", { chat: "g1", input: { text: "Muted question" } }),
+            },
+            attention: {
+              questions: { "a-muted": "g1" },
+              approvals: {},
+              requests: {},
+              takeovers: {},
+            },
+            attentionItems: [
+              {
+                id: "a-muted",
+                kind: "question",
+                conversation: "g1",
+                conversation_kind: "group",
+                bot: "b1",
+                run: "r1",
+                created_at: at,
+                waiting_on: "u1",
+                summary: "Muted question",
+              } as AttentionItem,
+            ],
+            attentionWaitingRequests: 1,
+            attentionProjectionRevision: 4,
+          },
+          {},
+          {},
+          (scope) => (scope.kind === "group" && scope.group === "g1" ? "muted" : "unmuted"),
+          [],
+          () => true,
+          {
+            muteFact: (scope) =>
+              scope.kind === "group" && scope.group === "g1"
+                ? { state: "muted", revision: factRevision() }
+                : { state: "unmuted", revision: null },
+            muteAtProjection: (scope) =>
+              scope.kind === "group" && scope.group === "g1" ? projected() : "unmuted",
+          },
+        ),
+      ({ selectors }) => {
+        // The late table confirmed g1 muted, but the projection was taken
+        // while g1 was still unknown: the Space may already have excluded it,
+        // so the explicit count of the other live wait must not be reduced.
+        expect(selectors.digestWaiting()).toBe(1);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+        setFactRevision(6);
+        flush();
+        expect(selectors.digestWaiting()).toBe(1);
+        setProjected("muted");
+        flush();
+        expect(selectors.digestWaiting()).toBe(1);
+      },
+    );
+  });
+
+  it("counts one overlapping Group and Bot mute once per waiting entry", () => {
+    inRoot(
+      () =>
+        setup(
+          {
+            chats: [chat("h1")],
+            groups: [group("g1")],
+            questions: {
+              q1: question("q1", { chat: "g1", bot: "b1", input: { text: "One" } }),
+              q2: question("q2", { chat: "g1", bot: "b1", input: { text: "Two" } }),
+            },
+            attention: {
+              questions: { q1: "g1", q2: "g1" },
+              approvals: {},
+              requests: {},
+              takeovers: {},
+            },
+            attentionWaitingRequests: 3,
+            attentionProjectionRevision: 4,
+          },
+          {},
+          {},
+          (scope) =>
+            (scope.kind === "group" && scope.group === "g1") ||
+            (scope.kind === "bot" && scope.bot === "b1")
+              ? "muted"
+              : "unmuted",
+          [],
+          () => true,
+          {
+            muteFact: (scope) =>
+              (scope.kind === "group" && scope.group === "g1") ||
+              (scope.kind === "bot" && scope.bot === "b1")
+                ? { state: "muted", revision: 5 }
+                : { state: "unmuted", revision: null },
+            muteAtProjection: (scope) =>
+              (scope.kind === "group" && scope.group === "g1") ||
+              (scope.kind === "bot" && scope.bot === "b1")
+                ? "unmuted"
+                : "unmuted",
+          },
+        ),
+      ({ selectors }) => {
+        // Explicit three waits; two local entries each overlap Group and Bot
+        // mutes but each entry explains one count, leaving the third neutral.
+        expect(selectors.digestWaiting()).toBe(1);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+      },
+    );
+  });
+
+  it("exposes unconfirmed candidates separately from the trusted count", () => {
+    const [unknown, setUnknown] = createSignal(true);
+    inRoot(
+      () =>
+        setup(
+          {
+            chats: [chat("h1")],
+            questions: {
+              q1: question("q1", { chat: "h1", input: { text: "One" } }),
+              q2: question("q2", { chat: "h1", input: { text: "Two" } }),
+            },
+            attention: {
+              questions: { q1: "h1", q2: "h1" },
+              approvals: {},
+              requests: {},
+              takeovers: {},
+            },
+          },
+          {},
+          {},
+          () => (unknown() ? "unknown" : "unmuted"),
+        ),
+      ({ selectors }) => {
+        expect(selectors.digestWaiting()).toBe(0);
+        expect(selectors.digestWaitingUnknown()).toBe(2);
+        setUnknown(false);
+        flush();
+        expect(selectors.digestWaiting()).toBe(2);
+        expect(selectors.digestWaitingUnknown()).toBe(0);
+      },
+    );
+  });
+
+  it("omits previews while the mute table is unconfirmed and restores them once confirmed", () => {
+    const [state, setState] = createSignal<"unknown" | "unmuted">("unknown");
+    inRoot(
+      () =>
+        setup(
+          {
+            chats: [chat("h1")],
+            questions: {
+              q1: question("q1", { chat: "h1", input: { text: "Live question" } }),
+            },
+            attention: {
+              questions: { q1: "h1" },
+              approvals: {},
+              requests: {},
+              takeovers: {},
+            },
+            attentionWaitingRequests: 1,
+          },
+          {},
+          {},
+          () => state(),
+        ),
+      ({ selectors }) => {
+        // The authoritative count stays visible while no scope is confirmed.
+        expect(selectors.digestWaiting()).toBe(1);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+        setState("unmuted");
+        flush();
+        expect(selectors.digestWaiting()).toBe(1);
+        expect(selectors.digestWaitingPreviews()).toEqual(["Live question"]);
+      },
+    );
+  });
+
+  it("uses the local Boards list to confirm a muted Board on an older Space", () => {
+    const [boardMuted, setBoardMuted] = createSignal(true);
+    const knownBoard = {
+      board: "bd1",
+      owner: "u1",
+      name: "Launch",
+      claimants: [],
+      tags: [],
+      created: at,
+      standalone: true,
+      members: [],
+      archived: false,
+    } as BoardView;
+    inRoot(
+      () =>
+        setup(
+          {
+            questions: {
+              q1: question("q1", { chat: "bd1", input: { text: "Board question" } }),
+            },
+            attention: {
+              questions: { q1: "bd1" },
+              approvals: {},
+              requests: {},
+              takeovers: {},
+            },
+          },
+          {},
+          {},
+          (scope) =>
+            scope.kind === "board" && scope.board === "bd1" && boardMuted() ? "muted" : "unmuted",
+          [knownBoard],
+        ),
+      ({ selectors }) => {
+        expect(selectors.digestWaiting()).toBe(0);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
+        setBoardMuted(false);
+        flush();
+        expect(selectors.digestWaiting()).toBe(1);
+        expect(selectors.digestWaitingPreviews()).toEqual(["Board question"]);
+      },
+    );
+  });
+
+  it("previews summons and task requests without inventing a missing entry", () => {
+    inRoot(
+      () =>
+        setup({
+          attentionSummons: [
+            {
+              summon: "s1",
+              message: "m1",
+              conversation: "g1",
+              conversation_kind: "group",
+              bot: "b1",
+              run: "r1",
+              kind: "decision",
+              reason: "Need a decision",
+              users: [],
+              tasks: [],
+              waiting_on: "u1",
+              created_at: at,
+              seq: "1",
+            },
+          ],
+          attentionTaskRequests: [
+            {
+              task: "t1",
+              board: "bd1",
+              conversation_kind: "board",
+              board_name: "Launch Board",
+              thread: "th1",
+              title: "Deploy failed",
+              kind: "failed",
+              state: "in_progress",
+              bot: "b1",
+              waiting_on: "u1",
+              created_at: at,
+              seq: "2",
+            },
+          ],
+        }),
+      ({ selectors }) => {
+        expect(selectors.digestWaiting()).toBe(2);
+        expect(selectors.digestWaitingPreviews()).toEqual(["Need a decision", "Deploy failed"]);
+      },
+    );
+    inRoot(
+      () => setup({ attentionWaitingRequests: 4 }),
+      ({ selectors }) => {
+        // The authoritative count is not padded with fabricated previews.
+        expect(selectors.digestWaiting()).toBe(4);
+        expect(selectors.digestWaitingPreviews()).toEqual([]);
       },
     );
   });

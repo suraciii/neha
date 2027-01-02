@@ -33,6 +33,13 @@ import {
   summarizeFormAnswer,
   summarizeMultiAnswer,
 } from "../model/questionCard";
+import {
+  isQuestionForeground,
+  type QuestionShortcutContext,
+  questionShortcutHandoffActive,
+  questionShortcutHandoffGeneration,
+  registerQuestionShortcut,
+} from "./questionShortcuts";
 import "./ApprovalCard.css";
 
 interface QuestionCardProps {
@@ -70,6 +77,13 @@ interface QuestionCardProps {
   inactive?: boolean;
   // The connection is offline: controls stay visible but cannot commit.
   offline?: boolean;
+  // An explicit choice, note edit, or answer is the reader taking over this
+  // card; a host with an automatic return-restore cancels that intent.
+  onTakeOver?: () => void;
+  // Whether this card may answer document-level shortcuts right now. A host
+  // with covering dialogs or another top keyboard layer passes a reactive
+  // check so keys never reach a card behind an overlay.
+  shortcutsEnabled?: () => boolean;
 }
 
 const optionLetter = (index: number) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[index] ?? String(index + 1);
@@ -78,21 +92,6 @@ const optionLetter = (index: number) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[index] ?? S
 // rows answer again. The page reports it at once in the ordinary path; only a
 // refused send (a role change or an answer/expiry race) waits this long.
 const COMMIT_FALLBACK_MS = 2_000;
-
-// One document keydown listener per mounted Card lets A–F choose and
-// Cmd/Ctrl+Enter send while the Card is the answerable one. Cards that wait at
-// the same time (a Board request list) only answer letter keys when focus is
-// inside them or when they are the sole answerable Card.
-const activeCards = new Set<symbol>();
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false;
-  if (target instanceof HTMLElement && target.isContentEditable) return true;
-  return (
-    target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])") !==
-    null
-  );
-}
 
 export default function QuestionCard(props: QuestionCardProps) {
   const input = createMemo(() => readQuestionInput(props.question.input));
@@ -117,10 +116,61 @@ export default function QuestionCard(props: QuestionCardProps) {
   let committingSync = false;
   const [committing, setCommitting] = createSignal(false);
   const [pendingOption, setPendingOption] = createSignal<number | null>(null);
+  // A draft restored by the host is not a submission the reader confirmed in
+  // this card instance. Any explicit choice or edit takes the card over first.
+  const [owned, setOwned] = createSignal(false, { ownedWrite: true });
+  const [engaged, setEngaged] = createSignal(false, { ownedWrite: true });
+  const [mounted, setMounted] = createSignal(false, { ownedWrite: true });
+  // The explicit engagement belongs to this instance, this Question, and this
+  // handoff generation. A route focus on the card root never sets it, and a
+  // new Question, a new handoff, or unmounting invalidates it.
+  let engagedQuestion: string | null = null;
+  let engagedHandoff = -1;
   let commitFallback: ReturnType<typeof setTimeout> | undefined;
   let textField: HTMLTextAreaElement | undefined;
   let cardEl: HTMLElement | undefined;
   const token = Symbol("question-card");
+  const ownershipRequired = () => props.onTakeOver !== undefined;
+  const markEngaged = () => {
+    engagedQuestion = props.question.question;
+    engagedHandoff = questionShortcutHandoffGeneration();
+    setEngaged(true);
+  };
+  const isEngaged = () =>
+    engaged() &&
+    engagedQuestion === props.question.question &&
+    engagedHandoff === questionShortcutHandoffGeneration();
+  const clearEngagement = () => {
+    engagedQuestion = null;
+    engagedHandoff = -1;
+    setEngaged(false);
+  };
+  const takeOver = () => {
+    markEngaged();
+    setOwned(true);
+    props.onTakeOver?.();
+  };
+
+  // A handoff (a suspended triage deck) revokes any earlier engagement: the
+  // reader must click, focus, or type in this card again before an outer key
+  // may answer it. A different Question reusing this instance invalidates the
+  // old engagement too.
+  createEffect(
+    () => questionShortcutHandoffActive(),
+    () => {
+      clearEngagement();
+    },
+  );
+  let renderedQuestion = untrack(() => props.question.question);
+  createEffect(
+    () => props.question.question,
+    (next) => {
+      if (next === renderedQuestion) return;
+      renderedQuestion = next;
+      clearEngagement();
+      setOwned(false);
+    },
+  );
 
   const releaseCommit = (clearOption = true) => {
     committingSync = false;
@@ -156,6 +206,19 @@ export default function QuestionCard(props: QuestionCardProps) {
   const skipped = () =>
     props.question.expired !== true && props.question.decision?.kind === "skipped";
   const waiting = () => !answered() && !skipped() && !props.question.expired && !props.closed;
+  // Registration, key reception, and the final submission all re-check this
+  // same predicate: the card is mounted, visible in the top interactive layer,
+  // answerable now, and its host allows shortcuts.
+  const dispatchable = () =>
+    mounted() &&
+    cardEl !== undefined &&
+    props.inactive !== true &&
+    waiting() &&
+    mine() &&
+    !busy() &&
+    (props.shortcutsEnabled === undefined || props.shortcutsEnabled()) &&
+    isQuestionForeground(cardEl) &&
+    (!questionShortcutHandoffActive() || isEngaged());
   // The Card's head names the Question. A Message that carries no words of its
   // own falls back to the Question's recorded input; with neither, the head
   // renders no empty heading.
@@ -191,6 +254,7 @@ export default function QuestionCard(props: QuestionCardProps) {
   };
   const toggleDraft = () => {
     if (busy()) return;
+    takeOver();
     const open = !draftOpen();
     setDraftOpen(open);
     if (open) queueMicrotask(() => textField?.focus());
@@ -212,7 +276,8 @@ export default function QuestionCard(props: QuestionCardProps) {
     return optionLetter(decision.option);
   };
   const answer = (decision: QuestionDecisionView) => {
-    if (!mine() || !waiting() || busy()) return;
+    if (!mine() || !waiting() || busy() || !dispatchable()) return;
+    takeOver();
     setPendingOption(null);
     props.onDecide(props.question, decision);
   };
@@ -222,9 +287,10 @@ export default function QuestionCard(props: QuestionCardProps) {
   // is not marked as a toggle (`aria-pressed` stays absent in one-tap mode);
   // `pendingOption` marks the tapped row while the decision is in flight.
   const submitChoice = (index: number) => {
-    if (!mine() || !waiting() || busy()) return;
+    if (!mine() || !waiting() || busy() || !dispatchable()) return;
     const label = options()[index];
     if (label === undefined) return;
+    takeOver();
     holdCommit(index);
     props.onDecide(props.question, { kind: "answered", text: label, option: index });
   };
@@ -233,6 +299,7 @@ export default function QuestionCard(props: QuestionCardProps) {
   // choice never sends it.
   const chooseRow = (index: number) => {
     if (busy()) return;
+    takeOver();
     if (directArm() && option() !== index) submitChoice(index);
     else setOption(option() === index ? null : index);
   };
@@ -249,6 +316,7 @@ export default function QuestionCard(props: QuestionCardProps) {
   const togglePicked = (index: number, checked?: boolean) => {
     const count = options().length;
     if (!Number.isInteger(index) || index < 0 || index >= count) return;
+    takeOver();
     setPicked((current) => {
       const selected = current.includes(index);
       const next =
@@ -261,6 +329,7 @@ export default function QuestionCard(props: QuestionCardProps) {
 
   const setChoice = (field: Extract<QuestionFieldView, { kind: "choice" }>, index: number) => {
     if (!Number.isInteger(index) || index < 0 || index >= field.options.length) return;
+    takeOver();
     updateAnswer(field.id, { option: index });
   };
 
@@ -270,6 +339,7 @@ export default function QuestionCard(props: QuestionCardProps) {
     checked: boolean,
   ) => {
     if (!Number.isInteger(index) || index < 0 || index >= field.options.length) return;
+    takeOver();
     setAnswers((current) => {
       const selected = normalizeIndices(current[field.id]?.options, field.options.length);
       const next = normalizeIndices(
@@ -284,10 +354,12 @@ export default function QuestionCard(props: QuestionCardProps) {
   };
 
   const setFieldText = (fieldId: string, value: string) => {
+    takeOver();
     updateAnswer(fieldId, value === "" ? null : { text: value });
   };
 
   const setBoolean = (fieldId: string, value: boolean) => {
+    takeOver();
     updateAnswer(fieldId, { boolean: value });
   };
 
@@ -297,7 +369,13 @@ export default function QuestionCard(props: QuestionCardProps) {
     if (mode() === "multi") return picked().length > 0 || text().trim() !== "";
     return option() !== null || text().trim() !== "";
   };
-  const canSubmit = () => mine() && waiting() && !busy() && hasAnswer();
+  const canSubmit = () =>
+    mine() &&
+    waiting() &&
+    !busy() &&
+    dispatchable() &&
+    hasAnswer() &&
+    (!ownershipRequired() || owned());
 
   const submitAnswer = () => {
     if (!canSubmit()) return;
@@ -338,33 +416,43 @@ export default function QuestionCard(props: QuestionCardProps) {
     submitAnswer();
   };
 
-  function onKeyDown(event: KeyboardEvent) {
-    if (props.inactive === true) return;
-    if (!waiting() || !mine() || busy()) return;
+  function onShortcut(event: KeyboardEvent, context: QuestionShortcutContext) {
+    if (!dispatchable()) return;
+    if (context.token !== token) return;
+    if (context.question !== props.question.question) return;
+    if (questionShortcutHandoffActive() && !isEngaged()) return;
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat)
       return;
     const target = event.target;
-    const inside = cardEl !== undefined && target instanceof Node && cardEl.contains(target);
-    const typing = isTypingTarget(target);
-    const soleActive = activeCards.size === 1;
+    const typing =
+      target instanceof Element &&
+      (target instanceof HTMLElement && target.isContentEditable
+        ? true
+        : target.closest(
+            "input, textarea, select, [contenteditable]:not([contenteditable='false'])",
+          ) !== null);
     const mod = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
     if (mod && event.key === "Enter") {
-      if ((typing && !inside) || (!inside && !soleActive)) return;
+      if (typing && !context.inside) return;
       if (!hasAnswer()) return;
+      if (!dispatchable()) return;
       event.preventDefault();
       submitAnswer();
       return;
     }
     if (typing || event.ctrlKey || event.metaKey || event.altKey) return;
     if (isForm() || !hasOptions()) return;
-    if (!inside && !soleActive) return;
     const key = event.key.toLowerCase();
     if (key.length !== 1 || key < "a" || key > "f") return;
     const index = key.charCodeAt(0) - 97;
     if (index >= options().length) return;
+    if (!dispatchable()) return;
     event.preventDefault();
     if (mode() === "multi") togglePicked(index);
-    else setOption(index);
+    else {
+      takeOver();
+      setOption(index);
+    }
   }
 
   const renderField = (field: QuestionFieldView) => {
@@ -421,6 +509,7 @@ export default function QuestionCard(props: QuestionCardProps) {
               placeholder={field.placeholder ?? undefined}
               maxlength={4000}
               disabled={busy()}
+              onFocus={() => takeOver()}
               onInput={(event) => setFieldText(field.id, event.currentTarget.value)}
             />
           </Field>
@@ -440,7 +529,10 @@ export default function QuestionCard(props: QuestionCardProps) {
               value={value()}
               label={field.label}
               disabled={busy()}
-              onClear={() => updateAnswer(field.id, null)}
+              onClear={() => {
+                takeOver();
+                updateAnswer(field.id, null);
+              }}
               onChange={(next) => {
                 if (next === "yes" || next === "no") setBoolean(field.id, next === "yes");
               }}
@@ -457,6 +549,32 @@ export default function QuestionCard(props: QuestionCardProps) {
     const minutes = Math.ceil((new Date(deadline).getTime() - Date.now()) / 60_000);
     return Math.max(0, minutes);
   };
+  const needsTakeover = () => ownershipRequired() && !owned() && hasAnswer() && waiting() && mine();
+  // The restored draft needs an explicit action in this card instance; name
+  // the action the current Question shape actually accepts instead of saying
+  // "tap this card" (the card body does not take over by itself).
+  const restoreHintKey = () => {
+    if (isForm()) {
+      const kinds = fields().map((field) => field.kind);
+      const hasText = kinds.includes("text");
+      const hasChoice = kinds.some(
+        (kind) => kind === "choice" || kind === "multi_choice" || kind === "boolean",
+      );
+      if (hasText && hasChoice) return "chat.question.restoreHint.form.mixed";
+      if (hasText) return "chat.question.restoreHint.form.text";
+      return "chat.question.restoreHint.form.choice";
+    }
+    const folded = !showText();
+    if (mode() === "multi") {
+      return folded ? "chat.question.restoreHint.multi.folded" : "chat.question.restoreHint.multi";
+    }
+    if (hasOptions()) {
+      return folded
+        ? "chat.question.restoreHint.choice.folded"
+        : "chat.question.restoreHint.choice";
+    }
+    return "chat.question.restoreHint.text";
+  };
 
   createEffect(
     () => ({
@@ -467,14 +585,6 @@ export default function QuestionCard(props: QuestionCardProps) {
     }),
     (draft) => {
       props.onDraftChange?.(draft);
-    },
-  );
-
-  createEffect(
-    () => waiting() && mine() && !busy() && props.inactive !== true,
-    (active) => {
-      if (active) activeCards.add(token);
-      else activeCards.delete(token);
     },
   );
 
@@ -497,23 +607,47 @@ export default function QuestionCard(props: QuestionCardProps) {
     },
   );
 
-  document.addEventListener("keydown", onKeyDown);
+  const unregisterShortcut = registerQuestionShortcut({
+    token,
+    question: () => props.question.question,
+    element: () => cardEl,
+    active: dispatchable,
+    engaged: () => isEngaged(),
+    handle: onShortcut,
+  });
   onCleanup(() => {
-    activeCards.delete(token);
-    document.removeEventListener("keydown", onKeyDown);
+    setMounted(false);
+    clearEngagement();
+    unregisterShortcut();
     clearTimeout(commitFallback);
   });
 
   return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: the card root only records a completed pointer click for handoff takeover; keyboard entry is handled by focusin on real controls and the document shortcut dispatcher.
     <article
       ref={(element) => {
         cardEl = element;
+        setMounted(true);
       }}
       class={`approval question${props.embedded ? " question--embedded" : ""}`}
       aria-live="polite"
       data-question={props.question.question}
       data-wait-card={props.question.question}
       tabindex={-1}
+      onClick={(event) => {
+        if (event.button === 0) markEngaged();
+      }}
+      onFocusIn={(event) => {
+        const target = event.target;
+        if (!(target instanceof HTMLElement) || target === cardEl) return;
+        if (
+          target.closest(
+            "input, textarea, select, button, a, [role='button'], [contenteditable]:not([contenteditable='false'])",
+          ) !== null
+        ) {
+          markEngaged();
+        }
+      }}
     >
       <Show when={!props.embedded}>
         <header class="approval__head">
@@ -584,7 +718,13 @@ export default function QuestionCard(props: QuestionCardProps) {
         </p>
       </Show>
       <Show when={waiting() && mine()}>
-        <form class="question__form" onSubmit={send}>
+        <Show when={needsTakeover()}>
+          <p class="question__restore-hint" role="status">
+            {t(restoreHintKey())}
+          </p>
+        </Show>
+        {/* biome-ignore lint/a11y/useKeyWithClickEvents: a completed pointer click anywhere in the form records handoff takeover; keyboard entry is handled by focusin and the document shortcut dispatcher. */}
+        <form class="question__form" onClick={() => markEngaged()} onSubmit={send}>
           <Show when={isForm()}>
             <p class="question__hint">{t("chat.question.partialHint")}</p>
             <div class="question__fields">
@@ -669,7 +809,11 @@ export default function QuestionCard(props: QuestionCardProps) {
                 rows={2}
                 disabled={busy()}
                 value={text()}
-                onInput={(event) => setText(event.currentTarget.value)}
+                onFocus={() => takeOver()}
+                onInput={(event) => {
+                  takeOver();
+                  setText(event.currentTarget.value);
+                }}
               />
             </Field>
           </Show>
@@ -683,7 +827,11 @@ export default function QuestionCard(props: QuestionCardProps) {
                 rows={2}
                 disabled={busy()}
                 value={text()}
-                onInput={(event) => setText(event.currentTarget.value)}
+                onFocus={() => takeOver()}
+                onInput={(event) => {
+                  takeOver();
+                  setText(event.currentTarget.value);
+                }}
               />
             </label>
           </Show>
@@ -699,7 +847,11 @@ export default function QuestionCard(props: QuestionCardProps) {
                 the field holds words, which keeps a chosen row, a typed answer,
                 and a keyboard choice visible and sendable. */}
             <Show when={!hidesSend()}>
-              <Button variant="primary" type="submit" disabled={busy() || !hasAnswer()}>
+              <Button
+                variant="primary"
+                type="submit"
+                disabled={busy() || !hasAnswer() || (ownershipRequired() && !owned())}
+              >
                 {props.embedded ? t("group.question.submit") : t("chat.question.send")}
               </Button>
             </Show>

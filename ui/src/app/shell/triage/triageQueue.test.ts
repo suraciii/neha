@@ -11,9 +11,11 @@ import type {
 } from "@/shared/api";
 import {
   buildTriageItems,
+  buildTriageProjection,
   EXPIRY_SOON_MS,
   evaluateVerticalSwipe,
   moveKeyToEnd,
+  nearestVisibleKey,
   partitionQueue,
   reconcileTriageOrder,
   sortTriageItems,
@@ -21,6 +23,7 @@ import {
   type TriageItem,
   triageBucket,
   triageProgress,
+  unconfirmedAttentionCount,
   uuidV7Time,
 } from "./triageQueue";
 
@@ -154,6 +157,7 @@ function taskRequest(
 function item(overrides: Partial<TriageItem>): TriageItem {
   return {
     key: "k1",
+    identity: "k1",
     source: "wait",
     kind: "summon",
     conversationId: "g1",
@@ -282,6 +286,27 @@ describe("the triage queue model", () => {
     expect(triageProgress(["a", "b", "c"], "b", 2)).toEqual({ position: 4, total: 5 });
     expect(triageProgress(["a", "b"], null, 0)).toEqual({ position: 1, total: 2 });
     expect(triageProgress([], "a", 3)).toEqual({ position: 3, total: 3 });
+  });
+
+  it("picks the nearest visible neighbour and keeps confirmed mutes out of remaining", () => {
+    const visible = new Set(["b", "d"]);
+    expect(nearestVisibleKey(["a", "b", "c", "d"], "a", visible)).toBe("b");
+    expect(nearestVisibleKey(["a", "b", "c", "d"], "c", visible)).toBe("d");
+    expect(nearestVisibleKey(["a", "b", "c", "d"], "d", visible)).toBe("d");
+    expect(nearestVisibleKey(["a", "b", "c"], "x", visible)).toBe("b");
+    expect(nearestVisibleKey(["a"], "a", new Set(["a"]))).toBe("a");
+    expect(nearestVisibleKey([], "a", visible)).toBeNull();
+
+    const projection = buildTriageProjection({
+      entries: [questionEntry("g1", "g1")],
+      groups: [group("g1", "Work")],
+      notificationMuteState: (scope) =>
+        scope.kind === "group" && scope.group === "g1" ? "muted" : "unmuted",
+      notificationMuteCurrent: () => true,
+    });
+    expect(projection.items).toEqual([]);
+    expect(projection.withheld.map((item) => item.key)).toEqual(["g1"]);
+    expect(projection.mutedKeys).toEqual(["g1"]);
   });
 
   it("reconciles new, removed, settling, and handled keys without reordering the round", () => {
@@ -475,6 +500,7 @@ describe("the triage queue model", () => {
       ],
       boards,
       groups: [group("g1", "Launch")],
+      chats: [chat("h1")],
       bots,
     };
     const all = buildTriageItems(input);
@@ -510,6 +536,134 @@ describe("the triage queue model", () => {
     expect(botMuted.map((known) => known.key)).toEqual(
       expect.arrayContaining(["summon:s-board", "task:t-board", "task:t-open"]),
     );
+  });
+
+  it("withholds unconfirmed mute scopes from the deck without guessing their kind", () => {
+    const groups = [group("g1", "Launch")];
+    const chats = [chat("h1")];
+    const bots = [bot("b1", "Scout")];
+    const entries = [
+      questionEntry("q-live", "h1"),
+      questionEntry("q-quiet", "g1"),
+      questionEntry("q-unknown", "nowhere"),
+    ];
+    const input = { entries, chats, groups, bots };
+    const unconfirmed = buildTriageItems({
+      ...input,
+      notificationMuteState: (scope) => {
+        if (scope.kind === "group" && scope.group === "g1") return "unknown";
+        return "unmuted";
+      },
+    });
+    expect(unconfirmed.map((known) => known.key)).toEqual(["q-live"]);
+    expect(
+      unconfirmedAttentionCount({
+        ...input,
+        notificationMuteState: (scope) => {
+          if (scope.kind === "group" && scope.group === "g1") return "unknown";
+          return "unmuted";
+        },
+      }),
+    ).toBe(2);
+
+    // An old Space item with no raw metadata and no local list confirming its
+    // container kind is withheld too: a Group/Board mute could still apply.
+    const unknownKind = buildTriageItems({
+      entries: [questionEntry("q-old", "nowhere")],
+      chats,
+      groups: [],
+      boards: [],
+      notificationMuteState: () => "unmuted",
+    });
+    expect(unknownKind).toEqual([]);
+    expect(
+      unconfirmedAttentionCount({
+        entries: [questionEntry("q-old", "nowhere")],
+        chats,
+        groups: [],
+        boards: [],
+        notificationMuteState: () => "unmuted",
+      }),
+    ).toBe(1);
+  });
+
+  it("treats an old-generation conservative mute as unconfirmed, not resolved", () => {
+    const input = {
+      entries: [questionEntry("q1", "h1")],
+      chats: [chat("h1")],
+      groups: [],
+      bots: [bot("b1", "Scout")],
+    };
+    const spaceMuted = (scope: { kind: string }) =>
+      scope.kind === "space" ? ("muted" as const) : ("unmuted" as const);
+    expect(
+      buildTriageItems({
+        ...input,
+        notificationMuteState: spaceMuted,
+        notificationMuteCurrent: () => false,
+      }),
+    ).toEqual([]);
+    expect(
+      unconfirmedAttentionCount({
+        ...input,
+        notificationMuteState: spaceMuted,
+        notificationMuteCurrent: () => false,
+      }),
+    ).toBe(1);
+    expect(
+      buildTriageItems({
+        ...input,
+        notificationMuteState: spaceMuted,
+        notificationMuteCurrent: () => true,
+      }),
+    ).toEqual([]);
+    expect(
+      unconfirmedAttentionCount({
+        ...input,
+        notificationMuteState: spaceMuted,
+        notificationMuteCurrent: () => true,
+      }),
+    ).toBe(0);
+  });
+
+  it("resolves the raw item's conversation and bot over mismatched entry fields", () => {
+    const entries = [questionEntry("q1", "h1")];
+    const attentionItems = [
+      {
+        id: "q1",
+        kind: "question",
+        conversation: "g1",
+        conversation_kind: "group",
+        bot: "b2",
+        run: "r-q1",
+        created_at: new Date(BASE).toISOString(),
+        waiting_on: "u1",
+        summary: "Which environment?",
+      } as unknown as AttentionItem,
+    ];
+    const input = {
+      entries,
+      attentionItems,
+      chats: [chat("h1")],
+      groups: [group("g1", "Launch")],
+      bots: [bot("b1", "Scout"), bot("b2", "Builder")],
+    };
+    const mutedGroup = buildTriageItems({
+      ...input,
+      notificationMuteState: (scope) =>
+        scope.kind === "group" && scope.group === "g1" ? "muted" : "unmuted",
+    });
+    expect(mutedGroup.map((known) => known.key)).toEqual([]);
+    const mutedBot = buildTriageItems({
+      ...input,
+      notificationMuteState: (scope) =>
+        scope.kind === "bot" && scope.bot === "b2" ? "muted" : "unmuted",
+    });
+    expect(mutedBot.map((known) => known.key)).toEqual([]);
+    const open = buildTriageItems({ ...input, notificationMuteState: () => "unmuted" });
+    expect(open.map((known) => known.key)).toEqual(["q1"]);
+    expect(open[0]?.conversationId).toBe("g1");
+    expect(open[0]?.botId).toBe("b2");
   });
 
   it("does not let a suppressed summon swallow another topic's Task or duplicate a topic", () => {

@@ -17,7 +17,19 @@ import type {
   TaskView,
 } from "@/shared/api";
 import { isGroup } from "@/shared/api";
-import { attentionId, isSoloOwnerBoard, isSoloOwnerContainer } from "@/shared/lib/domain";
+import {
+  type AttentionMuteLookup,
+  type AttentionMuteScope,
+  type AttentionMuteState,
+  attentionEntryBotId,
+  attentionEntryConversationId,
+  attentionId,
+  attentionMemberIdentities,
+  attentionScopeMuteState,
+  isSoloOwnerBoard,
+  isSoloOwnerContainer,
+  resolveAttentionScope,
+} from "@/shared/lib/domain";
 import { readQuestionInput } from "@/widgets/answer-cards";
 
 // An expiring item moves ahead of everything else inside this window.
@@ -55,6 +67,10 @@ export interface TriageConversationTarget {
 
 export interface TriageItem {
   key: string;
+  // The request round identity for this item. It stays stable across an
+  // ordinary refresh of the same request and changes when the same Task
+  // re-enters a new blocked/failed round.
+  identity: string;
   source: TriageItemSource;
   kind: TriageItemKind;
   entry?: AttentionEntry;
@@ -76,6 +92,13 @@ export interface TriageItem {
   bucket: TriageBucket;
 }
 
+// The internal round key for handled/settling/draft state. Task requests use
+// their request-round identity; every other item key already names one unique
+// request.
+export function triageRoundKey(item: Pick<TriageItem, "key" | "source" | "identity">): string {
+  return item.source === "task_request" ? item.identity : item.key;
+}
+
 export interface TriageQueueInput {
   entries: readonly AttentionEntry[];
   summons?: readonly SummonAttentionItem[];
@@ -90,6 +113,12 @@ export interface TriageQueueInput {
   // The User's notification mutes. The Space applies them to its authoritative
   // waiting count, so the queue drops the same muted containers.
   notificationMuted?: (scope: NotificationScope) => boolean;
+  // The three-state mute lookup used by the shell: a scope whose table read has
+  // not succeeded stays unconfirmed and is not surfaced in the deck.
+  notificationMuteState?: AttentionMuteLookup;
+  // Whether a known mute is a current-generation fact; an old-generation
+  // conservative carry is treated as unconfirmed rather than as a resolved mute.
+  notificationMuteCurrent?: (scope: NotificationScope) => boolean;
   // Board Tasks, so a Board question resolves its Task Thread root.
   tasks?: readonly TaskView[];
   // The current instant used to classify expiring items.
@@ -191,19 +220,12 @@ function threadOfEntry(
   return null;
 }
 
-function mutedByScope(
-  input: TriageQueueInput,
-  conversationId: string,
-  conversationKind: AttentionConversationKind,
-  botId: string | null,
-): boolean {
+function muteStateOf(input: TriageQueueInput, scope: AttentionMuteScope): AttentionMuteState {
   const muted = input.notificationMuted;
-  if (muted === undefined) return false;
-  if (muted({ kind: "space" })) return true;
-  if (conversationKind === "group" && muted({ kind: "group", group: conversationId })) return true;
-  if (conversationKind === "board" && muted({ kind: "board", board: conversationId })) return true;
-  if (botId !== null && muted({ kind: "bot", bot: botId })) return true;
-  return false;
+  const lookup: AttentionMuteLookup | undefined =
+    input.notificationMuteState ??
+    (muted === undefined ? undefined : (scope) => (muted(scope) ? "muted" : "unmuted"));
+  return attentionScopeMuteState(lookup, scope, input.notificationMuteCurrent);
 }
 
 function suppressionKey(
@@ -214,14 +236,20 @@ function suppressionKey(
   return `${conversationId}\u0000${threadId ?? ""}\u0000${botId ?? ""}`;
 }
 
+function confirmedKindOf(id: string, input: TriageQueueInput): AttentionConversationKind | null {
+  if ((input.groups ?? []).some((group) => group.id === id)) return "group";
+  if ((input.chats ?? []).some((chat) => chat.id === id)) return "chat";
+  if ((input.boards ?? []).some((board) => board.board === id)) return "board";
+  return null;
+}
+
 function conversationKindOf(
   id: string,
   entry: AttentionEntry | undefined,
   input: TriageQueueInput,
 ): AttentionConversationKind {
-  if ((input.groups ?? []).some((group) => group.id === id)) return "group";
-  if ((input.chats ?? []).some((chat) => chat.id === id)) return "chat";
-  if ((input.boards ?? []).some((board) => board.board === id)) return "board";
+  const confirmed = confirmedKindOf(id, input);
+  if (confirmed !== null) return confirmed;
   if (entry?.conversation !== null && entry?.conversation !== undefined) {
     return isGroup(entry.conversation) ? "group" : "chat";
   }
@@ -326,44 +354,54 @@ function rawItemMap(items: readonly AttentionItem[] | undefined): Map<string, At
   return map;
 }
 
-export function buildTriageItems(input: TriageQueueInput): TriageItem[] {
+export interface TriageProjection {
+  // The confirmed-unmuted items the deck may show.
+  items: TriageItem[];
+  // Items present in the projection but temporarily hidden because their mute
+  // scope is unknown or muted. They keep their place/selection but never render.
+  withheld: TriageItem[];
+  // Withheld keys whose mute is a current-generation confirmed fact. They stay
+  // in the order for an in-place restore on unmute, but they no longer count as
+  // work waiting for the User.
+  mutedKeys: string[];
+}
+
+export function buildTriageProjection(input: TriageQueueInput): TriageProjection {
   const raw = rawItemMap(input.attentionItems);
+  const identities = attentionMemberIdentities({
+    entries: input.entries,
+    summons: input.summons,
+    taskRequests: input.taskRequests,
+    attentionItems: input.attentionItems,
+  });
+  const identityOf = (key: string): string => identities.get(key) ?? key;
   const waitItems: TriageItem[] = [];
+  const withheldWaitItems: TriageItem[] = [];
+  const mutedKeys: string[] = [];
   const seen = new Set<string>();
+  const withheldSeen = new Set<string>();
   const hardContainers = new Set<string>();
+  const withheldHardContainers = new Set<string>();
 
   for (const entry of input.entries) {
     const key = attentionId(entry);
-    if (seen.has(key)) continue;
+    if (seen.has(key) || withheldSeen.has(key)) continue;
     const meta = raw.get(key);
-    const conversationId =
-      entry.conversationId ??
-      entry.conversation?.id ??
-      (entry.kind === "approval"
-        ? "conversation" in entry.approval
-          ? entry.approval.conversation
-          : entry.approval.chat
-        : entry.kind === "question"
-          ? entry.question.chat
-          : entry.kind === "credential"
-            ? entry.request.chat
-            : "");
-    if (conversationId === "") continue;
-    const conversationKind =
-      meta?.conversation_kind ?? conversationKindOf(conversationId, entry, input);
+    const scope = resolveAttentionScope(
+      {
+        raw: meta,
+        conversationId: attentionEntryConversationId(entry),
+        botId: attentionEntryBotId(entry),
+      },
+      input,
+    );
+    const conversationId = scope.conversationId;
+    if (conversationId === null) continue;
+    const scopeKind = scope.conversationKind;
+    const conversationKind = scopeKind ?? conversationKindOf(conversationId, entry, input);
     const threadId = threadOfEntry(entry, conversationId, conversationKind, input);
-    const botId =
-      entry.bot ??
-      (entry.kind === "approval"
-        ? entry.approval.bot
-        : entry.kind === "question"
-          ? entry.question.bot
-          : entry.kind === "credential"
-            ? entry.request.bot
-            : null);
-    if (mutedByScope(input, conversationId, conversationKind, botId)) continue;
-    seen.add(key);
-    hardContainers.add(suppressionKey(conversationId, threadId, botId));
+    const botId = scope.botId;
+    const mute = muteStateOf(input, scope);
     const conversationName = conversationNameOf(conversationId, conversationKind, input);
     const botName = botNameOf(botId, input, entry.botName);
     const summary = summaryOfEntry(entry);
@@ -371,8 +409,9 @@ export function buildTriageItems(input: TriageQueueInput): TriageItem[] {
     const quick = quickForEntry(entry);
     const createdAt = meta?.created_at ?? uuidV7Time(key);
     const expiresAt = meta?.expires_at ?? expiresAtOfEntry(entry);
-    waitItems.push({
+    const item: TriageItem = {
       key,
+      identity: identityOf(key),
       source: "wait",
       kind: entry.kind,
       entry,
@@ -390,37 +429,63 @@ export function buildTriageItems(input: TriageQueueInput): TriageItem[] {
       containerKey: `${conversationId}\u0000${threadId ?? ""}`,
       quick,
       bucket: 0,
-    });
+    };
+    if (mute !== "unmuted") {
+      withheldSeen.add(key);
+      withheldHardContainers.add(suppressionKey(conversationId, threadId, botId));
+      withheldWaitItems.push(item);
+      if (mute === "muted") mutedKeys.push(key);
+      continue;
+    }
+    seen.add(key);
+    hardContainers.add(suppressionKey(conversationId, threadId, botId));
+    waitItems.push(item);
   }
 
   const coveredTasks = new Set<string>();
   const summonContainers = new Set<string>();
+  const withheldSummonContainers = new Set<string>();
   const summonMessageKeys = new Set<string>();
+  const withheldSummonMessageKeys = new Set<string>();
   const summonItems: TriageItem[] = [];
+  const withheldSummonItems: TriageItem[] = [];
   for (const summon of input.summons ?? []) {
     const key = `summon:${summon.summon}`;
-    if (seen.has(key)) continue;
-    const conversationId = summon.conversation;
-    const conversationKind = summon.conversation_kind;
+    if (seen.has(key) || withheldSeen.has(key)) continue;
+    const scope = resolveAttentionScope(
+      {
+        raw: {
+          conversation: summon.conversation,
+          conversation_kind: summon.conversation_kind,
+          bot: summon.bot,
+        },
+      },
+      input,
+    );
+    const conversationId = scope.conversationId ?? summon.conversation;
+    const conversationKind = scope.conversationKind ?? summon.conversation_kind;
     const threadId = summon.thread ?? null;
-    if (mutedByScope(input, conversationId, conversationKind, summon.bot)) continue;
+    const mute = muteStateOf(input, scope);
     const containerKey = `${conversationId}\u0000${threadId ?? ""}`;
     const suppression = suppressionKey(conversationId, threadId, summon.bot);
     const messageKey = `${containerKey}\u0000${summon.message}`;
-    if (hardContainers.has(suppression)) continue;
-    if (summonMessageKeys.has(messageKey)) continue;
-    seen.add(key);
-    summonMessageKeys.add(messageKey);
-    summonContainers.add(suppression);
-    for (const task of summon.tasks ?? []) coveredTasks.add(task);
+    const visibleBlocked = hardContainers.has(suppression) || summonMessageKeys.has(messageKey);
+    if (
+      visibleBlocked ||
+      withheldHardContainers.has(suppression) ||
+      withheldSummonMessageKeys.has(messageKey)
+    ) {
+      continue;
+    }
     const conversationName = conversationNameOf(conversationId, conversationKind, input);
     const botName = botNameOf(summon.bot, input);
     const kind: TriageItemKind =
       summon.kind === "review" ? "review" : summon.kind == null ? "blocked" : "summon";
     const reason = summon.reason.trim();
     const title = conversationKind === "chat" ? reason || conversationName : conversationName;
-    summonItems.push({
+    const item: TriageItem = {
       key,
+      identity: identityOf(key),
       source: "summon",
       kind,
       summon,
@@ -438,31 +503,61 @@ export function buildTriageItems(input: TriageQueueInput): TriageItem[] {
       containerKey,
       quick: false,
       bucket: 3,
-    });
+    };
+    if (mute !== "unmuted") {
+      withheldSeen.add(key);
+      withheldSummonMessageKeys.add(messageKey);
+      withheldSummonContainers.add(suppression);
+      withheldSummonItems.push(item);
+      if (mute === "muted") mutedKeys.push(key);
+      continue;
+    }
+    seen.add(key);
+    summonMessageKeys.add(messageKey);
+    summonContainers.add(suppression);
+    for (const task of summon.tasks ?? []) coveredTasks.add(task);
+    summonItems.push(item);
   }
 
   const taskItems: TriageItem[] = [];
+  const withheldTaskItems: TriageItem[] = [];
   for (const request of input.taskRequests ?? []) {
     const key = `task:${request.task}`;
-    if (seen.has(key)) continue;
+    if (seen.has(key) || withheldSeen.has(key)) continue;
     if (coveredTasks.has(request.task)) continue;
-    const conversationId = request.board;
-    const conversationKind = request.conversation_kind;
+    const scope = resolveAttentionScope(
+      {
+        raw: {
+          conversation: request.board,
+          conversation_kind: request.conversation_kind,
+          bot: request.bot ?? null,
+        },
+      },
+      input,
+    );
+    const conversationId = scope.conversationId ?? request.board;
+    const conversationKind = scope.conversationKind ?? request.conversation_kind;
     const threadId = request.thread;
-    const botId = request.bot ?? null;
-    if (mutedByScope(input, conversationId, conversationKind, botId)) continue;
+    const botId = scope.botId;
+    const mute = muteStateOf(input, scope);
     const containerKey = `${conversationId}\u0000${threadId}`;
     const suppression = suppressionKey(conversationId, threadId, botId);
-    if (hardContainers.has(suppression)) continue;
-    if (summonContainers.has(suppression)) continue;
-    seen.add(key);
+    const visibleBlocked = hardContainers.has(suppression) || summonContainers.has(suppression);
+    if (
+      visibleBlocked ||
+      withheldHardContainers.has(suppression) ||
+      withheldSummonContainers.has(suppression)
+    ) {
+      continue;
+    }
     const conversationName =
       request.board_name || conversationNameOf(conversationId, conversationKind, input);
     const botName = botNameOf(botId, input);
     const kind: TriageItemKind = request.kind === "blocked" ? "blocked" : "failed";
     const title = request.title?.trim() || conversationName;
-    taskItems.push({
+    const item: TriageItem = {
       key,
+      identity: identityOf(key),
       source: "task_request",
       kind,
       taskRequest: request,
@@ -480,10 +575,99 @@ export function buildTriageItems(input: TriageQueueInput): TriageItem[] {
       containerKey,
       quick: false,
       bucket: 3,
-    });
+    };
+    if (mute !== "unmuted") {
+      withheldSeen.add(key);
+      withheldTaskItems.push(item);
+      if (mute === "muted") mutedKeys.push(key);
+      continue;
+    }
+    seen.add(key);
+    taskItems.push(item);
   }
 
-  return sortTriageItems([...waitItems, ...summonItems, ...taskItems], input.now);
+  return {
+    items: sortTriageItems([...waitItems, ...summonItems, ...taskItems], input.now),
+    withheld: sortTriageItems(
+      [...withheldWaitItems, ...withheldSummonItems, ...withheldTaskItems].filter(
+        (item) => !seen.has(item.key),
+      ),
+      input.now,
+    ),
+    mutedKeys,
+  };
+}
+
+export function buildTriageItems(input: TriageQueueInput): TriageItem[] {
+  return buildTriageProjection(input).items;
+}
+
+// How many live requests the deck withheld because their mute scope is not
+// confirmed yet. The finish card must not claim the round is cleared while
+// such a request still exists.
+export function unconfirmedAttentionCount(input: TriageQueueInput): number {
+  const raw = rawItemMap(input.attentionItems);
+  const seen = new Set<string>();
+  let count = 0;
+  for (const entry of input.entries) {
+    const key = attentionId(entry);
+    if (seen.has(key)) continue;
+    const meta = raw.get(key);
+    const scope = resolveAttentionScope(
+      {
+        raw: meta,
+        conversationId: attentionEntryConversationId(entry),
+        botId: attentionEntryBotId(entry),
+      },
+      input,
+    );
+    if (scope.conversationId === null) continue;
+    const state = muteStateOf(input, scope);
+    if (state === "muted") continue;
+    seen.add(key);
+    if (state === "unknown") count += 1;
+  }
+  for (const summon of input.summons ?? []) {
+    const key = `summon:${summon.summon}`;
+    if (seen.has(key)) continue;
+    const state = muteStateOf(
+      input,
+      resolveAttentionScope(
+        {
+          raw: {
+            conversation: summon.conversation,
+            conversation_kind: summon.conversation_kind,
+            bot: summon.bot,
+          },
+        },
+        input,
+      ),
+    );
+    if (state === "muted") continue;
+    seen.add(key);
+    if (state === "unknown") count += 1;
+  }
+  for (const request of input.taskRequests ?? []) {
+    const key = `task:${request.task}`;
+    if (seen.has(key)) continue;
+    const state = muteStateOf(
+      input,
+      resolveAttentionScope(
+        {
+          raw: {
+            conversation: request.board,
+            conversation_kind: request.conversation_kind,
+            bot: request.bot ?? null,
+          },
+        },
+        input,
+      ),
+    );
+    if (state === "muted") continue;
+    seen.add(key);
+    if (state === "unknown") count += 1;
+  }
+  return count;
 }
 
 export function partitionQueue(items: readonly TriageItem[]): {
@@ -515,6 +699,11 @@ export interface TriageOrderReconcileInput {
   liveKeys: readonly string[];
   currentKey: string | null;
   handledKeys: ReadonlySet<string>;
+  // When provided, handledKeys are round identities and liveIdentities maps
+  // each live item key to its current round identity. A new round of the same
+  // Task key is then no longer suppressed by an earlier round's handled mark.
+  handledRounds?: ReadonlySet<string>;
+  liveIdentities?: ReadonlyMap<string, string>;
   // A key in its short success receipt stays on screen until the receipt ends.
   settlingKey?: string | null;
   initialized: boolean;
@@ -535,8 +724,14 @@ export interface TriageOrderReconcileResult {
 export function reconcileTriageOrder(input: TriageOrderReconcileInput): TriageOrderReconcileResult {
   const liveSet = new Set(input.liveKeys);
   const settled = input.settlingKey ?? null;
+  const isHandled = (key: string): boolean => {
+    if (input.handledRounds !== undefined && input.liveIdentities !== undefined) {
+      return input.handledRounds.has(input.liveIdentities.get(key) ?? key);
+    }
+    return input.handledKeys.has(key);
+  };
   if (!input.initialized) {
-    const order = input.liveKeys.filter((key) => !input.handledKeys.has(key));
+    const order = input.liveKeys.filter((key) => !isHandled(key));
     const currentKey =
       input.currentKey !== null && order.includes(input.currentKey)
         ? input.currentKey
@@ -555,7 +750,7 @@ export function reconcileTriageOrder(input: TriageOrderReconcileInput): TriageOr
   const order = previous.filter((key) => liveSet.has(key) || key === settled);
   const kept = new Set(order);
   const added = input.liveKeys.filter(
-    (key) => !previousSet.has(key) && !input.handledKeys.has(key) && !kept.has(key),
+    (key) => !previousSet.has(key) && !isHandled(key) && !kept.has(key),
   );
   order.push(...added);
   const removed = previous.filter((key) => !liveSet.has(key) && key !== settled);
@@ -597,6 +792,34 @@ export function reconcileTriageOrder(input: TriageOrderReconcileInput): TriageOr
 export function moveKeyToEnd(order: readonly string[], key: string): string[] {
   if (!order.includes(key)) return [...order];
   return [...order.filter((known) => known !== key), key];
+}
+
+// The nearest card the deck can actually show from `order`: the anchor itself
+// when it is visible, otherwise the next visible key after it, then the one
+// before it, then the first visible key. Hidden/withheld keys never win over a
+// visible neighbour, so a temporarily muted current card cannot strand the deck
+// on an empty preview while another card is still answerable.
+export function nearestVisibleKey(
+  order: readonly string[],
+  anchor: string | null,
+  visible: ReadonlySet<string>,
+): string | null {
+  if (anchor !== null && visible.has(anchor)) return anchor;
+  const index = anchor === null ? -1 : order.indexOf(anchor);
+  if (index >= 0) {
+    for (let cursor = index + 1; cursor < order.length; cursor += 1) {
+      const key = order[cursor];
+      if (key !== undefined && visible.has(key)) return key;
+    }
+    for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+      const key = order[cursor];
+      if (key !== undefined && visible.has(key)) return key;
+    }
+  }
+  for (const key of order) {
+    if (visible.has(key)) return key;
+  }
+  return null;
 }
 
 export interface VerticalSwipeInput {

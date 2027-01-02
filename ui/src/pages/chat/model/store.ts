@@ -34,6 +34,7 @@ import type {
 } from "@/shared/api";
 import { indexFiles } from "@/shared/api";
 import { byApproval, isAudienceApproval } from "@/shared/lib/chat";
+import type { AttentionLocalHandled } from "@/shared/lib/domain";
 import { compareSeq, sameJson } from "@/shared/lib/primitives";
 import type { QuestionDraft } from "@/widgets/answer-cards";
 import { type AutomationState, emptyAutomations } from "./automation";
@@ -86,11 +87,12 @@ export interface DigestCardState {
   summary: string;
   // Whether the shared Model wrote the summary or the Space's fallback did.
   source: "model" | "fallback";
-  // How many requests wait for the User when the snapshot was taken.
+  // How many unmuted requests wait for the User when the card opened.
   waiting: number;
   // How many recent Board Task results were unread when it was taken.
   unreadOutcomes: number;
-  // `waiting` plus `unreadOutcomes`: the batch the action button opens.
+  // The snapshot's reported backlog; the card's live threshold uses the local
+  // unmuted waiting count plus recent outcomes.
   backlog: number;
   // Whether the User folded the card to its header.
   collapsed: boolean;
@@ -99,6 +101,12 @@ export interface DigestCardState {
   // Local Computers whose Neha needs an update, or has one available, when
   // the snapshot was taken.
   computerUpdates: ComputerUpdateNotice[];
+  // The verifiable members (waiting request keys and outcome task:seq
+  // identities) this batch described when it opened or refreshed. Below the
+  // threshold only a remaining member of this same batch may keep the card;
+  // once every recorded member is gone the batch is revoked. Absent when the
+  // card was opened without a verifiable local projection.
+  members?: string[];
 }
 
 // The single visual loading state of the open Conversation. `failed` is a
@@ -286,6 +294,20 @@ export interface ChatState {
   // The authoritative unmuted, undismissed T1 request count attention_list
   // answered. Null when the Space predates the field or has not answered yet.
   attentionWaitingRequests: number | null;
+  // The notification-mute fact revision this attention projection was applied
+  // at. A confirmed mute newer than this point postdates the projection and
+  // may explain part of its stale explicit count; older facts were already
+  // reflected by the Space and must not be subtracted twice.
+  attentionProjectionRevision: number;
+  // Monotonic count of applied attention projections. A digest trigger that
+  // returned across a reconnect waits for this to move before judging the new
+  // projection, so pre-disconnect cache never consumes the return.
+  attentionGeneration: number;
+  // Request keys this client answered locally, each with the projection
+  // generation, request identity, and member set captured when the command
+  // left. A cross-generation receipt deducts only while the newer total still
+  // names the same valid request.
+  attentionLocalHandled: Record<string, AttentionLocalHandled>;
   // Whether this Space answers the new attention fields. New Spaces omit a zero
   // waiting_requests, so this tells that zero apart from an older Space.
   attentionWaitingRequestsSupported: boolean;
@@ -408,6 +430,9 @@ export function emptyChatState(): ChatState {
     attentionTaskRequests: [],
     attentionItems: [],
     attentionWaitingRequests: null,
+    attentionProjectionRevision: 0,
+    attentionGeneration: 0,
+    attentionLocalHandled: {},
     attentionWaitingRequestsSupported: false,
     handledSummons: {},
     recentOutcomes: [],

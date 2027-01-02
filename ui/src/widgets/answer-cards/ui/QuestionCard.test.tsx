@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { QuestionDecision, QuestionView } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import type { QuestionDraft } from "@/widgets/answer-cards";
 import QuestionCard from "./QuestionCard";
 
@@ -51,6 +51,9 @@ interface ViewOptions {
   direct?: boolean;
   waitDirect?: boolean;
   initialDraft?: Partial<QuestionDraft>;
+  onTakeOver?: () => void;
+  inactive?: boolean;
+  shortcutsEnabled?: () => boolean;
 }
 
 const multiInput: RawQuestionInput = {
@@ -92,6 +95,9 @@ function view(overrides: QuestionOverrides = {}, options: ViewOptions = {}) {
       direct={options.direct}
       waitDirect={options.waitDirect}
       initialDraft={options.initialDraft}
+      onTakeOver={options.onTakeOver}
+      inactive={options.inactive}
+      shortcutsEnabled={options.shortcutsEnabled}
       onDraftChange={onDraftChange}
       onDecide={decide}
     />
@@ -777,6 +783,20 @@ describe("QuestionCard short form", () => {
 });
 
 describe("QuestionCard keyboard", () => {
+  it("blocks shortcuts when the host disables them even with no overlay", () => {
+    const [enabled, setEnabled] = createSignal(false);
+    const screen = view({}, { shortcutsEnabled: () => enabled() });
+    pressKey("b");
+    expect(button(screen, "Production").getAttribute("aria-pressed")).toBe("false");
+    pressKey("Enter", { ctrlKey: true });
+    expect(screen.decide).not.toHaveBeenCalled();
+    flush(() => setEnabled(true));
+    pressKey("b");
+    expect(button(screen, "Production").getAttribute("aria-pressed")).toBe("true");
+    pressKey("Enter", { ctrlKey: true });
+    expect(screen.decide).toHaveBeenCalledTimes(1);
+  });
+
   it("chooses single options with A–F and submits with Cmd/Ctrl+Enter", () => {
     const screen = view();
     pressKey("b");
@@ -794,6 +814,142 @@ describe("QuestionCard keyboard", () => {
 
     pressKey("Enter", { ctrlKey: true });
     expect(decisionOf(screen)).toEqual({ kind: "answered", text: "Staging", option: 0 });
+  });
+
+  it("requires an explicit takeover before a restored draft can be submitted", () => {
+    const onTakeOver = vi.fn();
+    const screen = view({}, { initialDraft: { option: 0 }, onTakeOver });
+    expect(button(screen, "Send").disabled).toBe(true);
+    pressKey("Enter", { ctrlKey: true });
+    expect(screen.decide).not.toHaveBeenCalled();
+    expect(onTakeOver).not.toHaveBeenCalled();
+
+    // A letter choice takes the card over first, then the shortcut submits
+    // the choice the reader just made.
+    pressKey("b");
+    expect(onTakeOver).toHaveBeenCalledTimes(1);
+    expect(button(screen, "Production").getAttribute("aria-pressed")).toBe("true");
+    expect(button(screen, "Send").disabled).toBe(false);
+    pressKey("Enter", { ctrlKey: true });
+    expect(screen.decide).toHaveBeenCalledTimes(1);
+    expect(screen.decide.mock.calls[0]?.[0].question).toBe("q1");
+    expect(decisionOf(screen)).toEqual({ kind: "answered", text: "Production", option: 1 });
+
+    cleanup();
+    const noteTakeOver = vi.fn();
+    const noteScreen = view({}, { initialDraft: { text: "Old note" }, onTakeOver: noteTakeOver });
+    pressKey("Enter", { ctrlKey: true });
+    expect(noteScreen.decide).not.toHaveBeenCalled();
+    const note = noteScreen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
+    flush(() => note.focus());
+    expect(noteTakeOver).toHaveBeenCalledTimes(1);
+    expect(button(noteScreen, "Send").disabled).toBe(false);
+    flush(() => fireEvent.click(button(noteScreen, "Send")));
+    expect(noteScreen.decide).toHaveBeenCalledTimes(1);
+    expect(noteScreen.decide.mock.calls[0]?.[0].question).toBe("q1");
+    expect(decisionOf(noteScreen)).toEqual({ kind: "answered", text: "Old note" });
+  });
+
+  it("names the actual takeover action in the restore hint for each Question shape", () => {
+    const choiceTakeOver = vi.fn();
+    const choice = view({}, { initialDraft: { option: 0 }, onTakeOver: choiceTakeOver });
+    expect(choice.container.textContent).toContain(t("chat.question.restoreHint.choice.folded"));
+    expect(choice.container.textContent).toContain(t("chat.question.addNote"));
+    expect(choice.container.textContent).not.toContain(t("chat.question.restoreHint.choice"));
+    flush(() => fireEvent.click(choice.getByRole("button", { name: t("chat.question.addNote") })));
+    expect(choiceTakeOver).toHaveBeenCalledTimes(1);
+    expect(choice.decide).not.toHaveBeenCalled();
+    expect(choice.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" })).toBeTruthy();
+    cleanup();
+
+    const multiTakeOver = vi.fn();
+    const multi = view(
+      { input: multiInput },
+      {
+        text: "Which regions?",
+        initialDraft: { options: [0] },
+        onTakeOver: multiTakeOver,
+      },
+    );
+    expect(multi.container.textContent).toContain(t("chat.question.restoreHint.multi.folded"));
+    expect(multi.container.textContent).toContain(t("chat.question.addNote"));
+    flush(() => fireEvent.click(multi.getByRole("button", { name: t("chat.question.addNote") })));
+    expect(multiTakeOver).toHaveBeenCalledTimes(1);
+    expect(multi.decide).not.toHaveBeenCalled();
+    cleanup();
+
+    const form = view(
+      { input: formInput },
+      {
+        text: "Plan the release",
+        initialDraft: { answers: { name: { text: "Spring" } } },
+        onTakeOver: () => {},
+      },
+    );
+    expect(form.container.textContent).toContain(t("chat.question.restoreHint.form.mixed"));
+    cleanup();
+
+    const choiceForm = view(
+      {
+        input: {
+          text: "Pick a target",
+          fields: [
+            {
+              id: "env",
+              label: "Environment",
+              kind: "choice",
+              options: ["Staging", "Production"],
+            },
+          ],
+        },
+      },
+      {
+        text: "Pick a target",
+        initialDraft: { answers: { env: { option: 0 } } },
+        onTakeOver: () => {},
+      },
+    );
+    expect(choiceForm.container.textContent).toContain(t("chat.question.restoreHint.form.choice"));
+    expect(choiceForm.container.textContent).not.toContain(
+      t("chat.question.restoreHint.form.text"),
+    );
+    cleanup();
+
+    const textForm = view(
+      {
+        input: {
+          text: "Name the release",
+          fields: [{ id: "name", label: "Release name", kind: "text" }],
+        },
+      },
+      {
+        text: "Name the release",
+        initialDraft: { answers: { name: { text: "Spring" } } },
+        onTakeOver: () => {},
+      },
+    );
+    expect(textForm.container.textContent).toContain(t("chat.question.restoreHint.form.text"));
+    expect(textForm.container.textContent).not.toContain(
+      t("chat.question.restoreHint.form.choice"),
+    );
+    cleanup();
+
+    const textTakeOver = vi.fn();
+    const textOnly = view(
+      { input: { text: "What happened?" } },
+      {
+        text: "What happened?",
+        initialDraft: { text: "Old words" },
+        onTakeOver: textTakeOver,
+      },
+    );
+    expect(textOnly.container.textContent).toContain(t("chat.question.restoreHint.text"));
+    expect(textOnly.container.textContent).not.toContain(t("chat.question.restoreHint.choice"));
+    const answer = textOnly.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
+    expect(answer.value).toBe("Old words");
+    flush(() => answer.focus());
+    expect(textTakeOver).toHaveBeenCalledTimes(1);
+    expect(textOnly.decide).not.toHaveBeenCalled();
   });
 
   it("toggles multi-select checkboxes with A–F and skips typing targets", () => {

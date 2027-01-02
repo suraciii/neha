@@ -10,6 +10,7 @@ import type {
   Approval,
   ApprovalAudienceView,
   AttentionEntry,
+  BoardTaskOutcome,
   BoardView,
   Bot,
   BotActiveRunsResult,
@@ -51,6 +52,7 @@ import type {
   VaultEntry,
   VaultRequest,
 } from "@/shared/api";
+import type { AttentionSheetTarget } from "@/shared/lib/domain";
 import type { ActionTarget } from "@/shared/lib/navigation";
 import type { CredentialActionOutcome, CredentialSubmission } from "@/shared/lib/vault";
 import type {
@@ -318,9 +320,12 @@ export interface ChatFlatProps {
   // carrying the shared action projection the roster and sheet also read. A
   // Group, a Board, and another Bot's Chat always receive null.
   digest?: DigestCardView | null;
+  digestInteractive?: boolean;
   onDigestToggle?: () => void;
   onDigestDismiss?: () => void;
-  onDigestOpenSheet?: () => void;
+  onDigestShown?: (fingerprint: string) => void;
+  onDigestOpenWaiting?: (target?: AttentionSheetTarget) => void;
+  onDigestOpenOutcome?: (outcome: BoardTaskOutcome) => void;
   // Whether the reader has the Bot's screen open beside the Messages.
   screenOpen: boolean;
   onScreenToggle: () => void;
@@ -764,9 +769,12 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
     chrome: {
       mobile: read("mobile"),
       digest: read("digest"),
+      digestInteractive: read("digestInteractive"),
       onDigestToggle: fn("onDigestToggle"),
       onDigestDismiss: fn("onDigestDismiss"),
-      onDigestOpenSheet: fn("onDigestOpenSheet"),
+      onDigestShown: fn("onDigestShown"),
+      onDigestOpenWaiting: fn("onDigestOpenWaiting"),
+      onDigestOpenOutcome: fn("onDigestOpenOutcome"),
       screenOpen: read("screenOpen"),
       onScreenPhaseChange: fn("onScreenPhaseChange"),
       onScreenToggle: fn("onScreenToggle"),

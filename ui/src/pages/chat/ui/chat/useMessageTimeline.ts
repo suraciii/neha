@@ -380,7 +380,20 @@ export function createMessageTimeline(
   // The Group's reply counts load independently of its Messages. Keep the
   // latest row clear of the composer only if the reader was following it;
   // a hidden Group, a deep link or someone reading history owns its place.
+  // A trailing card (the digest) can also grow at the foot without a new
+  // Message: follow that growth with the same light touch, leaving reading
+  // state, return points, and a focused Message untouched.
+  function followFootGrowth() {
+    if (!landed || !followFoot || !stream?.clientHeight) return;
+    if (anchored() !== null || returnPoint() !== null) return;
+    if (props.focus || focusMessage() || props.retiring) return;
+    if (footGap() > 1) stream.scrollTop = stream.scrollHeight;
+  }
+
   function onGroupResize() {
+    // The Group's end-mark keeps its original rule: a held return point does
+    // not suppress following a Group reply-count resize, while the digest
+    // card's own growth still leaves a return point untouched.
     if (!landed || !followFoot || !stream?.clientHeight || anchored() !== null) return;
     if (props.focus || focusMessage() || props.retiring) return;
     if (footGap() > 1) stream.scrollTop = stream.scrollHeight;
@@ -1153,6 +1166,7 @@ export function createMessageTimeline(
     setStream,
     onScroll,
     onGroupResize,
+    followFootGrowth,
     position,
     current,
     show,

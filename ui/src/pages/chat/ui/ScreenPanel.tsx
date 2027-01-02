@@ -20,7 +20,7 @@ import {
   type VaultEntry,
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
-import { holdFocusIn, openShortcutLayer } from "@/shared/lib/interaction";
+import { holdFocusIn, openShortcutLayer, useModalLayer } from "@/shared/lib/interaction";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import { attachInput, type ControlEvent, keysymFor } from "../model/input";
@@ -485,6 +485,9 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       `${keyboardOpen() ? 1 : 0}:${inputMode() === "touch" ? 1 : 0}:${frame().width}x${frame().height}`,
   );
   const overlayKey = createMemo(() => (props.immersive === true ? 1 : 0) | (expanded() ? 2 : 0));
+  // The phone's room and an expanded card cover the Chat; the inline card does
+  // not. Register exactly while one of those covering modes is active.
+  useModalLayer(() => overlayKey() !== 0);
   const stageTransform = () => {
     const current = view();
     return `translate3d(${Math.round(current.x)}px, ${Math.round(current.y)}px, 0) scale(${current.scale})`;

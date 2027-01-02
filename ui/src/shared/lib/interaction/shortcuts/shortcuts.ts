@@ -121,6 +121,14 @@ export interface ShortcutLayer {
   id: string;
   // Closes the surface, giving focus back the way its Close control does.
   close: () => void;
+  // Whether this surface actually covers the surfaces behind it. A docked
+  // Page viewer owns Escape without covering the Chat beside it; every other
+  // layer covers by default.
+  covers?: () => boolean;
+  // The element this layer owns, when it is a surface with a DOM root. Cards
+  // inside a dialog or pane use this to tell the top covering surface apart
+  // from a non-covering layer and from another surface stacked above it.
+  owner?: () => Element | null;
 }
 
 // The open surfaces, in the order they opened: the last one covers the others.
@@ -143,6 +151,44 @@ export function shortcutLayerTopId(): string | null {
 /** Whether the named surface is the top keyboard owner. */
 export function isTopShortcutLayer(id: string): boolean {
   return shortcutLayerTopId() === id;
+}
+
+/** How many open shortcut layers actually cover the surfaces behind them. */
+export function coveringShortcutLayerCount(): number {
+  let count = 0;
+  for (const layer of layers) if (layer.covers?.() !== false) count += 1;
+  return count;
+}
+
+/** The topmost open shortcut layer that actually covers what is behind it. */
+export function topCoveringShortcutLayer(): ShortcutLayer | null {
+  for (let index = layers.length - 1; index >= 0; index -= 1) {
+    const layer = layers[index];
+    if (layer !== undefined && layer.covers?.() !== false) return layer;
+  }
+  return null;
+}
+
+/** Whether the named surface is the top covering keyboard owner. */
+export function isTopCoveringShortcutLayer(id: string): boolean {
+  return topCoveringShortcutLayer()?.id === id;
+}
+
+/**
+ * The open surface that owns the element a key event started on, when a
+ * surface registered a DOM owner. A docked pane owns its own controls without
+ * covering the Chat beside it; a fallback shortcut from one surface never
+ * borrows a key that started in another surface's owner.
+ */
+export function shortcutLayerOwningTarget(target: EventTarget | null): ShortcutLayer | null {
+  if (!(target instanceof Node)) return null;
+  for (let index = layers.length - 1; index >= 0; index -= 1) {
+    const layer = layers[index];
+    if (layer === undefined) continue;
+    const owner = layer.owner?.() ?? null;
+    if (owner !== null && owner.contains(target)) return layer;
+  }
+  return null;
 }
 
 /**

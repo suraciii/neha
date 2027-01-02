@@ -19,6 +19,10 @@ export { default as GroupApprovalCard } from "./ui/GroupApprovalCard";
 export { default as MessageCardRenderer } from "./ui/MessageCardRenderer";
 export { default as OutgoingDraftCard } from "./ui/OutgoingDraftCard";
 export { default as QuestionCard } from "./ui/QuestionCard";
+export {
+  questionShortcutHandoffActive,
+  setQuestionShortcutHandoff,
+} from "./ui/questionShortcuts";
 export { default as TaskDetailCard, type TaskDetailCardProps } from "./ui/TaskDetailCard";
 export { default as TaskListCard, type TaskListCardProps } from "./ui/TaskListCard";
 export {

@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VaultEntry, VaultRequest, VaultSchema } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import {
   structuredRequest,
   VAULT_CARD_SCHEMA,
@@ -1230,5 +1230,67 @@ describe("CredentialCard", () => {
       control<HTMLInputElement>(secondDialog, 'input[name="vault_entry"][value="e-domain"]')
         .checked,
     ).toBe(true);
+  });
+
+  it("AE5 scrubs the detached field subtree when switching fill mode before close or loss", () => {
+    const legacySaved = entry({
+      entry: "e1",
+      name: "other-site-key",
+      label: "Other site key",
+      template: null,
+      schema: null,
+      kind: "secret",
+      values: {},
+    });
+    const legacyScreen = card(legacy, [legacySaved]);
+    const legacyDialog = openDialog(legacyScreen);
+    const legacyField = control<HTMLInputElement>(legacyDialog, 'input[name="vault_value"]');
+    flush(() => fireEvent.input(legacyField, { target: { value: "123456789" } }));
+    expect(legacyField.value).toBe("123456789");
+    flush(() => fireEvent.click(button(legacyDialog, t("chat.credential.tab.existing"))));
+    expect(legacyField.isConnected).toBe(false);
+    expect(legacyField.value).toBe("");
+    expect(legacyField.getAttribute("value")).toBeNull();
+    expect(legacyDialog.textContent).not.toContain("123456789");
+    flush(() => fireEvent.click(button(legacyDialog, t("chat.credential.decline"))));
+    expect(legacyField.value).toBe("");
+    cleanup();
+
+    const loginRequest = structuredRequest({
+      request: "v1",
+      name: "login-request",
+      label: "Site login",
+      template: "login",
+      schema: VAULT_LOGIN_SCHEMA,
+      defaults: {},
+    });
+    const loginSaved = entry({
+      entry: "e2",
+      name: "saved-login",
+      label: "Saved login",
+      template: "login",
+      schema: VAULT_LOGIN_SCHEMA,
+      kind: "secret",
+      values: { username: "ada" },
+    });
+    const loginScreen = card(loginRequest, [loginSaved]);
+    const loginDialog = openDialog(loginScreen);
+    const password = control<HTMLInputElement>(loginDialog, 'input[type="password"]');
+    const url = control<HTMLInputElement>(loginDialog, 'input[name="credential-v1-url"]');
+    flush(() => fireEvent.input(password, { target: { value: "S3cret-pass" } }));
+    flush(() => fireEvent.input(url, { target: { value: "https://secret.example" } }));
+    expect(password.value).toBe("S3cret-pass");
+    expect(url.value).toBe("https://secret.example");
+    flush(() => fireEvent.click(button(loginDialog, t("chat.credential.tab.existing"))));
+    expect(password.isConnected).toBe(false);
+    expect(url.isConnected).toBe(false);
+    expect(password.value).toBe("");
+    expect(url.value).toBe("");
+    expect(loginDialog.textContent).not.toContain("S3cret-pass");
+    expect(loginDialog.textContent).not.toContain("secret.example");
+    flush(() => fireEvent.click(button(loginDialog, t("chat.credential.grant.once.action"))));
+    expect(loginScreen.onGrant).toHaveBeenCalledWith(loginRequest, "e2", false);
+    expect(password.value).toBe("");
+    expect(url.value).toBe("");
   });
 });

@@ -9,6 +9,7 @@ import {
   openShortcutLayer,
   type ResolvedTheme,
   resolvedTheme,
+  useModalLayer,
 } from "@/shared/lib/interaction";
 import { ClientDownloadTooLarge, downloadClientFile } from "@/shared/lib/navigation";
 import Button from "@/shared/ui/Button";
@@ -75,6 +76,8 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
 
   const [active, setActive] = createSignal(false);
   const [expanded, setExpanded] = createSignal(false);
+  // The expanded widget covers the Chat with a scrim and a modal dialog.
+  useModalLayer(expanded);
   const [height, setHeight] = createSignal(DEFAULT_WIDGET_HEIGHT);
   const [html, setHtml] = createSignal<string | null>(null);
   const [assets, setAssets] = createSignal<LoadedWidgetAssets | null>(null);

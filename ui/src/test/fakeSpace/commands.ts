@@ -283,6 +283,7 @@ export class FakeCommands {
     // A real Space answers a subscribe with one snapshot frame, which a page
     // that asked for no cursor reads as its first page of the record.
     await Promise.resolve();
+    if (space.deferSubscribeSnapshot) return;
     handlers.onSnapshot?.([], "", false);
   }
 
@@ -568,10 +569,20 @@ export class FakeCommands {
       case "approval_exception_remove":
       case "approval_exception_toggle":
       case "space_review_model_set":
-      case "attention_list":
-      case "digest_snapshot":
       case "digest_ack":
         return preferencesCommand(ctx, name, args);
+      case "digest_snapshot": {
+        const result = preferencesCommand(ctx, name, args);
+        const resultGate = space.resultHolds.digest_snapshot?.shift();
+        if (resultGate) await resultGate;
+        return result;
+      }
+      case "attention_list": {
+        const result = preferencesCommand(ctx, name, args);
+        const resultGate = space.resultHolds.attention_list?.shift();
+        if (resultGate) await resultGate;
+        return result;
+      }
       case "group_create":
       case "group_update":
       case "group_archive":
@@ -589,8 +600,17 @@ export class FakeCommands {
       case "page_public_link_enable":
       case "page_public_link_revoke":
         return pagesCommand(ctx, name, args);
-      case "question_decide":
-        return messagesCommand(ctx, name, args);
+      case "question_decide": {
+        const result = messagesCommand(ctx, name, args);
+        const resultGate = space.resultHolds.question_decide?.shift();
+        if (resultGate) {
+          return Promise.resolve(result).then(async (value) => {
+            await resultGate;
+            return value;
+          });
+        }
+        return result;
+      }
       case "summon_dismiss": {
         const asked = args as { summon: string };
         const item = space.attentionSummons.find((known) => known.summon === asked.summon);
@@ -606,7 +626,15 @@ export class FakeCommands {
           user: account.id,
           chat: item?.conversation ?? task?.board ?? "",
         });
-        return { dismissed: asked.summon } satisfies CommandResultMap["summon_dismiss"];
+        const result = { dismissed: asked.summon } satisfies CommandResultMap["summon_dismiss"];
+        const resultGate = space.resultHolds.summon_dismiss?.shift();
+        if (resultGate) {
+          return Promise.resolve(result).then(async (value) => {
+            await resultGate;
+            return value;
+          });
+        }
+        return result;
       }
       case "computer_list":
       case "computer_capabilities":
@@ -1600,8 +1628,17 @@ export class FakeCommands {
       case "vault_replace":
       case "vault_submit":
       case "vault_submit_scoped":
-      case "vault_decline":
-        return vault.command(name, args);
+      case "vault_decline": {
+        const result = vault.command(name, args);
+        const resultGate = space.resultHolds[name]?.shift();
+        if (resultGate) {
+          return Promise.resolve(result).then(async (value) => {
+            await resultGate;
+            return value;
+          });
+        }
+        return result;
+      }
       case "catalog_list":
       case "catalog_status":
       case "catalog_refresh":
