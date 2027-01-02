@@ -12,6 +12,7 @@ mod memory;
 mod referenced_threads;
 mod system;
 mod tool_policy;
+mod tools;
 
 #[cfg(test)]
 mod tests;
@@ -24,3 +25,4 @@ pub use memory::*;
 pub use referenced_threads::*;
 pub use system::*;
 pub use tool_policy::*;
+pub use tools::*;

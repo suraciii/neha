@@ -110,6 +110,7 @@ pub use prompt::load_prerequisite_evidence;
 pub use prompt::memory_prompt_for_entries;
 pub use prompt::prompt_for_with_previews_and_memories;
 pub use prompt::prompt_for_with_previews_and_memories_and_capabilities;
+pub use prompt::retain_channel_plain_text_tools;
 pub use prompt::run_tools_and_skills;
 pub use prompt::run_tools_and_skills_with_budget;
 pub use prompt::screen_tools_visible;

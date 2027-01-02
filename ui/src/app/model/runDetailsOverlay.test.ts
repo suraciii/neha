@@ -1,10 +1,11 @@
 import { createRoot, createSignal, flush } from "solid-js";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { PlanPeekSource } from "@/pages/chat";
 import { createRunDetailsOverlay } from "./runDetailsOverlay";
 
 afterEach(() => {
   history.replaceState({}, "");
+  vi.restoreAllMocks();
 });
 
 function planSource(): PlanPeekSource {
@@ -411,4 +412,289 @@ it("opens a Forward history entry as the Run card, never as a stale plan", async
   expect(overlay.plan()).toBeNull();
   dispose();
   trigger.remove();
+});
+
+it("opens a direct inspection with one phone history step and replaces its target in place", async () => {
+  history.replaceState({}, "");
+  const first = document.createElement("button");
+  const second = document.createElement("button");
+  document.body.append(first, second);
+  const push = vi.spyOn(history, "pushState");
+  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+  let dispose!: () => void;
+  createRoot((stop) => {
+    dispose = stop;
+    overlay = createRunDetailsOverlay({ isMobile: () => true });
+  });
+  flush(() => overlay.openInspect("run-1", { kind: "usage" }, first));
+  expect(overlay.run()).toBe("run-1");
+  expect(overlay.view()).toBe("inspect");
+  expect(overlay.inspect()).toEqual({ kind: "usage" });
+  expect(overlay.hasParent()).toBe(false);
+  expect(push).toHaveBeenCalledTimes(1);
+  expect(history.state).toMatchObject({
+    nehaDialog: true,
+    nehaRunDetails: "run-1",
+  });
+
+  flush(() => overlay.openInspect("run-1", { kind: "action", action: "a1" }, second));
+  expect(overlay.run()).toBe("run-1");
+  expect(overlay.view()).toBe("inspect");
+  expect(overlay.inspect()).toEqual({ kind: "action", action: "a1" });
+  expect(overlay.trigger()).toBe(second);
+  expect(push).toHaveBeenCalledTimes(1);
+
+  const popped = new Promise<void>((resolve) => {
+    window.addEventListener("popstate", () => resolve(), { once: true });
+  });
+  flush(() => overlay.close());
+  await popped;
+  await Promise.resolve();
+  expect(overlay.run()).toBeNull();
+  expect(overlay.inspect()).toBeNull();
+  expect(history.state).toEqual({});
+  expect(document.activeElement).toBe(second);
+  dispose();
+  first.remove();
+  second.remove();
+});
+
+it("opens the full Run reader over a direct inspection and returns to it on Back", () => {
+  const trigger = document.createElement("button");
+  document.body.append(trigger);
+  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+  let dispose!: () => void;
+  createRoot((stop) => {
+    dispose = stop;
+    overlay = createRunDetailsOverlay({ isMobile: () => false });
+  });
+  flush(() => overlay.openInspect("run-1", { kind: "action", action: "a1" }, trigger));
+  expect(overlay.view()).toBe("inspect");
+  flush(() => overlay.viewRunFromInspect(trigger));
+  expect(overlay.view()).toBe("run");
+  expect(overlay.inspect()).toBeNull();
+  expect(overlay.hasParent()).toBe(true);
+  flush(() => overlay.back());
+  expect(overlay.view()).toBe("inspect");
+  expect(overlay.inspect()).toEqual({ kind: "action", action: "a1" });
+  expect(overlay.hasParent()).toBe(false);
+  // Opening the Run reader directly from the same Run stacks over inspection.
+  flush(() => overlay.open("run-1", trigger, "act-1"));
+  expect(overlay.view()).toBe("run");
+  expect(overlay.inspect()).toBeNull();
+  expect(overlay.hasParent()).toBe(true);
+  flush(() => overlay.back());
+  expect(overlay.view()).toBe("inspect");
+  dispose();
+  trigger.remove();
+});
+
+it("restores focus to the run reply or chat stream when the frozen trigger is gone", async () => {
+  const trigger = document.createElement("button");
+  const reply = document.createElement("article");
+  reply.dataset.runReply = "run-1";
+  reply.tabIndex = -1;
+  const stream = document.createElement("div");
+  stream.className = "chat__stream";
+  stream.tabIndex = -1;
+  document.body.append(trigger, reply, stream);
+  const replyFocus = vi.spyOn(reply, "focus");
+  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+  let dispose!: () => void;
+  createRoot((stop) => {
+    dispose = stop;
+    overlay = createRunDetailsOverlay({ isMobile: () => false });
+  });
+  flush(() => overlay.openInspect("run-1", { kind: "usage" }, trigger));
+  trigger.remove();
+  flush(() => overlay.close());
+  await Promise.resolve();
+  expect(replyFocus).toHaveBeenCalledWith({ preventScroll: true });
+  expect(document.activeElement).toBe(reply);
+  dispose();
+
+  // Without a reply anchor, the chat stream keeps focus out of body.
+  const secondTrigger = document.createElement("button");
+  document.body.append(secondTrigger);
+  let second!: ReturnType<typeof createRunDetailsOverlay>;
+  let disposeSecond!: () => void;
+  createRoot((stop) => {
+    disposeSecond = stop;
+    second = createRunDetailsOverlay({ isMobile: () => false });
+  });
+  flush(() => second.openInspect("run-2", { kind: "usage" }, secondTrigger));
+  secondTrigger.remove();
+  reply.remove();
+  flush(() => second.close());
+  await Promise.resolve();
+  expect(document.activeElement).toBe(stream);
+  disposeSecond();
+  stream.remove();
+});
+
+it("deduplicates the same inspection target and only updates its trigger", () => {
+  history.replaceState({}, "");
+  const first = document.createElement("button");
+  const second = document.createElement("button");
+  document.body.append(first, second);
+  const push = vi.spyOn(history, "pushState");
+  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+  let dispose!: () => void;
+  createRoot((stop) => {
+    dispose = stop;
+    overlay = createRunDetailsOverlay({ isMobile: () => true });
+  });
+  flush(() => overlay.openInspect("run-1", { kind: "action", action: "a1" }, first));
+  const target = overlay.inspect();
+  const pushed = push.mock.calls.length;
+  flush(() => overlay.openInspect("run-1", { kind: "action", action: "a1" }, second));
+  expect(overlay.inspect()).toBe(target);
+  expect(overlay.trigger()).toBe(second);
+  expect(push.mock.calls.length).toBe(pushed);
+  dispose();
+  first.remove();
+  second.remove();
+});
+
+it("replaces a single desktop inspection layer when opening another Run or Plan", async () => {
+  const first = document.createElement("button");
+  const second = document.createElement("button");
+  const third = document.createElement("button");
+  document.body.append(first, second, third);
+  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+  let dispose!: () => void;
+  createRoot((stop) => {
+    dispose = stop;
+    overlay = createRunDetailsOverlay({ isMobile: () => false });
+  });
+  flush(() => overlay.openInspect("run-1", { kind: "usage" }, first));
+  flush(() => overlay.openInspect("run-2", { kind: "usage" }, second));
+  expect(overlay.run()).toBe("run-2");
+  expect(overlay.view()).toBe("inspect");
+  expect(overlay.hasParent()).toBe(false);
+  expect(overlay.trigger()).toBe(second);
+  flush(() => overlay.close());
+  await Promise.resolve();
+  expect(document.activeElement).toBe(second);
+
+  flush(() => overlay.openInspect("run-1", { kind: "usage" }, first));
+  flush(() => overlay.openPlan("run-3", third, planSource()));
+  expect(overlay.run()).toBe("run-3");
+  expect(overlay.view()).toBe("plan");
+  expect(overlay.hasParent()).toBe(false);
+  expect(overlay.trigger()).toBe(third);
+
+  flush(() => overlay.close());
+  flush(() => overlay.openInspect("run-1", { kind: "usage" }, first));
+  flush(() => overlay.open("run-2", second));
+  expect(overlay.run()).toBe("run-2");
+  expect(overlay.view()).toBe("run");
+  expect(overlay.hasParent()).toBe(false);
+  expect(overlay.trigger()).toBe(second);
+  dispose();
+  first.remove();
+  second.remove();
+  third.remove();
+});
+
+it("lets a phone direct inspection consume system Back before closing", async () => {
+  history.replaceState({}, "");
+  const trigger = document.createElement("button");
+  document.body.append(trigger);
+  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+  let dispose!: () => void;
+  createRoot((stop) => {
+    dispose = stop;
+    overlay = createRunDetailsOverlay({ isMobile: () => true });
+  });
+  flush(() => overlay.openInspect("run-1", { kind: "usage" }, trigger));
+  let calls = 0;
+  overlay.stepBackRef(() => {
+    calls += 1;
+    return false;
+  });
+  const firstBack = new Promise<void>((resolve) => {
+    window.addEventListener("popstate", () => resolve(), { once: true });
+  });
+  history.back();
+  await firstBack;
+  await Promise.resolve();
+  expect(calls).toBe(1);
+  expect(overlay.run()).toBe("run-1");
+  expect(overlay.view()).toBe("inspect");
+  expect(history.state).toMatchObject({ nehaRunDetails: "run-1" });
+
+  overlay.stepBackRef(() => {
+    calls += 1;
+    return true;
+  });
+  const secondBack = new Promise<void>((resolve) => {
+    window.addEventListener("popstate", () => resolve(), { once: true });
+  });
+  history.back();
+  await secondBack;
+  await Promise.resolve();
+  expect(calls).toBe(2);
+  expect(overlay.run()).toBeNull();
+  expect(history.state).toEqual({});
+  dispose();
+  trigger.remove();
+});
+
+it("returns from a mobile full Run reader to its direct inspection on system Back", async () => {
+  history.replaceState({}, "");
+  const trigger = document.createElement("button");
+  const fullTrigger = document.createElement("button");
+  document.body.append(trigger, fullTrigger);
+  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+  let dispose!: () => void;
+  createRoot((stop) => {
+    dispose = stop;
+    overlay = createRunDetailsOverlay({ isMobile: () => true });
+  });
+  flush(() => overlay.openInspect("run-1", { kind: "action", action: "a1" }, trigger));
+  flush(() => overlay.viewRunFromInspect(fullTrigger));
+  expect(overlay.view()).toBe("run");
+  expect(overlay.hasParent()).toBe(true);
+  const back = new Promise<void>((resolve) => {
+    window.addEventListener("popstate", () => resolve(), { once: true });
+  });
+  history.back();
+  await back;
+  await Promise.resolve();
+  expect(overlay.view()).toBe("inspect");
+  expect(overlay.inspect()).toEqual({ kind: "action", action: "a1" });
+  expect(overlay.hasParent()).toBe(false);
+  expect(history.state).toMatchObject({ nehaRunDetails: "run-1" });
+  dispose();
+  trigger.remove();
+  fullTrigger.remove();
+});
+
+it("drops an inspection layer when popstate restores its Run as a plain Run", () => {
+  history.replaceState({}, "");
+  const trigger = document.createElement("button");
+  const second = document.createElement("button");
+  document.body.append(trigger, second);
+  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+  let dispose!: () => void;
+  createRoot((stop) => {
+    dispose = stop;
+    overlay = createRunDetailsOverlay({ isMobile: () => true });
+  });
+  flush(() => overlay.openInspect("run-1", { kind: "action", action: "a1" }, trigger));
+  const inspectState = history.state;
+  flush(() => overlay.open("run-2", second));
+  history.replaceState(inspectState, "");
+  window.dispatchEvent(new PopStateEvent("popstate"));
+  flush();
+  expect(overlay.run()).toBe("run-1");
+  expect(overlay.inspect()).toBeNull();
+  expect(overlay.view()).toBe("run");
+  expect(overlay.hasParent()).toBe(false);
+  flush(() => overlay.open("run-1", trigger, "a1"));
+  expect(overlay.hasParent()).toBe(false);
+  dispose();
+  trigger.remove();
+  second.remove();
 });

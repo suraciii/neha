@@ -887,7 +887,7 @@ async fn a_background_compaction_summarizes_the_prior_tool_trace_it_covers() {
     let mut events = socket.subscribe_events();
     let first = send(&mut socket, chat, "write and read trace.txt").await;
     assert_eq!(first["status"], "succeeded", "{first}");
-    let second = send(&mut socket, chat, &long_text("second: ", 12_000)).await;
+    let second = send(&mut socket, chat, &long_text("second: ", 15_000)).await;
     assert_eq!(second["status"], "succeeded", "{second}");
 
     wait_for_test_signal(

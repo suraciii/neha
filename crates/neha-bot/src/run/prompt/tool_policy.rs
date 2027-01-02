@@ -3,33 +3,7 @@
 use neha::id::Id;
 use neha::record::RunOrigin;
 use neha_loop::ToolSpec;
-use neha_record::state::{RunView, State, StateAccess as _};
-
-/// Returns whether one Run may see the `present_task_status` tool.
-///
-/// Every Group or Board conversation offers it. In a 1:1 Chat only the User's
-/// Primary Bot, or a dedicated Bot that can read at least one Group or Board
-/// with that User, sees it; an ordinary private Bot with no task surface
-/// keeps the tool out of its prompt and schemas.
-#[must_use]
-pub fn task_status_visible_for_run(state: &State, bot: Id, acting: Id, chat: Option<Id>) -> bool {
-    if let Some(chat) = chat {
-        if state.is_threaded_container(chat) {
-            return true;
-        }
-    } else {
-        return true;
-    }
-    if state.primary_bot(acting) == Some(bot) {
-        return true;
-    }
-    let manages = state.manages_space(bot, acting);
-    let readable = |id: Id| {
-        state.reads_container(id, acting)
-            && (manages || state.bot_container_role(id, bot).is_some())
-    };
-    state.groups.keys().any(|&id| readable(id)) || state.boards.keys().any(|&id| readable(id))
-}
+use neha_record::state::{RunView, State, StateAccess as _, has_readable_container};
 
 /// Applies the task-status and container tool policy shared by the live Run
 /// offer and the context-breakdown estimate.
@@ -41,7 +15,7 @@ pub fn apply_container_tool_policy(
     chat: Option<Id>,
     tools: &mut Vec<ToolSpec>,
 ) {
-    if !task_status_visible_for_run(state, bot, acting, chat) {
+    if !super::tools::task_status_visible_for_run(state, bot, acting, chat) {
         tools.retain(|tool| tool.name != neha_loop::tools::PRESENT_TASK_STATUS);
     }
     let in_group = chat.is_some_and(|chat| state.is_threaded_container(chat));
@@ -50,7 +24,8 @@ pub fn apply_container_tool_policy(
     }
     let cross_container_read = chat.is_some_and(|chat| {
         run.is_some_and(|run| {
-            neha_record::state::cross_container_read_allowed(state, bot, acting, chat, run)
+            has_readable_container(state, bot, acting)
+                && neha_record::state::cross_container_read_allowed(state, bot, acting, chat, run)
         })
     });
     if cross_container_read {

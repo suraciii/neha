@@ -23,7 +23,8 @@ use super::prompt::{
     history_cursors_from_snapshot, history_memory_window, history_messages_from_snapshot,
     insert_conversation_prior_traces, is_vision_image, memory_prompt_for_entries,
     prompt_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view,
-    run_tools_and_skills_with_budget_for_run_view, subagent_history_from_snapshot,
+    retain_channel_plain_text_tools, run_tools_and_skills_with_budget_for_run_view,
+    subagent_history_from_snapshot,
 };
 use crate::run::McpCatalog;
 
@@ -279,7 +280,14 @@ pub async fn estimate_context_parts(
     } else {
         main_conversation_tokens(store, state, run, reads_images).await?
     };
-    let fixed = estimate_fixed(state, run, limit, reads_images);
+    let channel_plain_text = store
+        .channels()
+        .channel_run_origin(run.id)
+        .await
+        .ok()
+        .flatten()
+        .is_some();
+    let fixed = estimate_fixed(state, run, limit, reads_images, channel_plain_text);
     let memory = estimate_memory(state, run, &memories);
     let actions = estimate_actions(run, step, reads_images);
     let estimates = ContextEstimates {
@@ -325,7 +333,13 @@ fn fallback_picture_tokens(count: usize) -> u64 {
 
 /// Estimates the fixed system prompt and offered tool schemas, without the
 /// memory block (memory is estimated separately).
-fn estimate_fixed(state: StateRef<'_>, run: &RunView, limit: u32, reads_images: bool) -> u64 {
+fn estimate_fixed(
+    state: StateRef<'_>,
+    run: &RunView,
+    limit: u32,
+    reads_images: bool,
+    channel_plain_text: bool,
+) -> u64 {
     let bot_name = state
         .read()
         .ok()
@@ -347,6 +361,12 @@ fn estimate_fixed(state: StateRef<'_>, run: &RunView, limit: u32, reads_images: 
     if let Ok(guard) = state.read() {
         apply_run_tool_policy(&guard, run, run.bot, run.acting, Some(run.chat), &mut tools);
     }
+    if channel_plain_text {
+        retain_channel_plain_text_tools(&mut tools);
+    }
+    let offers_task_status = tools
+        .iter()
+        .any(|tool| tool.name == neha_loop::tools::PRESENT_TASK_STATUS);
     let system = prompt_for_with_previews_and_memories_and_locale_and_capabilities_for_run_view(
         state,
         &bot_name,
@@ -362,6 +382,8 @@ fn estimate_fixed(state: StateRef<'_>, run: &RunView, limit: u32, reads_images: 
         run.locale.as_deref(),
         PromptCapabilities {
             reads_images,
+            channel_plain_text,
+            offers_task_status,
             ..Default::default()
         },
     );

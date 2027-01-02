@@ -86,7 +86,7 @@ pub(super) fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
                 "properties": {
                     "label": {
                         "type": "string",
-                        "description": "Provide this first as a brief plain-language phrase in the user's current language describing the task (before command). Shown live on the user's progress bar, process list, and approval cards; never include a raw command or secret."
+                        "description": "Short intent phrase describing this process."
                     },
                     "command": {"type": "string", "description": start_command_description},
                     "cwd": {"type": "string", "description": "Working dir."},

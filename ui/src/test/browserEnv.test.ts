@@ -83,6 +83,28 @@ describe("browserEnv stubs", () => {
     expect(Object.getOwnPropertyDescriptor(window, "innerWidth")).toEqual(initialInnerWidth);
   });
 
+  it("keeps coarse pointers and negated fine queries consistent", () => {
+    const coarse = stubMatchMedia("(pointer: coarse)");
+    try {
+      expect(window.matchMedia("(pointer: coarse)").matches).toBe(true);
+      expect(window.matchMedia("(pointer: fine)").matches).toBe(false);
+      expect(window.matchMedia("(pointer: fine) and (hover: hover)").matches).toBe(false);
+      expect(window.matchMedia("not (pointer: fine)").matches).toBe(true);
+      expect(window.matchMedia("(hover: none)").matches).toBe(false);
+    } finally {
+      coarse.restore();
+    }
+
+    const touch = stubMatchMedia("(hover: none)");
+    try {
+      expect(window.matchMedia("(hover: none)").matches).toBe(true);
+      expect(window.matchMedia("(pointer: fine) and (hover: hover)").matches).toBe(false);
+      expect(window.matchMedia("(pointer: fine)").matches).toBe(true);
+    } finally {
+      touch.restore();
+    }
+  });
+
   it("stubs window.nehaDesktop and cleans it up automatically", () => {
     const openSpaces = vi.fn();
     stubDesktopBridge({ openSpaces });

@@ -1622,7 +1622,7 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_GRANT_COMPUTER.to_owned(),
-            description: "Grant one of your Bots access to one of your Local or SSH Computers. This always asks once and can never be covered by a lasting allow."
+            description: "Grant one of your Bots access to one of your Local or SSH Computers. Usually asks once and never becomes a lasting allow; binding your own Bot to your own Computer that still asks before running needs no card in a clean attended 1:1 Chat."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -1644,7 +1644,7 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_MOVE_BOT.to_owned(),
-            description: "Move one of your Bots to another of your Computers as its Home Computer. This always asks once and can never be covered by a lasting allow."
+            description: "Move one of your Bots to another of your Computers as its Home Computer. Usually asks once and never becomes a lasting allow; moving your own Bot to your own Computer that still asks before running needs no card in a clean attended 1:1 Chat."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -3944,6 +3944,31 @@ mod tests {
         ] {
             assert!(space_management_always_asks(&call, approval));
             assert!(!space_management_rule_may_cover(&call, approval));
+        }
+    }
+
+    #[test]
+    fn computer_binding_descriptions_state_the_clean_private_chat_shortcut() {
+        for name in [SPACE_GRANT_COMPUTER, SPACE_MOVE_BOT] {
+            let spec = space_management_specs()
+                .into_iter()
+                .find(|spec| spec.name == name)
+                .expect("the binding tool has a schema");
+            assert!(
+                spec.description.contains("Usually asks once")
+                    && spec.description.contains("never becomes a lasting allow")
+                    && spec.description.contains("still asks before running")
+                    && spec
+                        .description
+                        .contains("needs no card in a clean attended 1:1 Chat"),
+                "{name} states the clean attended 1:1 Chat shortcut: {}",
+                spec.description
+            );
+            assert!(
+                !spec.description.contains("always asks once"),
+                "{name} drops the stale always-asks claim: {}",
+                spec.description
+            );
         }
     }
 }

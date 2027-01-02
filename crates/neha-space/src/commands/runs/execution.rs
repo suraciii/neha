@@ -41,8 +41,8 @@ use neha_bot::run::{
     OfferedTools, PendingRun, PromptParts, RunExecution, RunLog, RunQueue, RunRecorder, TrustedMcp,
     apply_container_tool_policy, apply_multi_computer_tool_policy, apply_subagent_tool_policy,
     bot_environment, build_history_from_snapshot, cache_key_for_run, compact_history,
-    exceeded_budget, execute_run, finish_completion, load_history_snapshot, run_access,
-    run_is_active, screens_offered,
+    exceeded_budget, execute_run, finish_completion, load_history_snapshot,
+    retain_channel_plain_text_tools, run_access, run_is_active, screens_offered,
 };
 use neha_record::state::RunStatus;
 use neha_record_sql::store::ProjectedStore;
@@ -943,6 +943,13 @@ pub(crate) async fn finish_run(
         .plane
         .flags
         .is_enabled(neha::flags::FeatureFlag::WebhookTriggers, pending.acting);
+    let channel_plain_text = store
+        .channels()
+        .channel_run_origin(pending.run)
+        .await
+        .ok()
+        .flatten()
+        .is_some();
     let mut offered = offered_tools_with(
         state,
         store.backend(),
@@ -963,6 +970,7 @@ pub(crate) async fn finish_run(
         pending.model.context_limit,
         interactive_widgets,
         webhook_triggers,
+        Some(channel_plain_text),
     )
     .await;
     offer_subagent_tools(&mut offered, pending.subagent, pending.origin);
@@ -983,13 +991,6 @@ pub(crate) async fn finish_run(
         &mut offered,
     );
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
-    let channel_plain_text = store
-        .channels()
-        .channel_run_origin(pending.run)
-        .await
-        .ok()
-        .flatten()
-        .is_some();
     let log = RunLog {
         plane: deps.plane.as_ref(),
         deps,
@@ -1014,6 +1015,12 @@ pub(crate) async fn finish_run(
             capabilities: neha_bot::run::prompt_capabilities(&pending, offered.screens)
                 .with_channel_plain_text(channel_plain_text)
                 .with_interactive_widgets(offered.interactive_widgets)
+                .with_offers_task_status(
+                    offered
+                        .tools
+                        .iter()
+                        .any(|tool| tool.name == neha_loop::tools::PRESENT_TASK_STATUS),
+                )
                 .with_hosted_computer_availability(hosted_computer_availability(plane, &pending))
                 .with_memory_cutoff_seq(memory_cutoff_seq),
             runtime: deps.plane.runtime.clone(),
@@ -1174,7 +1181,7 @@ pub(crate) async fn finish_run(
             attempted,
             offered,
             meter: Some(meter),
-            channel_plain_text: Some(channel_plain_text),
+            channel_plain_text,
             memory_cutoff_seq,
             yielded_run,
         },
@@ -1199,8 +1206,9 @@ pub(crate) struct FinishInput {
     pub(super) attempted: std::sync::Arc<AtomicBool>,
     pub(super) offered: OfferedTools,
     pub(super) meter: Option<Arc<neha_record::billing::RunUsageMeter>>,
-    /// Already-resolved plain-text channel origin when coming from `finish_run`.
-    pub(super) channel_plain_text: Option<bool>,
+    /// Whether this Run came from a plain-text channel, resolved once by the
+    /// caller before the tool offer and the prompt are built.
+    pub(super) channel_plain_text: bool,
     /// Baseline memory cutoff for the system prompt when window-delta memories
     /// were attached to `history` (`None` on recovery or Subagent Runs, which
     /// keep all active memories in the system prompt).
@@ -1224,7 +1232,7 @@ pub(crate) async fn finish_run_with(
         base_usage,
         recovery,
         attempted,
-        offered,
+        mut offered,
         meter,
         channel_plain_text,
         memory_cutoff_seq,
@@ -1489,16 +1497,9 @@ pub(crate) async fn finish_run_with(
     };
     let prerequisite_evidence =
         neha_bot::run::load_prerequisite_evidence(store.backend(), state, pending.run).await;
-    let channel_plain_text = match channel_plain_text {
-        Some(value) => value,
-        None => store
-            .channels()
-            .channel_run_origin(pending.run)
-            .await
-            .ok()
-            .flatten()
-            .is_some(),
-    };
+    if channel_plain_text {
+        retain_channel_plain_text_tools(&mut offered.tools);
+    }
     let log = RunLog {
         plane: deps.plane.as_ref(),
         deps,
@@ -1523,6 +1524,12 @@ pub(crate) async fn finish_run_with(
             capabilities: neha_bot::run::prompt_capabilities(&pending, offered.screens)
                 .with_channel_plain_text(channel_plain_text)
                 .with_interactive_widgets(offered.interactive_widgets)
+                .with_offers_task_status(
+                    offered
+                        .tools
+                        .iter()
+                        .any(|tool| tool.name == neha_loop::tools::PRESENT_TASK_STATUS),
+                )
                 .with_hosted_computer_availability(hosted_computer_availability(plane, &pending))
                 .with_memory_cutoff_seq(memory_cutoff_seq),
             runtime: deps.plane.runtime.clone(),
@@ -1881,6 +1888,7 @@ pub(crate) async fn offered_tools(
         context_window,
         interactive_widgets,
         false,
+        None,
     )
     .await
 }
@@ -1906,6 +1914,7 @@ pub(crate) async fn offered_tools_with(
     context_window: u32,
     interactive_widgets: bool,
     webhook_triggers: bool,
+    channel_plain_text: Option<bool>,
 ) -> OfferedTools {
     let mut offered = discover_tools(
         state,
@@ -1967,6 +1976,16 @@ pub(crate) async fn offered_tools_with(
     let containers_open =
         self_containers::self_containers_tools_open(state, bot, acting, chat, run);
     attach_authoring_groups(&mut offered, skill_open, template_open, containers_open);
+    let channel_plain_text = match channel_plain_text {
+        Some(value) => value,
+        None => match run {
+            Some(run) => store.channel_run_origin(run).await.ok().flatten().is_some(),
+            None => false,
+        },
+    };
+    if channel_plain_text {
+        retain_channel_plain_text_tools(&mut offered.tools);
+    }
     offered
 }
 
@@ -2254,6 +2273,351 @@ mod tests {
             Some(group)
         ));
         let _ = state.is_threaded_container(group);
+    }
+
+    async fn offer_for_run(
+        space: &crate::commands::fixtures::TestSpace,
+        bot: Id,
+        acting: Id,
+        chat: Id,
+        run: Id,
+        interactive_widgets: bool,
+    ) -> OfferedTools {
+        super::offered_tools_with(
+            &space.plane.state,
+            space.plane.store.backend(),
+            crate::config::SecurityPolicy::default(),
+            &space.plane.oauth,
+            &space.plane.config.mcp.oauth_clients,
+            Some(&space.plane.mcp_tools),
+            &space.plane.secrets,
+            bot,
+            acting,
+            false,
+            space.plane.solo_local(),
+            neha_bot::run::ScreenOffer::NONE,
+            Some(chat),
+            Some(run),
+            None,
+            None,
+            0,
+            interactive_widgets,
+            false,
+            None,
+        )
+        .await
+    }
+
+    fn tool_names(offered: &OfferedTools) -> Vec<String> {
+        offered.tools.iter().map(|tool| tool.name.clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn plain_text_channel_removes_present_tools_from_the_offer() {
+        use crate::commands::fixtures::TestSpace;
+        use neha::record::{EventDraft, EventKind};
+
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let ordinary_computer = Id::new();
+        let bot = Id::new();
+        let ordinary = Id::new();
+        let chat = Id::new();
+        let ordinary_chat = Id::new();
+        let regular_run = Id::new();
+        let plaintext_run = Id::new();
+        let ordinary_run = Id::new();
+        let by = neha::record::Author::User(owner);
+        let drafts = vec![
+            EventDraft::new(
+                EventKind::UserJoined,
+                by,
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                by,
+                json!({"computer": computer, "owner": owner, "kind": "hosted",
+                       "workspace": "/tmp/workspace"}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                by,
+                json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer,
+                       "chat": chat}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                by,
+                json!({"computer": ordinary_computer, "owner": owner, "kind": "hosted",
+                       "workspace": "/tmp/ordinary-workspace"}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                by,
+                json!({"bot": ordinary, "owner": owner, "name": "Helper",
+                       "computer": ordinary_computer, "chat": ordinary_chat}),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                by,
+                json!({"chat": ordinary_chat, "owner": owner, "bot": ordinary}),
+            ),
+            EventDraft::new(
+                EventKind::GroupCreated,
+                by,
+                json!({"group": chat, "owner": owner, "name": "Launch"}),
+            ),
+            EventDraft::new(
+                EventKind::GroupMemberAdded,
+                by,
+                json!({"group": chat, "member": {"kind": "bot", "id": bot},
+                       "added_by": owner}),
+            ),
+            EventDraft::new(
+                EventKind::RunStarted,
+                neha::record::Author::Bot(bot),
+                json!({"run": regular_run, "chat": chat, "bot": bot,
+                       "command": Id::new(), "message": Id::new()}),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunStarted,
+                neha::record::Author::Bot(bot),
+                json!({"run": plaintext_run, "chat": chat, "bot": bot,
+                       "command": Id::new(), "message": Id::new()}),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunStarted,
+                neha::record::Author::Bot(ordinary),
+                json!({"run": ordinary_run, "chat": ordinary_chat, "bot": ordinary,
+                       "command": Id::new(), "message": Id::new()}),
+            )
+            .acting(owner),
+        ];
+        let _ = space
+            .record(Id::new(), "plaintext-offer", drafts, json!({}))
+            .await;
+        {
+            let mut state = space.plane.state.write().unwrap();
+            state.primary_bots.insert(owner, bot);
+            for run in [regular_run, plaintext_run, ordinary_run] {
+                state.runs.get_mut(&run).unwrap().origin_attended = true;
+                state.attended_runs.insert(run);
+            }
+        }
+        space
+            .plane
+            .store
+            .channels()
+            .record_channel_run_origin(plaintext_run, Id::new())
+            .await
+            .unwrap();
+        space
+            .plane
+            .store
+            .channels()
+            .record_channel_run_origin(ordinary_run, Id::new())
+            .await
+            .unwrap();
+
+        let regular = offer_for_run(&space, bot, owner, chat, regular_run, true).await;
+        let regular_names = tool_names(&regular);
+        for name in [
+            neha_loop::tools::PRESENT_CARD,
+            neha_loop::tools::PRESENT_TASK_STATUS,
+            neha_loop::tools::PRESENT_WIDGET,
+        ] {
+            assert!(
+                regular_names.contains(&name.to_owned()),
+                "non-plaintext Group Run keeps {name}: {regular_names:?}"
+            );
+        }
+
+        let plaintext = offer_for_run(&space, bot, owner, chat, plaintext_run, true).await;
+        let plaintext_names = tool_names(&plaintext);
+        for name in [
+            neha_loop::tools::PRESENT_CARD,
+            neha_loop::tools::PRESENT_TASK_STATUS,
+            neha_loop::tools::PRESENT_WIDGET,
+        ] {
+            assert!(
+                !plaintext_names.contains(&name.to_owned()),
+                "plaintext Group Run drops {name}: {plaintext_names:?}"
+            );
+        }
+
+        // A plain-text 1:1 Run with no readable Group drops the present tools
+        // and the cross-container read tools too.
+        let ordinary_offer =
+            offer_for_run(&space, ordinary, owner, ordinary_chat, ordinary_run, true).await;
+        let ordinary_names = tool_names(&ordinary_offer);
+        for name in [
+            neha_loop::tools::PRESENT_CARD,
+            neha_loop::tools::PRESENT_TASK_STATUS,
+            neha_loop::tools::PRESENT_WIDGET,
+            neha_loop::tools::GROUP_READ,
+            neha_loop::tools::GROUP_SEARCH,
+            neha_loop::tools::CANVAS_READ,
+            neha_loop::tools::TASK_LIST,
+            neha_loop::tools::LIST_MY_GROUPS,
+        ] {
+            assert!(
+                !ordinary_names.contains(&name.to_owned()),
+                "plaintext 1:1 Run with no readable Group drops {name}: {ordinary_names:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn one_to_one_without_readable_containers_drops_cross_container_read_tools() {
+        use crate::commands::fixtures::TestSpace;
+        use neha::record::{EventDraft, EventKind};
+
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let primary = Id::new();
+        let ordinary = Id::new();
+        let primary_chat = Id::new();
+        let ordinary_chat = Id::new();
+        let primary_run = Id::new();
+        let ordinary_run = Id::new();
+        let by = neha::record::Author::User(owner);
+        let mut drafts = vec![EventDraft::new(
+            EventKind::UserJoined,
+            by,
+            json!({"display_name": "Ada", "is_admin": true}),
+        )];
+        for (bot, name, chat) in [
+            (primary, "Neha", primary_chat),
+            (ordinary, "Scout", ordinary_chat),
+        ] {
+            let computer = Id::new();
+            drafts.push(EventDraft::new(
+                EventKind::ComputerCreated,
+                by,
+                json!({"computer": computer, "owner": owner, "kind": "hosted",
+                       "workspace": "/tmp/workspace"}),
+            ));
+            drafts.push(EventDraft::new(
+                EventKind::BotCreated,
+                by,
+                json!({"bot": bot, "owner": owner, "name": name, "computer": computer,
+                       "chat": chat}),
+            ));
+            drafts.push(EventDraft::new(
+                EventKind::ChatCreated,
+                by,
+                json!({"chat": chat, "owner": owner, "bot": bot}),
+            ));
+        }
+        for (run, bot, chat) in [
+            (primary_run, primary, primary_chat),
+            (ordinary_run, ordinary, ordinary_chat),
+        ] {
+            drafts.push(
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    neha::record::Author::Bot(bot),
+                    json!({"run": run, "chat": chat, "bot": bot,
+                           "command": Id::new(), "message": Id::new()}),
+                )
+                .acting(owner),
+            );
+        }
+        let _ = space
+            .record(Id::new(), "empty-group-offer", drafts, json!({}))
+            .await;
+        {
+            let mut state = space.plane.state.write().unwrap();
+            state.primary_bots.insert(owner, primary);
+            for run in [primary_run, ordinary_run] {
+                state.runs.get_mut(&run).unwrap().origin_attended = true;
+                state.attended_runs.insert(run);
+            }
+        }
+
+        let cross_tools = [
+            neha_loop::tools::GROUP_READ,
+            neha_loop::tools::GROUP_SEARCH,
+            neha_loop::tools::CANVAS_READ,
+            neha_loop::tools::TASK_LIST,
+            neha_loop::tools::LIST_MY_GROUPS,
+        ];
+        for (label, bot, chat, run) in [
+            ("ordinary", ordinary, ordinary_chat, ordinary_run),
+            ("primary", primary, primary_chat, primary_run),
+        ] {
+            let offered = offer_for_run(&space, bot, owner, chat, run, false).await;
+            let names = tool_names(&offered);
+            for tool in cross_tools {
+                assert!(
+                    !names.contains(&tool.to_owned()),
+                    "{label} 1:1 with no readable containers drops {tool}: {names:?}"
+                );
+            }
+            if label == "ordinary" {
+                assert!(
+                    !names.contains(&neha_loop::tools::PRESENT_TASK_STATUS.to_owned()),
+                    "ordinary 1:1 Bot with no readable container drops present_task_status: {names:?}"
+                );
+            } else {
+                assert!(
+                    names.contains(&neha_loop::tools::PRESENT_TASK_STATUS.to_owned()),
+                    "Primary Bot keeps present_task_status: {names:?}"
+                );
+            }
+        }
+
+        let group = Id::new();
+        let mut drafts = vec![EventDraft::new(
+            EventKind::GroupCreated,
+            by,
+            json!({"group": group, "owner": owner, "name": "Launch"}),
+        )];
+        for bot in [primary, ordinary] {
+            drafts.push(EventDraft::new(
+                EventKind::GroupGrantSet,
+                by,
+                json!({"group": group, "principal": {"kind": "bot", "id": bot},
+                       "role": "post"}),
+            ));
+        }
+        let _ = space
+            .record(Id::new(), "readable-group", drafts, json!({}))
+            .await;
+
+        for (label, bot, chat, run) in [
+            ("ordinary", ordinary, ordinary_chat, ordinary_run),
+            ("primary", primary, primary_chat, primary_run),
+        ] {
+            let offered = offer_for_run(&space, bot, owner, chat, run, false).await;
+            let names = tool_names(&offered);
+            for tool in [
+                neha_loop::tools::GROUP_READ,
+                neha_loop::tools::GROUP_SEARCH,
+                neha_loop::tools::CANVAS_READ,
+                neha_loop::tools::TASK_LIST,
+            ] {
+                assert!(
+                    names.contains(&tool.to_owned()),
+                    "{label} 1:1 with a readable Group restores {tool}: {names:?}"
+                );
+            }
+            if label == "ordinary" {
+                assert!(
+                    names.contains(&neha_loop::tools::LIST_MY_GROUPS.to_owned()),
+                    "ordinary 1:1 Bot restores list_my_groups: {names:?}"
+                );
+            } else {
+                assert!(
+                    !names.contains(&neha_loop::tools::LIST_MY_GROUPS.to_owned()),
+                    "Primary Bot keeps list_my_groups out: {names:?}"
+                );
+            }
+        }
     }
 
     #[test]
