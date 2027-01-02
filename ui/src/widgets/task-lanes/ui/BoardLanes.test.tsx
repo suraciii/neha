@@ -2769,6 +2769,46 @@ describe("BoardTaskLanes Group reading variant", () => {
     expect(direct.textContent).not.toContain("Affects");
   });
 
+  it("shows paused attention cards with the paused label and warning cue", async () => {
+    installNarrow();
+    mockWidth(700);
+    const rows = [
+      task("paused", "paused", {
+        title: "Wait for the next instruction",
+        state_reason: "Stopped by owner",
+      }),
+      task("blocked", "blocked", {
+        title: "Collect test results",
+        state_reason: "Missing test report.",
+      }),
+    ];
+    const view = render(() => <Harness tasks={rows} groupReading />);
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(rows.length),
+    );
+
+    expect(cardsIn(view.container, "attention")).toEqual(["paused", "blocked"]);
+    const paused = cardOf(view.container, "paused");
+    expect(within(paused).getByText("Paused")).toBeTruthy();
+    expect(paused.textContent).toContain("Stopped by owner");
+    expect(paused.textContent).toContain("Wait for the next instruction");
+    expect(paused.textContent).not.toContain("Blocked");
+    expect(paused.textContent).not.toContain("Status unavailable");
+    expect(within(paused).getByText("Paused").parentElement?.className).toContain(
+      "board-lanes__cue--warning",
+    );
+    expect(paused.querySelector("use")?.getAttribute("href")).toContain("i-pause");
+    expect(paused.getAttribute("aria-label")).toBe(
+      "Needs attention · Paused · Stopped by owner · Wait for the next instruction",
+    );
+
+    const blocked = cardOf(view.container, "blocked");
+    expect(within(blocked).getByText("Blocked")).toBeTruthy();
+    expect(within(blocked).getByText("Blocked").parentElement?.className).toContain(
+      "board-lanes__cue--danger",
+    );
+  });
+
   it("keeps doing status on the left and leaves the time slot empty", async () => {
     installNarrow();
     mockWidth(700);

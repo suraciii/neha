@@ -1689,10 +1689,10 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
       : t("group.board.impact.other", { count });
   }
 
-  function attentionCue(task: TaskView): { kind: "failed" | "blocked"; text: string } {
-    return task.state === "failed"
-      ? { kind: "failed", text: t("chat.failed") }
-      : { kind: "blocked", text: t("group.directory.taskBlocked") };
+  function attentionCue(task: TaskView): { kind: "failed" | "blocked" | "paused"; text: string } {
+    if (task.state === "failed") return { kind: "failed", text: t("chat.failed") };
+    if (task.state === "paused") return { kind: "paused", text: t("task.state.paused") };
+    return { kind: "blocked", text: t("group.directory.taskBlocked") };
   }
 
   function doingCue(task: TaskView): {
@@ -1953,8 +1953,10 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
         <Show when={attention()}>
           {(cue) => (
             <>
-              <span class="board-lanes__cue board-lanes__cue--danger">
-                <Icon name="alert" size="sm" />
+              <span
+                class={`board-lanes__cue board-lanes__cue--${cue().kind === "paused" ? "warning" : "danger"}`}
+              >
+                <Icon name={cue().kind === "paused" ? "pause" : "alert"} size="sm" />
                 <span>{cue().text}</span>
               </span>
               <Show
