@@ -175,6 +175,8 @@ import type {
   UserView,
   BotUsage as WireBotUsage,
   QuestionView as WireQuestionView,
+  WorkPlan,
+  WorkPlanSummary,
 } from "@/generated/state";
 import type {
   ActionDetail,
@@ -609,6 +611,8 @@ export type {
   WidgetTheme,
   WindowPreviewState,
   WindowPreviewView,
+  WorkPlan,
+  WorkPlanSummary,
 };
 
 export type Provider = Omit<ProviderView, "scope" | "enabled"> & {
@@ -1133,9 +1137,6 @@ export interface RunActivity {
   // per step, oldest first. Client-only: read from the reply and step events
   // and from `run_show` steps.
   webActivities?: WebActivityStep[];
-  // The plan the Run holds now, oldest entry first; empty when it wrote none or
-  // cleared it.
-  plan: PlanEntry[];
   // The Files the Run produced, oldest first.
   files: string[];
   // Why the Run failed, when it did.
@@ -1178,22 +1179,6 @@ export interface RunActivity {
   // The Run finished normally while its inline panel stayed open: the panel
   // keeps showing the frozen completed state until the reader closes it.
   completed?: boolean;
-}
-
-// How many entries of a Run's plan are done, out of all of them. A Chat list row
-// shows it beside its Working mark.
-export interface PlanProgress {
-  done: number;
-  total: number;
-}
-
-// One read of a Run's plan, and the plan word it was sent against. An answer
-// whose Run gained a newer word, or a newer read, while it was on the way must
-// not put an older list back.
-export interface PlanRead {
-  run: string;
-  read: number;
-  word: number;
 }
 
 // What a Chat's row shows about its latest Message. `at` is when the Space

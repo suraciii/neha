@@ -3,6 +3,7 @@
 // as the runtime exposes them.
 import type { Setter, StoreSetter } from "solid-js";
 import type { ApprovalMode, Commands, InFlightMode, RecordEvent } from "@/shared/api";
+import type { WorkPlanStore } from "@/shared/lib/chat";
 import type { AttentionRuntime } from "./attentionRuntime";
 import type { Automation } from "./automationRuntime";
 import type { BackgroundProjection } from "./backgroundProjection";
@@ -71,6 +72,8 @@ export interface RecordHost {
   noteComputerChanged?(): void;
   run: RunRuntime;
   runUsage: RunUsage;
+  // The persistent work-progress store, keyed by `(chat, thread?)`.
+  workPlans: WorkPlanStore;
   scheduler: RefreshScheduler;
   takeover: ControlRuntime;
   vault: VaultRuntime;

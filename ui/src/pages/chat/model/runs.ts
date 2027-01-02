@@ -1,14 +1,7 @@
 // The chat page's projection of a Chat's Runs, read from the record's
 // events: how far each Run has come, how it ended, and what it did.
 
-import type {
-  PlanEntry,
-  PlanProgress,
-  RunActivity,
-  RunView,
-  ToolAction,
-  Usage,
-} from "@/shared/api";
+import type { RunActivity, RunView, ToolAction, Usage } from "@/shared/api";
 import { hasUsage } from "@/shared/lib/usage";
 
 // Where the followed Run is: in the queue, working, or waiting for an approval.
@@ -76,25 +69,6 @@ export function actionStatusOf(status: unknown): ToolAction["status"] {
   return "unknown";
 }
 
-// The plan entries a `neha.run.planned` or `neha.work_plan.updated` event
-// carries. The record writes the whole list each time, so the caller replaces
-// what it held; each entry the page cannot read is left out rather than guessed
-// at.
-export function planEntriesOf(data: Record<string, unknown>): PlanEntry[] | null {
-  if (!Array.isArray(data.entries)) return null;
-  const entries: PlanEntry[] = [];
-  for (const entry of data.entries) {
-    if (typeof entry !== "object" || entry === null) continue;
-    const row = entry as Record<string, unknown>;
-    if (typeof row.title !== "string") continue;
-    if (row.state !== "pending" && row.state !== "doing" && row.state !== "done") continue;
-    const parsed: PlanEntry = { title: row.title, state: row.state };
-    if (typeof row.note === "string" && row.note.trim() !== "") parsed.note = row.note;
-    entries.push(parsed);
-  }
-  return entries;
-}
-
 // Whether an action's status says it is over, so a later word may replace it.
 export function ended(status: ToolAction["status"]): boolean {
   return status === "succeeded" || status === "failed";
@@ -119,12 +93,11 @@ export function toolOf(data: Record<string, unknown>): string {
   return typeof data.tool === "string" ? data.tool : "";
 }
 
-// The failed Run's activity: what it did, the plan it held, and why it failed.
+// The failed Run's activity: what it did and why it failed.
 export function failActivity(
   current: RunActivity | null,
   run: string,
   error: string | null,
-  plan: PlanEntry[] = [],
   usage: Usage | null = null,
   errorCode: string | null = null,
 ): RunActivity {
@@ -134,7 +107,6 @@ export function failActivity(
     run,
     step: mine?.step ?? 0,
     actions: mine ? mine.actions.map((action) => ({ ...action })) : [],
-    plan: (mine ? mine.plan : plan).map((entry) => ({ ...entry })),
     files: mine ? [...mine.files] : [],
     error,
     errorCode,
@@ -148,7 +120,6 @@ export function failActivity(
 export function stopActivity(
   current: RunActivity | null,
   run: string,
-  plan: PlanEntry[] = [],
   usage: Usage | null = null,
 ): RunActivity {
   const mine = current && current.run === run ? current : null;
@@ -157,7 +128,6 @@ export function stopActivity(
     run,
     step: mine?.step ?? 0,
     actions: mine ? mine.actions.map((action) => ({ ...action })) : [],
-    plan: (mine ? mine.plan : plan).map((entry) => ({ ...entry })),
     files: mine ? [...mine.files] : [],
     error: null,
     errorCode: null,
@@ -172,7 +142,6 @@ export function stoppedActivityHasWork(activity: RunActivity): boolean {
   return (
     activity.step > 0 ||
     activity.actions.length > 0 ||
-    activity.plan.length > 0 ||
     activity.files.length > 0 ||
     (activity.webActivities?.length ?? 0) > 0 ||
     (activity.subagents?.length ?? 0) > 0 ||
@@ -187,14 +156,6 @@ export function stoppedActivityHasWork(activity: RunActivity): boolean {
 // all name the work a Run has done and the work it does now. They read the same
 // rules here, so a plan's count, a Run's tools, and why it failed mean the same
 // thing wherever the reader meets them.
-
-// The count a progress bar and its label both show.
-export function planProgress(plan: readonly PlanEntry[]): PlanProgress {
-  return {
-    done: plan.filter((entry) => entry.state === "done").length,
-    total: plan.length,
-  };
-}
 
 // Why a Run failed: its own reason, else the last action that failed.
 export function runFailure(activity: RunActivity): string | null {

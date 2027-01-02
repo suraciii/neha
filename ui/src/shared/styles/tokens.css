@@ -173,6 +173,9 @@
     /* A management surface's title carries the page; its sections stay quiet. */
     --text-title: 17px;
     --text-display: 23px;
+    /* Work progress overview: the completed count and its denominator. */
+    --text-stat: 28px;
+    --text-stat-unit: 18px;
 
     /* Shared line-height scale across compact UI, prose, and CJK body copy. */
     --lh-tight: 1.25;

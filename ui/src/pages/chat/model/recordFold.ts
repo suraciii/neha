@@ -29,15 +29,7 @@ import {
   maxSeq,
 } from "./readState";
 import type { RecordHost } from "./recordHost";
-import {
-  actionOf,
-  actionStatusOf,
-  outcomeFrom,
-  planEntriesOf,
-  serverOf,
-  stepOf,
-  toolOf,
-} from "./runs";
+import { actionOf, actionStatusOf, outcomeFrom, serverOf, stepOf, toolOf } from "./runs";
 import { screenIntentOf } from "./screenIntent";
 import { newestRequestRun } from "./selectors";
 import type { SpacePolicyState } from "./store";
@@ -401,14 +393,14 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       }
     }
   }
-  // Work progress persists on a Chat or Thread surface. Until the work-progress
-  // UI replaces the per-Run plan card, feed the event into the existing plan
-  // projection: a Run write updates the active Run, and a surface clear with no
-  // Run drops that surface's cached plans.
+  // Work progress persists on a Chat or Thread surface. The event carries the
+  // whole list, so the store replaces that surface's snapshot and records the
+  // update row; the active Run still settles a wait the write raced.
   if (event.kind === "neha.work_plan.updated") {
     if (eventRun !== null) {
       host.registry.noteActing?.(eventRun, event.acting);
       host.run.settleRacedWait(eventRun);
+      if (host.registry.isSubagent(eventRun) || host.run.isQuiet(eventRun)) return;
     }
     const owner = chat ?? (eventRun ? host.registry.chatOf(eventRun) : null) ?? null;
     if (
@@ -418,17 +410,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     ) {
       host.cache?.markDirty(owner);
     }
-    const entries = planEntriesOf(event.data);
-    if (entries === null) return;
-    if (eventRun === null) {
-      const thread = typeof event.data.thread === "string" ? event.data.thread : null;
-      if (chat !== null) host.activity.clearChatPlan(chat, thread);
-      return;
-    }
-    if (host.registry.isSubagent(eventRun) || host.run.isQuiet(eventRun)) return;
-    if (chat === null || chat !== host.activeId()) return;
-    if (!host.run.keepsRun(eventRun)) return;
-    host.activity.notePlan(eventRun, entries);
+    host.workPlans.applyEvent(event);
     return;
   }
   // A Board's Messages and Files are read by the Board's own Thread and
@@ -1340,14 +1322,8 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (event.data.usage != null) host.runUsage.queueRunUsage(run);
   }
   if (event.kind === "neha.run.planned") {
-    // The event names no Chat: the page keys the plan by Run, and a Chat's row
-    // reads it from the Run that Chat works on.
-    if (!run) return;
-    if (host.registry.isSubagent(run)) return;
-    if (host.run.isQuiet(run)) return;
-    const entries = planEntriesOf(event.data);
-    if (!entries) return;
-    host.activity.notePlan(run, entries);
+    // Legacy per-Run plan events remain decodable but no longer drive any UI;
+    // persistent work progress arrives through neha.work_plan.updated.
     return;
   }
   if (event.kind === "neha.action.started" && run) {
@@ -1515,7 +1491,6 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       forgetRunAttention(host.setChatState, run);
       host.groups.reconcileGroupAudience(run);
       host.registry.forgetSubagent(run);
-      host.activity.forgetPlan(run);
       return;
     }
     host.groups.reconcileGroupAudience(run);
@@ -1534,7 +1509,6 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     }
     if (retiredField("quiet", isBoolean) === true || host.run.isQuiet(run)) {
       host.run.unquiet(run);
-      host.activity.forgetPlan(run);
       return;
     }
     host.scheduler.queueAttentionRefresh?.();
@@ -1557,7 +1531,6 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       host.run.settle(run);
       host.run.settleChat(host.registry.chatOf(run), run, outcome, usage);
       // The Run's plan belongs to it and does not outlive it.
-      host.activity.forgetPlan(run);
     }
     // A Run of this Bot ahead of ours may have ended and left a better place.
     const followed = host.run.followed();

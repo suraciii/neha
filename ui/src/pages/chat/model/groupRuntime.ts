@@ -130,7 +130,6 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
                 bot: summary.bot,
                 step: 0,
                 actions: [],
-                plan: [],
                 files: [],
                 error: null,
                 usage: deps.acceptedUsage(summary.run),

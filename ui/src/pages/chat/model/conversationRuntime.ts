@@ -20,6 +20,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { indexFiles, isGroup } from "@/shared/api";
+import type { WorkPlanStore } from "@/shared/lib/chat";
 import {
   byApproval,
   isAudienceApproval,
@@ -53,6 +54,7 @@ import {
 
 export interface ConversationDeps {
   commands: Commands;
+  workPlans: WorkPlanStore;
   accountId: () => string;
   epochs: RuntimeEpochs;
   chat: ChatState;
@@ -256,6 +258,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
       }
       const chat = opened.chat;
       deps.seedChats([chat]);
+      if (opened.work_plan) deps.workPlans.seedPlan(chat.id, null, opened.work_plan);
       if (!deps.chat.chats.some((held) => held.id === chat.id)) {
         deps.updateChat({
           chats: [...deps.chat.chats, chat].sort((left, right) => left.id.localeCompare(right.id)),
@@ -726,8 +729,15 @@ export function createConversationRuntime(deps: ConversationDeps) {
     let answered = conversation;
     if (groupTarget && aux.shown !== undefined) {
       answered = { ...conversation, ...aux.shown } as Conversation;
+      for (const run of (answered as Group).active_runs) {
+        if (run.thread_id && run.work_plan_summary) {
+          deps.workPlans.seedSummary(answered.id, run.thread_id, run.work_plan_summary);
+        }
+      }
     } else if (!groupTarget && aux.bot?.chat) {
       answered = { ...conversation, ...aux.bot.chat } as Conversation;
+      const summary = (answered as Chat).work_plan_summary;
+      if (summary) deps.workPlans.seedSummary(answered.id, null, summary);
     }
     // A `bot_show` or `group_show` answer is the Space's authoritative word
     // about the open Conversation's active Runs. Reconcile against the Runs
