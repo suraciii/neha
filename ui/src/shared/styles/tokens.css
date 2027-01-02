@@ -226,6 +226,9 @@
        floor below. */
     --h-badge: 24px;
     --h-pill-bar: 28px;
+    /* Read-only process scan rows and fine-pointer desktop compact list rows
+     only; ordinary controls keep the --h-ctl-* scale. */
+    --h-row-compact: 28px;
     --h-ctl-sm: 32px;
     --h-ctl-md: 36px;
     --h-ctl-lg: 40px;
